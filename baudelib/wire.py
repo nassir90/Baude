@@ -1145,10 +1145,12 @@ def said_by(sender, content):
         return content
     attrs = "".join(f' {k}="{html.escape(v, quote=True)}"' for k, v in sender.items())
     about = ""
+    how = {"finished": "it finished", "stopped": "it was stopped", "failed": "it failed"}.get(sender.get("over"))
     if sender.get("task_name") and sender.get("run"):  # (a chat a task's run started: which, and how its turn ended)
-        how = {"finished": "it finished", "stopped": "it was stopped", "failed": "it failed"}.get(sender.get("over"))
         about = (f". Your task “{sender['task_name']}” started that chat in its run {sender['run']}"
                  + (f"; {how}, and this is what it said" if how else ""))
+    elif how:  # (a chat this one started or messaged without waiting: how the turn it was asked for ended)
+        about = f". You started or messaged that chat without waiting; {how}, and this is what it said"
     head = (f"<baude-sender{attrs}>A message from {html.escape(sender_name(sender), quote=False)}, not from your user"
             f"{html.escape(about, quote=False)}</baude-sender>\n\n")
     if isinstance(content, str):

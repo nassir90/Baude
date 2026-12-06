@@ -17,6 +17,7 @@ NAME = "mesh"  # (its tools are mcp__mesh__hosts, ...)
 META = "Meta"  # (a head's Meta, which is no chat on a host: what its messages are from, as a phone's Meta chat is)
 SUBAGENT_MODES = ("auto", "acceptEdits", "default", "plan")  # (a subagent's: Auto at most; its host holds it to these)
 WAIT_S, WAIT_MAX_S = 600, 3600  # (a subagent's or a chat's reply waited for this long, by default and at most)
+NOTIFY_S = 86400  # (a reply not waited for, followed by this chat's host this long to send it this chat: notify)
 ASK_S = wire.CONSTANTS["ASK_S"]  # (no longer a subagent's: its asks wait for its user, BaudeInternal#323)
 TEXT_MAX = 20000  # (characters of a reply, or of what a chat said, given back)
 BACK_S = 120  # (a host gone from the mesh, restarting say, as a subagent's started or its answer's waited for: waited
@@ -35,6 +36,9 @@ STOP_ON = {"type": ["string", "array"], "items": {"type": "string"},
 SDK_SAID = ("A Python script imports baudetask: its inputs, payload and variables, say, ask (you), inbox (a person), "
             "agent, decide, secret, and everything your own tools reach (emission, terminal, kube, docker, db, hosts, "
             "sessions); task_sdk gives the whole reference.")
+NOTIFY = "With wait false: its answer sent to you as a message from it once its turn ends (default true)"
+NOTIFIED = (" With wait false, its answer comes to you as a message from it once its turn ends (or what stopped it, or "
+            "the permission it waits on).")  # (a chat's agent's: baude-mcp's has no chat to send it to, unnotified)
 SCHEMAS = {
     "hosts": ("The mesh's hosts (this one first): each one's id, name, whether it's reachable now, and the models it "
               "can run (their values are what start_session's model takes).", {}, []),
@@ -51,7 +55,8 @@ SCHEMAS = {
                       "a session only when the user asked for one, or for a separate line of work, a cheaper model, "
                       "another subscription, or a host that stays up longer. To run a command or read a file on "
                       "another machine, use ssh instead. Give it a prompt (it doesn't see this chat) and, unless wait "
-                      "is false, wait for its answer. It runs in cwd on that host (its home if none), in Auto mode "
+                      "is false, wait for its answer." + NOTIFIED + " It runs in cwd on that host (its home if "
+                      "none), in Auto mode "
                       "unless you pick a lower one; permissions it needs wait for its user. Its id and host come back "
                       "for message_chat. subscriptions shows which account has room (account).",
                        {"prompt": {"type": "string", "description": "The task, said in full: it doesn't see this chat"},
@@ -72,6 +77,7 @@ SCHEMAS = {
                                  "description": "Its permission mode: auto (default), or a lower one. Never above "
                                                 "auto; a model with no modes runs in default"},
                         "wait": {"type": "boolean", "description": "Wait for its answer (default true)"},
+                        "notify": {"type": "boolean", "description": NOTIFY},
                         "timeout_s": {"type": "integer",
                                       "description": f"Seconds to wait (default {WAIT_S}, at most {WAIT_MAX_S}). If "
                                                      "it runs out the session keeps working: read_chat shows it"},
@@ -112,12 +118,13 @@ SCHEMAS = {
                      ["query"]),
     "message_chat": ("Send a message to another chat or Bot. It sees it marked as from you, not from its user. Waits "
                      "for its answer unless wait is false; if the wait runs out, it keeps working and read_chat shows "
-                     "it. Only when the user asked for this.",
+                     "it." + NOTIFIED + " Only when the user asked for this.",
                      {"session": {"type": "string", "description": "The chat's or Bot's session id, or a Bot's name "
                                                                    "(chats lists them)"},
                       "text": {"type": "string", "description": "What to say, in full: it doesn't see this chat"},
                       "host": {"type": "string", "description": "Its host's id or name; looked for if none"},
                       "wait": {"type": "boolean", "description": "Wait for its answer (default true)"},
+                      "notify": {"type": "boolean", "description": NOTIFY},
                       "timeout_s": {"type": "integer",
                                     "description": f"Seconds to wait (default {WAIT_S}, at most {WAIT_MAX_S})"}},
                      ["session", "text"]),
@@ -443,9 +450,9 @@ class Mesh:
         it is from this chat, and its host judges it as the member that started the chat, if one did (access)."""
         return _channel(where, timeout, self.me, self.meta, self.agent)
 
-    def ask(self, where, session, text, wait=True, timeout_s=WAIT_S, title=None):
+    def ask(self, where, session, text, wait=True, timeout_s=WAIT_S, title=None, notify=True):
         """text sent to a session, from this chat (input's as); its answer (the turn's result) waited for, unless not
-        wait."""
+        wait (then sent this chat once it's there, unless not notify: _answer)."""
         ch, _info = self.channel(where)
         try:
             ch.send({"op": "attach", "session": session, "live": True, "answers": False, "req": 1})
@@ -455,17 +462,17 @@ class Mesh:
             ch.keep_alive()
             busy = (got.get("session") or {}).get("state") == "working"  # (it's at a turn: this one's answer's next)
             offset = self.request(where, {"op": "transcript", "session": session, "offset": 0, "limit": 1})["size"] \
-                if wait else 0  # (its chat as far as it's written before this: what's said to it is after)
+                if wait or notify else 0  # (its chat as far as it's written before this: what's said to it is after)
             sent = said_to(session, text, self.me, self.meta, self.agent)
             ch.send(sent)
         except BaseException:
             ch.close()
             raise
         return self._answer(ch, where, session, wait, timeout_s, skip=1 if busy else 0, req=sent, text=text,
-                            kind="chat", offset=offset, title=title)
+                            kind="chat", offset=offset, title=title, notify=notify)
 
     def _answer(self, ch, where, session, wait, timeout_s, skip=0, req=None, text=None, kind="subagent", offset=0,
-                end=None, title=None):
+                end=None, title=None, notify=False, asks=False, skip_first=None, kept=False):
         """The turn's answer, read off ch (attached, live; closed by the end), or as far as it got. skip: the answers
         of turns before it, to pass by; req: the input sent, its error the answer at once; text: what the turn was
         asked, what its answer comes after in the chat, past offset (its transcript's size as it was asked); end:
@@ -474,21 +481,31 @@ class Mesh:
         again, the turns before it passed by. Done meanwhile: its answer read from the chat. Cut short at the turn
         (its claude stopped by that restart): said so, interrupted. Cut before its claude had what it was asked:
         sent again (req, or text, from this chat). This chat's host is told what it waits on meanwhile (waiting;
-        title: the chat's, for what it's held as)."""
+        title: the chat's, for what it's held as). Not waited for (not wait), but notify: this chat's host told to
+        follow it, and send this chat its answer as a message from it once there's one (waiting's notify); kept: this
+        chat's host following it for that, which keeps its wait itself. asks: a permission or a question it waits on
+        its user for, at the turn followed, ends it too (asking: the tool's name). skip_first: the turns before it as
+        it was sent (skip's), for the first look at a chat that doesn't show it yet: its turn going on is its own, not
+        another's, if it was idle as it was sent."""
+        host = where.get("host") if where.get("via") == "mesh" else None
+
+        def sent(**more):
+            notified = notify and self.waiting(host, session, kind, text, offset, time.monotonic() + NOTIFY_S,
+                                               title=title, notify=True, key=str(uuid.uuid4()), skip=skip)
+            return {"session": session, "sent": True, **more, **({"notify": True} if notified else {})}
         if not wait and req is None:
             if ch is not None:
                 ch.close()
-            return {"session": session, "sent": True}
+            return sent()
         if end is None:
             end = time.monotonic() + max(5, min(int(timeout_s or WAIT_S), WAIT_MAX_S))
-        host = where.get("host") if where.get("via") == "mesh" else None
-        said, told = [], wait and self.waiting(host, session, kind, text, offset, end, title=title)
+        said, told = [], wait and not kept and self.waiting(host, session, kind, text, offset, end, title=title)
         again = req  # (sent again as it was; else what it was asked, from this chat)
         try:
             while True:
                 if ch is None:
-                    if not wait:  # (sent and not waited for: not followed, nor matched to what's said in it)
-                        return {"session": session, "sent": True, "lost": True}
+                    if not wait:  # (sent and not waited for: not followed here, nor matched to what's said in it)
+                        return sent(lost=True)
                     ch, got = self.reattach(where, session, min(end, time.monotonic() + BACK_S))
                     if ch is None:
                         return {"session": session, "answer": None, "lost": True, "said_so_far": cut(said),
@@ -507,12 +524,16 @@ class Mesh:
                                                    "shows how far it got."}
                         if chat["next"] or not working:  # (its turn ended while its host was out of reach)
                             return {"session": session, "answer": cut([chat["answer"]]), "error": False}
+                        if asks and (tool := asked_tool(got.get("asks"))) is not None:  # (asking at it already)
+                            return {"session": session, "answer": None, "asking": tool,
+                                    "said_so_far": cut([chat["said"]])}
                         skip, said = 0, []
                     elif stopped and text is not None:  # (its host stopped before its claude had it: sent again)
                         req, skip, said = again or said_to(session, text, self.me, self.meta, self.agent), 0, []
                         ch.send(req)
                     else:  # (not written yet: the turn it's at is another's, or it's next)
-                        skip, said = (1 if working else 0), []
+                        skip, said = (skip_first if skip_first is not None else 1 if working else 0), []
+                    skip_first = None
                 ch.sock.settimeout(wire.SILENT_S)
                 for msg in ch:
                     if time.monotonic() > end:
@@ -524,11 +545,13 @@ class Mesh:
                             raise ValueError(wire.said(msg) or "the host didn't take it")
                         req = None
                         if not wait:
-                            return {"session": session, "sent": True}
+                            return sent()
                         continue
                     if msg.get("op") != "claude" or msg.get("session") != session:
                         continue
                     m = msg.get("msg") or {}
+                    if asks and not skip and (tool := asked_tool([m])) is not None:
+                        return {"session": session, "answer": None, "asking": tool, "said_so_far": cut(said)}
                     if m.get("type") == "assistant":
                         said += [b.get("text") for b in (m.get("message") or {}).get("content") or []
                                  if isinstance(b, dict) and b.get("type") == "text" and b.get("text")]
@@ -569,24 +592,29 @@ class Mesh:
                 return None, "lost the connection to its host, and it didn't come back in time"
             time.sleep(AGAIN_S)
 
-    def waiting(self, host, session, kind, text, offset, end, done=False, title=None):
+    def waiting(self, host, session, kind, text, offset, end, done=False, title=None, notify=False, key=None,
+                skip=None):
         """This chat's host told what its agent waits on (waits_on: session, on host, None for that one), or that it's
         done: kept there, so if it restarts meanwhile, which stops this, the answer's sent to this chat once there's
-        one. Told: True."""
+        one. notify: one it doesn't wait on, which its host follows at once, and sends this chat as a message from it
+        (key: its own, among others on that chat; skip: the turns before it as it was sent). Told: True."""
         if not self.me:
             return False
         try:
             self.request(self.local, {"op": "waits_on", "session": self.me, "done": done, "on": {
                 "host": host, "session": session, "kind": kind, "text": text, "offset": offset,
-                **({"title": title} if title is not None else {}), "until": time.time() + end - time.monotonic()}},
+                **({"title": title} if title is not None else {}), **({"notify": True} if notify else {}),
+                **({"key": key} if key else {}), **({"skip": skip} if skip is not None else {}),
+                "until": time.time() + end - time.monotonic()}},
                 timeout=10)
             return True
         except (OSError, ValueError):  # (a host before waits_on keeps none: a restart of it ends the wait)
             return False
 
-    def follow(self, wait):
+    def follow(self, wait, asks=False):
         """What a wait (waits_on's) that its chat's host restarted in would have given, once there's an answer (by
-        its end, until): for that host, started again."""
+        its end, until): for that host, started again; or, a notify one's, followed for it from the start (asks:
+        till a permission it waits on, too)."""
         where = {"via": "mesh", "host": wait["host"], **self.relay} if wait.get("host") else self.local
         named, left = self.named(where), float(wait.get("until") or 0) - time.time()
         if left <= 0:
@@ -595,7 +623,8 @@ class Mesh:
                                "since."}
         return {**self._answer(None, where, wait["session"], True, left, text=wait.get("text"), kind=wait.get("kind"),
                                offset=int(wait.get("offset") or 0), end=time.monotonic() + left,
-                               title=wait.get("title")), **named}
+                               title=wait.get("title"), asks=asks,
+                               skip_first=wait.get("skip"), kept=bool(wait.get("notify"))), **named}
 
     def start_session(self, a):
         """A chat started on a host with the task, attached to as it starts (nothing it says missed), its answer
@@ -612,6 +641,7 @@ class Mesh:
         if a.get("account") is not None:
             params["account"] = a["account"]
         where, wait, timeout_s = self.where(a.get("host")), a.get("wait", True), a.get("timeout_s") or WAIT_S
+        notify = a.get("notify", True) is not False
         if self.me:
             params["spawned_by"] = params["as"] = self.me  # (its task's from this chat: its host says so)
         elif self.meta:
@@ -628,8 +658,8 @@ class Mesh:
             if dropped:
                 if (sid := self._started(where, params["start_key"])) is not None:  # (taken before it went)
                     ch.close()
-                    return {**self._answer(None, where, sid, wait, timeout_s, text=a["prompt"], title=params["title"]),
-                            **named}
+                    return {**self._answer(None, where, sid, wait, timeout_s, text=a["prompt"], title=params["title"],
+                                           notify=notify), **named}
             try:
                 ch.sock.settimeout(60)
                 ch.send(params)
@@ -640,7 +670,7 @@ class Mesh:
             if r is not None and r.get("op") != "error":
                 ch.keep_alive()
                 return {**self._answer(ch, where, r["session"]["id"], wait, timeout_s, text=a["prompt"],
-                                       title=params["title"]), **named}
+                                       title=params["title"], notify=notify), **named}
             ch.close()
             if r is not None and "host process is stopping" not in (r.get("error") or ""):
                 raise ValueError(wire.said(r) or "the host didn't take it")
@@ -860,7 +890,8 @@ class Mesh:
             raise ValueError("that's this chat")
         named = self.named(where)
         return {**self.ask(where, s["id"], a["text"], a.get("wait", True), a.get("timeout_s") or WAIT_S,
-                           title=(s.get("bot") or {}).get("name") or s.get("title")), **named}
+                           title=(s.get("bot") or {}).get("name") or s.get("title"),
+                           notify=a.get("notify", True) is not False), **named}
 
 
 PROVIDERS = ("claude", "codex", "antigravity")  # (accounts.PROVIDERS: the providers a subscription is of)
@@ -912,6 +943,21 @@ def said_to(session, text, me=None, meta=False, agent=None):
             **({"as_meta": True} if meta else {}), **({"as_agent": agent} if agent and not me and not meta else {}),
             "msg": {
         "type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}}
+
+
+def unnotified(schemas):
+    """schemas as an agent outside the apps has them (baude-mcp's): no chat of its to send an answer to (notify)."""
+    return {n: (d.replace(NOTIFIED, ""), {k: v for k, v in props.items() if k != "notify"}, req)
+            for n, (d, props, req) in schemas.items()}
+
+
+def asked_tool(msgs):
+    """The tool a permission (or question) among msgs (control requests) asks its user for, or None."""
+    for m in msgs or ():
+        r = (m or {}).get("request") or {} if isinstance(m, dict) and m.get("type") == "control_request" else {}
+        if r.get("subtype") == "can_use_tool":
+            return str(r.get("tool_name") or "")
+    return None
 
 
 def told(wait, got):

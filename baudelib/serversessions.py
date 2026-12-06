@@ -14,7 +14,7 @@ import uuid
 
 from baudelib import (
     accounts, agentproxy, antigravity, atomicfile, autofix, chattools, claude, codex, emissiontools, errorbook, meshtools, models, multiplextools, notes, shared, transcripts, wire, wording,
-    deps, desktopchats, hostlogin, hostqueue, hostresume, toolnames, worktree,
+    deps, desktopchats, hostlogin, hostqueue, hostreports, hostresume, toolnames, worktree,
 )
 from baudelib.serverstate import (
     AGENT_TOOLS, CATALOGUE_LIMIT, CATALOGUE_WAIT_S, CHECK_SOCKET_S, CLAUDE_OPTIONS, COMMAND_TOOLS, CONTEXT_EVERY_S,
@@ -960,6 +960,7 @@ class ServerSessions:
                     self.account_after(s, FOLLOW_UP_WAIT if followed else 0)  # follow-ups sent at it answered first)
                 self.inbox.deliver_for(s)  # (an Inbox reply waiting on this chat, urgent first, before queued turns)
                 hostqueue.turn_over(self, s, proc)  # (what was queued at it, sent now: its host leads the queue)
+                hostreports.give(self, s)  # (what another chat's sent it meanwhile, if nothing's taken the turn)
 
     def took_queued(self, s):
         """(lock held) Messages sent at a session's turn (queued), its program taking them in as the turn goes on

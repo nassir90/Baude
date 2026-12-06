@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "Another chat's answer a session's agent waits on.",
+  "description": "Another chat's answer a session's agent waits on, or (notify) one it's to be sent as a message once it's there.",
   "properties": {
     "session": {
       "type": "string",
@@ -30,6 +30,18 @@
     "title": {
       "type": "string",
       "description": "The chat's title."
+    },
+    "key": {
+      "type": "string",
+      "description": "A notify one's own, among others on the same chat: each turn asked for followed apart."
+    },
+    "skip": {
+      "type": "integer",
+      "description": "A notify one's: the turns the chat had to end before it as it was sent (1: it was at one), for its host's first look at a chat that doesn't show it yet."
+    },
+    "notify": {
+      "type": "boolean",
+      "description": "Not waited on (start_session's or message_chat's wait false): its host follows it at once and sends the session its answer, what stopped it, or the permission it waits on, as a message from that chat between its turns."
     }
   },
   "required": ["session"],

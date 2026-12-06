@@ -25,7 +25,7 @@ import threading
 import time
 import uuid
 
-from baudelib import atomicfile, taskvars, wire, wording
+from baudelib import atomicfile, hostreports, taskvars, wire, wording
 
 RUNTIMES = tuple(wire.DEFS["Task"]["properties"]["runtime"]["enum"])
 KINDS = tuple(wire.DEFS["TaskTrigger"]["properties"]["kind"]["enum"])
@@ -680,7 +680,6 @@ class Tasks:
         self.waiting = {}  # (a Bot's session id: the ask sent it, waiting on its answer, or its turn's end)
         self.polled = {}  # ((sid, trigger id): when it was last looked at)
         self.turns = {}  # (a Bot's session id: held while one ask of it waits on its turn: one at a time)
-        self.notices = {}  # (a Bot's session id: {task id: its finished run's notice, till sent: deliver})
         self.tellers = set()  # (the chats a run started whose reports are being given their Bots: _tell)
         self.lists = taskvars.Lists(server)  # (what's here of each type a variable's of: its choices, its warnings)
         self.warned = {}  # ((a Bot's tasks' folder, a task's id): {a variable's name: its warning}, as last looked at)
@@ -1015,47 +1014,20 @@ class Tasks:
 
     def notify(self, sid, task, rid):
         """A finished run's Bot told (not an ask: nothing waited for, no turn held): kept as the Bot's one notice of the
-        task (a newer run's replaces it) till the Bot's idle, then sent by deliver."""
+        task (a newer run's replaces it) till the Bot's idle (hostreports)."""
+        srv = self.server
         with self.lock:
             st = self.stores.get(sid)
             if st is None or rid not in st.runs:
                 return
-            key = rid if task["id"] == INLINE else task["id"]  # (each inline run's its own notice)
-            self.notices.setdefault(sid, {})[key] = {"run": rid, "task": task["id"], "name": task["name"],
-                                                     "text": self.finished_text(st, task, rid)}
-        self.server.woken.set()
-        self.deliver()
-
-    def deliver(self):
-        """Each Bot's pending notices sent, one at a time, to a Bot that's idle with no ask of its tasks waiting on it
-        (the host's watch comes by again for the rest). One it can't take: said on its run, and let go of."""
-        srv = self.server
+            text = self.finished_text(st, task, rid)
         with srv.lock:
-            for sid in list(self.notices):
-                with self.lock:
-                    pending = self.notices.get(sid) or {}
-                s = srv.sessions.get(sid)
-                if not pending or s is None or s.deleting or s.meta.get("archived"):
-                    with self.lock:
-                        self.notices.pop(sid, None)
-                    continue
-                if s.busy or self.asking(sid):
-                    continue
-                with self.lock:
-                    n = pending.pop(next(iter(pending)))
-                    if not pending:
-                        self.notices.pop(sid, None)
-                try:
-                    srv.take_input(None, s, {"type": "user", "uuid": str(uuid.uuid4()),
-                                             "message": {"role": "user", "content": n["text"]}},
-                                   {"kind": "host", "name": wording.say("tasks.sender", name=n["name"]),
-                                    "host": srv.me["id"], "host_name": srv.me["name"], "session": sid,
-                                    "task": n["task"], "run": n["run"]})
-                except Exception as e:  # noqa: BLE001 (Elsewhere, or its agent not started)
-                    srv.log(f"telling {sid} a task finished: {e}")
-                    st = self.stores.get(sid)
-                    if st is not None and n["run"] in st.runs:
-                        st.log(n["run"], "status", str(e))
+            if (s := srv.sessions.get(sid)) is None:
+                return
+            hostreports.add(srv, s, text, {"kind": "host", "name": wording.say("tasks.sender", name=task["name"]),
+                                           "host": srv.me["id"], "host_name": srv.me["name"], "session": sid,
+                                           "task": task["id"], "run": rid},
+                            key=f"task:{rid if task['id'] == INLINE else task['id']}")  # (each inline run's its own)
 
     def _update(self, st, rid, **fields):
         with self.lock:
@@ -1652,7 +1624,7 @@ class Tasks:
         not stopping): schedules come due; branches pushed to, looked at on a thread of their own (block: on this
         one). When the next one's due (seconds from now), or None if there's none."""
         srv, now, soonest, looks = self.server, time.time(), None, []
-        self.deliver()
+        hostreports.deliver(srv)  # (each chat what's kept for it from another: its tasks' notices, answers)
         srv.inbox.deliver()  # (and each chat its asks' answers)
         if self.checked is None or time.monotonic() - self.checked >= taskvars.CHECK_S:
             self.checked = time.monotonic()
@@ -1698,7 +1670,9 @@ class Tasks:
             self.look(looks)
         elif looks:
             threading.Thread(target=self.look, args=(looks,), daemon=True, name="task-git").start()
-        if self.notices:  # (a Bot busy: looked at again soon)
+        with srv.lock:
+            kept = hostreports.waiting(srv)
+        if kept:  # (a chat busy: looked at again soon)
             soonest = 1.0 if soonest is None else min(soonest, 1.0)
         return soonest
 

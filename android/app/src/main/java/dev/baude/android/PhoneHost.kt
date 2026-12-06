@@ -704,7 +704,7 @@ object PhoneHost {
     /** What a head sends an agent: a message of yours (a turn, or taken after the one going on), an answer to what it
      * asked, or one of claude's control requests (initialize: what it runs; interrupt: its turn stopped; the rest, as
      * a host answers them for an agent that isn't running: nothing to change). */
-    private fun input(head: Head, s: PhoneSession, msg: JSONObject, sender: JSONObject? = null) {
+    private fun input(head: Head?, s: PhoneSession, msg: JSONObject, sender: JSONObject? = null) {
         when (msg.optString("type")) {
             "user" -> {
                 var message = msg.optJSONObject("message") ?: return
@@ -719,7 +719,7 @@ object PhoneHost {
                     else saw(s, null) // (its user wrote in it: what it last said has been seen)
                     if (s.busy) {
                         s.queued.put(JSONObject().put("message", message).put("uuid", uuid))
-                        s.queuedBy[uuid] = head
+                        if (head != null) s.queuedBy[uuid] = head
                         save(s)
                         return
                     }
@@ -740,7 +740,7 @@ object PhoneHost {
             "control_request" -> {
                 val rid = msg.optString("request_id")
                 val request = msg.optJSONObject("request") ?: JSONObject()
-                fun answer(response: JSONObject?, error: String? = null) = head.send(Msg.Claude(session = s.id,
+                fun answer(response: JSONObject?, error: String? = null) = head?.send(Msg.Claude(session = s.id,
                     msg = JSONObject().put("type", "control_response").put("response",
                         if (error != null) JSONObject().put("subtype", "error").put("request_id", rid).put("error", error)
                         else JSONObject().put("subtype", "success").put("request_id", rid).put("response", response))).json())
@@ -1286,6 +1286,13 @@ object PhoneHost {
         val name = PhoneLink.nameOf(origin)
         return cleanSender(JSONObject(said.toString()).put("host", origin)
             .put("host_name", if (name == origin.take(8)) said.optString("host_name") else name))
+    }
+
+    /** text given the agent sid as a message from sender, between its turns (one going: taken as it ends): the answer
+     * of a chat it messaged without waiting (PhoneTools' notify). */
+    fun report(sid: String, text: String, sender: JSONObject) {
+        val s = session(sid) ?: return
+        input(null, s, JSONObject().put("type", "user").put("message", textMessage(text)), cleanSender(sender))
     }
 
     /** One of this phone's agents as a message from it is from: a Bot by its name, else by its title. */

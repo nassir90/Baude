@@ -8,7 +8,8 @@
     "A held message sent with its ↑ (HeldTurn)",
     "Opening a chat whose host's sender store says a message is someone else's",
     "A message from a Bot, another chat or a host sent to the open chat: appears as its agent is given it, as theirs from the start (the host says who it's from with it), placed as a message of yours sent from elsewhere is (UserTurn), mid-turn included. The phone shows it in the same place",
-    "Auto-fix, the chat's host following the pull request of its branch (Git.panel's Auto-fix), sends what needs fixing on it: from \"Auto-fix\" (a host's kind of sender, by its name)"
+    "Auto-fix, the chat's host following the pull request of its branch (Git.panel's Auto-fix), sends what needs fixing on it: from \"Auto-fix\" (a host's kind of sender, by its name)",
+    "A chat or subagent this chat started or messaged without waiting (start_session's or message_chat's wait false) ends its turn: its answer, what stopped it, or the permission or question it waits on its user for, from it (a stopped or failed turn says so in the from line), sent between this chat's turns by this chat's own host, which follows it across the mesh and across restarts; once per turn end, and not at all with notify false"
   ],
   "code": [
     "chatparts.py:SenderTurn",
@@ -19,12 +20,15 @@
     "baudelib/autofix.py:send",
     "windowdrafts.py:WindowDrafts.open_sender",
     "baudelib/wire.py:sender_about",
-    "baudelib/tasks.py:asked_head"
+    "baudelib/tasks.py:asked_head",
+    "baudelib/hostreports.py:give",
+    "baudelib/serverrun.py:ServerRunning.answer_wait"
   ],
   "copy": [
     "senders",
     "common",
-    "chat_turns"
+    "chat_turns",
+    "held_answer"
   ],
   "parts": [
     {
@@ -228,6 +232,17 @@
         {
           "session": "b3845b21-55ac-4aab-a769-fb8517403c51",
           "message": "31423098-8f2b-428f-aa29-cd83b2005272"
+        }
+      ]
+    },
+    {
+      "said": "it seems you dont always get child responses",
+      "rule": "Every app's host sends a chat the answer of a chat it started or messaged without waiting, as a message from that chat once its turn ends (or what stopped it, or the permission it waits on), so its agent never has to poll for it; an agent can opt out per call",
+      "decided": "2026-12-06",
+      "source": [
+        {
+          "session": "f26ac109-8d52-42f9-9b61-d79283e9898d",
+          "message": "cf2e4cee-04e0-41e7-833a-9f21acdfb72f"
         }
       ]
     }

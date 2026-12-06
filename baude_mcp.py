@@ -55,7 +55,7 @@ NOTEBOOK_TOOLS = {
     "withdraw_edit": ("Take back an edit that's waiting.",
                       {"host": HOST, "notebook": NOTEBOOK, "id": {"type": "string"}}, ["notebook", "id"]),
 }
-SCHEMAS = {**meshtools.SCHEMAS, **NOTEBOOK_TOOLS}
+SCHEMAS = {**meshtools.unnotified(meshtools.SCHEMAS), **NOTEBOOK_TOOLS}
 
 
 def edit_said(e):

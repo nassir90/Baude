@@ -98,6 +98,7 @@ pub(crate) struct Server {
     pub next: u64,
     pub checkout: PathBuf,
     pub models: Value,
+    pub inbox: crate::inbox::Inbox,
     pub updated: BTreeMap<String, Instant>,
     shutdown: Option<oneshot::Sender<()>>,
     idle: Duration,
@@ -332,8 +333,15 @@ impl Server {
             return;
         }
         self.expire_drafts();
-        self.dirty |= sessions::resolve_asks(&mut self.sessions);
+        let mut closed = Vec::new();
+        self.dirty |= sessions::resolve_asks(&mut self.sessions, &mut closed);
+        for (sid, rid) in closed {
+            crate::inbox::question_closed(self, &sid, &rid, false);
+        }
         sessions::rename_overdue(self);
+        if self.inbox.woken || crate::inbox::due(self) {
+            crate::inbox::deliver(self);
+        }
         if self.restart_requested && self.restart_holds.is_empty() && self.blockers().is_empty() {
             self.halt(true);
             return;
@@ -649,10 +657,17 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
                 Dispatch::Continue
             };
         }
+        _ if crate::inbox::OPS.contains(&op) || op == "draft_save" && !msg["ask"].is_null() => {
+            crate::inbox::op(host, &mut server, conn, &msg)
+        }
         _ => sessions::handle(&mut server, conn, &msg),
     };
     if let Some(result) = result {
         server.send(conn, result);
+    }
+    if server.inbox.woken {
+        // (an Inbox answer to tell its chat: at once, as Python's woken watch does)
+        crate::inbox::deliver(&mut server);
     }
     Dispatch::Continue
 }
@@ -825,11 +840,14 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .join("mesh-endpoints.json");
+    let sessions = load_sessions(&options.state);
+    let inbox = crate::inbox::Inbox::load(&options.state, &sessions);
     let local = Arc::new(Mutex::new(Server {
         health: crate::health::Health::start(&options.state, &[]),
         mesh: Mesh::load(&options.state)?,
         access: Access::load(&options.state),
-        sessions: load_sessions(&options.state),
+        sessions,
+        inbox,
         checkout,
         dir: options.state.clone(),
         identity,

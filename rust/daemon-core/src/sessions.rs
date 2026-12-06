@@ -93,6 +93,12 @@ pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Valu
     if !deleted {
         server.sessions.insert(sid.to_owned(), session);
     }
+    let op_done = result.as_ref().map(|r| r["op"].clone());
+    if op_done == Some(json!("archived")) {
+        crate::inbox::chat_gone(server, sid, false);
+    } else if op_done == Some(json!("deleted")) {
+        crate::inbox::chat_gone(server, sid, true);
+    }
     result
 }
 
@@ -134,7 +140,7 @@ pub(crate) fn program(model: &Value) -> &'static str {
     }
 }
 
-fn can_run(server: &Server, model: &Value) -> bool {
+pub(crate) fn can_run(server: &Server, model: &Value) -> bool {
     match program(model) {
         "claude" => agent::claude().is_some(),
         "codex" => agent::executable(Path::new("codex")).is_some(),
@@ -143,6 +149,37 @@ fn can_run(server: &Server, model: &Value) -> bool {
             .as_array()
             .is_some_and(|models| models.iter().any(|m| m["value"] == *model)),
     }
+}
+
+/// Whether a model's program takes a message mid-turn (Python's PROGRAMS' steers).
+pub(crate) fn steers(model: &Value) -> bool {
+    program(model) != "apple"
+}
+
+fn failure_said(issue: Failure) -> String {
+    match issue {
+        Failure::Value(detail) => detail,
+        Failure::Io(issue) => os_text(&issue, None),
+        Failure::Reply(value) => value["error"].as_str().unwrap_or_default().to_owned(),
+    }
+}
+
+/// What the host itself gives a chat (Python's take_input with no connection): value, from sender.
+pub(crate) fn take_input(server: &mut Server, sid: &str, value: Value, sender: Value) -> Result<(), String> {
+    let Some(mut session) = server.sessions.remove(sid) else {
+        return Err(format!("no session {sid}"));
+    };
+    let sender = crate::mesh::clean_sender(&sender);
+    let result = input(server, 0, &json!({"_sender": sender}), &mut session, value, false);
+    server.sessions.insert(sid.to_owned(), session);
+    result.map_err(failure_said)
+}
+
+/// A session the host starts itself (an Inbox ask's model's): Err with what Python's thread would say of its failure.
+pub(crate) fn start_from_host(server: &mut Server, msg: &Value) -> Result<Value, String> {
+    start(server, 0, msg).map_err(|issue| match failure(msg, issue) {
+        answer => answer["error"].as_str().unwrap_or_default().to_owned(),
+    })
 }
 
 fn model_unavailable(server: &Server, model: &Value) -> Failure {
@@ -946,58 +983,21 @@ fn save_draft(
     msg: &Value,
     session: &mut Session,
 ) -> Result<Value, Failure> {
-    let Some(text) = msg["text"]
-        .as_str()
-        .filter(|s| s.chars().count() <= constants::DRAFT_CHARS_MAX as usize)
-    else {
-        return Ok(reply(
-            msg,
-            "error",
-            json!({"code":"invalid_data_type","error":"invalid data type"}),
-        ));
-    };
     let sid = session.session_id().to_owned();
-    let draft = &session.meta["composer"];
-    let sent = msg["sent"].as_str();
-    if sent.is_some() && msg["sent"] == draft["sent"] {
-        return Ok(reply(
-            msg,
-            "draft_saved",
-            json!({"session":sid,"draft":draft}),
-        ));
-    }
-    let epoch = draft["epoch"].as_i64().unwrap_or(0);
-    let Some(asked) = msg["epoch"].as_i64().filter(|&asked| asked >= epoch) else {
-        return Ok(reply(
-            msg,
-            "error",
-            json!({"session":sid,"code":"stale_draft","error":"written before the last send",
-            "draft":if draft.is_object() {draft.clone()} else {json!({})}}),
-        ));
-    };
-    let value = json!({
-        "text":if sent.is_some() { "" } else { text },
-        "rev":draft["rev"].as_i64().unwrap_or(0).saturating_add(1),
-        "epoch":asked.max(epoch).saturating_add(i64::from(sent.is_some())),
-        "sent":sent.filter(|s|!s.is_empty()).or_else(|| draft["sent"].as_str()),
-        "head":msg["head"].as_str().map(|s|shorten(s,64)),
-        "at":now(),
-    });
-    session.meta["composer"] = value.clone();
-    session.save(&server.dir)?;
-    for &viewer in session.viewers.keys() {
-        if viewer != conn && server.allowed(viewer, "manage_write", Some(session)) {
-            server.send(
-                viewer,
-                json!({"op":"draft_changed","session":sid,"draft":value}),
-            );
+    let (kind, fields, draft) = crate::drafts::save(&session.meta["composer"], msg);
+    if let Some(draft) = draft {
+        session.meta["composer"] = draft.clone();
+        session.save(&server.dir)?;
+        for &viewer in session.viewers.keys() {
+            if viewer != conn && server.allowed(viewer, "manage_write", Some(session)) {
+                server.send(
+                    viewer,
+                    json!({"op":"draft_changed","session":sid,"draft":draft}),
+                );
+            }
         }
     }
-    Ok(reply(
-        msg,
-        "draft_saved",
-        json!({"session":sid,"draft":value}),
-    ))
+    Ok(reply(msg, kind, crate::drafts::keyed("session", &sid, fields)))
 }
 
 fn read_file(server: &Server, conn: u64, msg: &Value) -> Value {
@@ -1242,7 +1242,9 @@ fn input(
                 };
                 value["response"]["response"]["updatedInput"] = held["request"]["input"].clone();
             }
-            session.asks.remove(&rid);
+            if session.asks.remove(&rid).is_some_and(|held| held["request"]["tool_name"] == "AskUserQuestion") {
+                crate::inbox::question_closed(server, &sid, &rid, true);
+            }
             session.ask_due.remove(&rid);
             if let Some(proc) = &session.process {
                 proc.send(value);
@@ -1448,6 +1450,11 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     proc.send(control(rid, json!({"behavior":"allow","updatedInput":request.get("input").cloned().unwrap_or_else(|| json!({}))})));
                 } else if let Some(rid) = rid.as_str() {
                     session.asks.insert(rid.to_owned(), msg.clone());
+                    if request["tool_name"] == "AskUserQuestion" {
+                        // (its questions in the Inbox too)
+                        let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
+                        crate::inbox::question(server, &session, rid, &input);
+                    }
                     if let Some(wait) = ask_timeout(&session) {
                         session
                             .ask_due
@@ -1500,10 +1507,15 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 {
                     session.busy = true;
                 }
+                if kind == "assistant" && msg["parent_tool_use_id"].is_null() {
+                    let began = session.meta["said"].as_f64();
+                    crate::inbox::delivered(server, &sid, None, began);
+                }
                 server.dirty |= session.track.follow(&msg);
                 if kind == "result" {
                     session.busy = false;
-                    session.asks.clear();
+                    crate::inbox::turn_over(server, &session, &msg);
+                    asks_gone(server, &mut session);
                     session.ask_due.clear();
                     session.meta["said"] = json!(now());
                     session.meta.as_object_mut().unwrap().shift_remove("cut");
@@ -1587,8 +1599,8 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     None,
                 );
             }
-            session.asks.clear();
-            session.ask_due.clear();
+            asks_gone(server, &mut session);
+            crate::inbox::agent_gone(server, &session);
             let error = format!(
                 "claude exited ({})",
                 code.map_or_else(|| "None".to_owned(), |code| code.to_string())
@@ -1625,6 +1637,10 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
         None
     };
     server.sessions.insert(sid, session);
+    if server.inbox.woken {
+        // (an Inbox answer waiting on this chat, now its turn's over)
+        crate::inbox::deliver(server);
+    }
     if let Some((conn, request)) = pending {
         // A delete accepted earlier remains authorized when the requesting head disconnects.
         if let Some(answer) = handle(server, conn, &request) {
@@ -2054,10 +2070,25 @@ fn ask_timeout(session: &Session) -> Option<Duration> {
         .filter(|wait| !wait.is_zero() && *wait < Duration::from_secs(31_536_000))
 }
 
-pub(crate) fn resolve_asks(sessions: &mut BTreeMap<String, Session>) -> bool {
+/// What a session's agent asked and wasn't answered, gone with its turn or itself: its questions' asks in the Inbox
+/// stopped too (Python's asks_gone).
+fn asks_gone(server: &mut Server, session: &mut Session) {
+    let sid = session.session_id().to_owned();
+    for (rid, held) in std::mem::take(&mut session.asks) {
+        if held["request"]["tool_name"] == "AskUserQuestion" {
+            crate::inbox::question_closed(server, &sid, &rid, false);
+        }
+    }
+    session.ask_due.clear();
+}
+
+/// Asks nobody answered in time, answered as the session's ask_default says; (session, request) of its questions'
+/// ones put in closed.
+pub(crate) fn resolve_asks(sessions: &mut BTreeMap<String, Session>, closed: &mut Vec<(String, String)>) -> bool {
     let now = Instant::now();
     let mut changed = false;
     for session in sessions.values_mut() {
+        let sid = session.session_id().to_owned();
         let Some(wait) = ask_timeout(session) else {
             continue;
         };
@@ -2078,6 +2109,9 @@ pub(crate) fn resolve_asks(sessions: &mut BTreeMap<String, Session>) -> bool {
                 return true;
             }
             if let Some(ask) = session.asks.remove(rid) {
+                if ask["request"]["tool_name"] == "AskUserQuestion" {
+                    closed.push((sid.clone(), rid.clone()));
+                }
                 let input = ask["request"].get("input").cloned().unwrap_or_else(|| json!({}));
                 proc.send(control(&json!(rid), if allow { json!({"behavior":"allow","updatedInput":input}) }
                     else { json!({"behavior":"deny","message":format!("Nobody answered within {} s.",wait.as_secs_f64())}) }));

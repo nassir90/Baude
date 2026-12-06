@@ -1211,9 +1211,9 @@ fn save_feedback(shell: &Rc<Shell>, dialog: &adw::Dialog, save: &gtk::Button, sa
     let mut context = vec![];
     if let Some(item) = shell.view.borrow().selected_chat.clone() {
         let title = shell.network.read(|app| {
-            app.hosts.remotes.get(&item.host).and_then(|r| r.chats.iter().find(|c| c.id == item.id)).map(|s| client_core::desktop::session_title(s).to_owned())
+            app.hosts.remotes.get(&item.host).and_then(|r| r.chats.iter().find(|c| c.id == item.id)).and_then(|s| s.title.clone())
         });
-        context.push(format!("- session: {} ({})", item.id, title.unwrap_or_default()));
+        context.push(format!("- session: {} ({})", item.id, title.flatten().unwrap_or_default()));
     }
     context.push(say("report.folder_line", &[("folder", shell.cwd.borrow().display().to_string().into())]));
     context.push(format!("- app: {}", std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()));

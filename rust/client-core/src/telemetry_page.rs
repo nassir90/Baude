@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::{copy::{has, say}, desktop::fmt_tokens, when};
+use crate::{chat::fmt_tokens, copy::{has, say}, when};
 
 pub const REFRESH_S: u64 = 5;
 pub const PROFILE_S: u64 = 30;

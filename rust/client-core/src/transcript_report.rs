@@ -76,12 +76,12 @@ fn compact_text(meta: &Value) -> String {
             say(
                 "compaction.tokens_before_after",
                 &[
-                    ("pre", crate::desktop::fmt_tokens(pre).into()),
-                    ("post", crate::desktop::fmt_tokens(post).into()),
+                    ("pre", crate::chat::fmt_tokens(pre).into()),
+                    ("post", crate::chat::fmt_tokens(post).into()),
                 ],
             )
         } else {
-            crate::desktop::fmt_tokens(pre)
+            crate::chat::fmt_tokens(pre)
         });
     }
     parts.join(" · ")

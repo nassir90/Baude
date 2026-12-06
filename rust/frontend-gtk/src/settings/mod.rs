@@ -28,6 +28,15 @@ use serde_json::{Value, json};
 use crate::app::Shell;
 
 pub use hosts_filter::HostsFilter;
+pub use subscriptions::limit_grid;
+
+/// The accent drawn now: the one picked, else the system's.
+pub fn accent_now() -> [f32; 3] {
+    client_core::state::Settings::load_default()
+        .ok()
+        .and_then(|s| s.accent().and_then(prefs::accent_rgb))
+        .unwrap_or_else(system_accent)
+}
 
 /// Settings opened over the window, on page ("subscriptions", "dependencies", "telemetry", "access"), or General.
 /// The key again while it's open leaves it.
@@ -411,16 +420,24 @@ fn launcher_row() -> adw::SwitchRow {
         let accent = client_core::state::Settings::load_default()
             .ok()
             .and_then(|s| s.accent().map(str::to_owned));
-        let done = if on {
-            app_list::install_all(accent.as_deref()).map(|_| ())
+        // (as the Python app says it: windowdrafts.on_launcher_toggled)
+        let said = if on {
+            match app_list::install_all(accent.as_deref()) {
+                Ok(paths) => format!(
+                    "added to {}: {}",
+                    app_list::place(),
+                    paths.first().map(|p| p.display().to_string()).unwrap_or_default()
+                ),
+                Err(error) => format!("launcher: {error}"),
+            }
         } else {
-            app_list::uninstall_all().map(|_| ())
+            match app_list::uninstall_all() {
+                Ok(gone) if !gone.is_empty() => format!("removed from {}", app_list::place()),
+                Ok(_) => "launcher was not installed".to_owned(),
+                Err(error) => format!("launcher: {error}"),
+            }
         };
-        if let Err(error) = done {
-            crate::dialogs::toast(row, &error.to_string());
-        } else if on {
-            crate::dialogs::toast(row, &say("install.added", &[("where", app_list::place().into())]));
-        }
+        crate::dialogs::toast(row, &said);
     });
     row
 }
@@ -464,10 +481,6 @@ fn meta_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title(say("meta_settings.title", &[]))
         .build();
-    let offered = || -> Vec<MetaModel> {
-        Vec::new()
-    };
-    let _ = offered;
     // Model: a picker button with the family icon and name, its popover a searchable palette.
     let model_row = adw::ActionRow::builder().title(say("common.model", &[])).build();
     let face_icon = gtk::Image::builder().pixel_size(16).build();
@@ -637,7 +650,7 @@ fn model_palette(shell: &Rc<Shell>, models: &[MetaModel], picked: Option<&str>) 
     for m in models {
         let fam = client_core::models::family(&m.value, &m.label)
             .map(prefs::accent_label)
-            .unwrap_or_else(|| say("model_picker.other", &[]));
+            .unwrap_or_else(|| say("common.other", &[]));
         match families.iter_mut().find(|(f, _)| *f == fam) {
             Some((_, list)) => list.push(m),
             None => {

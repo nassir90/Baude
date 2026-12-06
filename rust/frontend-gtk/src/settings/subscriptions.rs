@@ -1149,7 +1149,7 @@ pub struct SignInView {
     again_button: gtk::Button,
     device: gtk::Button,
     state: RefCell<SignInCard>,
-    running: RefCell<Option<Rc<tokio::sync::Mutex<SignIn>>>>,
+    running: RefCell<Option<std::sync::Arc<tokio::sync::Mutex<SignIn>>>>,
     inputs: RefCell<Vec<gtk::Widget>>,
     msg: RefCell<Option<(Value, bool, &'static str)>>,
     pub again: RefCell<Option<Box<dyn Fn()>>>,
@@ -1359,7 +1359,7 @@ impl SignInView {
             let started = tokio::spawn(SignIn::start(address, msg, tx)).await;
             let Some(view) = weak.upgrade() else { return };
             match started {
-                Ok(Ok(sign_in)) => *view.running.borrow_mut() = Some(Rc::new(tokio::sync::Mutex::new(sign_in))),
+                Ok(Ok(sign_in)) => *view.running.borrow_mut() = Some(std::sync::Arc::new(tokio::sync::Mutex::new(sign_in))),
                 Ok(Err(error)) => {
                     view.ended(&host_ask::error(error));
                     return;
@@ -1508,7 +1508,7 @@ impl SignInView {
         }
     }
 
-    fn sign_in(&self) -> Option<Rc<tokio::sync::Mutex<SignIn>>> {
+    fn sign_in(&self) -> Option<std::sync::Arc<tokio::sync::Mutex<SignIn>>> {
         self.running.borrow().clone()
     }
 

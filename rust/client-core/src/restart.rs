@@ -217,3 +217,59 @@ pub fn exec_self(args: &[String]) -> std::io::Error {
         }
     }
 }
+
+/// ☰ → Quit Baude's last step: every Emission running here asked to quit (Baude's own socket left alone).
+#[cfg(unix)]
+pub fn quit_emissions() {
+    use std::io::Write;
+    use sha1::{Digest, Sha1};
+    let Ok(runtime) = crate::connection::runtime_dir() else { return };
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"))
+        .join("baude/emission");
+    let home: String = Sha1::digest(format!("{}\0home", data.display()).as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()[..20]
+        .to_owned()
+        + ".sock";
+    let Ok(entries) = std::fs::read_dir(runtime.join("emission")) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".sock") || name == home {
+            continue;
+        }
+        if let Ok(mut s) = std::os::unix::net::UnixStream::connect(entry.path()) {
+            let _ = s.set_write_timeout(Some(std::time::Duration::from_secs(3)));
+            let _ = s.write_all(b"{\"op\": \"quit\"}\n");
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub fn quit_emissions() {}
+
+/// Quit's ask of this machine's host: stop once idle, or now (confirmed).
+pub fn quit_msg(confirmed: bool) -> Value {
+    if confirmed {
+        json!({"op": "quit"})
+    } else {
+        json!({"op": "quit", "if_idle": true})
+    }
+}
+
+/// What a busy answer to quit says it would stop.
+pub fn quit_blockers(reply: &Value, this_machine: &str) -> Vec<String> {
+    let said: Vec<String> = reply["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| format!("{this_machine}'s host process: {}", c["what"].as_str().unwrap_or("a command")))
+        .collect();
+    if said.is_empty() {
+        vec![format!("{this_machine}'s host process")]
+    } else {
+        said
+    }
+}

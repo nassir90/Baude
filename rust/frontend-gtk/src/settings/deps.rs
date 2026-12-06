@@ -312,8 +312,8 @@ impl Deciders {
             f
         };
         {
-            let (ask, name, url) = (Rc::clone(&ask), name.clone(), url.clone());
-            let add = move || ask(deps_page::decider_add(name.text().trim(), url.text().trim()));
+            let (ask, name, url, url2) = (Rc::clone(&ask), name.clone(), url.clone(), url.clone());
+            let add = move || ask(deps_page::decider_add(name.text().trim(), url2.text().trim()));
             let add = Rc::new(add);
             let a = Rc::clone(&add);
             adding.connect_activated(move |_| a());

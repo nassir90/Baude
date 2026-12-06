@@ -257,16 +257,8 @@ impl Shell {
             ))
             .active(launch.panel)
             .build();
-        let menu = gio::Menu::new();
-        let look = gio::Menu::new();
-        look.append(Some("Open theme package…"), Some("win.theme"));
-        look.append(Some("Default theme"), Some("win.default-theme"));
-        menu.append_section(None, &look);
-        let scheme = gio::Menu::new();
-        scheme.append(Some("Light"), Some("win.scheme::light"));
-        scheme.append(Some("Dark"), Some("win.scheme::dark"));
-        scheme.append(Some("Follow system"), Some("win.scheme::system"));
-        menu.append_section(None, &scheme);
+        // (☰, in sections as the Python app's: main_menu)
+        let menu = crate::main_menu::model();
         let menu_btn = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .menu_model(&menu)
@@ -487,6 +479,7 @@ impl Shell {
             glib::Propagation::Stop
         });
         shell.window.add_controller(keys);
+        crate::dialogs::install(&shell);
         shell.refresh();
         Ok(shell)
     }

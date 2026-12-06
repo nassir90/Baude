@@ -30,7 +30,7 @@ impl HostsFilter {
             setting,
             shell: Rc::downgrade(shell),
         });
-        let changed = Rc::new(changed);
+        let changed: Rc<dyn Fn()> = Rc::new(changed);
         let popover = gtk::Popover::builder().css_classes(["model-palette"]).build();
         filter.button.set_popover(Some(&popover));
         let weak = Rc::downgrade(&filter);

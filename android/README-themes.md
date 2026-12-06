@@ -183,6 +183,11 @@ kind of slot behaviour, if a theme needs logic the data can't say.
   the frame.
 - `accent`: the accent of what's drawn on its cards (Christmas's red if none); `fonts.titleScale`: how much bigger
   titles are in the title font than the app's (1.18 if none).
+- `scrollbars` (the desktop's): `"classic"` puts every scrollbar beside what it scrolls, always shown (GTK's
+  `gtk-overlay-scrolling` off), for the theme.css to bevel, as IceWM's are; else GTK's thin overlaid ones.
+- A skin with neither `surfaces` nor `cards` is of the desktop window's chrome only (`scrollbars`, say): the
+  sidebar, the Inbox and the side panel aren't dressed, the theme.css draws them (IceWM's skin is
+  `{"scrollbars": "classic"}`).
 - `address` and `tabs` (the desktop's): Emission's address bar and the tabs of Emission's and Multiplex's windows on
   3-slice art: `art` (a picture at 1x; `art2x` at 2x) whose left and right `slice` (pixels at 1x) are its ends,
   drawn as they are, and whose middle repeats to the widget's width; `middle` (`middle2x`) is that middle's opaque
@@ -242,5 +247,9 @@ The package is unpacked once into `$XDG_CACHE_HOME/baude/theme-packages/<sha256>
   side panel's pages as the `shelf`'s presents, Emission's address bar and Emission's and Multiplex's tabs on the
   `address` and `tabs` art. One CSS provider over the theme's colours; the few small pictures it
   needs (stamps, labels) are drawn into the package's cache folder.
+- **Fonts**: every font in the package's `fonts/` is given to Pango as it's drawn, so its theme.css can name the
+  family (`font-family: "DejaVu Sans"`) on a machine that doesn't have it.
+- **Terminals**: Multiplex's (and the Terminal's) colours are the theme's window colours, or the theme.css's own
+  `@define-color terminal_bg_color` and `terminal_fg_color` if it names them.
 - **Off**: with no package picked, or one without a scene, none of it's loaded: no GLArea, no GL, no ticks, none of
   these modules imported. Picking another theme deletes every GL object the scene made.

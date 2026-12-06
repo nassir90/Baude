@@ -5,7 +5,11 @@ mod app;
 #[cfg(feature = "gtk")]
 mod chat;
 #[cfg(feature = "gtk")]
+mod sidebar;
+#[cfg(feature = "gtk")]
 mod style;
+#[cfg(feature = "gtk")]
+mod widgets;
 
 #[cfg(feature = "gtk")]
 fn main() -> std::process::ExitCode {

@@ -3,52 +3,10 @@ use std::fmt::Write as _;
 use client_core::desktop::ChatPart;
 use gtk::prelude::*;
 use gtk4 as gtk;
+
+use crate::widgets::*;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
-
-pub fn column(spacing: i32) -> gtk::Box {
-    gtk::Box::new(gtk::Orientation::Vertical, spacing)
-}
-
-pub fn label(text: &str) -> gtk::Label {
-    gtk::Label::builder().label(text).xalign(0.0).build()
-}
-
-pub fn line(text: &str) -> gtk::Label {
-    let label = label(text);
-    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    label
-}
-
-pub fn paragraph(text: &str) -> gtk::Label {
-    let label = label(text);
-    label.set_wrap(true);
-    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    label.set_selectable(true);
-    label.set_focusable(false);
-    label
-}
-
-pub fn margins(widget: &impl IsA<gtk::Widget>, horizontal: i32, vertical: i32) {
-    widget.set_margin_start(horizontal);
-    widget.set_margin_end(horizontal);
-    widget.set_margin_top(vertical);
-    widget.set_margin_bottom(vertical);
-}
-
-pub fn clear(parent: &gtk::Box) {
-    while let Some(child) = parent.first_child() {
-        parent.remove(&child);
-    }
-}
-
-pub fn icon(name: &str, tip: &str) -> gtk::Button {
-    gtk::Button::builder()
-        .icon_name(name)
-        .tooltip_text(tip)
-        .css_classes(["flat"])
-        .build()
-}
 
 pub fn render(part: &ChatPart) -> gtk::Widget {
     match part {
@@ -100,7 +58,10 @@ pub fn markdown(source: &str) -> gtk::Box {
                 if numbers.is_empty() {
                     flush(&container, &mut markup);
                 }
-                language = kind.into_fenced().unwrap_or_default().into_string();
+                language = match kind {
+                    pulldown_cmark::CodeBlockKind::Fenced(lang) => lang.into_string(),
+                    pulldown_cmark::CodeBlockKind::Indented => String::new(),
+                };
                 code = Some(String::new());
             }
             Event::End(TagEnd::CodeBlock) => {
@@ -154,32 +115,41 @@ pub fn markdown(source: &str) -> gtk::Box {
     container
 }
 
-fn code_block(language: &str, code: &str) -> gtk::Box {
-    let card = column(2);
-    card.add_css_class("codeblock");
-    let header = gtk::Box::new(gtk::Orientation::Horizontal, 3);
-    header.add_css_class("code-head");
-    let lang = line(language);
-    lang.add_css_class("dim-label");
-    lang.set_hexpand(true);
-    header.append(&lang);
-    let copy = icon("edit-copy-symbolic", "Copy code");
-    let clipboard = code.trim_end_matches('\n').to_owned();
-    copy.connect_clicked(move |button| button.clipboard().set_text(&clipboard));
-    copy.add_css_class("code-copy");
-    header.append(&copy);
-    card.append(&header);
-    let body = paragraph(code.trim_end_matches('\n'));
-    body.add_css_class("mono");
-    margins(&body, 10, 7);
+/// A block of code: its text in a scroller at most 420px tall, its language and Copy over its top right corner
+/// (markdownview.CodeBlock).
+pub fn code_block(language: &str, code: &str) -> gtk::Overlay {
+    let code = code.trim_end_matches('\n').to_owned();
+    let text = gtk::Label::builder()
+        .label(&code)
+        .xalign(0.0)
+        .yalign(0.0)
+        .selectable(true)
+        .css_classes(["mono"])
+        .build();
     let scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&text)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
         .propagate_natural_height(true)
         .max_content_height(420)
-        .child(&body)
+        .css_classes(["code-scroll"])
         .build();
-    card.append(&scroll);
-    card
+    let block = gtk::Overlay::builder().child(&scroll).css_classes(["codeblock"]).build();
+    let corner = gtk::Box::builder()
+        .spacing(4)
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::Start)
+        .css_classes(["code-corner"])
+        .build();
+    if !language.is_empty() {
+        corner.append(&gtk::Label::builder().label(language).css_classes(["code-lang"]).build());
+    }
+    let copy = icon_button("edit-copy-symbolic", "Copy");
+    copy.add_css_class("code-copy");
+    copy.connect_clicked(move |button| button.clipboard().set_text(&code));
+    corner.append(&copy);
+    block.add_overlay(&corner);
+    block
 }
 
 fn tool_card(name: &str, input: &Value, output: Option<&str>, failed: bool) -> gtk::Box {
@@ -213,7 +183,8 @@ fn tool_card(name: &str, input: &Value, output: Option<&str>, failed: bool) -> g
     });
     let summary = ["description", "file_path", "pattern", "command", "query"]
         .into_iter().find_map(|key| input[key].as_str()).unwrap_or("");
-    let summary = line(summary);
+    let summary = label(summary);
+    summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
     summary.add_css_class("dim-label");
     summary.set_hexpand(true);
     head.append(&summary);

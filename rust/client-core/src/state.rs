@@ -3,7 +3,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -12,14 +14,21 @@ use baude_wire::types::{
     InboxReply, Info, QueueChanged, Session, Sessions, Stopping, TaskRunReply, TasksReply,
     TranscriptReply, TurnEnded,
 };
+use etcetera::BaseStrategy;
+use notify::{RecommendedWatcher, RecursiveMode};
+use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use tokio::sync::watch;
 
-use crate::connection::{Error, valid_id};
+use crate::{
+    connection::{Error, valid_id},
+    hosts::HostBook,
+};
 
 #[derive(Default)]
 pub struct AppState {
-    pub hosts: BTreeMap<String, HostState>,
+    pub hosts: HostBook,
     pub settings: Settings,
 }
 
@@ -48,29 +57,8 @@ pub enum LinkState {
     Connecting,
     Connected,
     Disconnected(String),
-}
-
-impl AppState {
-    pub fn connected(&mut self, info: Info) -> Result<&mut HostState, Error> {
-        if !valid_id(&info.id) {
-            return Err(Error::Protocol("host hello has no valid host id".into()));
-        }
-        let host = self.hosts.entry(info.id.clone()).or_default();
-        host.info = Some(info);
-        host.link = LinkState::Connected;
-        host.stopping = None;
-        Ok(host)
-    }
-
-    pub fn disconnected(&mut self, host: &str, reason: String) {
-        if let Some(state) = self.hosts.get_mut(host) {
-            state.link = LinkState::Disconnected(reason);
-            state.attached.clear();
-            for transcript in state.transcripts.values_mut() {
-                transcript.live.clear();
-            }
-        }
-    }
+    /// Not reached until activated again.
+    Deactivated,
 }
 
 impl HostState {
@@ -117,6 +105,10 @@ impl HostState {
                 }
             }
             Some("inbox_reply") => {
+                let mut packet = packet;
+                if let Some(asks) = packet["asks"].as_array_mut() {
+                    asks.retain(|ask| known_status(&ask["status"]));
+                }
                 let mut frame: InboxReply = serde_json::from_value(packet)?;
                 frame.asks.retain(|ask| valid_id(&ask.id));
                 self.ask_drafts.clear();
@@ -128,6 +120,14 @@ impl HostState {
                 self.inbox = frame.asks;
             }
             Some("inbox_changed") => {
+                if !known_status(&packet["ask"]["status"]) {
+                    // A status from a newer host: not listed, and one listed before it changed is dropped.
+                    if let Some(id) = packet["ask"]["id"].as_str().filter(|id| valid_id(id)) {
+                        self.ask_drafts.remove(id);
+                        self.inbox.retain(|ask| ask.id != id);
+                    }
+                    return Ok(());
+                }
                 let frame: InboxChanged = serde_json::from_value(packet)?;
                 let mut ask = frame.ask;
                 if !valid_id(&ask.id) {
@@ -210,6 +210,13 @@ impl HostState {
         }
         Ok(())
     }
+}
+
+fn known_status(status: &Value) -> bool {
+    matches!(
+        status.as_str(),
+        Some("waiting" | "stopped" | "answered" | "withdrawn")
+    )
 }
 
 #[derive(Default)]
@@ -305,12 +312,23 @@ impl TryFrom<&TranscriptReply> for TranscriptChunk {
 }
 
 /// Open settings retain keys introduced by other Baude heads.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Settings(pub Map<String, Value>);
 
 impl Settings {
-    /// Reads an explicit settings file. An absent file means default settings.
+    /// Where the Python desktop keeps settings.json, which Baude and Record share.
+    pub fn default_path() -> io::Result<PathBuf> {
+        let strategy = etcetera::choose_base_strategy().map_err(io::Error::other)?;
+        Ok(strategy.config_dir().join("baude/settings.json"))
+    }
+
+    /// Reads the default settings file. An absent file means default settings.
+    pub fn load_default() -> io::Result<Self> {
+        Self::load(&Self::default_path()?)
+    }
+
+    /// Reads a settings file. An absent file means default settings.
     pub fn load(path: &Path) -> io::Result<Self> {
         let mut settings: Self = match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
@@ -335,9 +353,90 @@ impl Settings {
         }
         Ok(settings)
     }
+
+    /// Writes the settings whole beside the file and moves them into place, so another app reading them as
+    /// they are written never sees half of them.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let mut bytes = serde_json::to_vec_pretty(self)?;
+        bytes.push(b'\n');
+        crate::files::write_atomic(path, &bytes)
+    }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// The settings file, kept in step both ways: changes made here are saved over what is on disk, and changes
+/// another app makes to the file are taken up.
+pub struct SettingsFile {
+    path: PathBuf,
+    current: Arc<watch::Sender<Settings>>,
+    _watcher: Debouncer<RecommendedWatcher>,
+}
+
+impl SettingsFile {
+    /// Waits this long after a write's last event before reading the file.
+    const SETTLE: Duration = Duration::from_millis(100);
+
+    pub fn open_default() -> io::Result<Self> {
+        Self::open(Settings::default_path()?)
+    }
+
+    pub fn open(path: PathBuf) -> io::Result<Self> {
+        let current = Arc::new(watch::channel(Settings::load(&path)?).0);
+        let folder = path
+            .parent()
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .to_path_buf();
+        fs::create_dir_all(&folder)?;
+        let (target, sender) = (path.clone(), Arc::clone(&current));
+        let mut watcher = new_debouncer(Self::SETTLE, move |events: DebounceEventResult| {
+            if events.is_ok()
+                && let Ok(settings) = Settings::load(&target)
+            {
+                sender.send_if_modified(|current| {
+                    let changed = *current != settings;
+                    if changed {
+                        *current = settings;
+                    }
+                    changed
+                });
+            }
+        })
+        .map_err(io::Error::other)?;
+        // The folder is watched: a save puts a new file in place, which a watch on the old one would miss.
+        watcher
+            .watcher()
+            .watch(&folder, RecursiveMode::NonRecursive)
+            .map_err(io::Error::other)?;
+        Ok(Self {
+            path,
+            current,
+            _watcher: watcher,
+        })
+    }
+
+    pub fn current(&self) -> Settings {
+        self.current.borrow().clone()
+    }
+
+    /// Receives the settings whenever they change, here or in the file.
+    pub fn subscribe(&self) -> watch::Receiver<Settings> {
+        self.current.subscribe()
+    }
+
+    /// Keeps changes over the settings now on disk. A file made new has full-width text on. The settings in
+    /// memory take the changes even if the disk can't be written.
+    pub fn update(&self, changes: Map<String, Value>) -> io::Result<()> {
+        let mut settings = Settings::load(&self.path)?;
+        if !self.path.exists() {
+            settings.0.insert("full_width".into(), Value::Bool(true));
+        }
+        settings.0.extend(changes);
+        self.current.send_replace(settings.clone());
+        settings.save(&self.path)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
 pub struct HostItem {
     pub host: String,
     pub id: String,

@@ -1,75 +1,279 @@
 //! Shared shell projections and operations for desktop renderers.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use serde_json::{Value, json};
 
 use crate::{
     connection::{Client, Error},
-    state::{AppState, HostItem, HostState, Transcript, ViewState},
+    state::{AppState, HostItem, Transcript, ViewState},
     wire::types::{Session, Started},
 };
 
+/// One group of the sessions sidebar, as `SessionSidebar.groups` lists them: Bots first with no heading, Claude
+/// Desktop's chats, then each folder (the window's own first, then by when each was last used), a folder on another
+/// host with that host's name, and Archived last.
 pub struct SidebarGroup<'a> {
     pub key: String,
     pub title: String,
-    pub chats: Vec<&'a Session>,
+    /// What the heading's tooltip says: a folder's whole path.
+    pub tooltip: String,
+    pub rows: Vec<SidebarRow<'a>>,
     pub bots: bool,
+    /// The window's own folder: its heading in the accent.
+    pub current: bool,
 }
 
-pub fn sidebar_groups<'a>(
-    host: &str,
-    state: &'a HostState,
-    view: &ViewState,
-) -> Vec<SidebarGroup<'a>> {
-    if !view.sidebar_hosts.is_empty() && !view.sidebar_hosts.contains(host) {
-        return Vec::new();
+pub struct SidebarRow<'a> {
+    pub host: String,
+    pub chat: &'a Session,
+    /// How far it's nested: a chat another started, under it.
+    pub depth: usize,
+    pub dot: Dot,
+    /// Its host isn't connected: its row says so.
+    pub dead: bool,
+}
+
+/// A chat's dot in the sidebar (sessionsidebar.StatusDot).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Dot {
+    Working,
+    Waiting,
+    /// Its last turn ended and no head has shown it yet.
+    Done,
+    Inactive,
+}
+
+impl Dot {
+    pub fn of(chat: &Session, dead: bool) -> Self {
+        use crate::wire::types::SessionState;
+        if dead {
+            return Self::Inactive;
+        }
+        match chat.state {
+            Some(SessionState::Working) => Self::Working,
+            Some(SessionState::Waiting) => Self::Waiting,
+            _ if chat.cut.as_ref().is_some_and(Option::is_some) => Self::Waiting,
+            _ if unseen(chat) => Self::Done,
+            _ => Self::Inactive,
+        }
     }
+
+    pub fn css(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Waiting => "waiting",
+            Self::Done => "done",
+            Self::Inactive => "inactive",
+        }
+    }
+}
+
+fn unseen(chat: &Session) -> bool {
+    let value = |field: &Option<Option<crate::wire::types::TurnEnd>>| {
+        field
+            .as_ref()
+            .and_then(Option::as_ref)
+            .and_then(|end| serde_json::to_value(end).ok())
+    };
+    let ended = value(&chat.ended);
+    ended.is_some() && ended != value(&chat.seen)
+}
+
+/// When a chat was last used: the last thing said in it, else its transcript's time.
+pub fn last_used(chat: &Session) -> f64 {
+    [&chat.said, &chat.updated, &chat.created]
+        .into_iter()
+        .find_map(|time| time.as_ref()?.as_ref()?.as_f64())
+        .unwrap_or(0.0)
+}
+
+/// A folder as people say it: under home, with ~.
+pub fn pretty_path(path: &str, home: Option<&str>) -> String {
+    match home.filter(|home| !home.is_empty()) {
+        Some(home) if path == home => "~".into(),
+        Some(home) => path
+            .strip_prefix(home)
+            .filter(|rest| rest.starts_with('/'))
+            .map_or_else(|| path.to_owned(), |rest| format!("~{rest}")),
+        None => path.to_owned(),
+    }
+}
+
+/// The sidebar's groups for every host listed, the window's folder (cwd) first among folders.
+pub fn sidebar_groups<'a>(app: &'a AppState, view: &ViewState, cwd: &str) -> Vec<SidebarGroup<'a>> {
+    use crate::copy::say;
     let query = view.sidebar_query.trim().to_lowercase();
     let mut groups: Vec<SidebarGroup<'a>> = Vec::new();
-    for chat in &state.chats {
-        if chat.archived == Some(true) {
+    let mut archived: Vec<SidebarRow<'a>> = Vec::new();
+    let mut bots: Vec<Vec<SidebarRow<'a>>> = Vec::new();
+    let mut latest: BTreeMap<String, f64> = BTreeMap::new();
+    for (key, remote) in &app.hosts.remotes {
+        if !view.sidebar_hosts.is_empty() && !view.sidebar_hosts.contains(key) {
             continue;
         }
-        let group = chat.group.as_ref().and_then(Option::as_deref).unwrap_or("");
-        let folder = chat.cwd.as_ref().and_then(Option::as_deref).unwrap_or("");
-        let title = session_title(chat);
-        if (!view.sidebar_groups.is_empty() && !view.sidebar_groups.contains(group))
-            || (!query.is_empty()
-                && !title.to_lowercase().contains(&query)
-                && !folder.to_lowercase().contains(&query))
-        {
-            continue;
-        }
-        let bots = chat.bot.as_ref().is_some_and(Option::is_some);
-        let key = if bots { format!("{host}:bots") } else { format!("{host}:folder:{folder}") };
-        if let Some(section) = groups.iter_mut().find(|section| section.key == key) {
-            section.chats.push(chat);
-        } else {
-            groups.push(SidebarGroup {
-                key,
-                title: if bots { "Bots" } else { folder_name(folder) }.into(),
-                chats: vec![chat],
-                bots,
-            });
+        let dead = !remote.alive();
+        let home = remote.info.as_ref().and_then(|info| info.home.as_deref());
+        let name = remote.label().unwrap_or(key).to_owned();
+        let mut chats: Vec<&Session> = remote.chats.iter().filter(|chat| chat.draft != Some(true)).collect();
+        chats.sort_by(|a, b| last_used(b).total_cmp(&last_used(a)));
+        let listed: BTreeSet<&str> = chats.iter().map(|chat| chat.id.as_str()).collect();
+        let parent = |chat: &'a Session| -> Option<&'a str> {
+            chat.spawned_by
+                .as_ref()
+                .and_then(Option::as_deref)
+                .filter(|id| listed.contains(id))
+        };
+        for chat in chats.iter().copied().filter(|chat| parent(chat).is_none()) {
+            let group = chat.group.as_ref().and_then(Option::as_deref).unwrap_or("");
+            if !view.sidebar_groups.is_empty() && !view.sidebar_groups.contains(group) {
+                continue;
+            }
+            let folder = chat.cwd.as_ref().and_then(Option::as_deref).unwrap_or("");
+            let bot_name = chat
+                .bot
+                .as_ref()
+                .and_then(Option::as_ref)
+                .and_then(|bot| serde_json::to_value(bot).ok())
+                .and_then(|bot| bot["name"].as_str().map(str::to_owned));
+            let haystack = format!("{} {} {}", session_title(chat), folder, bot_name.as_deref().unwrap_or(""))
+                .to_lowercase();
+            if !query.is_empty() && !haystack.contains(&query) {
+                continue;
+            }
+            let mut tree = vec![SidebarRow {
+                host: key.clone(),
+                chat,
+                depth: 0,
+                dot: Dot::of(chat, dead),
+                dead,
+            }];
+            let mut stack = vec![(chat.id.as_str(), 1)];
+            while let Some((id, depth)) = stack.pop() {
+                for child in chats.iter().copied().filter(|child| parent(child) == Some(id)).rev() {
+                    let at = tree
+                        .iter()
+                        .position(|row| row.chat.id == id)
+                        .map_or(tree.len(), |index| index + 1);
+                    tree.insert(
+                        at,
+                        SidebarRow {
+                            host: key.clone(),
+                            chat: child,
+                            depth,
+                            dot: Dot::of(child, dead),
+                            dead,
+                        },
+                    );
+                    stack.push((child.id.as_str(), depth + 1));
+                }
+            }
+            if chat.archived == Some(true) {
+                archived.extend(tree);
+                continue;
+            }
+            if bot_name.is_some() || chat.bot.as_ref().is_some_and(Option::is_some) {
+                bots.push(tree);
+                continue;
+            }
+            let (group_key, title, tooltip) = if chat.desktop == Some(true) {
+                let name = say("sidebar.desktop_group", &[]);
+                ("desktop".to_owned(), name.clone(), name)
+            } else if remote.mine() || remote.is_local() {
+                let path = pretty_path(folder, home);
+                (folder.to_owned(), folder_name(&path).to_owned(), path)
+            } else {
+                let path = pretty_path(folder, home);
+                let title = say(
+                    "sidebar.folder_on_host",
+                    &[("folder", folder_name(&path).into()), ("host", name.as_str().into())],
+                );
+                (format!("remote:{key}:{folder}"), title, path)
+            };
+            let used = last_used(chat);
+            let seen = latest.entry(group_key.clone()).or_insert(used);
+            *seen = seen.max(used);
+            match groups.iter_mut().find(|group| group.key == group_key) {
+                Some(group) => group.rows.extend(tree),
+                None => groups.push(SidebarGroup {
+                    current: !cwd.is_empty() && group_key == cwd,
+                    key: group_key,
+                    title,
+                    tooltip,
+                    rows: tree,
+                    bots: false,
+                }),
+            }
         }
     }
-    groups.sort_by_key(|group| !group.bots);
+    for group in &mut groups {
+        // (each group's top-level chats newest first, whichever host they're on)
+        let mut trees: Vec<Vec<SidebarRow<'a>>> = Vec::new();
+        for row in group.rows.drain(..) {
+            if row.depth == 0 || trees.is_empty() {
+                trees.push(Vec::new());
+            }
+            trees.last_mut().unwrap().push(row);
+        }
+        trees.sort_by(|a, b| last_used(b[0].chat).total_cmp(&last_used(a[0].chat)));
+        group.rows = trees.into_iter().flatten().collect();
+    }
+    groups.sort_by(|a, b| {
+        (a.key != "desktop")
+            .cmp(&(b.key != "desktop"))
+            .then((!a.current).cmp(&!b.current))
+            .then(latest[&b.key].total_cmp(&latest[&a.key]))
+    });
+    if !bots.is_empty() {
+        bots.sort_by(|a, b| last_used(b[0].chat).total_cmp(&last_used(a[0].chat)));
+        groups.insert(
+            0,
+            SidebarGroup {
+                key: "bots".into(),
+                title: say("common.bots", &[]),
+                tooltip: String::new(),
+                rows: bots.into_iter().flatten().collect(),
+                bots: true,
+                current: false,
+            },
+        );
+    }
+    if !archived.is_empty() {
+        groups.push(SidebarGroup {
+            key: "archived".into(),
+            title: say("sidebar.archived", &[]),
+            tooltip: String::new(),
+            rows: archived,
+            bots: false,
+            current: false,
+        });
+    }
     groups
 }
 
+/// A folder's last part, as a group's heading shows it.
 pub fn folder_name(folder: &str) -> &str {
-    Path::new(folder).file_name().and_then(|name| name.to_str()).unwrap_or(folder)
+    Path::new(folder.trim_end_matches('/'))
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(folder)
 }
 
 pub fn session_title(session: &Session) -> &str {
-    session.title.as_ref().and_then(Option::as_deref).filter(|title| !title.trim().is_empty())
+    session
+        .title
+        .as_ref()
+        .and_then(Option::as_deref)
+        .filter(|title| !title.trim().is_empty())
         .unwrap_or("New session")
 }
 
 impl AppState {
     pub fn session(&self, item: &HostItem) -> Option<&Session> {
-        let host = self.hosts.get(&item.host)?;
+        let host = self.hosts.remotes.get(&item.host)?;
         host.chats.iter().find(|chat| chat.id == item.id)
             .or_else(|| host.attached.get(&item.id)?.session.as_ref())
     }

@@ -1,6 +1,10 @@
+//! The window: its bar, the sessions sidebar, the chat and the side panel, laid out as baudewindow.py lays them out,
+//! on client-core's Network (every host, kept connected) and view state.
+
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
     process::ExitCode,
     rc::Rc,
@@ -8,21 +12,25 @@ use std::{
 };
 
 use client_core::{
-    connection::{Client, DesktopEvent, DesktopSubscription, Endpoint, Error, Identity},
+    connection::Error,
+    copy::say,
     desktop::{self, ChatOptions, ChatPart, ChatTranscript},
-    state::{AppState, HostItem, LinkState, ViewState},
-    wire::types::{Info, Session, SessionState},
+    network::{Network, NetworkOptions},
+    state::{HostItem, LinkState, ViewState},
+    wire::types::{Session, SessionState},
 };
 use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use libadwaita::{self as adw, prelude::*};
 use serde_json::{Value, json};
 
-use crate::{chat::*, style::Style};
+use crate::{chat, sidebar::Sidebar, style::Style, widgets::*};
+
+/// The box's text margin, and its right one's beyond the buttons (composerview.Composer.PAD).
+const COMPOSER_PAD: i32 = 10;
 
 #[derive(Default)]
 struct Launch {
-    socket: Option<PathBuf>,
     cwd: Option<PathBuf>,
     theme: Option<PathBuf>,
     session: Option<String>,
@@ -30,7 +38,7 @@ struct Launch {
     size: Option<(i32, i32)>,
     panel: bool,
     dark: bool,
-    read_back: bool,
+    scroll: Option<f64>,
 }
 
 impl Launch {
@@ -38,26 +46,33 @@ impl Launch {
         let mut launch = Self::default();
         let mut args = std::env::args_os().skip(1);
         while let Some(arg) = args.next() {
-            let mut value = || args.next().ok_or_else(|| format!("{} requires a value", arg.to_string_lossy()));
+            let mut value = || {
+                args.next()
+                    .ok_or_else(|| format!("{} needs a value", arg.to_string_lossy()))
+            };
             match arg.to_str() {
-                Some("--socket") => launch.socket = Some(value()?.into()),
                 Some("--cwd") => launch.cwd = Some(value()?.into()),
                 Some("--theme") => launch.theme = Some(value()?.into()),
                 Some("--session") => launch.session = Some(value()?.to_string_lossy().into_owned()),
                 Some("--snapshot") => launch.snapshot = Some(value()?.into()),
                 Some("--size") => {
-                    let dimensions = value()?;
-                    launch.size = dimensions.to_str().and_then(|size| {
-                        let (width, height) = size.split_once('x')?;
-                        Some((width.parse().ok()?, height.parse().ok()?))
-                    }).filter(|(width, height)| *width > 0 && *height > 0);
+                    let size = value()?;
+                    launch.size = size
+                        .to_str()
+                        .and_then(|size| {
+                            let (w, h) = size.split_once('x')?;
+                            Some((w.parse().ok()?, h.parse().ok()?))
+                        })
+                        .filter(|(w, h)| *w > 0 && *h > 0);
                     if launch.size.is_none() {
                         return Err("Use --size WIDTHxHEIGHT".into());
                     }
                 }
+                Some("--scroll") => {
+                    launch.scroll = value()?.to_str().and_then(|v| v.parse().ok());
+                }
                 Some("--panel") => launch.panel = true,
                 Some("--dark") => launch.dark = true,
-                Some("--read-back") => launch.read_back = true,
                 _ => return Err(format!("Unknown option {}", arg.to_string_lossy())),
             }
         }
@@ -73,6 +88,19 @@ pub fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // (the GTK thread is in the runtime's context: Network spawns its connections from there)
+    let _entered = runtime.enter();
     let app = adw::Application::builder()
         .application_id("ie.mpts.Baude.Gtk")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -82,10 +110,10 @@ pub fn run() -> ExitCode {
         let result = Rc::clone(&result);
         move |app| match Shell::new(app, &launch) {
             Ok(shell) => {
-                shell.connect(&launch);
+                shell.watch();
                 shell.window.present();
                 if let Some(path) = launch.snapshot.clone() {
-                    shell.capture(app, path, launch.read_back, Rc::clone(&result));
+                    shell.capture(app, path, launch.scroll, Rc::clone(&result));
                 }
             }
             Err(error) => {
@@ -99,779 +127,780 @@ pub fn run() -> ExitCode {
     result.get()
 }
 
-struct Shell {
-    window: adw::ApplicationWindow,
-    runtime: tokio::runtime::Runtime,
-    app: RefCell<AppState>,
-    view: RefCell<ViewState>,
-    clients: RefCell<BTreeMap<String, Client>>,
-    local: RefCell<Option<String>>,
-    connection_note: RefCell<String>,
-    operation_note: RefCell<String>,
+/// The chat's widgets: its conversation, its box and its status line (chatview.ChatView.build).
+pub struct ChatPane {
+    pub root: gtk::Box,
+    pub transcript: gtk::Box,
+    pub scroller: gtk::ScrolledWindow,
+    pub input: gtk::TextView,
+    pub send: gtk::Button,
+    pub status: gtk::Label,
+    pub host: gtk::Label,
+    pub cost: gtk::Label,
+    pub context: gtk::Label,
+    pub context_bar: gtk::LevelBar,
+    pub dots: gtk::Label,
+    pub tasks: gtk::Button,
+    pub tasks_label: gtk::Label,
+}
+
+/// The side panel: its page switcher and pages (sidepanel.SidePanel). Processes is the page that works.
+pub struct SidePanel {
+    pub root: gtk::Box,
+    pub stack: adw::ViewStack,
+    pub processes: gtk::ListBox,
+}
+
+/// The bar's controls for the chat (ChatView.make_header).
+struct Controls {
+    fast: gtk::ToggleButton,
+    model: gtk::MenuButton,
+    effort: gtk::DropDown,
+    effort_values: RefCell<Vec<String>>,
+    mode: gtk::DropDown,
+    syncing: Cell<bool>,
+}
+
+pub struct Shell {
+    pub window: adw::ApplicationWindow,
+    pub network: Network,
+    pub view: RefCell<ViewState>,
+    style: Style,
+    pub cwd: RefCell<PathBuf>,
     options: RefCell<ChatOptions>,
     initial_session: RefCell<Option<String>>,
-    cwd: RefCell<PathBuf>,
-    default_cwd: PathBuf,
     pending: Cell<bool>,
-    ready: Cell<bool>,
     drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
     parts: RefCell<Vec<ChatPart>>,
-    style: Style,
+    /// What each part of the window was last drawn from, so a change elsewhere doesn't redraw it.
+    drawn: RefCell<BTreeMap<&'static str, u64>>,
+    note: RefCell<String>,
 
     title: gtk::Label,
-    controls: gtk::Box,
     health: gtk::MenuButton,
     health_detail: gtk::Label,
-    sidebar: gtk::Box,
-    sidebar_list: gtk::ListBox,
-    host_filter: gtk::MenuButton,
-    group_filter: gtk::MenuButton,
-    new_host: gtk::MenuButton,
-    target_host: RefCell<Option<String>>,
-    center: gtk::Stack,
-    inbox: gtk::Box,
-    transcript: gtk::Box,
-    transcript_scroll: gtk::ScrolledWindow,
-    input: gtk::TextView,
-    send: gtk::Button,
-    status: gtk::Label,
-    status_host: gtk::Label,
-    cost: gtk::Label,
-    context: gtk::Label,
-    working: gtk::Spinner,
-    panel: gtk::Box,
-    panel_stack: adw::ViewStack,
-    processes: gtk::ListBox,
-    process_indicator: gtk::Button,
+    controls: Controls,
+    pub sidebar: Sidebar,
+    pub main_stack: gtk::Stack,
+    pub chat: ChatPane,
+    pub panel: SidePanel,
+    panel_btn: gtk::ToggleButton,
 }
 
 impl Shell {
     fn new(app: &adw::Application, launch: &Launch) -> Result<Rc<Self>, Box<dyn std::error::Error>> {
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+        ensure_icons();
         let style = Style::new(launch.theme.as_deref(), launch.dark)?;
+        let network = Network::start(NetworkOptions::default())?;
         let (width, height) = launch.size.unwrap_or((1150, 800));
         let window = adw::ApplicationWindow::builder()
-            .application(app).title("Baude").default_width(width).default_height(height).build();
-        let root = column(0);
-        root.add_css_class("baude-frame");
+            .application(app)
+            .title("Baude")
+            .default_width(width)
+            .default_height(height)
+            .build();
+
+        // the bar
         let header = adw::HeaderBar::new();
-        let sidebar_toggle = gtk::ToggleButton::builder()
-            .icon_name("sidebar-show-symbolic").tooltip_text("Sessions sidebar (Ctrl+B)").active(true).build();
-        let panel_toggle = gtk::ToggleButton::builder()
-            .icon_name("sidebar-show-right-symbolic").tooltip_text("Side panel (Ctrl+Alt+B)").active(launch.panel).build();
+        let sidebar_btn = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-symbolic")
+            .tooltip_text("Sessions sidebar (Ctrl+B)")
+            .active(true)
+            .build();
+        header.pack_start(&sidebar_btn);
         let health_detail = paragraph("");
-        health_detail.set_max_width_chars(40);
-        margins(&health_detail, 8, 8);
-        let health_popup = gtk::Popover::builder().child(&health_detail).build();
-        let health = gtk::MenuButton::builder().icon_name("network-offline-symbolic")
-            .tooltip_text("Baude health").popover(&health_popup).css_classes(["flat", "health-light"]).build();
-        let title = line("");
-        title.add_css_class("title");
-        title.add_css_class("baude-title");
-        header.set_title_widget(Some(&title));
-        header.pack_start(&sidebar_toggle);
+        health_detail.set_max_width_chars(44);
+        margins(&health_detail, 10, 8);
+        let health = gtk::MenuButton::builder()
+            .icon_name("document-open-recent-symbolic")
+            .valign(gtk::Align::Center)
+            .margin_start(2)
+            .popover(&gtk::Popover::builder().child(&health_detail).build())
+            .css_classes(["flat"])
+            .build();
         header.pack_start(&health);
-
-        let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Main menu").build();
-        let menu_items = column(3);
-        let light = gtk::Button::with_label("Light");
-        let dark = gtk::Button::with_label("Dark");
-        let system = gtk::Button::with_label("Follow system");
-        let theme = gtk::Button::with_label("Open theme package…");
-        let default_theme = gtk::Button::with_label("Default theme");
-        for button in [&theme, &default_theme, &light, &dark, &system] {
-            button.add_css_class("flat");
-            menu_items.append(button);
-        }
-        menu.set_popover(Some(&gtk::Popover::builder().child(&menu_items).build()));
-        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        header.pack_end(&menu);
-        header.pack_end(&panel_toggle);
-        header.pack_end(&controls);
-        root.append(&header);
-
-        let middle = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        middle.set_vexpand(true);
-        root.append(&middle);
-        let sidebar = column(0);
-        sidebar.set_width_request(250);
-        sidebar.add_css_class("session-sidebar");
-        sidebar.add_css_class("baude-sidebar");
-        let top = column(4);
-        margins(&top, 8, 6);
-        top.add_css_class("sidebar-top");
-        let new_row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        let new = side_action("document-new-symbolic", "New session");
-        new.set_hexpand(true);
-        new.set_tooltip_text(Some("New session (Ctrl+N)"));
-        new_row.append(&new);
-        let new_host = gtk::MenuButton::builder().label("Local").tooltip_text("Host for new sessions")
-            .css_classes(["flat", "new-host"]).build();
-        new_row.append(&new_host);
-        top.append(&new_row);
-        let folder = side_action("folder-open-symbolic", "Open folder");
-        let inbox_button = side_action("mail-unread-symbolic", "Inbox");
-        let meta = side_action("system-search-symbolic", "Meta");
-        let shared = side_action("text-x-generic-symbolic", "Shared");
-        for button in [&folder, &inbox_button, &meta, &shared] {
-            top.append(button);
-        }
-        let search = gtk::SearchEntry::builder().placeholder_text("Search chats").margin_top(6).build();
-        top.append(&search);
-        let filters = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        let host_filter = gtk::MenuButton::builder().label("Hosts").tooltip_text("Filter by host").css_classes(["flat", "filter-button"]).build();
-        let group_filter = gtk::MenuButton::builder().label("Groups").tooltip_text("Filter by group").css_classes(["flat", "filter-button"]).build();
-        filters.append(&host_filter);
-        filters.append(&group_filter);
-        top.append(&filters);
-        sidebar.append(&top);
-        let sidebar_list = gtk::ListBox::new();
-        sidebar_list.add_css_class("navigation-sidebar");
-        let sidebar_scroll = scrolled(&sidebar_list);
-        sidebar.append(&sidebar_scroll);
-        middle.append(&sidebar);
-
-        let center = gtk::Stack::builder().hexpand(true).vexpand(true).build();
-        let main = column(0);
-        let transcript = column(10);
-        transcript.add_css_class("zoomable");
-        margins(&transcript, 20, 14);
-        let clamp = adw::Clamp::builder().maximum_size(880).tightening_threshold(650).child(&transcript).build();
-        let transcript_scroll = scrolled(&clamp);
-        transcript_scroll.add_css_class("chat-scroll");
-        main.append(&transcript_scroll);
-
-        let input = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar)
-            .top_margin(10).bottom_margin(10).left_margin(10).right_margin(44)
-            .accepts_tab(false).build();
-        let input_scroll = gtk::ScrolledWindow::builder().min_content_height(40).max_content_height(220)
-            .propagate_natural_height(true).hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::Automatic).child(&input).build();
-        let composer = gtk::Overlay::builder().child(&input_scroll).overflow(gtk::Overflow::Hidden)
-            .css_classes(["card", "composer-box"]).build();
-        let actions = gtk::Box::builder().halign(gtk::Align::End).valign(gtk::Align::End)
-            .margin_end(6).margin_bottom(6).css_classes(["composer-actions"]).build();
-        let send = gtk::Button::builder().icon_name("go-up-symbolic")
-            .tooltip_text("Send (Ctrl+Enter)\nNew line: Enter").css_classes(["composer-send", "suggested-action"]).build();
-        actions.append(&send);
-        composer.add_overlay(&actions);
-        margins(&composer, 12, 6);
-        main.append(&composer);
-
-        let statusbar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        statusbar.add_css_class("statusbar");
-        let working = gtk::Spinner::new();
-        working.set_visible(false);
-        let status_host = label("");
-        status_host.add_css_class("host-tag");
-        let status = line("");
-        status.set_hexpand(true);
-        let cost = label("");
-        let context = label("");
-        let process_indicator = icon("utilities-terminal-symbolic", "Background processes");
+        let title = gtk::Label::builder()
+            .label(say("sidebar.new_session", &[]))
+            .max_width_chars(48)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["title", "baude-title"])
+            .build();
+        header.set_title_widget(Some(&title));
+        let panel_btn = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-right-symbolic")
+            .tooltip_text(format!("{} (Ctrl+Alt+B)", say("side_panel.toggle_tip", &[])))
+            .active(launch.panel)
+            .build();
+        let menu = gio::Menu::new();
+        let look = gio::Menu::new();
+        look.append(Some("Open theme package…"), Some("win.theme"));
+        look.append(Some("Default theme"), Some("win.default-theme"));
+        menu.append_section(None, &look);
+        let scheme = gio::Menu::new();
+        scheme.append(Some("Light"), Some("win.scheme::light"));
+        scheme.append(Some("Dark"), Some("win.scheme::dark"));
+        scheme.append(Some("Follow system"), Some("win.scheme::system"));
+        menu.append_section(None, &scheme);
+        let menu_btn = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .menu_model(&menu)
+            .tooltip_text(say("chat_header.menu", &[]))
+            .build();
+        let signal_btn = gtk::MenuButton::builder()
+            .icon_name("insert-link-symbolic")
+            .sensitive(false)
+            .build();
+        header.pack_end(&menu_btn);
+        header.pack_end(&panel_btn);
+        header.pack_end(&signal_btn);
+        let controls = Controls {
+            fast: gtk::ToggleButton::builder()
+                .icon_name("baude-fast-symbolic")
+                .tooltip_text(say("chat_header.fast_tip", &[]))
+                .valign(gtk::Align::Center)
+                .visible(false)
+                .css_classes(["baude-fast"])
+                .build(),
+            model: gtk::MenuButton::builder()
+                .tooltip_text(say("common.model", &[]))
+                .always_show_arrow(true)
+                .css_classes(["choice", "model-picker"])
+                .build(),
+            effort: choice_dropdown(&say("chat_header.effort_tip", &[])),
+            effort_values: RefCell::default(),
+            mode: choice_dropdown(&say("chat_header.mode_tip", &[])),
+            syncing: Cell::new(false),
+        };
+        controls.effort.set_sensitive(false);
+        let control_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         for widget in [
-            working.clone().upcast::<gtk::Widget>(), status_host.clone().upcast(), status.clone().upcast(),
-            process_indicator.clone().upcast(), cost.clone().upcast(), context.clone().upcast(),
+            controls.fast.upcast_ref::<gtk::Widget>(),
+            controls.model.upcast_ref(),
+            controls.effort.upcast_ref(),
+            controls.mode.upcast_ref(),
         ] {
-            statusbar.append(&widget);
+            control_box.append(widget);
         }
-        main.append(&statusbar);
-        center.add_named(&main, Some("chat"));
+        header.pack_end(&control_box);
+
+        // the chat and the main area
+        let chat = chat_pane();
+        let main_stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+        main_stack.add_named(&inside(&chat.root, true), Some("chat"));
         let inbox = column(8);
         margins(&inbox, 16, 12);
-        center.add_named(&scrolled(&inbox), Some("inbox"));
-        center.add_named(&adw::StatusPage::builder().title("Meta").icon_name("system-search-symbolic").build(), Some("meta"));
-        center.add_named(&adw::StatusPage::builder().title("Shared").icon_name("text-x-generic-symbolic").build(), Some("shared"));
-        center.add_css_class("baude-inside");
-        middle.append(&center);
-
-        let panel = column(0);
-        panel.set_width_request(310);
-        panel.set_visible(launch.panel);
-        panel.add_css_class("side-panel");
-        let panel_stack = adw::ViewStack::builder().vexpand(true).hhomogeneous(false).build();
-        panel_stack.add_css_class("side-pages");
-        let switcher = adw::ViewSwitcher::builder().stack(&panel_stack).policy(adw::ViewSwitcherPolicy::Narrow)
-            .margin_top(6).margin_bottom(6).build();
-        let switcher_scroll = gtk::ScrolledWindow::builder().child(&switcher)
-            .hscrollbar_policy(gtk::PolicyType::Automatic).vscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true).build();
-        panel.append(&switcher_scroll);
-        panel.append(&panel_stack);
-        let processes = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
-        margins(&processes, 10, 4);
-        let no_processes = label("No background processes");
-        no_processes.set_halign(gtk::Align::Center);
-        no_processes.add_css_class("dim-label");
-        margins(&no_processes, 10, 14);
-        processes.set_placeholder(Some(&no_processes));
-        panel_stack.add_titled_with_icon(&scrolled(&processes), Some("processes"), "Processes", "utilities-terminal-symbolic");
-        for (key, title, icon) in [
-            ("subagents", "Subagents", "system-users-symbolic"),
-            ("questions", "Side questions", "dialog-question-symbolic"),
-            ("artifacts", "Artifacts", "package-x-generic-symbolic"),
-            ("files", "Files", "folder-symbolic"),
-            ("git", "Git", "vcs-normal-symbolic"),
-            ("signal", "Signal", "insert-link-symbolic"),
+        main_stack.add_named(&inside(&scrolled(&inbox), true), Some("inbox"));
+        for (name, title, icon) in [
+            ("meta", say("meta_settings.title", &[]), "baude-meta-symbolic"),
+            ("shared", say("shared_docs.title", &[]), "text-x-generic-symbolic"),
         ] {
-            panel_stack.add_titled_with_icon(&gtk::Box::default(), Some(key), title, icon);
+            let page = adw::StatusPage::builder().title(title).icon_name(icon).build();
+            main_stack.add_named(&inside(&page, true), Some(name));
         }
-        panel_stack.set_visible_child_name("processes");
-        middle.append(&panel);
-        window.set_content(Some(&root));
+        let main_column = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        main_column.append(&main_stack);
 
-        let default_cwd = launch.cwd.clone().unwrap_or(std::env::current_dir()?);
+        let panel = side_panel();
+        panel.root.set_visible(launch.panel);
+        panel.root.set_size_request(260, -1);
+        let split = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .start_child(&main_column)
+            .end_child(&panel.root)
+            .resize_start_child(true)
+            .resize_end_child(false)
+            .shrink_start_child(false)
+            .shrink_end_child(false)
+            .wide_handle(false)
+            .css_classes(["main-split", "inside-before"])
+            .build();
+        let sidebar = Sidebar::new();
+        let outer = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .start_child(&sidebar.root)
+            .end_child(&split)
+            .resize_start_child(false)
+            .resize_end_child(true)
+            .shrink_start_child(false)
+            .shrink_end_child(false)
+            .wide_handle(false)
+            .css_classes(["main-split", "inside-after"])
+            .build();
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_css_class("baude-frame");
+        toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(&outer));
+        window.set_content(Some(&toolbar));
+        let place_split = {
+            let split = split.clone();
+            move || {
+                let width = split.width();
+                if width > 0 {
+                    split.set_position(width - 310.max(width / 4));
+                }
+            }
+        };
+
+        let cwd = launch
+            .cwd
+            .clone()
+            .unwrap_or(std::env::current_dir()?);
         let shell = Rc::new(Self {
-            window, runtime, style, title, controls, health, health_detail, sidebar, sidebar_list, host_filter, group_filter,
-            new_host, center, inbox, transcript, transcript_scroll, input, send, status, status_host, cost, context,
-            working, panel, panel_stack, processes, process_indicator,
-            app: RefCell::new(AppState::default()),
-            view: RefCell::new(ViewState { side_panel_open: launch.panel, ..ViewState::default() }),
-            clients: RefCell::default(), local: RefCell::default(), target_host: RefCell::default(),
-            connection_note: RefCell::new("Connecting to the Baude host process…".into()),
-            operation_note: RefCell::default(), options: RefCell::default(),
-            initial_session: RefCell::new(launch.session.clone()), cwd: RefCell::new(default_cwd.clone()),
-            default_cwd, pending: Cell::new(false), ready: Cell::new(false), drafts: RefCell::default(), parts: RefCell::default(),
+            window,
+            network,
+            view: RefCell::new(ViewState {
+                side_panel_open: launch.panel,
+                ..ViewState::default()
+            }),
+            style,
+            cwd: RefCell::new(cwd),
+            options: RefCell::default(),
+            initial_session: RefCell::new(launch.session.clone()),
+            pending: Cell::new(false),
+            drafts: RefCell::default(),
+            parts: RefCell::default(),
+            drawn: RefCell::default(),
+            note: RefCell::default(),
+            title,
+            health,
+            health_detail,
+            controls,
+            sidebar,
+            main_stack,
+            chat,
+            panel,
+            panel_btn: panel_btn.clone(),
         });
         let owner = RefCell::new(Some(Rc::clone(&shell)));
-        shell.window.connect_close_request(move |_| { owner.borrow_mut().take(); glib::Propagation::Proceed });
-        bind(&sidebar_toggle, &shell, |shell, toggle| shell.sidebar.set_visible(toggle.is_active()));
-        bind(&panel_toggle, &shell, |shell, toggle| {
-            shell.panel.set_visible(toggle.is_active());
-            shell.view.borrow_mut().side_panel_open = toggle.is_active();
+        shell.window.connect_close_request(move |_| {
+            owner.borrow_mut().take();
+            glib::Propagation::Proceed
         });
-        clicked(&shell.process_indicator, &shell, move |shell| {
-            panel_toggle.set_active(true);
-            shell.panel_stack.set_visible_child_name("processes");
-        });
-        clicked(&new, &shell, |shell| shell.new_chat(shell.default_cwd.clone()));
-        clicked(&folder, &shell, |shell| shell.choose_folder());
-        for (button, page) in [(inbox_button, "inbox"), (meta, "meta"), (shared, "shared")] {
-            clicked(&button, &shell, move |shell| shell.center.set_visible_child_name(page));
-        }
-        clicked(&light, &shell, |_| Style::scheme(adw::ColorScheme::ForceLight));
-        clicked(&dark, &shell, |_| Style::scheme(adw::ColorScheme::ForceDark));
-        clicked(&system, &shell, |_| Style::scheme(adw::ColorScheme::Default));
-        clicked(&theme, &shell, |shell| shell.choose_theme());
-        clicked(&default_theme, &shell, |shell| {
-            if let Err(error) = shell.style.load(None) {
-                shell.note(error.to_string());
+        shell.actions();
+        shell.sidebar.connect(&shell);
+        sidebar_btn
+            .bind_property("active", &shell.sidebar.root, "visible")
+            .sync_create()
+            .build();
+        let weak = Rc::downgrade(&shell);
+        panel_btn.connect_toggled(move |button| {
+            if let Some(shell) = weak.upgrade() {
+                shell.panel.root.set_visible(button.is_active());
+                shell.view.borrow_mut().side_panel_open = button.is_active();
             }
         });
-        clicked(&shell.send, &shell, |shell| {
+        shell.panel.root.connect_map(move |_| {
+            let place = place_split.clone();
+            glib::idle_add_local_once(place);
+        });
+        clicked(&shell.chat.tasks, &shell, |shell| {
+            shell.panel_btn.set_active(true);
+            shell.panel.stack.set_visible_child_name("processes");
+        });
+        clicked(&shell.chat.send, &shell, |shell| {
             if shell.is_busy() {
-                shell.control(json!({"subtype":"interrupt"}));
+                shell.control(json!({"subtype": "interrupt"}));
             } else {
                 shell.send();
             }
         });
+        shell.connect_controls();
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&shell);
         keys.connect_key_pressed(move |_, key, _, state| {
-            let command = state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK);
-            if command && let Some(shell) = weak.upgrade() {
-                let handled = match key {
-                    gdk::Key::Return | gdk::Key::KP_Enter if shell.input.has_focus() => { shell.send(); true }
-                    gdk::Key::n => { shell.new_chat(shell.default_cwd.clone()); true }
-                    gdk::Key::b if state.contains(gdk::ModifierType::ALT_MASK) => {
-                        shell.panel.set_visible(!shell.panel.is_visible()); true
-                    }
-                    gdk::Key::b => { sidebar_toggle.set_active(!sidebar_toggle.is_active()); true }
-                    _ => false,
-                };
-                if handled {
-                    return glib::Propagation::Stop;
-                }
+            let Some(shell) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if !state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK) {
+                return glib::Propagation::Proceed;
             }
-            glib::Propagation::Proceed
+            match key {
+                gdk::Key::Return | gdk::Key::KP_Enter if shell.chat.input.has_focus() => shell.send(),
+                gdk::Key::n => shell.new_chat(shell.cwd.borrow().clone()),
+                gdk::Key::b if state.contains(gdk::ModifierType::ALT_MASK) => {
+                    shell.panel_btn.set_active(!shell.panel_btn.is_active())
+                }
+                gdk::Key::b => sidebar_btn.set_active(!sidebar_btn.is_active()),
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
         });
         shell.window.add_controller(keys);
-        search.connect_search_changed({
-            let shell = Rc::downgrade(&shell);
-            move |search| if let Some(shell) = shell.upgrade() {
-                shell.view.borrow_mut().sidebar_query = search.text().into();
-                shell.refresh_sidebar();
-            }
-        });
-        shell.refresh_all();
+        shell.refresh();
         Ok(shell)
     }
 
-    fn connect(self: &Rc<Self>, launch: &Launch) {
-        let endpoint = launch.socket.clone().map(Endpoint::Unix).unwrap_or(Endpoint::Local);
-        self.subscribe(endpoint, true);
+    fn actions(self: &Rc<Self>) {
+        let theme = gio::SimpleAction::new("theme", None);
+        let weak = Rc::downgrade(self);
+        theme.connect_activate(move |_, _| {
+            if let Some(shell) = weak.upgrade() {
+                shell.choose_theme();
+            }
+        });
+        let default_theme = gio::SimpleAction::new("default-theme", None);
+        let weak = Rc::downgrade(self);
+        default_theme.connect_activate(move |_, _| {
+            if let Some(shell) = weak.upgrade()
+                && let Err(error) = shell.style.load(None)
+            {
+                shell.failed(error.to_string());
+            }
+        });
+        let scheme = gio::SimpleAction::new("scheme", Some(glib::VariantTy::STRING));
+        scheme.connect_activate(|_, value| {
+            Style::scheme(match value.and_then(|v| v.str()) {
+                Some("light") => adw::ColorScheme::ForceLight,
+                Some("dark") => adw::ColorScheme::ForceDark,
+                _ => adw::ColorScheme::Default,
+            });
+        });
+        for action in [theme, default_theme, scheme] {
+            self.window.add_action(&action);
+        }
     }
 
-    fn subscribe(self: &Rc<Self>, endpoint: Endpoint, own: bool) {
-        let mut subscription = {
-            let _guard = self.runtime.enter();
-            DesktopSubscription::spawn(endpoint, Identity::default())
-        };
+    /// Every change to the hosts heard, and the window drawn again where what it shows changed.
+    fn watch(self: &Rc<Self>) {
+        let mut changes = self.network.changes();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let mut host = None;
-            while let Some(event) = subscription.events.recv().await {
+            while changes.changed().await.is_ok() {
                 let Some(shell) = weak.upgrade() else { break };
-                match event {
-                    DesktopEvent::Connected { server, client } => {
-                        let id = server.id.clone();
-                        if let Err(error) = shell.app.borrow_mut().connected(*server) {
-                            shell.note(error.to_string());
-                            continue;
-                        }
-                        host = Some(id.clone());
-                        shell.clients.borrow_mut().insert(id.clone(), client);
-                        if own {
-                            *shell.local.borrow_mut() = Some(id.clone());
-                            shell.connection_note.borrow_mut().clear();
-                        }
-                        shell.refresh_all();
-                        if let Some(item) = shell.view.borrow().selected_chat.clone().filter(|item| item.host == id) {
-                            shell.fetch(item, true);
-                        }
-                    }
-                    DesktopEvent::Update(packet) => {
-                        if let Some(host) = &host {
-                            shell.update(host, packet);
-                        }
-                    }
-                    DesktopEvent::Disconnected { host: id, reason } => {
-                        if let Some(id) = id {
-                            shell.clients.borrow_mut().remove(&id);
-                            shell.app.borrow_mut().disconnected(&id, reason.clone());
-                        }
-                        if own {
-                            *shell.connection_note.borrow_mut() = format!("Lost the connection to the Baude host process. {reason}");
-                        }
-                        shell.refresh_all();
-                    }
-                }
+                shell.refresh();
+                // (a burst of updates drawn once a frame, at most)
+                glib::timeout_future(Duration::from_millis(16)).await;
             }
         });
     }
 
-    fn update(self: &Rc<Self>, host: &str, packet: Value) {
-        let op = packet["op"].as_str().unwrap_or("").to_owned();
-        let session = packet["session"].as_str().map(str::to_owned);
-        let result = self.app.borrow_mut().hosts.get_mut(host).map(|state| {
-            // The daemon supplies external sessions too, as this head does not scan their files itself.
-            state.apply(packet, false)
-        });
-        if let Some(Err(error)) = result {
-            self.note(error.to_string());
-            return;
-        }
-        match op.as_str() {
-            "sessions" => {
-                let initial = self.initial_session.borrow().clone();
-                if let Some(id) = initial {
-                    let item = HostItem { host: host.into(), id };
-                    if self.app.borrow().session(&item).is_some() {
-                        self.initial_session.borrow_mut().take();
-                        self.open(item);
-                    }
-                } else {
-                    if self.view.borrow().selected_chat.is_none() { self.ready.set(true); }
-                    self.refresh_sidebar();
-                }
-                self.refresh_header();
-                self.refresh_status();
-                self.refresh_processes();
-            }
-            "inbox_reply" | "inbox_changed" => self.refresh_inbox(),
-            "transcript" | "claude" | "turn_ended" => {
-                if self.view.borrow().selected_chat.as_ref().is_some_and(|item| {
-                    item.host == host && Some(item.id.as_str()) == session.as_deref()
-                }) {
-                    self.refresh_transcript(false);
-                }
-            }
-            "attached" => self.refresh_status(),
-            _ => {}
-        }
+    /// Whether what a part of the window is drawn from changed since it was last drawn.
+    pub fn changed(&self, part: &'static str, what: impl Hash) -> bool {
+        let mut hasher = DefaultHasher::new();
+        what.hash(&mut hasher);
+        let hash = hasher.finish();
+        self.drawn.borrow_mut().insert(part, hash) != Some(hash)
     }
 
-    fn refresh_all(self: &Rc<Self>) {
+    fn redraw(&self, part: &'static str) {
+        self.drawn.borrow_mut().remove(part);
+    }
+
+    pub fn refresh(self: &Rc<Self>) {
+        self.open_initial();
+        self.refresh_health();
         self.refresh_header();
-        self.refresh_sidebar();
-        self.refresh_inbox();
+        self.sidebar.refresh(self);
         self.refresh_transcript(false);
+        self.refresh_status();
         self.refresh_processes();
     }
 
-    fn note(&self, message: String) {
-        *self.operation_note.borrow_mut() = message;
-        self.refresh_health();
+    /// The chat asked for at launch, opened once its host lists it.
+    fn open_initial(self: &Rc<Self>) {
+        let Some(id) = self.initial_session.borrow().clone() else {
+            return;
+        };
+        let host = self.network.read(|app| {
+            app.hosts
+                .remotes
+                .iter()
+                .find(|(_, remote)| remote.chats.iter().any(|chat| chat.id == id))
+                .map(|(key, _)| key.clone())
+        });
+        if let Some(host) = host {
+            self.initial_session.borrow_mut().take();
+            self.open(HostItem { host, id });
+        }
     }
 
-    fn refresh_health(&self) {
-        let connection = self.connection_note.borrow();
-        let operation = self.operation_note.borrow();
-        let app = self.app.borrow();
-        let mut notes = Vec::new();
-        if !connection.is_empty() { notes.push(connection.to_string()); }
-        if !operation.is_empty() { notes.push(operation.to_string()); }
-        for state in app.hosts.values() {
-            let Some(info) = &state.info else { continue };
-            let name = host_name(info);
-            if let LinkState::Disconnected(error) = &state.link {
-                notes.push(format!("Lost the connection to {name}. {error}"));
-            }
-            if let Some(health) = &info.health {
-                for item in health.items.iter().flatten() {
-                    let details = serde_json::to_value(item).unwrap_or_default();
-                    if let Some(kind) = details["kind"].as_str() {
-                        notes.push(format!("{name} · {}", kind.replace('_', " ")));
-                    }
-                }
-            }
-        }
-        self.health.set_visible(!notes.is_empty());
-        self.health_detail.set_text(&notes.join("\n\n"));
+    pub fn here(&self) -> Option<String> {
+        self.network.read(|app| {
+            app.hosts
+                .remotes
+                .values()
+                .find(|remote| remote.mine())
+                .map(|remote| remote.key.clone())
+        })
     }
 
     fn selection_host(&self) -> Option<String> {
-        self.view.borrow().selected_chat.as_ref().map(|item| item.host.clone())
-            .or_else(|| self.target_host.borrow().clone())
-            .or_else(|| self.local.borrow().clone())
+        self.view
+            .borrow()
+            .selected_chat
+            .as_ref()
+            .map(|item| item.host.clone())
+            .or_else(|| self.sidebar.new_host())
+            .or_else(|| self.here())
+    }
+
+    fn refresh_health(&self) {
+        let note = self.note.borrow().clone();
+        let notes = self.network.read(|app| {
+            let mut notes = Vec::new();
+            for remote in app.hosts.remotes.values() {
+                let name = remote.label().unwrap_or(&remote.key).to_owned();
+                if let LinkState::Disconnected(reason) = &remote.link
+                    && (remote.mine() || remote.by_hand)
+                {
+                    notes.push(format!("Lost the connection to {name}. {reason}"));
+                }
+                if let Some(health) = remote.info.as_ref().and_then(|info| info.health.as_ref()) {
+                    for item in &health.items {
+                        let item = serde_json::to_value(item).unwrap_or_default();
+                        if let Some(text) = item["detail"].as_str().or(item["kind"].as_str()) {
+                            notes.push(format!("{name}: {text}"));
+                        }
+                    }
+                }
+            }
+            notes
+        });
+        let mut notes = notes;
+        if !note.is_empty() {
+            notes.push(note);
+        }
+        if !self.changed("health", &notes) {
+            return;
+        }
+        self.health.set_icon_name(if notes.is_empty() {
+            "document-open-recent-symbolic"
+        } else {
+            "dialog-warning-symbolic"
+        });
+        self.health_detail.set_text(&if notes.is_empty() {
+            say("health.all_well", &[])
+        } else {
+            notes.join("\n\n")
+        });
     }
 
     fn refresh_header(self: &Rc<Self>) {
-        self.refresh_health();
-        let app = self.app.borrow();
-        let view = self.view.borrow();
-        let chat = view.selected_chat.as_ref().and_then(|item| app.session(item));
-        self.title.set_text(chat.map(desktop::session_title).unwrap_or(""));
-        self.window.set_title(Some(&chat.map(|chat| format!("Baude — {}", desktop::session_title(chat))).unwrap_or_else(|| "Baude".into())));
-        let options = self.options.borrow();
+        let item = self.view.borrow().selected_chat.clone();
         let host = self.selection_host();
-        let info = host.as_ref().and_then(|id| app.hosts.get(id)?.info.as_ref());
-        let models = info.and_then(|info| info.models.as_ref()).into_iter().flatten();
-        let mut entries = vec![("".to_owned(), "Default".to_owned())];
-        let mut effort = Vec::new();
-        let mut fast = false;
+        let options = self.options.borrow().clone();
+        let (title, models) = self.network.read(|app| {
+            let title = item
+                .as_ref()
+                .and_then(|item| app.session(item))
+                .map(|chat| desktop::session_title(chat).to_owned());
+            let models: Vec<Value> = host
+                .as_ref()
+                .and_then(|host| app.hosts.remotes.get(host)?.info.as_ref()?.models.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|model| serde_json::to_value(model).unwrap_or_default())
+                .collect();
+            (title, models)
+        });
+        if !self.changed(
+            "header",
+            (&title, models.iter().map(Value::to_string).collect::<Vec<_>>(), &options.model, &options.effort, &options.mode, options.fast),
+        ) {
+            return;
+        }
+        let title = title.unwrap_or_else(|| say("sidebar.new_session", &[]));
+        self.title.set_text(&title);
+        self.window.set_title(Some(&title));
+        let controls = &self.controls;
+        controls.syncing.set(true);
+        let current = options.model.clone().unwrap_or_else(|| "default".into());
+        let picked = models
+            .iter()
+            .find(|model| model["value"].as_str() == Some(current.as_str()));
+        let label = picked
+            .and_then(|model| model["displayName"].as_str())
+            .unwrap_or(if options.model.is_some() { current.as_str() } else { "Default" });
+        controls.model.set_label(label);
+        self.model_menu(&models, &current);
+        let levels: Vec<String> = picked
+            .and_then(|model| model["supportedEffortLevels"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let strings = gtk::StringList::new(&[]);
+        for level in &levels {
+            strings.append(&effort_label(level));
+        }
+        controls.effort.set_model(Some(&strings));
+        controls.effort.set_sensitive(!levels.is_empty());
+        let effort = options.effort.clone().or_else(|| levels.iter().find(|l| *l == "high").cloned());
+        controls.effort.set_selected(
+            effort
+                .and_then(|effort| levels.iter().position(|l| *l == effort))
+                .map_or(gtk::INVALID_LIST_POSITION, |at| at as u32),
+        );
+        *controls.effort_values.borrow_mut() = levels;
+        let mode = options.mode.as_deref().unwrap_or("default");
+        controls.mode.set_selected(
+            MODES
+                .iter()
+                .position(|(key, _)| *key == mode)
+                .map_or(gtk::INVALID_LIST_POSITION, |at| at as u32),
+        );
+        let fast = picked.is_some_and(|model| model["supportsFastMode"] == true);
+        controls.fast.set_visible(fast);
+        controls.fast.set_active(options.fast);
+        controls.syncing.set(false);
+    }
+
+    /// The model picker's list: each of the host's models, the one picked ticked (pickers.ModelPicker's palette).
+    fn model_menu(self: &Rc<Self>, models: &[Value], current: &str) {
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["model-list"])
+            .build();
+        let popover = gtk::Popover::builder().css_classes(["model-palette"]).build();
         for model in models {
-            let Some(value) = model.get("value").and_then(Value::as_str) else { continue };
-            let name = model.get("displayName").and_then(Value::as_str).unwrap_or(value);
-            if options.model.as_deref().unwrap_or("default") == value {
-                fast = model.get("supportsFastMode").and_then(Value::as_bool).unwrap_or(false);
-                effort = model.get("supportedEffortLevels").and_then(Value::as_array).into_iter().flatten()
-                    .filter_map(Value::as_str).map(|level| (level.to_owned(), words(level))).collect();
-            }
-            if value != "default" && !value.is_empty() {
-                entries.push((value.to_owned(), name.to_owned()));
-            }
-        }
-        let make = |values: Vec<(String, String)>, selected: Option<&str>, fallback: &str| {
-            let text = selected.and_then(|value| values.iter().find(|(key, _)| key == value).map(|(_, label)| label.as_str()))
-                .or(selected).unwrap_or(fallback);
-            let button = gtk::MenuButton::builder().label(text).css_classes(["flat", "top-picker"]).build();
-            (button, values)
-        };
-        clear(&self.controls);
-        let (model, entries) = make(entries, options.model.as_deref(), "Default");
-        self.choices(&model, entries, |shell, key| {
-            let model = if key.is_empty() { None } else { Some(key.clone()) };
-            shell.options.borrow_mut().model = model;
-            shell.options.borrow_mut().effort = None;
-            shell.options.borrow_mut().fast = false;
-            shell.control(json!({"subtype":"set_model", "model":key}));
-            shell.refresh_header();
-        });
-        model.set_tooltip_text(Some("Model"));
-        self.controls.append(&model);
-        let (effort, levels) = make(effort, options.effort.as_deref(), "Effort");
-        effort.set_sensitive(!levels.is_empty());
-        effort.set_tooltip_text(Some("Effort"));
-        self.choices(&effort, levels, |shell, key| {
-            shell.options.borrow_mut().effort = Some(key.clone());
-            shell.control(json!({"subtype":"apply_flag_settings", "settings":{"effortLevel":key}}));
-            shell.refresh_header();
-        });
-        self.controls.append(&effort);
-        let modes = [("default", "Manual"), ("acceptEdits", "Accept edits"), ("plan", "Plan"),
-                     ("auto", "Auto"), ("bypassPermissions", "Bypass permissions")]
-            .map(|(key, text)| (key.to_owned(), text.to_owned())).to_vec();
-        let (mode, choices) = make(modes, options.mode.as_deref(), "Manual");
-        mode.set_tooltip_text(Some("Permission mode"));
-        self.choices(&mode, choices, |shell, key| {
-            shell.options.borrow_mut().mode = Some(key.clone());
-            shell.control(json!({"subtype":"set_permission_mode", "mode":key}));
-            shell.refresh_header();
-        });
-        self.controls.append(&mode);
-        if fast {
-            let bolt = gtk::ToggleButton::builder().icon_name("power-profile-performance-symbolic")
-                .tooltip_text("Fast mode").active(options.fast).css_classes(["flat", "fast-toggle"]).build();
-            bind(&bolt, self, |shell, button| {
-                let active = button.is_active();
-                shell.options.borrow_mut().fast = active;
-                shell.control(json!({"subtype":"apply_flag_settings", "settings":{"fastMode":active}}));
-            });
-            self.controls.append(&bolt);
-        }
-    }
-
-    fn choices(self: &Rc<Self>, menu: &gtk::MenuButton, entries: Vec<(String, String)>, choose: impl Fn(&Rc<Self>, String) + 'static) {
-        let content = column(0);
-        let choose = Rc::new(choose);
-        let popover = gtk::Popover::builder().child(&content).build();
-        for (key, text) in entries {
-            let button = side_action("", &text);
-            content.append(&button);
-            clicked(&button, self, {
-                let choose = Rc::clone(&choose);
-                let popover = popover.downgrade();
-                move |shell| {
-                    if let Some(popover) = popover.upgrade() { popover.popdown(); }
-                    choose(shell, key.clone());
+            let Some(value) = model["value"].as_str() else { continue };
+            let name = model["displayName"].as_str().unwrap_or(value);
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let label = gtk::Label::builder().label(name).xalign(0.0).hexpand(true).build();
+            line.append(&label);
+            let tick = gtk::Image::from_icon_name("object-select-symbolic");
+            tick.set_opacity(if value == current { 1.0 } else { 0.0 });
+            line.append(&tick);
+            let row = gtk::ListBoxRow::builder().child(&line).css_classes(["model-row"]).build();
+            list.append(&row);
+            let weak = Rc::downgrade(self);
+            let popover_ref = popover.downgrade();
+            let value = value.to_owned();
+            let click = gtk::GestureClick::new();
+            click.connect_released(move |_, _, _, _| {
+                if let Some(popover) = popover_ref.upgrade() {
+                    popover.popdown();
                 }
-            });
-        }
-        menu.set_popover(Some(&popover));
-    }
-
-    fn refresh_sidebar(self: &Rc<Self>) {
-        let app = self.app.borrow();
-        let view = self.view.borrow();
-        let mut groups = BTreeSet::new();
-        let mut hosts = Vec::new();
-        let mut selected = None;
-        let old_scroll = self.sidebar_list.ancestor(gtk::ScrolledWindow::static_type())
-            .and_downcast::<gtk::ScrolledWindow>().map(|scroll| scroll.vadjustment());
-        let before = old_scroll.as_ref().map(|adj| adj.value());
-        self.sidebar_list.remove_all();
-        for (id, host) in &app.hosts {
-            let Some(info) = &host.info else { continue };
-            hosts.push((id.clone(), host_name(info).to_owned()));
-            groups.extend(info.groups.iter().flatten().filter(|group| !group.is_empty()).cloned());
-            groups.extend(host.chats.iter().filter_map(|chat| chat.group.as_ref()?.as_ref())
-                .filter(|group| !group.is_empty()).cloned());
-            let sections = desktop::sidebar_groups(id, host, &view);
-            if !sections.is_empty() && app.hosts.len() > 1 {
-                self.sidebar_list.append(&heading(host_name(info), "network-server-symbolic"));
-            }
-            for section in sections {
-                let folded = view.folded_groups.contains(&section.key);
-                let group = heading(&section.title, if section.bots { "system-users-symbolic" } else { "folder-symbolic" });
-                if let Some(button) = group.child().and_downcast::<gtk::Button>() {
-                    let key = section.key;
-                    clicked(&button, self, move |shell| {
-                        let mut view = shell.view.borrow_mut();
-                        if !view.folded_groups.remove(&key) { view.folded_groups.insert(key.clone()); }
-                        drop(view);
-                        shell.refresh_sidebar();
-                    });
-                }
-                self.sidebar_list.append(&group);
-                if folded { continue; }
-                for session in section.chats {
-                    let item = HostItem { host: id.clone(), id: session.id.clone() };
-                    let row = gtk::ListBoxRow::builder().activatable(false).css_classes(["chat-row"]).build();
-                    if section.bots { row.add_css_class("bot-row"); }
-                    let action = side_action(if section.bots { "system-users-symbolic" } else { "" }, desktop::session_title(session));
-                    if matches!(session.state, Some(SessionState::Working | SessionState::Waiting)) {
-                        if let Some(content) = action.child().and_downcast::<gtk::Box>() {
-                            let dot = gtk::Image::from_icon_name("media-record-symbolic");
-                            dot.set_pixel_size(8);
-                            dot.add_css_class(if session.state == Some(SessionState::Working) { "accent" } else { "warning" });
-                            content.append(&dot);
-                        }
+                if let Some(shell) = weak.upgrade() {
+                    {
+                        let mut options = shell.options.borrow_mut();
+                        options.model = (value != "default").then(|| value.clone());
+                        options.effort = None;
+                        options.fast = false;
                     }
-                    row.set_child(Some(&action));
-                    self.sidebar_list.append(&row);
-                    if view.selected_chat.as_ref() == Some(&item) { selected = Some(row); }
-                    clicked(&action, self, move |shell| shell.open(item.clone()));
+                    shell.control(json!({"subtype": "set_model", "model": value}));
+                    shell.refresh_header();
                 }
+            });
+            row.add_controller(click);
+        }
+        popover.set_child(Some(&list));
+        self.controls.model.set_popover(Some(&popover));
+    }
+
+    fn connect_controls(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.controls.effort.connect_selected_notify(move |dropdown| {
+            let Some(shell) = weak.upgrade() else { return };
+            if shell.controls.syncing.get() {
+                return;
             }
-        }
-        if let Some(selected) = selected { self.sidebar_list.select_row(Some(&selected)); }
-        if let (Some(adj), Some(before)) = (old_scroll, before) {
-            glib::idle_add_local_once(move || adj.set_value(before));
-        }
-        let host_label = self.target_host.borrow().as_ref().or(self.local.borrow().as_ref())
-            .and_then(|id| app.hosts.get(id)?.info.as_ref()).map(host_name).unwrap_or("Local");
-        self.new_host.set_label(host_label);
-        self.choices(&self.new_host, hosts.clone(), |shell, host| {
-            *shell.target_host.borrow_mut() = Some(host);
-            shell.refresh_sidebar();
-            shell.refresh_header();
+            let Some(level) = shell
+                .controls
+                .effort_values
+                .borrow()
+                .get(dropdown.selected() as usize)
+                .cloned()
+            else {
+                return;
+            };
+            shell.options.borrow_mut().effort = Some(level.clone());
+            shell.control(json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": level}}));
         });
-        self.filters(&self.host_filter, hosts, &view.sidebar_hosts, true);
-        let groups = groups.into_iter().map(|group| (group.clone(), group)).collect();
-        self.filters(&self.group_filter, groups, &view.sidebar_groups, false);
-    }
-
-    fn filters(self: &Rc<Self>, menu: &gtk::MenuButton, entries: Vec<(String, String)>, selected: &BTreeSet<String>, hosts: bool) {
-        let label = if hosts { "Hosts" } else { "Groups" };
-        menu.set_label(&if selected.is_empty() { label.into() } else { format!("{label} · {}", selected.len()) });
-        menu.set_sensitive(!entries.is_empty());
-        let content = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
-        for (key, text) in entries {
-            let row = gtk::ListBoxRow::new();
-            let text = line(&text);
-            margins(&text, 12, 6);
-            row.set_child(Some(&text));
-            if selected.contains(&key) { row.add_css_class("filter-picked"); }
-            let press = gtk::GestureClick::builder().button(gdk::BUTTON_PRIMARY).build();
-            let weak = Rc::downgrade(self);
-            press.connect_released(move |gesture, _, _, _| {
-                let Some(shell) = weak.upgrade() else { return };
-                let modifiers = gesture.current_event_state();
-                let additive = modifiers.intersects(gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::META_MASK | gdk::ModifierType::CONTROL_MASK);
-                let mut view = shell.view.borrow_mut();
-                let picks = if hosts { &mut view.sidebar_hosts } else { &mut view.sidebar_groups };
-                desktop::pick_filter(picks, &key, additive);
-                drop(view);
-                shell.refresh_sidebar();
-                if additive {
-                    if hosts { shell.host_filter.popup(); } else { shell.group_filter.popup(); }
-                }
-            });
-            // Pointer gestures carry the modifiers, and row activation handles keyboard selection.
-            row.add_controller(press);
-            let weak = Rc::downgrade(self);
-            let key = selected.iter().find(|_| false);
-            let _ = (weak, key);
-            content.append(&row);
-        }
-        menu.set_popover(Some(&gtk::Popover::builder().child(&scrolled_choices(&content)).build()));
-    }
-
-    fn refresh_inbox(self: &Rc<Self>) {
-        clear(&self.inbox);
-        let app = self.app.borrow();
-        let mut asks = app.hosts.iter().flat_map(|(host, state)| state.inbox.iter().map(move |ask| (host, ask))).collect::<Vec<_>>();
-        asks.sort_by(|(_, a), (_, b)| b.at.as_f64().partial_cmp(&a.at.as_f64()).unwrap_or_default());
-        if asks.is_empty() {
-            self.inbox.append(&adw::StatusPage::builder().title("Inbox").description("No asks").build());
-        }
-        for (host, ask) in asks {
-            let item = HostItem { host: host.clone(), id: ask.id.clone() };
-            let title = ask.question.as_ref().and_then(Option::as_deref).unwrap_or("Ask");
-            let button = side_action("mail-unread-symbolic", title.lines().next().unwrap_or("Ask"));
-            self.inbox.append(&button);
-            clicked(&button, self, move |shell| {
-                let app = shell.app.borrow();
-                if let Some(ask) = app.hosts.get(&item.host).and_then(|host| host.inbox.iter().find(|ask| ask.id == item.id)) {
-                    shell.view.borrow_mut().open_ask(item.clone());
-                    let body = ask.question.as_ref().and_then(Option::as_deref).unwrap_or("");
-                    let dialog = adw::AlertDialog::new(Some("Inbox"), Some(body));
-                    dialog.add_response("close", "Close");
-                    dialog.present(Some(&shell.window));
-                }
-            });
-        }
+        let weak = Rc::downgrade(self);
+        self.controls.mode.connect_selected_notify(move |dropdown| {
+            let Some(shell) = weak.upgrade() else { return };
+            if shell.controls.syncing.get() {
+                return;
+            }
+            let Some((mode, _)) = MODES.get(dropdown.selected() as usize) else {
+                return;
+            };
+            shell.options.borrow_mut().mode = Some((*mode).to_owned());
+            shell.control(json!({"subtype": "set_permission_mode", "mode": mode}));
+        });
+        let weak = Rc::downgrade(self);
+        self.controls.fast.connect_toggled(move |button| {
+            let Some(shell) = weak.upgrade() else { return };
+            if shell.controls.syncing.get() {
+                return;
+            }
+            shell.options.borrow_mut().fast = button.is_active();
+            shell.control(json!({"subtype": "apply_flag_settings", "settings": {"fastMode": button.is_active()}}));
+        });
     }
 
     fn refresh_transcript(&self, reset: bool) {
-        let app = self.app.borrow();
-        let view = self.view.borrow();
-        let transcript = view.selected_chat.as_ref()
-            .and_then(|item| app.hosts.get(&item.host)?.transcripts.get(&item.id))
-            .map(ChatTranscript::read).unwrap_or_default();
+        let item = self.view.borrow().selected_chat.clone();
+        let (transcript, key) = self.network.read(|app| {
+            let found = item
+                .as_ref()
+                .and_then(|item| app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id));
+            let key = found.map(|t| (t.size, t.chunks.len(), t.chunks.values().map(|c| c.next).max(), t.live.len()));
+            (found.map(ChatTranscript::read), key)
+        });
+        if !self.changed("transcript", (&item, key)) && !reset {
+            return;
+        }
+        let transcript = transcript.unwrap_or_default();
         let mut shown = self.parts.borrow_mut();
-        let keep = if reset { 0 } else {
+        let keep = if reset {
+            0
+        } else {
             shown.iter().zip(&transcript.parts).take_while(|(a, b)| a == b).count()
         };
-        if keep < shown.len() || keep < transcript.parts.len() || reset {
-            let adjustment = self.transcript_scroll.vadjustment();
-            let follow = reset || adjustment.upper() - adjustment.value() - adjustment.page_size() < 36.0;
-            for _ in keep..shown.len() {
-                if let Some(last) = self.transcript.last_child() { self.transcript.remove(&last); }
-            }
-            for part in &transcript.parts[keep..] {
-                self.transcript.append(&render(part));
-            }
-            *shown = transcript.parts;
-            if follow {
-                self.transcript_scroll.add_tick_callback(move |_, _| {
-                    adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.0));
-                    glib::ControlFlow::Break
-                });
+        if keep == shown.len() && keep == transcript.parts.len() && !reset {
+            return;
+        }
+        let adjustment = self.chat.scroller.vadjustment();
+        let follow = reset || adjustment.upper() - adjustment.value() - adjustment.page_size() < 36.0;
+        for _ in keep..shown.len() {
+            if let Some(last) = self.chat.transcript.last_child() {
+                self.chat.transcript.remove(&last);
             }
         }
-        self.cost.set_text(&transcript.cost.map(|cost| format!("${cost:.4}")).unwrap_or_default());
-        drop(view);
-        drop(app);
-        self.refresh_status();
+        for part in &transcript.parts[keep..] {
+            self.chat.transcript.append(&chat::render(part));
+        }
+        *shown = transcript.parts;
+        self.chat.cost.set_text(&transcript.cost.map(|cost| format!("${cost:.2}")).unwrap_or_default());
+        if follow {
+            self.chat.scroller.add_tick_callback(move |_, _| {
+                adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.0));
+                glib::ControlFlow::Break
+            });
+        }
     }
 
     fn refresh_status(&self) {
-        let app = self.app.borrow();
-        let view = self.view.borrow();
-        let chat = view.selected_chat.as_ref().and_then(|item| app.session(item));
-        let host = self.selection_host().and_then(|id| app.hosts.get(&id)?.info.as_ref());
-        self.status_host.set_text(host.map(host_name).unwrap_or("Local"));
+        let item = self.view.borrow().selected_chat.clone();
+        let host = self.selection_host();
         let cwd = self.cwd.borrow().to_string_lossy().into_owned();
-        let path = chat.and_then(|chat| chat.cwd.as_ref()?.as_deref()).unwrap_or(&cwd);
-        let path = host.and_then(|host| host.home.as_deref()).and_then(|home| {
-            std::path::Path::new(path).strip_prefix(home).ok()
-        }).map(|path| if path.as_os_str().is_empty() { "~".to_owned() } else { format!("~/{}", path.display()) })
-            .unwrap_or_else(|| path.to_owned());
-        self.status.set_text(&path);
-        let busy = chat.is_some_and(busy);
-        self.working.set_visible(busy);
-        self.working.set_spinning(busy);
-        self.send.set_icon_name(if busy { "media-playback-stop-symbolic" } else { "go-up-symbolic" });
-        if busy { self.send.add_css_class("destructive-action"); self.send.remove_css_class("suggested-action"); }
-        else { self.send.remove_css_class("destructive-action"); self.send.add_css_class("suggested-action"); }
-        self.send.set_sensitive(!self.pending.get() && host.is_some());
-        let context = chat.and_then(|chat| chat.context.as_ref()?.as_ref())
+        let (chat, name, home, mine) = self.network.read(|app| {
+            let chat = item.as_ref().and_then(|item| app.session(item)).cloned();
+            let remote = host.as_ref().and_then(|host| app.hosts.remotes.get(host));
+            (
+                chat,
+                remote.map(|remote| remote.label().unwrap_or(&remote.key).to_owned()),
+                remote.and_then(|remote| remote.info.as_ref()?.home.clone()),
+                remote.is_some_and(|remote| remote.mine()),
+            )
+        });
+        let busy = chat.as_ref().is_some_and(busy);
+        let path = chat
+            .as_ref()
+            .and_then(|chat| chat.cwd.clone().flatten())
+            .unwrap_or(cwd);
+        let context = chat
+            .as_ref()
+            .and_then(|chat| chat.context.clone().flatten())
             .and_then(|context| serde_json::to_value(context).ok())
             .and_then(|context| context["used_percentage"].as_f64());
-        self.context.set_text(&context.map(|pct| format!("{pct:.0}%")).unwrap_or_default());
+        let commands = chat
+            .as_ref()
+            .and_then(|chat| chat.commands.as_ref().map(Vec::len))
+            .unwrap_or(0);
+        let state = (busy, &path, &name, &home, mine, context.map(f64::to_bits), commands, self.pending.get());
+        if !self.changed("status", state) {
+            return;
+        }
+        self.chat.host.set_text(&if mine || name.is_none() {
+            say("senders.local", &[])
+        } else {
+            name.unwrap_or_default()
+        });
+        self.chat.status.set_text(&desktop::pretty_path(&path, home.as_deref()));
+        self.chat.dots.set_visible(busy);
+        self.chat.dots.set_text("•••");
+        set_send_button(&self.chat.send, busy);
+        self.chat.send.set_sensitive(busy || (!self.pending.get() && host.is_some()));
+        self.chat.context.set_text(&context.map(|pct| format!("{pct:.0}%")).unwrap_or_default());
+        self.chat.context_bar.set_value(context.unwrap_or(0.0) / 100.0);
+        self.chat.context_bar.set_visible(context.is_some());
+        self.chat.tasks.set_visible(commands > 0);
+        self.chat.tasks_label.set_text(&format!("{commands} running"));
     }
 
     fn refresh_processes(&self) {
-        let app = self.app.borrow();
-        let view = self.view.borrow();
-        self.processes.remove_all();
-        let commands = view.selected_chat.as_ref().and_then(|item| app.session(item))
-            .and_then(|session| session.commands.as_ref());
-        let mut count = 0;
-        for command in commands.into_iter().flatten() {
-            let row = adw::ActionRow::builder().title(command.what.as_deref().unwrap_or("Process"))
-                .use_markup(false).build();
-            let spinner = gtk::Spinner::builder().spinning(true).build();
-            row.add_prefix(&spinner);
-            self.processes.append(&row);
-            count += 1;
+        let item = self.view.borrow().selected_chat.clone();
+        let commands: Vec<(String, String)> = self.network.read(|app| {
+            item.as_ref()
+                .and_then(|item| app.session(item))
+                .and_then(|chat| chat.commands.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|command| {
+                    let value = serde_json::to_value(&command).unwrap_or_default();
+                    (
+                        value["what"].as_str().unwrap_or("").to_owned(),
+                        value["command"].as_str().unwrap_or("").to_owned(),
+                    )
+                })
+                .collect()
+        });
+        if !self.changed("processes", &commands) {
+            return;
         }
-        self.process_indicator.set_visible(count > 0);
-        self.process_indicator.set_tooltip_text(Some(&format!("{count} running processes")));
+        self.panel.processes.remove_all();
+        for (what, command) in commands {
+            let row = adw::ActionRow::builder()
+                .title(if what.is_empty() { command.as_str() } else { what.as_str() })
+                .subtitle(if what.is_empty() { "" } else { command.as_str() })
+                .use_markup(false)
+                .css_classes(["process-row"])
+                .build();
+            row.add_prefix(&gtk::Spinner::builder().spinning(true).build());
+            self.panel.processes.append(&row);
+        }
     }
 
     fn draft(&self) -> String {
-        let buffer = self.input.buffer();
+        let buffer = self.chat.input.buffer();
         buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string()
     }
 
     fn save_draft(&self) {
         let item = self.view.borrow().selected_chat.clone();
         let text = self.draft();
-        if text.is_empty() { self.drafts.borrow_mut().remove(&item); }
-        else { self.drafts.borrow_mut().insert(item, text); }
+        if text.is_empty() {
+            self.drafts.borrow_mut().remove(&item);
+        } else {
+            self.drafts.borrow_mut().insert(item, text);
+        }
     }
 
-    fn new_chat(self: &Rc<Self>, cwd: PathBuf) {
+    pub fn new_chat(self: &Rc<Self>, cwd: PathBuf) {
         self.save_draft();
         self.view.borrow_mut().selected_chat = None;
         *self.options.borrow_mut() = ChatOptions::default();
         *self.cwd.borrow_mut() = cwd;
-        self.input.buffer().set_text(self.drafts.borrow().get(&None).map(String::as_str).unwrap_or(""));
-        self.center.set_visible_child_name("chat");
+        self.chat
+            .input
+            .buffer()
+            .set_text(self.drafts.borrow().get(&None).map(String::as_str).unwrap_or(""));
+        self.show_main("chat");
         self.refresh_transcript(true);
-        self.refresh_all();
-        self.input.grab_focus();
+        self.refresh();
+        self.chat.input.grab_focus();
     }
 
-    fn choose_folder(self: &Rc<Self>) {
-        let dialog = gtk::FileDialog::builder().title("Open folder").build();
+    pub fn show_main(&self, page: &str) {
+        self.main_stack.set_visible_child_name(page);
+        self.sidebar.main_shown(page);
+    }
+
+    pub fn choose_folder(self: &Rc<Self>) {
+        let dialog = gtk::FileDialog::builder().title(say("feedback.open_folder", &[])).build();
         let weak = Rc::downgrade(self);
         dialog.select_folder(Some(&self.window), gio::Cancellable::NONE, move |result| {
             if let (Some(shell), Ok(file)) = (weak.upgrade(), result)
-                && let Some(path) = file.path() {
+                && let Some(path) = file.path()
+            {
                 shell.new_chat(path);
             }
         });
@@ -887,15 +916,16 @@ impl Shell {
         dialog.open(Some(&self.window), gio::Cancellable::NONE, move |result| {
             if let (Some(shell), Ok(file)) = (weak.upgrade(), result)
                 && let Some(path) = file.path()
-                && let Err(error) = shell.style.load(Some(&path)) {
-                shell.note(error.to_string());
+                && let Err(error) = shell.style.load(Some(&path))
+            {
+                shell.failed(error.to_string());
             }
         });
     }
 
-    fn open(self: &Rc<Self>, item: HostItem) {
+    pub fn open(self: &Rc<Self>, item: HostItem) {
         if self.view.borrow().selected_chat.as_ref() == Some(&item) {
-            self.center.set_visible_child_name("chat");
+            self.show_main("chat");
             return;
         }
         self.save_draft();
@@ -904,44 +934,62 @@ impl Shell {
     }
 
     fn select(self: &Rc<Self>, item: HostItem) {
-        self.ready.set(false);
-        *self.options.borrow_mut() = self.app.borrow().session(&item).map(ChatOptions::from_session).unwrap_or_default();
+        let chat = self.network.read(|app| app.session(&item).cloned());
+        *self.options.borrow_mut() = chat.as_ref().map(ChatOptions::from_session).unwrap_or_default();
+        if let Some(cwd) = chat.and_then(|chat| chat.cwd.flatten()) {
+            *self.cwd.borrow_mut() = cwd.into();
+        }
         self.view.borrow_mut().open_chat(item.clone());
-        self.input.buffer().set_text(self.drafts.borrow().get(&Some(item)).map(String::as_str).unwrap_or(""));
-        self.center.set_visible_child_name("chat");
+        self.chat.input.buffer().set_text(
+            self.drafts
+                .borrow()
+                .get(&Some(item))
+                .map(String::as_str)
+                .unwrap_or(""),
+        );
+        self.show_main("chat");
         self.refresh_transcript(true);
-        self.refresh_all();
+        self.redraw("sidebar");
+        self.refresh();
     }
 
     fn fetch(self: &Rc<Self>, item: HostItem, attach: bool) {
-        let Some(client) = self.clients.borrow().get(&item.host).cloned() else { return };
+        let Some(client) = self.network.client(&item.host) else {
+            return;
+        };
         let id = item.id.clone();
-        let task = self.runtime.spawn(async move {
-            if attach { desktop::attach_chat(&client, &id).await?; }
+        let task = tokio::spawn(async move {
+            if attach {
+                desktop::attach_chat(&client, &id).await?;
+            }
             desktop::read_transcript(&client, &id).await
         });
-        self.finish(task, move |shell, _| {
-            if shell.view.borrow().selected_chat.as_ref() == Some(&item) {
-                shell.ready.set(true);
-            }
-        });
+        self.finish(task, |_, _| {});
     }
 
     fn is_busy(&self) -> bool {
-        self.view.borrow().selected_chat.as_ref().and_then(|item| self.app.borrow().session(item).map(busy)).unwrap_or(false)
+        let item = self.view.borrow().selected_chat.clone();
+        item.is_some_and(|item| {
+            self.network
+                .read(|app| app.session(&item).is_some_and(busy))
+        })
     }
 
     fn send(self: &Rc<Self>) {
         let text = self.draft();
-        if text.trim().is_empty() || self.pending.get() { return; }
+        if text.trim().is_empty() || self.pending.get() {
+            return;
+        }
         let source = self.view.borrow().selected_chat.clone();
         let Some(host) = self.selection_host() else { return };
-        let Some(client) = self.clients.borrow().get(&host).cloned() else { return };
-        let local = self.local.borrow().as_deref() == Some(host.as_str());
-        let cwd = if local {
+        let Some(client) = self.network.client(&host) else { return };
+        let mine = self.here().as_deref() == Some(host.as_str());
+        let cwd = if mine {
             self.cwd.borrow().to_string_lossy().into_owned()
         } else {
-            self.app.borrow().hosts.get(&host).and_then(|state| state.info.as_ref()?.home.clone()).unwrap_or_else(|| "~".into())
+            self.network
+                .read(|app| app.hosts.remotes.get(&host)?.info.as_ref()?.home.clone())
+                .unwrap_or_else(|| "~".into())
         };
         let options = self.options.borrow().clone();
         let origin = source.clone();
@@ -949,7 +997,7 @@ impl Shell {
         let target = host.clone();
         self.pending.set(true);
         self.refresh_status();
-        let task = self.runtime.spawn(async move {
+        let task = tokio::spawn(async move {
             if let Some(item) = origin {
                 desktop::say(&client, &item.id, &message).await?;
                 Ok(None)
@@ -964,30 +1012,32 @@ impl Shell {
                 shell.drafts.borrow_mut().remove(&source);
             }
             let still_here = shell.view.borrow().selected_chat == source;
-            let newer = if still_here && shell.draft() != text { Some(shell.draft()) } else { None };
-            if still_here && newer.is_none() { shell.input.buffer().set_text(""); }
+            let newer = (still_here && shell.draft() != text).then(|| shell.draft());
+            if still_here && newer.is_none() {
+                shell.chat.input.buffer().set_text("");
+            }
             if let Some((host, session)) = result {
                 let item = HostItem { id: session.id.clone(), host };
-                if let Some(state) = shell.app.borrow_mut().hosts.get_mut(&item.host)
-                    && !state.chats.iter().any(|chat| chat.id == item.id) {
-                    state.chats.insert(0, session);
-                }
                 if still_here {
                     shell.select(item.clone());
-                    if let Some(newer) = newer { shell.input.buffer().set_text(&newer); }
+                    if let Some(newer) = newer {
+                        shell.chat.input.buffer().set_text(&newer);
+                    }
                     shell.fetch(item, false);
-                } else {
-                    shell.refresh_sidebar();
                 }
             }
-            shell.refresh_status();
+            shell.refresh();
         });
     }
 
     fn control(self: &Rc<Self>, request: Value) {
-        let Some(item) = self.view.borrow().selected_chat.clone() else { return };
-        let Some(client) = self.clients.borrow().get(&item.host).cloned() else { return };
-        let task = self.runtime.spawn(async move { desktop::control(&client, &item.id, request).await });
+        let Some(item) = self.view.borrow().selected_chat.clone() else {
+            return;
+        };
+        let Some(client) = self.network.client(&item.host) else {
+            return;
+        };
+        let task = tokio::spawn(async move { desktop::control(&client, &item.id, request).await });
         self.finish(task, |_, _| {});
     }
 
@@ -1010,35 +1060,54 @@ impl Shell {
 
     fn failed(&self, error: String) {
         self.pending.set(false);
-        self.note(error);
+        *self.note.borrow_mut() = error;
+        self.redraw("status");
+        self.refresh_health();
         self.refresh_status();
     }
 
-    fn capture(&self, app: &adw::Application, path: PathBuf, read_back: bool, result: Rc<Cell<ExitCode>>) {
+    /// The window drawn to a PNG once it has settled (what's asked for listed and drawn), then closed: the scenes'.
+    fn capture(self: &Rc<Self>, app: &adw::Application, path: PathBuf, scroll: Option<f64>, result: Rc<Cell<ExitCode>>) {
         let app = app.clone();
-        let window = self.window.clone();
-        let scroll = self.transcript_scroll.clone();
-        let ready = self.ready.clone();
-        let owner = self.window.clone();
-        // Keep the completion condition live by reading the window's shell via its mapped widgets.
-        let _ = ready;
+        let weak = Rc::downgrade(self);
         let start = std::time::Instant::now();
-        let mut settled = false;
+        let mut quiet_since = None::<std::time::Instant>;
+        let mut last = 0u64;
+        let mut scrolled = false;
         glib::timeout_add_local(Duration::from_millis(100), move || {
-            if start.elapsed() < Duration::from_secs(2) || !owner.is_mapped() {
-                if start.elapsed() < Duration::from_secs(15) { return glib::ControlFlow::Continue; }
+            let Some(shell) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let waiting_for_chat = shell.initial_session.borrow().is_some();
+            let revision = *shell.network.changes().borrow();
+            if revision != last {
+                last = revision;
+                quiet_since = Some(std::time::Instant::now());
             }
-            if read_back && !settled {
-                let adjustment = scroll.vadjustment();
-                adjustment.set_value(adjustment.upper() / 3.0);
-                settled = true;
+            let settled = quiet_since.is_some_and(|at| at.elapsed() > Duration::from_millis(1500));
+            if start.elapsed() < Duration::from_secs(30)
+                && (!shell.window.is_mapped() || waiting_for_chat || !settled || revision == 0)
+            {
                 return glib::ControlFlow::Continue;
             }
+            if let Some(fraction) = scroll.filter(|_| !scrolled) {
+                let adjustment = shell.chat.scroller.vadjustment();
+                adjustment.set_value((adjustment.upper() - adjustment.page_size()) * fraction);
+                scrolled = true;
+                quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
+                return glib::ControlFlow::Continue;
+            }
+            let window = &shell.window;
             let shot = gtk::Snapshot::new();
-            gtk::WidgetPaintable::new(Some(&window)).snapshot(&shot, f64::from(window.width()), f64::from(window.height()));
-            let saved = shot.to_node().zip(window.renderer()).is_some_and(|(node, renderer)| {
-                renderer.render_texture(&node, None).save_to_png(&path).is_ok()
-            });
+            gtk::WidgetPaintable::new(Some(window)).snapshot(
+                &shot,
+                f64::from(window.width()),
+                f64::from(window.height()),
+            );
+            let saved = shot
+                .to_node()
+                .zip(window.renderer())
+                .is_some_and(|(node, renderer)| renderer.render_texture(&node, None).save_to_png(&path).is_ok());
             if !saved {
                 eprintln!("Could not render {}", path.display());
                 result.set(ExitCode::FAILURE);
@@ -1050,50 +1119,313 @@ impl Shell {
     }
 }
 
-fn host_name(info: &Info) -> &str {
-    info.name.as_deref().or(info.host.as_deref()).unwrap_or("Local")
+/// Permission modes, as baudelib.claude.MODES has them.
+pub const MODES: [(&str, &str); 6] = [
+    ("default", "mode_effort.manual"),
+    ("acceptEdits", "mode_effort.accept_edits"),
+    ("plan", "mode_effort.plan"),
+    ("auto", "mode_effort.auto"),
+    ("dontAsk", "mode_effort.dont_ask"),
+    ("bypassPermissions", "mode_effort.bypass"),
+];
+
+fn effort_label(level: &str) -> String {
+    match level {
+        "off" | "low" | "medium" | "high" | "xhigh" | "max" => say(&format!("mode_effort.effort_{level}"), &[]),
+        other => other.to_owned(),
+    }
 }
 
-fn words(key: &str) -> String {
-    let mut chars = key.chars();
-    chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect()
+/// A DropDown over labels, as pickers.ChoiceDropDown: its list centred under it.
+fn choice_dropdown(tooltip: &str) -> gtk::DropDown {
+    let dropdown = gtk::DropDown::builder()
+        .tooltip_text(tooltip)
+        .css_classes(["choice"])
+        .build();
+    if tooltip == say("chat_header.mode_tip", &[]) {
+        let strings = gtk::StringList::new(&[]);
+        for (_, label) in MODES {
+            strings.append(&say(label, &[]));
+        }
+        dropdown.set_model(Some(&strings));
+    }
+    dropdown
 }
 
 fn busy(chat: &Session) -> bool {
     matches!(chat.state, Some(SessionState::Working | SessionState::Waiting))
 }
 
-fn side_action(image: &str, text: &str) -> gtk::Button {
-    let body = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    if !image.is_empty() { body.append(&gtk::Image::from_icon_name(image)); }
-    let text = line(text);
-    text.set_hexpand(true);
-    body.append(&text);
-    gtk::Button::builder().child(&body).css_classes(["flat", "sidebar-action"]).build()
+fn set_send_button(send: &gtk::Button, busy: bool) {
+    if busy {
+        send.set_icon_name("media-playback-stop-symbolic");
+        send.set_tooltip_text(Some(&say("composer.stop", &[])));
+        send.add_css_class("destructive-action");
+    } else {
+        send.set_icon_name("baude-return-symbolic");
+        send.set_tooltip_text(Some("Send (Ctrl+Enter)\nNew line: Enter"));
+        send.remove_css_class("destructive-action");
+    }
 }
 
-fn heading(text: &str, icon: &str) -> gtk::ListBoxRow {
-    let button = side_action(icon, text);
-    button.add_css_class("sidebar-folder");
-    gtk::ListBoxRow::builder().child(&button).selectable(false).activatable(false)
-        .css_classes(["sidebar-header"]).build()
+/// The chat's column: its conversation in a clamp, its box, its status line (ChatView.build).
+fn chat_pane() -> ChatPane {
+    #[allow(non_snake_case)]
+    let (COMPOSER_BUTTON, COMPOSER_INSET) = (px("composer.button"), px("composer.inset"));
+    let transcript = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .margin_top(px("gap.chat-v"))
+        .margin_bottom(px("gap.chat-v"))
+        .margin_start(px("gap.chat-h"))
+        .margin_end(px("gap.chat-h"))
+        .css_classes(["zoomable"])
+        .build();
+    let clamp = adw::Clamp::builder().child(&transcript).maximum_size(860).tightening_threshold(600).build();
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&clamp)
+        .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    let root = column(0);
+    root.append(&scroller);
+
+    // the box (composerview.Composer)
+    let input = gtk::TextView::builder()
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .top_margin(COMPOSER_PAD)
+        .bottom_margin(COMPOSER_PAD)
+        .left_margin(COMPOSER_PAD)
+        .right_margin(COMPOSER_INSET + COMPOSER_BUTTON + COMPOSER_PAD)
+        .accepts_tab(false)
+        .css_classes(["zoomable"])
+        .build();
+    let input_scroll = gtk::ScrolledWindow::builder()
+        .min_content_height(COMPOSER_BUTTON + 2 * COMPOSER_INSET)
+        .max_content_height(220)
+        .propagate_natural_height(true)
+        .hexpand(true)
+        .child(&input)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::External)
+        .build();
+    let head = column(0);
+    head.add_css_class("composer-head");
+    let body = column(0);
+    body.append(&head);
+    body.append(&input_scroll);
+    let composer = gtk::Overlay::builder()
+        .child(&body)
+        .hexpand(true)
+        .overflow(gtk::Overflow::Hidden)
+        .css_classes(["card", "composer-box"])
+        .build();
+    let actions = gtk::Box::builder()
+        .spacing(4)
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::End)
+        .margin_end(COMPOSER_INSET)
+        .margin_bottom(COMPOSER_INSET)
+        .css_classes(["composer-actions"])
+        .build();
+    let attach = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text(say("attachments.attach_tip", &[]))
+        .css_classes(["flat"])
+        .build();
+    let send = gtk::Button::builder().css_classes(["composer-send"]).build();
+    set_send_button(&send, false);
+    actions.append(&attach);
+    actions.append(&send);
+    composer.add_overlay(&actions);
+    let composer_column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_start(12)
+        .margin_end(12)
+        .margin_bottom(6)
+        .build();
+    composer_column.append(&composer);
+    root.append(&composer_column);
+
+    // the status line
+    let statusbar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    statusbar.add_css_class("statusbar");
+    let dots = gtk::Label::builder().xalign(0.0).visible(false).build();
+    let host = gtk::Label::builder()
+        .label(say("senders.local", &[]))
+        .valign(gtk::Align::Center)
+        .css_classes(["host-tag", "chat-host", "mono"])
+        .build();
+    let status = gtk::Label::builder()
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .hexpand(true)
+        .build();
+    let tasks_label = gtk::Label::builder()
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .xalign(0.0)
+        .build();
+    let tasks = gtk::Button::builder()
+        .visible(false)
+        .tooltip_text(say("status_bar.tasks", &[]))
+        .child(&tasks_label)
+        .css_classes(["flat", "tasks-indicator"])
+        .build();
+    let cost = gtk::Label::builder()
+        .xalign(1.0)
+        .tooltip_text(say("status_bar.cost_tip", &[]))
+        .build();
+    let context_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let context = gtk::Label::builder()
+        .xalign(1.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    let context_bar = gtk::LevelBar::builder()
+        .min_value(0.0)
+        .max_value(1.0)
+        .valign(gtk::Align::Center)
+        .width_request(60)
+        .visible(false)
+        .css_classes(["context-meter"])
+        .build();
+    context_box.append(&context);
+    context_box.append(&context_bar);
+    for widget in [
+        dots.upcast_ref::<gtk::Widget>(),
+        host.upcast_ref(),
+        status.upcast_ref(),
+        tasks.upcast_ref(),
+        cost.upcast_ref(),
+        context_box.upcast_ref(),
+    ] {
+        statusbar.append(widget);
+    }
+    root.append(&statusbar);
+    ChatPane {
+        root,
+        transcript,
+        scroller,
+        input,
+        send,
+        status,
+        host,
+        cost,
+        context,
+        context_bar,
+        dots,
+        tasks,
+        tasks_label,
+    }
 }
 
-fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
-    gtk::ScrolledWindow::builder().child(child).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build()
+/// The side panel: a switcher over its pages, Processes the one that works (SidePanel).
+fn side_panel() -> SidePanel {
+    let root = column(0);
+    root.add_css_class("side-panel");
+    let stack = adw::ViewStack::builder().vexpand(true).hhomogeneous(false).build();
+    stack.add_css_class("side-pages");
+    let switcher = adw::ViewSwitcher::builder()
+        .stack(&stack)
+        .policy(adw::ViewSwitcherPolicy::Narrow)
+        .margin_top(6)
+        .margin_bottom(6)
+        .halign(gtk::Align::Center)
+        .build();
+    let switcher_scroll = gtk::ScrolledWindow::builder()
+        .child(&switcher)
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_width(true)
+        .propagate_natural_height(true)
+        .build();
+    root.append(&switcher_scroll);
+    root.append(&stack);
+    let empty = |text: String| {
+        gtk::Label::builder()
+            .label(text)
+            .margin_top(24)
+            .margin_bottom(24)
+            .css_classes(["dim-label"])
+            .build()
+    };
+    let page_list = |placeholder: String| {
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        list.set_placeholder(Some(&empty(placeholder)));
+        list
+    };
+    let page_scroll = |child: &gtk::ListBox| {
+        child.set_margin_start(10);
+        child.set_margin_end(10);
+        child.set_margin_top(10);
+        child.set_margin_bottom(10);
+        child.set_valign(gtk::Align::Start);
+        gtk::ScrolledWindow::builder()
+            .child(child)
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build()
+    };
+    let agents = page_list(say("side_panel.no_subagents", &[]));
+    stack
+        .add_titled(&page_scroll(&agents), Some("agents"), &say("side_panel.subagents", &[]))
+        .set_icon_name(Some("system-users-symbolic"));
+    let processes = page_list(say("side_panel.no_processes", &[]));
+    stack
+        .add_titled(&page_scroll(&processes), Some("processes"), &say("side_panel.processes", &[]))
+        .set_icon_name(Some("utilities-terminal-symbolic"));
+    for (name, title, icon) in [
+        ("btw", say("side_panel.side_questions", &[]), "dialog-question-symbolic"),
+        ("artifacts", say("side_panel.artifacts", &[]), "web-browser-symbolic"),
+        ("files", say("lookup.files", &[]), "folder-symbolic"),
+        ("git", say("git.title", &[]), "vcs-branch-symbolic"),
+        ("refs", say("side_panel.signal", &[]), "insert-link-symbolic"),
+    ] {
+        stack
+            .add_titled(&adw::StatusPage::builder().icon_name(icon).build(), Some(name), &title)
+            .set_icon_name(Some(icon));
+    }
+    stack.set_visible_child_name("processes");
+    SidePanel {
+        root,
+        stack,
+        processes,
+    }
 }
 
-fn scrolled_choices(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
-    gtk::ScrolledWindow::builder().child(child).hscrollbar_policy(gtk::PolicyType::Never)
-        .min_content_width(150).max_content_height(360).propagate_natural_height(true).build()
+/// widget made the inside of the window: the box the work's read and written in, set into the frame (widgets.inside).
+pub fn inside(widget: &impl IsA<gtk::Widget>, under_bar: bool) -> gtk::Widget {
+    let widget = widget.upcast_ref::<gtk::Widget>();
+    widget.add_css_class("baude-inside");
+    if under_bar {
+        widget.add_css_class("baude-under-bar");
+    }
+    widget.set_overflow(gtk::Overflow::Hidden);
+    let gap = px("gap.inside");
+    widget.set_margin_start(gap);
+    widget.set_margin_end(gap);
+    widget.set_margin_bottom(gap);
+    widget.clone()
 }
 
-fn clicked(button: &gtk::Button, shell: &Rc<Shell>, action: impl Fn(&Rc<Shell>) + 'static) {
+/// Baude's icons, where the icon theme looks for them (widgets.ensure_icons).
+fn ensure_icons() {
+    let Some(display) = gdk::Display::default() else { return };
+    let theme = gtk::IconTheme::for_display(&display);
+    let icons = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/icons");
+    for folder in ["baude", "kube", "adwaita"] {
+        theme.add_search_path(icons.join(folder));
+    }
+}
+
+pub fn clicked(button: &gtk::Button, shell: &Rc<Shell>, action: impl Fn(&Rc<Shell>) + 'static) {
     let weak = Rc::downgrade(shell);
-    button.connect_clicked(move |_| if let Some(shell) = weak.upgrade() { action(&shell); });
-}
-
-fn bind(button: &gtk::ToggleButton, shell: &Rc<Shell>, action: impl Fn(&Rc<Shell>, &gtk::ToggleButton) + 'static) {
-    let weak = Rc::downgrade(shell);
-    button.connect_toggled(move |button| if let Some(shell) = weak.upgrade() { action(&shell, button); });
+    button.connect_clicked(move |_| {
+        if let Some(shell) = weak.upgrade() {
+            action(&shell);
+        }
+    });
 }

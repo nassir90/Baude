@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-gtk = ["dep:gtk4", "dep:libadwaita", "dep:pulldown-cmark", "dep:serde_json", "dep:tokio", "dep:tempfile"]
+gtk = ["dep:gtk4", "dep:libadwaita", "dep:pulldown-cmark", "dep:serde_json", "dep:tokio"]
 
 [dependencies]
 baude-theme.workspace = true
@@ -16,4 +16,3 @@ libadwaita = { workspace = true, optional = true, features = ["v1_6"] }
 pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["rt-multi-thread"] }
-tempfile = { version = "3", optional = true }

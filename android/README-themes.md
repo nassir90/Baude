@@ -195,7 +195,8 @@ kind of slot behaviour, if a theme needs logic the data can't say.
 ### A plain skin: the app's own surfaces, restyled
 
 A skin with neither `surfaces` nor `cards` puts none of the looks above (paper cards, foil, glass, the shelf) on the
-app's surfaces: Baude's own are drawn, in the theme's colours, with only what these keys say. They work under any
+app's surfaces: Baude's own are drawn, in the theme's colours, with only what these keys say, over no scene (a
+package's scene is drawn only under a skin that names its surfaces). They work under any
 skin, a paper one's too.
 
 - `fonts.ui`, `fonts.heading`: font files of the package. The app's words in `ui`; titles (a page's and a dialog's,

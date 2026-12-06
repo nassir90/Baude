@@ -672,8 +672,8 @@ entry.skin-address > image {{ color: {ink}; }}""")
 
 def css(pkg):
     sk = pkg.skin or {}
-    if plain(sk):  # (Baude's own surfaces: the plain keys, the chrome's art, the scene's glass)
-        return "\n".join([plain_css(pkg), chrome_css(pkg), scene_css(pkg)])
+    if plain(sk):  # (Baude's own surfaces: the plain keys and the chrome's art, over no scene)
+        return "\n".join([plain_css(pkg), chrome_css(pkg)])
     pics = _pictures(pkg)
 
     def paper(key, fill, ink):

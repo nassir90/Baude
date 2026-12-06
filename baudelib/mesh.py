@@ -620,7 +620,7 @@ class Found(Out):
                 waits.named(tuple(w["dest"] for w in self.wheres))
             failed, net = [], False  # (this pass's: [(where, error, reached)], the most telling kept: telling; net:
             # one failed for the network)
-            only, waits.only = waits.only, None
+            only, waits.only, changes = waits.only, None, waits.changes
             for where in self.wheres:
                 dest = where["dest"]
                 if kept := waits.skip.get(dest) or only is not None and dest not in only and waits.errors.get(dest):
@@ -636,7 +636,8 @@ class Found(Out):
                     self.error, self.state = str(e), "dropped"
                     failed.append((where, str(e), False))
                     net = net or backoff.network(str(e))
-                    if unresolved(str(e)):
+                    if unresolved(str(e)) and dest.endswith(".local") and waits.changes == changes:  # (a .local
+                        # name, mostly a guess, that didn't resolve on this network: not again till it changes)
                         waits.skip[dest] = (str(e), False)
                     continue
                 if self.stopped or not self.mesh.wants(self.expect, self):
@@ -665,7 +666,9 @@ class Found(Out):
             if self.error and self.error != said and not self.made:  # (said once, not every try)
                 said = self.error
                 self.mesh.log(f"mesh: no link straight to {self.name} yet: {self.error}")
-            self.wake.wait(waits.failed(net, FOUND_RETRY_S, {w["dest"]: (e, r) for w, e, r in failed}))
+            errors = {w["dest"]: (e, r) for w, e, r in failed}
+            self.wake.wait(waits.partly(errors) if only is not None and failed else
+                           waits.failed(net, FOUND_RETRY_S, errors))
             self.wake.clear()
         self.state = "stopped"
         self.mesh.unfound(self)

@@ -8,7 +8,8 @@ HELD_S = 60  # (linked this long, then dropped: tried again soon, from the start
 UNRESOLVED = ("could not resolve hostname", "nodename nor servname", "name or service not known",
               "temporary failure in name resolution", "no address associated")  # (ssh's words for a name nobody has)
 NETWORK = UNRESOLVED + ("network is unreachable", "no route to host", "host is down", "host is unreachable",
-                        "timed out", "connection refused", "connection reset", "broken pipe")  # (the network's
+                        "timed out", "connection refused", "connection reset", "connection closed", "broken pipe",
+                        "kex_exchange_identification")  # (the network's
 # fault, or the machine's not there: what a change of network can mend; not a refused login, a host key that doesn't
 # match, or what a host process there said)
 
@@ -35,6 +36,7 @@ class Backoff:
         self.steps, self.spread = steps, spread
         self.tries, self.net, self.until = 0, False, 0.0
         self.skip, self.names, self.errors, self.only = {}, None, {}, None
+        self.changes, self.resume = 0, 0.0  # (network changes seen; when its waits were due, before one cut them short)
 
     def failed(self, net, steps=None, errors=None):
         """It failed (net: the network's fault; errors: each name's, {name: (error, reached)}): how long to wait now."""
@@ -43,6 +45,13 @@ class Backoff:
         self.tries, self.net, self.until = self.tries + 1, net, time.monotonic() + wait
         self.errors = {**self.errors, **(errors or {})}
         return wait
+
+    def partly(self, errors):
+        """A try of only the names a network change had it try (only) failed: their errors kept, and how long's left of
+        the waits it was in, the step not counted (the rest of its names wait on as they were)."""
+        self.errors = {**self.errors, **errors}
+        self.until = self.resume
+        return self.left()
 
     def left(self):
         """How long till it's due, if it's a new try at something that failed a moment ago."""
@@ -58,13 +67,14 @@ class Backoff:
         network's, tried now, from the start of the waits (or, if some of its names failed otherwise, only those that
         failed for the network, at once, the waits going on). Should it be tried now?"""
         self.skip.clear()
+        self.changes += 1
         if not self.net:
             return False
         net = {n for n, (e, _r) in self.errors.items() if network(e)}
         if net and len(net) < len(self.errors):
-            self.only = net
+            self.only, self.resume = net, max(self.until, self.resume if self.only else 0.0)
         else:
-            self.tries = 0
+            self.tries, self.only = 0, None
         self.until = 0.0
         return True
 

@@ -453,3 +453,33 @@ mod tests {
         assert_eq!(drafts.queued(), ["c"]);
     }
 }
+
+/// /logout on this machine (windowremote.sign_out): claude auth logout run, what it said as the chat's note.
+pub async fn sign_out() -> String {
+    let claude = std::env::var("BAUDE_CLAUDE").unwrap_or_else(|_| "claude".into());
+    let run = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        tokio::process::Command::new(claude)
+            .args(["auth", "logout"])
+            .stdin(std::process::Stdio::null())
+            .output(),
+    )
+    .await;
+    match run {
+        Ok(Ok(out)) if out.status.success() => say("chat_notes.signed_out", &[]),
+        Ok(Ok(out)) => {
+            let said = String::from_utf8_lossy(&out.stderr).to_string()
+                + &String::from_utf8_lossy(&out.stdout);
+            let why = said
+                .lines()
+                .rfind(|l| !l.trim().is_empty())
+                .map_or_else(|| out.status.code().unwrap_or(1).to_string(), str::to_owned);
+            say("chat_notes.sign_out_failed", &[("why", why.into())])
+        }
+        Ok(Err(e)) => say(
+            "chat_notes.sign_out_failed",
+            &[("why", e.to_string().into())],
+        ),
+        Err(_) => say("chat_notes.sign_out_failed", &[("why", "timed out".into())]),
+    }
+}

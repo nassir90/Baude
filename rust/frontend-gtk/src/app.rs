@@ -12,11 +12,11 @@ use std::{
 };
 
 use client_core::{
-    chat::{ChatAsked, ChatOptions, ChatSetting, context_count, effort_label, permission_modes},
+    chat::{ChatAsked, ChatOptions, ChatSetting},
     connection::Error,
     copy::say,
     desktop,
-    models::{ModelChoice, ModelChoices},
+    models::ModelChoices,
     network::{Network, NetworkOptions},
     state::{HostItem, LinkState, SettingsFile, ViewState},
     transcript::{self as model, History, Link, Picture, act},
@@ -35,7 +35,6 @@ use crate::{
 };
 
 /// The box's text margin, and its right one's beyond the buttons (composerview.Composer.PAD).
-const COMPOSER_PAD: i32 = 10;
 
 #[derive(Default)]
 struct Launch {
@@ -150,20 +149,16 @@ pub struct ChatPane {
     pub root: gtk::Box,
     pub transcript: gtk::Box,
     pub scroller: gtk::ScrolledWindow,
+    /// The box (composer.rs), and its text view and send button as the rest of the window reaches them.
+    pub composer: Rc<crate::composer::Composer>,
     pub input: gtk::TextView,
     pub send: gtk::Button,
-    pub status: gtk::Label,
-    pub host: gtk::Label,
-    pub cost: gtk::Label,
-    pub context_bar: gtk::LevelBar,
-    /// The count drawn in the bar ("24k / 200k"), chatparts.ContextMeter's.
-    pub context_count: gtk::Label,
+    /// The status bar under it, and its working dots.
+    pub bar: Rc<crate::composer::StatusBar>,
+    pub dots: gtk::Label,
     pub clamp: adw::Clamp,
     /// Kept at the end as what's drawn grows (opened at its end, or followed there), till it's scrolled up.
     pub stick: Rc<Cell<bool>>,
-    pub dots: gtk::Label,
-    pub tasks: gtk::Button,
-    pub tasks_label: gtk::Label,
 }
 
 /// The side panel: its page switcher and pages (sidepanel.SidePanel). Processes is the page that works.
@@ -171,20 +166,6 @@ pub struct SidePanel {
     pub root: gtk::Box,
     pub stack: adw::ViewStack,
     pub processes: gtk::ListBox,
-}
-
-/// The bar's controls for the chat (ChatView.make_header).
-struct Controls {
-    fast: gtk::ToggleButton,
-    model: gtk::MenuButton,
-    model_icon: gtk::Image,
-    model_label: gtk::Label,
-    effort: gtk::DropDown,
-    effort_values: RefCell<Vec<String>>,
-    mode: gtk::DropDown,
-    /// The modes the dropdown lists (chat::permission_modes for the chat's model), by position.
-    mode_values: RefCell<Vec<&'static str>>,
-    syncing: Cell<bool>,
 }
 
 pub struct Shell {
@@ -201,7 +182,8 @@ pub struct Shell {
     initial_session: RefCell<Option<String>>,
     pending: Cell<bool>,
     was_busy: Cell<bool>,
-    drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
+    /// Each chat's draft kept while another's open, and over a restart (windowdrafts.DRAFTS; "": the new chat's).
+    drafts: RefCell<client_core::composer::Drafts>,
     /// The open chat's transcript as it's been taken in (History::update), and the chat it's of.
     history: RefCell<(Option<HostItem>, History)>,
     /// The transcript drawn, and what's been opened in it (a card's toggles, a group), kept as it's drawn again.
@@ -212,11 +194,20 @@ pub struct Shell {
     /// What each part of the window was last drawn from, so a change elsewhere doesn't redraw it.
     drawn: RefCell<BTreeMap<&'static str, u64>>,
     note: RefCell<String>,
+    /// A model of another program picked mid-turn, taken once the turn's over (move_after_turn).
+    pending_model: RefCell<Option<String>>,
+    /// When the agent was last heard (its transcript grew), and whether the dots' second's tick is set.
+    heard: Cell<Option<std::time::Instant>>,
+    dots_timer: Cell<bool>,
+    /// What each model's sessions last said its window was, for the next one's before it says.
+    windows: RefCell<std::collections::HashMap<String, u64>>,
+    /// Side questions asked with /btw, for the side panel's Side questions page to take.
+    pub side_questions: RefCell<Vec<String>>,
 
     title: gtk::Label,
     health: gtk::MenuButton,
     health_detail: gtk::Label,
-    controls: Controls,
+    controls: Rc<crate::composer::Menus>,
     pub sidebar: Sidebar,
     pub main_stack: gtk::Stack,
     pub chat: ChatPane,
@@ -298,44 +289,8 @@ impl Shell {
         header.pack_end(&menu_btn);
         header.pack_end(&panel_btn);
         header.pack_end(&signal_btn);
-        let model_icon = gtk::Image::builder().pixel_size(16).visible(false).build();
-        let model_label = gtk::Label::new(None);
-        let model_face = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        model_face.append(&model_icon);
-        model_face.append(&model_label);
-        let controls = Controls {
-            fast: gtk::ToggleButton::builder()
-                .icon_name("baude-fast-symbolic")
-                .tooltip_text(say("chat_header.fast_tip", &[]))
-                .valign(gtk::Align::Center)
-                .visible(false)
-                .build(),
-            model: gtk::MenuButton::builder()
-                .child(&model_face)
-                .tooltip_text(say("common.model", &[]))
-                .always_show_arrow(true)
-                .css_classes(["choice", "model-picker"])
-                .build(),
-            model_icon,
-            model_label,
-            effort: choice_dropdown(&say("chat_header.effort_tip", &[])),
-            effort_values: RefCell::default(),
-            mode: choice_dropdown(&say("chat_header.mode_tip", &[])),
-            mode_values: RefCell::default(),
-            syncing: Cell::new(false),
-        };
-        controls.fast.add_css_class("baude-fast"); // (added: css_classes would drop a toggle's own "toggle")
-        controls.effort.set_sensitive(false);
-        let control_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        for widget in [
-            controls.fast.upcast_ref::<gtk::Widget>(),
-            controls.model.upcast_ref(),
-            controls.effort.upcast_ref(),
-            controls.mode.upcast_ref(),
-        ] {
-            control_box.append(widget);
-        }
-        header.pack_end(&control_box);
+        let controls = crate::composer::Menus::new();
+        header.pack_end(&controls.root);
 
         // the chat and the main area
         let chat = chat_pane();
@@ -436,13 +391,24 @@ impl Shell {
             initial_session: RefCell::new(launch.session.clone()),
             pending: Cell::new(false),
             was_busy: Cell::new(false),
-            drafts: RefCell::default(),
+            drafts: RefCell::new(client_core::composer::Drafts::load(
+                client_core::composer::Drafts::default_path(),
+            )),
             history: RefCell::default(),
-            transcript_view: TranscriptView::new(chat.transcript.clone(), chat.scroller.clone(), Rc::clone(&chat.stick)),
+            transcript_view: TranscriptView::new(
+                chat.transcript.clone(),
+                chat.scroller.clone(),
+                Rc::clone(&chat.stick),
+            ),
             opened: Rc::default(),
             open_all: launch.open,
             drawn: RefCell::default(),
             note: RefCell::default(),
+            pending_model: RefCell::default(),
+            heard: Cell::new(None),
+            dots_timer: Cell::new(false),
+            windows: RefCell::default(),
+            side_questions: RefCell::default(),
             title,
             health,
             health_detail,
@@ -476,17 +442,18 @@ impl Shell {
             let place = place_split.clone();
             glib::idle_add_local_once(place);
         });
-        clicked(&shell.chat.tasks, &shell, |shell| {
+        clicked(&shell.chat.bar.tasks, &shell, |shell| {
             shell.panel_btn.set_active(true);
             shell.panel.stack.set_visible_child_name("processes");
         });
         clicked(&shell.chat.send, &shell, |shell| {
-            if shell.is_busy() {
+            if shell.is_busy() && shell.draft().trim().is_empty() {
                 shell.control(ChatSetting::Interrupt);
             } else {
-                shell.send();
+                shell.chat.composer.send_now();
             }
         });
+        shell.connect_composer();
         shell.connect_controls();
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&shell);
@@ -498,9 +465,6 @@ impl Shell {
                 return glib::Propagation::Proceed;
             }
             match key {
-                gdk::Key::Return | gdk::Key::KP_Enter if shell.chat.input.has_focus() => {
-                    shell.send()
-                }
                 gdk::Key::n => shell.new_chat(shell.cwd.borrow().clone()),
                 gdk::Key::b if state.contains(gdk::ModifierType::ALT_MASK) => {
                     shell.panel_btn.set_active(!shell.panel_btn.is_active())
@@ -634,8 +598,60 @@ impl Shell {
         self.sidebar.refresh(self);
         self.refresh_transcript(false);
         self.refresh_status();
+        self.refresh_box();
         self.refresh_processes();
         crate::chat_chrome::refresh(self);
+    }
+
+    /// The open chat's draft and queue as its host has them now (draft_changed, queue_changed): another head's
+    /// writes taken into the box, its queue drawn again; its host back (or gone), the draft machine told.
+    fn refresh_box(self: &Rc<Self>) {
+        let Some(item) = self.view.borrow().selected_chat.clone() else {
+            return;
+        };
+        let (alive, d, q) = self.network.read(|app| {
+            let remote = app.hosts.remotes.get(&item.host);
+            (
+                remote.is_some_and(|r| r.alive()),
+                remote
+                    .and_then(|r| r.chat_drafts.get(&item.id).cloned().flatten())
+                    .and_then(|d| serde_json::to_value(d).ok()),
+                remote
+                    .and_then(|r| r.queues.get(&item.id).cloned().flatten())
+                    .and_then(|q| serde_json::to_value(q).ok()),
+            )
+        });
+        let composer = Rc::clone(&self.chat.composer);
+        if self.changed("box-alive", (&item, alive)) {
+            composer.set_client(self.network.client(&item.host));
+            let dos = composer.draft.borrow_mut().reattached(
+                alive,
+                d.as_ref(),
+                &mut crate::composer::Boxed(&composer),
+            );
+            composer.run(dos);
+            composer.gate("host", !alive);
+        }
+        if let Some(d) = &d
+            && self.changed("box-draft", (&item, d.to_string()))
+        {
+            composer.draft_came(d);
+        }
+        if let Some(q) = &q
+            && self.changed("box-queue", (&item, q.to_string()))
+            && composer.state.borrow_mut().queue.host_in(q)
+        {
+            self.draw_queue();
+        }
+        // (the turn's over and messages are queued here that its host doesn't keep: sent as one, take_due)
+        if !self.is_busy() && !self.pending.get() {
+            let due = composer.state.borrow_mut().queue.take_due();
+            if !due.is_empty() {
+                let (text, atts, said) = client_core::composer::queue::joined(&due);
+                self.draw_queue();
+                self.send_to(&item, text, atts, said);
+            }
+        }
     }
 
     /// The chat asked for at launch, opened once its host lists it.
@@ -767,13 +783,14 @@ impl Shell {
     }
 
     fn refresh_header(self: &Rc<Self>) {
+        use client_core::model_menus::{EffortMenu, HostModels, ModeMenu, ModelMenu};
         let item = self.view.borrow().selected_chat.clone();
         let host = self.selection_host();
         let options = self.options.borrow().clone();
         let asked = item
             .as_ref()
             .and_then(|item| self.asked.borrow().get(item).cloned());
-        let (title, said, listed) = self.network.read(|app| {
+        let (title, said, models) = self.network.read(|app| {
             let title = item
                 .as_ref()
                 .and_then(|item| app.session(item))
@@ -782,214 +799,120 @@ impl Shell {
                 .zip(item.as_ref())
                 .map(|(asked, item)| asked.read(app, item))
                 .unwrap_or_default();
-            // (no chat's agent asked yet: Claude's models as the host last heard them, its info's init)
-            let listed: Vec<Value> = host
-                .as_ref()
-                .and_then(|host| {
-                    app.hosts
-                        .remotes
-                        .get(host)?
-                        .info
-                        .as_ref()?
-                        .init
-                        .clone()
-                        .flatten()
-                })
-                .and_then(|init| init.get("models")?.as_array().cloned())
+            let models = host
+                .as_deref()
+                .map(|host| HostModels::read(app, host))
                 .unwrap_or_default();
-            (title, said, listed)
+            (title, said, models)
         });
-        let listed = if said.models.is_empty() {
-            listed
-        } else {
-            said.models.clone()
-        };
-        let choices = ModelChoices::new(&listed);
-        let shown = choices.shown(options.model.as_deref());
-        let mut models = choices.models.clone();
-        if let Some(shown) = shown
-            .as_ref()
-            .filter(|s| !models.iter().any(|m| m.value == s.value))
-        {
-            models.push(shown.clone());
-        }
-        let efforts = shown
-            .as_ref()
-            .map(|s| s.efforts.clone())
-            .unwrap_or_default();
-        let effort = options
-            .effort
+        let pending = self.pending_model.borrow().clone();
+        let menu = ModelMenu::build(&models.input(
+            &said.models,
+            options.model.as_deref(),
+            pending.as_deref(),
+        ));
+        let value = menu
+            .pick
             .clone()
-            .or_else(|| said.effort.clone())
-            .filter(|e| efforts.contains(e))
-            .or_else(|| {
-                shown
-                    .as_ref()
-                    .and_then(|s| s.default_effort.clone())
-                    .filter(|e| efforts.contains(e))
-            })
-            // (none said: Medium, as the Python app's picker shows it then; a dropdown can't show none picked)
-            .or_else(|| efforts.iter().find(|e| *e == "medium").cloned());
-        let modes = permission_modes(shown.as_ref().map(|s| s.value.as_str()));
+            .or_else(|| options.model.clone())
+            .unwrap_or_else(|| "default".into());
+        let name = menu
+            .picked()
+            .map(|row| row.name.clone())
+            .unwrap_or_default();
+        let info = menu.picked_info().cloned();
+        let effort = options.effort.clone().or_else(|| said.effort.clone());
+        let efforts = EffortMenu::new(info.as_ref(), effort.as_deref(), &name, &value);
         let mode = options
             .mode
             .clone()
             .or_else(|| said.mode.clone())
             .unwrap_or_else(|| "default".into());
+        let modes = ModeMenu::new(&value, Some(&mode), models.takes_modes);
+        let fast = ModelChoices::new(&said.models)
+            .shown(Some(&value))
+            .is_some_and(|s| s.fast)
+            .then_some(options.fast);
         if !self.changed(
             "header",
-            (&title, &models, &shown, &effort, &mode, options.fast),
+            (&title, format!("{menu:?}{efforts:?}{modes:?}"), fast),
         ) {
             return;
         }
         let title = title.unwrap_or_else(|| say("sidebar.new_session", &[]));
         self.title.set_text(&title);
         self.window.set_title(Some(&title));
-        let controls = &self.controls;
-        controls.syncing.set(true);
-        controls
-            .model_label
-            .set_text(shown.as_ref().map_or("", |s| s.label.as_str()));
-        let icon = shown.as_ref().and_then(ModelChoice::icon);
-        controls.model_icon.set_icon_name(icon.as_deref());
-        controls.model_icon.set_visible(icon.is_some());
-        self.model_menu(&models, shown.as_ref().map_or("", |s| s.value.as_str()));
-        let strings = gtk::StringList::new(&[]);
-        if efforts.is_empty() {
-            strings.append(&say("meta_settings.effort", &[]));
-        }
-        for level in &efforts {
-            strings.append(&effort_label(level));
-        }
-        controls.effort.set_model(Some(&strings));
-        controls.effort.set_sensitive(!efforts.is_empty());
-        controls.effort.set_selected(if efforts.is_empty() {
-            0
-        } else {
-            effort
-                .and_then(|effort| efforts.iter().position(|l| *l == effort))
-                .map_or(gtk::INVALID_LIST_POSITION, |at| at as u32)
-        });
-        *controls.effort_values.borrow_mut() = efforts;
-        let values: Vec<&'static str> = modes.iter().map(|(value, _)| *value).collect();
-        if *controls.mode_values.borrow() != values {
-            let strings = gtk::StringList::new(&[]);
-            for (_, label) in &modes {
-                strings.append(label);
-            }
-            controls.mode.set_model(Some(&strings));
-            *controls.mode_values.borrow_mut() = values;
-        }
-        controls.mode.set_selected(
-            modes
-                .iter()
-                .position(|(key, _)| *key == mode)
-                .map_or(gtk::INVALID_LIST_POSITION, |at| at as u32),
-        );
-        controls
-            .fast
-            .set_visible(shown.as_ref().is_some_and(|s| s.fast));
-        controls.fast.set_active(options.fast);
-        controls.syncing.set(false);
+        self.controls.update(menu, efforts, modes, fast);
     }
 
-    fn model_menu(self: &Rc<Self>, models: &[ModelChoice], current: &str) {
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["model-list"])
-            .build();
-        let popover = gtk::Popover::builder()
-            .css_classes(["model-palette"])
-            .build();
-        for model in models {
-            let (value, name) = (&model.value, &model.label);
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let icon = model.icon();
-            match icon {
-                Some(icon) => {
-                    line.append(&gtk::Image::builder().icon_name(icon).pixel_size(16).build())
-                }
-                None => line.append(&gtk::Box::builder().width_request(16).build()),
-            }
-            let label = gtk::Label::builder()
-                .label(name.as_str())
-                .xalign(0.0)
-                .hexpand(true)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .build();
-            line.append(&label);
-            let tick = gtk::Image::from_icon_name("object-select-symbolic");
-            tick.set_opacity(if value.as_str() == current { 1.0 } else { 0.0 });
-            line.append(&tick);
-            let row = gtk::ListBoxRow::builder()
-                .child(&line)
-                .css_classes(["model-row"])
-                .build();
-            list.append(&row);
-            let weak = Rc::downgrade(self);
-            let popover_ref = popover.downgrade();
-            let value = value.clone();
-            let click = gtk::GestureClick::new();
-            click.connect_released(move |_, _, _, _| {
-                if let Some(popover) = popover_ref.upgrade() {
-                    popover.popdown();
-                }
-                if let Some(shell) = weak.upgrade() {
-                    shell.control(ChatSetting::Model(value.clone()));
-                    shell.refresh_header();
-                }
-            });
-            row.add_controller(click);
-        }
-        popover.set_child(Some(&list));
-        self.controls.model.set_popover(Some(&popover));
-    }
-
+    /// What the header's pickers pick, done (on_model_changed, on_effort_changed, the mode and Fast): the chat told,
+    /// a quiet note where the Python app leaves one; a model of another program mid-turn waits for the turn's end.
     fn connect_controls(self: &Rc<Self>) {
+        use crate::composer::Pick;
+        use client_core::model_menus::{
+            ModelChange, effort_note, mode_note, model_change, model_name,
+        };
         let weak = Rc::downgrade(self);
-        self.controls
-            .effort
-            .connect_selected_notify(move |dropdown| {
-                let Some(shell) = weak.upgrade() else { return };
-                if shell.controls.syncing.get() {
-                    return;
+        self.controls.on_pick(move |pick| {
+            let Some(shell) = weak.upgrade() else { return };
+            match pick {
+                Pick::Model(value) | Pick::Provider(value) => {
+                    let was = shell.options.borrow().model.clone();
+                    let busy = shell.is_busy();
+                    let listed = shell.listed_models();
+                    match model_change(was.as_deref(), &value, busy, false) {
+                        ModelChange::Same => {}
+                        ModelChange::AfterTurn => {
+                            *shell.pending_model.borrow_mut() = Some(value);
+                        }
+                        change => {
+                            let note = client_core::model_menus::model_note(
+                                &model_name(&value, &listed),
+                                change == ModelChange::NewConversation,
+                            );
+                            shell.control(ChatSetting::Model(value));
+                            shell.app_note(&note);
+                        }
+                    }
                 }
-                let Some(level) = shell
-                    .controls
-                    .effort_values
-                    .borrow()
-                    .get(dropdown.selected() as usize)
-                    .cloned()
-                else {
-                    return;
-                };
-                shell.control(ChatSetting::Effort(level));
-            });
-        let weak = Rc::downgrade(self);
-        self.controls.mode.connect_selected_notify(move |dropdown| {
-            let Some(shell) = weak.upgrade() else { return };
-            if shell.controls.syncing.get() {
-                return;
+                Pick::Effort(level) => {
+                    shell.control(ChatSetting::Effort(level.clone()));
+                    shell.app_note(&effort_note(&level));
+                }
+                Pick::Mode(mode) => {
+                    let label = client_core::chat::permission_modes(
+                        shell.options.borrow().model.as_deref(),
+                    )
+                    .into_iter()
+                    .find(|(v, _)| *v == mode)
+                    .map_or_else(|| mode.clone(), |(_, l)| l);
+                    shell.control(ChatSetting::Mode(mode));
+                    shell.app_note(&mode_note(&label));
+                }
+                Pick::Fast(on) => shell.control(ChatSetting::Fast(on)),
             }
-            let Some(mode) = shell
-                .controls
-                .mode_values
-                .borrow()
-                .get(dropdown.selected() as usize)
-                .copied()
-            else {
-                return;
-            };
-            shell.control(ChatSetting::Mode(mode.to_owned()));
+            shell.refresh_header();
         });
-        let weak = Rc::downgrade(self);
-        self.controls.fast.connect_toggled(move |button| {
-            let Some(shell) = weak.upgrade() else { return };
-            if shell.controls.syncing.get() {
-                return;
-            }
-            shell.control(ChatSetting::Fast(button.is_active()));
-        });
+    }
+
+    /// The models the chat's claude listed (for names).
+    fn listed_models(&self) -> Vec<Value> {
+        let item = self.view.borrow().selected_chat.clone();
+        let asked = item
+            .as_ref()
+            .and_then(|item| self.asked.borrow().get(item).cloned());
+        self.network.read(|app| {
+            asked
+                .zip(item.as_ref())
+                .map(|(asked, item)| asked.read(app, item).models)
+                .unwrap_or_default()
+        })
+    }
+
+    /// A quiet line the app adds to the open chat (a model, effort or mode taken; a resume), kept in its history.
+    pub fn app_note(self: &Rc<Self>, text: &str) {
+        self.history.borrow_mut().1.app_note(text.to_owned());
+        self.refresh_transcript(false);
     }
 
     fn refresh_transcript(self: &Rc<Self>, reset: bool) {
@@ -1078,10 +1001,6 @@ impl Shell {
             self.opened.borrow_mut().clear();
         }
         let history = self.history.borrow().1.clone();
-        self.chat.cost.set_text(&say(
-            "status_bar.cost",
-            &[("cost", format!("{:.4}", history.cost.unwrap_or(0.0)).into())],
-        ));
         let folder = chat
             .as_ref()
             .and_then(|chat| chat.cwd.clone().flatten())
@@ -1121,73 +1040,165 @@ impl Shell {
     }
 
     fn refresh_status(self: &Rc<Self>) {
+        use client_core::model_menus::{self as mm, Dots, Meter};
         let item = self.view.borrow().selected_chat.clone();
         let host = self.selection_host();
         let cwd = self.cwd.borrow().to_string_lossy().into_owned();
         let asked = item
             .as_ref()
             .and_then(|item| self.asked.borrow().get(item).cloned());
-        let (chat, name, home, mine, usage) = self.network.read(|app| {
+        let (chat, name, home, mine, address, usage, ended, window) = self.network.read(|app| {
             let chat = item.as_ref().and_then(|item| app.session(item)).cloned();
-            let usage = asked
+            let said = asked
                 .zip(item.as_ref())
-                .and_then(|(asked, item)| asked.read(app, item).usage);
+                .map(|(asked, item)| asked.read(app, item));
             let remote = host.as_ref().and_then(|host| app.hosts.remotes.get(host));
+            let ended = item
+                .as_ref()
+                .and_then(|item| serde_json::to_value(remote?.turn_ended.get(&item.id)?).ok());
+            let usage = said
+                .as_ref()
+                .and_then(|said| said.usage.clone())
+                .or_else(|| {
+                    chat.as_ref()
+                        .and_then(|c| serde_json::to_value(c.context.clone().flatten()?).ok())
+                });
+            // (the window its model has before its session says: as its provider lists it, else as its last session said)
+            let model = chat
+                .as_ref()
+                .and_then(|c| c.model.clone().flatten())
+                .unwrap_or_else(|| "default".into());
+            let window = host
+                .as_deref()
+                .map(|host| client_core::model_menus::HostModels::read(app, host))
+                .and_then(|m| {
+                    m.host_models
+                        .iter()
+                        .find(|x| x["value"] == model.as_str())?["window"]
+                        .as_u64()
+                })
+                .or_else(|| self.windows.borrow().get(&model).copied());
+            if let Some(max) = usage
+                .as_ref()
+                .and_then(|u| u["maxTokens"].as_u64())
+                .filter(|m| *m > 0)
+            {
+                self.windows.borrow_mut().insert(model.clone(), max);
+            }
             (
                 chat,
                 remote.map(|remote| remote.label().unwrap_or(&remote.key).to_owned()),
                 remote.and_then(|remote| remote.info.as_ref()?.home.clone()),
                 remote.is_some_and(|remote| remote.mine()),
+                remote.and_then(|remote| remote.through().map(str::to_owned)),
                 usage,
+                ended,
+                window,
             )
         });
         let busy = chat.as_ref().is_some_and(busy);
-        let context = usage.as_ref().and_then(context_count);
+        let asking = chat
+            .as_ref()
+            .is_some_and(|c| c.state == Some(client_core::wire::types::SessionState::Waiting));
+        let running: Vec<(bool, String)> = chat
+            .as_ref()
+            .map(|c| {
+                let value = serde_json::to_value(c).unwrap_or_default();
+                let mut out: Vec<(bool, String)> = value["running_tasks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|t| t.as_str())
+                    .map(|id| {
+                        let task = self.history.borrow().1.tasks.get(id).map(|t| {
+                            (
+                                t.task_type.as_deref() == Some("local_agent"),
+                                t.description.clone().unwrap_or_else(|| id.to_owned()),
+                            )
+                        });
+                        task.unwrap_or((false, id.to_owned()))
+                    })
+                    .collect();
+                for command in value["commands"].as_array().into_iter().flatten() {
+                    let what = command["what"]
+                        .as_str()
+                        .or(command["command"].as_str())
+                        .unwrap_or("");
+                    out.push((false, what.to_owned()));
+                }
+                out
+            })
+            .unwrap_or_default();
+        if self.heard.get().is_none() || self.changed("heard", self.history.borrow().1.items.len())
+        {
+            self.heard.set(Some(std::time::Instant::now()));
+        }
+        let since = self
+            .heard
+            .get()
+            .map_or(f64::MAX, |at| at.elapsed().as_secs_f64());
         let path = chat
             .as_ref()
             .and_then(|chat| chat.cwd.clone().flatten())
             .unwrap_or(cwd);
-        let commands = chat
+        let model = chat.as_ref().and_then(|c| c.model.clone().flatten());
+        let cost = self.history.borrow().1.cost.unwrap_or(0.0);
+        let extra = ended
             .as_ref()
-            .and_then(|chat| chat.commands.as_ref().map(Vec::len))
-            .unwrap_or(0);
-        let state = (
-            busy,
-            &path,
-            &name,
-            &home,
-            mine,
-            context.as_ref().map(|(c, f)| (c, f.to_bits())),
-            commands,
-            self.pending.get(),
-        );
-        if !self.changed("status", state) {
-            return;
-        }
+            .map(|e| &e["result"])
+            .filter(|r| r.is_object() && r.get("usage").is_some())
+            .map(mm::last_turn)
+            .unwrap_or_default();
+        let account = chat
+            .as_ref()
+            .and_then(|c| serde_json::to_value(c.account.clone().flatten()?).ok())
+            .and_then(|a| a["name"].as_str().map(str::to_owned));
+        let input = crate::composer::StatusInput {
+            dots: mm::dots(busy, asking, since, !running.is_empty()),
+            host: if mine || name.is_none() {
+                say("senders.local", &[])
+            } else {
+                name.unwrap_or_default()
+            },
+            host_tip: mm::host_tip(
+                (!mine).then_some(address.as_deref()).flatten(),
+                account.as_deref(),
+            ),
+            folder: desktop::pretty_path(&path, home.as_deref()),
+            extra,
+            tasks: mm::tasks(&running),
+            cost: mm::cost(cost, model.as_deref()),
+            meter: Meter::new(usage.as_ref(), window, false),
+        };
         if self.was_busy.replace(busy) && !busy {
             self.ask_usage(); // (a turn's over: what it's used now, windowproc.refresh_context)
+            if let Some(value) = self.pending_model.borrow_mut().take() {
+                self.control(ChatSetting::Model(value));
+            }
         }
-        self.chat.host.set_text(&if mine || name.is_none() {
-            say("senders.local", &[])
-        } else {
-            name.unwrap_or_default()
-        });
+        self.chat.bar.update(&input);
+        // (past the window, and no turn: Context Exhausted over the box, sending gated)
+        let over = input.meter.over && !busy;
+        self.chat.composer.exhausted.set_visible(over);
+        self.chat.composer.gate("context", over);
+        self.chat.composer.set_busy(busy);
         self.chat
-            .status
-            .set_text(&desktop::pretty_path(&path, home.as_deref()));
-        self.chat.dots.set_visible(busy);
-        self.chat.dots.set_text("•••");
-        set_send_button(&self.chat.send, busy);
-        self.chat
-            .send
-            .set_sensitive(busy || (!self.pending.get() && host.is_some()));
-        let (count, fill) = context.unwrap_or_else(|| (say("context_usage.nothing", &[]), 0.0));
-        self.chat.context_count.set_text(&count);
-        self.chat.context_bar.set_value(fill);
-        self.chat.tasks.set_visible(commands > 0);
-        self.chat
-            .tasks_label
-            .set_text(&format!("{commands} running"));
+            .composer
+            .gate("pending", self.pending.get() || host.is_none());
+        if busy && input.dots != Dots::None {
+            // (looked at again each second while there's a turn: sync_dots)
+            let weak = Rc::downgrade(self);
+            if !self.dots_timer.replace(true) {
+                glib::timeout_add_seconds_local(1, move || {
+                    let Some(shell) = weak.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    shell.dots_timer.set(false);
+                    shell.refresh_status();
+                    glib::ControlFlow::Break
+                });
+            }
+        }
     }
 
     fn ask_usage(self: &Rc<Self>) {
@@ -1254,20 +1265,274 @@ impl Shell {
         }
     }
 
-    fn draft(&self) -> String {
-        let buffer = self.chat.input.buffer();
-        buffer
-            .text(&buffer.start_iter(), &buffer.end_iter(), true)
-            .to_string()
+    /// The box's send, Escape, attach button, paste and drops wired to the window (on_send, on_key's Escape,
+    /// AttachTray, paste_attachment, on_drop).
+    fn connect_composer(self: &Rc<Self>) {
+        let composer = Rc::clone(&self.chat.composer);
+        let weak = Rc::downgrade(self);
+        *composer.on_send.borrow_mut() = Some(Rc::new(move || {
+            if let Some(shell) = weak.upgrade() {
+                shell.send();
+            }
+        }));
+        let weak = Rc::downgrade(self);
+        *composer.on_escape.borrow_mut() = Some(Rc::new(move || {
+            let Some(shell) = weak.upgrade() else {
+                return false;
+            };
+            if shell.is_busy() {
+                shell.control(ChatSetting::Interrupt);
+                return true;
+            }
+            false
+        }));
+        let weak = Rc::downgrade(self);
+        composer.attach.connect_clicked(move |_| {
+            let Some(shell) = weak.upgrade() else { return };
+            let dialog = gtk::FileDialog::builder()
+                .title(say("attachments.attach_tip", &[]))
+                .modal(true)
+                .build();
+            let weak = Rc::downgrade(&shell);
+            dialog.open_multiple(
+                Some(&shell.window),
+                gtk::gio::Cancellable::NONE,
+                move |result| {
+                    let (Some(shell), Ok(files)) = (weak.upgrade(), result) else {
+                        return;
+                    };
+                    let paths: Vec<PathBuf> = (0..files.n_items())
+                        .filter_map(|i| files.item(i)?.downcast::<gtk::gio::File>().ok()?.path())
+                        .collect();
+                    shell.attach_paths(paths);
+                },
+            );
+        });
+        // (an image pasted: attached; files dropped on the chat: attached)
+        let weak = Rc::downgrade(self);
+        composer.view.connect_paste_clipboard(move |view| {
+            let Some(shell) = weak.upgrade() else { return };
+            let clipboard = view.clipboard();
+            let formats = clipboard.formats();
+            if formats.contain_mime_type("image/png")
+                || formats.contains_type(gdk::Texture::static_type())
+            {
+                view.stop_signal_emission_by_name("paste-clipboard");
+                let weak = Rc::downgrade(&shell);
+                clipboard.read_texture_async(gtk::gio::Cancellable::NONE, move |result| {
+                    let (Some(shell), Ok(Some(texture))) = (weak.upgrade(), result) else {
+                        return;
+                    };
+                    let png = texture.save_to_png_bytes();
+                    match client_core::composer::attach::Attachment::pasted(&png) {
+                        Ok(att) => shell.chat.composer.add_attachments(vec![att]),
+                        Err(error) => shell.failed(error),
+                    }
+                });
+            }
+        });
+        let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        let weak = Rc::downgrade(self);
+        drop.connect_drop(move |_, value, _, _| {
+            let Some(shell) = weak.upgrade() else {
+                return false;
+            };
+            let Ok(files) = value.get::<gdk::FileList>() else {
+                return false;
+            };
+            shell.attach_paths(files.files().iter().filter_map(|f| f.path()).collect());
+            true
+        });
+        self.chat.root.add_controller(drop);
     }
 
+    fn attach_paths(self: &Rc<Self>, paths: Vec<PathBuf>) {
+        let mut atts = Vec::new();
+        for path in paths {
+            atts.push(client_core::composer::attach::Attachment::from_path(&path));
+        }
+        self.chat.composer.add_attachments(atts);
+    }
+
+    fn draft(&self) -> String {
+        self.chat.composer.markdown()
+    }
+
+    fn draft_key(item: Option<&HostItem>) -> String {
+        item.map_or_else(String::new, |item| format!("{}/{}", item.host, item.id))
+    }
+
+    /// The open chat's draft kept as it's left (WindowDrafts.keep_draft): its text, caret, attachments, queue.
     fn save_draft(&self) {
         let item = self.view.borrow().selected_chat.clone();
-        let text = self.draft();
-        if text.is_empty() {
-            self.drafts.borrow_mut().remove(&item);
-        } else {
-            self.drafts.borrow_mut().insert(item, text);
+        let composer = &self.chat.composer;
+        let (epoch, base) = composer.draft.borrow().typed_from();
+        let dirty = composer.draft.borrow().dirty();
+        composer.draft.borrow_mut().stop_all();
+        let (atts, queue, upto) = {
+            let mut st = composer.state.borrow_mut();
+            let q = std::mem::take(&mut st.queue);
+            (std::mem::take(&mut st.atts), q.turns, q.upto)
+        };
+        let kept = client_core::composer::Kept {
+            text: composer.text(),
+            caret: Some(composer.selection()),
+            atts,
+            dirty,
+            epoch,
+            base,
+            queue,
+            upto,
+        };
+        let mut drafts = self.drafts.borrow_mut();
+        let key = Self::draft_key(item.as_ref());
+        drafts.forget(&key);
+        drafts.keep(&key, kept, item.is_some());
+        let _ = drafts.save();
+    }
+
+    /// A chat's kept draft put in the box as it's shown, then its host's (open_host_draft).
+    fn load_draft(self: &Rc<Self>, item: Option<&HostItem>) {
+        let key = Self::draft_key(item);
+        let kept = self.drafts.borrow().get(&key).cloned().unwrap_or_default();
+        let composer = &self.chat.composer;
+        composer.put(&kept.text, kept.caret);
+        {
+            let mut st = composer.state.borrow_mut();
+            st.atts = kept.atts.clone();
+            st.queue.turns = kept.queue.clone();
+            st.queue.upto = kept.upto.clone();
+        }
+        composer.draw_attachments();
+        self.draw_queue();
+        composer.set_client(item.and_then(|item| self.network.client(&item.host)));
+        let hosted = self.network.read(|app| {
+            item.and_then(|item| {
+                let remote = app.hosts.remotes.get(&item.host)?;
+                Some((
+                    remote.alive(),
+                    remote
+                        .chat_drafts
+                        .get(&item.id)
+                        .cloned()
+                        .flatten()
+                        .and_then(|d| serde_json::to_value(d).ok()),
+                    remote
+                        .queues
+                        .get(&item.id)
+                        .cloned()
+                        .flatten()
+                        .and_then(|q| serde_json::to_value(q).ok()),
+                ))
+            })
+        });
+        let (alive, d, q) = hosted.unwrap_or((false, None, None));
+        composer.open_draft(
+            item.map(|i| i.id.as_str()),
+            alive,
+            d.as_ref(),
+            kept.dirty,
+            kept.epoch,
+            &kept.base,
+        );
+        if let Some(q) = q
+            && composer.state.borrow_mut().queue.host_in(&q)
+        {
+            self.draw_queue();
+        }
+        if !kept.dirty {
+            self.drafts.borrow_mut().forget(&key);
+        }
+        // (the @ list's catalogue for the chat's folder)
+        if let Some(host) = item
+            .map(|i| i.host.clone())
+            .or_else(|| self.selection_host())
+        {
+            composer.set_client(self.network.client(&host));
+            composer.fetch_catalogue(self.cwd.borrow().to_string_lossy().into_owned(), host);
+        }
+        let commands = self.network.read(|app| {
+            item.and_then(|item| app.session(item))
+                .and_then(|c| serde_json::to_value(c).ok())
+                .and_then(|v| v["slash_commands"].as_array().cloned())
+                .unwrap_or_default()
+        });
+        composer.state.borrow_mut().commands = client_core::composer::slash::commands(&commands);
+    }
+
+    /// The queued messages under the conversation, their buttons wired (QueuedTurn's ✕ ↑ ↺).
+    fn draw_queue(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let ctx = self.queue_ctx();
+        self.chat.composer.draw_queue(&ctx, move |id, act| {
+            if let Some(shell) = weak.upgrade() {
+                shell.queue_act(id, act);
+            }
+        });
+    }
+
+    fn queue_act(self: &Rc<Self>, id: &str, act: crate::composer::QueueAct) {
+        use crate::composer::QueueAct;
+        let composer = Rc::clone(&self.chat.composer);
+        let Some(item) = self.view.borrow().selected_chat.clone() else {
+            let _ = composer.state.borrow_mut().queue.drop(&[id.to_owned()]);
+            self.draw_queue();
+            return;
+        };
+        match act {
+            QueueAct::Drop => {
+                let op = composer.state.borrow_mut().queue.drop(&[id.to_owned()]);
+                if let Some(op) = op {
+                    composer.queue_op(&item.id, op, |_| {});
+                }
+            }
+            QueueAct::Edit => {
+                let turn = composer.state.borrow_mut().queue.take(id);
+                if let Some(turn) = turn {
+                    if turn.hosted != client_core::composer::queue::Hosted::No {
+                        composer.queue_op(&item.id, serde_json::json!({"drop": [turn.id]}), |_| {});
+                    }
+                    let (text, caret) =
+                        client_core::composer::queue::put_ahead(&turn.text, &composer.text());
+                    composer.put(&text, Some((caret, caret)));
+                    composer.add_attachments(turn.atts);
+                    composer.typed();
+                }
+            }
+            QueueAct::SendNow => {
+                // (this one and those ahead of it sent now: the turn interrupted, they go as one message)
+                let turns = composer.state.borrow_mut().queue.take_through(id);
+                let ids: Vec<String> = turns
+                    .iter()
+                    .filter(|t| t.hosted != client_core::composer::queue::Hosted::No)
+                    .map(|t| t.id.clone())
+                    .collect();
+                if !ids.is_empty() {
+                    composer.queue_op(&item.id, serde_json::json!({"drop": ids}), |_| {});
+                }
+                self.control(ChatSetting::Interrupt);
+                let (text, atts, said) = client_core::composer::queue::joined(&turns);
+                self.send_to(&item, text, atts, said);
+            }
+        }
+        self.draw_queue();
+    }
+
+    /// The transcript's look for markdown drawn outside it (queued messages).
+    fn queue_ctx(self: &Rc<Self>) -> Ctx {
+        Ctx {
+            paths: model::Paths {
+                base: None,
+                home: None,
+                remote: None,
+            },
+            repo: None,
+            actions: Rc::new(ShellActions(Rc::downgrade(self))),
+            open: Rc::default(),
+            claude: true,
+            artifacts: Rc::default(),
+            open_all: false,
+            view: Rc::downgrade(&self.transcript_view),
         }
     }
 
@@ -1276,13 +1541,7 @@ impl Shell {
         self.view.borrow_mut().selected_chat = None;
         *self.options.borrow_mut() = ChatOptions::new_chat();
         *self.cwd.borrow_mut() = cwd;
-        self.chat.input.buffer().set_text(
-            self.drafts
-                .borrow()
-                .get(&None)
-                .map(String::as_str)
-                .unwrap_or(""),
-        );
+        self.load_draft(None);
         self.show_main("chat");
         self.refresh_transcript(true);
         crate::chat_chrome::chat_opened(self);
@@ -1348,13 +1607,7 @@ impl Shell {
             *self.cwd.borrow_mut() = cwd.into();
         }
         self.view.borrow_mut().open_chat(item.clone());
-        self.chat.input.buffer().set_text(
-            self.drafts
-                .borrow()
-                .get(&Some(item))
-                .map(String::as_str)
-                .unwrap_or(""),
-        );
+        self.load_draft(Some(&item));
         self.show_main("chat");
         self.refresh_transcript(true);
         self.redraw("sidebar");
@@ -1402,12 +1655,198 @@ impl Shell {
         })
     }
 
+    /// Enter (or Send): what's written sent, queued or done (WindowProc.send_box, client-core's route).
     fn send(self: &Rc<Self>) {
+        use client_core::composer::{Route, Situation, route};
+        let composer = Rc::clone(&self.chat.composer);
         let text = self.draft();
-        if text.trim().is_empty() || self.pending.get() {
+        let source = self.view.borrow().selected_chat.clone();
+        let busy = self.is_busy();
+        let (out, gated, attached) = {
+            let st = composer.state.borrow();
+            let out = source.as_ref().is_some_and(|item| {
+                self.network.read(|app| {
+                    app.session(item).is_some_and(|c| {
+                        c.account_disabled == Some(true) || c.account_exhausted == Some(true)
+                    })
+                })
+            });
+            (out, !st.gates.is_empty(), !st.atts.is_empty())
+        };
+        if self.pending.get() {
             return;
         }
-        let source = self.view.borrow().selected_chat.clone();
+        let empty_box = |shell: &Rc<Self>| {
+            shell.chat.composer.put("", None);
+            shell.chat.composer.state.borrow_mut().atts.clear();
+            shell.chat.composer.draw_attachments();
+            shell.chat.composer.typed();
+        };
+        match route(
+            &text,
+            Situation {
+                busy,
+                gated,
+                subscription_out: out,
+                attached,
+            },
+        ) {
+            Route::Nothing => {}
+            Route::Interrupt => self.control(ChatSetting::Interrupt),
+            Route::New => {
+                empty_box(self);
+                let host = self.selection_host();
+                match host {
+                    Some(host) if !self.is_here(&host) => {
+                        let folder = self.cwd.borrow().clone();
+                        self.new_chat_on(&host, folder);
+                    }
+                    _ => self.new_chat(self.cwd.borrow().clone()),
+                }
+            }
+            Route::Cd(path) => {
+                empty_box(self);
+                let home = std::env::var("HOME").unwrap_or_default();
+                let folder = if let Some(rest) = path.strip_prefix('~') {
+                    PathBuf::from(format!("{home}{rest}"))
+                } else {
+                    PathBuf::from(path)
+                };
+                self.new_chat(folder);
+            }
+            Route::Btw(question) => {
+                // (a side question: asked in the side panel's Side questions page, the chat's turn left alone)
+                empty_box(self);
+                self.side_questions.borrow_mut().push(question);
+                self.panel_btn.set_active(true);
+                self.panel.stack.set_visible_child_name("btw");
+            }
+            Route::Login(args) => {
+                // (claude auth login on the chat's host, for the chat: its card drawn from what its host says)
+                empty_box(self);
+                if let Some(host) = self.selection_host()
+                    && let Some(client) = self.network.client(&host)
+                {
+                    let mut message = serde_json::json!({"op": "login", "args": args});
+                    if let Some(item) = &source {
+                        message["session"] = item.id.clone().into();
+                    }
+                    let task =
+                        tokio::spawn(async move { client.request(message).await.map(|_| ()) });
+                    self.finish(task, |_, _| {});
+                }
+            }
+            Route::Logout => {
+                empty_box(self);
+                let elsewhere = self.selection_host().is_some_and(|h| !self.is_here(&h));
+                if elsewhere {
+                    let host = self
+                        .selection_host()
+                        .map(|h| self.host_name(&h))
+                        .unwrap_or_default();
+                    self.app_note(&say("sign_in.signs_out_there", &[("host", host.into())]));
+                } else {
+                    self.app_note(&say("chat_notes.signing_out", &[]));
+                    let task = tokio::spawn(client_core::composer::sign_out());
+                    let weak = Rc::downgrade(self);
+                    glib::spawn_future_local(async move {
+                        if let (Some(shell), Ok(said)) = (weak.upgrade(), task.await) {
+                            shell.app_note(&said);
+                        }
+                    });
+                }
+            }
+            Route::Queue => {
+                let atts = std::mem::take(&mut composer.state.borrow_mut().atts);
+                let hosted = source.is_some();
+                let op = composer.state.borrow_mut().queue.add(&text, atts, hosted);
+                empty_box(self);
+                if let (Some(item), Some(op)) = (source.clone(), op) {
+                    let id = op["add"]["id"].as_str().unwrap_or_default().to_owned();
+                    let weak = Rc::downgrade(self);
+                    composer.queue_op(&item.id, op, move |reply| {
+                        let Some(shell) = weak.upgrade() else { return };
+                        let mut st = shell.chat.composer.state.borrow_mut();
+                        if reply["op"] == "queue" {
+                            st.queue.added(&id, &reply["queue"]);
+                        } else {
+                            st.queue.add_refused(&id);
+                        }
+                        drop(st);
+                        shell.draw_queue();
+                    });
+                }
+                self.draw_queue();
+            }
+            Route::Send(message) => {
+                let atts = std::mem::take(&mut composer.state.borrow_mut().atts);
+                match source {
+                    Some(item) => {
+                        // (the first message to a chat only viewed: "— Resumed —" in it, windowremote.begin_resume)
+                        let running = self.network.read(|app| {
+                            app.session(&item).is_some_and(|c| {
+                                c.state.is_some_and(|s| {
+                                    s != client_core::wire::types::SessionState::Stopped
+                                })
+                            })
+                        });
+                        let shown = !self.history.borrow().1.items.is_empty();
+                        if let Some(note) =
+                            client_core::transcript::resume_note(None, shown, running)
+                        {
+                            self.app_note(&note);
+                        }
+                        empty_box(self);
+                        self.send_to(&item, message, atts, glib::uuid_string_random().to_string());
+                    }
+                    None => self.start(message, atts),
+                }
+            }
+        }
+        self.refresh_status();
+    }
+
+    /// A message sent to a chat (its attachments as content blocks, said: its uuid); put back in the box if its host
+    /// won't take it.
+    fn send_to(
+        self: &Rc<Self>,
+        item: &HostItem,
+        text: String,
+        atts: Vec<client_core::composer::attach::Attachment>,
+        said: String,
+    ) {
+        let Some(client) = self.network.client(&item.host) else {
+            return;
+        };
+        let id = item.id.clone();
+        let (t, a) = (text.clone(), atts.clone());
+        let task = tokio::spawn(async move { client.send_message(&id, &t, &a, &said).await });
+        let weak = Rc::downgrade(self);
+        let item = item.clone();
+        glib::spawn_future_local(async move {
+            let reply = task.await;
+            let Some(shell) = weak.upgrade() else { return };
+            let refused = !matches!(&reply, Ok(Ok(r)) if r["op"] != "error");
+            if refused && shell.view.borrow().selected_chat.as_ref() == Some(&item) {
+                let composer = &shell.chat.composer;
+                if composer.text().trim().is_empty() {
+                    composer.put(&text, None);
+                }
+                composer.add_attachments(atts);
+                if let Ok(Ok(r)) = reply {
+                    shell.failed(r["error"].as_str().unwrap_or_default().to_owned());
+                }
+            }
+            shell.refresh();
+        });
+    }
+
+    /// A new chat started with what's written (a fresh session in the window's folder, on the chosen host).
+    fn start(
+        self: &Rc<Self>,
+        message: String,
+        atts: Vec<client_core::composer::attach::Attachment>,
+    ) {
         let Some(host) = self.selection_host() else {
             return;
         };
@@ -1423,45 +1862,42 @@ impl Shell {
                 .unwrap_or_else(|| "~".into())
         };
         let options = self.options.borrow().clone();
-        let origin = source.clone();
-        let message = text.clone();
         let target = host.clone();
         self.pending.set(true);
-        self.refresh_status();
+        let composer = Rc::clone(&self.chat.composer);
+        composer.put("", None);
+        let first = message.clone();
         let task = tokio::spawn(async move {
-            if let Some(item) = origin {
-                client.send_chat(&item.id, &message).await?;
-                Ok(None)
-            } else {
-                let session = client.start_chat(Some(&cwd), &options, &message).await?;
-                Ok(Some((target, session)))
-            }
+            let session = client.start_chat(Some(&cwd), &options, &first).await?;
+            Ok((target, session))
         });
-        self.finish(task, move |shell, result: Option<(String, Session)>| {
+        let kept = atts.clone();
+        self.finish(task, move |shell, (host, session): (String, Session)| {
             shell.pending.set(false);
-            if shell.drafts.borrow().get(&source) == Some(&text) {
-                shell.drafts.borrow_mut().remove(&source);
-            }
-            let still_here = shell.view.borrow().selected_chat == source;
-            let newer = (still_here && shell.draft() != text).then(|| shell.draft());
-            if still_here && newer.is_none() {
-                shell.chat.input.buffer().set_text("");
-            }
-            if let Some((host, session)) = result {
-                let item = HostItem {
-                    id: session.id.clone(),
-                    host,
-                };
-                if still_here {
-                    shell.select(item.clone());
-                    if let Some(newer) = newer {
-                        shell.chat.input.buffer().set_text(&newer);
-                    }
-                    shell.fetch(item, true);
+            shell.drafts.borrow_mut().forget("");
+            let still_here = shell.view.borrow().selected_chat.is_none();
+            let item = HostItem {
+                id: session.id.clone(),
+                host,
+            };
+            if still_here {
+                let newer = shell.chat.composer.text();
+                shell.select(item.clone());
+                shell.chat.composer.put(&newer, None);
+                shell.fetch(item.clone(), true);
+                // (what was attached goes as its next message: start takes text)
+                if !kept.is_empty() {
+                    shell.send_to(
+                        &item,
+                        String::new(),
+                        kept,
+                        glib::uuid_string_random().to_string(),
+                    );
                 }
             }
             shell.refresh();
         });
+        let _ = atts;
     }
 
     /// A setting picked: the draft's options take it, and the open chat's agent is asked for it.
@@ -1626,20 +2062,6 @@ impl Shell {
 }
 
 /// A DropDown over labels, as pickers.ChoiceDropDown: its list centred under it.
-fn choice_dropdown(tooltip: &str) -> gtk::DropDown {
-    let dropdown = gtk::DropDown::builder()
-        .tooltip_text(tooltip)
-        .css_classes(["choice"])
-        .build();
-    if tooltip == say("chat_header.mode_tip", &[]) {
-        let strings = gtk::StringList::new(&[]);
-        for (_, label) in permission_modes(None) {
-            strings.append(&label);
-        }
-        dropdown.set_model(Some(&strings));
-    }
-    dropdown
-}
 
 fn busy(chat: &Session) -> bool {
     matches!(
@@ -1648,22 +2070,8 @@ fn busy(chat: &Session) -> bool {
     )
 }
 
-fn set_send_button(send: &gtk::Button, busy: bool) {
-    if busy {
-        send.set_icon_name("media-playback-stop-symbolic");
-        send.set_tooltip_text(Some(&say("composer.stop", &[])));
-        send.add_css_class("destructive-action");
-    } else {
-        send.set_icon_name("baude-return-symbolic");
-        send.set_tooltip_text(Some("Send (Ctrl+Enter)\nNew line: Enter"));
-        send.remove_css_class("destructive-action");
-    }
-}
-
 /// The chat's column: its conversation in a clamp, its box, its status line (ChatView.build).
 fn chat_pane() -> ChatPane {
-    #[allow(non_snake_case)]
-    let (COMPOSER_BUTTON, COMPOSER_INSET) = (px("composer.button"), px("composer.inset"));
     let transcript = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(10)
@@ -1726,149 +2134,34 @@ fn chat_pane() -> ChatPane {
     over.add_overlay(&transcript::summary_pin(&scroller));
     root.append(&over);
 
-    // the box (composerview.Composer)
-    let input = gtk::TextView::builder()
-        .wrap_mode(gtk::WrapMode::WordChar)
-        .top_margin(COMPOSER_PAD)
-        .bottom_margin(COMPOSER_PAD)
-        .left_margin(COMPOSER_PAD)
-        .right_margin(COMPOSER_INSET + COMPOSER_BUTTON + COMPOSER_PAD)
-        .accepts_tab(false)
-        .css_classes(["zoomable"])
-        .build();
-    let input_scroll = gtk::ScrolledWindow::builder()
-        .min_content_height(COMPOSER_BUTTON + 2 * COMPOSER_INSET)
-        .max_content_height(220)
-        .propagate_natural_height(true)
-        .hexpand(true)
-        .child(&input)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vscrollbar_policy(gtk::PolicyType::External)
-        .build();
-    let head = column(0);
-    head.add_css_class("composer-head");
-    let body = column(0);
-    body.append(&head);
-    body.append(&input_scroll);
-    let composer = gtk::Overlay::builder()
-        .child(&body)
-        .hexpand(true)
-        .overflow(gtk::Overflow::Hidden)
-        .css_classes(["card", "composer-box"])
-        .build();
-    let actions = gtk::Box::builder()
-        .spacing(4)
-        .halign(gtk::Align::End)
-        .valign(gtk::Align::End)
-        .margin_end(COMPOSER_INSET)
-        .margin_bottom(COMPOSER_INSET)
-        .css_classes(["composer-actions"])
-        .build();
-    let attach = gtk::Button::builder()
-        .icon_name("list-add-symbolic")
-        .tooltip_text(say("attachments.attach_tip", &[]))
-        .css_classes(["flat"])
-        .build();
-    let send = gtk::Button::builder()
-        .css_classes(["composer-send"])
-        .build();
-    set_send_button(&send, false);
-    actions.append(&attach);
-    actions.append(&send);
-    composer.add_overlay(&actions);
-    let composer_column = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .margin_start(12)
-        .margin_end(12)
-        .margin_bottom(6)
-        .build();
-    composer_column.append(&composer);
-    root.append(&composer_column);
-
+    // the box (composer.rs), the queued messages under the conversation
+    let composer = crate::composer::Composer::new();
+    transcript_column_queue(&clamp, &composer);
+    root.append(&composer.root);
     // the status line
-    let statusbar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    statusbar.add_css_class("statusbar");
-    let dots = gtk::Label::builder().xalign(0.0).visible(false).build();
-    let host = gtk::Label::builder()
-        .label(say("senders.local", &[]))
-        .valign(gtk::Align::Center)
-        .css_classes(["host-tag", "chat-host", "mono"])
-        .build();
-    let status = gtk::Label::builder()
-        .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .hexpand(true)
-        .build();
-    let tasks_label = gtk::Label::builder()
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .xalign(0.0)
-        .build();
-    let tasks = gtk::Button::builder()
-        .visible(false)
-        .tooltip_text(say("status_bar.tasks", &[]))
-        .child(&tasks_label)
-        .css_classes(["flat", "tasks-indicator"])
-        .build();
-    let cost = gtk::Label::builder()
-        .xalign(1.0)
-        .tooltip_text(say("status_bar.cost_tip", &[]))
-        .build();
-    let context_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let context_bar = gtk::LevelBar::builder()
-        .min_value(0.0)
-        .max_value(1.0)
-        .valign(gtk::Align::Center)
-        .width_request(110)
-        .css_classes(["context-meter"])
-        .build();
-    // (the context bar's levels, every one the accent: chatparts.meter_levels)
-    for name in ["low", "high", "full"] {
-        context_bar.remove_offset_value(Some(name));
-    }
-    for (name, at) in [("ctx-low", 0.6), ("ctx-mid", 0.85), ("ctx-high", 1.0)] {
-        context_bar.add_offset_value(name, at);
-    }
-    let context_count = gtk::Label::builder()
-        .label(say("context_usage.nothing", &[]))
-        .css_classes(["context-count"])
-        .build();
-    let attrs = gtk::pango::AttrList::new();
-    attrs.insert(gtk::pango::AttrFloat::new_scale(0.8));
-    context_count.set_attributes(Some(&attrs));
-    let meter = gtk::Overlay::builder()
-        .child(&context_bar)
-        .tooltip_text(say("context_usage.tooltip", &[]))
-        .build();
-    meter.add_overlay(&context_count);
-    context_box.append(&meter);
-    for widget in [
-        dots.upcast_ref::<gtk::Widget>(),
-        host.upcast_ref(),
-        status.upcast_ref(),
-        tasks.upcast_ref(),
-        cost.upcast_ref(),
-        context_box.upcast_ref(),
-    ] {
-        statusbar.append(widget);
-    }
-    root.append(&statusbar);
+    let bar = crate::composer::StatusBar::new();
+    root.append(&bar.root);
     ChatPane {
         root,
         transcript,
         scroller,
-        input,
-        send,
-        status,
-        host,
-        cost,
-        context_bar,
-        context_count,
+        input: composer.view.clone().upcast(),
+        send: composer.send.clone(),
+        dots: bar.dots.clone(),
+        composer,
+        bar,
         stick,
         clamp,
-        dots,
-        tasks,
-        tasks_label,
+    }
+}
+
+/// The queued messages drawn in the transcript's column, after it (QueuedTurn: above the box).
+fn transcript_column_queue(clamp: &adw::Clamp, composer: &crate::composer::Composer) {
+    if let Some(transcript) = clamp.child() {
+        let column = column(0);
+        clamp.set_child(Some(&column));
+        column.append(&transcript);
+        column.append(&composer.queue_box);
     }
 }
 

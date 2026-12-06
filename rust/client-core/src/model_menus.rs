@@ -1312,8 +1312,9 @@ impl Meter {
 /// The working dots (windowproc.sync_dots): moving only while the agent's really at it (it said something in the last
 /// 15 s, or a call or subagent of its runs); one amber dot, still, while it waits on you; three grey ones, still,
 /// while the turn's open and nothing's coming; none between turns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Dots {
+    #[default]
     None,
     Working,
     Asking,

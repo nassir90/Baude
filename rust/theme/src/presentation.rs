@@ -57,6 +57,11 @@ impl Theme {
                     colors.insert((*role).into(), Value::String(color.css()));
                 }
             }
+            // (dim text as GTK's dim-label draws it: the window's ink at 55%, not blended over muted's fill)
+            if let Some(&crate::Color([r, g, b, a])) = palette.get("libadwaita.window_fg_color") {
+                let dim = crate::Color([r, g, b, (f32::from(a) * 0.55).round() as u8]);
+                colors.insert("muted.foreground".into(), Value::String(dim.css()));
+            }
             let mut theme = json!({
                 "name": format!("{} {}", self.name, match mode { Mode::Light => "Light", Mode::Dark => "Dark" }),
                 "mode": mode.name(),
@@ -112,26 +117,31 @@ fn css_variable(name: &str) -> String {
     }
 }
 
+// (Baude's surfaces by their tokens: baude.frame round the work (the bars, the lists left, the panels right),
+// baude.inside where it's read and written)
 const GPUI_COLORS: &[(&str, &str)] = &[
-    ("background", "libadwaita.window_bg_color"),
+    ("background", "baude.frame"),
     ("foreground", "libadwaita.window_fg_color"),
     ("border", "libadwaita.borders"),
     ("input.border", "baude.rule"),
-    ("accent.background", "libadwaita.accent_bg_color"),
-    ("accent.foreground", "libadwaita.accent_fg_color"),
+    // (gpui-component's accent is the quiet surface under a hovered item or inline code, not the theme's accent)
+    ("accent.background", "baude.raised"),
+    ("accent.foreground", "libadwaita.window_fg_color"),
+    // (and its muted the fill behind a code block's language and copy button: the same quiet surface, not its stock grey)
+    ("muted.background", "baude.raised"),
     ("primary.background", "libadwaita.accent_bg_color"),
     ("primary.foreground", "libadwaita.accent_fg_color"),
     ("link", "libadwaita.accent_color"),
     ("ring", "libadwaita.accent_color"),
     ("selection.background", "libadwaita.accent_bg_color"),
-    ("sidebar.background", "libadwaita.sidebar_bg_color"),
+    ("sidebar.background", "baude.frame"),
     ("sidebar.foreground", "libadwaita.window_fg_color"),
     ("sidebar.border", "libadwaita.borders"),
     ("sidebar.primary.background", "libadwaita.accent_bg_color"),
     ("sidebar.primary.foreground", "libadwaita.accent_fg_color"),
     ("popover.background", "libadwaita.dialog_bg_color"),
     ("popover.foreground", "libadwaita.window_fg_color"),
-    ("list.background", "libadwaita.view_bg_color"),
+    ("list.background", "baude.inside"),
     ("table.background", "libadwaita.view_bg_color"),
     ("table.head.background", "baude.raised"),
     ("table.head.foreground", "libadwaita.view_fg_color"),
@@ -139,8 +149,8 @@ const GPUI_COLORS: &[(&str, &str)] = &[
     ("list.hover.background", "baude.raised"),
     ("secondary.background", "libadwaita.card_bg_color"),
     ("secondary.foreground", "libadwaita.view_fg_color"),
-    ("tab_bar.background", "libadwaita.window_bg_color"),
-    ("tab.background", "libadwaita.window_bg_color"),
+    ("tab_bar.background", "baude.frame"),
+    ("tab.background", "baude.frame"),
     ("tab.foreground", "libadwaita.window_fg_color"),
     ("tab.active.background", "libadwaita.card_bg_color"),
     ("tab.active.foreground", "libadwaita.view_fg_color"),

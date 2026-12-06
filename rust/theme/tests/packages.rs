@@ -26,7 +26,7 @@ fn resolver_preserves_aliases_and_gtk_css() {
         assert!(theme.gtk_stylesheet(mode).ends_with(css));
     }
     assert_eq!(
-        theme.gpui_theme_set()["themes"][1]["colors"]["background"],
+        theme.gpui_theme_set()["themes"][1]["colors"]["list.background"],
         "#445566"
     );
     assert_eq!(Color::from_skin("#80332211").unwrap().css(), "#33221180");
@@ -136,5 +136,81 @@ fn check_package(path: &Path) {
     assert_eq!(
         incompatible.palette(Mode::Light).colors,
         theme.palette(Mode::Light).colors
+    );
+}
+
+#[test]
+fn published_packages_dress_their_surfaces() {
+    let Some(directory) = std::env::var_os("BAUDE_TEST_THEME_DIR") else {
+        return;
+    };
+    for file in fs::read_dir(directory)
+        .unwrap()
+        .map(|file| file.unwrap().path())
+    {
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.ends_with(".baudetheme") {
+            continue;
+        }
+        let look = Theme::load(&file, 60).unwrap().look();
+        if name.starts_with("Christmas-") {
+            assert_eq!(look.surface("inbox"), Some("foil"));
+            assert_eq!(look.shelf.as_ref().unwrap().presents.len(), 8);
+            assert_eq!(look.leaf.len(), 6);
+            assert!(look.papers["kraft"].texture.is_some());
+            assert!(look.backdrop.is_some() && look.glass.is_some());
+            assert_eq!(look.fonts["title"], "Instrument Serif");
+        }
+        if name.starts_with("Aero-") {
+            assert_eq!(look.card_for("any chat", 0, false), "blob");
+            assert_eq!(look.blob.as_ref().unwrap().tints.len(), 3);
+            assert!(look.orbs.is_some() && look.backdrop.is_some());
+        }
+    }
+}
+
+#[test]
+fn look_reads_plain_skin_keys_and_picks_cards_by_id() {
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut zip = ZipWriter::new(file.reopen().unwrap());
+    for (name, data) in [
+        (
+            "manifest.json",
+            r#"{"name":"Plain", "format":1, "skin":"skin.json", "baude":{"wire_min":55}}"#,
+        ),
+        (
+            "skin.json",
+            r##"{"scrollbars":"classic","shapes":{"control":2,"card":8},"welcome":{"size":32},
+            "avatars":{"colors":["#ff0000","#00ff00"],"ink":"#ffffff"},"gold":"#ffd36b",
+            "cards":{"leaf":["note","kraft"]},"surfaces":{"inbox":"foil"},"foil":{"from":"#a3141c"}}"##,
+        ),
+    ] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    let look = Theme::load(file.path(), 60).unwrap().look();
+    assert!(look.classic_scrollbars && look.greets && look.welcome.is_none());
+    assert_eq!(look.shapes["card"], 8.0);
+    assert_eq!(look.avatars.as_ref().unwrap().0.len(), 2);
+    assert_eq!(look.foil.unwrap().from.css(), "#a3141c");
+    // the same card for a chat every time, as themeskin.pick (crc32) and the phone's Skin.pick
+    let card = look.card_for("11111111-0000-4000-8000-000000000001", 0, false);
+    assert_eq!(
+        card,
+        look.card_for("11111111-0000-4000-8000-000000000001", 0, false)
+    );
+    assert!(["note", "kraft"].contains(&card.as_str()));
+    assert_eq!(look.card_for("x", 0, true), "greeting");
+    assert_eq!(look.card_for("x", 4, false), "letter");
+    assert!(
+        Theme::from_files("Default", None, None)
+            .unwrap()
+            .look()
+            .papers
+            .is_empty()
     );
 }

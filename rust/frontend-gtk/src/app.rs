@@ -1042,6 +1042,26 @@ impl Shell {
                     .collect()
             })
             .unwrap_or_default();
+        // (the host's sender store fetched when it lists a newer one than is here: who messages are from)
+        if let (Some(item), Some(listed)) = (item.clone(), chat.as_ref().and_then(|c| c.senders)) {
+            let mut history = self.history.borrow_mut();
+            if listed > 0 && history.1.senders_rev != Some(listed) {
+                history.1.senders_rev = Some(listed);
+                if let Some(client) = self.network.client(&item.host) {
+                    let session = item.id.clone();
+                    let task = tokio::spawn(async move { act::senders(&client, &session).await });
+                    self.finish(task, move |shell, (rev, senders)| {
+                        let mut history = shell.history.borrow_mut();
+                        if history.0.as_ref() == Some(&item) {
+                            history.1.set_senders(senders);
+                            history.1.senders_rev = Some(rev);
+                            drop(history);
+                            shell.refresh_transcript(false);
+                        }
+                    });
+                }
+            }
+        }
         let asked = {
             let mut history = self.history.borrow_mut();
             let asked = history.1.set_asks(&asks);
@@ -1050,7 +1070,8 @@ impl Shell {
             }
             asked
         };
-        if !self.changed("transcript", (&item, key, asked)) && !reset {
+        let known = self.history.borrow().1.senders.len();
+        if !self.changed("transcript", (&item, key, asked, known)) && !reset {
             return;
         }
         if reset {

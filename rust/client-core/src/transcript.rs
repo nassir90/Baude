@@ -762,6 +762,8 @@ pub struct History {
     pub artifacts: BTreeMap<String, String>,
     /// Senders the host's store knows, by the message's uuid.
     pub senders: HashMap<String, Sender>,
+    /// The sender store's revision that's here (fetched again when its host lists a newer: client.sync_senders).
+    pub senders_rev: Option<i64>,
     /// Whether the chat's claude is a Claude Code (a running call offers Background).
     pub claude: bool,
     seen: BTreeSet<String>,
@@ -805,11 +807,12 @@ impl History {
         if replaced || earlier {
             let keep = (
                 std::mem::take(&mut self.senders),
+                self.senders_rev,
                 self.claude,
                 std::mem::take(&mut self.artifacts),
             );
             *self = Self::default();
-            (self.senders, self.claude, self.artifacts) = keep;
+            (self.senders, self.senders_rev, self.claude, self.artifacts) = keep;
         }
         let pages: Vec<_> = transcript
             .chunks
@@ -1058,12 +1061,10 @@ impl History {
             .map(|t| clean_prompt(&command_text(t)))
             .collect::<Vec<_>>()
             .join("\n\n");
-        let (from_line, text) = baude_sender(&text);
+        // (the tag's only stripped: who it's from is the host's sender store's to say, never the tag's, wire.said_by)
+        let (_, text) = baude_sender(&text);
         let uuid = row["uuid"].as_str().map(str::to_owned);
-        let sender = uuid
-            .as_ref()
-            .and_then(|u| self.senders.get(u).cloned())
-            .or(from_line);
+        let sender = uuid.as_ref().and_then(|u| self.senders.get(u).cloned());
         self.turn_calls.clear();
         self.stop_said = false;
         let outside = row["turnOrigin"].as_str().is_some_and(|o| o != "human");
@@ -1579,11 +1580,9 @@ impl History {
         if uuid.as_ref().is_some_and(|u| !self.seen.insert(u.clone())) {
             return;
         }
-        let (from_line, text) = baude_sender(&text);
-        let sender = uuid
-            .as_ref()
-            .and_then(|u| self.senders.get(u).cloned())
-            .or(from_line);
+        // (the tag's only stripped: who it's from is the host's sender store's to say, never the tag's, wire.said_by)
+        let (_, text) = baude_sender(&text);
+        let sender = uuid.as_ref().and_then(|u| self.senders.get(u).cloned());
         self.turn_calls.clear();
         self.stop_said = false;
         self.push(Item::User(Turn {
@@ -1922,8 +1921,9 @@ mod tests {
         assert!(matches!(&h.items[0], Item::StartPrompt(t) if t.text == "Do the thing"));
         match &h.items[1] {
             Item::User(turn) => {
+                // (the tag's stripped, but who it's from is the sender store's to say: wire.said_by)
                 assert_eq!(turn.text, "Hello");
-                assert_eq!(turn.sender.as_ref().unwrap().who(), "Fern, a Bot on mac");
+                assert!(turn.sender.is_none());
             }
             other => panic!("{other:?}"),
         }
@@ -2078,9 +2078,11 @@ mod asks_tests {
 /// What the transcript's buttons ask of a chat's agent, through its host (the "input" op, claude's stream-json):
 /// a permission answered, a question answered, a call moved to the background, a message reverted, Continue.
 pub mod act {
-    use baude_wire::types::{Accepted, Allowed, AlwaysAllow, Input};
+    use baude_wire::types::{Accepted, Allowed, AlwaysAllow, Input, SendersOp, SendersReply};
     use serde_json::{Value, json};
+    use std::collections::HashMap;
 
+    use super::Sender;
     use crate::connection::{Client, Error};
 
     async fn input(client: &Client, session: &str, msg: Value) -> Result<(), Error> {
@@ -2134,6 +2136,35 @@ pub mod act {
         )
         .await?;
         Ok(request_id)
+    }
+
+    /// The chat's host's sender store (who messages not from its user are from, by their uuid) and its revision.
+    pub async fn senders(
+        client: &Client,
+        session: &str,
+    ) -> Result<(i64, HashMap<String, Sender>), Error> {
+        let reply: SendersReply = client
+            .call(&serde_json::from_value::<SendersOp>(
+                json!({"op": "senders", "session": session}),
+            )?)
+            .await?;
+        let mut out = HashMap::new();
+        for (uuid, stored) in reply.senders.unwrap_or_default() {
+            let v = serde_json::to_value(&stored)?;
+            let text = |k: &str| v[k].as_str().map(str::to_owned);
+            out.insert(
+                uuid,
+                Sender {
+                    kind: text("kind").unwrap_or_else(|| "host".into()),
+                    name: text("name"),
+                    host: text("host"),
+                    host_name: text("host_name"),
+                    session: text("session"),
+                    task_name: text("task_name"),
+                },
+            );
+        }
+        Ok((reply.rev.unwrap_or(0), out))
     }
 
     /// A tool allowed in the chat whenever its agent asks for it, by its host (a head attached or not).

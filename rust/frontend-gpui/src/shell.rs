@@ -539,6 +539,7 @@ impl Shell {
             }
         }
         self.keep_attached(cx);
+        self.sync_senders(cx);
         if self.start_draft
             && let Some(local) = self.frame.local.clone()
             && self

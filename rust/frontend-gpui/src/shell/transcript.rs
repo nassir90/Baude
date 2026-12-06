@@ -2510,6 +2510,48 @@ impl super::Shell {
     }
 
     /// Something sent to the open chat's agent through its host; what goes wrong said in the status line.
+    /// The chat's host's sender store fetched when it lists a newer one than is here (client.sync_senders): who
+    /// messages not from you are from, their bubbles drawn again.
+    pub(super) fn sync_senders(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(chat) = self.view.selected_chat.clone() else {
+            return;
+        };
+        let Some(listed) = self.current().and_then(|c| c.senders) else {
+            return;
+        };
+        if listed <= 0 || self.history.senders_rev == Some(listed) {
+            return;
+        }
+        Rc::make_mut(&mut self.history).senders_rev = Some(listed);
+        let Some(client) = self.network.client(&chat.host) else {
+            return;
+        };
+        let session = chat.id.clone();
+        let task = self
+            .runtime
+            .spawn(async move { model::act::senders(&client, &session).await });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Ok((rev, senders))) = task.await {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.history_key.as_ref() != Some(&chat) {
+                        return;
+                    }
+                    let history = Rc::make_mut(&mut this.history);
+                    history.set_senders(senders);
+                    history.senders_rev = Some(rev);
+                    let before = this.rows.len();
+                    let keep = this.take_rows(false);
+                    let now = this.rows.len();
+                    if keep < before || keep < now {
+                        this.list.splice(keep..before, now - keep);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn to_chat<F>(
         &mut self,
         cx: &mut gpui::Context<Self>,

@@ -10,10 +10,18 @@ from the top, filling the page), followup:TEXT (asked of the first side question
 import json
 import os
 import re
-import time
 
 import test_baude as T
 from side_panel_shots import PROJ, Scene
+
+
+def settle(host, seconds):
+    """seconds let go by, the host read all the while (one that stops reading is dropped)."""
+    try:
+        host.pump(lambda m: False, seconds, "nothing")
+    except RuntimeError as e:
+        if "timed out" not in str(e):
+            raise
 
 
 def notified(host, sid, task_id, timeout=30):
@@ -25,7 +33,7 @@ def notified(host, sid, task_id, timeout=30):
 def subagent_run(host):
     sid = host.start("SUBAGENT")
     notified(host, sid, "ag1")
-    time.sleep(1.5)  # (the turn the CLI starts itself on its end)
+    settle(host, 1.5)  # (the turn the CLI starts itself on its end)
     return sid
 
 
@@ -33,7 +41,7 @@ def nested_run(host):
     sid = subagent_run(host)
     host.send(sid, "NESTED HOLD", wait=False)
     notified(host, sid, "ag2i")
-    time.sleep(1)
+    settle(host, 1)
     return sid
 
 
@@ -57,7 +65,7 @@ def background_full(host):
     sid = host.start("BACKGROUND HOLD", wait=False)
     host.seen(lambda m: m.get("op") == "claude" and m.get("session") == sid
               and (m.get("msg") or {}).get("subtype") == "task_started", what="its background task")
-    time.sleep(1)
+    settle(host, 1)
     return {"session": sid, "scene": ["full:bg1"]}
 
 

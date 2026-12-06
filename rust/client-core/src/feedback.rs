@@ -748,6 +748,11 @@ pub async fn shot(client: &Client, path: &str) -> Option<Vec<u8>> {
     STANDARD.decode(reply["data"].as_str()?).ok()
 }
 
+/// This machine's host process, whose gh reads the feedback (as the Python app's fixes.py does here), if connected.
+pub fn here(network: &crate::network::Network) -> Option<Client> {
+    network.read(|app| app.hosts.here_alive().and_then(|r| r.client.clone()))
+}
+
 /// An image read from a file here (a note's capture).
 pub fn read_file(path: &Path) -> Option<Vec<u8>> {
     fs::read(path).ok().filter(|b| !b.is_empty())

@@ -1957,8 +1957,9 @@ class Spinner(Gtk.Widget):
     """Adw.Spinner's look (a faint ring, and an arc going round it that grows and shrinks), moved by Ticker at its
     frame rate rather than by a frame-clock animation of its own (see Ticker)."""
 
-    def __init__(self, **kw):
+    def __init__(self, working=False, **kw):
         super().__init__(**kw)
+        self.working = working  # (a tool call running: a theme's working picture in its place, skin.json's working)
         # (plain functions, given the spinner by the signal: a closure over it would be a cycle PyGObject can't free)
         self.connect("map", Spinner._mapped)
         self.connect("unmap", Spinner._unmapped)
@@ -1975,7 +1976,7 @@ class Spinner(Gtk.Widget):
 
     def do_snapshot(self, snapshot):
         w, h = self.get_width(), self.get_height()
-        if (skin := sys.modules.get("themeskin")) is not None and \
+        if self.working and (skin := sys.modules.get("themeskin")) is not None and \
                 skin.draw_working(self, snapshot, min(w, h), time.monotonic()):
             return  # (a theme's working picture: skin.json's working)
         width = max(1.5, min(w, h) / 8)
@@ -2168,7 +2169,7 @@ class Disclosure:
 def _status_icon(state):
     """The 16px status mark shared by tool cards and groups."""
     if state in ("running", "background"):
-        return _slot(Spinner())  # (not Adw.Spinner, nor Gtk.Spinner: see Ticker)
+        return _slot(Spinner(working=True))  # (not Adw.Spinner, nor Gtk.Spinner: see Ticker)
     if state == "interrupted":  # a saved call that never finished: no spinner forever
         icon = _slot(Gtk.Image.new_from_icon_name("process-stop-symbolic"))
         icon.add_css_class("dim-label")

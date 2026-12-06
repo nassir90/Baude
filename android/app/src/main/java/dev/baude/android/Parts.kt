@@ -229,6 +229,12 @@ fun GreyBanner(text: String, onClick: (() -> Unit)? = null) {
     )
 }
 
+/** A skin's buttons.primary as (fill, ink) over the theme's colours c: "ink", the theme's text colour with the
+ * window's for its words; else its own, the accent's where it gives none (Button's, an Inbox ask's primary). */
+fun Skin.Button.colours(c: BaudeColors): Pair<Color, Color> =
+    if (themeInk) c.fg to (c.window.copy(alpha = 1f).takeIf { c.window.alpha > 0f } ?: c.inside.copy(alpha = 1f))
+    else (fill ?: c.accentBg) to (ink ?: c.accentFg)
+
 /** A button as libadwaita's pill-less ones: suggested (the accent; a skin's buttons.primary: the theme's text colour
  * with the window's words, or its own fill, ink and hover), or plain (raised). */
 @Composable
@@ -242,11 +248,9 @@ fun Button(label: String, suggested: Boolean = false, destructive: Boolean = fal
         !suggested -> c.fg.copy(alpha = 0.10f)
         primary == null -> c.accentBg
         over -> primary.hover!!
-        primary.themeInk -> c.fg
-        else -> primary.fill ?: c.accentBg
+        else -> primary.colours(c).first
     }
-    val ink = if (primary?.themeInk == true) c.window.copy(alpha = 1f).takeIf { c.window.alpha > 0f } ?: c.inside.copy(alpha = 1f)
-        else primary?.ink ?: c.accentFg
+    val ink = primary?.colours(c)?.second ?: c.accentFg
     Box(
         modifier.clip(RoundedCornerShape(Gap.controlRadius))
             .background(fill.let { if (enabled) it else it.copy(alpha = it.alpha * 0.4f) })

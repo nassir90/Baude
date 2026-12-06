@@ -1521,7 +1521,7 @@ private fun Previews(host: String, id: String, version: Int, previews: List<Trip
 private fun buttonColours(style: String?): Pair<Color, Color> {
     val c = LocalBaude.current
     return when (style) {
-        "primary" -> c.accentBg to c.accentFg
+        "primary" -> LocalSkin.current?.primary?.colours(c) ?: (c.accentBg to c.accentFg) // (a skin's buttons.primary)
         "blue" -> Tokens.Accent.blue to Color.White
         "teal" -> Tokens.Accent.teal to Color.White
         "green" -> Tokens.Accent.green to Color.White

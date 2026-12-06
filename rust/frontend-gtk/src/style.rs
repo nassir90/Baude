@@ -20,12 +20,20 @@ impl Style {
         let display = gdk::Display::default().ok_or("no display to draw on")?;
         let app = gtk::CssProvider::new();
         app.load_from_string(&css_template(include_str!("baude.css"))?);
-        gtk::style_context_add_provider_for_display(&display, &app, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &app,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
         let provider = gtk::CssProvider::new();
         provider.connect_parsing_error(|_, section, error| {
             eprintln!("baude: the theme's CSS, {}: {error}", section.to_str());
         });
-        gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_USER,
+        );
         let manager = adw::StyleManager::default();
         Self::scheme(if dark {
             adw::ColorScheme::ForceDark
@@ -38,9 +46,9 @@ impl Style {
             manager,
         };
         let (theme, provider) = (Rc::clone(&style.theme), style.provider.clone());
-        style
-            .manager
-            .connect_dark_notify(move |manager| apply(&theme.borrow(), &provider, manager.is_dark()));
+        style.manager.connect_dark_notify(move |manager| {
+            apply(&theme.borrow(), &provider, manager.is_dark())
+        });
         style.load(path)?;
         Ok(style)
     }

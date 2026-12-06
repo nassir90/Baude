@@ -80,7 +80,11 @@ impl Sidebar {
             .margin_bottom(4)
             .css_classes(["sidebar-top"])
             .build();
-        let new_btn = sidebar_action("document-new-symbolic", &say("sidebar.new_session", &[]), "Ctrl+N");
+        let new_btn = sidebar_action(
+            "document-new-symbolic",
+            &say("sidebar.new_session", &[]),
+            "Ctrl+N",
+        );
         new_btn.set_hexpand(true);
         let new_host = gtk::DropDown::builder()
             .tooltip_text(say("sidebar.host_picker_tip", &[]))
@@ -178,7 +182,9 @@ impl Sidebar {
     }
 
     pub fn connect(&self, shell: &Rc<Shell>) {
-        clicked(&self.new_btn, shell, |shell| shell.new_chat(shell.cwd.borrow().clone()));
+        clicked(&self.new_btn, shell, |shell| {
+            shell.new_chat(shell.cwd.borrow().clone())
+        });
         clicked(&self.folder_btn, shell, |shell| shell.choose_folder());
         clicked(&self.inbox_row, shell, |shell| shell.show_main("inbox"));
         clicked(&self.meta_row, shell, |shell| shell.show_main("meta"));
@@ -201,7 +207,10 @@ impl Sidebar {
         let weak = Rc::downgrade(shell);
         self.list.connect_row_activated(move |_, row| {
             let Some(shell) = weak.upgrade() else { return };
-            let item = unsafe { row.data::<HostItem>("item").map(|item| item.as_ref().clone()) };
+            let item = unsafe {
+                row.data::<HostItem>("item")
+                    .map(|item| item.as_ref().clone())
+            };
             if let Some(item) = item {
                 shell.open(item);
             }
@@ -225,7 +234,11 @@ impl Sidebar {
 
     /// What the main area shows: the Inbox's, Meta's or Shared's row lit while it's theirs.
     pub fn main_shown(&self, page: &str) {
-        for (row, name) in [(&self.inbox_row, "inbox"), (&self.meta_row, "meta"), (&self.shared_row, "shared")] {
+        for (row, name) in [
+            (&self.inbox_row, "inbox"),
+            (&self.meta_row, "meta"),
+            (&self.shared_row, "shared"),
+        ] {
             if page == name {
                 row.add_css_class("current");
             } else {
@@ -257,8 +270,14 @@ impl Sidebar {
                     (remote.key.clone(), name, remote.mine())
                 })
                 .collect();
-            hosts.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
-            hosts.into_iter().map(|(key, name, _)| (key, name)).collect()
+            hosts.sort_by(|a, b| {
+                b.2.cmp(&a.2)
+                    .then(a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+            });
+            hosts
+                .into_iter()
+                .map(|(key, name, _)| (key, name))
+                .collect()
         });
         let keys: Vec<String> = hosts.iter().map(|(key, _)| key.clone()).collect();
         if *self.new_hosts.borrow() == keys {
@@ -308,14 +327,26 @@ impl Sidebar {
                     .join(", ")
             }
         };
-        let host_names: BTreeMap<_, _> = hosts.iter().map(|(k, n, _)| (k.clone(), n.clone())).collect();
-        self.hosts_menu
-            .set_label(&label(&view.sidebar_hosts, &host_names, &say("subscriptions.all_hosts", &[])));
+        let host_names: BTreeMap<_, _> = hosts
+            .iter()
+            .map(|(k, n, _)| (k.clone(), n.clone()))
+            .collect();
+        self.hosts_menu.set_label(&label(
+            &view.sidebar_hosts,
+            &host_names,
+            &say("subscriptions.all_hosts", &[]),
+        ));
         let group_names: BTreeMap<_, _> = groups.iter().map(|g| (g.clone(), g.clone())).collect();
-        self.groups_menu
-            .set_label(&label(&view.sidebar_groups, &group_names, &say("sidebar.all_groups", &[])));
+        self.groups_menu.set_label(&label(
+            &view.sidebar_groups,
+            &group_names,
+            &say("sidebar.all_groups", &[]),
+        ));
         let key = (
-            hosts.iter().map(|(k, n, _)| format!("{k}{n}")).collect::<Vec<_>>(),
+            hosts
+                .iter()
+                .map(|(k, n, _)| format!("{k}{n}"))
+                .collect::<Vec<_>>(),
             groups.clone(),
             view.sidebar_hosts.clone(),
             view.sidebar_groups.clone(),
@@ -326,7 +357,17 @@ impl Sidebar {
         }
         let host_items: Vec<(String, String, &str)> = hosts
             .into_iter()
-            .map(|(key, name, mine)| (key, name, if mine { "computer-symbolic" } else { "network-server-symbolic" }))
+            .map(|(key, name, mine)| {
+                (
+                    key,
+                    name,
+                    if mine {
+                        "computer-symbolic"
+                    } else {
+                        "network-server-symbolic"
+                    },
+                )
+            })
             .collect();
         self.hosts_menu.set_popover(Some(&filter_popover(
             shell,
@@ -407,13 +448,25 @@ impl Sidebar {
                 } => {
                     let header = group_header(&title, &tooltip, here, folded);
                     // (its +: a new chat in the folder, on its host: sessionsidebar.header_row)
-                    let mine = start_in.as_ref().is_some_and(|(host, _)| shell.is_here(host));
-                    if let Some((host, folder)) = start_in.filter(|(_, folder)| !mine || Path::new(folder).is_dir()) {
+                    let mine = start_in
+                        .as_ref()
+                        .is_some_and(|(host, _)| shell.is_here(host));
+                    if let Some((host, folder)) =
+                        start_in.filter(|(_, folder)| !mine || Path::new(folder).is_dir())
+                    {
                         let tip = if mine {
-                            say("sidebar.new_session_in", &[("folder", tooltip.as_str().into())])
+                            say(
+                                "sidebar.new_session_in",
+                                &[("folder", tooltip.as_str().into())],
+                            )
                         } else {
-                            say("sidebar.new_session_in_on", &[("folder", tooltip.as_str().into()),
-                                                                ("host", shell.host_name(&host).into())])
+                            say(
+                                "sidebar.new_session_in_on",
+                                &[
+                                    ("folder", tooltip.as_str().into()),
+                                    ("host", shell.host_name(&host).into()),
+                                ],
+                            )
                         };
                         let plus = gtk::Button::builder()
                             .icon_name("list-add-symbolic")
@@ -482,7 +535,13 @@ impl Sidebar {
                 .remotes
                 .values()
                 .flat_map(|remote| remote.inbox.iter())
-                .filter(|ask| serde_json::to_value(&ask.status).ok().and_then(|s| s.as_str().map(str::to_owned)).as_deref() == Some("waiting"))
+                .filter(|ask| {
+                    serde_json::to_value(&ask.status)
+                        .ok()
+                        .and_then(|s| s.as_str().map(str::to_owned))
+                        .as_deref()
+                        == Some("waiting")
+                })
                 .count()
         });
         self.inbox_count.set_visible(asks > 0);
@@ -511,7 +570,6 @@ enum Built {
     },
 }
 
-
 use std::hash::Hash;
 
 fn shell_changed(shell: &Shell, part: &'static str, what: impl Hash) -> bool {
@@ -520,7 +578,12 @@ fn shell_changed(shell: &Shell, part: &'static str, what: impl Hash) -> bool {
 
 /// A group's heading: its name small and faint (the window's folder's in the accent), an arrow beside it that folds
 /// it, shown while the pointer's near or while it's folded (markdownview.group_header).
-fn group_header(title: &str, tooltip: &str, current: bool, folded: bool) -> (gtk::Box, gtk::Button) {
+fn group_header(
+    title: &str,
+    tooltip: &str,
+    current: bool,
+    folded: bool,
+) -> (gtk::Box, gtk::Button) {
     let header = gtk::Box::builder()
         .spacing(2)
         .margin_top(px("rows.header-top"))
@@ -540,8 +603,19 @@ fn group_header(title: &str, tooltip: &str, current: bool, folded: bool) -> (gtk
     header.append(&name);
     let arrow = gtk::Button::builder()
         .valign(gtk::Align::Center)
-        .icon_name(if folded { "pan-end-symbolic" } else { "pan-down-symbolic" })
-        .tooltip_text(say(if folded { "common.expand" } else { "common.collapse" }, &[]))
+        .icon_name(if folded {
+            "pan-end-symbolic"
+        } else {
+            "pan-down-symbolic"
+        })
+        .tooltip_text(say(
+            if folded {
+                "common.expand"
+            } else {
+                "common.collapse"
+            },
+            &[],
+        ))
         .css_classes(["flat", "folder-arrow"])
         .build();
     if folded {
@@ -607,7 +681,10 @@ fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool) -> gtk::ListBoxRow 
         line.append(&cloud);
     }
     line.append(&status_dot(dot));
-    let row = gtk::ListBoxRow::builder().child(&line).css_classes(["chat-row"]).build();
+    let row = gtk::ListBoxRow::builder()
+        .child(&line)
+        .css_classes(["chat-row"])
+        .build();
     if depth > 0 {
         row.add_css_class("sub-row");
     }
@@ -627,8 +704,14 @@ fn bot_row(name: &str, dot: Dot) -> gtk::ListBoxRow {
         .show_initials(true)
         .valign(gtk::Align::Center)
         .build();
-    let frame = gtk::Overlay::builder().child(&avatar).css_classes(["picture-frame"]).build();
-    let shade = gtk::Box::builder().can_target(false).css_classes(["picture-shade"]).build();
+    let frame = gtk::Overlay::builder()
+        .child(&avatar)
+        .css_classes(["picture-frame"])
+        .build();
+    let shade = gtk::Box::builder()
+        .can_target(false)
+        .css_classes(["picture-shade"])
+        .build();
     frame.add_overlay(&shade);
     line.append(&frame);
     line.append(
@@ -650,7 +733,12 @@ fn bot_row(name: &str, dot: Dot) -> gtk::ListBoxRow {
 
 /// A filter's list: a search over it, each item its icon and name, lit while it's picked. A click picks it alone;
 /// Shift, Ctrl or ⌘ adds it (hostfilter.HostsFilter).
-fn filter_popover(shell: &Rc<Shell>, items: Vec<(String, String, &str)>, search_text: &str, hosts: bool) -> gtk::Popover {
+fn filter_popover(
+    shell: &Rc<Shell>,
+    items: Vec<(String, String, &str)>,
+    search_text: &str,
+    hosts: bool,
+) -> gtk::Popover {
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(2)
@@ -671,7 +759,11 @@ fn filter_popover(shell: &Rc<Shell>, items: Vec<(String, String, &str)>, search_
         .build();
     let picked = {
         let view = shell.view.borrow();
-        if hosts { view.sidebar_hosts.clone() } else { view.sidebar_groups.clone() }
+        if hosts {
+            view.sidebar_hosts.clone()
+        } else {
+            view.sidebar_groups.clone()
+        }
     };
     for (key, name, icon) in items {
         let line = gtk::Box::builder()
@@ -682,7 +774,13 @@ fn filter_popover(shell: &Rc<Shell>, items: Vec<(String, String, &str)>, search_
             .margin_end(8)
             .build();
         line.append(&gtk::Image::from_icon_name(icon));
-        line.append(&gtk::Label::builder().label(&name).xalign(0.0).hexpand(true).build());
+        line.append(
+            &gtk::Label::builder()
+                .label(&name)
+                .xalign(0.0)
+                .hexpand(true)
+                .build(),
+        );
         let row = gtk::ListBoxRow::builder().child(&line).build();
         list.append(&row);
         if picked.contains(&key) {
@@ -697,14 +795,24 @@ fn filter_popover(shell: &Rc<Shell>, items: Vec<(String, String, &str)>, search_
             gesture.set_state(gtk::EventSequenceState::Claimed);
             let Some(shell) = weak.upgrade() else { return };
             let additive = gesture.current_event_state().intersects(
-                gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK,
+                gdk::ModifierType::SHIFT_MASK
+                    | gdk::ModifierType::CONTROL_MASK
+                    | gdk::ModifierType::META_MASK,
             );
             {
                 let mut view = shell.view.borrow_mut();
-                let picks = if hosts { &mut view.sidebar_hosts } else { &mut view.sidebar_groups };
+                let picks = if hosts {
+                    &mut view.sidebar_hosts
+                } else {
+                    &mut view.sidebar_groups
+                };
                 pick_filter(picks, &key, additive);
             }
-            let menu = if hosts { &shell.sidebar.hosts_menu } else { &shell.sidebar.groups_menu };
+            let menu = if hosts {
+                &shell.sidebar.hosts_menu
+            } else {
+                &shell.sidebar.groups_menu
+            };
             if !additive {
                 menu.popdown();
             }
@@ -728,5 +836,8 @@ fn filter_popover(shell: &Rc<Shell>, items: Vec<(String, String, &str)>, search_
         }
     });
     content.append(&list);
-    gtk::Popover::builder().child(&content).css_classes(["model-palette"]).build()
+    gtk::Popover::builder()
+        .child(&content)
+        .css_classes(["model-palette"])
+        .build()
 }

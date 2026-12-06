@@ -53,6 +53,7 @@ pub fn icon_button(name: &str, tip: &str) -> gtk::Button {
 
 /// name if the icon theme has it, else fallback (widgets.themed_icon: Yaru's and Adwaita's differ).
 pub fn themed_icon(name: &'static str, fallback: &'static str) -> &'static str {
-    let has = gtk::gdk::Display::default().is_some_and(|display| gtk::IconTheme::for_display(&display).has_icon(name));
+    let has = gtk::gdk::Display::default()
+        .is_some_and(|display| gtk::IconTheme::for_display(&display).has_icon(name));
     if has { name } else { fallback }
 }

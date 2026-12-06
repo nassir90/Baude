@@ -357,18 +357,15 @@ fn substitute(text: &str, value: &dyn Fn(&str) -> Result<String, Error>) -> Resu
     while let Some(start) = rest.find('{') {
         out.push_str(&rest[..start]);
         let after = &rest[start + 1..];
-        let path = after
-            .find('}')
-            .map(|end| &after[..end])
-            .filter(|path| {
-                path.contains('.')
-                    && path.split('.').all(|part| {
-                        !part.is_empty()
-                            && part
-                                .chars()
-                                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-                    })
-            });
+        let path = after.find('}').map(|end| &after[..end]).filter(|path| {
+            path.contains('.')
+                && path.split('.').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                })
+        });
         match path {
             Some(path) => {
                 out.push_str(&value(path)?);
@@ -384,7 +381,11 @@ fn substitute(text: &str, value: &dyn Fn(&str) -> Result<String, Error>) -> Resu
     Ok(out)
 }
 
-fn css_value(flat: &BTreeMap<String, Token<'_>>, path: &str, depth: usize) -> Result<String, Error> {
+fn css_value(
+    flat: &BTreeMap<String, Token<'_>>,
+    path: &str,
+    depth: usize,
+) -> Result<String, Error> {
     if depth > 16 {
         return Err(invalid(format!("token alias cycle at {path}")));
     }
@@ -428,11 +429,13 @@ fn css_value(flat: &BTreeMap<String, Token<'_>>, path: &str, depth: usize) -> Re
 mod css_template_tests {
     #[test]
     fn resolves_colours_dimensions_and_leaves_other_braces() {
-        let css = super::css_template(
-            ".a { color: {baude.frame}; border-radius: {radius.card}; } .b {}",
-        )
-        .unwrap();
-        assert!(!css.contains("{baude.frame}") && !css.contains("{radius.card}"), "{css}");
+        let css =
+            super::css_template(".a { color: {baude.frame}; border-radius: {radius.card}; } .b {}")
+                .unwrap();
+        assert!(
+            !css.contains("{baude.frame}") && !css.contains("{radius.card}"),
+            "{css}"
+        );
         assert!(css.ends_with(".b {}"), "{css}");
     }
 }

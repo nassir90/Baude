@@ -319,7 +319,10 @@ pub struct Settings(pub Map<String, Value>);
 impl Settings {
     /// Full-width text: the chat's column as wide as the window, not at most gap.chat-max.
     pub fn full_width(&self) -> bool {
-        self.0.get("full_width").and_then(Value::as_bool).unwrap_or(false)
+        self.0
+            .get("full_width")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
     }
 
     /// Where the Python desktop keeps settings.json, which Baude and Record share.

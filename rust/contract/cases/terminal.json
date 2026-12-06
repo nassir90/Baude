@@ -21,7 +21,7 @@
      "op": "hello",
      "req": 1,
      "server": {
-      "id": "$id1",
+      "id": "$uuid_1",
       "name": "alpha",
       "group": "alpha",
       "version": 57,
@@ -29,13 +29,13 @@
       "models": [],
       "host": "$hostname",
       "home": "$SB/home",
-      "pid": "$pid",
+      "pid": "$int",
       "checkout": "$CHECKOUT",
       "groups": [
        "alpha"
       ],
       "init": null,
-      "commit": "$id2",
+      "commit": "$COMMIT",
       "made": "$time",
       "behind": 0,
       "heads": [],
@@ -49,9 +49,9 @@
        "inactive": [],
        "found": [],
        "gone": [],
-       "newest": "$id2"
+       "newest": "$COMMIT"
       },
-      "notes": "",
+      "notes": "$string",
       "edits": "",
       "telemetry": {
        "on": true,
@@ -96,7 +96,7 @@
        "items": [],
        "memory": {
         "total": 17179869184,
-        "host": "*",
+        "host": "$int",
         "agents": 0
        }
       },
@@ -122,10 +122,10 @@
      }
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -142,10 +142,10 @@
      "terminals": []
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -167,7 +167,7 @@
     {
      "op": "terminal_opened",
      "req": 3,
-     "id": "$id3",
+     "id": "$hex12_2",
      "title": "sh",
      "argv": [
       "/bin/sh",
@@ -182,10 +182,10 @@
      "data": "Zml4dHVyZS1vdXQNCg=="
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 2
+    "answers": 2,
+    "quiet": 1.0
    }
   },
   {
@@ -198,10 +198,10 @@
     "req": 4
    },
    "answers": [],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 0
+    "answers": 0,
+    "quiet": 0.6
    }
   },
   {
@@ -213,10 +213,10 @@
     "req": 5
    },
    "answers": [],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 0
+    "answers": 0,
+    "quiet": 1.0
    }
   },
   {
@@ -232,7 +232,7 @@
      "req": 6,
      "terminals": [
       {
-       "id": "$id3",
+       "id": "$hex12_2",
        "title": "sh",
        "argv": [
         "/bin/sh",
@@ -248,10 +248,10 @@
      ]
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -262,11 +262,54 @@
     "req": 7
    },
    "answers": [],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 0
+    "answers": 0,
+    "quiet": 0.6
    }
   }
+ ],
+ "files": {
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  }
+ },
+ "late": [
+  "{\"op\": \"terminal_end\", \"req\": 3}",
+  "{\"op\": \"terminal_out\", \"req\": 3}"
  ]
 }

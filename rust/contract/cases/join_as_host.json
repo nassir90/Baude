@@ -21,7 +21,7 @@
      "op": "hello",
      "req": 1,
      "server": {
-      "id": "$id1",
+      "id": "$uuid_1",
       "name": "alpha",
       "group": "alpha",
       "version": 57,
@@ -29,13 +29,13 @@
       "models": [],
       "host": "$hostname",
       "home": "$SB/home",
-      "pid": "$pid",
+      "pid": "$int",
       "checkout": "$CHECKOUT",
       "groups": [
        "alpha"
       ],
       "init": null,
-      "commit": "$id2",
+      "commit": "$COMMIT",
       "made": "$time",
       "behind": 0,
       "heads": [],
@@ -49,9 +49,9 @@
        "inactive": [],
        "found": [],
        "gone": [],
-       "newest": "$id2"
+       "newest": "$COMMIT"
       },
-      "notes": "*",
+      "notes": "$string",
       "edits": "",
       "telemetry": {
        "on": true,
@@ -96,7 +96,7 @@
        "items": [],
        "memory": {
         "total": 17179869184,
-        "host": "*",
+        "host": "$int",
         "agents": 0
        }
       },
@@ -122,10 +122,10 @@
      }
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -146,25 +146,112 @@
      "op": "joined",
      "req": 2,
      "host": {
-      "id": "$id1",
+      "id": "$uuid_1",
       "name": "alpha",
       "group": "alpha",
       "host": "$hostname",
       "version": 57,
-      "key": "*",
+      "key": "$string",
       "bonjour": "$bonjour.local"
      }
     }
    ],
-   "events": [
-    "mesh"
-   ],
-   "events_seen": [
-    "mesh"
-   ],
+   "events": {
+    "mesh": {
+     "count": [
+      2,
+      2
+     ],
+     "bodies": [
+      {
+       "op": "mesh",
+       "records": []
+      },
+      {
+       "op": "mesh",
+       "records": [
+        {
+         "id": "$uuid_1",
+         "seq": "$int",
+         "info": {
+          "id": "$uuid_1",
+          "name": "alpha",
+          "group": "alpha",
+          "host": "$hostname",
+          "version": 57,
+          "key": "$string",
+          "bonjour": "$bonjour.local",
+          "providers": [],
+          "deciders": [],
+          "commit": "$COMMIT",
+          "made": "$time",
+          "heads": []
+         },
+         "links": [
+          "$euuid_1"
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   },
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 1.5,
+    "timeout": 4
    }
   }
- ]
+ ],
+ "files": {
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$RUN/mesh-endpoints.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "agents",
+    "endpoints",
+    "me",
+    "pid",
+    "proxy"
+   ]
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  }
+ },
+ "late": []
 }

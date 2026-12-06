@@ -21,7 +21,7 @@
      "op": "hello",
      "req": 1,
      "server": {
-      "id": "$id1",
+      "id": "$uuid_1",
       "name": "alpha",
       "group": "alpha",
       "version": 57,
@@ -29,13 +29,13 @@
       "models": [],
       "host": "$hostname",
       "home": "$SB/home",
-      "pid": "$pid",
+      "pid": "$int",
       "checkout": "$CHECKOUT",
       "groups": [
        "alpha"
       ],
       "init": null,
-      "commit": "$id2",
+      "commit": "$COMMIT",
       "made": "$time",
       "behind": 0,
       "heads": [],
@@ -49,9 +49,9 @@
        "inactive": [],
        "found": [],
        "gone": [],
-       "newest": "$id2"
+       "newest": "$COMMIT"
       },
-      "notes": "*",
+      "notes": "",
       "edits": "",
       "telemetry": {
        "on": true,
@@ -96,7 +96,7 @@
        "items": [],
        "memory": {
         "total": 17179869184,
-        "host": "*",
+        "host": "$int",
         "agents": 0
        }
       },
@@ -122,10 +122,10 @@
      }
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -143,10 +143,10 @@
      "error": "ValueError: not a model run as an agent here: nothing-here"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 1.5
    }
   },
   {
@@ -166,10 +166,10 @@
      "error": "no provider 'nothing' on alpha"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 1.5
    }
   },
   {
@@ -201,10 +201,10 @@
      "req": 4
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 3
+    "answers": 3,
+    "quiet": 1.5
    }
   },
   {
@@ -224,10 +224,10 @@
      "error": "no such agent here"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 1.5
    }
   },
   {
@@ -239,14 +239,25 @@
     "line": "{}"
    },
    "answers": [],
-   "events": [
-    "error"
-   ],
-   "events_seen": [
-    "error"
-   ],
+   "events": {
+    "error": {
+     "count": [
+      1,
+      1
+     ],
+     "bodies": [
+      {
+       "op": "error",
+       "req": null,
+       "error": "no session None"
+      }
+     ]
+    }
+   },
    "wait": {
-    "answers": 0
+    "answers": 0,
+    "quiet": 0.8,
+    "timeout": 3
    }
   },
   {
@@ -257,14 +268,25 @@
     "conn": 1
    },
    "answers": [],
-   "events": [
-    "error"
-   ],
-   "events_seen": [
-    "error"
-   ],
+   "events": {
+    "error": {
+     "count": [
+      1,
+      1
+     ],
+     "bodies": [
+      {
+       "op": "error",
+       "req": null,
+       "error": "no session None"
+      }
+     ]
+    }
+   },
    "wait": {
-    "answers": 0
+    "answers": 0,
+    "quiet": 0.8,
+    "timeout": 3
    }
   },
   {
@@ -275,14 +297,25 @@
     "line": "{}"
    },
    "answers": [],
-   "events": [
-    "error"
-   ],
-   "events_seen": [
-    "error"
-   ],
+   "events": {
+    "error": {
+     "count": [
+      1,
+      1
+     ],
+     "bodies": [
+      {
+       "op": "error",
+       "req": null,
+       "error": "no session None"
+      }
+     ]
+    }
+   },
    "wait": {
-    "answers": 0
+    "answers": 0,
+    "quiet": 0.8,
+    "timeout": 3
    }
   },
   {
@@ -293,14 +326,25 @@
     "line": "{}"
    },
    "answers": [],
-   "events": [
-    "error"
-   ],
-   "events_seen": [
-    "error"
-   ],
+   "events": {
+    "error": {
+     "count": [
+      1,
+      1
+     ],
+     "bodies": [
+      {
+       "op": "error",
+       "req": null,
+       "error": "no session None"
+      }
+     ]
+    }
+   },
    "wait": {
-    "answers": 0
+    "answers": 0,
+    "quiet": 0.8,
+    "timeout": 3
    }
   },
   {
@@ -310,14 +354,25 @@
     "op": "close"
    },
    "answers": [],
-   "events": [
-    "error"
-   ],
-   "events_seen": [
-    "error"
-   ],
+   "events": {
+    "error": {
+     "count": [
+      1,
+      1
+     ],
+     "bodies": [
+      {
+       "op": "error",
+       "req": null,
+       "error": "no session None"
+      }
+     ]
+    }
+   },
    "wait": {
-    "answers": 0
+    "answers": 0,
+    "quiet": 0.8,
+    "timeout": 3
    }
   },
   {
@@ -327,15 +382,73 @@
     "op": "kill"
    },
    "answers": [],
-   "events": [
-    "error"
-   ],
-   "events_seen": [
-    "error"
-   ],
+   "events": {
+    "error": {
+     "count": [
+      1,
+      1
+     ],
+     "bodies": [
+      {
+       "op": "error",
+       "req": null,
+       "error": "no session None"
+      }
+     ]
+    }
+   },
    "wait": {
-    "answers": 0
+    "answers": 0,
+    "quiet": 0.8,
+    "timeout": 3
    }
   }
- ]
+ ],
+ "files": {
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  },
+  "$STATE/telemetry/errors.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "errors"
+   ]
+  }
+ },
+ "late": []
 }

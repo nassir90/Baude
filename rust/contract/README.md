@@ -20,6 +20,7 @@ looks at its folders.
 python3 rust/contract/run.py                                  # against the Python daemon
 python3 rust/contract/run.py --daemon "target/debug/baude-daemon serve"
 python3 rust/contract/run.py --only core_chat,mesh_two_hosts  # some cases
+python3 rust/contract/run.py --daemon "python3 /other/checkout/baude_headless.py serve" --checkout /other/checkout
 python3 rust/contract/inventory.py --check                    # the inventories match the code
 python3 rust/contract/record.py [--only NAME]                 # record again (after a change to the daemon)
 ```
@@ -38,30 +39,61 @@ kubeconfig; `gh`: the fake gh's state) are named in each case and made by the ru
 
 ## Cases
 
-A step is `{daemon, conn, send, answers, wait}`. `send` is sent on that connection (each connection pings every
-4 s, as clients do); the step waits for as many answers carrying its `req` as were recorded (and for an event, if
-`wait.until` names one), then compares them. Events (messages with no `req`) are compared by signature (`op`, and a
-claude event's message type): one every recording saw that's missing is a difference.
+A step is `{daemon, conn, send, answers, events, wait}`. `send` is sent on that connection (each connection pings
+every 4 s, as clients do); the step waits for as many answers carrying its `req` as were recorded (and for an event,
+if `wait.until` names one). Then three things are compared:
 
-Normalising: what differs between runs becomes a placeholder, the same value the same placeholder within a case,
-so later steps can send it back (a session id a `start` answered, a run's token): ids as `$id<n>` in the order
-they're first seen; the sandbox as `$SB` and `$RUN`; the checkout as `$CHECKOUT`; times as `$time`; pids as `$pid`;
-the machine's and user's names as `$hostname`, `$bonjour`, `$computer`, `$user`, `$userhome` (cases are public).
-Where the two recordings of a case disagreed, the case has `"*"`, which matches anything. `_bind_file` steps read a
-JSON file the daemon's children wrote (a task script's run id and token) into placeholders; `_stop_daemon` steps
-stop the daemon (SIGTERM), so the next step starts it again on the same state.
+- **Answers**, in order and in full. More or fewer than recorded is a difference (`answers_most` only where the two
+  recordings themselves sent different numbers).
+- **Events** (messages with no `req`, on any connection), in full, as a multiset per step: each must match one
+  recorded body, one to one, so an extra, a duplicate or a missing event is a difference, and so is a changed field
+  (a `turn_ended` with another `is_error` or `cost`). One that came a step early or late is matched with its step.
+  `sessions` listings are the one exception: the daemon sends one a moment after changes and coalesces them, so how
+  many come and which in-between states they show depends on timing. Each must have the shape of one of the case's recorded listings
+  (the same keys at every level, the same types), and there must be at least one where one was recorded (the Python
+  daemon itself sometimes sends the same listing twice in a row as a turn starts, so repeats aren't counted); the
+  sessions themselves are compared in full where answers carry them (`started`, `attached`, `subscribe`,
+  `renamed`…).
+- **Files**, at the case's end: what the daemon left in its state, XDG and runtime folders (`files_seen.py`), by path
+  pattern, format and top-level keys. A file not recorded, one missing, another format, or an extra or missing key
+  (one more key in `access.json`) is a difference. Files written on a timer (`cases.TIMED_FILES`: telemetry's
+  samples, the heartbeat) are there only if the case ran long enough, so they're compared only when both have them.
+
+Answers that come after their step has ended are compared too.
+
+Normalising: what differs between runs becomes a placeholder that says its shape, the same value the same placeholder
+within a case, so later steps can send it back: `$uuid_<n>`, `$hex<len>_<n>` (lowercase hex of that length),
+`$id_<n>` (another value under one of the keys that hold ids, `cases.ID_KEYS`), `$int_<n>` (an mtime sent back). An
+event's own new ids are `$e…` placeholders of its own. Ids are bound only from those keys (and UUIDs anywhere);
+once bound, a value is its placeholder in any text too. A number is `$time` only under a time's key and in an
+epoch's range; pids, ports and durations are `$int` or `$number` (their type is still checked). The sandbox is
+`$SB`, `$RUN` and `$SB_DASHED` (claude's project folder name for it), the checkout `$CHECKOUT` and its commit
+`$COMMIT`, the machine's and user's names `$hostname`, `$bonjour`, `$computer`, `$user`, `$userhome` (cases are
+public). Where the two recordings disagreed, the case has a type marker (`$string`, `$int`, `$number`, `$bool`,
+`$object`, `$array`): only a value of that type matches it; `"*"` only where they disagreed on the type as well.
+`cases.VOLATILE` and `cases.VOLATILE_OPS` list the exact paths compared by type only (a process's memory, notes and
+edits stamps, a transcript's size in bytes, in a session or a `turn_ended`). `_bind_file` steps read a JSON file the daemon's children wrote (a task script's run id
+and token) into placeholders; `_stop_daemon` steps stop the daemon (SIGTERM), so the next step starts it again on the
+same state.
 
 ## Coverage
 
-`run.py` ends with the requests sent against the inventory's, and how many of them got past the schema's checks to
-the daemon's own handling. The `refusals` case sends every request with an unknown field, a field of the wrong type
-and its required fields left out, and an op no daemon takes: the refusals' text is on the wire, so it's part of the
-contract. Requests that are only sent there are:
+`run.py` ends with the requests sent against the inventory's, how many got past the schema's checks to the daemon's
+own handling, and how many were answered with no error at all. The `refusals` case sends every request with an
+unknown field, a field of the wrong type and its required fields left out, and an op no daemon takes: the refusals'
+text is on the wire, so it's part of the contract.
+
+### Not covered here: the Rust daemon must test these itself
+
+Sent only in `refusals` (so only their schema checks are compared):
 
 - `browser_open`, `emission`, `emission_watch`: they start Emission (a WebKit browser window) for a Bot's profile.
 - `update`: it fetches and fast-forwards the daemon's own checkout, then restarts onto it.
 - `restart` with `do: now`: the daemon re-executes itself, out of the sandbox's process group.
 
-`close`, `in`, `kill`, `mcp`, `mcp_close` and `mcp_line` are sent on a connection that isn't an agent run's or a
-relay's, which is what's refused there; driving an agent run needs a local model provider (`apple-claude`,
-`pi-claude`), which the sandbox doesn't have.
+Sent only where they're refused:
+
+- `close`, `in`, `kill`, `mcp`, `mcp_close` and `mcp_line`: sent on a connection that isn't an agent run's or a
+  relay's; driving an agent run needs a local model provider (`apple-claude`, `pi-claude`), which the sandbox
+  doesn't have.
+- `agent`, `infer`, `files`, `mcp_relay`: asked of a model provider or agent run that isn't there.

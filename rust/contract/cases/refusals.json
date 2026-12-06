@@ -19,7 +19,7 @@
      "op": "hello",
      "req": 1,
      "server": {
-      "id": "$id1",
+      "id": "$uuid_1",
       "name": "alpha",
       "group": "alpha",
       "version": 57,
@@ -27,13 +27,13 @@
       "models": [],
       "host": "$hostname",
       "home": "$SB/home",
-      "pid": "$pid",
+      "pid": "$int",
       "checkout": "$CHECKOUT",
       "groups": [
        "alpha"
       ],
       "init": null,
-      "commit": "$id2",
+      "commit": "$COMMIT",
       "made": "$time",
       "behind": 0,
       "heads": [],
@@ -47,9 +47,9 @@
        "inactive": [],
        "found": [],
        "gone": [],
-       "newest": "$id2"
+       "newest": "$COMMIT"
       },
-      "notes": "",
+      "notes": "$string",
       "edits": "",
       "telemetry": {
        "on": true,
@@ -94,7 +94,7 @@
        "items": [],
        "memory": {
         "total": 17179869184,
-        "host": "*",
+        "host": "$int",
         "agents": 0
        }
       },
@@ -120,10 +120,10 @@
      }
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -142,10 +142,10 @@
      "detail": "no op 'no_such_op' here"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -165,10 +165,11 @@
      "detail": "access.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -188,10 +189,11 @@
      "detail": "access.session: dict where it's string/null"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -211,10 +213,11 @@
      "detail": "access_set.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -234,10 +237,11 @@
      "detail": "access_set.capability: {} is none of what it may be"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -257,10 +261,11 @@
      "detail": "accounts.what: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -280,10 +285,11 @@
      "detail": "accounts.what: {} isn't one of ['list', 'add', 'rename', 'token', 'remove', 'disable', 'auto_disable', 'auto_resume', 'use', 'usage', 'sign_in', 'code', 'callback']"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -302,10 +308,11 @@
      "detail": "accounts.what: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -325,10 +332,11 @@
      "detail": "activate.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -348,10 +356,11 @@
      "detail": "activate.id: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -371,10 +380,11 @@
      "detail": "agent.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -394,10 +404,11 @@
      "detail": "agent.model: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -417,10 +428,11 @@
      "detail": "always_allow.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -440,10 +452,11 @@
      "detail": "always_allow.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -462,10 +475,11 @@
      "detail": "always_allow.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -485,10 +499,11 @@
      "detail": "answer_task.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -508,10 +523,11 @@
      "detail": "answer_task.run: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -530,10 +546,11 @@
      "detail": "answer_task.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -553,10 +570,11 @@
      "detail": "archive.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -576,10 +594,11 @@
      "detail": "archive.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -598,10 +617,11 @@
      "detail": "archive.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -621,10 +641,11 @@
      "detail": "attach.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -644,10 +665,11 @@
      "detail": "attach.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -666,10 +688,11 @@
      "detail": "attach.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -689,10 +712,11 @@
      "detail": "autofix.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -712,10 +736,11 @@
      "detail": "autofix.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -734,10 +759,11 @@
      "detail": "autofix.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -757,10 +783,11 @@
      "detail": "bot.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -780,10 +807,11 @@
      "detail": "bot.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -802,10 +830,11 @@
      "detail": "bot.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -825,10 +854,11 @@
      "detail": "bot_docs.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -848,10 +878,11 @@
      "detail": "bot_docs.action: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -870,10 +901,11 @@
      "detail": "bot_docs.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -893,10 +925,11 @@
      "detail": "bot_picture.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -916,10 +949,11 @@
      "detail": "bot_picture.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -938,10 +972,11 @@
      "detail": "bot_picture.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -961,10 +996,11 @@
      "detail": "browser_open.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -984,10 +1020,11 @@
      "detail": "catalogue.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1007,10 +1044,11 @@
      "detail": "catalogue.cwd: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1030,10 +1068,11 @@
      "detail": "chat_size.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1053,10 +1092,11 @@
      "detail": "chat_size.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1075,10 +1115,11 @@
      "detail": "chat_size.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1098,10 +1139,11 @@
      "detail": "close.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1121,10 +1163,11 @@
      "detail": "close.t: dict where it's integer"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1144,10 +1187,11 @@
      "detail": "databases.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1167,10 +1211,11 @@
      "detail": "databases.what: {} isn't one of ['servers', 'schema', 'rows', 'query']"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1190,10 +1235,11 @@
      "detail": "deactivate.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1213,10 +1259,11 @@
      "detail": "deactivate.id: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1236,10 +1283,11 @@
      "detail": "decide.questions: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1259,10 +1307,11 @@
      "detail": "decide.questions: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1281,10 +1330,11 @@
      "detail": "decide.questions: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1304,10 +1354,11 @@
      "detail": "deciders.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1327,10 +1378,11 @@
      "detail": "deciders.what: {} isn't one of ['list', 'add', 'remove', 'test']"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1350,10 +1402,11 @@
      "detail": "delete.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1373,10 +1426,11 @@
      "detail": "delete.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1395,10 +1449,11 @@
      "detail": "delete.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1418,10 +1473,11 @@
      "detail": "deps.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1441,10 +1497,11 @@
      "detail": "detach.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1464,10 +1521,11 @@
      "detail": "detach.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1486,10 +1544,11 @@
      "detail": "detach.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1509,10 +1568,11 @@
      "detail": "docker.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1532,10 +1592,11 @@
      "detail": "docker.what: {} isn't one of ['contexts', 'list', 'inspect', 'start', 'stop', 'restart', 'remove', 'logs', 'exec']"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1555,10 +1616,11 @@
      "detail": "docker_follow.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1578,10 +1640,11 @@
      "detail": "docker_follow.what: {} isn't one of ['logs']"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1601,10 +1664,11 @@
      "detail": "draft_save.text: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1624,10 +1688,11 @@
      "detail": "draft_save.text: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1646,10 +1711,11 @@
      "detail": "draft_save.text: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1669,10 +1735,11 @@
      "detail": "edit_adopt.edits: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1692,10 +1759,11 @@
      "detail": "edit_adopt.edits: str where it's array"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1714,10 +1782,11 @@
      "detail": "edit_adopt.edits: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1737,10 +1806,11 @@
      "detail": "edit_decide.notebook: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1760,10 +1830,11 @@
      "detail": "edit_decide.id: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1782,10 +1853,11 @@
      "detail": "edit_decide.notebook: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1805,10 +1877,11 @@
      "detail": "edit_propose.notebook: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1828,10 +1901,11 @@
      "detail": "edit_propose.page: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1850,10 +1924,11 @@
      "detail": "edit_propose.notebook: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1873,10 +1948,11 @@
      "detail": "edit_revise.notebook: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1896,10 +1972,11 @@
      "detail": "edit_revise.id: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1918,10 +1995,11 @@
      "detail": "edit_revise.notebook: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1941,10 +2019,11 @@
      "detail": "edit_withdraw.notebook: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1964,10 +2043,11 @@
      "detail": "edit_withdraw.id: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -1986,10 +2066,11 @@
      "detail": "edit_withdraw.notebook: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2009,10 +2090,11 @@
      "detail": "edits.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2032,10 +2114,11 @@
      "detail": "edits.notebook: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2055,10 +2138,11 @@
      "detail": "emission.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2078,10 +2162,11 @@
      "detail": "emission.bot: str where it's object"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2101,10 +2186,11 @@
      "detail": "emission_answer.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2124,10 +2210,11 @@
      "detail": "emission_answer.id: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2147,10 +2234,11 @@
      "detail": "emission_serve.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2170,10 +2258,11 @@
      "detail": "emission_serve.bot: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2193,10 +2282,11 @@
      "detail": "emission_watch.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2216,10 +2306,11 @@
      "detail": "emission_watch.bot: str where it's object"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2239,10 +2330,11 @@
      "detail": "emission_watch_say.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2262,10 +2354,11 @@
      "detail": "emission_watch_say.line: str where it's object"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2285,10 +2378,11 @@
      "detail": "feedback.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2308,10 +2402,11 @@
      "detail": "feedback.note: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2331,10 +2426,11 @@
      "detail": "files.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2354,10 +2450,11 @@
      "detail": "files.method: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2377,10 +2474,11 @@
      "detail": "fixes.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2400,10 +2498,11 @@
      "detail": "fixes.what: {} isn't one of ['list', 'shot', 'merge', 'discard', 'reopen', 'reply', 'fix', 'stop']"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2423,10 +2522,11 @@
      "detail": "git.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2446,10 +2546,11 @@
      "detail": "git.cwd: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2469,10 +2570,11 @@
      "detail": "health_seen.kind: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2492,10 +2594,11 @@
      "detail": "health_seen.kind: {} isn't one of ['oom']"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2514,10 +2617,11 @@
      "detail": "health_seen.kind: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2537,10 +2641,11 @@
      "detail": "held.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2560,10 +2665,11 @@
      "detail": "held.id: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2582,10 +2688,11 @@
      "detail": "held.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2605,10 +2712,11 @@
      "detail": "hello.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2628,10 +2736,11 @@
      "detail": "hello.client: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2651,10 +2760,11 @@
      "detail": "in.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2674,10 +2784,11 @@
      "detail": "in.line: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2697,10 +2808,11 @@
      "detail": "inbox.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2720,10 +2832,11 @@
      "detail": "inbox_dismiss.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2743,10 +2856,11 @@
      "detail": "inbox_dismiss.ask: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2765,10 +2879,11 @@
      "detail": "inbox_dismiss.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2788,10 +2903,11 @@
      "detail": "inbox_picture.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2811,10 +2927,11 @@
      "detail": "inbox_picture.version: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2833,10 +2950,11 @@
      "detail": "inbox_picture.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2856,10 +2974,11 @@
      "detail": "inbox_press.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2879,10 +2998,11 @@
      "detail": "inbox_press.button: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2901,10 +3021,11 @@
      "detail": "inbox_press.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2924,10 +3045,11 @@
      "detail": "inbox_raise.body: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2947,10 +3069,11 @@
      "detail": "inbox_raise.body: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2969,10 +3092,11 @@
      "detail": "inbox_raise.body: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -2992,10 +3116,11 @@
      "detail": "inbox_remove.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3015,10 +3140,11 @@
      "detail": "inbox_remove.ask: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3037,10 +3163,11 @@
      "detail": "inbox_remove.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3060,10 +3187,11 @@
      "detail": "inbox_revise.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3083,10 +3211,11 @@
      "detail": "inbox_revise.ask: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3105,10 +3234,11 @@
      "detail": "inbox_revise.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3128,10 +3258,11 @@
      "detail": "inbox_route.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3151,10 +3282,11 @@
      "detail": "inbox_route.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3173,10 +3305,11 @@
      "detail": "inbox_route.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3196,10 +3329,11 @@
      "detail": "inbox_say.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3219,10 +3353,11 @@
      "detail": "inbox_say.text: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3241,10 +3376,11 @@
      "detail": "inbox_say.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3264,10 +3400,11 @@
      "detail": "inbox_send_now.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3287,10 +3424,11 @@
      "detail": "inbox_send_now.comment: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3309,10 +3447,11 @@
      "detail": "inbox_send_now.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3332,10 +3471,11 @@
      "detail": "inbox_thread_reply.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3355,10 +3495,11 @@
      "detail": "inbox_thread_reply.text: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3377,10 +3518,11 @@
      "detail": "inbox_thread_reply.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3400,10 +3542,11 @@
      "detail": "inbox_wait.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3423,10 +3566,11 @@
      "detail": "inbox_wait.ask: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3445,10 +3589,11 @@
      "detail": "inbox_wait.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3468,10 +3613,11 @@
      "detail": "inbox_withdraw.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3491,10 +3637,11 @@
      "detail": "inbox_withdraw.ask: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3513,10 +3660,11 @@
      "detail": "inbox_withdraw.ask: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3536,10 +3684,11 @@
      "detail": "infer.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3559,10 +3708,11 @@
      "detail": "infer.provider: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3582,10 +3732,11 @@
      "detail": "input.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3605,10 +3756,11 @@
      "detail": "input.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3627,10 +3779,11 @@
      "detail": "input.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3650,10 +3803,11 @@
      "detail": "join.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3673,10 +3827,11 @@
      "detail": "join.host: str where it's object"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3696,10 +3851,11 @@
      "detail": "kill.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3719,10 +3875,11 @@
      "detail": "kube.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3742,10 +3899,11 @@
      "detail": "kube.what: {} isn't one of ['contexts', 'check', 'connect', 'list', 'yaml', 'owner', 'summary', 'delete', 'apply', 'logs', 'exec']"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3765,10 +3923,11 @@
      "detail": "kube_follow.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3788,10 +3947,11 @@
      "detail": "kube_follow.what: {} isn't one of ['contexts', 'logs', 'watch']"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3811,10 +3971,11 @@
      "detail": "link.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3834,10 +3995,11 @@
      "detail": "link.where: str where it's object"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3857,10 +4019,11 @@
      "detail": "list_dir.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3880,10 +4043,11 @@
      "detail": "list_dir.path: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3903,10 +4067,11 @@
      "detail": "login.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3926,10 +4091,11 @@
      "detail": "login.args: str where it's array"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3949,10 +4115,11 @@
      "detail": "login_code.code: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3972,10 +4139,11 @@
      "detail": "login_code.code: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -3994,10 +4162,11 @@
      "detail": "login_code.code: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4017,10 +4186,11 @@
      "detail": "mcp.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4040,10 +4210,11 @@
      "detail": "mcp.conn: dict where it's integer"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4063,10 +4234,11 @@
      "detail": "mcp_close.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4086,10 +4258,11 @@
      "detail": "mcp_close.conn: dict where it's integer"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4109,10 +4282,11 @@
      "detail": "mcp_line.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4132,10 +4306,11 @@
      "detail": "mcp_line.line: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4155,10 +4330,11 @@
      "detail": "mcp_relay.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4178,10 +4354,11 @@
      "detail": "mcp_relay.run: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4201,10 +4378,11 @@
      "detail": "memory.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4224,10 +4402,11 @@
      "detail": "memory.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4246,10 +4425,11 @@
      "detail": "memory.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4269,10 +4449,11 @@
      "detail": "multiplex.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4292,10 +4473,11 @@
      "detail": "multiplex.bot: str where it's object"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4315,10 +4497,11 @@
      "detail": "nest.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4338,10 +4521,11 @@
      "detail": "nest.under: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4360,10 +4544,11 @@
      "detail": "nest.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4383,10 +4568,11 @@
      "detail": "notes.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4406,10 +4592,11 @@
      "detail": "notes.action: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4429,10 +4616,11 @@
      "detail": "peek.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4452,10 +4640,11 @@
      "detail": "peek.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4474,10 +4663,11 @@
      "detail": "peek.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4497,10 +4687,11 @@
      "detail": "persist.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4520,10 +4711,11 @@
      "detail": "persist.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4542,10 +4734,11 @@
      "detail": "persist.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4565,10 +4758,11 @@
      "detail": "queue.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4588,10 +4782,11 @@
      "detail": "queue.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4610,10 +4805,11 @@
      "detail": "queue.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4633,10 +4829,11 @@
      "detail": "quit.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4656,10 +4853,11 @@
      "detail": "quit.if_idle: str where it's boolean"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4679,10 +4877,11 @@
      "detail": "read_file.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4702,10 +4901,11 @@
      "detail": "read_file.path: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4725,10 +4925,11 @@
      "detail": "relay.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4748,10 +4949,11 @@
      "detail": "relay.to: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4771,10 +4973,11 @@
      "detail": "rename.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4794,10 +4997,11 @@
      "detail": "rename.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4816,10 +5020,11 @@
      "detail": "rename.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4839,10 +5044,11 @@
      "detail": "restart.do: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4862,10 +5068,11 @@
      "detail": "restart.do: {} isn't one of ['free', 'now', 'pause']"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4884,10 +5091,11 @@
      "detail": "restart.do: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4907,10 +5115,11 @@
      "detail": "resume_cancel.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4930,10 +5139,11 @@
      "detail": "resume_cancel.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4952,10 +5162,11 @@
      "detail": "resume_cancel.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4975,10 +5186,11 @@
      "detail": "rotate.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -4998,10 +5210,11 @@
      "detail": "rotate.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5020,10 +5233,11 @@
      "detail": "rotate.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5043,10 +5257,11 @@
      "detail": "run_task.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5066,10 +5281,11 @@
      "detail": "run_task.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5088,10 +5304,11 @@
      "detail": "run_task.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5111,10 +5328,11 @@
      "detail": "search_chats.query: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5134,10 +5352,11 @@
      "detail": "search_chats.query: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5156,10 +5375,11 @@
      "detail": "search_chats.query: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5179,10 +5399,11 @@
      "detail": "seen.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5202,10 +5423,11 @@
      "detail": "seen.upto: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5224,10 +5446,11 @@
      "detail": "seen.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5247,10 +5470,11 @@
      "detail": "senders.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5270,10 +5494,11 @@
      "detail": "senders.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5292,10 +5517,11 @@
      "detail": "senders.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5315,10 +5541,11 @@
      "detail": "set_cwd.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5338,10 +5565,11 @@
      "detail": "set_cwd.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5360,10 +5588,11 @@
      "detail": "set_cwd.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5383,10 +5612,11 @@
      "detail": "signal_names.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5406,10 +5636,11 @@
      "detail": "signal_names.cwd: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5429,10 +5660,11 @@
      "detail": "start.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5452,10 +5684,11 @@
      "detail": "start.prompt: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5475,10 +5708,11 @@
      "detail": "stop.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5498,10 +5732,11 @@
      "detail": "stop.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5520,10 +5755,11 @@
      "detail": "stop.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5543,10 +5779,11 @@
      "detail": "subagents.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5566,10 +5803,11 @@
      "detail": "subagents.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5588,10 +5826,11 @@
      "detail": "subagents.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5611,10 +5850,11 @@
      "detail": "subscribe.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5634,10 +5874,11 @@
      "detail": "subscribe.archived: str where it's boolean"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5657,10 +5898,11 @@
      "detail": "task_ask.run: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5680,10 +5922,11 @@
      "detail": "task_ask.token: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5702,10 +5945,11 @@
      "detail": "task_ask.run: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5725,10 +5969,11 @@
      "detail": "task_bind.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5748,10 +5993,11 @@
      "detail": "task_bind.id: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5770,10 +6016,11 @@
      "detail": "task_bind.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5793,10 +6040,11 @@
      "detail": "task_choices.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5816,10 +6064,11 @@
      "detail": "task_choices.type: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5838,10 +6087,11 @@
      "detail": "task_choices.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5861,10 +6111,11 @@
      "detail": "task.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5884,10 +6135,11 @@
      "detail": "task.id: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5906,10 +6158,11 @@
      "detail": "task.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5929,10 +6182,11 @@
      "detail": "task_output.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5952,10 +6206,11 @@
      "detail": "task_output.path: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5974,10 +6229,11 @@
      "detail": "task_output.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -5997,10 +6253,11 @@
      "detail": "task_report.run: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6020,10 +6277,11 @@
      "detail": "task_report.run: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6042,10 +6300,11 @@
      "detail": "task_report.run: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6065,10 +6324,11 @@
      "detail": "task_run.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6088,10 +6348,11 @@
      "detail": "task_run.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6110,10 +6371,11 @@
      "detail": "task_run.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6133,10 +6395,11 @@
      "detail": "task_stop.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6156,10 +6419,11 @@
      "detail": "task_stop.run: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6178,10 +6442,11 @@
      "detail": "task_stop.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6201,10 +6466,11 @@
      "detail": "tasks.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6224,10 +6490,11 @@
      "detail": "tasks.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6246,10 +6513,11 @@
      "detail": "tasks.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6269,10 +6537,11 @@
      "detail": "telemetry.app: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6292,10 +6561,11 @@
      "detail": "telemetry.pid: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6314,10 +6584,11 @@
      "detail": "telemetry.app: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6337,10 +6608,11 @@
      "detail": "telemetry_read.from: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6360,10 +6632,11 @@
      "detail": "telemetry_read.from: dict where it's number"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6382,10 +6655,11 @@
      "detail": "telemetry_read.from: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6405,10 +6679,11 @@
      "detail": "telemetry_set.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6428,10 +6703,11 @@
      "detail": "telemetry_set.on: str where it's boolean/null"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6451,10 +6727,11 @@
      "detail": "terminal.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6474,10 +6751,11 @@
      "detail": "terminal.argv: str where it's array"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6497,10 +6775,11 @@
      "detail": "terminal_close.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6520,10 +6799,11 @@
      "detail": "terminal_in.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6543,10 +6823,11 @@
      "detail": "terminal_in.data: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6566,10 +6847,11 @@
      "detail": "terminal_resize.columns: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6589,10 +6871,11 @@
      "detail": "terminal_resize.rows: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6611,10 +6894,11 @@
      "detail": "terminal_resize.columns: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6634,10 +6918,11 @@
      "detail": "terminals.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6657,10 +6942,11 @@
      "detail": "theme_file.name: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6680,10 +6966,11 @@
      "detail": "theme_file.name: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6702,10 +6989,11 @@
      "detail": "theme_file.name: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6725,10 +7013,11 @@
      "detail": "theme_remove.name: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6748,10 +7037,11 @@
      "detail": "theme_remove.name: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6770,10 +7060,11 @@
      "detail": "theme_remove.name: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6793,10 +7084,11 @@
      "detail": "theme_save.name: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6816,10 +7108,11 @@
      "detail": "theme_save.name: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6838,10 +7131,11 @@
      "detail": "theme_save.name: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6861,10 +7155,11 @@
      "detail": "themes.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6884,10 +7179,11 @@
      "detail": "transcript.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6907,10 +7203,11 @@
      "detail": "transcript.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6929,10 +7226,11 @@
      "detail": "transcript.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6952,10 +7250,11 @@
      "detail": "trust_folder.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6975,10 +7274,11 @@
      "detail": "trust_folder.folder: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -6997,10 +7297,11 @@
      "detail": "trust_folder.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -7020,10 +7321,11 @@
      "detail": "unarchive.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -7043,10 +7345,11 @@
      "detail": "unarchive.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -7065,10 +7368,11 @@
      "detail": "unarchive.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -7088,10 +7392,11 @@
      "detail": "unlink.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -7111,10 +7416,11 @@
      "detail": "unlink.where: str where it's object"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -7134,10 +7440,11 @@
      "detail": "update.zz_not_a_field: no such field"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -7157,10 +7464,11 @@
      "detail": "usage_alert_dismiss.key: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -7180,10 +7488,11 @@
      "detail": "usage_alert_dismiss.window: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -7202,10 +7511,11 @@
      "detail": "usage_alert_dismiss.key: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -7225,10 +7535,11 @@
      "detail": "waits_on.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -7248,10 +7559,11 @@
      "detail": "waits_on.session: dict where it's string"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   },
   {
@@ -7270,11 +7582,109 @@
      "detail": "waits_on.session: missing"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
    }
   }
- ]
+ ],
+ "files": {
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  },
+  "$STATE/telemetry/counters/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "app",
+    "at",
+    "commit",
+    "counts",
+    "from",
+    "wire"
+   ]
+  },
+  "$STATE/telemetry/errors.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "errors"
+   ]
+  },
+  "$STATE/telemetry/memory/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "app",
+    "at",
+    "commit",
+    "held",
+    "objects",
+    "pid",
+    "took",
+    "totals",
+    "wire"
+   ]
+  },
+  "$STATE/telemetry/metrics/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "at",
+    "battery",
+    "battery_charging",
+    "commit",
+    "disk_read",
+    "disk_total",
+    "disk_used",
+    "disk_write",
+    "load",
+    "memory_pressure",
+    "memory_stall",
+    "memory_total",
+    "memory_used",
+    "procs",
+    "swap_total",
+    "swap_used",
+    "wire"
+   ]
+  }
+ },
+ "late": []
 }

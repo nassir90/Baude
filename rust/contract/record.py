@@ -20,14 +20,16 @@ RUNS = 2
 
 
 def record_once(name, spec, keep=False, files=None):
+    """One run of a scenario: (its steps, what was on disk at its end, answers that came after their step)."""
     d = driver.Driver(sandbox.PYTHON_DAEMON, label="r")
     try:
         d.setup(spec["setup"])
         spec["fn"](d)
+        snap = d.files()
         if files is not None:
-            states = {n: os.path.join(d.sb.xdg["data"], "baude", n) for n in ("alpha", "beta")}
-            files_seen.merge(files, files_seen.snapshot(d.sb, states), name)
-        return d.steps
+            files_seen.merge(files, snap, name)
+        late = sorted(cases.canon({"req": m.get("req"), "op": m.get("op")}) for m in d.late)
+        return d.steps, snap, late
     finally:
         if keep:
             print(f"  kept {d.sb.root}", file=sys.stderr)
@@ -35,34 +37,31 @@ def record_once(name, spec, keep=False, files=None):
 
 
 def merge_runs(name, spec, runs):
-    first, steps = runs[0], []
-    if any(len(r) != len(first) for r in runs):
-        raise RuntimeError(f"{name}: the runs took {[len(r) for r in runs]} steps")
-    for i, step in enumerate(first):
-        others = [r[i] for r in runs[1:]]
-        send = step["send"]
-        for o in others:
-            if o["send"] != send:
-                raise RuntimeError(f"{name}: step {i}'s request differs between runs: {send} / {o['send']}")
-        answers, varies = step["answers"], False
-        for o in others:
-            n = min(len(answers), len(o["answers"]))
-            varies |= len(answers) != len(o["answers"])
-            answers = [cases.merge(a, b) for a, b in zip(answers[:n], o["answers"][:n])]
-        required = set(step["events"]).intersection(*(o["events"] for o in others))
-        seen = set(step["events"]).union(*(o["events"] for o in others))
-        wait = dict(step["wait"], answers=len(answers))
-        steps.append({"daemon": step["daemon"], "conn": step["conn"], "send": send, "answers": answers,
-                      **({"answers_vary": True} if varies else {}), "events": sorted(required),
-                      "events_seen": sorted(seen), "wait": wait})
-    return {"name": name, "setup": spec["setup"], "daemons": spec["daemons"], "steps": steps}
+    """Two runs of a scenario as its case: their answers merged (cases.merge), their events (cases.merge_events),
+    their files (cases.merge_files)."""
+    (first, files_a, late_a), (second, files_b, late_b) = runs
+    if len(first) != len(second):
+        raise RuntimeError(f"{name}: the runs took {len(first)} and {len(second)} steps")
+    steps = []
+    for i, (step, o) in enumerate(zip(first, second)):
+        if o["send"] != step["send"]:
+            raise RuntimeError(f"{name}: step {i}'s request differs between runs: {step['send']} / {o['send']}")
+        n = min(len(step["answers"]), len(o["answers"]))
+        answers = [cases.merge(a, b) for a, b in zip(step["answers"][:n], o["answers"][:n])]
+        most = max(len(step["answers"]), len(o["answers"]))
+        wait = dict(step["wait"], answers=n)
+        steps.append({"daemon": step["daemon"], "conn": step["conn"], "send": step["send"], "answers": answers,
+                      **({"answers_most": most} if most != n else {}),
+                      "events": cases.merge_events(step["events"], o["events"]), "wait": wait})
+    return {"name": name, "setup": spec["setup"], "daemons": spec["daemons"], "steps": steps,
+            "files": cases.merge_files(files_a, files_b),
+            "late": sorted(set(late_a) | set(late_b))}
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only")
     ap.add_argument("--keep", action="store_true")
-    ap.add_argument("--runs", type=int, default=RUNS)
     args = ap.parse_args()
     names = args.only.split(",") if args.only else list(scenarios.SCENARIOS)
     failed = 0
@@ -74,7 +73,7 @@ def main():
     for name in names:
         spec = scenarios.SCENARIOS[name]
         try:
-            runs = [record_once(name, spec, args.keep, observed if i == 0 else None) for i in range(args.runs)]
+            runs = [record_once(name, spec, args.keep, observed if i == 0 else None) for i in range(RUNS)]
             case = merge_runs(name, spec, runs)
             cases.save(os.path.join(HERE, "cases", f"{name}.json"), case)
             print(f"{name}: {len(case['steps'])} steps", flush=True)

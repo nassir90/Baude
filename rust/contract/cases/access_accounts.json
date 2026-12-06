@@ -21,7 +21,7 @@
      "op": "hello",
      "req": 1,
      "server": {
-      "id": "$id1",
+      "id": "$uuid_1",
       "name": "alpha",
       "group": "alpha",
       "version": 57,
@@ -29,13 +29,13 @@
       "models": [],
       "host": "$hostname",
       "home": "$SB/home",
-      "pid": "$pid",
+      "pid": "$int",
       "checkout": "$CHECKOUT",
       "groups": [
        "alpha"
       ],
       "init": null,
-      "commit": "$id2",
+      "commit": "$COMMIT",
       "made": "$time",
       "behind": 0,
       "heads": [],
@@ -49,9 +49,9 @@
        "inactive": [],
        "found": [],
        "gone": [],
-       "newest": "$id2"
+       "newest": "$COMMIT"
       },
-      "notes": "",
+      "notes": "$string",
       "edits": "",
       "telemetry": {
        "on": true,
@@ -96,7 +96,7 @@
        "items": [],
        "memory": {
         "total": 17179869184,
-        "host": "*",
+        "host": "$int",
         "agents": 0
        }
       },
@@ -122,10 +122,10 @@
      }
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -202,10 +202,10 @@
      "chat": null
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -291,10 +291,10 @@
      "chat": null
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -388,10 +388,10 @@
      "chat": null
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -478,10 +478,10 @@
      "chat": null
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -497,7 +497,7 @@
      "op": "started",
      "req": 6,
      "session": {
-      "id": "$id3",
+      "id": "$uuid_2",
       "title": null,
       "cwd": "$SB/home/proj",
       "model": null,
@@ -534,7 +534,7 @@
       "spawned_by": null,
       "bot_of": null,
       "browser": {
-       "id": "$id4",
+       "id": "$id_3",
        "name": "Chats"
       },
       "bot_child_archive_at": null,
@@ -558,10 +558,10 @@
      "forked": false
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -569,7 +569,7 @@
    "conn": "main",
    "send": {
     "op": "access",
-    "session": "$id3",
+    "session": "$uuid_2",
     "req": 7
    },
    "answers": [
@@ -645,14 +645,14 @@
       "members": [],
       "editable": true
      },
-     "session": "$id3",
+     "session": "$uuid_2",
      "chat": null
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -673,7 +673,7 @@
      "what": "add",
      "accounts": [
       {
-       "id": "$id5",
+       "id": "$hex32_4",
        "provider": "claude",
        "name": "Fixture",
        "kind": "token"
@@ -719,10 +719,10 @@
      "auto_resume": []
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -740,7 +740,7 @@
      "what": "list",
      "accounts": [
       {
-       "id": "$id5",
+       "id": "$hex32_4",
        "provider": "claude",
        "name": "Fixture",
        "kind": "token"
@@ -786,10 +786,10 @@
      "auto_resume": []
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -798,7 +798,7 @@
    "send": {
     "op": "accounts",
     "what": "rename",
-    "id": "$id5",
+    "id": "$hex32_4",
     "name": "Fixture two",
     "req": 10
    },
@@ -809,7 +809,7 @@
      "what": "rename",
      "accounts": [
       {
-       "id": "$id5",
+       "id": "$hex32_4",
        "provider": "claude",
        "name": "Fixture two",
        "kind": "token"
@@ -855,10 +855,10 @@
      "auto_resume": []
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -867,7 +867,7 @@
    "send": {
     "op": "accounts",
     "what": "disable",
-    "id": "$id5",
+    "id": "$hex32_4",
     "on": true,
     "req": 11
    },
@@ -878,7 +878,7 @@
      "what": "disable",
      "accounts": [
       {
-       "id": "$id5",
+       "id": "$hex32_4",
        "provider": "claude",
        "name": "Fixture two",
        "kind": "token"
@@ -920,16 +920,16 @@
      "codex_usage": true,
      "antigravity_usage": {},
      "disabled": [
-      "$id5"
+      "$hex32_4"
      ],
      "auto_disable": [],
      "auto_resume": []
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -938,7 +938,7 @@
    "send": {
     "op": "accounts",
     "what": "auto_disable",
-    "id": "$id5",
+    "id": "$hex32_4",
     "on": false,
     "req": 12
    },
@@ -949,7 +949,7 @@
      "what": "auto_disable",
      "accounts": [
       {
-       "id": "$id5",
+       "id": "$hex32_4",
        "provider": "claude",
        "name": "Fixture two",
        "kind": "token"
@@ -991,16 +991,16 @@
      "codex_usage": true,
      "antigravity_usage": {},
      "disabled": [
-      "$id5"
+      "$hex32_4"
      ],
      "auto_disable": [],
      "auto_resume": []
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -1009,7 +1009,7 @@
    "send": {
     "op": "accounts",
     "what": "auto_resume",
-    "id": "$id5",
+    "id": "$hex32_4",
     "on": false,
     "req": 13
    },
@@ -1020,7 +1020,7 @@
      "what": "auto_resume",
      "accounts": [
       {
-       "id": "$id5",
+       "id": "$hex32_4",
        "provider": "claude",
        "name": "Fixture two",
        "kind": "token"
@@ -1062,16 +1062,16 @@
      "codex_usage": true,
      "antigravity_usage": {},
      "disabled": [
-      "$id5"
+      "$hex32_4"
      ],
      "auto_disable": [],
      "auto_resume": []
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -1080,8 +1080,8 @@
    "send": {
     "op": "accounts",
     "what": "use",
-    "id": "$id5",
-    "session": "$id3",
+    "id": "$hex32_4",
+    "session": "$uuid_2",
     "req": 14
    },
    "answers": [
@@ -1091,14 +1091,14 @@
      "what": "use",
      "accounts": [
       {
-       "id": "$id5",
+       "id": "$hex32_4",
        "provider": "claude",
        "name": "Fixture two",
        "kind": "token"
       }
      ],
      "defaults": {
-      "claude": "$id5",
+      "claude": "$hex32_4",
       "codex": "",
       "antigravity": ""
      },
@@ -1133,16 +1133,16 @@
      "codex_usage": true,
      "antigravity_usage": {},
      "disabled": [
-      "$id5"
+      "$hex32_4"
      ],
      "auto_disable": [],
      "auto_resume": []
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -1151,7 +1151,7 @@
    "send": {
     "op": "accounts",
     "what": "remove",
-    "id": "$id5",
+    "id": "$hex32_4",
     "req": 15
    },
    "answers": [
@@ -1200,10 +1200,10 @@
      "auto_resume": []
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -1229,10 +1229,10 @@
      "line": "If the browser didn't open, visit: \u001b]8;;https://claude.ai/oauth/authorize?code=true&state=abc\u0007https://claude.ai/oauth/authorize?code=true&state=abc\u001b]8;;\u0007"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 2
+    "answers": 2,
+    "quiet": 2
    }
   },
   {
@@ -1244,10 +1244,10 @@
     "req": 17
    },
    "answers": [],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 0
+    "answers": 0,
+    "quiet": 2
    }
   },
   {
@@ -1266,11 +1266,131 @@
      "error": "this host can't tell where to file it: is its gh signed in?"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6,
+    "timeout": 30
    }
   }
+ ],
+ "files": {
+  "$CONFIG/baude/accounts/profiles.sqlite": {
+   "format": "sqlite",
+   "required": true
+  },
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$STATE/access.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "groups",
+    "rules"
+   ]
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/sessions/<uuid>.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "account_picked",
+    "ask_default",
+    "ask_timeout",
+    "created",
+    "cwd",
+    "draft",
+    "effort",
+    "ephemeral",
+    "fork_from",
+    "grace",
+    "group",
+    "id",
+    "mode",
+    "model",
+    "options",
+    "profiles",
+    "prompt",
+    "spawned_by",
+    "start_key",
+    "title"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  },
+  "$STATE/telemetry/memory/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "app",
+    "at",
+    "commit",
+    "held",
+    "objects",
+    "pid",
+    "took",
+    "totals",
+    "wire"
+   ]
+  },
+  "$STATE/telemetry/metrics/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "at",
+    "battery",
+    "battery_charging",
+    "commit",
+    "disk_read",
+    "disk_total",
+    "disk_used",
+    "disk_write",
+    "load",
+    "memory_pressure",
+    "memory_stall",
+    "memory_total",
+    "memory_used",
+    "procs",
+    "swap_total",
+    "swap_used",
+    "wire"
+   ]
+  }
+ },
+ "late": [
+  "{\"op\": \"login_end\", \"req\": 16}",
+  "{\"op\": \"login_said\", \"req\": 16}"
  ]
 }

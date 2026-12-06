@@ -2,6 +2,7 @@
 events that came meanwhile collected. record.py drives it from scenarios.py; run.py from a case's steps."""
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -13,19 +14,31 @@ TIMEOUT = 20
 
 
 class Driver:
-    def __init__(self, command, label="c", sandboxed=None):
+    def __init__(self, command, label="c", sandboxed=None, checkout=None):
         self.command = command
         self.sb = sandboxed or sandbox.Sandbox(label)
         self.daemons, self.conns, self.reqs = {}, {}, 0
         self.names = cases.Names({"$SB": self.sb.root, "$RUN": self.sb.run})
         for real in (self.sb.root, self.sb.run):  # (macOS's /private/var/... and /private/tmp/... for the same)
             self.names.paths.insert(0, ("/private" + real, "$SB" if real == self.sb.root else "$RUN"))
-        self.names.paths.append((sandbox.ROOT, "$CHECKOUT"))
+        for real in (self.sb.root, "/private" + self.sb.root):  # (claude's projects/ folder name for a path in it)
+            self.names.paths.append((re.sub(r"[^A-Za-z0-9]", "-", real), "$SB_DASHED"))
+        self.names.paths.append((checkout or sandbox.ROOT, "$CHECKOUT"))
+        commit = subprocess.run(["git", "-C", checkout or sandbox.ROOT, "rev-parse", "HEAD"], capture_output=True,
+                                text=True).stdout.strip()
+        if commit:  # (the daemon's own commit, whole and as its first 12)
+            self.names.paths += [(commit, "$COMMIT"), (commit[:12], "$COMMIT12")]
         self.names.paths.extend((real, label) for label, real in sandbox.machine_names().items())
         self.names.exact = {sandbox.socket.gethostname(): "$hostname"}
         self.names.back["$hostname"] = sandbox.socket.gethostname()
         self.names.paths.sort(key=lambda p: -len(p[0]))
         self.steps, self.late = [], []
+
+    def files(self):
+        """What the daemons left on disk now, as files_seen.snapshot says it."""
+        import files_seen
+        states = {n: os.path.join(self.sb.xdg["data"], "baude", n) for n in ("alpha", "beta")}
+        return files_seen.snapshot(self.sb, states)
 
     def setup(self, names):
         for n in names:
@@ -112,14 +125,14 @@ class Driver:
         norm_send = send if normalised else self.names.norm_send(msg)
         self.steps.append({"daemon": daemon, "conn": conn, "send": norm_send,
                            "answers": [self.names.norm(m) for m in got],
-                           "events": sorted({cases.signature(m) for m in events}),
-                           "wait": {"answers": len(got), **({"until": until} if until else {}),
+                           "events": [self.names.norm(m, local={}) for m in events],  # (as they came)
+                           "wait": {"answers": len(got), "quiet": quiet, **({"until": until} if until else {}),
                                     **({"timeout": timeout} if timeout != TIMEOUT else {})}})
         if os.environ.get("CONTRACT_TRACE"):
             print(f">> {daemon}/{conn} {str(msg)[:200]}", file=sys.stderr)
             for m in got:
                 print(f"   << {str(m)[:400]}", file=sys.stderr)
-            print(f"   events {self.steps[-1]['events']}", file=sys.stderr)
+            print(f"   events {sorted({cases.signature(e) for e in self.steps[-1]['events']})}", file=sys.stderr)
         return got, events
 
     def close(self, keep=False):

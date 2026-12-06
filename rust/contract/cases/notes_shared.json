@@ -21,7 +21,7 @@
      "op": "hello",
      "req": 1,
      "server": {
-      "id": "$id1",
+      "id": "$uuid_1",
       "name": "alpha",
       "group": "alpha",
       "version": 57,
@@ -29,13 +29,13 @@
       "models": [],
       "host": "$hostname",
       "home": "$SB/home",
-      "pid": "$pid",
+      "pid": "$int",
       "checkout": "$CHECKOUT",
       "groups": [
        "alpha"
       ],
       "init": null,
-      "commit": "$id2",
+      "commit": "$COMMIT",
       "made": "$time",
       "behind": 0,
       "heads": [],
@@ -49,9 +49,9 @@
        "inactive": [],
        "found": [],
        "gone": [],
-       "newest": "$id2"
+       "newest": "$COMMIT"
       },
-      "notes": "*",
+      "notes": "",
       "edits": "",
       "telemetry": {
        "on": true,
@@ -96,7 +96,7 @@
        "items": [],
        "memory": {
         "total": 17179869184,
-        "host": "*",
+        "host": "$int",
         "agents": 0
        }
       },
@@ -122,10 +122,10 @@
      }
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -141,7 +141,7 @@
      "req": 2,
      "notebooks": [
       {
-       "id": "$id3",
+       "id": "$id_2",
        "name": "Shared",
        "pages": {
         "Home": ""
@@ -149,14 +149,14 @@
       }
      ],
      "ids": [
-      "bot:shared"
+      "$id_2"
      ]
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -187,10 +187,10 @@
      "by": "file"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -206,14 +206,14 @@
      "req": 4,
      "notebooks": [
       {
-       "id": "$id4",
+       "id": "$id_3",
        "name": "Fixture",
        "pages": {
         "Intro": "Hello\n"
        }
       },
       {
-       "id": "$id3",
+       "id": "$id_2",
        "name": "Shared",
        "pages": {
         "Home": ""
@@ -221,15 +221,15 @@
       }
      ],
      "ids": [
-      "nb1",
-      "bot:shared"
+      "$id_3",
+      "$id_2"
      ]
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -244,13 +244,13 @@
      "op": "edits",
      "req": 5,
      "edits": [],
-     "stamp": "$id5"
+     "stamp": "$id_4"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -269,8 +269,8 @@
      "op": "edit",
      "req": 6,
      "edit": {
-      "id": "$id6",
-      "notebook": "nb1",
+      "id": "$hex10_5",
+      "notebook": "$id_3",
       "page": "Intro",
       "old": "",
       "new": "More\n",
@@ -281,10 +281,10 @@
      }
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -302,8 +302,8 @@
      "req": 7,
      "edits": [
       {
-       "id": "$id6",
-       "notebook": "nb1",
+       "id": "$hex10_5",
+       "notebook": "$id_3",
        "page": "Intro",
        "old": "",
        "new": "More\n",
@@ -314,13 +314,13 @@
       }
      ],
      "decided": [],
-     "stamp": "$id7"
+     "stamp": "$id_6"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -329,7 +329,7 @@
    "send": {
     "op": "edit_revise",
     "notebook": "Fixture",
-    "id": "$id6",
+    "id": "$hex10_5",
     "new_text": "Even more\n",
     "by": "Meta",
     "req": 8
@@ -339,8 +339,8 @@
      "op": "edit",
      "req": 8,
      "edit": {
-      "id": "$id6",
-      "notebook": "nb1",
+      "id": "$hex10_5",
+      "notebook": "$id_3",
       "page": "Intro",
       "old": "",
       "new": "Even more\n",
@@ -351,10 +351,10 @@
      }
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -363,7 +363,7 @@
    "send": {
     "op": "edit_decide",
     "notebook": "Fixture",
-    "id": "$id6",
+    "id": "$hex10_5",
     "accept": true,
     "req": 9
    },
@@ -372,8 +372,8 @@
      "op": "edit",
      "req": 9,
      "edit": {
-      "id": "$id6",
-      "notebook": "nb1",
+      "id": "$hex10_5",
+      "notebook": "$id_3",
       "page": "Intro",
       "old": "",
       "new": "Even more\n",
@@ -384,10 +384,10 @@
      }
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -406,8 +406,8 @@
      "op": "edit",
      "req": 10,
      "edit": {
-      "id": "$id8",
-      "notebook": "nb1",
+      "id": "$hex10_7",
+      "notebook": "$id_3",
       "page": "Intro",
       "old": "",
       "new": "Gone\n",
@@ -418,10 +418,10 @@
      }
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -438,8 +438,8 @@
      "req": 11,
      "edits": [
       {
-       "id": "$id8",
-       "notebook": "nb1",
+       "id": "$hex10_7",
+       "notebook": "$id_3",
        "page": "Intro",
        "old": "",
        "new": "Gone\n",
@@ -451,8 +451,8 @@
      ],
      "decided": [
       {
-       "id": "$id6",
-       "notebook": "nb1",
+       "id": "$hex10_5",
+       "notebook": "$id_3",
        "page": "Intro",
        "old": "",
        "new": "Even more\n",
@@ -462,13 +462,13 @@
        "by": "Meta"
       }
      ],
-     "stamp": "$id9"
+     "stamp": "$id_8"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -477,7 +477,7 @@
    "send": {
     "op": "edit_withdraw",
     "notebook": "Fixture",
-    "id": "$id8",
+    "id": "$hex10_7",
     "req": 12
    },
    "answers": [
@@ -485,8 +485,8 @@
      "op": "edit",
      "req": 12,
      "edit": {
-      "id": "$id8",
-      "notebook": "nb1",
+      "id": "$hex10_7",
+      "notebook": "$id_3",
       "page": "Intro",
       "old": "",
       "new": "Gone\n",
@@ -497,10 +497,10 @@
      }
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -516,13 +516,13 @@
      "op": "edits",
      "req": 13,
      "edits": [],
-     "stamp": "$id10"
+     "stamp": "$id_9"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -538,7 +538,7 @@
     {
      "op": "bot_docs",
      "req": 14,
-     "session": "shared",
+     "session": "$id_10",
      "entries": [
       {
        "path": "Home.md",
@@ -547,10 +547,10 @@
      ]
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -558,25 +558,92 @@
    "conn": "main",
    "send": {
     "op": "memory",
-    "session": "shared",
+    "session": "$id_10",
     "req": 15
    },
    "answers": [
     {
      "op": "memory",
      "req": 15,
-     "session": "shared",
+     "session": "$id_10",
      "text": "",
      "seen": "",
-     "mtime": "$id11",
+     "mtime": "$int_11",
      "path": "$SB/xdg/data/baude/alpha/shared/docs/Home.md"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   }
- ]
+ ],
+ "files": {
+  "$HOME/Library/Application Support/Record/edits.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "edits"
+   ]
+  },
+  "$HOME/Library/Application Support/Record/records.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "notes",
+    "records"
+   ]
+  },
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  },
+  "$STATE/shared/.git": {
+   "format": "git repository",
+   "required": true
+  },
+  "$STATE/shared/docs/Home.md": {
+   "format": "empty",
+   "required": true
+  },
+  "$STATE/shared/memory.seen.md": {
+   "format": "empty",
+   "required": true
+  }
+ },
+ "late": []
 }

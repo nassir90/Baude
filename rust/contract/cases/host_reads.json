@@ -23,7 +23,7 @@
      "op": "hello",
      "req": 1,
      "server": {
-      "id": "$id1",
+      "id": "$uuid_1",
       "name": "alpha",
       "group": "alpha",
       "version": 57,
@@ -31,13 +31,13 @@
       "models": [],
       "host": "$hostname",
       "home": "$SB/home",
-      "pid": "$pid",
+      "pid": "$int",
       "checkout": "$CHECKOUT",
       "groups": [
        "alpha"
       ],
       "init": null,
-      "commit": "$id2",
+      "commit": "$COMMIT",
       "made": "$time",
       "behind": 0,
       "heads": [],
@@ -51,9 +51,9 @@
        "inactive": [],
        "found": [],
        "gone": [],
-       "newest": "$id2"
+       "newest": "$COMMIT"
       },
-      "notes": "",
+      "notes": ":da39a3ee5e6b",
       "edits": "",
       "telemetry": {
        "on": true,
@@ -98,7 +98,7 @@
        "items": [],
        "memory": {
         "total": 17179869184,
-        "host": "*",
+        "host": "$int",
         "agents": 0
        }
       },
@@ -124,10 +124,10 @@
      }
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -143,7 +143,7 @@
      "op": "started",
      "req": 2,
      "session": {
-      "id": "$id3",
+      "id": "$uuid_2",
       "title": null,
       "cwd": "$SB/home/proj",
       "model": null,
@@ -180,7 +180,7 @@
       "spawned_by": null,
       "bot_of": null,
       "browser": {
-       "id": "$id4",
+       "id": "$id_3",
        "name": "Chats"
       },
       "bot_child_archive_at": null,
@@ -204,10 +204,10 @@
      "forked": false
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -245,10 +245,10 @@
      "more": false
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -270,10 +270,10 @@
      "data": "IyBGaXh0dXJlCgpBIHByb2plY3QgZm9yIHRoZSBjb250cmFjdCdzIGNhc2VzLgo="
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -292,10 +292,10 @@
      "error": "No such file or directory"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -319,9 +319,9 @@
      },
      "commits": [
       {
-       "sha": "$id5",
+       "sha": "93dbe699f2bd90f3dc3e4c76ca2c33076fc10097",
        "parents": [
-        "$id6"
+        "496cb3c453ef2862f9b1f59cca89133b25fe4e2d"
        ],
        "author": "Fixture",
        "email": "fixture@example.com",
@@ -332,7 +332,7 @@
        "subject": "Second"
       },
       {
-       "sha": "$id6",
+       "sha": "496cb3c453ef2862f9b1f59cca89133b25fe4e2d",
        "parents": [],
        "author": "Fixture",
        "email": "fixture@example.com",
@@ -345,10 +345,10 @@
      "more": false
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -373,9 +373,9 @@
      },
      "commits": [
       {
-       "sha": "$id5",
+       "sha": "93dbe699f2bd90f3dc3e4c76ca2c33076fc10097",
        "parents": [
-        "$id6"
+        "496cb3c453ef2862f9b1f59cca89133b25fe4e2d"
        ],
        "author": "Fixture",
        "email": "fixture@example.com",
@@ -390,10 +390,10 @@
      "more": true
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -404,7 +404,7 @@
     "cwd": "$SB/home/proj",
     "what": "page",
     "limit": 5,
-    "session": "$id3",
+    "session": "$uuid_2",
     "req": 8
    },
    "answers": [
@@ -418,7 +418,7 @@
       {
        "rev": "main",
        "name": "main",
-       "sha": "$id5",
+       "sha": "93dbe699f2bd90f3dc3e4c76ca2c33076fc10097",
        "upstream": null,
        "ahead": 0,
        "behind": 0,
@@ -437,7 +437,7 @@
      "branch": {
       "rev": "main",
       "name": "main",
-      "sha": "$id5",
+      "sha": "93dbe699f2bd90f3dc3e4c76ca2c33076fc10097",
       "upstream": null,
       "ahead": 0,
       "behind": 0,
@@ -448,14 +448,14 @@
      "parent": null,
      "commits": [
       {
-       "sha": "$id5",
+       "sha": "93dbe699f2bd90f3dc3e4c76ca2c33076fc10097",
        "parents": [
-        "$id6"
+        "496cb3c453ef2862f9b1f59cca89133b25fe4e2d"
        ],
        "author": "Fixture",
        "email": "fixture@example.com",
        "at": "$time",
-       "ct": "$time",
+       "ct": 1767225600,
        "refs": [
         "HEAD -> main"
        ],
@@ -466,12 +466,12 @@
        "removed": 0
       },
       {
-       "sha": "$id6",
+       "sha": "496cb3c453ef2862f9b1f59cca89133b25fe4e2d",
        "parents": [],
        "author": "Fixture",
        "email": "fixture@example.com",
        "at": "$time",
-       "ct": "$time",
+       "ct": 1767225600,
        "refs": [],
        "subject": "First",
        "title": "First",
@@ -499,10 +499,10 @@
      "prs": null
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -511,7 +511,7 @@
    "send": {
     "op": "read_file",
     "path": "$SB/home/proj/src/main.py",
-    "session": "$id3",
+    "session": "$uuid_2",
     "limit": 10,
     "req": 9
    },
@@ -526,10 +526,10 @@
      "data": "cHJpbnQoJ2hlbA=="
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -549,10 +549,10 @@
      "refs": []
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -725,11 +725,11 @@
      "busy": false
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
     "answers": 1,
-    "timeout": 30
+    "quiet": 0.6,
+    "timeout": 90
    }
   },
   {
@@ -762,10 +762,10 @@
      "where": "$SB/home/.kube/config"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -1380,10 +1380,10 @@
      "nodes": 1
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
     "answers": 1,
+    "quiet": 0.6,
     "timeout": 30
    }
   },
@@ -1470,7 +1470,7 @@
         0,
         "replicaset/web-7d9f",
         "node-1",
-        "*",
+        "$number",
         "running"
        ],
        "tones": [
@@ -1494,7 +1494,7 @@
         "",
         "",
         "",
-        "*",
+        "$string",
         ""
        ],
        "name": "web-7d9f-abcde",
@@ -1538,7 +1538,7 @@
         2,
         "replicaset/web-7d9f",
         "node-1",
-        "*",
+        "$number",
         "running"
        ],
        "tones": [
@@ -1562,7 +1562,7 @@
         "",
         "",
         "",
-        "*",
+        "$string",
         ""
        ],
        "name": "web-7d9f-fghij",
@@ -1575,7 +1575,7 @@
         {
          "name": "main",
          "look": "restarted",
-         "words": "*",
+         "words": "$string",
          "init": false
         }
        ],
@@ -1606,7 +1606,7 @@
         7,
         "replicaset/worker-5c4b",
         "node-1",
-        "*",
+        "$number",
         "crashloopbackoff"
        ],
        "tones": [
@@ -1630,7 +1630,7 @@
         "",
         "",
         "",
-        "*",
+        "$string",
         ""
        ],
        "name": "worker-5c4b-klmno",
@@ -1674,7 +1674,7 @@
         0,
         "job/batch-1",
         "node-1",
-        "*",
+        "$number",
         "succeeded"
        ],
        "tones": [
@@ -1698,7 +1698,7 @@
         "",
         "",
         "",
-        "*",
+        "$string",
         ""
        ],
        "name": "batch-1-xyz",
@@ -1742,7 +1742,7 @@
         0,
         "replicaset/web-7d9f",
         "node-1",
-        "*",
+        "$number",
         "terminating"
        ],
        "tones": [
@@ -1766,7 +1766,7 @@
         "",
         "",
         "",
-        "*",
+        "$string",
         ""
        ],
        "name": "old-web-pqrst",
@@ -1810,7 +1810,7 @@
         0,
         "replicaset/web-7d9f",
         "node-1",
-        "*",
+        "$number",
         "evicted"
        ],
        "tones": [
@@ -1834,7 +1834,7 @@
         "",
         "",
         "",
-        "*",
+        "$string",
         ""
        ],
        "name": "evicted-uvwxy",
@@ -1878,7 +1878,7 @@
         0,
         "replicaset/api-6f7c",
         "node-1",
-        "*",
+        "$number",
         "running"
        ],
        "tones": [
@@ -1902,7 +1902,7 @@
         "",
         "",
         "",
-        "*",
+        "$string",
         ""
        ],
        "name": "api-6f7c-mnopq",
@@ -1937,10 +1937,10 @@
      "metrics": true
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
     "answers": 1,
+    "quiet": 0.6,
     "timeout": 30
    }
   },
@@ -1961,10 +1961,10 @@
      "removed": true
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -1991,10 +1991,10 @@
      "code": 1
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 2
+    "answers": 2,
+    "quiet": 1.5
    }
   },
   {
@@ -2084,10 +2084,10 @@
      ]
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
     "answers": 1,
+    "quiet": 0.6,
     "timeout": 30
    }
   },
@@ -2134,7 +2134,7 @@
      ],
      "rows": [
       {
-       "id": "$id7",
+       "id": "$hex64_4",
        "name": "shop-api-1",
        "cells": [
         "shop-api-1",
@@ -2142,7 +2142,7 @@
         "Running",
         "0.0.0.0:8080->80/tcp",
         "shop",
-        "2h05m"
+        "$string"
        ],
        "keys": [
         "shop-api-1",
@@ -2150,7 +2150,7 @@
         "Running",
         "0.0.0.0:8080->80/tcp",
         "shop",
-        "*"
+        "$number"
        ],
        "tones": [
         "",
@@ -2166,7 +2166,7 @@
         "",
         "",
         "",
-        "*"
+        "$string"
        ],
        "actions": [
         "stop",
@@ -2180,7 +2180,7 @@
         "colima",
         "exec",
         "-it",
-        "$id7",
+        "$hex64_4",
         "sh",
         "-c",
         "command -v bash >/dev/null 2>&1 && exec bash || exec sh"
@@ -2196,7 +2196,7 @@
        ]
       },
       {
-       "id": "$id8",
+       "id": "$hex64_5",
        "name": "shop-db-1",
        "cells": [
         "shop-db-1",
@@ -2204,7 +2204,7 @@
         "Running (healthy)",
         "5432/tcp",
         "shop",
-        "2h06m"
+        "$string"
        ],
        "keys": [
         "shop-db-1",
@@ -2212,7 +2212,7 @@
         "Running (healthy)",
         "5432/tcp",
         "shop",
-        "*"
+        "$number"
        ],
        "tones": [
         "",
@@ -2228,7 +2228,7 @@
         "",
         "",
         "",
-        "*"
+        "$string"
        ],
        "actions": [
         "stop",
@@ -2242,7 +2242,7 @@
         "colima",
         "exec",
         "-it",
-        "$id8",
+        "$hex64_5",
         "sh",
         "-c",
         "command -v bash >/dev/null 2>&1 && exec bash || exec sh"
@@ -2258,7 +2258,7 @@
        ]
       },
       {
-       "id": "$id9",
+       "id": "$hex64_6",
        "name": "shop-worker-1",
        "cells": [
         "shop-worker-1",
@@ -2266,7 +2266,7 @@
         "Restarting",
         "",
         "shop",
-        "2h05m"
+        "$string"
        ],
        "keys": [
         "shop-worker-1",
@@ -2274,7 +2274,7 @@
         "Restarting",
         "",
         "shop",
-        "*"
+        "$number"
        ],
        "tones": [
         "",
@@ -2290,7 +2290,7 @@
         "",
         "",
         "",
-        "*"
+        "$string"
        ],
        "actions": [
         "stop",
@@ -2310,7 +2310,7 @@
        ]
       },
       {
-       "id": "$id10",
+       "id": "$hex64_7",
        "name": "cache",
        "cells": [
         "cache",
@@ -2326,7 +2326,7 @@
         "Running",
         "6379/tcp",
         "",
-        "*"
+        "$number"
        ],
        "tones": [
         "",
@@ -2342,7 +2342,7 @@
         "",
         "",
         "",
-        "*"
+        "$string"
        ],
        "actions": [
         "stop",
@@ -2356,7 +2356,7 @@
         "colima",
         "exec",
         "-it",
-        "$id10",
+        "$hex64_7",
         "sh",
         "-c",
         "command -v bash >/dev/null 2>&1 && exec bash || exec sh"
@@ -2372,7 +2372,7 @@
        ]
       },
       {
-       "id": "$id11",
+       "id": "$hex64_8",
        "name": "migrate-once",
        "cells": [
         "migrate-once",
@@ -2380,7 +2380,7 @@
         "Exited (0)",
         "",
         "",
-        "2h10m"
+        "$string"
        ],
        "keys": [
         "migrate-once",
@@ -2388,7 +2388,7 @@
         "Exited (0)",
         "",
         "",
-        "*"
+        "$number"
        ],
        "tones": [
         "",
@@ -2404,7 +2404,7 @@
         "",
         "",
         "",
-        "*"
+        "$string"
        ],
        "actions": [
         "start",
@@ -2423,7 +2423,7 @@
        ]
       },
       {
-       "id": "$id12",
+       "id": "$hex64_9",
        "name": "smoke-test",
        "cells": [
         "smoke-test",
@@ -2431,7 +2431,7 @@
         "Exited (1)",
         "",
         "",
-        "25m"
+        "$string"
        ],
        "keys": [
         "smoke-test",
@@ -2439,7 +2439,7 @@
         "Exited (1)",
         "",
         "",
-        "*"
+        "$number"
        ],
        "tones": [
         "",
@@ -2455,7 +2455,7 @@
         "",
         "",
         "",
-        "*"
+        "$string"
        ],
        "actions": [
         "start",
@@ -2476,10 +2476,10 @@
      ]
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
     "answers": 1,
+    "quiet": 0.6,
     "timeout": 30
    }
   },
@@ -2501,10 +2501,10 @@
      "text": "$date listening on :80\n$date GET /healthz 200 0.9ms\n$date GET /orders 200 14.2ms\n$date POST /orders 201 31.0ms\n$date GET /orders/1182 200 6.1ms\n"
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 1.5
    }
   },
   {
@@ -2523,10 +2523,10 @@
      "error": "Docker isn't reachable: docker: 'inspect' is not a docker command."
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
     "answers": 1,
+    "quiet": 0.6,
     "timeout": 30
    }
   },
@@ -2710,10 +2710,10 @@
      ]
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -2730,10 +2730,10 @@
      "themes": []
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -2758,10 +2758,10 @@
      "before": null
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -2779,10 +2779,10 @@
      "error": "fixture has no package."
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -2803,10 +2803,10 @@
      }
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -2863,10 +2863,10 @@
      "auto_resume": []
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -2884,10 +2884,10 @@
      "deciders": []
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -2906,10 +2906,10 @@
      "deciders": []
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -2933,10 +2933,10 @@
      ]
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
     "answers": 1,
+    "quiet": 0.6,
     "timeout": 30
    }
   },
@@ -2955,10 +2955,10 @@
      "req": 30
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -2975,10 +2975,10 @@
      "req": 31
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   },
   {
@@ -2996,11 +2996,137 @@
      "hits": []
     }
    ],
-   "events": [],
-   "events_seen": [],
+   "events": {},
    "wait": {
-    "answers": 1
+    "answers": 1,
+    "quiet": 0.6
    }
   }
- ]
+ ],
+ "files": {
+  "$DATA/baude/fixes/issues.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "can_write",
+    "items",
+    "locations",
+    "read",
+    "repo"
+   ]
+  },
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/sessions/<uuid>.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "ask_default",
+    "ask_timeout",
+    "created",
+    "cwd",
+    "draft",
+    "effort",
+    "ephemeral",
+    "fork_from",
+    "grace",
+    "group",
+    "id",
+    "mode",
+    "model",
+    "options",
+    "profiles",
+    "prompt",
+    "spawned_by",
+    "start_key",
+    "title"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  },
+  "$STATE/telemetry/errors.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "errors"
+   ]
+  },
+  "$STATE/telemetry/memory/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "app",
+    "at",
+    "commit",
+    "held",
+    "objects",
+    "pid",
+    "took",
+    "totals",
+    "wire"
+   ]
+  },
+  "$STATE/telemetry/metrics/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "at",
+    "battery",
+    "battery_charging",
+    "commit",
+    "disk_read",
+    "disk_total",
+    "disk_used",
+    "disk_write",
+    "load",
+    "memory_pressure",
+    "memory_stall",
+    "memory_total",
+    "memory_used",
+    "procs",
+    "swap_total",
+    "swap_used",
+    "wire"
+   ]
+  },
+  "$STATE/usage_alerts_dismissed.json": {
+   "format": "json",
+   "required": true,
+   "keys": "json list"
+  }
+ },
+ "late": []
 }

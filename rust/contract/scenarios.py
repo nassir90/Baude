@@ -265,7 +265,7 @@ def host_reads(d):
     d.step({"op": "git", "cwd": proj, "what": "page", "limit": 5, "session": sid})
     d.step({"op": "read_file", "path": os.path.join(proj, "src", "main.py"), "session": sid, "limit": 10})
     d.step({"op": "signal_names", "cwd": proj})
-    d.step({"op": "catalogue", "cwd": proj, "wait": True}, timeout=30)
+    d.step({"op": "catalogue", "cwd": proj, "wait": True}, timeout=90)
     d.step({"op": "kube", "what": "contexts"})
     d.step({"op": "kube", "what": "connect", "context": "k3d-dev"}, timeout=30)
     d.step({"op": "kube", "what": "list", "context": "k3d-dev", "page": "pods"}, timeout=30)

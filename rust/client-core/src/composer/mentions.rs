@@ -96,23 +96,22 @@ pub struct ChatRef<'a> {
     pub at: f64,
 }
 
-/// How long ago, as a chat's line says it ("now", "5m", "3h", "2d", "Nov 3"; time.time_ago).
+/// How long ago, in short: just now, 5m ago, 3h ago, 2d ago, 3w ago, 5mo ago, 2y ago (widgets.time_ago).
 pub fn ago(at: f64, now: f64) -> String {
-    let s = (now - at).max(0.0);
-    if s < 60.0 {
-        say("time.now", &[])
-    } else if s < 3600.0 {
-        say("time.minutes", &[("n", ((s / 60.0) as u64).into())])
-    } else if s < 86400.0 {
-        say("time.hours", &[("n", ((s / 3600.0) as u64).into())])
-    } else if s < 30.0 * 86400.0 {
-        say("time.days", &[("n", ((s / 86400.0) as u64).into())])
-    } else {
-        let date = jiff::Timestamp::from_millisecond((at * 1000.0) as i64)
-            .map(|t| t.strftime("%b %-d").to_string())
-            .unwrap_or_default();
-        date
+    let secs = (now - at).max(0.0) as u64;
+    for (n, key) in [
+        (365 * 86400, "time.years_ago"),
+        (30 * 86400, "time.months_ago"),
+        (7 * 86400, "time.weeks_ago"),
+        (86400, "time.days_ago"),
+        (3600, "time.hours_ago"),
+        (60, "time.minutes_ago"),
+    ] {
+        if secs >= n {
+            return say(key, &[("n", (secs / n).into())]);
+        }
     }
+    say("time.just_now", &[])
 }
 
 /// A folder's last part ("~/projects/x" → "x").

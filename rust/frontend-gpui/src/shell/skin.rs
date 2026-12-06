@@ -4,11 +4,14 @@
 
 use std::sync::Arc;
 
-use baude_theme::{Color, Look, Paper};
+use baude_theme::{
+    Color, Look, Paper,
+    stylesheet::{Node, Paint, Style, Stylesheet},
+};
 use gpui::{
     AnyElement, Bounds, BoxShadow, Corners, Div, Hsla, IntoElement, ParentElement, RenderImage,
-    Rgba, Styled, canvas, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder,
-    px, size,
+    Rgba, Styled, StyledImage, canvas, div, linear_color_stop, linear_gradient, point,
+    prelude::FluentBuilder, px, size,
 };
 use image::{Frame, ImageReader, RgbaImage};
 
@@ -29,6 +32,9 @@ pub struct Skin {
     pub presents: Vec<Arc<RenderImage>>,
     pub wood: Option<Arc<RenderImage>>,
     pub welcome: Option<Arc<RenderImage>>,
+    /// The package's own theme.css (baude_theme::stylesheet), drawn where it styles Baude's widgets.
+    css: Stylesheet,
+    gradients: std::cell::RefCell<std::collections::BTreeMap<String, Arc<RenderImage>>>,
 }
 
 impl Skin {
@@ -68,6 +74,12 @@ impl Skin {
             wood,
             welcome,
             look,
+            css: theme
+                .gtk_css
+                .as_deref()
+                .map(Stylesheet::parse)
+                .unwrap_or_default(),
+            gradients: Default::default(),
         }
     }
 
@@ -120,6 +132,88 @@ impl Skin {
                     linear_color_stop(ground, 1.),
                 ))),
         )
+    }
+
+    /// The window as the package's CSS sees it: GTK's `window.background`, `.scene-on` while its scene's drawn.
+    fn window_node(&self) -> Node<'static> {
+        const SCENE: &[&str] = &["background", "scene-on"];
+        const PLAIN: &[&str] = &["background"];
+        Node::new("window", if self.scened() { SCENE } else { PLAIN })
+    }
+
+    /// What the package's own CSS paints on the widget at the end of `path` (from under the window, as GTK's
+    /// widget tree in the Python app has it); empty where it says nothing.
+    pub fn css(&self, path: &[Node<'_>]) -> Style {
+        if self.css.is_empty() {
+            return Style::default();
+        }
+        let mut full = Vec::with_capacity(path.len() + 1);
+        full.push(self.window_node());
+        full.extend_from_slice(path);
+        self.css.style(&full)
+    }
+
+    /// `el` painted as `style` says: its background (a gradient drawn as a picture behind what's in it, so call
+    /// this before adding children), border, corners, text colour, outer shadows and opacity. GPUI has no inset
+    /// shadows or text shadows: those are left out.
+    pub fn dress<E: Styled + ParentElement>(&self, mut el: E, style: &Style) -> E {
+        let radius = style.radius.unwrap_or(0.);
+        if let Some(width) = style.border_width {
+            el = el.border(px(width));
+        }
+        if let Some(color) = style.border_color {
+            el = el.border_color(hsla(color));
+        }
+        if style.radius.is_some() {
+            el = el.rounded(px(radius));
+        }
+        if let Some(color) = style.color {
+            el = el.text_color(hsla(color));
+        }
+        if let Some(opacity) = style.opacity {
+            el = el.opacity(opacity);
+        }
+        if let Some(shadows) = &style.shadows {
+            el = el.shadow(
+                shadows
+                    .iter()
+                    .filter(|shadow| !shadow.inset)
+                    .map(|shadow| BoxShadow {
+                        color: hsla(shadow.color),
+                        offset: point(px(shadow.x), px(shadow.y)),
+                        blur_radius: px(shadow.blur),
+                        spread_radius: px(shadow.spread),
+                    })
+                    .collect(),
+            );
+        }
+        match &style.background {
+            Some(None) => el.bg(gpui::transparent_black()),
+            Some(Some(Paint::Solid(color))) => el.bg(hsla(*color)),
+            Some(Some(paint)) => {
+                let inner = (radius - style.border_width.unwrap_or(0.)).max(0.);
+                el.relative().child(
+                    gpui::img(self.gradient(paint))
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .rounded(px(inner))
+                        .object_fit(gpui::ObjectFit::Fill),
+                )
+            }
+            None => el,
+        }
+    }
+
+    /// A gradient drawn once (and kept) as a small picture, stretched over the box it fills.
+    fn gradient(&self, paint: &Paint) -> Arc<RenderImage> {
+        let key = format!("{paint:?}");
+        if let Some(image) = self.gradients.borrow().get(&key) {
+            return image.clone();
+        }
+        let image = render_image(gradient_image(paint, 64));
+        self.gradients.borrow_mut().insert(key, image.clone());
+        image
     }
 
     /// A box of glass (the sidebar's head under a glass skin).
@@ -507,4 +601,73 @@ pub fn render_image(mut rgba: RgbaImage) -> Arc<RenderImage> {
         pixel.0.swap(0, 2);
     }
     Arc::new(RenderImage::new([Frame::new(rgba)]))
+}
+
+/// A CSS gradient over a `side`-square picture: linear along its angle (the line through the box's corners, as
+/// CSS's), radial about its centre out to the farthest corner.
+fn gradient_image(paint: &Paint, side: u32) -> RgbaImage {
+    use resvg::tiny_skia::{
+        self, GradientStop, LinearGradient, Pixmap, Point, RadialGradient, Rect, SpreadMode,
+        Transform,
+    };
+    let mut pixmap = Pixmap::new(side, side).expect("a picture's size");
+    let s = side as f32;
+    let stops = |stops: &[(f32, Color)]| -> Vec<GradientStop> {
+        stops
+            .iter()
+            .map(|(at, Color([r, g, b, a]))| {
+                GradientStop::new(*at, tiny_skia::Color::from_rgba8(*r, *g, *b, *a))
+            })
+            .collect()
+    };
+    let shader = match paint {
+        Paint::Linear { angle, stops: s_ } => {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            let half = (s * sin.abs() + s * cos.abs()) / 2.;
+            let (cx, cy) = (s / 2., s / 2.);
+            LinearGradient::new(
+                Point::from_xy(cx - sin * half, cy + cos * half),
+                Point::from_xy(cx + sin * half, cy - cos * half),
+                stops(s_),
+                SpreadMode::Pad,
+                Transform::identity(),
+            )
+        }
+        Paint::Radial { center, stops: s_ } => {
+            let (cx, cy) = (center.0 * s, center.1 * s);
+            let far = [(0., 0.), (s, 0.), (0., s), (s, s)]
+                .iter()
+                .map(|(x, y)| ((x - cx) * (x - cx) + (y - cy) * (y - cy)).sqrt())
+                .fold(1., f32::max);
+            RadialGradient::new(
+                Point::from_xy(cx, cy),
+                Point::from_xy(cx, cy),
+                far,
+                stops(s_),
+                SpreadMode::Pad,
+                Transform::identity(),
+            )
+        }
+        Paint::Solid(Color([r, g, b, a])) => Some(tiny_skia::Shader::SolidColor(
+            tiny_skia::Color::from_rgba8(*r, *g, *b, *a),
+        )),
+    };
+    if let Some(shader) = shader {
+        let paint = tiny_skia::Paint {
+            shader,
+            ..Default::default()
+        };
+        pixmap.fill_rect(
+            Rect::from_xywh(0., 0., s, s).expect("a rect"),
+            &paint,
+            Transform::identity(),
+            None,
+        );
+    }
+    let mut out = RgbaImage::new(side, side);
+    for (pixel, color) in out.pixels_mut().zip(pixmap.pixels()) {
+        let c = color.demultiply();
+        pixel.0 = [c.red(), c.green(), c.blue(), c.alpha()];
+    }
+    out
 }

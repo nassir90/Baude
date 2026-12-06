@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 baude-tokens.workspace = true
 crc32fast = "1"
+csscolorparser = "0.9"
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror.workspace = true

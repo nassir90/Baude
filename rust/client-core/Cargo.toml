@@ -23,6 +23,8 @@ notify-debouncer-mini = "0.8"
 tempfile = "3"
 sha1 = "0.11"
 regex = "1"
+similar = "3"
+fancy-regex = "0.21.0"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }

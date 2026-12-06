@@ -1,6 +1,8 @@
 //! Desktop protocol client and shared application and view state.
 
 pub mod connection;
+pub mod markdown_page;
+pub mod review;
 pub mod copy;
 pub mod desktop;
 pub mod desktop_gpui;

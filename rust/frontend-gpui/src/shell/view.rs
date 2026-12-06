@@ -11,8 +11,9 @@ use client_core::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Corner, Div, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    anchored, deferred, div, img, list, prelude::FluentBuilder, px, relative, svg,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Window, anchored, deferred, div, img, list, prelude::FluentBuilder, px, relative,
+    svg,
 };
 use gpui_component::{
     ActiveTheme, IconName, Selectable, Sizable, ThemeMode, TitleBar,
@@ -89,6 +90,7 @@ struct Metrics {
     mono: f32,
     bar: f32,
     chat_max: f32,
+    chat_tighten: f32,
     chat_h: f32,
     message: f32,
     bubble: f32,
@@ -110,6 +112,7 @@ impl Metrics {
             mono: n("font.mono", 13.5),
             bar: n("gap.bar", 46.),
             chat_max: n("gap.chat-max", 860.),
+            chat_tighten: n("gap.chat-tighten", 600.),
             chat_h: n("gap.chat-h", 16.),
             message: n("gap.message", 8.),
             bubble: n("radius.bubble", 12.),
@@ -151,6 +154,7 @@ impl Render for Shell {
         let ui_font = skin.font("ui").unwrap_or(theme.font_family.clone());
         let header = self.header(&skin, metrics, cx);
         let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
+        self.show_scene(metrics, window);
         let body = self.chat(&skin, metrics, window, cx);
         let panel = self
             .view
@@ -175,7 +179,15 @@ impl Render for Shell {
             .text_color(theme.foreground)
             .font_family(ui_font)
             .text_size(px(metrics.body))
-            .children(skin.backdrop())
+            .children(match self.scene_frame.clone() {
+                Some(frame) => Some(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(img(frame).size_full().object_fit(gpui::ObjectFit::Fill)),
+                ),
+                None => skin.backdrop(),
+            })
             .child(
                 column().absolute().inset_0().child(header).child(
                     div()
@@ -222,6 +234,100 @@ fn hang(trigger: impl IntoElement, menu: Option<AnyElement>, right: bool) -> Div
 }
 
 impl Shell {
+    /// What the window shows, told to the theme's scene (themescene.py's Backdrop.look, BaudeWindow.scene_shot and
+    /// scene_glass): the shot (home while the chat's empty, else chat), the stage (the chat's area) and the glass over
+    /// the scene (the sidebar whole; the chat, or on an empty one the box you write in; the side panel's page), and
+    /// the sidebar's top chats (14 at most) for its presents.
+    fn show_scene(&mut self, metrics: Metrics, window: &Window) {
+        let Some(backdrop) = self.backdrop.as_mut() else {
+            return;
+        };
+        let size = window.viewport_size();
+        let (w, h) = (f32::from(size.width), f32::from(size.height));
+        let rect = |x: f32, y: f32, width: f32, height: f32| baude_scene::Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let left = if self.sidebar { SIDEBAR_WIDTH } else { 0. };
+        let panel = self.view.side_panel_open;
+        let right = if panel { PANEL_WIDTH } else { 8. };
+        let stage = rect(
+            left,
+            metrics.bar,
+            (w - left - right).max(1.),
+            (h - metrics.bar - 8.).max(1.),
+        );
+        let home = self.history.blocks.is_empty();
+        let shot = if home {
+            baude_scene::Shot::Home
+        } else {
+            baude_scene::Shot::Chat
+        };
+        let mut frost = Vec::new();
+        if self.sidebar {
+            frost.push(baude_scene::Pane {
+                rect: rect(0., metrics.bar, SIDEBAR_WIDTH, h - metrics.bar),
+                radius: 0.,
+            });
+        }
+        if home {
+            // (the composer and its status line, at the stage's foot)
+            let composer = rect(
+                stage.x + 10.,
+                stage.y + stage.height - 74.,
+                stage.width - 20.,
+                46.,
+            );
+            frost.push(baude_scene::Pane {
+                rect: composer,
+                radius: metrics.composer,
+            });
+        } else {
+            frost.push(baude_scene::Pane {
+                rect: stage,
+                radius: 4.,
+            });
+        }
+        if panel {
+            let top = metrics.bar + 100.;
+            frost.push(baude_scene::Pane {
+                rect: rect(
+                    w - PANEL_WIDTH + 8.,
+                    top,
+                    PANEL_WIDTH - 16.,
+                    (h - top - 8.).max(1.),
+                ),
+                radius: 0.,
+            });
+        }
+        let items = self
+            .frame
+            .groups
+            .iter()
+            .flat_map(|group| {
+                group
+                    .chats
+                    .iter()
+                    .map(move |(chat, session)| (group.bots, chat, session))
+            })
+            .take(14)
+            .map(|(bot, chat, session)| baude_scene::Item {
+                key: chat.id.clone(),
+                label: desktop::chat_title(session).to_owned(),
+                kind: if bot { "bot" } else { "chat" }.into(),
+            })
+            .collect();
+        backdrop.show(super::scene::View {
+            size: (w.round() as u32, h.round() as u32),
+            shot,
+            stage: Some(stage),
+            frost,
+            items,
+        });
+    }
+
     fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
         self.menu = if self.menu == Some(menu) {
             None
@@ -232,7 +338,17 @@ impl Shell {
     }
 
     /// The chat's model as the header shows it: its own, the draft's choice, else its host's default.
-    fn model_value(&self) -> Option<String> {
+    /// A new chat's mode, not the last one's (windowdrafts.default_mode): Codex's manual, else auto.
+    pub(super) fn new_mode(&self) -> String {
+        let model = self.model_value();
+        if desktop::permission_modes(model.as_deref()).len() == 3 {
+            "default".into()
+        } else {
+            "auto".into()
+        }
+    }
+
+    pub(super) fn model_value(&self) -> Option<String> {
         self.current()
             .and_then(|chat| chat.model.clone().flatten())
             .or_else(|| self.draft_options.model.clone())
@@ -271,19 +387,15 @@ impl Shell {
             .current()
             .and_then(|chat| chat.effort.clone().flatten())
             .or(self.draft_options.effort.clone())
-            .or_else(|| selected.and_then(|m| m.default_effort.clone()));
+            .or_else(|| selected.and_then(|m| m.default_effort.clone()))
+            // (none said: the picker's first level, as the Python one shows, while the model has levels)
+            .or_else(|| selected.and_then(|m| m.efforts.first().cloned()));
         let modes = desktop::permission_modes(model_value.as_deref());
         let mode = self
             .current()
             .and_then(|chat| chat.mode.clone().flatten())
             .or(self.draft_options.mode.clone())
-            .unwrap_or_else(|| {
-                if modes.len() == 3 {
-                    "default".into()
-                } else {
-                    "auto".into()
-                }
-            });
+            .unwrap_or_else(|| self.new_mode());
         let mode_label = modes
             .iter()
             .find(|(v, _)| *v == mode)
@@ -296,7 +408,10 @@ impl Shell {
         let has_efforts = selected.is_some_and(|m| !m.efforts.is_empty());
         let unhealthy = !self.frame.problems.is_empty();
         let health_tip = if unhealthy {
-            say("health.tip_items", &[("n", self.frame.problems.len().into())])
+            say(
+                "health.tip_items",
+                &[("n", self.frame.problems.len().into())],
+            )
         } else {
             say("health.tip", &[])
         };
@@ -908,10 +1023,23 @@ impl Shell {
         &self,
         skin: &Rc<Skin>,
         metrics: Metrics,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme().clone();
+        // (the transcript's column as Adw.Clamp sizes the Python one: its maximum, narrowing as the inside does)
+        let mut metrics = metrics;
+        let left = if self.sidebar { SIDEBAR_WIDTH } else { 0. };
+        let right = if self.view.side_panel_open {
+            PANEL_WIDTH
+        } else {
+            8.
+        };
+        metrics.chat_max = clamp_width(
+            f32::from(window.viewport_size().width) - left - right - 2.,
+            metrics.chat_max,
+            metrics.chat_tighten,
+        );
         let history = Rc::clone(&self.history);
         let entity = cx.entity().downgrade();
         let disclosed = self.disclosed.clone();
@@ -936,21 +1064,22 @@ impl Shell {
             .current()
             .is_some_and(|chat| chat.state == Some(SessionState::Working));
         let border = theme.border;
-        let pane = skin
-            .look
-            .glass
-            .filter(|_| skin.scened())
-            .map(|glass| glass.pane);
+        let glass = skin.look.glass.filter(|_| skin.scened());
+        // (as themeskin's scene-home rules: while the chat's empty the inside's left clear, a stage for the tree, and
+        // the composer sits on glass; once it has something the inside is glass, the scene behind it)
+        let home = glass.is_some() && self.history.blocks.is_empty();
         let mut inside = column()
             .flex_1()
             .rounded(px(4.))
             .border_1()
-            .border_color(border)
-            .overflow_hidden()
-            .bg(match pane {
-                Some(pane) => theme.list.opacity(pane),
-                None => theme.list,
-            });
+            .overflow_hidden();
+        inside = match glass {
+            _ if home => inside.border_color(gpui::transparent_black()),
+            Some(glass) => inside
+                .border_color(hsla(glass.edge))
+                .bg(theme.list.opacity(glass.pane)),
+            None => inside.border_color(border).bg(theme.list),
+        };
         let send_key = say(
             if cfg!(target_os = "macos") {
                 "composer.send_key_mac"
@@ -982,8 +1111,10 @@ impl Shell {
             .py(px(3.))
             .rounded(px(metrics.composer))
             .border_1()
-            .border_color(theme.input)
-            .bg(theme.list)
+            .map(|el| match glass.filter(|_| home) {
+                Some(glass) => el.border_color(hsla(glass.edge)).bg(hsla(glass.fill)),
+                None => el.border_color(theme.input).bg(theme.list),
+            })
             .child(
                 div()
                     .flex_1()
@@ -1305,6 +1436,17 @@ impl Shell {
                     ),
             );
         }
+        // (as themeskin's .side-pages over a scene: the page on glass, edged, from under the switcher to the foot)
+        let page = column()
+            .flex_1()
+            .min_h_0()
+            .when_some(skin.look.glass.filter(|_| skin.scened()), |el, glass| {
+                el.p(px(10.))
+                    .border_1()
+                    .border_color(hsla(glass.edge))
+                    .bg(theme.list.opacity(glass.pane))
+            })
+            .child(list_box);
         column()
             .w(px(PANEL_WIDTH))
             .flex_shrink_0()
@@ -1312,8 +1454,20 @@ impl Shell {
             .pb(px(8.))
             .gap(px(8.))
             .child(switcher)
-            .child(list_box)
+            .child(page)
     }
+}
+
+/// Adw.Clamp's size for its child given `width`: all of it up to `tighten`, then eased (cubic, out) up to `max`,
+/// reached at four times the gap between them past `tighten`.
+fn clamp_width(width: f32, max: f32, tighten: f32) -> f32 {
+    let lower = tighten.min(max);
+    let amplitude = max.max(lower) - lower;
+    if width <= lower || amplitude <= 0. {
+        return width.min(lower.max(max));
+    }
+    let progress = ((width - lower) / (4. * amplitude)).clamp(0., 1.);
+    lower + amplitude * (1. - (1. - progress).powi(3))
 }
 
 fn tokens(count: f64) -> String {

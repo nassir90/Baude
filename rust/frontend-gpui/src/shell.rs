@@ -12,7 +12,9 @@ use std::{
 use baude_theme::Theme;
 use client_core::{
     connection::Identity,
-    desktop_gpui::{self as desktop, ChatHistory, ChatOptions, ChatSetting, ModelChoice, SidebarGroup},
+    desktop_gpui::{
+        self as desktop, ChatHistory, ChatOptions, ChatSetting, ModelChoice, SidebarGroup,
+    },
     disk,
     network::{Network, NetworkOptions},
     state::{HostItem, LinkState, ViewState},
@@ -32,6 +34,7 @@ use crate::assets::Assets;
 use client_core::copy::say;
 
 mod presents;
+mod scene;
 mod skin;
 mod view;
 
@@ -208,6 +211,9 @@ struct Shell {
     model_search: Entity<InputState>,
     package: Theme,
     skin: Rc<skin::Skin>,
+    /// The theme's 3D scene, drawn on its own thread (scene.rs), and its last frame.
+    backdrop: Option<scene::Backdrop>,
+    scene_frame: Option<Arc<gpui::RenderImage>>,
     /// Start a new chat once this machine's host is reached (no chat was asked for).
     start_draft: bool,
     ready_file: Option<PathBuf>,
@@ -317,6 +323,8 @@ impl Shell {
             model_search,
             package,
             skin,
+            backdrop: None,
+            scene_frame: None,
             start_draft,
             ready_file: std::env::var_os("BAUDE_READY_FILE").map(PathBuf::from),
             view: ViewState::default(),
@@ -329,6 +337,9 @@ impl Shell {
             });
         }
         shell.view = view;
+        if let Some(path) = launch.theme.clone() {
+            shell.start_scene(path, window, cx);
+        }
         shell.refresh(cx);
         shell
     }
@@ -409,12 +420,17 @@ impl Shell {
                 .map(|remote| {
                     let label = remote.label().unwrap_or(&remote.key).to_owned();
                     let link = match &remote.link {
-                        LinkState::Connecting => Some(say("hosts.looking", &[("host", label.as_str().into())])),
+                        LinkState::Connecting => {
+                            Some(say("hosts.looking", &[("host", label.as_str().into())]))
+                        }
                         LinkState::Connected => None,
                         LinkState::Disconnected(reason) => {
                             let line = say(
                                 "hosts.down_because",
-                                &[("host", label.as_str().into()), ("why", reason.to_string().into())],
+                                &[
+                                    ("host", label.as_str().into()),
+                                    ("why", reason.to_string().into()),
+                                ],
                             );
                             if !remote.mine() || remote.chats.is_empty() {
                                 problems.push(line.clone());
@@ -489,7 +505,13 @@ impl Shell {
         if let Some((fresh, grew)) = taken {
             let now = self.history.blocks.len();
             if fresh {
+                // (opened at its newest, as the Python chat is)
                 self.list.reset(now);
+                // (past the last: the list walks back up from its end as it's laid out)
+                self.list.scroll_to(gpui::ListOffset {
+                    item_ix: now,
+                    offset_in_item: px(0.),
+                });
             } else if grew {
                 // (the last block again too: a reply streaming in grows in place)
                 let keep = before.saturating_sub(1).min(now);
@@ -615,7 +637,8 @@ impl Shell {
                 .current
                 .as_ref()
                 .is_some_and(|chat| chat.draft == Some(true));
-        if (shown || empty_ready) && !self.frame.groups.is_empty() {
+        let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
+        if (shown || empty_ready) && !self.frame.groups.is_empty() && scene_in {
             self.ready_file = None;
             cx.spawn(async move |_, cx| {
                 cx.background_executor()
@@ -690,7 +713,8 @@ impl Shell {
         if let Some(cwd) = &cwd {
             self.cwd = Some(cwd.clone());
         }
-        let options = self.draft_options.clone();
+        let mut options = self.draft_options.clone();
+        options.mode.get_or_insert_with(|| self.new_mode());
         let task = self
             .runtime
             .spawn(async move { client.start_chat(cwd.as_deref(), &options).await });
@@ -825,12 +849,48 @@ impl Shell {
             {
                 let _ = weak.update_in(cx, |this, window, cx| {
                     match load_theme(Some(path)) {
-                        Ok(package) => this.set_theme(package, window, cx),
+                        Ok(package) => {
+                            this.set_theme(package, window, cx);
+                            this.backdrop = None;
+                            this.scene_frame = None;
+                            this.start_scene(path.clone(), window, cx);
+                        }
                         Err(error) => this.failure = Some(error.to_string()),
                     }
                     cx.notify();
                 });
             }
+        })
+        .detach();
+    }
+
+    /// The scene of the package at path behind the window, its frames shown as they come (none: none drawn).
+    fn start_scene(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        use futures::StreamExt;
+        let (backdrop, mut frames) = scene::Backdrop::start(path);
+        self.backdrop = Some(backdrop);
+        cx.spawn_in(window, async move |weak, cx| {
+            while let Some(frame) = frames.next().await {
+                let gone = weak
+                    .update_in(cx, |this, window, cx| {
+                        if let Some(old) = this.scene_frame.replace(frame) {
+                            let _ = window.drop_image(old);
+                        }
+                        this.maybe_ready(cx);
+                        cx.notify();
+                    })
+                    .is_err();
+                if gone {
+                    return;
+                }
+            }
+            // (its thread ended: the package has no scene, or it couldn't be drawn; the backdrop stands in)
+            let _ = weak.update(cx, |this, cx| {
+                if this.scene_frame.is_none() {
+                    this.backdrop = None;
+                    this.maybe_ready(cx);
+                }
+            });
         })
         .detach();
     }

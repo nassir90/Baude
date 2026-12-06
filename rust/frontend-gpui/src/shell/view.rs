@@ -50,7 +50,7 @@ const PANELS: &[(Panel, &str, &str, bool)] = &[
     (
         Panel::Artifacts,
         "side_panel.artifacts",
-        "adwaita/x-office-document-symbolic.svg",
+        "adwaita/web-browser-symbolic.svg",
         false,
     ),
     (
@@ -72,6 +72,11 @@ const PANELS: &[(Panel, &str, &str, bool)] = &[
         false,
     ),
 ];
+
+/// The side panel pages' icons, in order (the shelf's presents carry them).
+pub(super) fn panel_icons() -> Vec<&'static str> {
+    PANELS.iter().map(|(_, _, icon, _)| *icon).collect()
+}
 
 const SIDEBAR_WIDTH: f32 = 250.;
 const PANEL_WIDTH: f32 = 362.;
@@ -1160,7 +1165,7 @@ impl Shell {
                         }))
                         .child(
                             div()
-                                .mt(px(-6.))
+                                .mt(px(3.))
                                 .px(px(4.))
                                 .rounded(px(3.))
                                 .bg(hsla(tag.tag))
@@ -1232,7 +1237,7 @@ impl Shell {
             );
         }
         let switcher = match kind {
-            Some("shelf") => skin.shelf(switcher.pb(px(14.))).into_any_element(),
+            Some("shelf") => skin.shelf(switcher.pb(px(5.))).into_any_element(),
             Some("orbs") => {
                 let bar = skin.look.blob.as_ref().map(|b| b.bar).unwrap();
                 div()

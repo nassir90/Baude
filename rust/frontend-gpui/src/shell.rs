@@ -31,6 +31,7 @@ use gpui_component::{
 use crate::assets::Assets;
 use client_core::copy::say;
 
+mod presents;
 mod skin;
 mod view;
 
@@ -284,7 +285,7 @@ impl Shell {
             ..Default::default()
         };
         let start_draft = launch.chat.is_none();
-        let skin = Rc::new(skin::Skin::new(&package));
+        let skin = Rc::new(skin::Skin::new(&package, &view::panel_icons()));
         let mut shell = Self {
             network,
             runtime,
@@ -838,7 +839,7 @@ impl Shell {
         let mode = cx.theme().mode;
         match frontend_gpui::theme::apply(&package, mode, Some(window), cx) {
             Ok(()) => {
-                self.skin = Rc::new(skin::Skin::new(&package));
+                self.skin = Rc::new(skin::Skin::new(&package, &view::panel_icons()));
                 self.package = package;
             }
             Err(error) => self.failure = Some(error.to_string()),

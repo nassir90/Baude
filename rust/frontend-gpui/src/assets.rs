@@ -33,6 +33,11 @@ fn baude(path: &str) -> Option<&'static [u8]> {
     )
 }
 
+/// One of Baude's own icons by its asset path (adwaita/… or baude/…), if it's one of them.
+pub fn icon(path: &str) -> Option<&'static [u8]> {
+    baude(path)
+}
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         match baude(path) {

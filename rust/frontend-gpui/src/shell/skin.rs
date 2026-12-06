@@ -32,7 +32,7 @@ pub struct Skin {
 }
 
 impl Skin {
-    pub fn new(theme: &baude_theme::Theme) -> Self {
+    pub fn new(theme: &baude_theme::Theme, pages: &[&str]) -> Self {
         let look = theme.look();
         let textures = look
             .papers
@@ -40,12 +40,20 @@ impl Skin {
             .filter_map(|(name, paper)| Some((name.clone(), decode(paper.texture.as_deref()?)?)))
             .collect();
         let shelf = look.shelf.as_ref();
+        // a present for each page, in turn, its icon on a label on its front (presents.rs, as themeshelf.py)
         let presents = shelf
+            .filter(|shelf| !shelf.presents.is_empty())
             .map(|shelf| {
-                shelf
-                    .presents
+                pages
                     .iter()
-                    .filter_map(|bytes| decode(bytes))
+                    .enumerate()
+                    .filter_map(|(page, icon)| {
+                        let k = page % shelf.presents.len();
+                        let face = shelf.faces.get(k).and_then(Option::as_ref);
+                        let icon = crate::assets::icon(icon);
+                        super::presents::dress(&shelf.presents[k], face, icon, shelf.tag_ink)
+                            .map(render_image)
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -331,29 +339,27 @@ impl Skin {
         let Some(shelf) = &self.look.shelf else {
             return content;
         };
-        let mut bar = content.relative();
-        bar = bar.child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(px(18.))
-                .child(match &self.wood {
-                    Some(wood) => tile(wood.clone(), 0.).into_any_element(),
-                    None => div().size_full().bg(gpui::rgb(0x7a4a22)).into_any_element(),
-                })
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(4.))
-                        .bg(hsla(shelf.snow)),
-                ),
-        );
-        bar
+        // the board behind the tags, its snow along the top where the presents stand (themeskin's shelf)
+        let board = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(px(30.))
+            .child(match &self.wood {
+                Some(wood) => tile(wood.clone(), 0.).into_any_element(),
+                None => div().size_full().bg(gpui::rgb(0x7a4a22)).into_any_element(),
+            })
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(4.))
+                    .bg(hsla(shelf.snow)),
+            );
+        div().relative().child(board).child(content)
     }
 
     pub fn present(&self, index: usize) -> Option<Arc<RenderImage>> {

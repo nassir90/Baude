@@ -71,10 +71,20 @@ pub struct Orbs {
 pub struct Shelf {
     pub wood: Option<Vec<u8>>,
     pub presents: Vec<Vec<u8>>,
+    /// For each present, where its front face is in the picture (shelf.faces): a page's label goes there.
+    pub faces: Vec<Option<Face>>,
     pub snow: Color,
     pub tag: Color,
     pub tag_ink: Color,
     pub twine: Color,
+}
+
+/// A present's front face: its four corners (top left, top right, bottom right, bottom left) as fractions of the
+/// picture, and how far toward the eye a layer standing off it moves (out, a fraction of the picture per unit).
+#[derive(Clone, Copy, Debug)]
+pub struct Face {
+    pub plate: [[f32; 2]; 4],
+    pub out: [f32; 2],
 }
 
 #[derive(Clone, Debug)]
@@ -340,9 +350,29 @@ impl Theme {
                 .filter_map(asset)
                 .collect();
             if !presents.is_empty() {
+                let pair = |value: &Value| -> Option<[f32; 2]> {
+                    Some([value[0].as_f64()? as f32, value[1].as_f64()? as f32])
+                };
+                let faces = shelf["faces"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|face| {
+                        let corners: Vec<_> = face["plate"]
+                            .as_array()?
+                            .iter()
+                            .map(pair)
+                            .collect::<Option<_>>()?;
+                        Some(Face {
+                            plate: corners.try_into().ok()?,
+                            out: pair(&face["out"]).unwrap_or([0.0, 0.0]),
+                        })
+                    })
+                    .collect();
                 look.shelf = Some(Shelf {
                     wood: asset(&shelf["wood"]),
                     presents,
+                    faces,
                     snow: color(&shelf["snow"], "#f2f6ff"),
                     tag: color(&shelf["tag"], "#fbf5e6"),
                     tag_ink: color(&shelf["tagInk"], "#a3141c"),

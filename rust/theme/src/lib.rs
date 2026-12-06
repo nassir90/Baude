@@ -9,7 +9,7 @@ use std::path::Path;
 
 pub use baude_tokens as tokens;
 pub use look::{
-    Backdrop, Blob, Foil, Glass, LEAF, Look, Orbs, Paper, Picture, Shelf, Working, pick,
+    Backdrop, Blob, Face, Foil, Glass, LEAF, Look, Orbs, Paper, Picture, Shelf, Working, pick,
 };
 pub use package::{Artwork, Font, Image, Manifest, Scene, Skin, ThreeSlice, WireCompatibility};
 pub use palette::{Color, Palette};

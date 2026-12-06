@@ -2327,6 +2327,7 @@ dependencies = [
  "gpui-component-assets",
  "image",
  "jiff 0.2.46",
+ "resvg",
  "serde_json",
  "tokio",
 ]

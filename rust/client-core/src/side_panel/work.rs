@@ -332,6 +332,14 @@ impl Work {
         let Some(tid) = msg["task_id"].as_str().filter(|t| !t.is_empty()) else {
             return;
         };
+        // (one told of by a subagent's file first, by its call's id: its own id from now on)
+        if !self.index.contains_key(tid)
+            && let Some(call) = msg["tool_use_id"].as_str()
+            && let Some(i) = self.index.remove(call)
+        {
+            self.tasks[i].task_id = tid.to_owned();
+            self.index.insert(tid.to_owned(), i);
+        }
         let i = self.ensure(tid);
         let task = &mut self.tasks[i];
         match kind {
@@ -713,6 +721,28 @@ impl Subagents {
         transcript
     }
 
+    /// Every line of each subagent's transcript, with the Agent call it's of (its meta.json's).
+    pub fn frames(&self) -> Vec<(String, Value)> {
+        let mut out = Vec::new();
+        for (name, (_, _, bytes)) in &self.files {
+            let Some(stem) = name.strip_suffix(".jsonl") else { continue };
+            let Some(owner) = self
+                .files
+                .get(&format!("{stem}.meta.json"))
+                .and_then(|m| serde_json::from_slice::<Value>(&m.2).ok())
+                .and_then(|m| m["toolUseId"].as_str().map(str::to_owned))
+            else {
+                continue;
+            };
+            for line in bytes.split(|b| *b == b'\n') {
+                if let Ok(frame) = serde_json::from_slice::<Value>(line) {
+                    out.push((owner.clone(), frame));
+                }
+            }
+        }
+        out
+    }
+
     /// The calls made in each subagent (the Agent call's id each file is of: its calls' parents), for nesting.
     pub fn parents(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
@@ -751,6 +781,47 @@ impl Work {
     pub fn take_subagents(&mut self, files: &Subagents) {
         for (id, parent) in files.parents() {
             self.parents.entry(id).or_insert(parent);
+        }
+        // (a subagent's own subagents, whose starts were only in its agent's live stream: told of by its file, its
+        // Agent call and that call's result, from_file)
+        for (owner, frame) in files.frames() {
+            if frame["type"] == "assistant" {
+                for block in frame["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] == "tool_use"
+                        && let Some(id) = block["id"].as_str()
+                    {
+                        let call = Call {
+                            name: block["name"].as_str().unwrap_or_default().to_owned(),
+                            input: block["input"].clone(),
+                        };
+                        if matches!(call.base(), "Agent" | "Task") && self.agent(id).is_none() {
+                            let i = self.ensure(id);
+                            self.tasks[i].take(&json!({
+                                "task_type": "local_agent", "tool_use_id": id,
+                                "description": call.input["description"],
+                                "subagent_type": call.input["subagent_type"], "prompt": call.input["prompt"],
+                            }));
+                            self.tasks[i].from_file = true;
+                        }
+                        self.calls.entry(id.to_owned()).or_insert(call);
+                        self.parents.entry(id.to_owned()).or_insert(owner.clone());
+                    }
+                }
+            }
+            for block in frame["message"]["content"].as_array().into_iter().flatten() {
+                if block["type"] == "tool_result"
+                    && let Some(id) = block["tool_use_id"].as_str()
+                    && let Some(&i) = self.index.get(id)
+                    && self.tasks[i].from_file
+                    && self.tasks[i].status == "running"
+                {
+                    let text = result_text(&block["content"]);
+                    if !text.contains("Async agent launched") {
+                        self.tasks[i].status =
+                            if block["is_error"] == true { "failed" } else { "completed" }.into();
+                    }
+                }
+            }
         }
     }
 }

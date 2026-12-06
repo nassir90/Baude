@@ -57,3 +57,41 @@ pub fn themed_icon(name: &'static str, fallback: &'static str) -> &'static str {
         .is_some_and(|display| gtk::IconTheme::for_display(&display).has_icon(name));
     if has { name } else { fallback }
 }
+
+/// Each place query's found in label's text (any case) shaded as a match found is (chatfind.shade_found: the tokens'
+/// found.match), over what else it's drawn with.
+pub fn shade_found(label: &gtk::Label, query: &str) {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return;
+    }
+    let dark = libadwaita::StyleManager::default().is_dark();
+    let Ok(theme) = baude_theme::Theme::from_files("Default", None, None) else {
+        return;
+    };
+    let mode = if dark { baude_theme::Mode::Dark } else { baude_theme::Mode::Light };
+    let Some(color) = theme.color(mode, "found.match") else {
+        return;
+    };
+    let [r, g, b, a] = color.0;
+    let text = label.text().to_string();
+    let lower = text.to_lowercase();
+    if lower.len() != text.len() {
+        return;
+    }
+    let attrs = label.attributes().unwrap_or_default();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find(&query) {
+        let (start, end) = ((from + at) as u32, (from + at + query.len()) as u32);
+        let mut bg = gtk::pango::AttrColor::new_background(r as u16 * 257, g as u16 * 257, b as u16 * 257);
+        bg.set_start_index(start);
+        bg.set_end_index(end);
+        attrs.insert(bg);
+        let mut alpha = gtk::pango::AttrInt::new_background_alpha((a as u32 * 257) as u16);
+        alpha.set_start_index(start);
+        alpha.set_end_index(end);
+        attrs.insert(alpha);
+        from += at + query.len();
+    }
+    label.set_attributes(Some(&attrs));
+}

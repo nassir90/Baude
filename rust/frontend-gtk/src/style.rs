@@ -25,6 +25,14 @@ impl Style {
             &app,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
+        // (the Inbox's own, over the app's: inboxview.css)
+        let inbox = gtk::CssProvider::new();
+        inbox.load_from_string(&css_template(include_str!("inbox.css"))?);
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &inbox,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+        );
         let provider = gtk::CssProvider::new();
         provider.connect_parsing_error(|_, section, error| {
             eprintln!("baude: the theme's CSS, {}: {error}", section.to_str());

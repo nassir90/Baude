@@ -258,6 +258,16 @@
           "issue": "BaudeInternal#460"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#592, paraphrased) under the Christmas theme, with the Bot-only pages hidden, the shelf's presents carry the hidden pages' icons (Subagents' present shows a pencil); icons should follow the pages actually shown",
+      "rule": "Each present on a theme's shelf carries the icon of the page it stands for: the presents are dealt over the pages shown, in order, and dealt again when a page is hidden or shown; each switcher (every window's side panel, Record's right bar) keeps its own presents (themeskin.dress_shelf).",
+      "decided": "2026-12-06",
+      "source": [
+        {
+          "issue": "BaudeInternal#592"
+        }
+      ]
     }
   ],
   "scenes": [

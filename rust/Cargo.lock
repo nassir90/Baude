@@ -605,13 +605,24 @@ dependencies = [
 name = "baude-theme"
 version = "0.1.0"
 dependencies = [
- "baude-wire",
+ "baude-tokens",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ttf-parser 0.25.1",
+ "zip",
 ]
+
+[[package]]
+name = "baude-tokens"
+version = "0.1.0"
 
 [[package]]
 name = "baude-wire"
 version = "0.1.0"
 dependencies = [
+ "baude-tokens",
  "heck 0.5.0",
  "proc-macro2",
  "quote",
@@ -1040,8 +1051,16 @@ name = "client-core"
 version = "0.1.0"
 dependencies = [
  "backon",
+ "base64 0.22.1",
  "baude-wire",
+ "futures-util",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -2214,6 +2233,7 @@ dependencies = [
  "client-core",
  "gpui",
  "gpui-component",
+ "serde_json",
 ]
 
 [[package]]
@@ -8047,6 +8067,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
@@ -8389,6 +8410,12 @@ checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 dependencies = [
  "core_maths",
 ]
+
+[[package]]
+name = "typed-path"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54ec2755506471f54baf5e4bb5499d8e510cc1caf271270e778a736bd2d7336c"
 
 [[package]]
 name = "typeid"
@@ -10007,6 +10034,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "zip"
+version = "8.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "indexmap",
+ "memchr",
+ "typed-path",
 ]
 
 [[package]]

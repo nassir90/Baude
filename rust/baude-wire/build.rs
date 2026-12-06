@@ -72,21 +72,12 @@ fn main() {
             quote!(#doc pub const #name: #ty = #literal;)
         });
 
-    let tokens = documents(source, "tokens").into_iter().map(|(file, _)| {
-        let path = format!("/../../schema/tokens/{file}");
-        quote!((#file, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), #path))))
-    });
-
     let shared_data = quote! {
         pub mod constants {
             //! Protocol constants from the shared schema.
             #(#constants)*
         }
 
-        pub mod tokens {
-            //! Design token sets and resolver documents from the shared schema.
-            pub const DOCUMENTS: &[(&str, &str)] = &[#(#tokens),*];
-        }
     };
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR")).join("schema.rs"),

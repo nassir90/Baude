@@ -63,6 +63,12 @@ def deploy(inputs):
             triggers = listOf(Msg.TaskTrigger(id = "s3", kind = "schedule", every = 120)),
             last = run("i5", "t3", "Triage issues", "running", "schedule", now - 40, null, "51e7aa09bd32")))
 
+    /** Scripts Juniper ran once (inline_task), newest first: one still going, one named, one not. */
+    val inline get() = listOf(
+        run("n3", "inline", "Wait for the release build", "running", "manual", now - 90, null, "9d04e1b2c6aa"),
+        run("n2", "inline", "Check the sign-in page", "done", "manual", now - 50 * 60, 12.0, "e51a7c3f0b19"),
+        run("n1", "inline", "Inline script", "failed", "manual", at(11, 5, 1), 3.0, "07bc4f9ad213"))
+
     private fun line(kind: String, text: String, error: Boolean? = null, values: JSONObject? = null) =
         Msg.TaskLogLine(at = now, kind = kind, text = text, error = error, values = values)
 
@@ -83,6 +89,7 @@ def deploy(inputs):
     /** The list. */
     fun list() = TasksState(live = false).apply {
         tasks.addAll(TaskFixtures.tasks)
+        inline.addAll(TaskFixtures.inline)
         clock = Msg.Clock(zone = "UTC", offset = 0)
         loaded = true
     }

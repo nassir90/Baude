@@ -33,6 +33,7 @@ TYPES = tuple(wire.DEFS["TaskField"]["properties"]["type"]["enum"])
 TASKS_MAX, FIELDS_MAX, TRIGGERS_MAX = 50, 30, 10
 SCRIPT_MAX = 256 * 1024
 RUNS_KEPT, RUNS_SHOWN, LOG_SHOWN = 100, 50, 2000
+INLINE_LISTED = 20  # (the latest scripts run once, listed with the Bot's tasks)
 PICTURES_KEPT, PICTURES_GIVEN = 50, 8  # (a run's say() pictures kept, at most; given back with its record, the latest)
 GIVEN_BYTES = 8 * 1024 * 1024  # (those given back, at most: the latest that fit)
 CHATS_KEPT = 50  # (the chats a run started, kept in its record: the latest)
@@ -730,7 +731,8 @@ class Tasks:
     def listing(self, s, saved=None):
         st = self.store(s)
         with self.lock:
-            return {"session": s.id, "tasks": [self.shown(st, t) for t in st.tasks], "clock": clock(),
+            return {"session": s.id, "tasks": [self.shown(st, t) for t in st.tasks],
+                    "inline": st.latest(INLINE, INLINE_LISTED), "clock": clock(),
                     **({"saved": saved} if saved else {})}
 
     def op(self, s, msg, by=None):

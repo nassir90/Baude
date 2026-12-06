@@ -225,6 +225,10 @@ impl Sidebar {
         }
     }
 
+    pub fn groups_menu(&self) -> &gtk::MenuButton {
+        &self.groups_menu
+    }
+
     pub fn list(&self) -> &gtk::ListBox {
         &self.list
     }

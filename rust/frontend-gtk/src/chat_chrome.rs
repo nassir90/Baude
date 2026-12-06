@@ -224,6 +224,9 @@ pub fn install(shell: &Rc<Shell>) {
     install_zoom(shell);
     install_look(shell);
     crate::chrome_menus::install(shell);
+    if let Ok(name) = std::env::var("BAUDE_SCENE") {
+        scene(shell, name);
+    }
     // the updater's looks, every CHECK_S, off the main loop
     let weak = Rc::downgrade(shell);
     glib::timeout_add_seconds_local(update_bar::CHECK_S as u32, move || {
@@ -1334,6 +1337,7 @@ fn glide_scrollers(root: &gtk::Widget) {
 }
 
 /// Something opened in a tab beside the chat (a file's code, the Feedback page), or its tab shown again.
+#[allow(dead_code)] // (the code and Feedback tabs open through it: their builders call it)
 pub fn open_tab(shell: &Rc<Shell>, tab: Tab, make: impl FnOnce() -> gtk::Widget) {
     let chrome = &shell.chrome;
     let key = tab.key.clone();
@@ -1722,5 +1726,59 @@ pub fn selectable_text(widget: &gtk::Widget) {
         if let Some(widget) = weak.upgrade() {
             walk(&widget);
         }
+    });
+}
+
+// ---- scenes (tests/rust_shots_chrome.py): put in a state once settled, then BAUDE_READY_FILE written
+
+fn scene(shell: &Rc<Shell>, name: String) {
+    let weak = Rc::downgrade(shell);
+    let start = std::time::Instant::now();
+    let mut quiet_since = std::time::Instant::now();
+    let mut last = 0u64;
+    let mut done_at: Option<std::time::Instant> = None;
+    glib::timeout_add_local(Duration::from_millis(200), move || {
+        let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
+        let revision = *shell.network.changes().borrow();
+        if revision != last {
+            last = revision;
+            quiet_since = std::time::Instant::now();
+        }
+        if let Some(at) = done_at {
+            if at.elapsed() > Duration::from_millis(1500) {
+                if let Some(ready) = std::env::var_os("BAUDE_READY_FILE") {
+                    let _ = std::fs::write(ready, b"");
+                }
+                return glib::ControlFlow::Break;
+            }
+            return glib::ControlFlow::Continue;
+        }
+        let settled = shell.window.is_mapped() && quiet_since.elapsed() > Duration::from_millis(1500) && revision > 0;
+        if !(settled && start.elapsed() > Duration::from_secs(6)) && start.elapsed() < Duration::from_secs(30) {
+            return glib::ControlFlow::Continue;
+        }
+        match name.as_str() {
+            "find" => {
+                shell.chrome.find.open(shell.window.upcast_ref());
+                shell.chrome.find.entry.set_text("the");
+            }
+            "menu" | "rename" | "trash" => crate::chrome_menus::scene(&shell, &name),
+            "groups" => shell.sidebar.groups_menu().popup(),
+            "zoom" => {
+                for _ in 0..2 {
+                    shell.chrome.zoom.borrow_mut().key(Shortcut::ZoomIn);
+                }
+                zoom_changed(&shell);
+            }
+            "tiles" => {
+                let spec = json!({"row": [shell.chrome.tiles.borrow().layout(), {"kind": "chat"}]});
+                if let Err(error) = set_layout(&shell, &spec) {
+                    eprintln!("scene tiles: {error}");
+                }
+            }
+            _ => {}
+        }
+        done_at = Some(std::time::Instant::now());
+        glib::ControlFlow::Continue
     });
 }

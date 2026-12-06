@@ -719,3 +719,22 @@ pub fn present(shell: &Rc<Shell>, alert: &Alert, answered: impl Fn(&str, &str) +
         entry.select_region(0, -1);
     }
 }
+
+/// A scene's (tests/rust_shots_chrome.py): the first chat row's menu, Rename or Move to Trash.
+pub fn scene(shell: &Rc<Shell>, name: &str) {
+    let Some(row) = rows(shell).into_iter().find(|r| row_item(r).is_some() && !r.has_css_class("bot-row")) else {
+        return;
+    };
+    let Some(item) = row_item(&row) else { return };
+    match name {
+        "menu" => {
+            // (where the Python scene points it: 60 px in, half down the row)
+            let at = row
+                .compute_point(shell.sidebar.list(), &gtk::graphene::Point::new(60.0, row.height() as f32 / 2.0))
+                .map(|p| (f64::from(p.x()), f64::from(p.y())));
+            show_menu(shell, &row, at);
+        }
+        "rename" => rename(shell, &item),
+        _ => ask_trash(shell, &item),
+    }
+}

@@ -79,6 +79,7 @@ shot() {  # scene theme mode [args for both apps]
     echo "drew $scene $theme $mode"
 }
 
+if [ -z "${CHROME_ONLY:-}" ]; then
 package=
 for mode in light dark; do
     shot chat default "$mode" --session "$(id login)" --panel
@@ -93,3 +94,6 @@ for package in "${packages[@]}"; do
         shot empty "$name" "$mode"
     done
 done
+fi
+# (the chat chrome's: banners, bars, menus, dialogs, tiles)
+source "$here/chrome.sh"

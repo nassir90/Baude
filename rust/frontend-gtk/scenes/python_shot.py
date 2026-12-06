@@ -22,6 +22,8 @@ ap.add_argument("--panel", action="store_true")
 ap.add_argument("--dark", action="store_true")
 ap.add_argument("--theme")
 ap.add_argument("--scroll", type=float)
+ap.add_argument("--scene")  # (a chrome scene: tests/rust_shots_chrome.py; the screen grabbed by the harness)
+ap.add_argument("--ready")
 args = ap.parse_args()
 width, height = map(int, args.size.split("x"))
 sys.path.insert(0, args.root)
@@ -60,6 +62,14 @@ def shoot():
         adj.set_value((adj.get_upper() - adj.get_page_size()) * args.scroll)
         return True
     if args.scroll is not None and ticks["n"] < 95:
+        return True
+    if args.scene:
+        sys.path.insert(0, os.path.join(args.root, "tests"))
+        import rust_shots_chrome
+        if ticks["n"] == 80:
+            rust_shots_chrome.python_scene(win, args.scene)
+        if ticks["n"] == 95:
+            open(args.ready, "w").close()
         return True
     paintable = Gtk.WidgetPaintable.new(win)
     snap = Gtk.Snapshot()

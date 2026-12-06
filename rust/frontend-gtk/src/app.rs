@@ -3,7 +3,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -16,7 +16,7 @@ use client_core::{
     connection::Error,
     copy::say,
     desktop,
-    history::{ChatBlock, ChatHistory},
+    transcript::{self as model, History, Link, Picture, act},
     models::{ModelChoice, ModelChoices},
     network::{Network, NetworkOptions},
     state::{HostItem, LinkState, SettingsFile, ViewState},
@@ -27,7 +27,12 @@ use gtk4 as gtk;
 use libadwaita::{self as adw, prelude::*};
 use serde_json::{Value, json};
 
-use crate::{chat, sidebar::Sidebar, style::Style, widgets::*};
+use crate::{
+    sidebar::Sidebar,
+    style::Style,
+    transcript::{self, Actions, Ctx, TranscriptView},
+    widgets::*,
+};
 
 /// The box's text margin, and its right one's beyond the buttons (composerview.Composer.PAD).
 const COMPOSER_PAD: i32 = 10;
@@ -194,10 +199,11 @@ pub struct Shell {
     pending: Cell<bool>,
     was_busy: Cell<bool>,
     drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
-    /// The open chat's transcript as it's been taken in (ChatHistory::update), and the chat it's of.
-    history: RefCell<(Option<HostItem>, ChatHistory)>,
-    /// The blocks drawn.
-    parts: RefCell<Vec<ChatBlock>>,
+    /// The open chat's transcript as it's been taken in (History::update), and the chat it's of.
+    history: RefCell<(Option<HostItem>, History)>,
+    /// The transcript drawn, and what's been opened in it (a card's toggles, a group), kept as it's drawn again.
+    transcript_view: Rc<TranscriptView>,
+    opened: Rc<RefCell<HashSet<String>>>,
     /// What each part of the window was last drawn from, so a change elsewhere doesn't redraw it.
     drawn: RefCell<BTreeMap<&'static str, u64>>,
     note: RefCell<String>,
@@ -426,7 +432,8 @@ impl Shell {
             was_busy: Cell::new(false),
             drafts: RefCell::default(),
             history: RefCell::default(),
-            parts: RefCell::default(),
+            transcript_view: TranscriptView::new(chat.transcript.clone(), chat.scroller.clone()),
+            opened: Rc::default(),
             drawn: RefCell::default(),
             note: RefCell::default(),
             title,
@@ -965,65 +972,80 @@ impl Shell {
         });
     }
 
-    fn refresh_transcript(&self, reset: bool) {
+    fn refresh_transcript(self: &Rc<Self>, reset: bool) {
         let item = self.view.borrow().selected_chat.clone();
-        let (transcript, key) = self.network.read(|app| {
-            let found = item
-                .as_ref()
-                .and_then(|item| app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id));
-            let key = found.map(|t| {
-                (
-                    t.size,
-                    t.chunks.len(),
-                    t.chunks.values().map(|c| c.next).max(),
-                    t.live.len(),
-                )
-            });
+        let (found, key, chat, home, mine) = self.network.read(|app| {
+            let remote = item.as_ref().and_then(|item| app.hosts.remotes.get(&item.host));
+            let found = item.as_ref().and_then(|item| remote?.transcripts.get(&item.id));
+            let key = found.map(|t| (t.size, t.chunks.len(), t.chunks.values().map(|c| c.next).max(), t.live.len()));
+            let chat = item.as_ref().and_then(|item| app.session(item)).cloned();
             let mut history = self.history.borrow_mut();
             if history.0 != item || found.is_none() {
-                *history = (item.clone(), ChatHistory::default());
+                *history = (item.clone(), History::default());
             }
             if let Some(found) = found {
                 history.1.update(found);
             }
-            (found.map(|_| history.1.clone()), key)
+            (
+                found.is_some(),
+                key,
+                chat,
+                remote.and_then(|remote| remote.info.as_ref()?.home.clone()),
+                remote.is_none_or(|remote| remote.mine()),
+            )
         });
-        if !self.changed("transcript", (&item, key)) && !reset {
+        let asks: Vec<(String, Option<String>, Option<Value>)> = chat
+            .as_ref()
+            .map(|chat| {
+                chat.asks
+                    .iter()
+                    .flatten()
+                    .map(|a| {
+                        let input = a.input.clone().flatten().map(|m| Value::Object(m.into_iter().collect()));
+                        (a.request_id.clone(), a.tool.clone().flatten(), input)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let asked = {
+            let mut history = self.history.borrow_mut();
+            let asked = history.1.set_asks(&asks);
+            if found && !chat.as_ref().is_some_and(busy) {
+                history.1.settle();
+            }
+            asked
+        };
+        if !self.changed("transcript", (&item, key, asked)) && !reset {
             return;
         }
-        let transcript = transcript.unwrap_or_default();
-        let mut shown = self.parts.borrow_mut();
-        let keep = if reset {
-            0
-        } else {
-            shown
-                .iter()
-                .zip(&transcript.blocks)
-                .take_while(|(a, b)| a == b)
-                .count()
-        };
+        if reset {
+            self.opened.borrow_mut().clear();
+        }
+        let history = self.history.borrow().1.clone();
         self.chat.cost.set_text(&say(
             "status_bar.cost",
-            &[(
-                "cost",
-                format!("{:.4}", transcript.cost.unwrap_or(0.0)).into(),
-            )],
+            &[("cost", format!("{:.4}", history.cost.unwrap_or(0.0)).into())],
         ));
-        if keep == shown.len() && keep == transcript.blocks.len() && !reset {
-            return;
-        }
+        let folder = chat.as_ref().and_then(|chat| chat.cwd.clone().flatten()).map(PathBuf::from);
+        let ctx = Ctx {
+            paths: model::Paths {
+                base: folder.clone(),
+                home: if mine { std::env::var_os("HOME").map(PathBuf::from) } else { home.map(PathBuf::from) },
+                // (another host's paths: not looked for here, so not made links)
+                remote: (!mine).then(|| std::sync::Arc::new(|_: &str| false) as _),
+            },
+            repo: folder.filter(|_| mine).and_then(|f| model::links::repo_of(&f)),
+            actions: Rc::new(ShellActions(Rc::downgrade(self))),
+            open: Rc::clone(&self.opened),
+            claude: chat
+                .as_ref()
+                .and_then(|chat| chat.model.clone().flatten())
+                .is_none_or(|m| client_core::models::program(&m) == "claude"),
+            artifacts: Rc::new(RefCell::new(history.artifacts.clone())),
+        };
         let adjustment = self.chat.scroller.vadjustment();
-        let follow =
-            reset || adjustment.upper() - adjustment.value() - adjustment.page_size() < 36.0;
-        for _ in keep..shown.len() {
-            if let Some(last) = self.chat.transcript.last_child() {
-                self.chat.transcript.remove(&last);
-            }
-        }
-        for part in &transcript.blocks[keep..] {
-            self.chat.transcript.append(&chat::render(part));
-        }
-        *shown = transcript.blocks;
+        let follow = reset || adjustment.upper() - adjustment.value() - adjustment.page_size() < 36.0;
+        self.transcript_view.show(&history, &ctx, reset);
         if follow {
             self.chat.stick.set(true);
             adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.0));
@@ -1600,7 +1622,7 @@ fn chat_pane() -> ChatPane {
         let transcript_root = transcript.clone();
         move |adj| {
             if adj.page_size() > 0.0 {
-                chat::set_code_max_height(
+                transcript::set_code_max_height(
                     transcript_root.upcast_ref(),
                     adj.page_size() * 2.0 / 3.0,
                 );
@@ -1927,4 +1949,82 @@ pub fn clicked(button: &gtk::Button, shell: &Rc<Shell>, action: impl Fn(&Rc<Shel
             action(&shell);
         }
     });
+}
+
+/// The transcript's buttons, done by the window (Shell), weakly held.
+struct ShellActions(std::rc::Weak<Shell>);
+
+impl ShellActions {
+    /// The open chat's agent sent something, through its host.
+    fn with_chat<T: Send + 'static, F>(&self, call: impl FnOnce(client_core::connection::Client, String) -> F)
+    where
+        F: std::future::Future<Output = Result<T, Error>> + Send + 'static,
+    {
+        let Some(shell) = self.0.upgrade() else { return };
+        let Some(item) = shell.view.borrow().selected_chat.clone() else { return };
+        let Some(client) = shell.network.client(&item.host) else { return };
+        let task = tokio::spawn(call(client, item.id));
+        shell.finish(task, |_, _| {});
+    }
+
+    fn call(&self, id: &str) -> Option<model::ToolCall> {
+        self.0.upgrade()?.history.borrow().1.tool(id).cloned()
+    }
+}
+
+impl Actions for ShellActions {
+    /// A link clicked (markdownview.on_link): a web page, pull request, issue or artifact in the browser, a file with
+    /// the app that opens it.
+    fn open_link(&self, link: &Link) {
+        let Some(shell) = self.0.upgrade() else { return };
+        let window = shell.window.clone();
+        match link {
+            Link::Web(url) | Link::Artifact(url) | Link::Pr { url, .. } | Link::Issue { url, .. } => {
+                gtk::UriLauncher::new(url).launch(Some(&window), gio::Cancellable::NONE, |_| {});
+            }
+            Link::File { path, .. } => {
+                gtk::FileLauncher::new(Some(&gio::File::for_path(path))).launch(
+                    Some(&window),
+                    gio::Cancellable::NONE,
+                    |_| {},
+                );
+            }
+            Link::Git { .. } => {}
+        }
+    }
+
+    fn allow(&self, tool_id: &str, answer: &str) {
+        let Some(call) = self.call(tool_id) else { return };
+        let Some(rid) = call.asking.clone() else { return };
+        let response = act::permission(answer, &call.input);
+        let tool = (answer == "always").then(|| call.name.clone());
+        self.with_chat(move |client, session| async move {
+            if let Some(tool) = tool {
+                act::always_allow(&client, &session, &tool).await?;
+            }
+            act::respond(&client, &session, &rid, response).await
+        });
+    }
+
+    fn answer(&self, tool_id: &str, answers: &Value) {
+        let Some(call) = self.call(tool_id) else { return };
+        let Some(rid) = call.asking.clone() else { return };
+        let response = act::answers(&call.input, answers);
+        self.with_chat(move |client, session| async move { act::respond(&client, &session, &rid, response).await });
+    }
+
+    fn background(&self, tool_id: &str) {
+        let id = tool_id.to_owned();
+        self.with_chat(move |client, session| async move { act::background(&client, &session, &id).await });
+    }
+
+    fn continue_turn(&self) {
+        let message = say("cut_short.message", &[]);
+        self.with_chat(move |client, session| async move { client.send_chat(&session, &message).await });
+    }
+
+    fn view_images(&self, pictures: Vec<Picture>, at: usize, from: &gtk::Widget) {
+        let Some(shell) = self.0.upgrade() else { return };
+        crate::lightbox::open(&shell.window, pictures, at, Some(from));
+    }
 }

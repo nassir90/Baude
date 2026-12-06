@@ -9,7 +9,7 @@ pub mod links;
 pub mod markdown;
 pub mod tool;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use base64::Engine;
 use regex::Regex;
@@ -1323,6 +1323,49 @@ impl History {
         self.senders = senders;
     }
 
+    /// What the chat's agent is asking to be allowed, as its host lists it (Session.asks: a request id, the tool, its
+    /// input): each on the latest unfinished call of that tool (its input the same, if one's is), which then draws
+    /// amber with its input opened and the buttons under it; a call no longer asked, not asking. The host's list has
+    /// no call id (claude's control_request's tool_use_id isn't kept), so the call's found as h_control_request's
+    /// permission_card finds it when no id came: by the tool and what it was given.
+    pub fn set_asks(&mut self, asks: &[(String, Option<String>, Option<Value>)]) -> bool {
+        let before: Vec<Option<String>> = self.tool_calls().map(|c| c.asking.clone()).collect();
+        let mut taken = HashSet::new();
+        let mut asking: HashMap<usize, String> = HashMap::new();
+        for (rid, tool, input) in asks {
+            let Some(tool) = tool else { continue };
+            let candidates: Vec<usize> = self
+                .items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| match item {
+                    Item::Tool(c) if &c.name == tool && c.state.spins() && !taken.contains(&i) => Some(i),
+                    _ => None,
+                })
+                .collect();
+            let same = candidates.iter().rev().find(|i| {
+                matches!(&self.items[**i], Item::Tool(c) if input.as_ref().is_some_and(|v| inputs_match(&c.input, v)))
+            });
+            if let Some(&i) = same.or(candidates.last()) {
+                taken.insert(i);
+                asking.insert(i, rid.clone());
+            }
+        }
+        for (i, item) in self.items.iter_mut().enumerate() {
+            if let Item::Tool(c) = item {
+                c.asking = asking.remove(&i);
+            }
+        }
+        before != self.tool_calls().map(|c| c.asking.clone()).collect::<Vec<_>>()
+    }
+
+    fn tool_calls(&self) -> impl Iterator<Item = &ToolCall> {
+        self.items.iter().filter_map(|i| match i {
+            Item::Tool(c) => Some(c),
+            _ => None,
+        })
+    }
+
     /// The cut-short line at the end (a restart cut the last turn short), or gone.
     pub fn set_cut_short(&mut self, cut: bool) {
         self.items.retain(|i| !matches!(i, Item::CutShort { .. }));
@@ -1599,5 +1642,113 @@ mod tests {
         assert_eq!(thought_count("**Alpha**\nx\n\n**Beta**\ny"), 2);
         let h = of(&[json!({"type": "assistant", "uuid": "1", "message": {"model": "gemini-3-pro", "content": [{"type": "thinking", "thinking": "**A**\nx"}]}})]);
         assert_eq!(h.rows(), vec![Row::Thoughts(vec![0])]);
+    }
+}
+
+/// Whether a call's input is what an ask lists (the host cuts its long strings short: a cut one matches the start).
+fn inputs_match(call: &Value, asked: &Value) -> bool {
+    match (call, asked) {
+        (Value::Object(a), Value::Object(b)) => b.iter().all(|(k, v)| a.get(k).is_some_and(|w| inputs_match(w, v))),
+        (Value::String(a), Value::String(b)) => {
+            a == b || a.starts_with(b.trim_end_matches(['…', '.']).trim_end_matches("[cut]").trim_end())
+        }
+        (a, b) => a == b,
+    }
+}
+
+#[cfg(test)]
+mod asks_tests {
+    use super::*;
+
+    #[test]
+    fn asks_land_on_their_calls() {
+        let mut h = History::default();
+        for (id, cmd) in [("a", "ls"), ("b", "rm -rf build")] {
+            h.tools.insert(id.into(), h.items.len());
+            h.items.push(Item::Tool(ToolCall {
+                id: id.into(),
+                name: "Bash".into(),
+                input: json!({"command": cmd}),
+                ..Default::default()
+            }));
+        }
+        assert!(h.set_asks(&[("r1".into(), Some("Bash".into()), Some(json!({"command": "ls"})))]));
+        assert_eq!(h.tool("a").unwrap().asking.as_deref(), Some("r1"));
+        assert!(h.tool("b").unwrap().asking.is_none());
+        assert!(h.set_asks(&[]));
+        assert!(h.tool("a").unwrap().asking.is_none());
+        assert!(!h.set_asks(&[]));
+    }
+}
+
+/// What the transcript's buttons ask of a chat's agent, through its host (the "input" op, claude's stream-json):
+/// a permission answered, a question answered, a call moved to the background, a message reverted, Continue.
+pub mod act {
+    use baude_wire::types::{Accepted, Allowed, AlwaysAllow, Input};
+    use serde_json::{Value, json};
+
+    use crate::connection::{Client, Error};
+
+    async fn input(client: &Client, session: &str, msg: Value) -> Result<(), Error> {
+        let _: Accepted =
+            client.call(&serde_json::from_value::<Input>(json!({"op": "input", "session": session, "msg": msg}))?).await?;
+        Ok(())
+    }
+
+    /// A permission's answer (h_control_request's card; inboxview.answer_permission): allow ("always" too, the tool
+    /// then added to those its host allows by itself: always_allow), or deny.
+    pub fn permission(answer: &str, input: &Value) -> Value {
+        match answer {
+            "allow" | "always" => json!({"behavior": "allow", "updatedInput": input}),
+            _ => json!({"behavior": "deny", "message": "The user denied this tool use."}),
+        }
+    }
+
+    /// AskUserQuestion's answers (QuestionForm): allowed with the answers in its input.
+    pub fn answers(input: &Value, answers: &Value) -> Value {
+        let mut given = input.clone();
+        if let Some(map) = given.as_object_mut() {
+            map.insert("answers".into(), answers.clone());
+        }
+        json!({"behavior": "allow", "updatedInput": given})
+    }
+
+    pub async fn respond(client: &Client, session: &str, request_id: &str, response: Value) -> Result<(), Error> {
+        input(
+            client,
+            session,
+            json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": response}}),
+        )
+        .await
+    }
+
+    /// A control request: its id (send_to_background's background_tasks, commit_revert's rewind_conversation).
+    pub async fn control(client: &Client, session: &str, request: Value) -> Result<String, Error> {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        input(client, session, json!({"type": "control_request", "request_id": request_id, "request": request})).await?;
+        Ok(request_id)
+    }
+
+    /// A tool allowed in the chat whenever its agent asks for it, by its host (a head attached or not).
+    pub async fn always_allow(client: &Client, session: &str, tool: &str) -> Result<(), Error> {
+        let _: Allowed = client
+            .call(&serde_json::from_value::<AlwaysAllow>(
+                json!({"op": "always_allow", "session": session, "add": [tool]}),
+            )?)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn background(client: &Client, session: &str, tool_id: &str) -> Result<String, Error> {
+        control(client, session, json!({"subtype": "background_tasks", "tool_use_id": tool_id})).await
+    }
+
+    pub async fn rewind(client: &Client, session: &str, uuid: &str) -> Result<String, Error> {
+        control(
+            client,
+            session,
+            json!({"subtype": "rewind_conversation", "target_message_uuid": uuid, "interrupt_if_running": true}),
+        )
+        .await
     }
 }

@@ -280,7 +280,9 @@ def main():
 
     log = open(os.path.join(T.TMP, "host.log"), "wb")
     host_proc = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(HERE), "baude_headless.py"), "serve"],
-                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                                 # (its chats kept as claude keeps them: what the Rust apps read when they open one)
+                                 env=dict(os.environ, FAKE_CLAUDE_TRANSCRIPTS="1"))
     try:
         assert wire.wait_for_socket(wire.socket_path(), 30), "the sandboxed host didn't start"
         os.makedirs(PROJ, exist_ok=True)

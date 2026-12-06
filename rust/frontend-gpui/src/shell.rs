@@ -12,7 +12,9 @@ use std::{
 use baude_theme::Theme;
 use client_core::{
     connection::Identity,
-    desktop_gpui::{self as desktop, ChatHistory, ChatOptions, ChatSetting, ModelChoice, SidebarGroup},
+    desktop_gpui::{
+        self as desktop, ChatHistory, ChatOptions, ChatSetting, ModelChoice, SidebarGroup,
+    },
     disk,
     network::{Network, NetworkOptions},
     state::{HostItem, LinkState, ViewState},
@@ -31,8 +33,11 @@ use gpui_component::{
 use crate::assets::Assets;
 use client_core::copy::say;
 
+mod chat_chrome;
+mod composer;
 mod presents;
 mod skin;
+mod transcript;
 mod view;
 
 /// The side panel's pages, in the Python app's order.
@@ -409,12 +414,17 @@ impl Shell {
                 .map(|remote| {
                     let label = remote.label().unwrap_or(&remote.key).to_owned();
                     let link = match &remote.link {
-                        LinkState::Connecting => Some(say("hosts.looking", &[("host", label.as_str().into())])),
+                        LinkState::Connecting => {
+                            Some(say("hosts.looking", &[("host", label.as_str().into())]))
+                        }
                         LinkState::Connected => None,
                         LinkState::Disconnected(reason) => {
                             let line = say(
                                 "hosts.down_because",
-                                &[("host", label.as_str().into()), ("why", reason.to_string().into())],
+                                &[
+                                    ("host", label.as_str().into()),
+                                    ("why", reason.to_string().into()),
+                                ],
                             );
                             if !remote.mine() || remote.chats.is_empty() {
                                 problems.push(line.clone());

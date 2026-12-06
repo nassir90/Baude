@@ -5,9 +5,15 @@ mod app;
 #[cfg(feature = "gtk")]
 mod chat;
 #[cfg(feature = "gtk")]
+mod chat_chrome;
+#[cfg(feature = "gtk")]
+mod composer;
+#[cfg(feature = "gtk")]
 mod sidebar;
 #[cfg(feature = "gtk")]
 mod style;
+#[cfg(feature = "gtk")]
+mod transcript;
 #[cfg(feature = "gtk")]
 mod widgets;
 

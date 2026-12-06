@@ -296,7 +296,10 @@ impl Shell {
         let has_efforts = selected.is_some_and(|m| !m.efforts.is_empty());
         let unhealthy = !self.frame.problems.is_empty();
         let health_tip = if unhealthy {
-            say("health.tip_items", &[("n", self.frame.problems.len().into())])
+            say(
+                "health.tip_items",
+                &[("n", self.frame.problems.len().into())],
+            )
         } else {
             say("health.tip", &[])
         };

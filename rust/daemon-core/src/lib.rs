@@ -5,6 +5,7 @@ mod agent;
 mod atomic;
 mod bot;
 mod deps;
+mod gitread;
 mod health;
 mod hostdb;
 mod hostdocker;

@@ -132,7 +132,7 @@ pub(crate) fn handle(
             return None;
         }
         "files" => {
-            crate::modelfiles::serve(host, msg, tx);
+            crate::modelfiles::serve(server.name(), msg, tx);
             return None;
         }
         _ => {}

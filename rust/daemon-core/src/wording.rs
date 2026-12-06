@@ -221,20 +221,7 @@ pub(crate) fn number(value: &Value) -> String {
 
 /// Python's `str(v)`: a string as it is, a number as Python prints it.
 pub(crate) fn plain(value: &Value) -> String {
-    match value {
-        Value::String(s) => s.clone(),
-        Value::Null => "None".to_owned(),
-        Value::Bool(b) => if *b { "True" } else { "False" }.to_owned(),
-        Value::Number(n) if n.is_f64() => {
-            let f = n.as_f64().unwrap_or(0.0);
-            if f.fract() == 0.0 && f.abs() < 1e16 {
-                format!("{f:.1}")
-            } else {
-                f.to_string()
-            }
-        }
-        other => other.to_string(),
-    }
+    baude_wire::py::py_str(value)
 }
 
 fn rank(function: Option<&str>, key: &str, value: &Value) -> Option<u8> {

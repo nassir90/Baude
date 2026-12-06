@@ -1,0 +1,163 @@
+[
+ {
+  "name": "list_terminals",
+  "description": "The terminals open on a host: Multiplex's tabs and the Kubernetes view's pod shells, the user's and yours, each with its id, title, folder, command and size. query: only those whose title, folder, command or text (screen and scrollback) has all its words, with the lines that do.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   }
+  }
+ },
+ {
+  "name": "open_terminal",
+  "description": "A new tab in Multiplex (its window opened if it isn't): command run by your shell there, or the shell itself if none; in cwd. Answers once it's drawn its first output, with its screen.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "command": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   }
+  }
+ },
+ {
+  "name": "read_terminal",
+  "description": "What's on a terminal's screen now and where its cursor is; lines_above: that many lines of scrollback above the screen too.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "terminal": {
+     "type": "string",
+     "description": "list_terminals' id"
+    },
+    "lines_above": {
+     "type": "number"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   },
+   "required": [
+    "terminal"
+   ]
+  }
+ },
+ {
+  "name": "send_text",
+  "description": "Type text into a terminal, as if typed (a newline is Enter); enter: press Enter after it. Answers with its screen once output stops for a moment (wait_for for longer).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "terminal": {
+     "type": "string",
+     "description": "list_terminals' id"
+    },
+    "text": {
+     "type": "string"
+    },
+    "enter": {
+     "type": "boolean"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   },
+   "required": [
+    "terminal",
+    "text"
+   ]
+  }
+ },
+ {
+  "name": "send_keys",
+  "description": "Press keys in a terminal in turn, a space between: Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, Home, End, PageUp, PageDown, F1–F12, a character, or a combination like ctrl+c, ctrl+d, alt+b, shift+Tab. Answers with its screen once output stops for a moment.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "terminal": {
+     "type": "string",
+     "description": "list_terminals' id"
+    },
+    "keys": {
+     "type": "string"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   },
+   "required": [
+    "terminal",
+    "keys"
+   ]
+  }
+ },
+ {
+  "name": "wait_for",
+  "description": "Wait till pattern (a regex) shows on a terminal's screen, or its output's been quiet for quiet seconds (2 if no pattern), or its program ends, or timeout seconds (30; 120 at most) pass: which it was, and the screen.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "terminal": {
+     "type": "string",
+     "description": "list_terminals' id"
+    },
+    "pattern": {
+     "type": "string"
+    },
+    "quiet": {
+     "type": "number"
+    },
+    "timeout": {
+     "type": "number"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   },
+   "required": [
+    "terminal"
+   ]
+  }
+ },
+ {
+  "name": "close_terminal",
+  "description": "End a terminal's program (as closing its tab would) and close it.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "terminal": {
+     "type": "string",
+     "description": "list_terminals' id"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   },
+   "required": [
+    "terminal"
+   ]
+  }
+ }
+]

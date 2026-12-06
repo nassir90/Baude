@@ -1124,7 +1124,11 @@ pub fn open_feedback(shell: &Rc<Shell>) {
     }
     {
         let sync = Rc::clone(&sync);
-        note.buffer().connect_changed(move |_| sync());
+        note.buffer().connect_changed(move |b| {
+            markdown_tags(b);
+            sync();
+        });
+        markdown_tags(&note.buffer());
     }
     {
         let sync = Rc::clone(&sync);
@@ -1702,3 +1706,77 @@ pub fn telemetry_look(shell: &Rc<Shell>) {
         }
     });
 }
+
+/// The note's markdown shown as it's typed (headings, quotes, list markers, bold, italic, code), the text kept as
+/// typed: the chat's box does the same (composerview's live formatting).
+fn markdown_tags(buffer: &gtk::TextBuffer) {
+    let table = buffer.tag_table();
+    let tag = |name: &str, setup: &dyn Fn(&gtk::TextTag)| {
+        table.lookup(name).unwrap_or_else(|| {
+            let t = gtk::TextTag::new(Some(name));
+            setup(&t);
+            table.add(&t);
+            t
+        })
+    };
+    let heading = tag("md-heading", &|t| {
+        t.set_weight(700);
+        t.set_scale(1.2);
+    });
+    let bold = tag("md-bold", &|t| t.set_weight(700));
+    let italic = tag("md-italic", &|t| t.set_style(gtk::pango::Style::Italic));
+    let code = tag("md-code", &|t| t.set_family(Some("monospace")));
+    let quote = tag("md-quote", &|t| {
+        t.set_foreground_rgba(Some(&gdk::RGBA::new(0.5, 0.5, 0.5, 1.0)));
+        t.set_left_margin(16);
+    });
+    let dim = tag("md-mark", &|t| t.set_foreground_rgba(Some(&gdk::RGBA::new(0.55, 0.55, 0.55, 1.0))));
+    let (start, end) = buffer.bounds();
+    for t in [&heading, &bold, &italic, &code, &quote, &dim] {
+        buffer.remove_tag(t, &start, &end);
+    }
+    let text = buffer.text(&start, &end, true).to_string();
+    let at = |byte: usize| buffer.iter_at_offset(text[..byte].chars().count() as i32);
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches('\n');
+        let trimmed = body.trim_start();
+        let indent = body.len() - trimmed.len();
+        if trimmed.starts_with('#') {
+            buffer.apply_tag(&heading, &at(offset), &at(offset + body.len()));
+        } else if trimmed.starts_with('>') {
+            buffer.apply_tag(&quote, &at(offset), &at(offset + body.len()));
+        } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+            buffer.apply_tag(&dim, &at(offset + indent), &at(offset + indent + 1));
+        }
+        offset += line.len();
+    }
+    let mut i = 0;
+    let bytes = text.as_bytes();
+    while i < bytes.len() {
+        let rest = &text[i..];
+        if let Some(r) = rest.strip_prefix("**")
+            && let Some(close) = r.find("**").filter(|c| !r[..*c].contains('\n') && *c > 0)
+        {
+            buffer.apply_tag(&bold, &at(i), &at(i + 2 + close + 2));
+            i += 4 + close;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix('`')
+            && let Some(close) = r.find('`').filter(|c| !r[..*c].contains('\n') && *c > 0)
+        {
+            buffer.apply_tag(&code, &at(i), &at(i + 1 + close + 1));
+            i += 2 + close;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix('*')
+            && let Some(close) = r.find('*').filter(|c| !r[..*c].contains('\n') && *c > 0)
+        {
+            buffer.apply_tag(&italic, &at(i), &at(i + 1 + close + 1));
+            i += 2 + close;
+            continue;
+        }
+        i += rest.chars().next().map_or(1, char::len_utf8);
+    }
+}
+

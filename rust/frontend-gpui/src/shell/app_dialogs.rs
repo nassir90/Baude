@@ -13,7 +13,7 @@ use client_core::{
     transcript_report,
 };
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
     Styled, Window, div, img, prelude::FluentBuilder, px,
 };
 use gpui_component::{Disableable, input::Input};
@@ -1064,7 +1064,17 @@ impl Shell {
 
     pub(super) fn open_feedback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = DRAFT.with(|d| d.borrow().clone());
-        let note = self.input("", &draft.text, window, cx);
+        // (markdown formatted as it's typed, kept as markdown: the note's box as the chat's)
+        let text = draft.text.clone();
+        let note = cx.new(|cx| {
+            let mut state = gpui_component::input::InputState::new(window, cx)
+                .code_editor("markdown")
+                .line_number(false)
+                .soft_wrap(true)
+                .searchable(false);
+            state.set_value(text, window, cx);
+            state
+        });
         self.area.feedback_note = Some(note);
         self.area.overlays.retain(|o| !matches!(o, Overlay::Feedback));
         self.area.overlays.push(Overlay::Feedback);

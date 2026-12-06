@@ -108,10 +108,11 @@ if [ "${SCENES:-}" = settings ]; then
     settings_scenes=(settings settings:subscriptions settings:dependencies settings:telemetry settings:access
                      changelog mesh feedback capture menu "bot-settings:$(id login)" "chat-access:$(id login)"
                      waiting-for)
+    [ -n "${ONLY:-}" ] && read -r -a settings_scenes <<<"$ONLY"
     for package in "" "${packages[@]}"; do
         name=default
         if [ -n "$package" ]; then name=$(basename "$package" .baudetheme); name=${name%%-*}; fi
-        for mode in light dark; do
+        for mode in ${MODES:-light dark}; do
             for scene in "${settings_scenes[@]}"; do
                 shot "$(echo "$scene" | sed 's/:/-/' | cut -c1-30)" "$name" "$mode" \
                     --session "$(id login)" --open "$scene"

@@ -58,6 +58,7 @@ impl KErr {
                 | "RuntimeError"
                 | "ValueError"
                 | "JSONDecodeError"
+                | "UnicodeDecodeError"
                 | "OSError"
                 | "FileNotFoundError"
         )
@@ -839,9 +840,11 @@ pub(crate) fn kube_run_opt(
             }
         };
         let code = p.returncode();
+        // (text=True: strict UTF-8, universal newlines; bytes that aren't UTF-8 a UnicodeDecodeError, a ValueError)
+        let decode =
+            |b: &[u8]| baude_wire::py::text(b).map_err(|e| KErr::of("UnicodeDecodeError", e));
+        let (out, err) = (decode(&p.stdout)?, decode(&p.stderr)?);
         let said = if code != 0 {
-            let err = String::from_utf8_lossy(&p.stderr).into_owned();
-            let out = String::from_utf8_lossy(&p.stdout).into_owned();
             py::strip(if err.is_empty() { &out } else { &err }).to_string()
         } else {
             String::new()
@@ -869,7 +872,7 @@ pub(crate) fn kube_run_opt(
                     .is_some_and(|c| kube_removed(Some(c), None, None));
             return Err(KErr::kube(last, said, removed));
         }
-        return Ok(String::from_utf8_lossy(&p.stdout).into_owned());
+        return Ok(out);
     }
 }
 

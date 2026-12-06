@@ -3885,7 +3885,12 @@ mod tests {
         );
         assert_eq!(
             refs[0],
-            (2, 13, 4, ("Namespace".into(), "shop".into(), Some("shop".into())))
+            (
+                2,
+                13,
+                4,
+                ("Namespace".into(), "shop".into(), Some("shop".into()))
+            )
         );
         assert_eq!(refs[1], (4, 12, 6, ("Node".into(), "node-1".into(), None)));
     }

@@ -234,7 +234,11 @@ pub fn parse(source: &str, paths: &Paths, repo: Option<&str>) -> Vec<Block> {
                 // can't be a pill yet stays the link it was, as written)
                 let link = match link {
                     Some(Link::Pr { repo, url, .. }) if !links::pillable(&repo, true) => {
-                        Some(Link::Web(url))
+                        let web = Some(Link::Web(url));
+                        for span in &mut spans[start..] {
+                            span.link = web.clone();
+                        }
+                        web
                     }
                     other => other,
                 };
@@ -550,11 +554,22 @@ mod tests {
         let md = "See [the PR](https://github.com/a/b/pull/12) and https://example.com/x. -- ok\n\n![shot](https://x/y.png)";
         let blocks = parse(md, &Paths::default(), None);
         let spans = spans_of(&blocks[0]);
-        assert!(
-            spans
-                .iter()
-                .any(|s| matches!(s.link, Some(Link::Pr { number: 12, .. })))
-        );
+        // (a pill only where its pull requests can be read: else the link as written, markdownview.pr_pill)
+        if links::pillable("a/b", true) {
+            assert!(
+                spans
+                    .iter()
+                    .any(|s| matches!(s.link, Some(Link::Pr { number: 12, .. })))
+            );
+        } else {
+            assert!(spans.iter().any(|s| s.text == "the PR"
+                && matches!(&s.link, Some(Link::Web(u)) if u.ends_with("/pull/12"))));
+            assert!(
+                !spans
+                    .iter()
+                    .any(|s| matches!(s.link, Some(Link::Pr { .. })))
+            );
+        }
         assert!(
             spans
                 .iter()

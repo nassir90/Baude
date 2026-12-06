@@ -471,7 +471,7 @@ class Mesh:
                             kind="chat", offset=offset, title=title, notify=notify)
 
     def _answer(self, ch, where, session, wait, timeout_s, skip=0, req=None, text=None, kind="subagent", offset=0,
-                end=None, title=None, notify=False, asks=False, skip_first=None):
+                end=None, title=None, notify=False, asks=False, skip_first=None, kept=False):
         """The turn's answer, read off ch (attached, live; closed by the end), or as far as it got. skip: the answers
         of turns before it, to pass by; req: the input sent, its error the answer at once; text: what the turn was
         asked, what its answer comes after in the chat, past offset (its transcript's size as it was asked); end:
@@ -481,8 +481,8 @@ class Mesh:
         (its claude stopped by that restart): said so, interrupted. Cut before its claude had what it was asked:
         sent again (req, or text, from this chat). This chat's host is told what it waits on meanwhile (waiting;
         title: the chat's, for what it's held as). Not waited for (not wait), but notify: this chat's host told to
-        follow it, and send this chat its answer as a message from it once there's one (waiting's notify); waited for
-        and notify: that host following it, which keeps its wait itself. asks: a permission or a question it waits on
+        follow it, and send this chat its answer as a message from it once there's one (waiting's notify); kept: this
+        chat's host following it for that, which keeps its wait itself. asks: a permission or a question it waits on
         its user for, at the turn followed, ends it too (asking: the tool's name). skip_first: the turns before it as
         it was sent (skip's), for the first look at a chat that doesn't show it yet: its turn going on is its own, not
         another's, if it was idle as it was sent."""
@@ -498,7 +498,7 @@ class Mesh:
             return sent()
         if end is None:
             end = time.monotonic() + max(5, min(int(timeout_s or WAIT_S), WAIT_MAX_S))
-        said, told = [], wait and not notify and self.waiting(host, session, kind, text, offset, end, title=title)
+        said, told = [], wait and not kept and self.waiting(host, session, kind, text, offset, end, title=title)
         again = req  # (sent again as it was; else what it was asked, from this chat)
         try:
             while True:
@@ -622,8 +622,8 @@ class Mesh:
                                "since."}
         return {**self._answer(None, where, wait["session"], True, left, text=wait.get("text"), kind=wait.get("kind"),
                                offset=int(wait.get("offset") or 0), end=time.monotonic() + left,
-                               title=wait.get("title"), notify=bool(wait.get("notify")), asks=asks,
-                               skip_first=wait.get("skip")), **named}
+                               title=wait.get("title"), asks=asks,
+                               skip_first=wait.get("skip"), kept=bool(wait.get("notify"))), **named}
 
     def start_session(self, a):
         """A chat started on a host with the task, attached to as it starts (nothing it says missed), its answer

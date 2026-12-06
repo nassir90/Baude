@@ -10,6 +10,7 @@
     "lost": "Lost the connection to its host before it answered.",
     "nothing": "It answered with nothing.",
     "permission": "It's waiting for its user to allow {$tool}.",
-    "question": "It's waiting for its user to answer its question."
+    "question": "It's waiting for its user to answer its question.",
+    "waiting": "It's waiting for its user to allow something or answer a question."
   }
 }

@@ -52,7 +52,7 @@ def give(server, s):
     except Exception as e:  # noqa: BLE001 (Elsewhere, or its agent not started: again)
         if not r.get("retry"):
             server.log(f"{s.id}: a message from {wire.sender_name(r.get('sender') or {})} not taken yet: {e}")
-        r["retry"] = time.time() + AGAIN_S
+        r["retry"], r["id"] = time.time() + AGAIN_S, str(uuid.uuid4())  # (its uuid taken already: another)
         return
     s.meta["reports"] = [x for x in s.meta.get("reports") or [] if x.get("id") != r["id"]] or None
     server.save(s)

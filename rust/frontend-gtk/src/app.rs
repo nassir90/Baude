@@ -227,6 +227,8 @@ pub struct Shell {
     pub panel: SidePanel,
     panel_btn: gtk::ToggleButton,
     toasts: adw::ToastOverlay,
+    /// A scene's --do's still to be done (its snapshot waits).
+    scene_busy: Cell<bool>,
 }
 
 impl Shell {
@@ -455,6 +457,7 @@ impl Shell {
             panel,
             panel_btn: panel_btn.clone(),
             toasts,
+            scene_busy: Cell::new(false),
         });
         let owner = RefCell::new(Some(Rc::clone(&shell)));
         shell.window.connect_close_request(move |_| {
@@ -471,8 +474,22 @@ impl Shell {
         if let Some(page) = launch.page.as_deref() {
             shell.open_page(page);
         }
-        for what in &launch.dos {
-            shell.scene_do(what);
+        // (a scene's --do's, a second or so apart once the window's up; its snapshot waits for them)
+        if !launch.dos.is_empty() {
+            shell.scene_busy.set(true);
+            let dos = launch.dos.clone();
+            let weak = Rc::downgrade(&shell);
+            glib::spawn_future_local(async move {
+                for what in dos {
+                    glib::timeout_future(Duration::from_millis(1200)).await;
+                    let Some(shell) = weak.upgrade() else { return };
+                    shell.scene_do(&what);
+                }
+                glib::timeout_future(Duration::from_millis(4000)).await;
+                if let Some(shell) = weak.upgrade() {
+                    shell.scene_busy.set(false);
+                }
+            });
         }
         // (Ctrl+M, Ctrl+/: before a box takes them, Ctrl+/ being a text view's Select All)
         let meta_keys = gtk::EventControllerKey::new();
@@ -1597,7 +1614,7 @@ impl Shell {
             }
             let settled = quiet_since.is_some_and(|at| at.elapsed() > Duration::from_millis(1500));
             if start.elapsed() < Duration::from_secs(30)
-                && (!shell.window.is_mapped() || waiting_for_chat || !settled || revision == 0)
+                && (!shell.window.is_mapped() || waiting_for_chat || !settled || revision == 0 || shell.scene_busy.get())
             {
                 return glib::ControlFlow::Continue;
             }

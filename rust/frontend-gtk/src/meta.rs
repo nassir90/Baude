@@ -1381,17 +1381,57 @@ impl MetaPage {
         }
     }
 
-    /// A scene's --do for Meta: busy (the dots), form:<name> (one brought up), type:<text> (in the box).
+    /// A scene's --do for Meta: type:TEXT (in the box), busy[:TEXT] (asked, Meta at work: the dots, Meta shell's
+    /// bar), reply:TEXT (Meta answered), form:NAME (a form brought up), act:GROUP (Meta made a group), send:TEXT (sent
+    /// to Meta's session, the fake claude).
     pub fn scene_do(&self, shell: &Rc<Shell>, what: &str) {
         let Some(core) = self.core() else { return };
-        if let Some(text) = what.strip_prefix("type:") {
-            self.input.buffer().set_text(text);
-        } else if what == "busy" {
-            self.busy.set(true);
-            self.dots.set_visible(true);
-            shell.meta_shell.busy(shell, true);
-        } else if let Some(name) = what.strip_prefix("form:") {
-            forms::scene_form(&mut core.borrow_mut(), name, "Here's the form.");
+        let (name, value) = what.split_once(':').unwrap_or((what, ""));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        let idle = |shell: &Rc<Shell>| {
+            shell.meta.busy.set(false);
+            shell.meta.dots.set_visible(false);
+            shell.meta_shell.busy(shell, false);
+        };
+        match name {
+            "type" => self.input.buffer().set_text(value),
+            "busy" => {
+                if !value.is_empty() {
+                    core.borrow_mut().store.messages.push(json!({"role": "user", "text": value, "t": now}));
+                    core.borrow_mut().push_effect(Effect::Redraw);
+                }
+                self.busy.set(true);
+                self.dots.set_visible(true);
+                shell.meta_shell.busy(shell, true);
+            }
+            "reply" => {
+                core.borrow_mut().store.messages.push(json!({"role": "meta", "text": value, "t": now}));
+                core.borrow_mut().push_effect(Effect::Redraw);
+                pump(shell);
+                idle(shell);
+            }
+            "form" => {
+                forms::scene_form(&mut core.borrow_mut(), value, "Here's the form.");
+                pump(shell);
+                idle(shell);
+            }
+            "act" => {
+                {
+                    let mut c = core.borrow_mut();
+                    c.turn = Some(client_core::meta::core::Turn::default());
+                    let _ = tools::handle(&mut c, "make_group", &json!({"name": value}));
+                    let turn = c.turn.take().unwrap_or_default();
+                    c.store.messages.push(json!({"role": "meta", "text": format!("Made the group {value}."), "t": now, "actions": turn.actions}));
+                    c.push_effect(Effect::Redraw);
+                }
+                pump(shell);
+                idle(shell);
+            }
+            "send" => {
+                self.input.buffer().set_text(value);
+                submit(shell);
+            }
+            _ => {}
         }
         pump(shell);
     }

@@ -27,6 +27,7 @@ from gi.repository import Gdk, Gtk  # noqa: E402
 
 PRIORITY = Gtk.STYLE_PROVIDER_PRIORITY_USER + 10
 LEAF = ["note", "tag", "kraft", "ticket", "airmail", "evergreen"]
+DRESSES = ("surfaces", "cards", "address", "tabs")  # (a skin with none is of the window's chrome only: scrollbars)
 _state = {"provider": None, "pkg": None, "skin": None}
 _asks = weakref.WeakSet()  # (the Inbox's ask cards drawn: dressed again as the skin changes)
 
@@ -116,6 +117,9 @@ def apply(pkg):
     if display is None:
         return
     sk = (pkg.skin if pkg is not None else None) or None
+    scrollbars(sk)
+    if sk is not None and not any(k in sk for k in DRESSES):  # (chrome only: the sidebar, the Inbox and the shelf
+        sk = None  # left as Baude's own, its theme.css drawing them)
     _state["pkg"], _state["skin"] = (pkg, sk) if sk is not None or (pkg is not None and pkg.scene) else (None, None)
     if _state["pkg"] is None:
         if _state["provider"] is not None:
@@ -142,6 +146,21 @@ def pick(key, options):
     """One of options picked by key, the same every time and in every app (crc32, as the phone's Skin.pick): a chat's
     short card or tint by its id, an ask's card by its Bot's."""
     return options[zlib.crc32((key or "").encode()) % len(options)]
+
+
+def scrollbars(sk):
+    """skin.json's scrollbars: "classic" puts every scrollbar beside what it scrolls, always shown, as an older
+    desktop's are (GTK's gtk-overlay-scrolling off), for a theme.css to bevel; anything
+    else, GTK's own again (thin, over what they scroll, shown while the pointer moves)."""
+    settings = Gtk.Settings.get_default()
+    if settings is None:
+        return
+    classic = (sk or {}).get("scrollbars") == "classic"
+    if classic and "overlay" not in _state:
+        _state["overlay"] = settings.get_property("gtk-overlay-scrolling")
+        settings.set_property("gtk-overlay-scrolling", False)
+    elif not classic and "overlay" in _state:
+        settings.set_property("gtk-overlay-scrolling", _state.pop("overlay"))
 
 
 # ---- the sidebar

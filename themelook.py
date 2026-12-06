@@ -139,6 +139,8 @@ def _package(theme):
             _state["package"] = None
             scene_failed(theme["name"], wording.say("theme_packages.other_baude", have=str(wire.VERSION),
                                                     wants=f"format {fmt}"))
+        if _state["package"] is not None and _state["package"].give_fonts():  # (its fonts, for its theme.css to
+            _load()  # name: its CSS read again, now they're there)
     else:
         return
     import themeskin

@@ -244,6 +244,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.fast = False
         self.fast_btn = Gtk.ToggleButton(icon_name="baude-fast-symbolic", tooltip_text=wording.say("chat_header.fast_tip"),
                                          valign=Gtk.Align.CENTER, visible=False)
+        self.fast_btn.add_css_class("baude-fast")
         self.fast_btn.connect("toggled", self.on_fast_toggled)
         self.set_cwd(opts.cwd)
         self.sidebar_btn = Gtk.ToggleButton(icon_name="sidebar-show-symbolic",

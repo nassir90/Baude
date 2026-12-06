@@ -64,6 +64,17 @@
           "issue": "BaudeInternal#537"
         }
       ]
+    },
+    {
+      "said": "Notifications icon needs to be a bit more left",
+      "rule": "Every desktop app's health light (its recent-notices sign) sits close to the sidebar button, 2px from it",
+      "decided": "2026-12-06",
+      "source": [
+        {
+          "relayed_by": "Baude Another Bot",
+          "about": "the owner's notes on the window header, 2026-12-06 (the owner's own message not found by owner_said.py)"
+        }
+      ]
     }
   ]
 }

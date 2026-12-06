@@ -2230,7 +2230,17 @@ pub struct TranscriptView {
     /// Blank room left under the last row after a toggle closed near the end (set_slack): its least height.
     slack: Cell<Option<i32>>,
     holding: Cell<bool>,
+    /// What older chunks not built yet are built from (a long chat opened: its newest drawn first, the rest a chunk
+    /// a frame from the bottom up, a spinner atop what's still to come: windowview.load_history, earlier_spin_at).
+    pending: RefCell<Option<(History, Ctx)>>,
 }
+
+/// How many of a chat's last chunks are drawn at once as it opens; the rest come a frame at a time.
+const FIRST_CHUNKS: usize = 2;
+/// A chunk not built yet stands in at this height a row (it's drawn into from its bottom up).
+const ROW_GUESS: i32 = 60;
+/// Between the spinner and the top of the part in view of a chunk not built yet (SPIN_PAD).
+const SPIN_PAD: i32 = 16;
 
 #[derive(Clone, Copy)]
 enum Into {
@@ -2243,6 +2253,8 @@ struct Chunk {
     drawn: bool,
     height: i32,
     widgets: Vec<gtk::Widget>,
+    /// Not built yet: its first row's index, and the spinner standing in its place.
+    todo: Option<(usize, gtk::Spinner)>,
 }
 
 impl TranscriptView {
@@ -2259,11 +2271,16 @@ impl TranscriptView {
             read_at: Cell::new(None),
             slack: Cell::new(None),
             holding: Cell::new(false),
+            pending: RefCell::default(),
         });
         // (after each frame's layout: the view held to the row at its top, then that row noted again)
         let weak = Rc::downgrade(&view);
         root.add_tick_callback(move |_, _| {
-            let Some(view) = weak.upgrade() else { return glib::ControlFlow::Break };
+            let Some(view) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            view.build_one();
+            view.place_spin();
             view.hold_anchor();
             view.note_anchor();
             glib::ControlFlow::Continue
@@ -2327,28 +2344,49 @@ impl TranscriptView {
         for chunk in chunks.drain(first_chunk..) {
             self.root.remove(&chunk.slot);
         }
-        if let Some(chunk) = chunks.last_mut().filter(|_| keep % CHUNK != 0 || keep == 0) {
-            let _ = chunk;
-        }
-        // (the chunk keep falls in drawn again from its start)
+        // (the chunk keep falls in drawn again from its start; of a long chat opened, only its last few at once)
         let start = first_chunk * CHUNK;
-        for (n, part) in rows[start..].chunks(CHUNK).enumerate() {
+        let parts: Vec<_> = rows[start..].chunks(CHUNK).collect();
+        let later = if first_chunk == 0 {
+            parts.len().saturating_sub(FIRST_CHUNKS)
+        } else {
+            0
+        };
+        for (n, part) in parts.iter().enumerate() {
             let slot = column(10);
             let mut widgets = Vec::new();
-            for r in part {
-                let w = row(history, r, ctx);
-                slot.append(&w);
-                widgets.push(w);
+            let mut todo = None;
+            if n < later {
+                let spin = gtk::Spinner::builder()
+                    .spinning(true)
+                    .halign(gtk::Align::Center)
+                    .valign(gtk::Align::Start)
+                    .margin_top(SPIN_PAD)
+                    .width_request(16)
+                    .height_request(16)
+                    .build();
+                slot.append(&spin);
+                slot.set_height_request(part.len() as i32 * ROW_GUESS);
+                todo = Some((start + n * CHUNK, spin));
+            } else {
+                for r in *part {
+                    let w = row(history, r, ctx);
+                    slot.append(&w);
+                    widgets.push(w);
+                }
             }
-            let _ = n;
             self.root.append(&slot);
             chunks.push(Chunk {
                 slot,
-                drawn: true,
+                drawn: todo.is_none(),
                 height: 0,
                 widgets,
+                todo,
             });
         }
+        let waiting = chunks.iter().any(|c| c.todo.is_some());
+        self.pending
+            .replace(waiting.then(|| (history.clone(), ctx.clone())));
         *shown = now;
         drop(chunks);
         drop(shown);
@@ -2358,14 +2396,69 @@ impl TranscriptView {
         });
     }
 
+    /// The lowest chunk not built yet built (a frame's worth: one), its stand-in's spinner gone.
+    fn build_one(&self) {
+        let pending = self.pending.borrow();
+        let Some((history, ctx)) = pending.as_ref() else {
+            return;
+        };
+        let rows = history.rows();
+        let mut chunks = self.chunks.borrow_mut();
+        let Some(chunk) = chunks.iter_mut().rev().find(|c| c.todo.is_some()) else {
+            drop(chunks);
+            drop(pending);
+            self.pending.replace(None);
+            return;
+        };
+        let (first, spin) = chunk.todo.take().unwrap();
+        chunk.slot.remove(&spin);
+        chunk.slot.set_height_request(-1);
+        for r in rows.iter().skip(first).take(CHUNK) {
+            let w = row(history, r, ctx);
+            chunk.slot.append(&w);
+            chunk.widgets.push(w);
+        }
+        chunk.drawn = true;
+    }
+
+    /// The spinner of what's still to come shown at the top of the part of it in view, the rest hidden.
+    fn place_spin(&self) {
+        let Some((top, _)) = self.view_top() else {
+            return;
+        };
+        let mut placed = false;
+        for chunk in self.chunks.borrow().iter() {
+            let Some((_, spin)) = &chunk.todo else {
+                continue;
+            };
+            let Some(b) = chunk.slot.compute_bounds(&self.root) else {
+                continue;
+            };
+            let into = (top - b.y()).max(0.0) as i32;
+            let shown = !placed && (into as f32) < b.height() - (SPIN_PAD + 16) as f32;
+            placed |= shown;
+            spin.set_visible(shown);
+            if shown && spin.margin_top() != into + SPIN_PAD {
+                spin.set_margin_top(into + SPIN_PAD);
+            }
+        }
+    }
+
     /// The view's top, in the chat box's coordinates, and the page's height.
     fn view_top(&self) -> Option<(f32, f32)> {
-        let p = self.root.compute_point(&self.scroller, &gtk::graphene::Point::zero())?;
+        let p = self
+            .root
+            .compute_point(&self.scroller, &gtk::graphene::Point::zero())?;
         Some((-p.y(), self.scroller.height() as f32))
     }
 
     fn rows_drawn(&self) -> Vec<gtk::Widget> {
-        self.chunks.borrow().iter().filter(|c| c.drawn).flat_map(|c| c.widgets.clone()).collect()
+        self.chunks
+            .borrow()
+            .iter()
+            .filter(|c| c.drawn)
+            .flat_map(|c| c.widgets.clone())
+            .collect()
     }
 
     fn note_anchor(&self) {
@@ -2373,7 +2466,9 @@ impl TranscriptView {
             self.anchor.replace(None);
             return;
         }
-        let Some((top, page)) = self.view_top() else { return };
+        let Some((top, page)) = self.view_top() else {
+            return;
+        };
         let found = self.rows_drawn().into_iter().find_map(|w| {
             let b = w.compute_bounds(&self.root)?;
             (b.y() + b.height() > top + 1.0).then_some((w, b))
@@ -2382,7 +2477,11 @@ impl TranscriptView {
             let into = if b.height() > page && page > 0.0 {
                 Into::Pixels(top - b.y())
             } else {
-                Into::Fraction(if b.height() > 0.0 { (top - b.y()) / b.height() } else { 0.0 })
+                Into::Fraction(if b.height() > 0.0 {
+                    (top - b.y()) / b.height()
+                } else {
+                    0.0
+                })
             };
             (w, b.y(), self.root.width(), into)
         }));
@@ -2391,22 +2490,33 @@ impl TranscriptView {
     /// The view moved by as much as the row noted at its top has: reflowed to a new width, as far into it as it was
     /// (#559); else by how much it moved (what's above grew or shrank).
     fn hold_anchor(&self) {
-        let Some((row, y, width, into)) = self.anchor.borrow().clone() else { return };
+        let Some((row, y, width, into)) = self.anchor.borrow().clone() else {
+            return;
+        };
         if self.stick.get() || !row.is_ancestor(&self.root) {
             return;
         }
-        let Some(b) = row.compute_bounds(&self.root) else { return };
-        let Some((top, _)) = self.view_top() else { return };
+        let Some(b) = row.compute_bounds(&self.root) else {
+            return;
+        };
+        let Some((top, _)) = self.view_top() else {
+            return;
+        };
         let adj = self.scroller.vadjustment();
         let now = self.root.width();
         let shift = if width != now {
-            if self.read_at.get().is_some_and(|t| t.elapsed().as_secs_f32() < 0.5) {
+            if self
+                .read_at
+                .get()
+                .is_some_and(|t| t.elapsed().as_secs_f32() < 0.5)
+            {
                 return;
             }
-            let want = b.y() + match into {
-                Into::Fraction(f) => f * b.height(),
-                Into::Pixels(px) => px.min(b.height()),
-            };
+            let want = b.y()
+                + match into {
+                    Into::Fraction(f) => f * b.height(),
+                    Into::Pixels(px) => px.min(b.height()),
+                };
             want - top
         } else {
             b.y() - y
@@ -2447,7 +2557,7 @@ impl TranscriptView {
         let reach = if self.moving.get() { 3.0 } else { 20.0 } * page;
         let (top, bottom) = (adj.value() - reach, adj.value() + page + reach);
         let mut chunks = self.chunks.borrow_mut();
-        for chunk in chunks.iter_mut() {
+        for chunk in chunks.iter_mut().filter(|c| c.todo.is_none()) {
             let Some(bounds) = chunk.slot.compute_bounds(&self.root) else {
                 continue;
             };

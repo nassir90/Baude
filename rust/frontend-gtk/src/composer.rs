@@ -113,33 +113,7 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Scrollable;
 }
 
-/// What the box holds besides its text.
-#[derive(Default)]
-pub struct BoxState {
-    pub atts: Vec<Attachment>,
-    pub queue: Queue,
-    pub commands: Vec<Command>,
-    /// The @ list's catalogue for the chat's folder, as its host gave it.
-    pub space: Option<Space>,
-    /// Where a / was just typed (the / list opens only on one typed, not one moved onto).
-    pub slash_typed: Option<usize>,
-    /// The / or @ word the caret's in, as the open list has it: (its start, its query).
-    pub slash_word: Option<(usize, String)>,
-    pub ref_word: Option<(usize, String)>,
-    /// Where an @ that starts a search was typed.
-    pub ref_at: Option<usize>,
-    /// The @ list's selection moved by hand (Enter picks then, not just on an exact match).
-    pub ref_moved: bool,
-    /// What wrap_selection just formatted (Left/Right leave its marks).
-    pub wrapped: Option<(usize, usize)>,
-    pub busy: bool,
-    /// What keeps what's written from being sent (Composer.gate).
-    pub gates: BTreeSet<&'static str>,
-    /// The send that just emptied the box (enter_id): its draft's save empties its host's.
-    pub send_id: Option<String>,
-    pub caret_was: Option<usize>,
-    pub cursor_line: Option<usize>,
-}
+pub use client_core::composer::boxed::{BoxState, QueueAct};
 
 /// The box, its strip of attachments over its text, its buttons; the queue under the conversation; the line saying
 /// the context's full.
@@ -386,16 +360,8 @@ impl Composer {
 
     /// A reason what's written can't be sent now, on or off (Composer.gate).
     pub fn gate(&self, name: &'static str, on: bool) {
-        {
-            let mut state = self.state.borrow_mut();
-            if on {
-                state.gates.insert(name);
-            } else {
-                state.gates.remove(name);
-            }
-        }
-        let st = self.state.borrow();
-        self.send.set_sensitive(st.busy || st.gates.is_empty());
+        self.state.borrow_mut().gate(name, on);
+        self.send.set_sensitive(self.state.borrow().can_press());
     }
 
     /// The markdown drawn as typed (ComposerMarkdown): styled on every change and as the caret changes lines, its
@@ -712,14 +678,6 @@ impl Composer {
             self.queue_box.append(&queued_turn(&turn, ctx, on.clone()));
         }
     }
-}
-
-/// What a queued message's buttons do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QueueAct {
-    Drop,
-    SendNow,
-    Edit,
 }
 
 /// One queued message's row (chatparts.QueuedTurn).

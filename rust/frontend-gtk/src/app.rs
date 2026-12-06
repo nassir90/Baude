@@ -1268,31 +1268,18 @@ impl Shell {
     }
 
     fn draft_key(item: Option<&HostItem>) -> String {
-        item.map_or_else(String::new, |item| format!("{}/{}", item.host, item.id))
+        client_core::composer::boxed::draft_key(item.map(|i| (i.host.as_str(), i.id.as_str())))
     }
 
     /// The open chat's draft kept as it's left (WindowDrafts.keep_draft): its text, caret, attachments, queue.
     fn save_draft(&self) {
         let item = self.view.borrow().selected_chat.clone();
         let composer = &self.chat.composer;
-        let (epoch, base) = composer.draft.borrow().typed_from();
-        let dirty = composer.draft.borrow().dirty();
-        composer.draft.borrow_mut().stop_all();
-        let (atts, queue, upto) = {
-            let mut st = composer.state.borrow_mut();
-            let q = std::mem::take(&mut st.queue);
-            (std::mem::take(&mut st.atts), q.turns, q.upto)
-        };
-        let kept = client_core::composer::Kept {
-            text: composer.text(),
-            caret: Some(composer.selection()),
-            atts,
-            dirty,
-            epoch,
-            base,
-            queue,
-            upto,
-        };
+        let kept = composer.state.borrow_mut().keep(
+            &mut composer.draft.borrow_mut(),
+            composer.text(),
+            composer.selection(),
+        );
         let mut drafts = self.drafts.borrow_mut();
         let key = Self::draft_key(item.as_ref());
         drafts.forget(&key);
@@ -1306,12 +1293,7 @@ impl Shell {
         let kept = self.drafts.borrow().get(&key).cloned().unwrap_or_default();
         let composer = &self.chat.composer;
         composer.put(&kept.text, kept.caret);
-        {
-            let mut st = composer.state.borrow_mut();
-            st.atts = kept.atts.clone();
-            st.queue.turns = kept.queue.clone();
-            st.queue.upto = kept.upto.clone();
-        }
+        composer.state.borrow_mut().load(&kept);
         composer.draw_attachments();
         self.draw_queue();
         composer.set_client(item.and_then(|item| self.network.client(&item.host)));
@@ -1381,48 +1363,26 @@ impl Shell {
     }
 
     fn queue_act(self: &Rc<Self>, id: &str, act: crate::composer::QueueAct) {
-        use crate::composer::QueueAct;
         let composer = Rc::clone(&self.chat.composer);
-        let Some(item) = self.view.borrow().selected_chat.clone() else {
-            let _ = composer.state.borrow_mut().queue.drop(&[id.to_owned()]);
-            self.draw_queue();
-            return;
-        };
-        match act {
-            QueueAct::Drop => {
-                let op = composer.state.borrow_mut().queue.drop(&[id.to_owned()]);
-                if let Some(op) = op {
-                    composer.queue_op(&item.id, op, |_| {});
-                }
-            }
-            QueueAct::Edit => {
-                let turn = composer.state.borrow_mut().queue.take(id);
-                if let Some(turn) = turn {
-                    if turn.hosted != client_core::composer::queue::Hosted::No {
-                        composer.queue_op(&item.id, serde_json::json!({"drop": [turn.id]}), |_| {});
-                    }
-                    let (text, caret) =
-                        client_core::composer::queue::put_ahead(&turn.text, &composer.text());
-                    composer.put(&text, Some((caret, caret)));
-                    composer.add_attachments(turn.atts);
-                    composer.typed();
-                }
-            }
-            QueueAct::SendNow => {
-                // (this one and those ahead of it sent now: the turn interrupted, they go as one message)
-                let turns = composer.state.borrow_mut().queue.take_through(id);
-                let ids: Vec<String> = turns
-                    .iter()
-                    .filter(|t| t.hosted != client_core::composer::queue::Hosted::No)
-                    .map(|t| t.id.clone())
-                    .collect();
-                if !ids.is_empty() {
-                    composer.queue_op(&item.id, serde_json::json!({"drop": ids}), |_| {});
-                }
-                self.control(ChatSetting::Interrupt);
-                let (text, atts, said) = client_core::composer::queue::joined(&turns);
-                self.send_to(&item, text, atts, said);
-            }
+        let item = self.view.borrow().selected_chat.clone();
+        let text = composer.text();
+        let did = composer
+            .state
+            .borrow_mut()
+            .queue_act(id, act, &text, item.is_some());
+        if let (Some(op), Some(item)) = (did.op, &item) {
+            composer.queue_op(&item.id, op, |_| {});
+        }
+        if let Some((text, caret, atts)) = did.put {
+            composer.put(&text, Some((caret, caret)));
+            composer.add_attachments(atts);
+            composer.typed();
+        }
+        if did.interrupt {
+            self.control(ChatSetting::Interrupt);
+        }
+        if let (Some((text, atts, said)), Some(item)) = (did.send, &item) {
+            self.send_to(item, text, atts, said);
         }
         self.draw_queue();
     }

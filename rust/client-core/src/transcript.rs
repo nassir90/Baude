@@ -714,6 +714,21 @@ fn content_pictures(content: &Value) -> Vec<Attachment> {
     out
 }
 
+/// What's said as a viewed chat is taken up again by your first message (windowremote.begin_resume): its claude gone
+/// meanwhile, why it was (said even if it's running again); else "— Resumed —" only where its agent's started again
+/// (the host lists it stopped), a history having been shown. None: nothing (one still running is attached to).
+pub fn resume_note(
+    reason: Option<&str>,
+    history_shown: bool,
+    agent_running: bool,
+) -> Option<String> {
+    match reason {
+        Some(reason) => Some(say("chat_notes.resumed_from", &[("reason", reason.into())])),
+        None if history_shown && !agent_running => Some(say("chat_notes.resumed", &[])),
+        None => None,
+    }
+}
+
 /// The parts of a user message the person wrote (transcripts._prompt_texts).
 fn prompt_texts(content: &Value) -> Vec<String> {
     let texts: Vec<String> = match content {
@@ -848,6 +863,19 @@ impl History {
                 self.tools.remove(&call.id);
             }
         }
+    }
+
+    /// A quiet line the app says of what it did (a resume, a folder change, a failed attach), after what's been read
+    /// and before the message streaming in.
+    pub fn app_note(&mut self, text: String) {
+        let streamed = std::mem::take(&mut self.streamed);
+        self.unstream(streamed);
+        self.note(text, None);
+        let before = self.items.len();
+        for block in self.stream.clone() {
+            self.block(&block, false, None);
+        }
+        self.streamed = self.items.len() - before;
     }
 
     /// Calls still running and tasks never heard to end: interrupted (a saved chat, or its turn ended).
@@ -2004,6 +2032,23 @@ fn inputs_match(call: &Value, asked: &Value) -> bool {
 #[cfg(test)]
 mod asks_tests {
     use super::*;
+
+    #[test]
+    fn resumes_are_said_as_python_says_them() {
+        assert_eq!(
+            resume_note(Some("network error"), false, true).as_deref(),
+            Some("— Resumed from network error —")
+        );
+        assert_eq!(
+            resume_note(None, true, false).as_deref(),
+            Some("— Resumed —")
+        );
+        assert_eq!(resume_note(None, true, true), None);
+        assert_eq!(resume_note(None, false, false), None);
+        let mut h = History::default();
+        h.app_note("— Resumed —".into());
+        assert!(matches!(&h.items[..], [Item::Note { text, .. }] if text == "— Resumed —"));
+    }
 
     #[test]
     fn asks_land_on_their_calls() {

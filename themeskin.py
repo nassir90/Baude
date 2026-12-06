@@ -361,31 +361,55 @@ def dress_shelf(switcher):
     stack = switcher.get_stack()
     if stack is None:
         return
+    pages = stack.get_pages()
     if not getattr(switcher, "shelf_watched", False):  # (pages added later: their presents too)
         switcher.shelf_watched = True
-        stack.get_pages().connect("items-changed", lambda *_: dress_shelf(switcher))
-    if not on:
+        switcher.shelf_pages = set()
+        pages.connect("items-changed", lambda *_: dress_shelf(switcher))
+    for i in range(pages.get_n_items()):  # (a page hidden or shown: the presents follow the pages shown)
+        page = pages.get_item(i)
+        if page not in switcher.shelf_pages:
+            switcher.shelf_pages.add(page)
+            page.connect("notify::visible", lambda *_: dress_shelf(switcher))
+    mine = getattr(switcher, "shelf_class", None)
+    if mine is None:  # (each switcher its own rules: two windows' panels can show different pages)
+        mine = switcher.shelf_class = f"skin-shelf-{id(switcher)}"
+        switcher.add_css_class(mine)
+        switcher.connect("unrealize", lambda *_: _drop_shelf(mine))  # (its window closed: its rules go too;
+        switcher.connect("realize", lambda *_: dress_shelf(switcher))  # back if it's shown again)
+    rules = []
+    if on:
+        import themeshelf
+        pkg, shelf = _state["pkg"], sk.get("shelf") or {}
+        presents = [pkg.file(p) for p in shelf.get("presents") or []]
+        faces = shelf.get("faces") or []
+        ink = _rgb_tuple(shelf.get("tagInk"), (0.64, 0.08, 0.11, 1))[:3]
+        where = os.path.join(pkg.dir, ".desktop")
+        # the pages shown, in order: a hidden page has no button, and nth-child counts only the buttons shown
+        shown = [p for p in (pages.get_item(i) for i in range(pages.get_n_items())) if p.get_visible()]
+        for n, page in enumerate(shown):
+            k = n % len(presents)
+            if not presents[k]:
+                continue
+            icon = page.get_icon_name() or ""
+            out = os.path.join(where, f"present-{k}-{icon or 'none'}.png")
+            pic = themeshelf.picture(presents[k], faces[k] if k < len(faces) else None, icon, ink, out,
+                                     switcher.get_display()) or presents[k]
+            rules.append(f"viewswitcher.skin-shelf.{mine} > button:nth-child({n + 1}) {{ background-image: {_url(pic)}; }}")
+    sheets = _state.setdefault("shelf_rules", {})
+    if not rules and mine not in sheets:
         return
-    import themeshelf
-    pkg, shelf = _state["pkg"], sk.get("shelf") or {}
-    presents = [pkg.file(p) for p in shelf.get("presents") or []]
-    faces = shelf.get("faces") or []
-    ink = _rgb_tuple(shelf.get("tagInk"), (0.64, 0.08, 0.11, 1))[:3]
-    where = os.path.join(pkg.dir, ".desktop")
-    rules, pages = [], stack.get_pages()
-    for i in range(pages.get_n_items()):
-        k = i % len(presents)
-        if not presents[k]:
-            continue
-        icon = pages.get_item(i).get_icon_name() or ""
-        out = os.path.join(where, f"present-{k}-{icon or 'none'}.png")
-        pic = themeshelf.picture(presents[k], faces[k] if k < len(faces) else None, icon, ink, out,
-                                 switcher.get_display()) or presents[k]
-        rules.append(f"viewswitcher.skin-shelf > button:nth-child({i + 1}) {{ background-image: {_url(pic)}; }}")
+    sheets[mine] = "\n".join(rules)
     if _state.get("shelf") is None:
         _state["shelf"] = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_display(switcher.get_display(), _state["shelf"], PRIORITY + 1)
-    _state["shelf"].load_from_string("\n".join(rules))
+    _state["shelf"].load_from_string("\n".join(v for v in sheets.values() if v))
+
+
+def _drop_shelf(mine):
+    sheets = _state.get("shelf_rules") or {}
+    if sheets.pop(mine, None) is not None and _state.get("shelf") is not None:
+        _state["shelf"].load_from_string("\n".join(v for v in sheets.values() if v))
 
 
 # ---- pictures, drawn once into the package's cache folder

@@ -22,6 +22,7 @@ pub mod notify;
 pub mod session_menu;
 pub mod shortcuts;
 pub mod state;
+pub mod status;
 pub mod tabs;
 pub mod tiles;
 pub mod transcript;

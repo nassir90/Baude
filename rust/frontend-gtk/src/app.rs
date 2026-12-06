@@ -1043,95 +1043,13 @@ impl Shell {
     }
 
     fn refresh_status(self: &Rc<Self>) {
-        use client_core::model_menus::{self as mm, Dots, Meter};
+        use client_core::model_menus::Dots;
         let item = self.view.borrow().selected_chat.clone();
         let host = self.selection_host();
         let cwd = self.cwd.borrow().to_string_lossy().into_owned();
         let asked = item
             .as_ref()
             .and_then(|item| self.asked.borrow().get(item).cloned());
-        let (chat, name, home, mine, address, usage, ended, window) = self.network.read(|app| {
-            let chat = item.as_ref().and_then(|item| app.session(item)).cloned();
-            let said = asked
-                .zip(item.as_ref())
-                .map(|(asked, item)| asked.read(app, item));
-            let remote = host.as_ref().and_then(|host| app.hosts.remotes.get(host));
-            let ended = item
-                .as_ref()
-                .and_then(|item| serde_json::to_value(remote?.turn_ended.get(&item.id)?).ok());
-            let usage = said
-                .as_ref()
-                .and_then(|said| said.usage.clone())
-                .or_else(|| {
-                    chat.as_ref()
-                        .and_then(|c| serde_json::to_value(c.context.clone().flatten()?).ok())
-                });
-            // (the window its model has before its session says: as its provider lists it, else as its last session said)
-            let model = chat
-                .as_ref()
-                .and_then(|c| c.model.clone().flatten())
-                .unwrap_or_else(|| "default".into());
-            let window = host
-                .as_deref()
-                .map(|host| client_core::model_menus::HostModels::read(app, host))
-                .and_then(|m| {
-                    m.host_models
-                        .iter()
-                        .find(|x| x["value"] == model.as_str())?["window"]
-                        .as_u64()
-                })
-                .or_else(|| self.windows.borrow().get(&model).copied());
-            if let Some(max) = usage
-                .as_ref()
-                .and_then(|u| u["maxTokens"].as_u64())
-                .filter(|m| *m > 0)
-            {
-                self.windows.borrow_mut().insert(model.clone(), max);
-            }
-            (
-                chat,
-                remote.map(|remote| remote.label().unwrap_or(&remote.key).to_owned()),
-                remote.and_then(|remote| remote.info.as_ref()?.home.clone()),
-                remote.is_some_and(|remote| remote.mine()),
-                remote.and_then(|remote| remote.through().map(str::to_owned)),
-                usage,
-                ended,
-                window,
-            )
-        });
-        let busy = chat.as_ref().is_some_and(busy);
-        let asking = chat
-            .as_ref()
-            .is_some_and(|c| c.state == Some(client_core::wire::types::SessionState::Waiting));
-        let running: Vec<(bool, String)> = chat
-            .as_ref()
-            .map(|c| {
-                let value = serde_json::to_value(c).unwrap_or_default();
-                let mut out: Vec<(bool, String)> = value["running_tasks"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|t| t.as_str())
-                    .map(|id| {
-                        let task = self.history.borrow().1.tasks.get(id).map(|t| {
-                            (
-                                t.task_type.as_deref() == Some("local_agent"),
-                                t.description.clone().unwrap_or_else(|| id.to_owned()),
-                            )
-                        });
-                        task.unwrap_or((false, id.to_owned()))
-                    })
-                    .collect();
-                for command in value["commands"].as_array().into_iter().flatten() {
-                    let what = command["what"]
-                        .as_str()
-                        .or(command["command"].as_str())
-                        .unwrap_or("");
-                    out.push((false, what.to_owned()));
-                }
-                out
-            })
-            .unwrap_or_default();
         if self.heard.get().is_none() || self.changed("heard", self.history.borrow().1.items.len())
         {
             self.heard.set(Some(std::time::Instant::now()));
@@ -1140,39 +1058,23 @@ impl Shell {
             .heard
             .get()
             .map_or(f64::MAX, |at| at.elapsed().as_secs_f64());
-        let path = chat
-            .as_ref()
-            .and_then(|chat| chat.cwd.clone().flatten())
-            .unwrap_or(cwd);
-        let model = chat.as_ref().and_then(|c| c.model.clone().flatten());
-        let cost = self.history.borrow().1.cost.unwrap_or(0.0);
-        let extra = ended
-            .as_ref()
-            .map(|e| &e["result"])
-            .filter(|r| r.is_object() && r.get("usage").is_some())
-            .map(mm::last_turn)
-            .unwrap_or_default();
-        let account = chat
-            .as_ref()
-            .and_then(|c| serde_json::to_value(c.account.clone().flatten()?).ok())
-            .and_then(|a| a["name"].as_str().map(str::to_owned));
-        let input = crate::composer::StatusInput {
-            dots: mm::dots(busy, asking, since, !running.is_empty()),
-            host: if mine || name.is_none() {
-                say("senders.local", &[])
-            } else {
-                name.unwrap_or_default()
-            },
-            host_tip: mm::host_tip(
-                (!mine).then_some(address.as_deref()).flatten(),
-                account.as_deref(),
-            ),
-            folder: desktop::pretty_path(&path, home.as_deref()),
-            extra,
-            tasks: mm::tasks(&running),
-            cost: mm::cost(cost, model.as_deref()),
-            meter: Meter::new(usage.as_ref(), window, false),
-        };
+        let (input, busy) = self.network.read(|app| {
+            let usage = asked
+                .zip(item.as_ref())
+                .and_then(|(asked, item)| asked.read(app, item).usage);
+            client_core::status::read(
+                app,
+                client_core::status::Facts {
+                    item: item.as_ref(),
+                    host: host.as_deref(),
+                    usage,
+                    history: &self.history.borrow().1,
+                    windows: &mut self.windows.borrow_mut(),
+                    since,
+                    cwd: &cwd,
+                },
+            )
+        });
         if self.was_busy.replace(busy) && !busy {
             self.ask_usage(); // (a turn's over: what it's used now, windowproc.refresh_context)
             if let Some(value) = self.pending_model.borrow_mut().take() {
@@ -2086,12 +1988,7 @@ impl Shell {
 
 /// A DropDown over labels, as pickers.ChoiceDropDown: its list centred under it.
 
-fn busy(chat: &Session) -> bool {
-    matches!(
-        chat.state,
-        Some(SessionState::Working | SessionState::Waiting)
-    )
-}
+use client_core::status::busy;
 
 /// The chat's column: its conversation in a clamp, its box, its status line (ChatView.build).
 fn chat_pane() -> ChatPane {

@@ -141,6 +141,7 @@ pub struct ChatPane {
     pub context_bar: gtk::LevelBar,
     /// The count drawn in the bar ("24k / 200k"), chatparts.ContextMeter's.
     pub context_count: gtk::Label,
+    pub clamp: adw::Clamp,
     /// Kept at the end as what's drawn grows (opened at its end, or followed there), till it's scrolled up.
     pub stick: Rc<Cell<bool>>,
     pub dots: gtk::Label,
@@ -352,12 +353,17 @@ impl Shell {
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&outer));
         window.set_content(Some(&toolbar));
+        // (the panel the width it was dragged to, else about a third of the window: windowdrafts.place_split)
         let place_split = {
             let split = split.clone();
+            let network = network.clone();
             move || {
                 let width = split.width();
                 if width > 0 {
-                    split.set_position(width - 310.max(width / 4));
+                    let dragged = network.read(|app| app.settings.0.get("panel_width").and_then(Value::as_i64));
+                    let want = dragged.map_or_else(|| ((width as f64 * 0.36) as i32).clamp(320, 460), |w| w as i32);
+                    let chat = split.start_child().map_or(0, |child| child.measure(gtk::Orientation::Horizontal, -1).0);
+                    split.set_position(width - want.min(width - chat).max(320));
                 }
             }
         };
@@ -545,6 +551,7 @@ impl Shell {
 
     fn refresh_parts(self: &Rc<Self>) {
         self.open_initial();
+        self.refresh_width();
         self.refresh_health();
         self.refresh_header();
         self.sidebar.refresh(self);
@@ -579,6 +586,17 @@ impl Shell {
                 .find(|remote| remote.mine())
                 .map(|remote| remote.key.clone())
         })
+    }
+
+    /// The chat's column as Full-width text says (windowview.apply_full_width): a clamp at gap.chat-max, or none.
+    fn refresh_width(&self) {
+        let full = self.network.read(|app| app.settings.full_width());
+        if !self.changed("width", full) {
+            return;
+        }
+        let (most, tighten) = if full { (100_000, 100_000) } else { (px("gap.chat-max"), px("gap.chat-tighten")) };
+        self.chat.clamp.set_maximum_size(most);
+        self.chat.clamp.set_tightening_threshold(tighten);
     }
 
     pub fn is_here(&self, host: &str) -> bool {
@@ -1277,7 +1295,11 @@ fn chat_pane() -> ChatPane {
         .margin_end(px("gap.chat-h"))
         .css_classes(["zoomable"])
         .build();
-    let clamp = adw::Clamp::builder().child(&transcript).maximum_size(860).tightening_threshold(600).build();
+    let clamp = adw::Clamp::builder()
+        .child(&transcript)
+        .maximum_size(px("gap.chat-max"))
+        .tightening_threshold(px("gap.chat-tighten"))
+        .build();
     // (its parts at their natural heights: at the minimum a viewport gives by default, every code block shrank to a line)
     let viewport = gtk::Viewport::builder().child(&clamp).vscroll_policy(gtk::ScrollablePolicy::Natural).build();
     let scroller = gtk::ScrolledWindow::builder()
@@ -1298,6 +1320,9 @@ fn chat_pane() -> ChatPane {
     adjustment.connect_page_size_notify({
         let stick = Rc::clone(&stick);
         move |adj| {
+            if adj.page_size() > 0.0 {
+                chat::set_code_max_height(adj.page_size() * 2.0 / 3.0);
+            }
             if stick.get() {
                 adj.set_value((adj.upper() - adj.page_size()).max(0.0));
             }
@@ -1444,6 +1469,7 @@ fn chat_pane() -> ChatPane {
         context_bar,
         context_count,
         stick,
+        clamp,
         dots,
         tasks,
         tasks_label,

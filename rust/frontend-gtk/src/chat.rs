@@ -1,4 +1,7 @@
-use std::fmt::Write as _;
+use std::{
+    cell::{Cell, RefCell},
+    fmt::Write as _,
+};
 
 use client_core::{copy::say, desktop::ChatPart};
 use gtk::prelude::*;
@@ -256,7 +259,26 @@ fn markdown_table(rows: &[Vec<String>]) -> gtk::ScrolledWindow {
         .build()
 }
 
-/// A block of code: its text in a scroller at most 420px tall, its language and Copy over its top right corner
+thread_local! {
+    /// What a code block's at most (CodeBlock.max_height): 2/3 of the chat's visible height, once that's known.
+    static CODE_MAX: Cell<i32> = const { Cell::new(600) };
+    static CODE_BLOCKS: RefCell<Vec<gtk::glib::WeakRef<gtk::ScrolledWindow>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Code blocks at most h tall (at least 160), those drawn already too (CodeBlock.set_max_height).
+pub fn set_code_max_height(h: f64) {
+    let h = (h as i32).max(160);
+    if CODE_MAX.with(|max| max.replace(h)) == h {
+        return;
+    }
+    CODE_BLOCKS.with(|blocks| {
+        for scroll in blocks.borrow().iter().filter_map(|weak| weak.upgrade()) {
+            scroll.set_max_content_height(h);
+        }
+    });
+}
+
+/// A block of code: its text in a scroller at most 2/3 of the chat tall (set_code_max_height), its language and Copy over its top right corner
 /// (markdownview.CodeBlock).
 pub fn code_block(language: &str, code: &str) -> gtk::Overlay {
     let code = code.trim_end_matches('\n').to_owned();
@@ -272,9 +294,14 @@ pub fn code_block(language: &str, code: &str) -> gtk::Overlay {
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .hscrollbar_policy(gtk::PolicyType::Automatic)
         .propagate_natural_height(true)
-        .max_content_height(420)
+        .max_content_height(CODE_MAX.with(Cell::get))
         .css_classes(["code-scroll"])
         .build();
+    CODE_BLOCKS.with(|blocks| {
+        let mut blocks = blocks.borrow_mut();
+        blocks.retain(|weak| weak.upgrade().is_some());
+        blocks.push(scroll.downgrade());
+    });
     let block = gtk::Overlay::builder().child(&scroll).css_classes(["codeblock"]).build();
     let corner = gtk::Box::builder()
         .spacing(4)

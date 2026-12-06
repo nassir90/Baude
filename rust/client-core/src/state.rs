@@ -317,6 +317,11 @@ impl TryFrom<&TranscriptReply> for TranscriptChunk {
 pub struct Settings(pub Map<String, Value>);
 
 impl Settings {
+    /// Full-width text: the chat's column as wide as the window, not at most gap.chat-max.
+    pub fn full_width(&self) -> bool {
+        self.0.get("full_width").and_then(Value::as_bool).unwrap_or(false)
+    }
+
     /// Where the Python desktop keeps settings.json, which Baude and Record share.
     pub fn default_path() -> io::Result<PathBuf> {
         let strategy = etcetera::choose_base_strategy().map_err(io::Error::other)?;
@@ -356,8 +361,13 @@ impl Settings {
 
     /// Writes the settings whole beside the file and moves them into place, so another app reading them as
     /// they are written never sees half of them.
+    /// A settings file made new (the first save, Baude's or Record's) has full-width text on (widgets.save_settings).
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let mut bytes = serde_json::to_vec_pretty(self)?;
+        let mut fresh = self.clone();
+        if !path.exists() {
+            fresh.0.entry("full_width").or_insert(Value::Bool(true));
+        }
+        let mut bytes = serde_json::to_vec_pretty(&fresh)?;
         bytes.push(b'\n');
         crate::files::write_atomic(path, &bytes)
     }

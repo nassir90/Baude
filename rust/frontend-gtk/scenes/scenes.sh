@@ -104,6 +104,22 @@ shot() {  # scene theme mode [args for both apps]
 
 package=
 if [ "${SCENES:-}" = settings ]; then
+    # (a fixture subscription beside the CLI default: a token account, which says its usage comes after a message)
+    python3 - "$root" "$BAUDE_RUNTIME_DIR/host.sock" <<'PY' || echo "no fixture account"
+import json, socket, sys
+sock = socket.socket(socket.AF_UNIX)
+sock.connect(sys.argv[2])
+f = sock.makefile("rw")
+f.write(json.dumps({"op": "hello", "client": "scenes", "req": 0}) + "\n")
+f.write(json.dumps({"op": "accounts", "what": "add", "provider": "claude", "name": "Work",
+                    "token": "sk-ant-oat01-fixture-token", "req": 1}) + "\n")
+f.flush()
+for line in f:
+    m = json.loads(line)
+    if m.get("req") == 1:
+        print("fixture account:", m.get("error") or "added")
+        break
+PY
     # (Settings, its pages, the dialogs ☰ opens and ☰ itself: BaudeInternal#594)
     settings_scenes=(settings settings:subscriptions settings:dependencies settings:telemetry settings:access
                      changelog mesh feedback capture menu "bot-settings:$(id login)" "chat-access:$(id login)"

@@ -454,7 +454,7 @@ mod tests {
         );
         assert_eq!(
             dumps_unicode(&v),
-            r#"{"a": [1, 2.5, {}], "b": "é\u0001\u007f😀", "c": []}"#
+            "{\"a\": [1, 2.5, {}], \"b\": \"é\\u0001\u{7f}😀\", \"c\": []}"
         );
         assert_eq!(
             dumps_indented(&v),

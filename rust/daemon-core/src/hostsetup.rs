@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 
-use crate::server::{Host, Server, deny};
+use crate::server::{Host, Sender, Server, deny, reply};
 
 /// The access rule op is checked for, as Python's access.OPS has it for these modules' ops.
 fn rule(msg: &Value) -> Option<&'static str> {
@@ -28,7 +28,7 @@ fn rule(msg: &Value) -> Option<&'static str> {
 fn takes(op: &str) -> bool {
     matches!(
         op,
-        "themes" | "theme_file" | "theme_save" | "theme_remove"
+        "themes" | "theme_file" | "theme_save" | "theme_remove" | "deps"
     )
 }
 
@@ -46,8 +46,28 @@ pub(crate) fn handle(
     if let Some(cap) = rule(msg).filter(|cap| !server.allowed(conn, cap, None)) {
         return Some(Some(deny(msg, cap)));
     }
+    let tx: Sender = server.connections[&conn].tx.clone();
     Some(match op {
+        "deps" => {
+            // (on a blocking task of its own, as Ollama's asked and gh run)
+            later(tx, msg, |msg| Ok(reply(msg, "deps", serde_json::json!({"deps": crate::deps::report()}))));
+            None
+        }
         "themes" | "theme_file" | "theme_save" | "theme_remove" => Some(crate::themes::handle(msg)),
         _ => None,
     })
+}
+
+/// answer(msg) sent on tx from a blocking task of its own, as Python answers on a thread; an error as Python's
+/// `except Exception` says it ("<its type>: <what>"), Err's text being that whole line.
+pub(crate) fn later(
+    tx: Sender,
+    msg: &Value,
+    answer: impl FnOnce(&Value) -> Result<Value, String> + Send + 'static,
+) {
+    let msg = msg.clone();
+    tokio::task::spawn_blocking(move || {
+        let said = answer(&msg).unwrap_or_else(|e| crate::server::error(&msg, e));
+        let _ = tx.send(said);
+    });
 }

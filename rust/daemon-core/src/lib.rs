@@ -16,6 +16,7 @@ mod mcprelay;
 mod mesh;
 mod modelfiles;
 mod procs;
+mod providers;
 mod server;
 mod sessions;
 mod state;

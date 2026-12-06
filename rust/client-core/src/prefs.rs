@@ -351,6 +351,38 @@ pub fn changelog_subtitle() -> String {
         .unwrap_or_default()
 }
 
+/// Where this machine keeps installed themes, a folder each (baudelib.themes.folder).
+pub fn themes_folder() -> Option<PathBuf> {
+    let strategy = etcetera::choose_base_strategy().ok()?;
+    use etcetera::BaseStrategy;
+    Some(strategy.data_dir().join("baude/themes"))
+}
+
+/// Settings → Theme's entries: Default, the host's themes, then the one picked if the host lists it not.
+pub fn theme_names(host_themes: &Value, picked: Option<&str>) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for theme in host_themes["themes"].as_array().into_iter().flatten() {
+        if let Some(name) = theme["name"].as_str() {
+            out.push(name.to_owned());
+        }
+    }
+    if let Some(picked) = picked
+        && !out.iter().any(|n| n == picked)
+    {
+        out.push(picked.to_owned());
+    }
+    out
+}
+
+/// A theme entry's name as the row says it: Default for Baude's own look.
+pub fn theme_label(name: &str) -> String {
+    if name.is_empty() {
+        say("meta_settings.effort_default", &[])
+    } else {
+        name.to_owned()
+    }
+}
+
 /// How many changelog rows show before "Show N more".
 pub const CHANGELOG_FIRST: usize = 50;
 

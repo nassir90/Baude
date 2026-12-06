@@ -2,17 +2,22 @@
 
 pub mod app_list;
 pub mod connection;
+pub mod codex_relay;
 pub mod copy;
 pub mod desktop;
+pub mod deps_page;
 pub mod desktop_gpui;
 pub mod disk;
 mod files;
 pub mod host_ask;
 pub mod host_filter;
 pub mod hosts;
+pub mod mesh_versions;
+pub mod meta_settings;
 pub mod models;
 pub mod network;
 pub mod prefs;
+pub mod restart;
 pub mod state;
 pub mod subscriptions;
 pub mod when;

@@ -179,17 +179,17 @@ pub struct Shell {
     pub window: adw::ApplicationWindow,
     pub network: Network,
     pub view: RefCell<ViewState>,
-    style: Style,
+    pub style: Style,
     pub cwd: RefCell<PathBuf>,
     options: RefCell<ChatOptions>,
     /// settings.json, watched: what another app (or this) changes in it is taken as it's written.
-    settings: SettingsFile,
+    pub settings: SettingsFile,
     /// What each chat's agent was asked as it was opened (its models, effort, context), by chat.
     asked: RefCell<std::collections::HashMap<HostItem, desktop::ChatAsked>>,
     initial_session: RefCell<Option<String>>,
     pending: Cell<bool>,
     was_busy: Cell<bool>,
-    drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
+    pub drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
     parts: RefCell<Vec<ChatPart>>,
     /// What each part of the window was last drawn from, so a change elsewhere doesn't redraw it.
     drawn: RefCell<BTreeMap<&'static str, u64>>,

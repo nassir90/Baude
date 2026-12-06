@@ -8,7 +8,7 @@ publish.workspace = true
 [dependencies]
 baude-wire.workspace = true
 baude-tokens.workspace = true
-tokio = { workspace = true, features = ["macros", "process", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "process", "sync", "time", "net", "io-util"] }
 serde.workspace = true
 serde_json.workspace = true
 backon.workspace = true

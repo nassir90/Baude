@@ -1007,6 +1007,18 @@ def _(app):
     return win
 
 
+@scene("72c-panel-process-full", "Side panel, Processes: a process filling the page, its row its header, back out",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    T.type_and_send(win, "BACKGROUND HOLD")
+    T.wait_for(lambda: "bg1" in win.panel.proc_rows, "row")
+    win.show_panel(True, "processes")
+    win.panel.open_process(win.panel.proc_rows["bg1"])
+    T.pump(1.2)  # one output poll
+    return win
+
+
 @scene("72b-panel-processes-long", "Side panel, Processes: commands without a description are one line of code "
                                    "(the whole command when opened, highlighted)", size=(1200 + SIDEBAR, H))
 def _(app):

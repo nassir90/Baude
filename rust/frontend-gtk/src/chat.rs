@@ -29,35 +29,103 @@ pub fn render(part: &ChatPart) -> gtk::Widget {
     }
 }
 
-fn flush(container: &gtk::Box, markup: &mut String) {
-    if !markup.trim().is_empty() {
-        let text = paragraph("");
-        text.set_markup(markup.trim_end());
-        text.connect_activate_link(|_, uri| {
-            if uri.starts_with("https://") || uri.starts_with("http://") || uri.starts_with("mailto:") {
-                return gtk::glib::Propagation::Proceed;
-            }
-            gtk::glib::Propagation::Stop
-        });
-        container.append(&text);
-    }
-    markup.clear();
+/// A paragraph's label (markdownview.sel_label): wrapped, selectable, its web links opened.
+fn sel_label(markup: &str) -> gtk::Label {
+    let text = paragraph("");
+    text.set_markup(markup);
+    text.connect_activate_link(|_, uri| {
+        if uri.starts_with("https://") || uri.starts_with("http://") || uri.starts_with("mailto:") {
+            return gtk::glib::Propagation::Proceed;
+        }
+        gtk::glib::Propagation::Stop
+    });
+    text
 }
 
+/// What a block being read is, till its end (markdownview.markdown_blocks' kinds).
+enum Block {
+    Para,
+    Heading(u8),
+    Item { depth: usize, marker: String },
+    Quote,
+}
+
+/// Markdown drawn as markdownview.MarkdownView draws it: a widget a block (a paragraph, a heading, a list item with
+/// its marker, a quote, a rule, a code block, a table), 6px apart.
 pub fn markdown(source: &str) -> gtk::Box {
-    let container = column(8);
+    let container = column(6);
     let mut markup = String::new();
     let mut code = None::<String>;
     let mut language = String::new();
-    let mut numbers = Vec::new();
+    let mut lists: Vec<Option<u64>> = Vec::new();
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut quotes = 0usize;
+    let mut table: Option<Vec<Vec<String>>> = None;
     let escape = gtk::glib::markup_escape_text;
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
-    for event in Parser::new_ext(source, options) {
-        match event {
-            Event::Start(Tag::CodeBlock(kind)) => {
-                if numbers.is_empty() {
-                    flush(&container, &mut markup);
+    // (what's been read so far drawn as the block it's in: called as a block ends, or another starts inside it)
+    let flush = |container: &gtk::Box, markup: &mut String, block: Option<&Block>, quoted: bool| {
+        let text = markup.trim().to_owned();
+        markup.clear();
+        if text.is_empty() {
+            return;
+        }
+        let widget: gtk::Widget = match block {
+            Some(Block::Heading(level)) => {
+                let label = sel_label(&format!("<b>{text}</b>"));
+                label.add_css_class(&format!("md-h{}", (*level).min(3)));
+                label.upcast()
+            }
+            Some(Block::Item { depth, marker }) => {
+                let row = gtk::Box::builder().spacing(6).margin_start(6 + 18 * *depth as i32).build();
+                let mark = gtk::Label::builder().label(marker.as_str()).yalign(0.0).xalign(1.0).width_chars(2)
+                    .css_classes(["md-marker"]).build();
+                let body = sel_label(&text);
+                body.set_hexpand(true);
+                row.append(&mark);
+                row.append(&body);
+                row.upcast()
+            }
+            _ => {
+                let label = sel_label(&text);
+                if quoted {
+                    label.add_css_class("md-quote");
                 }
+                label.upcast()
+            }
+        };
+        container.append(&widget);
+    };
+    for event in Parser::new_ext(source, options) {
+        if let Some(rows) = table.as_mut() {
+            match event {
+                Event::End(TagEnd::Table) => {
+                    container.append(&markdown_table(&table.take().unwrap_or_default()));
+                }
+                Event::Start(Tag::TableHead | Tag::TableRow) => rows.push(Vec::new()),
+                Event::Start(Tag::TableCell) => markup.clear(),
+                Event::End(TagEnd::TableCell) => {
+                    if let Some(row) = rows.last_mut() {
+                        row.push(std::mem::take(&mut markup));
+                    }
+                }
+                Event::Text(text) => markup.push_str(&escape(&text)),
+                Event::Code(text) => markup.push_str(&inline_code(&text)),
+                Event::Start(Tag::Strong) => markup.push_str("<b>"),
+                Event::End(TagEnd::Strong) => markup.push_str("</b>"),
+                Event::Start(Tag::Emphasis) => markup.push_str("<i>"),
+                Event::End(TagEnd::Emphasis) => markup.push_str("</i>"),
+                _ => {}
+            }
+            continue;
+        }
+        match event {
+            Event::Start(Tag::Table(_)) => {
+                flush(&container, &mut markup, blocks.last(), quotes > 0);
+                table = Some(Vec::new());
+            }
+            Event::Start(Tag::CodeBlock(kind)) => {
+                flush(&container, &mut markup, blocks.last(), quotes > 0);
                 language = match kind {
                     pulldown_cmark::CodeBlockKind::Fenced(lang) => lang.into_string(),
                     pulldown_cmark::CodeBlockKind::Indented => String::new(),
@@ -73,46 +141,119 @@ pub fn markdown(source: &str) -> gtk::Box {
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
                 markup.push_str(&escape(&text));
             }
-            Event::Code(text) => { let _ = write!(markup, "<tt>{}</tt>", escape(&text)); }
+            Event::Code(text) => markup.push_str(&inline_code(&text)),
             Event::Start(Tag::Strong) => markup.push_str("<b>"),
             Event::End(TagEnd::Strong) => markup.push_str("</b>"),
             Event::Start(Tag::Emphasis) => markup.push_str("<i>"),
             Event::End(TagEnd::Emphasis) => markup.push_str("</i>"),
             Event::Start(Tag::Strikethrough) => markup.push_str("<s>"),
             Event::End(TagEnd::Strikethrough) => markup.push_str("</s>"),
-            Event::Start(Tag::Heading { .. }) => markup.push_str("<big><b>"),
-            Event::End(TagEnd::Heading(_)) => markup.push_str("</b></big>\n\n"),
             Event::Start(Tag::Link { dest_url, .. }) => {
                 let _ = write!(markup, "<a href=\"{}\">", escape(&dest_url));
             }
             Event::End(TagEnd::Link) => markup.push_str("</a>"),
-            Event::Start(Tag::List(start)) => numbers.push(start),
-            Event::End(TagEnd::List(_)) => { numbers.pop(); markup.push('\n'); }
-            Event::Start(Tag::Item) => {
-                markup.push_str(&"  ".repeat(numbers.len().saturating_sub(1)));
-                if let Some(Some(number)) = numbers.last_mut() {
-                    let _ = write!(markup, "{number}. ");
-                    *number += 1;
-                } else {
-                    markup.push_str("• ");
+            Event::Start(Tag::Heading { level, .. }) => {
+                flush(&container, &mut markup, blocks.last(), quotes > 0);
+                blocks.push(Block::Heading(level as u8));
+            }
+            Event::Start(Tag::Paragraph) => {
+                if !matches!(blocks.last(), Some(Block::Item { .. })) {
+                    flush(&container, &mut markup, blocks.last(), quotes > 0);
+                    blocks.push(Block::Para);
                 }
             }
-            Event::End(TagEnd::Item) => markup.push('\n'),
-            Event::End(TagEnd::Paragraph) if numbers.is_empty() => markup.push_str("\n\n"),
-            Event::Start(Tag::BlockQuote(_)) => markup.push_str("<i>"),
-            Event::End(TagEnd::BlockQuote(_)) => markup.push_str("</i>\n"),
-            Event::End(TagEnd::TableCell) => markup.push_str("    "),
-            Event::End(TagEnd::TableHead | TagEnd::TableRow) => markup.push('\n'),
+            Event::End(TagEnd::Paragraph) => {
+                if matches!(blocks.last(), Some(Block::Para)) {
+                    flush(&container, &mut markup, blocks.last(), quotes > 0);
+                    blocks.pop();
+                }
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                flush(&container, &mut markup, blocks.last(), quotes > 0);
+                blocks.pop();
+            }
+            Event::Start(Tag::List(start)) => {
+                flush(&container, &mut markup, blocks.last(), quotes > 0);
+                lists.push(start);
+            }
+            Event::End(TagEnd::List(_)) => {
+                lists.pop();
+            }
+            Event::Start(Tag::Item) => {
+                flush(&container, &mut markup, blocks.last(), quotes > 0);
+                let depth = lists.len().saturating_sub(1);
+                let marker = match lists.last_mut() {
+                    Some(Some(number)) => {
+                        *number += 1;
+                        format!("{}.", *number - 1)
+                    }
+                    _ => (if depth % 2 == 0 { "•" } else { "◦" }).to_owned(),
+                };
+                blocks.push(Block::Item { depth, marker });
+            }
+            Event::End(TagEnd::Item) => {
+                flush(&container, &mut markup, blocks.last(), quotes > 0);
+                blocks.pop();
+            }
+            Event::Start(Tag::BlockQuote(_)) => {
+                flush(&container, &mut markup, blocks.last(), quotes > 0);
+                quotes += 1;
+                blocks.push(Block::Quote);
+            }
+            Event::End(TagEnd::BlockQuote(_)) => {
+                flush(&container, &mut markup, blocks.last(), true);
+                quotes -= 1;
+                blocks.pop();
+            }
             Event::SoftBreak => markup.push(' '),
             Event::HardBreak => markup.push('\n'),
-            Event::Rule => markup.push_str("────────\n"),
+            Event::Rule => {
+                flush(&container, &mut markup, blocks.last(), quotes > 0);
+                container.append(&gtk::Separator::builder().margin_top(4).margin_bottom(4).build());
+            }
             Event::TaskListMarker(true) => markup.push_str("☑ "),
             Event::TaskListMarker(false) => markup.push_str("☐ "),
             _ => {}
         }
     }
-    flush(&container, &mut markup);
+    flush(&container, &mut markup, blocks.last(), quotes > 0);
     container
+}
+
+/// Inline code (markdownview._inline): in the code's letters, a little smaller, on a faint grey.
+fn inline_code(text: &str) -> String {
+    format!(
+        "<span font_family=\"monospace\" size=\"90%\" bgcolor=\"#7f7f7f\" bgalpha=\"22%\">{}</span>",
+        gtk::glib::markup_escape_text(text)
+    )
+}
+
+/// A table (markdownview.markdown_table): a grid, its header shaded, its rows ruled; wider than the chat, it scrolls.
+fn markdown_table(rows: &[Vec<String>]) -> gtk::ScrolledWindow {
+    let grid = gtk::Grid::builder().halign(gtk::Align::Start).css_classes(["md-table"]).build();
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    for (r, cells) in rows.iter().enumerate() {
+        for c in 0..width {
+            let cell = cells.get(c).map(String::as_str).unwrap_or("");
+            let label = sel_label(&if r == 0 { format!("<b>{cell}</b>") } else { cell.to_owned() });
+            label.set_wrap(cell.chars().count() > 40);
+            if cell.chars().count() > 40 {
+                label.set_width_chars(40);
+                label.set_max_width_chars(40);
+            }
+            label.set_valign(gtk::Align::Fill);
+            label.set_yalign(0.0);
+            label.add_css_class(if r == 0 { "md-head" } else { "md-cell" });
+            grid.attach(&label, c as i32, r as i32, 1, 1);
+        }
+    }
+    gtk::ScrolledWindow::builder()
+        .child(&grid)
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .css_classes(["md-table-scroll"])
+        .build()
 }
 
 /// A block of code: its text in a scroller at most 420px tall, its language and Copy over its top right corner

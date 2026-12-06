@@ -273,7 +273,6 @@ impl Shell {
                 .tooltip_text(say("chat_header.fast_tip", &[]))
                 .valign(gtk::Align::Center)
                 .visible(false)
-                .css_classes(["baude-fast"])
                 .build(),
             model: gtk::MenuButton::builder()
                 .child(&model_face)
@@ -288,6 +287,7 @@ impl Shell {
             mode: choice_dropdown(&say("chat_header.mode_tip", &[])),
             syncing: Cell::new(false),
         };
+        controls.fast.add_css_class("baude-fast");  // (added: css_classes would drop a toggle's own "toggle")
         controls.effort.set_sensitive(false);
         let control_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         for widget in [

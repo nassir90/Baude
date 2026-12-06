@@ -421,8 +421,9 @@ impl Session {
             json!({"id": "chats", "name": "Chats"})
         };
         let prompt = tidy(self.meta["prompt"].as_str().unwrap_or_default(), 90);
+        let info_title = info.title();
         let title = text(&self.meta["title"])
-            .or(info.title.as_deref())
+            .or(info_title.as_deref())
             .or_else(|| (!prompt.is_empty()).then_some(prompt.as_str()));
         let mut context = self.meta["context_usage"].clone();
         if let Some(context) = context.as_object_mut() {
@@ -692,13 +693,33 @@ fn mtime_ns(st: &fs::Metadata) -> i128 {
 pub(crate) struct TranscriptInfo {
     signature: Option<(u64, u64, u64, i128)>,
     offset: u64,
+    /// What its records name it: a custom title (a rename), an agent name, a terminal claude's summary.
     title: Option<String>,
+    agent_name: Option<String>,
+    summary: Option<String>,
+    first_prompt: Option<String>,
+    last_prompt: Option<String>,
     prompts: usize,
     born: Option<f64>,
     said: Option<f64>,
 }
 
 impl TranscriptInfo {
+    /// Its title as Python's transcripts.scan_session gives it: a rename, else an agent name, else a summary, else
+    /// its first (or last) prompt, plain and cut at 90.
+    pub(crate) fn title(&self) -> Option<String> {
+        if let Some(t) = self.title.as_ref().or(self.agent_name.as_ref()).or(self.summary.as_ref()) {
+            return Some(t.clone());
+        }
+        let first = clean_prompt(self.first_prompt.as_deref().or(self.last_prompt.as_deref()).unwrap_or_default());
+        let first = plain(&first.split_whitespace().collect::<Vec<_>>().join(" "));
+        if first.is_empty() {
+            return None;
+        }
+        let cut: String = first.chars().take(90).collect();
+        Some(if first.chars().count() > 90 { cut + "…" } else { cut })
+    }
+
     fn read(&mut self, path: Option<&Path>, stat: Option<&fs::Metadata>) {
         let Some((path, stat)) = path.zip(stat) else {
             *self = Self::default();
@@ -735,8 +756,13 @@ impl TranscriptInfo {
             if value["isSidechain"] == true {
                 continue;
             }
-            if value["type"] == "custom-title" {
-                self.title = text(&value["customTitle"]).map(str::to_owned);
+            let named = |key: &str| text(&value[key]).map(str::to_owned);
+            match value["type"].as_str().unwrap_or_default() {
+                "custom-title" => self.title = named("customTitle").or(self.title.take()),
+                "agent-name" => self.agent_name = named("agentName").or(self.agent_name.take()),
+                "last-prompt" => self.last_prompt = named("lastPrompt").or(self.last_prompt.take()),
+                "summary" => self.summary = named("summary").or(self.summary.take()),
+                _ => {}
             }
             if let Some(when) = value["timestamp"]
                 .as_str()
@@ -746,22 +772,122 @@ impl TranscriptInfo {
                 self.born.get_or_insert(when);
                 self.said = Some(self.said.unwrap_or(when).max(when));
             }
-            if value["type"] == "user"
-                && value["isMeta"] != true
-                && (value["message"]["content"].is_string()
-                    || value["message"]["content"]
-                        .as_array()
-                        .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "text")))
-            {
+            if is_prompt(&value) {
                 self.prompts += 1;
-                if self.title.is_none()
-                    && let Some(text) = text(&value["message"]["content"])
-                {
-                    self.title = Some(tidy(text, 90));
+                if self.first_prompt.is_none() {
+                    self.first_prompt = Some(command_text(
+                        &prompt_texts(&value["message"]["content"])
+                            .into_iter()
+                            .next()
+                            .unwrap_or_default(),
+                    ));
                 }
             }
         }
         self.signature = Some(signature);
+    }
+}
+
+const STOPPED: &str = "[Request interrupted by user";
+const NOT_TYPED: &[&str] = &["<system-reminder", "<local-command", "Caveat:", "<task-notification", "<ci-monitor-event", STOPPED];
+
+/// The parts of a user message the person wrote (Python's _prompt_texts): text blocks, leading reminders taken off,
+/// injected text left out.
+fn prompt_texts(content: &Value) -> Vec<String> {
+    let texts: Vec<&str> = match content {
+        Value::String(s) => vec![s.as_str()],
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .map(|b| b["text"].as_str().unwrap_or_default())
+            .collect(),
+        _ => Vec::new(),
+    };
+    texts
+        .into_iter()
+        .map(strip_reminders)
+        .filter(|t| !t.trim().is_empty() && !NOT_TYPED.iter().any(|n| t.trim_start().starts_with(n)))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Text without the <system-reminder> blocks put before it.
+fn strip_reminders(text: &str) -> &str {
+    let mut rest = text;
+    loop {
+        let t = rest.trim_start();
+        let Some(after) = t.strip_prefix("<system-reminder>") else {
+            return if std::ptr::eq(rest, text) { text } else { t };
+        };
+        let Some(end) = after.find("</system-reminder>") else {
+            return if std::ptr::eq(rest, text) { text } else { t };
+        };
+        rest = &after[end + "</system-reminder>".len()..];
+    }
+}
+
+/// A user record the person typed (Python's _is_prompt).
+fn is_prompt(rec: &Value) -> bool {
+    if rec["type"] != "user" || truthy(&rec["isMeta"]) || truthy(&rec["isSidechain"]) || truthy(&rec["isCompactSummary"]) {
+        return false;
+    }
+    let content = &rec["message"]["content"];
+    let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
+    if blocks.iter().any(|c| c["type"] == "tool_result") {
+        return false;
+    }
+    !prompt_texts(content).is_empty() || blocks.iter().any(|c| c["type"] == "image")
+}
+
+/// '<command-name>/foo</command-name><command-args>x</command-args>' -> '/foo x'.
+fn command_text(text: &str) -> String {
+    let tag = |name: &str| {
+        let open = format!("<{name}>");
+        let start = text.find(&open)? + open.len();
+        let end = text[start..].find(&format!("</{name}>"))?;
+        Some(text[start..start + end].trim().to_owned())
+    };
+    match tag("command-name") {
+        Some(name) => format!("{name} {}", tag("command-args").unwrap_or_default()).trim().to_owned(),
+        None => text.to_owned(),
+    }
+}
+
+/// Paste wrappers taken off (Python's clean_prompt).
+fn clean_prompt(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    loop {
+        let at = [rest.find("<pasted_content"), rest.find("</pasted_content")].into_iter().flatten().min();
+        let Some(i) = at else { break };
+        let Some(j) = rest[i..].find('>') else { break };
+        out.push_str(&rest[..i]);
+        rest = &rest[i + j + 1..];
+    }
+    out.push_str(rest);
+    out.trim().to_owned()
+}
+
+/// Markdown marks taken out, as titles are plain text: **, __, `, ~~ anywhere, a heading's #s at the start.
+fn plain(text: &str) -> String {
+    let text = if text.starts_with('#') { text.trim_start_matches('#').trim_start() } else { text };
+    text.replace("**", "").replace("__", "").replace('`', "").replace("~~", "")
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+
+    #[test]
+    fn a_transcripts_title_is_pythons() {
+        let mut info = TranscriptInfo::default();
+        info.first_prompt = Some(command_text(&prompt_texts(&serde_json::json!([
+            {"type": "text", "text": "<system-reminder>x</system-reminder>\n## **list**   the <pasted_content id=1>files</pasted_content>"}
+        ]))[0]));
+        assert_eq!(info.title().as_deref(), Some("list the files"));
+        info.summary = Some("Summed".into());
+        assert_eq!(info.title().as_deref(), Some("Summed"));
+        assert_eq!(command_text("<command-name>/foo</command-name><command-args> x </command-args>"), "/foo x");
     }
 }
 

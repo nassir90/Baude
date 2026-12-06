@@ -1499,6 +1499,7 @@ dependencies = [
  "jiff 0.2.46",
  "libc",
  "portable-pty",
+ "regex",
  "ring",
  "serde",
  "serde_json",

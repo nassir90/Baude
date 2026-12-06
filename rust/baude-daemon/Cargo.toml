@@ -18,6 +18,7 @@ integrations = [
 
 [dependencies]
 daemon-core.workspace = true
+tokio.workspace = true
 baude-git = { workspace = true, optional = true }
 baude-kube = { workspace = true, optional = true }
 baude-mcp = { workspace = true, optional = true }

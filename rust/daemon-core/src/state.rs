@@ -1,0 +1,643 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    fs::{DirBuilder, File, OpenOptions},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+pub(crate) fn home() -> PathBuf {
+    env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+pub(crate) fn xdg(variable: &str, fallback: &str) -> PathBuf {
+    env::var_os(variable)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(fallback))
+}
+
+pub(crate) fn uid() -> u32 {
+    // getuid takes no arguments and has no failure mode.
+    unsafe { libc::getuid() }
+}
+
+pub fn runtime_dir() -> PathBuf {
+    if let Some(dir) = env::var_os("BAUDE_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
+        return dir.into();
+    }
+    if let Some(dir) = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
+        return PathBuf::from(dir).join("baude");
+    }
+    let dir = xdg("XDG_STATE_HOME", ".local/state").join("baude/run");
+    if dir.join("host.sock.lock").as_os_str().len() <= 100 {
+        dir
+    } else {
+        PathBuf::from(format!("/tmp/baude-{}", uid()))
+    }
+}
+
+pub(crate) fn state_home() -> PathBuf {
+    xdg("XDG_DATA_HOME", ".local/share").join("baude/server")
+}
+
+pub(crate) fn mkdir(path: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+pub(crate) fn own_dir(path: &Path) -> io::Result<()> {
+    mkdir(path)?;
+    let stat = fs::symlink_metadata(path)?;
+    if !stat.is_dir() || stat.uid() != uid() {
+        return Err(io::Error::other(format!(
+            "{} isn't a folder of this user's own",
+            path.display()
+        )));
+    }
+    if stat.mode() & 0o077 != 0 {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn own_socket(path: &Path) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let folder = fs::symlink_metadata(dir)?;
+    let socket = fs::symlink_metadata(path)?;
+    if !folder.is_dir()
+        || folder.uid() != uid()
+        || folder.mode() & 0o022 != 0
+        || !socket.file_type().is_socket()
+        || socket.uid() != uid()
+    {
+        return Err(io::Error::other(format!(
+            "{} isn't this user's own: not connected to",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn lock(dir: &Path, host: &str) -> io::Result<File> {
+    mkdir(dir)?;
+    let name: String = host
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "_.-".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(64)
+        .collect();
+    let name = if name.is_empty() { "host" } else { &name };
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir.join(format!("host-{name}.lock")))?;
+    let wait = if dir.join(".stopping").exists() {
+        12
+    } else {
+        0
+    };
+    let deadline = std::time::Instant::now() + Duration::from_millis(wait * 1000 + 500);
+    // flock is held by the returned file descriptor until the host exits.
+    while unsafe {
+        libc::flock(
+            std::os::fd::AsRawFd::as_raw_fd(&file),
+            libc::LOCK_EX | libc::LOCK_NB,
+        )
+    } != 0
+    {
+        if std::time::Instant::now() > deadline {
+            return Err(io::Error::other(format!(
+                "a host process is running here already ({})",
+                dir.display()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = fs::remove_file(dir.join(".stopping"));
+    file.set_len(0)?;
+    write!(file, "{}", std::process::id())?;
+    Ok(file)
+}
+
+pub(crate) fn output(program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program).args(args).output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+pub(crate) fn read_json(path: &Path) -> Option<Value> {
+    let data = fs::read(path).ok()?;
+    serde_json::from_slice(&data).ok()
+}
+
+pub(crate) fn write_json(path: &Path, value: &Value) -> io::Result<()> {
+    write_atomic(path, &serde_json::to_vec(value)?)
+}
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing parent"))?;
+    mkdir(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(bytes)?;
+    temp.persist(path)?;
+    Ok(())
+}
+
+pub(crate) fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
+pub(crate) fn timestamp() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
+
+pub(crate) fn id(value: &Value) -> Option<&str> {
+    value.as_str().filter(|s| {
+        (1..=64).contains(&s.len())
+            && s.as_bytes()[0].is_ascii_alphanumeric()
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    })
+}
+
+pub(crate) fn new_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
+pub(crate) fn text(value: &Value) -> Option<&str> {
+    value.as_str().filter(|text| !text.is_empty())
+}
+
+pub(crate) fn shorten(text: &str, length: usize) -> String {
+    text.chars().take(length).collect()
+}
+
+pub(crate) fn tidy(text: &str, length: usize) -> String {
+    shorten(
+        &text.split_whitespace().collect::<Vec<_>>().join(" "),
+        length,
+    )
+}
+
+pub(crate) fn expand(path: &str) -> PathBuf {
+    match path.strip_prefix("~/") {
+        Some(path) => home().join(path),
+        None if path == "~" => home(),
+        None => PathBuf::from(path),
+    }
+}
+
+pub(crate) fn real(path: &Path) -> PathBuf {
+    let base = env::current_dir().unwrap_or_default();
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        base.join(path)
+    };
+    // canonicalize each prefix so a missing suffix still has the same absolute
+    // spelling as an existing path, including the /tmp symlink on macOS.
+    let mut result = PathBuf::new();
+    for component in absolute.components() {
+        if component == std::path::Component::ParentDir {
+            result.pop();
+        } else {
+            result.push(component);
+            if let Ok(resolved) = result.canonicalize() {
+                result = resolved;
+            }
+        }
+    }
+    result
+}
+
+#[derive(Default)]
+pub(crate) struct Session {
+    pub meta: Value,
+    pub viewers: BTreeMap<u64, bool>,
+    pub allowed: BTreeSet<String>,
+    pub environment: BTreeMap<String, String>,
+    pub process: Option<super::agent::Agent>,
+    pub busy: bool,
+    pub asks: BTreeMap<String, Value>,
+    pub ask_due: BTreeMap<String, Instant>,
+    pub answerers: BTreeSet<u64>,
+    pub answerer_left: Option<Instant>,
+    pub routes: BTreeMap<String, (u64, Value)>,
+    pub init: Vec<(u64, Value)>,
+    pub attached: bool,
+    pub deleting: Option<(u64, Value)>,
+    pub commands: BTreeMap<String, Value>,
+    pub queue_held: bool,
+    pub scan: TranscriptInfo,
+}
+
+impl Session {
+    pub fn session_id(&self) -> &str {
+        self.meta["id"].as_str().expect("validated session ID")
+    }
+
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        if ["ephemeral", "draft", "listed_only"]
+            .iter()
+            .any(|k| self.meta[k] == true)
+        {
+            return Ok(());
+        }
+        write_json(&session_file(dir, self.session_id()), &self.meta)
+    }
+
+    pub fn transcript(&self, dir: &Path) -> Option<PathBuf> {
+        if self.keeps_transcript() {
+            let path = dir
+                .join("transcripts")
+                .join(format!("{}.jsonl", self.session_id()));
+            return path.is_file().then_some(path);
+        }
+        self.meta["path"]
+            .as_str()
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| find_transcript(id(&self.meta["cli_id"]).unwrap_or(self.session_id())))
+    }
+
+    pub fn keeps_transcript(&self) -> bool {
+        self.meta["model"]
+            .as_str()
+            .is_some_and(|model| model.contains('/'))
+    }
+
+    pub fn rescan(&mut self, dir: &Path) -> io::Result<()> {
+        let path = self.transcript(dir);
+        if !self.keeps_transcript()
+            && let Some(path) = path.as_ref()
+            && self.meta["path"] != json!(path)
+        {
+            self.meta["path"] = json!(path);
+            self.save(dir)?;
+        }
+        let stat = path.as_ref().and_then(|path| fs::metadata(path).ok());
+        self.scan.read(path.as_deref(), stat.as_ref());
+        Ok(())
+    }
+
+    pub fn listing(&self, dir: &Path) -> Value {
+        let path = if self.keeps_transcript() {
+            self.transcript(dir)
+        } else {
+            self.meta["path"]
+                .as_str()
+                .map(PathBuf::from)
+                .filter(|path| path.is_file())
+        };
+        let info = &self.scan;
+        let bot = &self.meta["bot"];
+        let bot_of = &self.meta["bot_of"];
+        let bot_name = text(&bot["name"]);
+        let browser = if let Some(profile) = text(&self.meta["browser_profile"]) {
+            json!({"id": format!("profile:{profile}"), "name": profile})
+        } else if let Some(name) = bot_name {
+            json!({"id": self.session_id(), "name": name})
+        } else if bot_of.is_object() {
+            json!({"id": bot_of["id"], "name": bot_of["name"]})
+        } else {
+            json!({"id": "chats", "name": "Chats"})
+        };
+        let prompt = tidy(self.meta["prompt"].as_str().unwrap_or_default(), 90);
+        let title = text(&self.meta["title"])
+            .or(info.title.as_deref())
+            .or_else(|| (!prompt.is_empty()).then_some(prompt.as_str()));
+        let mut context = self.meta["context_usage"].clone();
+        if let Some(context) = context.as_object_mut() {
+            context.shift_remove("categories");
+        }
+        if context["maxTokens"].as_i64().unwrap_or(0) <= 0 && context["showWithoutLimit"] != true {
+            context = Value::Null;
+        }
+        let profile = if self.meta["model"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("codex/"))
+        {
+            "codex"
+        } else {
+            "claude"
+        };
+        let mut listing = json!({
+            "title": title, "created": info.born.zip(self.meta["created"].as_f64()).map(|(born, created)| json!(born.min(created))).unwrap_or_else(|| self.meta["created"].clone()),
+            "said": info.said.or(self.meta["said"].as_f64()).map(|said| json!(said.max(self.meta["said"].as_f64().unwrap_or(0.0)))).unwrap_or_else(|| self.meta["created"].clone()),
+            "updated": info.signature.map(|(_, _, _, time)| json!(time as f64 / 1e9)).unwrap_or_else(|| self.meta["created"].clone()),
+            "size": info.signature.map_or(0, |(_, _, size, _)| size),
+            "state": if self.process.is_none() {"stopped"} else if !self.asks.is_empty() {"waiting"} else if self.busy {"working"} else {"idle"},
+            "prompts": info.prompts, "transcript": path,
+            "subagents": subagents(path.as_deref().filter(|_| !self.keeps_transcript())).values().map(|st| mtime_ns(st)).max().unwrap_or(0),
+            "commands": self.commands.values().collect::<Vec<_>>(), "running_tasks": [], "task_asks": [], "task_runs": [], "autofix": null, "acting": false,
+            "doing": [], "peeks": [], "on_phone": false, "elsewhere": false, "account": null,
+            "account_gone": text(&self.meta["profiles"][profile]).is_some(), "account_disabled": false, "account_exhausted": false, "account_resets": null,
+            "context": context, "bot": bot_name.map(|name| json!({"name": name, "since": bot["since"], "picture": fs::metadata(bot_dir(dir,&self.meta).join("picture")).ok().map(|st| mtime(&st))})),
+            "rotated": if bot_name.is_some() {self.meta["rotated"].clone()} else {Value::Null},
+            "browser": browser, "held": self.meta["held"].as_array().cloned().unwrap_or_default(),
+            "senders": self.meta["senders"].as_u64().unwrap_or(0), "always_allow": self.allowed,
+            "asks": self.asks.iter().map(|(rid,msg)| json!({"request_id":rid,"tool":msg["request"]["tool_name"],"input":msg["request"]["input"]})).collect::<Vec<_>>(),
+        });
+        for field in [
+            "id",
+            "cwd",
+            "model",
+            "effort",
+            "mode",
+            "group",
+            "cli_id",
+            "written",
+            "cut",
+            "fork_from",
+            "spawned_by",
+            "bot_of",
+            "bot_child_archive_at",
+            "task_run",
+            "start_key",
+            "resume_at",
+            "ended",
+            "seen",
+        ] {
+            listing[field] = self.meta[field].clone();
+        }
+        for field in ["archived", "draft", "fast", "desktop"] {
+            listing[field] = json!(self.meta[field] == true);
+        }
+        listing
+    }
+}
+
+pub(crate) fn load_sessions(dir: &Path) -> BTreeMap<String, Session> {
+    let mut entries: Vec<_> = fs::read_dir(dir.join("sessions"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    entries
+        .into_iter()
+        .filter_map(|entry| {
+            let meta = read_json(&entry.path())?;
+            let sid = id(&meta["id"])?.to_owned();
+            Some((
+                sid,
+                Session {
+                    meta,
+                    ..Session::default()
+                },
+            ))
+        })
+        .collect()
+}
+
+pub(crate) fn session_file(dir: &Path, sid: &str) -> PathBuf {
+    dir.join("sessions").join(format!("{sid}.json"))
+}
+
+pub(crate) fn bot_dir(dir: &Path, meta: &Value) -> PathBuf {
+    if let Some(folder) = meta["bot_folder"].as_str().filter(|f| {
+        let mut parts = Path::new(f).components();
+        matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()
+    }) {
+        return dir.join("bots").join(folder);
+    }
+    dir.join("bots")
+        .join(meta["id"].as_str().unwrap_or_default())
+}
+
+pub(crate) fn find_transcript(sid: &str) -> Option<PathBuf> {
+    let config = env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".claude"));
+    let file = format!("{sid}.jsonl");
+    fs::read_dir(config.join("projects"))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path().join(&file))
+        .find(|path| path.is_file())
+}
+
+fn mtime(st: &fs::Metadata) -> f64 {
+    st.mtime() as f64 + st.mtime_nsec() as f64 / 1e9
+}
+
+fn mtime_ns(st: &fs::Metadata) -> i128 {
+    i128::from(st.mtime()) * 1_000_000_000 + i128::from(st.mtime_nsec())
+}
+
+#[derive(Default)]
+pub(crate) struct TranscriptInfo {
+    signature: Option<(u64, u64, u64, i128)>,
+    offset: u64,
+    title: Option<String>,
+    prompts: usize,
+    born: Option<f64>,
+    said: Option<f64>,
+}
+
+impl TranscriptInfo {
+    fn read(&mut self, path: Option<&Path>, stat: Option<&fs::Metadata>) {
+        let Some((path, stat)) = path.zip(stat) else {
+            *self = Self::default();
+            return;
+        };
+        let signature = (stat.dev(), stat.ino(), stat.len(), mtime_ns(stat));
+        if self.signature == Some(signature) {
+            return;
+        }
+        let Ok(file) = File::open(path) else { return };
+        if self.signature.is_some_and(|(dev, inode, len, _)| {
+            (dev, inode) != (stat.dev(), stat.ino()) || len >= stat.len()
+        }) {
+            *self = Self::default();
+        }
+        let mut file = BufReader::new(file);
+        if file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return;
+        }
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let Ok(size) = file.read_until(b'\n', &mut line) else {
+                break;
+            };
+            if size == 0 || !line.ends_with(b"\n") {
+                break;
+            }
+            self.offset += size as u64;
+            let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+                continue;
+            };
+
+            if value["isSidechain"] == true {
+                continue;
+            }
+            if value["type"] == "custom-title" {
+                self.title = text(&value["customTitle"]).map(str::to_owned);
+            }
+            if let Some(when) = value["timestamp"]
+                .as_str()
+                .and_then(|time| time.parse::<jiff::Timestamp>().ok())
+            {
+                let when = when.as_second() as f64 + f64::from(when.subsec_nanosecond()) / 1e9;
+                self.born.get_or_insert(when);
+                self.said = Some(self.said.unwrap_or(when).max(when));
+            }
+            if value["type"] == "user"
+                && value["isMeta"] != true
+                && (value["message"]["content"].is_string()
+                    || value["message"]["content"]
+                        .as_array()
+                        .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "text")))
+            {
+                self.prompts += 1;
+                if self.title.is_none()
+                    && let Some(text) = text(&value["message"]["content"])
+                {
+                    self.title = Some(tidy(text, 90));
+                }
+            }
+        }
+        self.signature = Some(signature);
+    }
+}
+
+fn subagent_dir(path: &Path) -> PathBuf {
+    path.with_extension("").join("subagents")
+}
+
+fn subagents(path: Option<&Path>) -> BTreeMap<String, fs::Metadata> {
+    let Some(path) = path else {
+        return BTreeMap::new();
+    };
+    fs::read_dir(subagent_dir(path))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if name.starts_with('.') || !(name.ends_with(".jsonl") || name.ends_with(".meta.json"))
+            {
+                return None;
+            }
+            let stat = entry.metadata().ok()?;
+            stat.is_file().then_some((name, stat))
+        })
+        .collect()
+}
+
+fn chunk_limit(limit: &Value) -> u64 {
+    limit
+        .as_i64()
+        .filter(|n| *n != 0)
+        .unwrap_or(1 << 20)
+        .clamp(4096, 16 << 20) as u64
+}
+
+pub(crate) fn read_lines(path: Option<&Path>, offset: &Value, limit: &Value) -> Value {
+    let read = || -> io::Result<Value> {
+        let mut file = File::open(path.ok_or_else(|| io::Error::other("no transcript"))?)?;
+        let size = file.metadata()?.len();
+        let offset = if offset.as_i64().is_some_and(|n| n < 0) {
+            return Err(io::Error::other("negative offset"));
+        } else {
+            offset.as_u64().filter(|at| *at <= size).unwrap_or(0)
+        };
+        file.seek(SeekFrom::Start(offset))?;
+        let mut data = Vec::new();
+        let chunk = chunk_limit(limit);
+        loop {
+            let start = data.len();
+            (&mut file).take(chunk).read_to_end(&mut data)?;
+            if data.len() == start || data[start..].contains(&b'\n') || data.len() >= (64 << 20) {
+                break;
+            }
+        }
+        data.truncate(data.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1));
+        Ok(
+            json!({"offset": offset, "next": offset + data.len() as u64, "size": size, "data": STANDARD.encode(data)}),
+        )
+    };
+    read().unwrap_or_else(|_| json!({"offset": 0, "next": 0, "size": 0, "data": ""}))
+}
+
+pub(crate) fn read_subagents(path: Option<&Path>, have: &Value, limit: &Value) -> Value {
+    let Some(path) = path else {
+        return json!({"files": [], "more": false});
+    };
+    let mut room = chunk_limit(limit) as i64;
+    let mut files = Vec::new();
+    let mut more = false;
+    for (name, stat) in subagents(Some(path)) {
+        let file = subagent_dir(path).join(&name);
+        let offset = have[&name][0].as_u64().unwrap_or_default();
+        let size = stat.len();
+        let mtime = json!(mtime_ns(&stat));
+        let lines = name.ends_with(".jsonl");
+        let changed = offset != size || (!lines && have[&name][1] != mtime);
+        if changed && room <= 0 {
+            more = true;
+            break;
+        }
+        let mut part = json!({"name": name, "size": size, "mtime": mtime, "offset": offset, "next": offset, "data": ""});
+        if changed && lines {
+            let got = read_lines(
+                Some(&file),
+                &json!(if offset < size { offset } else { 0 }),
+                &json!(room),
+            );
+            for field in ["offset", "next", "data"] {
+                part[field] = got[field].clone();
+            }
+            part["size"] = json!(size.max(got["size"].as_u64().unwrap_or(0)));
+            room -= got["next"].as_i64().unwrap_or(0) - got["offset"].as_i64().unwrap_or(0);
+            more |= got["data"] != "" && got["next"].as_u64() < got["size"].as_u64();
+        } else if changed {
+            let mut data = Vec::new();
+            if File::open(file)
+                .and_then(|file| file.take(16 << 20).read_to_end(&mut data))
+                .is_err()
+            {
+                continue;
+            }
+            part["offset"] = json!(0);
+            part["next"] = json!(data.len());
+            room -= data.len() as i64;
+            part["data"] = json!(STANDARD.encode(data));
+        }
+        files.push(part);
+    }
+    json!({"files": files, "more": more})
+}

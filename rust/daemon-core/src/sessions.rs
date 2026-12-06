@@ -1,0 +1,1781 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use baude_wire::{constants, request::repr};
+use serde_json::{Value, json};
+
+use crate::{
+    agent::{self, Agent, Event},
+    bot,
+    mesh::{clean_sender, relay_sender},
+    server::{Server, deny, error, refused, reply},
+    state::*,
+};
+
+#[derive(Debug)]
+enum Failure {
+    Value(String),
+    Io(io::Error),
+    Reply(Value),
+}
+
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+fn invalid(message: impl Into<String>) -> Failure {
+    Failure::Value(message.into())
+}
+
+fn failure(msg: &Value, issue: Failure) -> Value {
+    match issue {
+        Failure::Value(detail) => error(msg, format!("ValueError: {detail}")),
+        Failure::Io(issue) => error(msg, format!("OSError: {issue}")),
+        Failure::Reply(value) => value,
+    }
+}
+
+pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
+    let op = msg["op"].as_str().unwrap_or_default();
+    match op {
+        "start" => return Some(start(server, conn, msg).unwrap_or_else(|e| failure(msg, e))),
+        "read_file" => return Some(read_file(server, conn, msg)),
+        _ => {}
+    }
+    let Some(sid) = id(&msg["session"]) else {
+        return Some(error(
+            msg,
+            format!("no session {}", display(&msg["session"])),
+        ));
+    };
+    let Some(mut session) = server.sessions.remove(sid) else {
+        return Some(error(msg, format!("no session {sid}")));
+    };
+    if session.deleting.is_some() {
+        server.sessions.insert(sid.to_owned(), session);
+        return Some(error(msg, format!("session {sid} is being deleted")));
+    }
+    let mut deleted = false;
+    let result = session_request(server, conn, msg, &mut session, &mut deleted)
+        .unwrap_or_else(|e| Some(failure(msg, e)));
+    if !deleted {
+        server.sessions.insert(sid.to_owned(), session);
+    }
+    result
+}
+
+fn display(value: &Value) -> String {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| repr(value))
+}
+
+fn program(model: &Value) -> &str {
+    let model = model.as_str().unwrap_or_default();
+    match model.split_once('/') {
+        Some(("codex", _)) => "codex",
+        Some(("antigravity", _)) => "antigravity",
+        Some(_) => "pi",
+        None => "claude",
+    }
+}
+
+fn can_run(server: &Server, model: &Value) -> bool {
+    match program(model) {
+        "claude" => agent::claude().is_some(),
+        "codex" => agent::executable(Path::new("codex")).is_some(),
+        _ => server
+            .models
+            .as_array()
+            .is_some_and(|models| models.iter().any(|m| m["value"] == *model)),
+    }
+}
+
+fn model_unavailable(server: &Server, model: &Value) -> Failure {
+    invalid(format!(
+        "{} can't run {}: it, or its program, isn't here",
+        server.name(),
+        display(model)
+    ))
+}
+
+fn mode(program: &str, requested: &str) -> String {
+    match (program, requested) {
+        ("codex", "bypassPermissions" | "auto") => requested.to_owned(),
+        ("codex", "acceptEdits") => "auto".into(),
+        ("codex", _) => "default".into(),
+        (_, mode) => mode.to_owned(),
+    }
+}
+
+fn environment(value: &Value) -> std::collections::BTreeMap<String, String> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, val)| {
+            let val = val.as_str()?;
+            (!name.is_empty() && !name.contains(['\0', '=']) && !val.contains('\0'))
+                .then(|| (name.clone(), val.to_owned()))
+        })
+        .collect()
+}
+
+fn group(server: &Server, msg: &Value) -> Value {
+    if msg["group"].is_string() {
+        msg["group"].clone()
+    } else {
+        server.identity["group"].clone()
+    }
+}
+
+fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> {
+    if let Some(adopt) = msg["adopt"].as_str() {
+        let Some(sid) = id(&msg["adopt"]) else {
+            return Err(invalid(format!(
+                "not a session's id: {}",
+                repr(&msg["adopt"])
+            )));
+        };
+        if let Some(session) = server.sessions.get(sid)
+            && !server.allowed(conn, "manage_write", Some(session))
+        {
+            return Err(Failure::Reply(deny(msg, "manage_write")));
+        }
+        if !server.sessions.contains_key(sid) {
+            let path = find_transcript(sid)
+                .ok_or_else(|| invalid(format!("no conversation {adopt} here to take up")))?;
+            let cwd = folder(text(&msg["cwd"]).unwrap_or("~"))?;
+            if !can_run(server, &msg["model"]) {
+                return Err(model_unavailable(server, &msg["model"]));
+            }
+            let meta = json!({
+                "id":sid,"cwd":cwd,"model":msg["model"],"profiles":{"claude":""},
+                "effort":msg["effort"],"mode":mode(program(&msg["model"]),text(&msg["mode"]).unwrap_or("default")),
+                "group":group(server,msg),"title":text(&msg["title"]),"prompt":"","created":now(),"options":{},
+                "path":path,"said":fs::metadata(&path)?.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
+                "ask_default":"deny","adopted":true,
+            });
+            let session = Session {
+                meta,
+                ..Session::default()
+            };
+            session.save(&server.dir)?;
+            server.sessions.insert(sid.to_owned(), session);
+        }
+        let session = server.sessions.get_mut(sid).unwrap();
+        if msg["env"].is_object() {
+            session.environment = environment(&msg["env"]);
+        }
+        server.dirty = true;
+        return Ok(reply(
+            msg,
+            "started",
+            json!({"session":session.listing(&server.dir)}),
+        ));
+    }
+
+    let origin = text(&msg["fork_from"]).and_then(|sid| server.sessions.get(sid));
+    if let Some(origin) = origin
+        && !server.allowed(conn, "manage_read", Some(origin))
+    {
+        return Err(Failure::Reply(deny(msg, "manage_read")));
+    }
+    let ephemeral = msg["ephemeral"] == true;
+    let mut source = origin;
+    if let Some(fork) = text(&msg["fork_from"]) {
+        match origin {
+            Some(s) if ephemeral && s.transcript(&server.dir).is_none() => source = None,
+            Some(s) if !s.keeps_transcript() && s.transcript(&server.dir).is_some() => {}
+            _ => return Err(invalid(format!("no conversation here to fork: {fork}"))),
+        }
+    }
+    let cwd = folder(
+        text(&msg["cwd"])
+            .or_else(|| origin.and_then(|s| text(&s.meta["cwd"])))
+            .unwrap_or("~"),
+    )?;
+    if let Some(source) = source
+        && cwd != real(&expand(source.meta["cwd"].as_str().unwrap_or_default()))
+    {
+        return Err(invalid(format!(
+            "a fork runs in its session's folder: {}",
+            display(&source.meta["cwd"])
+        )));
+    }
+    let mut model = text(&msg["model"])
+        .or_else(|| source.and_then(|s| text(&s.meta["model"])))
+        .map_or(Value::Null, |m| json!(m));
+    if msg["draft"] == true && !model.is_null() && !can_run(server, &model) {
+        model = Value::Null;
+    }
+    if !can_run(server, &model) {
+        return Err(model_unavailable(server, &model));
+    }
+    let program = program(&model);
+    let mut options = json!({});
+    if let Some(system) = text(&msg["system"]) {
+        options["system"] = json!(system);
+    }
+    for field in ["add_dirs", "allowed_tools", "disallowed_tools"] {
+        let values = msg[field]
+            .as_array()
+            .cloned()
+            .or_else(|| text(&msg[field]).map(|text| vec![json!(text)]));
+        if let Some(values) = values.filter(|values| !values.is_empty()) {
+            if values.iter().any(|v| {
+                !v.as_str()
+                    .is_some_and(|word| !word.trim().is_empty() && !word.starts_with('-'))
+            }) {
+                return Err(invalid(format!(
+                    "{field} is a list of words, none starting with -"
+                )));
+            }
+            options[field] = json!(values);
+        }
+    }
+    if program != "claude" && (!options.as_object().unwrap().is_empty() || source.is_some()) {
+        let mut fields: Vec<_> = options
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.extend(source.map(|_| "fork_from"));
+        return Err(invalid(format!(
+            "{}: claude's, not {}'s",
+            fields.join(", "),
+            display(&model)
+        )));
+    }
+    if !msg["ask_default"].is_null()
+        && !matches!(msg["ask_default"].as_str(), Some("allow" | "deny"))
+    {
+        return Err(invalid("ask_default is deny or allow"));
+    }
+    if let Some(tools) = msg["app_tools"].as_array() {
+        if tools.len() > 4 || tools.iter().any(|tool| id(tool).is_none()) {
+            return Err(invalid("app_tools is a list of up to 4 names"));
+        }
+        if !tools.is_empty() {
+            return Err(invalid("app_tools require a provider adapter"));
+        }
+    }
+    if !msg["task_run"].is_null() {
+        return Err(invalid("no such task run here"));
+    }
+
+    let origin_member = server.connections[&conn].origin.as_ref();
+    if origin_member.is_some()
+        && (msg["env"].as_object().is_some_and(|env| !env.is_empty())
+            || msg["ask_default"] == "allow"
+            || matches!(
+                msg["mode"].as_str(),
+                Some("bypassPermissions" | "dontAsk" | "auto")
+            )
+            || !options["allowed_tools"].is_null())
+        && !server.allowed(conn, "shell", None)
+    {
+        return Err(Failure::Reply(deny(msg, "shell")));
+    }
+    let sid = new_id();
+    let prompt = msg["prompt"].as_str().unwrap_or_default();
+    let parent = origin.or_else(|| id(&msg["spawned_by"]).and_then(|sid| server.sessions.get(sid)));
+    let requested = text(&msg["mode"]).unwrap_or("default");
+    let requested = if ephemeral && program == "codex" {
+        "default"
+    } else if (parent.is_some() && text(&msg["spawned_by"]).is_some() || msg["as_meta"] == true)
+        && !matches!(requested, "auto" | "acceptEdits" | "default" | "plan")
+    {
+        "auto"
+    } else {
+        requested
+    };
+    let mut meta = json!({
+        "id":sid,"cwd":cwd,"model":model,"effort":text(&msg["effort"]),"mode":mode(program,requested),
+        "group":group(server,msg),"title":text(&msg["title"]),"prompt":prompt,"created":now(),"options":options,
+        "fork_from":source.map(|s| id(&s.meta["cli_id"]).unwrap_or_else(|| s.session_id())),
+        "ask_timeout":msg["ask_timeout"].as_f64().filter(|v| *v != 0.0),
+        "ask_default":text(&msg["ask_default"]).unwrap_or("deny"),"ephemeral":ephemeral,
+        "grace":msg["grace"].as_f64().filter(|v| ephemeral && *v > 0.0).map(|v| v.min(constants::GRACE_MAX_S as f64)),
+        "spawned_by":id(&msg["spawned_by"]),"start_key":id(&msg["start_key"]),
+        "draft":msg["draft"] == true && prompt.trim().is_empty(),
+        "profiles":parent.map(|s| s.meta["profiles"].clone()).filter(Value::is_object)
+            .unwrap_or_else(|| json!({"claude":"","codex":"","antigravity":""})),
+
+    });
+    if msg["fast"] == true && program == "claude" {
+        meta["fast"] = json!(true);
+    }
+    if let Some(origin) = origin_member {
+        meta["started_by"] = json!({"id":origin.member,"verified":origin.verified});
+    }
+    if !ephemeral {
+        if let Some(bot_id) = id(&msg["bot_of"]["id"]) {
+            meta["bot_of"] = json!({"id":bot_id,"name":text(&msg["bot_of"]["name"]).unwrap_or("Bot"),"host":id(&msg["bot_of"]["host"])});
+        } else if let Some(parent) = parent {
+            if !parent.meta["bot"].is_null() {
+                meta["bot_of"] = json!({"id": parent.session_id(), "name":text(&parent.meta["bot"]["name"]).unwrap_or("Bot"), "host":server.id()});
+            } else if parent.meta["bot_of"].is_object() {
+                meta["bot_of"] = parent.meta["bot_of"].clone();
+            }
+        }
+    }
+    if let Some(account) = msg["account"].as_str() {
+        if !account.is_empty() {
+            return Err(invalid(format!("no subscription account {account:?}")));
+        }
+        meta["profiles"][program] = json!(account);
+    }
+    let source_id = source.map(|s| s.session_id().to_owned());
+    let mut session = Session {
+        meta,
+        environment: environment(&msg["env"]),
+        ..Session::default()
+    };
+    if msg["attach"] == true {
+        session.viewers.insert(conn, true);
+        if msg["answers"] != false {
+            session.answerers.insert(conn);
+        }
+        session.attached = true;
+    }
+    if !prompt.trim().is_empty() {
+        input(
+            server,
+            conn,
+            msg,
+            &mut session,
+            json!({
+                "type":"user","message":{"role":"user","content":prompt},"parent_tool_use_id":null,"session_id":""
+            }),
+            true,
+        )?;
+    }
+    session.save(&server.dir)?;
+    if let Some(source) = &source_id {
+        let path = senders_path(&server.dir, source);
+        if let Some(senders) = read_json(&path) {
+            write_json(&senders_path(&server.dir, &sid), &senders)?;
+        }
+    }
+    let listing = session.listing(&server.dir);
+    server.updated.insert(sid.clone(), Instant::now());
+    server.sessions.insert(sid, session);
+    server.dirty = true;
+    Ok(reply(
+        msg,
+        "started",
+        json!({"session":listing,"forked":source_id.is_some()}),
+    ))
+}
+
+fn folder(path: &str) -> Result<PathBuf, Failure> {
+    let dir = real(&expand(path));
+    if !dir.is_dir() {
+        return Err(invalid(format!("not a folder here: {}", dir.display())));
+    }
+    Ok(dir)
+}
+
+fn senders_path(dir: &Path, sid: &str) -> PathBuf {
+    dir.join("senders").join(format!("{sid}.json"))
+}
+
+fn session_request(
+    server: &mut Server,
+    conn: u64,
+    msg: &Value,
+    session: &mut Session,
+    deleted: &mut bool,
+) -> Result<Option<Value>, Failure> {
+    let sid = session.session_id().to_owned();
+    let op = msg["op"].as_str().unwrap_or_default();
+    let read = op == "memory" && msg["text"].is_null() && msg["seen"].is_null()
+        || matches!(
+            op,
+            "attach"
+                | "detach"
+                | "transcript"
+                | "subagents"
+                | "senders"
+                | "peek"
+                | "chat_size"
+                | "bot_picture"
+        );
+    let capability = if read { "manage_read" } else { "manage_write" };
+    if !server.allowed(conn, capability, Some(session)) {
+        return Ok(Some(deny(msg, capability)));
+    }
+    let simple = |op| reply(msg, op, json!({"session": sid}));
+    let with_listing =
+        |op, session: &Session| reply(msg, op, json!({"session": session.listing(&server.dir)}));
+    let bad = |detail: &str| Ok(Some(error(msg, detail)));
+    let mut changed = false;
+    let result = match op {
+        "attach" => {
+            let writes = server.allowed(conn, "manage_write", Some(session));
+            if (msg["env"].is_object()
+                || msg["always_allow"]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty()))
+                && (!writes || !server.allowed(conn, "shell", Some(session)))
+            {
+                return Ok(Some(deny(
+                    msg,
+                    if writes { "shell" } else { "manage_write" },
+                )));
+            }
+            if writes {
+                if msg["env"].is_object() {
+                    session.environment = environment(&msg["env"]);
+                }
+                add_tools(&mut session.allowed, &msg["always_allow"]);
+            }
+            if writes && msg["answers"] != false {
+                session.answerers.insert(conn);
+            } else {
+                session.answerers.remove(&conn);
+            }
+            session.attached = true;
+            session
+                .viewers
+                .entry(conn)
+                .and_modify(|live| *live |= msg["live"] == true)
+                .or_insert(msg["live"] == true);
+            reply(
+                msg,
+                "attached",
+                json!({
+                    "session":session.listing(&server.dir),"asks":session.asks.values().collect::<Vec<_>>(),
+                    "writes":writes,"login":null,"draft":writes.then(||&session.meta["composer"]),
+                    "queue":writes.then(||&session.meta["queue"]),
+                }),
+            )
+        }
+        "detach" => {
+            session.viewers.remove(&conn);
+            session.answerers.remove(&conn);
+            server.updated.insert(sid.clone(), Instant::now());
+            if session.meta["ephemeral"] == true
+                && session.attached
+                && server.allowed(conn, "manage_write", Some(session))
+            {
+                session.meta["grace"] = json!(constants::EPHEMERAL_S);
+            }
+            return Ok(None);
+        }
+        "stop" => {
+            if let Some(proc) = &mut session.process {
+                proc.stop(false, msg["restart"] == true);
+            }
+            simple("stopped")
+        }
+        "input" => {
+            let inner = &msg["msg"];
+            let request = &inner["request"];
+            let response = &inner["response"];
+            let going = inner["type"] == "user";
+            let command_perm = inner["type"] == "control_response"
+                && response["response"]["behavior"] != "deny"
+                && text(&response["request_id"])
+                    .and_then(|id| session.asks.get(id))
+                    .is_none_or(|ask| shell_tool(&ask["request"]["tool_name"]));
+            let command_mode = inner["type"] == "control_request"
+                && request["subtype"] == "set_permission_mode"
+                && !safe_mode(&request["mode"]);
+            if (command_perm || command_mode || going && unsafe_session(session))
+                && !server.allowed(conn, "shell", Some(session))
+            {
+                return Ok(Some(deny(msg, "shell")));
+            }
+            if going
+                && session.meta["bot"].is_object()
+                && !server.allowed(conn, "browser_write", Some(session))
+            {
+                return Ok(Some(deny(msg, "browser_write")));
+            }
+            input(server, conn, msg, session, msg["msg"].clone(), false)?;
+            return Ok((!msg["req"].is_null()).then(|| simple("accepted")));
+        }
+        "archive" | "unarchive" => {
+            if op == "archive"
+                && let Some(proc) = &mut session.process
+            {
+                proc.stop(false, false);
+            }
+            session.meta["archived"] = json!(op == "archive");
+            let meta = session.meta.as_object_mut().unwrap();
+            meta.shift_remove("bot_child_archive_at");
+            if op == "unarchive"
+                && meta
+                    .shift_remove("bot_child_done")
+                    .is_some_and(|v| !v.is_null() && v != false)
+            {
+                session.meta["bot_child_reused"] = json!(true);
+            }
+            changed = true;
+            simple(if op == "archive" {
+                "archived"
+            } else {
+                "unarchived"
+            })
+        }
+        "delete" => {
+            if let Some(proc) = &mut session.process {
+                proc.stop(true, false);
+                session.deleting = Some((conn, msg.clone()));
+                return Ok(None);
+            }
+            let transcript = session.transcript(&server.dir);
+            let mut paths = Vec::new();
+            if let Some(path) = transcript {
+                if path.extension().is_some_and(|s| s == "jsonl") {
+                    paths.push(path.with_extension(""));
+                }
+                paths.insert(0, path);
+            }
+            paths.extend([
+                bot_dir(&server.dir, &session.meta),
+                senders_path(&server.dir, &sid),
+            ]);
+            let mut trashed = Vec::new();
+            for path in paths.into_iter().filter(|p| p.exists()) {
+                match trash(&path) {
+                    Ok(to) => trashed.push(to),
+                    Err(issue) => {
+                        return Ok(Some(error(
+                            msg,
+                            format!("{} couldn't be moved to the trash: {issue}", path.display()),
+                        )));
+                    }
+                }
+            }
+            let _ = fs::remove_file(session_file(&server.dir, &sid));
+            server.session_event(session, json!({"op":"deleted","session":sid}), false, None);
+            *deleted = true;
+            server.dirty = true;
+            reply(msg, "deleted", json!({"session":sid,"trashed":trashed}))
+        }
+        "always_allow" => {
+            if !server.allowed(conn, "shell", Some(session)) {
+                return Ok(Some(deny(msg, "shell")));
+            }
+            if msg["add"].is_array() {
+                add_tools(&mut session.allowed, &msg["add"]);
+            } else {
+                session.allowed.clear();
+                add_tools(&mut session.allowed, &msg["tools"]);
+            }
+            server.dirty = true;
+            reply(
+                msg,
+                "allowed",
+                json!({"session":sid,"tools":session.allowed}),
+            )
+        }
+        "set_cwd" => {
+            let cwd = match folder(msg["cwd"].as_str().unwrap_or_default()) {
+                Ok(cwd) => cwd,
+                Err(Failure::Value(detail)) => return Ok(Some(error(msg, detail))),
+                Err(other) => return Err(other),
+            };
+            if session.busy {
+                return bad("it's at a turn: stop it, or wait for its end, first");
+            }
+            session.meta["cwd"] = json!(cwd);
+            if let Some(proc) = &mut session.process {
+                proc.stop(true, true);
+            }
+            changed = true;
+            reply(msg, "cwd_set", json!({"session":sid,"cwd":cwd}))
+        }
+        "rename" => {
+            let title = tidy(&display(&msg["title"]), 200);
+            if title.is_empty() || msg["title"].is_null() {
+                return Err(invalid("a title can't be empty"));
+            }
+            if let Some(path) = session
+                .transcript(&server.dir)
+                .filter(|_| !session.keeps_transcript())
+            {
+                let cli = id(&session.meta["cli_id"]).unwrap_or(&sid);
+                let mut file = OpenOptions::new().append(true).open(&path)?;
+                writeln!(
+                    file,
+                    "{}",
+                    json!({"type":"custom-title","customTitle":title,"sessionId":cli})
+                )?;
+                if session.process.is_none() {
+                    session.meta["written"] = json!(fs::metadata(path)?.len());
+                }
+                session.meta.as_object_mut().unwrap().shift_remove("title");
+            } else {
+                session.meta["title"] = json!(title);
+            }
+            session.rescan(&server.dir)?;
+            changed = true;
+            with_listing("renamed", session)
+        }
+        "senders" => {
+            let path = senders_path(&server.dir, &sid);
+            let senders = if path.exists() {
+                let Some(mut senders) = read_json(&path).filter(Value::is_object) else {
+                    return bad("its sender store couldn't be read: see the host's log");
+                };
+                senders
+                    .as_object_mut()
+                    .unwrap()
+                    .retain(|id_, v| id(&json!(id_)).is_some() && v.is_object());
+                senders
+            } else {
+                json!({})
+            };
+            reply(
+                msg,
+                "senders",
+                json!({"session":sid,"senders":senders,"rev":session.meta["senders"].as_u64().unwrap_or(0)}),
+            )
+        }
+        "transcript" | "subagents" => {
+            let path = session.transcript(&server.dir);
+            let mut fields = if op == "transcript" {
+                read_lines(path.as_deref(), &msg["offset"], &msg["limit"])
+            } else {
+                read_subagents(
+                    path.as_deref().filter(|_| !session.keeps_transcript()),
+                    &msg["have"],
+                    &msg["limit"],
+                )
+            };
+            fields["session"] = json!(sid);
+            reply(msg, op, fields)
+        }
+        "seen" => {
+            let ended = &session.meta["ended"];
+            if ended.is_object()
+                && *ended != session.meta["seen"]
+                && msg["upto"].as_u64().unwrap_or(0) >= ended["size"].as_u64().unwrap_or(u64::MAX)
+            {
+                session.meta["seen"] = ended.clone();
+                changed = true;
+            }
+            reply(
+                msg,
+                "seen_set",
+                json!({"session":sid,"seen":session.meta["seen"]}),
+            )
+        }
+        "peek" => reply(
+            msg,
+            "peek",
+            json!({"session":sid,"browser":null,"terminal":null}),
+        ),
+        "persist" => {
+            reuse(session);
+            changed = true;
+            simple("persisted")
+        }
+        "nest" => {
+            let Some(bot) = id(&msg["under"])
+                .and_then(|id| server.sessions.get(id))
+                .filter(|s| s.meta["bot"].is_object())
+            else {
+                return bad("there's no Bot here to put it under (one of its own chats can't be)");
+            };
+            if !server.allowed(conn, "manage_write", Some(bot)) {
+                return Ok(Some(deny(msg, "manage_write")));
+            }
+            let mut seen = BTreeSet::new();
+            let mut parent = Some(bot);
+            while let Some(at) = parent {
+                if at.meta["spawned_by"] == sid {
+                    return bad(
+                        "there's no Bot here to put it under (one of its own chats can't be)",
+                    );
+                }
+                if !seen.insert(at.session_id()) {
+                    break;
+                }
+                parent = id(&at.meta["spawned_by"]).and_then(|id| server.sessions.get(id));
+            }
+            let under = bot.session_id().to_owned();
+            let new_of = json!({"id":under,"name":text(&bot.meta["bot"]["name"]).unwrap_or("Bot"),"host":server.id()});
+            session.meta["spawned_by"] = json!(under);
+            session.meta["bot_of"] = new_of.clone();
+            let mut children = vec![sid.clone()];
+            let mut updated = BTreeSet::from([sid.clone()]);
+            while let Some(parent) = children.pop() {
+                for child in server
+                    .sessions
+                    .values_mut()
+                    .filter(|s| s.meta["spawned_by"] == parent && s.meta["bot"].is_null())
+                {
+                    if updated.insert(child.session_id().to_owned()) {
+                        children.push(child.session_id().to_owned());
+                        child.meta["bot_of"] = new_of.clone();
+                        child.save(&server.dir)?;
+                    }
+                }
+            }
+            reuse(session);
+            session.meta["bot_child_reused"] = json!(true);
+            changed = true;
+            reply(msg, "nested", json!({"session":sid,"under":under}))
+        }
+        "resume_cancel" => {
+            session
+                .meta
+                .as_object_mut()
+                .unwrap()
+                .shift_remove("resume_at");
+            changed = true;
+            simple("resume_cancelled")
+        }
+        "bot" => {
+            if msg["bot"].is_object() {
+                for capability in ["shell", "browser_write"] {
+                    if !server.allowed(conn, capability, Some(session)) {
+                        return Ok(Some(deny(msg, capability)));
+                    }
+                }
+            }
+            match bot::set(server, session, msg) {
+                Ok(result) => {
+                    server.dirty = true;
+                    result
+                }
+                Err(detail) => return Err(invalid(detail)),
+            }
+        }
+        "bot_picture" => bot::picture(server, session, msg)?,
+        "memory" => {
+            if !session.meta["bot"].is_object() {
+                bot::not_a_bot(msg)
+            } else {
+                bot::memory(server, session, msg)?
+            }
+        }
+        "draft_save" => return save_draft(server, conn, msg, session).map(Some),
+        "queue" => {
+            let sending =
+                msg["add"].as_array().is_some_and(|q| !q.is_empty()) || msg["upto"].is_string();
+            if sending && unsafe_session(session) && !server.allowed(conn, "shell", Some(session)) {
+                return Ok(Some(deny(msg, "shell")));
+            }
+            if sending
+                && session.meta["bot"].is_object()
+                && !server.allowed(conn, "browser_write", Some(session))
+            {
+                return Ok(Some(deny(msg, "browser_write")));
+            }
+            return queue_change(server, conn, msg, session).map(Some);
+        }
+        "held" => {
+            let mut held = session.meta["held"].as_array().cloned().unwrap_or_default();
+            let Some(index) = held.iter().position(|item| item["id"] == msg["id"]) else {
+                return bad("no such message held for it");
+            };
+            let removed = held.remove(index);
+            if msg["send"] == true {
+                input(
+                    server,
+                    conn,
+                    msg,
+                    session,
+                    json!({"type":"user","message":{"role":"user","content":removed["text"]}}),
+                    false,
+                )?;
+            }
+            session.meta["held"] = if held.is_empty() {
+                Value::Null
+            } else {
+                json!(held)
+            };
+            changed = true;
+            simple("held")
+        }
+        "waits_on" => {
+            let on = &msg["on"];
+            if id(&on["session"]).is_none() || !on["host"].is_null() && id(&on["host"]).is_none() {
+                return bad("waits_on needs on: {session, host (None: this one)}");
+            }
+            let key = on["key"].as_str().map(|s| shorten(s, 64));
+            let mut waits = session.meta["waits_on"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let same = |w: &Value| {
+                w["session"] == on["session"] && w["host"] == on["host"] && w["key"] == json!(key)
+            };
+            let asked = waits.iter().any(|w| same(w) && w["asked"] == true);
+            waits.retain(|w| !same(w));
+            if msg["done"] != true {
+                let mut wait = json!({"session":on["session"],"host":on["host"],"kind":if on["kind"] == "chat" {"chat"} else {"subagent"},
+                    "text":on["text"].as_str(),"offset":on["offset"].as_i64().unwrap_or(0),"title":on["title"].as_str().map(|s|shorten(s,200)),
+                    "until":on["until"].as_f64().unwrap_or(0.0)});
+                if on["notify"] == true {
+                    wait["notify"] = json!(true);
+                    if matches!(on["skip"].as_i64(), Some(0 | 1)) {
+                        wait["skip"] = on["skip"].clone();
+                    }
+                }
+                if let Some(key) = key.filter(|k| !k.is_empty()) {
+                    wait["key"] = json!(key);
+                }
+                if asked {
+                    wait["asked"] = json!(true);
+                }
+                waits.push(wait);
+            }
+            session.meta["waits_on"] = if waits.is_empty() {
+                Value::Null
+            } else {
+                json!(waits)
+            };
+            session.save(&server.dir)?;
+            simple("waits_on")
+        }
+        _ => refused(
+            msg,
+            "unsupported_operation",
+            "unsupported operation",
+            format!("no op {} here", repr(&msg["op"])),
+        ),
+    };
+    if changed {
+        session.save(&server.dir)?;
+        server.dirty = true;
+    }
+    Ok(Some(result))
+}
+
+fn add_tools(tools: &mut BTreeSet<String>, names: &Value) {
+    tools.extend(
+        names
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+    );
+}
+
+fn reuse(session: &mut Session) {
+    let meta = session.meta.as_object_mut().unwrap();
+    if meta.shift_remove("bot_child_archive_at").is_some()
+        || meta.shift_remove("bot_child_done").is_some()
+    {
+        session.meta["bot_child_reused"] = json!(true);
+    }
+}
+
+fn save_draft(
+    server: &Server,
+    conn: u64,
+    msg: &Value,
+    session: &mut Session,
+) -> Result<Value, Failure> {
+    let Some(text) = msg["text"]
+        .as_str()
+        .filter(|s| s.chars().count() <= constants::DRAFT_CHARS_MAX as usize)
+    else {
+        return Ok(reply(
+            msg,
+            "error",
+            json!({"code":"invalid_data_type","error":"invalid data type"}),
+        ));
+    };
+    let sid = session.session_id().to_owned();
+    let draft = &session.meta["composer"];
+    let sent = msg["sent"].as_str();
+    if sent.is_some() && msg["sent"] == draft["sent"] {
+        return Ok(reply(
+            msg,
+            "draft_saved",
+            json!({"session":sid,"draft":draft}),
+        ));
+    }
+    let epoch = draft["epoch"].as_i64().unwrap_or(0);
+    let Some(asked) = msg["epoch"].as_i64().filter(|&asked| asked >= epoch) else {
+        return Ok(reply(
+            msg,
+            "error",
+            json!({"session":sid,"code":"stale_draft","error":"written before the last send",
+            "draft":if draft.is_object() {draft.clone()} else {json!({})}}),
+        ));
+    };
+    let value = json!({
+        "text":if sent.is_some() { "" } else { text },
+        "rev":draft["rev"].as_i64().unwrap_or(0).saturating_add(1),
+        "epoch":asked.max(epoch).saturating_add(i64::from(sent.is_some())),
+        "sent":sent.filter(|s|!s.is_empty()).or_else(|| draft["sent"].as_str()),
+        "head":msg["head"].as_str().map(|s|shorten(s,64)),
+        "at":now(),
+    });
+    session.meta["composer"] = value.clone();
+    session.save(&server.dir)?;
+    for &viewer in session.viewers.keys() {
+        if viewer != conn && server.allowed(viewer, "manage_write", Some(session)) {
+            server.send(
+                viewer,
+                json!({"op":"draft_changed","session":sid,"draft":value}),
+            );
+        }
+    }
+    Ok(reply(
+        msg,
+        "draft_saved",
+        json!({"session":sid,"draft":value}),
+    ))
+}
+
+fn read_file(server: &Server, conn: u64, msg: &Value) -> Value {
+    let path = expand(msg["path"].as_str().unwrap_or_default());
+    if !path.is_absolute() {
+        return reply(
+            msg,
+            "file",
+            json!({"path":path,"error":"not an absolute path"}),
+        );
+    }
+    let resolved = real(&path);
+    let managed = server.sessions.values().any(|s| {
+        text(&s.meta["cwd"]).is_some_and(|cwd| resolved.starts_with(real(&expand(cwd))))
+            && server.allowed(conn, "manage_read", Some(s))
+    });
+    if !managed {
+        if server.connections[&conn].origin.is_some() {
+            return deny(msg, "manage_read");
+        }
+        return reply(
+            msg,
+            "file",
+            json!({"path":path,"error":"not in one of its sessions' folders"}),
+        );
+    }
+    let read = || -> io::Result<Value> {
+        if resolved.is_dir() {
+            return Err(io::Error::from_raw_os_error(libc::EISDIR));
+        }
+        let mut file = File::open(resolved)?;
+        let size = file.metadata()?.len();
+        let offset = msg["offset"].as_u64().unwrap_or(0);
+        let limit = msg["limit"]
+            .as_i64()
+            .filter(|n| *n != 0)
+            .unwrap_or(4 << 20)
+            .clamp(1, 4 << 20);
+        file.seek(SeekFrom::Start(offset.min(size)))?;
+        let mut bytes = Vec::new();
+        file.take(limit as u64).read_to_end(&mut bytes)?;
+        Ok(
+            json!({"path":path,"size":size,"offset":offset,"truncated":offset.saturating_add(bytes.len() as u64)<size,"data":STANDARD.encode(bytes)}),
+        )
+    };
+    let fields = read()
+        .unwrap_or_else(|e| json!({"path":path,"error":e.to_string().split(" (os error ").next()}));
+    reply(msg, "file", fields)
+}
+
+fn trash(path: &Path) -> io::Result<PathBuf> {
+    let freedesktop = !cfg!(target_os = "macos") || std::env::var_os("XDG_DATA_HOME").is_some();
+    let base = xdg("XDG_DATA_HOME", ".local/share").join("Trash");
+    let dir = if freedesktop {
+        base.join("files")
+    } else {
+        home().join(".Trash")
+    };
+    mkdir(&dir)?;
+    let name = path.file_name().unwrap_or_default();
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = path
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .unwrap_or_default();
+    for index in 1.. {
+        let file = if index == 1 {
+            name.to_os_string()
+        } else {
+            format!("{stem} {index}{extension}").into()
+        };
+        let target = dir.join(&file);
+        let info = base
+            .join("info")
+            .join(format!("{}.trashinfo", file.to_string_lossy()));
+        if target.symlink_metadata().is_ok() || freedesktop && info.symlink_metadata().is_ok() {
+            continue;
+        }
+        if freedesktop {
+            let path: String = path
+                .as_os_str()
+                .as_encoded_bytes()
+                .iter()
+                .map(|&b| {
+                    if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+                        char::from(b).to_string()
+                    } else {
+                        format!("%{b:02X}")
+                    }
+                })
+                .collect();
+            let date = jiff::Zoned::now().strftime("%Y-%m-%dT%H:%M:%S");
+            write_atomic(
+                &info,
+                format!("[Trash Info]\nPath={path}\nDeletionDate={date}\n").as_bytes(),
+            )?;
+        }
+        if let Err(issue) = fs::rename(path, &target) {
+            if freedesktop {
+                let _ = fs::remove_file(info);
+            }
+            return Err(issue);
+        }
+        return Ok(target);
+    }
+    unreachable!()
+}
+
+fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
+    if session.process.as_ref().is_some_and(|proc| !proc.stopping) {
+        return Ok(());
+    }
+    if program(&session.meta["model"]) != "claude" {
+        return Err(invalid("this model's provider adapter is unavailable"));
+    }
+    let resumed = session.transcript(&server.dir).is_some();
+    session.process = Some(Agent::spawn(session, resumed, server.agents.clone())?);
+    server
+        .updated
+        .insert(session.session_id().to_owned(), Instant::now());
+    server.dirty = true;
+    Ok(())
+}
+
+fn control(request_id: &Value, response: Value) -> Value {
+    json!({"type":"control_response","response":{"request_id":request_id,"subtype":"success","response":response}})
+}
+
+fn input(
+    server: &mut Server,
+    conn: u64,
+    msg: &Value,
+    session: &mut Session,
+    mut value: Value,
+    start: bool,
+) -> Result<(), Failure> {
+    let sid = session.session_id().to_owned();
+    match value["type"].as_str() {
+        Some("user") => {
+            let given = id(&value["uuid"]).map(str::to_owned);
+            let mut taken = session.meta["taken"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if let Some(given) = &given {
+                if taken.iter().any(|id| id == given) {
+                    return Ok(());
+                }
+                taken.push(json!(given));
+                taken.drain(..taken.len().saturating_sub(64));
+            }
+            ensure(server, session)?;
+            if given.is_some() {
+                session.meta["taken"] = json!(taken);
+            }
+            let uuid = given.unwrap_or_else(new_id);
+            value["uuid"] = json!(uuid);
+            let meta = session.meta.as_object_mut().unwrap();
+            meta.shift_remove("cut");
+            meta.shift_remove("resume_at");
+            if meta.shift_remove("draft") == Some(json!(true))
+                && text(&session.meta["prompt"]).is_none()
+            {
+                let content = &value["message"]["content"];
+                let prompt = content.as_str().map(str::to_owned).unwrap_or_else(|| {
+                    content
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|b| b["type"] == "text")
+                        .filter_map(|b| b["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                });
+                session.meta["prompt"] = json!(prompt);
+                session.meta["bot_child_reused"] = json!(true);
+            }
+            let sender = msg
+                .get("_sender")
+                .cloned()
+                .unwrap_or_else(|| sent_by(server, conn, msg));
+            if conn != 0 && sender.is_null() && session.meta["ended"].is_object() {
+                session.meta["seen"] = session.meta["ended"].clone();
+            }
+            if sender.is_object() {
+                if !value["message"].is_object() {
+                    value["message"] = json!({});
+                }
+                value["message"]["content"] = said_by(&sender, &value["message"]["content"]);
+                let path = senders_path(&server.dir, &sid);
+                let mut senders = if path.exists() {
+                    read_json(&path).filter(Value::is_object)
+                } else {
+                    Some(json!({}))
+                };
+                if let Some(senders) = senders.as_mut() {
+                    senders[&uuid] = sender.clone();
+                    if session.meta["ephemeral"] != true {
+                        write_json(&path, senders)?;
+                    }
+                    session.meta["senders"] =
+                        json!(session.meta["senders"].as_u64().unwrap_or(0) + 1);
+                }
+            }
+            session.process.as_ref().unwrap().send(value.clone());
+            if !start {
+                server.session_event(session, json!({"op":"claude","session":sid,"msg":{"type":"_said","uuid":uuid,"message":value["message"]}}), true, Some(conn));
+            }
+            reuse(session);
+            session.busy = true;
+            session.meta["said"] = json!(now());
+            session.save(&server.dir)?;
+            server.dirty = true;
+        }
+        Some("control_response") => {
+            let response = &value["response"];
+            let rid = response["request_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if response["response"]["behavior"] == "allow"
+                && response["response"].get("updatedInput").is_none()
+            {
+                let Some(held) = session.asks.get(&rid) else {
+                    return Err(invalid("That permission is no longer waiting"));
+                };
+                value["response"]["response"]["updatedInput"] = held["request"]["input"].clone();
+            }
+            session.asks.remove(&rid);
+            session.ask_due.remove(&rid);
+            if let Some(proc) = &session.process {
+                proc.send(value);
+            }
+            server.dirty = true;
+        }
+        Some("control_request") => {
+            let rid = value["request_id"].clone();
+            let req = &value["request"];
+            let kind = req["subtype"].as_str().unwrap_or_default();
+            if kind == "initialize" {
+                if let Some(kept) = session.meta.get("init").filter(|_| {
+                    session
+                        .process
+                        .as_ref()
+                        .is_none_or(|proc| !proc.initializing)
+                }) {
+                    let mut result = kept.clone();
+                    result["models"] = server.models.clone();
+                    result["current_permission_mode"] = session.meta["mode"].clone();
+                    server.send(
+                        conn,
+                        json!({"op":"claude","session":sid,"msg":control(&rid,result)}),
+                    );
+                } else {
+                    session.init.push((conn, rid));
+                    if agent::claude().is_some() {
+                        ensure(server, session)?;
+                    }
+                }
+                return Ok(());
+            }
+            if kind == "set_model"
+                && text(&req["model"]).is_some()
+                && program(&req["model"]) != program(&session.meta["model"])
+            {
+                server.send(conn, json!({"op":"claude","session":sid,"msg":{"type":"control_response","response":{
+                    "subtype":"error","request_id":rid,"error":"another kind of model can't carry this conversation on: start a session with it"
+                }}}));
+                return Ok(());
+            }
+            let setting = match kind {
+                "set_model" => Some(("model", "model")),
+                "set_permission_mode" => Some(("mode", "mode")),
+                "set_effort" => Some(("effort", "effort")),
+                _ => None,
+            };
+            if let Some((key, field)) = setting
+                && text(&req[field]).is_some()
+            {
+                session.meta[key] = req[field].clone();
+            }
+            if kind == "apply_flag_settings" {
+                if let Some(effort) = req["settings"].get("effortLevel") {
+                    session.meta["effort"] = effort.clone();
+                }
+                if let Some(fast) = req["settings"].get("fastMode") {
+                    session.meta["fast"] = json!(fast == true);
+                }
+            }
+            session.save(&server.dir)?;
+            if kind == "rewind_conversation" {
+                session.queue_held = session.busy;
+                ensure(server, session)?;
+            }
+            if let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) {
+                let key = format!("srv_{}", server.token());
+                session.routes.insert(key.clone(), (conn, rid));
+                value["request_id"] = json!(key);
+                proc.send(value);
+            } else {
+                let result = match kind {
+                    "get_settings" => {
+                        json!({"applied":{"model":session.meta["model"],"effort":session.meta["effort"]}})
+                    }
+                    "interrupt" => json!({"running":false}),
+                    "get_context_usage" => session.meta["context_usage"]
+                        .as_object()
+                        .map_or_else(|| json!({}), |_| session.meta["context_usage"].clone()),
+                    _ => json!({}),
+                };
+                server.send(
+                    conn,
+                    json!({"op":"claude","session":sid,"msg":control(&rid,result)}),
+                );
+            }
+            server.dirty = true;
+        }
+        _ => {
+            if let Some(proc) = &session.process {
+                proc.send(value);
+            }
+        }
+    }
+    server.updated.insert(sid, Instant::now());
+    Ok(())
+}
+
+pub(crate) fn agent_event(server: &mut Server, event: Event) {
+    let (sid, pid) = match &event {
+        Event::Message(sid, pid, _) | Event::Exit(sid, pid, _) => (sid.clone(), *pid),
+    };
+    let Some(mut session) = server.sessions.remove(&sid) else {
+        return;
+    };
+    let Some(proc) = session.process.as_mut().filter(|proc| proc.pid() == pid) else {
+        server.sessions.insert(sid, session);
+        return;
+    };
+    match event {
+        Event::Message(_, _, mut msg) => {
+            let kind = msg["type"].as_str().unwrap_or_default().to_owned();
+            if kind == "control_response" {
+                let rid = msg["response"]["request_id"].as_str().unwrap_or_default();
+                if rid == "baude_1" && proc.initializing {
+                    proc.initializing = false;
+                    if msg["response"]["subtype"] == "success" {
+                        let given = &msg["response"]["response"];
+                        session.meta["init"] = if given.is_object() {
+                            given.clone()
+                        } else {
+                            json!({})
+                        };
+                        if let Some(models) = given["models"].as_array().filter(|m| !m.is_empty()) {
+                            server.identity["claude_models"] = json!(models);
+                            let mut models = models.clone();
+                            models.extend(
+                                server
+                                    .models
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|m| program(&m["value"]) != "claude")
+                                    .cloned(),
+                            );
+                            server.models = json!(models);
+                        }
+                        let mut init = json!({});
+                        for field in [
+                            "commands",
+                            "models",
+                            "output_style",
+                            "available_output_styles",
+                        ] {
+                            if let Some(value) = given.get(field) {
+                                init[field] = value.clone();
+                            }
+                        }
+                        server.identity["init"] = json!(init);
+                        let _ = write_json(&server.dir.join("server.json"), &server.identity);
+                        msg["response"]["response"] = session.meta["init"].clone();
+                        msg["response"]["response"]["models"] = server.models.clone();
+                        let _ = session.save(&server.dir);
+                        server.info_dirty = true;
+                    }
+                    for (conn, theirs) in session.init.drain(..) {
+                        msg["response"]["request_id"] = theirs;
+                        server.send(conn, json!({"op":"claude","session":sid,"msg":msg}));
+                    }
+                } else if let Some((conn, theirs)) = session.routes.remove(rid) {
+                    if msg["response"]["subtype"] == "success"
+                        && msg["response"]["response"]["running"] == false
+                    {
+                        session.busy = false;
+                    }
+                    msg["response"]["request_id"] = theirs;
+                    server.send(conn, json!({"op":"claude","session":sid,"msg":msg}));
+                }
+            } else if kind == "control_request" {
+                let rid = &msg["request_id"];
+                let request = &msg["request"];
+                if request["subtype"] != "can_use_tool" {
+                    proc.send(json!({"type":"control_response","response":{"subtype":"error","request_id":rid,
+                        "error":format!("baude-server: unsupported {}",display(&request["subtype"]))}}));
+                } else if request["tool_name"]
+                    .as_str()
+                    .is_some_and(|tool| session.allowed.contains(tool))
+                {
+                    proc.send(control(rid, json!({"behavior":"allow","updatedInput":request.get("input").cloned().unwrap_or_else(|| json!({}))})));
+                } else if let Some(rid) = rid.as_str() {
+                    session.asks.insert(rid.to_owned(), msg.clone());
+                    if let Some(wait) = ask_timeout(&session) {
+                        session
+                            .ask_due
+                            .insert(rid.to_owned(), Instant::now() + wait);
+                    }
+                    server.session_event(
+                        &session,
+                        json!({"op":"claude","session":sid,"msg":msg}),
+                        false,
+                        None,
+                    );
+                }
+            } else {
+                if kind == "system"
+                    && msg["subtype"] == "init"
+                    && let Some(cli) = id(&msg["session_id"])
+                    && cli != id(&session.meta["cli_id"]).unwrap_or(&sid)
+                {
+                    session.meta["cli_id"] = json!(cli);
+                    session.meta.as_object_mut().unwrap().shift_remove("path");
+                }
+                if matches!(kind.as_str(), "assistant" | "stream_event")
+                    && msg["parent_tool_use_id"].is_null()
+                {
+                    session.busy = true;
+                }
+                track_commands(&mut session, &msg);
+                if kind == "result" {
+                    session.busy = false;
+                    session.asks.clear();
+                    session.ask_due.clear();
+                    session.meta["said"] = json!(now());
+                    session.meta.as_object_mut().unwrap().shift_remove("cut");
+                    if let Some(path) = session.transcript(&server.dir)
+                        && let Ok(stat) = fs::metadata(path)
+                    {
+                        session.meta["written"] = json!(stat.len());
+                        if session.meta["spawned_by"].is_null()
+                            && session.meta["task_run"].is_null()
+                        {
+                            session.meta["ended"] = json!({"size":stat.len(),"uuid":id(&msg["uuid"]).map(str::to_owned).unwrap_or_else(new_id)});
+                            if session.meta["seen"]["size"].as_u64().unwrap_or(0) > stat.len() {
+                                session.meta.as_object_mut().unwrap().shift_remove("seen");
+                            }
+                        }
+                    }
+                }
+                let _ = session.rescan(&server.dir);
+                let _ = session.save(&server.dir);
+                server.session_event(
+                    &session,
+                    json!({"op":"claude","session":sid,"msg":msg}),
+                    true,
+                    None,
+                );
+                if kind == "result" {
+                    let held = std::mem::take(&mut session.queue_held);
+                    if !held
+                        && !server.stopped
+                        && session.deleting.is_none()
+                        && session.process.as_ref().is_some_and(|p| !p.stopping)
+                    {
+                        let _ = send_queue(server, &mut session);
+                    }
+                }
+            }
+        }
+        Event::Exit(_, _, code) => {
+            let stopping = proc.stopping;
+            let restarting = proc.restarting;
+            session.process = None;
+            session.busy = false;
+            session.commands.clear();
+            session.asks.clear();
+            session.ask_due.clear();
+            let error = format!(
+                "claude exited ({})",
+                code.map_or_else(|| "None".to_owned(), |code| code.to_string())
+            );
+            for (conn, theirs) in session
+                .init
+                .drain(..)
+                .chain(std::mem::take(&mut session.routes).into_values())
+            {
+                server.send(
+                    conn,
+                    json!({"op":"claude","session":sid,"msg":{"type":"control_response","response":{
+                        "subtype":"error","request_id":theirs,"error":error
+                    }}}),
+                );
+            }
+            if let Some(path) = session.transcript(&server.dir)
+                && let Ok(stat) = fs::metadata(path)
+            {
+                session.meta["written"] = json!(stat.len());
+            }
+            let _ = session.rescan(&server.dir);
+            let _ = session.save(&server.dir);
+            if !server.stopped && !restarting {
+                let mut msg = json!({"op":"exited","session":sid,"code":code});
+                if stopping {
+                    msg["stopped"] = json!(true);
+                }
+                server.session_event(&session, msg, true, None);
+            }
+        }
+    }
+    server.dirty = true;
+    server.updated.insert(sid.clone(), Instant::now());
+    let pending = if session.process.is_none() {
+        session.deleting.take()
+    } else {
+        None
+    };
+    server.sessions.insert(sid, session);
+    if let Some((conn, request)) = pending {
+        // A delete accepted earlier remains authorized when the requesting head disconnects.
+        if let Some(answer) = handle(server, conn, &request) {
+            server.send(conn, answer);
+        }
+    }
+}
+
+fn track_commands(session: &mut Session, msg: &Value) {
+    for block in msg["message"]["content"].as_array().into_iter().flatten() {
+        if block["type"] == "tool_use"
+            && matches!(block["name"].as_str(), Some("Bash" | "PowerShell"))
+            && let Some(id) = text(&block["id"])
+        {
+            let what = text(&block["input"]["description"])
+                .or_else(|| text(&block["input"]["command"]))
+                .unwrap_or_else(|| block["name"].as_str().unwrap_or_default());
+            session.commands.insert(
+                id.to_owned(),
+                json!({"what":shorten(what,400),"since":now(),"id":id,"background":false}),
+            );
+        }
+        if block["type"] == "tool_result"
+            && let Some(id) = text(&block["tool_use_id"])
+        {
+            session.commands.remove(id);
+        }
+    }
+}
+
+fn sent_by(server: &Server, conn: u64, msg: &Value) -> Value {
+    let Some(connection) = server.connections.get(&conn) else {
+        return Value::Null;
+    };
+    let Some(origin) = &connection.origin else {
+        return relay_sender(server, msg);
+    };
+    let mut said = if origin.sender.is_object() {
+        origin.sender.clone()
+    } else if let Some(sid) = id(&msg["as"]) {
+        json!({"kind":"chat","session":sid})
+    } else {
+        return Value::Null;
+    };
+    said["host"] = json!(origin.member);
+    let name = server.mesh.name(server.id(), server.name(), &origin.member);
+    if name != shorten(&origin.member, 8) {
+        said["host_name"] = json!(name);
+    }
+    clean_sender(&said)
+}
+
+fn escape_markup(text: &str, attribute: bool) -> String {
+    let text = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    if attribute {
+        text.replace('"', "&quot;").replace('\'', "&#x27;")
+    } else {
+        text
+    }
+}
+
+fn said_by(sender: &Value, content: &Value) -> Value {
+    let name = text(&sender["name"]);
+    let mut who = match (sender["kind"].as_str(), name) {
+        (Some("bot"), Some(name)) => format!("{name}, a Bot"),
+        (Some("bot"), None) => "a Bot".into(),
+        (Some("subagent"), Some(name)) => format!("subagent “{name}”"),
+        (Some("subagent"), None) => "a subagent".into(),
+        (Some("chat"), Some(name)) => format!("chat “{name}”"),
+        (Some("chat"), None) => "a chat".into(),
+        (_, name) => name.unwrap_or("the host").to_owned(),
+    };
+    if sender["kind"] != "host"
+        && let Some(host) = text(&sender["host_name"])
+    {
+        who.push_str(&format!(" on {host}"));
+    }
+    let attrs: String = sender
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| {
+            Some(format!(
+                " {key}=\"{}\"",
+                escape_markup(value.as_str()?, true)
+            ))
+        })
+        .collect();
+    let head = format!(
+        "<baude-sender{attrs}>A message from {}, not from your user</baude-sender>\n\n",
+        escape_markup(&who, false)
+    );
+    if let Some(content) = content.as_str() {
+        return json!(head + content);
+    }
+    let mut blocks = content.as_array().cloned().unwrap_or_default();
+    if let Some(block) = blocks.iter_mut().find(|block| block["type"] == "text") {
+        block["text"] = json!(head + block["text"].as_str().unwrap_or_default());
+    } else {
+        blocks.insert(0, json!({"type":"text","text":head.trim_end()}));
+    }
+    json!(blocks)
+}
+
+fn queue(session: &Session) -> Value {
+    session
+        .meta
+        .get("queue")
+        .filter(|q| q["turns"].is_array())
+        .cloned()
+        .unwrap_or_else(|| json!({"turns":[],"upto":null,"rev":0}))
+}
+
+fn queue_change(
+    server: &mut Server,
+    conn: u64,
+    msg: &Value,
+    session: &mut Session,
+) -> Result<Value, Failure> {
+    let was = queue(session);
+    let sent = sent_by(server, conn, msg);
+    let mut ids: BTreeSet<_> = msg["drop"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(id)
+        .map(str::to_owned)
+        .collect();
+    let mut turns: Vec<_> = was["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|turn| id(&turn["id"]).is_some_and(|id| ids.insert(id.to_owned())))
+        .cloned()
+        .collect();
+    let remaining = turns.len();
+    for turn in msg["add"].as_array().into_iter().flatten() {
+        if let Some(id) = id(&turn["id"]).filter(|id| ids.insert((*id).to_owned())) {
+            turns.push(json!({"id":id,"text":turn["text"],"content":turn["content"],"at":now(),"sender":sent}));
+        }
+    }
+    let added = turns.len() > remaining;
+    if added
+        && serde_json::to_string(&turns)
+            .map_or(true, |s| s.len() > constants::QUEUE_CHARS_MAX as usize)
+    {
+        return Ok(reply(
+            msg,
+            "error",
+            json!({"error":"invalid data type","code":"invalid_data_type"}),
+        ));
+    }
+    let upto = msg["upto"].as_str().or_else(|| was["upto"].as_str());
+    if was["turns"] != json!(turns) || was["upto"] != json!(upto) {
+        put_queue(server, session, &turns, upto, Some(conn))?;
+    }
+    if !session.busy && (added && !session.queue_held || msg["upto"].is_string()) {
+        send_queue(server, session)?;
+    }
+    Ok(reply(
+        msg,
+        "queue",
+        json!({"session":session.session_id(),"queue":queue(session)}),
+    ))
+}
+
+fn put_queue(
+    server: &Server,
+    session: &mut Session,
+    turns: &[Value],
+    upto: Option<&str>,
+    except: Option<u64>,
+) -> io::Result<()> {
+    let before = session.meta["queue"].clone();
+    let upto = upto.filter(|upto| turns.iter().any(|turn| turn["id"] == *upto));
+    let value = json!({"turns":turns,"upto":upto,"rev":before["rev"].as_u64().unwrap_or(0).saturating_add(1)});
+    session.meta["queue"] = value.clone();
+    if let Err(issue) = session.save(&server.dir) {
+        session.meta["queue"] = before;
+        return Err(issue);
+    }
+    for &viewer in session.viewers.keys() {
+        if Some(viewer) != except && server.allowed(viewer, "manage_write", Some(session)) {
+            server.send(
+                viewer,
+                json!({"op":"queue_changed","session":session.session_id(),"queue":value}),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn send_queue(server: &mut Server, session: &mut Session) -> io::Result<()> {
+    let value = queue(session);
+    let turns = value["turns"].as_array().unwrap();
+    let upto = value["upto"].as_str();
+    let count = turns
+        .iter()
+        .position(|turn| turn["id"].as_str().is_some_and(|id| Some(id) == upto))
+        .map_or(turns.len(), |index| index + 1);
+    if count == 0 {
+        return Ok(());
+    }
+    let (going, rest) = turns.split_at(count);
+    put_queue(server, session, rest, None, None)?;
+    session.queue_held = false;
+    let mut offset = 0;
+    for run in going.chunk_by(|a, b| a["sender"] == b["sender"]) {
+        let mut blocks = Vec::new();
+        let mut texts = Vec::new();
+        for turn in run {
+            if let Some(content) = text(&turn["content"]) {
+                texts.push(content);
+            }
+            for block in turn["content"].as_array().into_iter().flatten() {
+                if block["type"] != "text" {
+                    blocks.push(block.clone());
+                } else if let Some(text) = text(&block["text"]) {
+                    texts.push(text);
+                }
+            }
+        }
+        let text = texts.join("\n\n");
+        let content = if blocks.is_empty() {
+            json!(text)
+        } else {
+            if !text.is_empty() {
+                blocks.push(json!({"type":"text","text":text}));
+            }
+            json!(blocks)
+        };
+        let uuid = if run.len() == 1 {
+            run[0]["id"].clone()
+        } else {
+            json!(new_id())
+        };
+        let result = input(
+            server,
+            0,
+            &json!({"_sender":run[0]["sender"]}),
+            session,
+            json!({"type":"user","uuid":uuid,"message":{"role":"user","content":content}}),
+            false,
+        );
+        if result.is_err() {
+            put_queue(server, session, &turns[offset..], None, None)?;
+            break;
+        }
+        offset += run.len();
+    }
+    Ok(())
+}
+
+fn shell_tool(tool: &Value) -> bool {
+    tool.as_str()
+        .is_some_and(|t| matches!(t.split('(').next(), Some("Bash" | "PowerShell")))
+}
+
+fn safe_mode(mode: &Value) -> bool {
+    mode.is_null() || matches!(mode.as_str(), Some("default" | "plan" | "acceptEdits"))
+}
+
+fn unsafe_session(session: &Session) -> bool {
+    !safe_mode(&session.meta["mode"])
+        || session.meta["bot"].is_object()
+        || session.allowed.contains("Bash")
+        || session.allowed.contains("PowerShell")
+        || session.meta["options"]["allowed_tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(shell_tool)
+}
+
+fn ask_timeout(session: &Session) -> Option<Duration> {
+    Duration::try_from_secs_f64(session.meta["ask_timeout"].as_f64()?)
+        .ok()
+        .filter(|wait| !wait.is_zero() && *wait < Duration::from_secs(31_536_000))
+}
+
+pub(crate) fn resolve_asks(sessions: &mut BTreeMap<String, Session>) -> bool {
+    let now = Instant::now();
+    let mut changed = false;
+    for session in sessions.values_mut() {
+        let Some(wait) = ask_timeout(session) else {
+            continue;
+        };
+        let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) else {
+            continue;
+        };
+        let answered = !session.answerers.is_empty()
+            || session
+                .answerer_left
+                .is_some_and(|left| now.saturating_duration_since(left) < Duration::from_secs(20));
+        let allow = session.meta["ask_default"] == "allow";
+        session.ask_due.retain(|rid, due| {
+            if now < *due {
+                return true;
+            }
+            if answered {
+                *due = now + wait;
+                return true;
+            }
+            if let Some(ask) = session.asks.remove(rid) {
+                let input = ask["request"].get("input").cloned().unwrap_or_else(|| json!({}));
+                proc.send(control(&json!(rid), if allow { json!({"behavior":"allow","updatedInput":input}) }
+                    else { json!({"behavior":"deny","message":format!("Nobody answered within {} s.",wait.as_secs_f64())}) }));
+                changed = true;
+            }
+            false
+        });
+    }
+    changed
+}

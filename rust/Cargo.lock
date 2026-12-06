@@ -618,6 +618,9 @@ dependencies = [
  "baude-providers",
  "baude-telemetry",
  "daemon-core",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -708,6 +711,7 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1621,10 +1625,20 @@ checksum = "e2931af7e13dc045d8e9d26afccc6fa115d64e115c9c84b1166288b46f6782c2"
 name = "daemon-core"
 version = "0.1.0"
 dependencies = [
+ "backon",
+ "base64 0.22.1",
  "baude-wire",
+ "hex",
  "jiff 0.2.46",
+ "libc",
  "portable-pty",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha1_smol",
+ "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

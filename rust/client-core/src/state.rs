@@ -286,14 +286,20 @@ impl TryFrom<&TranscriptReply> for TranscriptChunk {
         let invalid = || Error::Protocol("invalid transcript byte range".into());
         let offset = frame
             .offset
+            .as_ref()
+            .and_then(baude_wire::Integer::as_i64)
             .and_then(|v| v.try_into().ok())
             .ok_or_else(invalid)?;
         let next = frame
             .next
+            .as_ref()
+            .and_then(baude_wire::Integer::as_i64)
             .and_then(|v| v.try_into().ok())
             .ok_or_else(invalid)?;
         let size = frame
             .size
+            .as_ref()
+            .and_then(baude_wire::Integer::as_i64)
             .and_then(|v| v.try_into().ok())
             .ok_or_else(invalid)?;
         let bytes = STANDARD

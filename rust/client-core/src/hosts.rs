@@ -540,7 +540,10 @@ impl HostBook {
         let Some(mesh) = info.mesh.clone() else {
             return out;
         };
-        let (here_id, pid) = (info.id.clone(), info.pid);
+        let (here_id, pid) = (
+            info.id.clone(),
+            info.pid.as_ref().and_then(baude_wire::Integer::as_i64),
+        );
         if pid != self.linked_pid {
             self.linked_pid = pid;
             out.link = self

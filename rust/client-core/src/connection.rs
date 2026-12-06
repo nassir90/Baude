@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    env, io,
+    env, fs, io,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -97,6 +97,12 @@ impl TryFrom<Where> for Endpoint {
 pub struct Identity {
     pub client: String,
     pub commit: Option<String>,
+    /// Act as this chat: hello's `as` on this machine, the relay's `as` through the mesh.
+    pub as_chat: Option<String>,
+    /// Act for the meta agent through the mesh (the relay's `as_meta`).
+    pub as_meta: bool,
+    /// Act for this agent through the mesh (the relay's `as_agent`), unless `as_chat` or `as_meta` is set.
+    pub as_agent: Option<String>,
 }
 
 impl Default for Identity {
@@ -104,6 +110,9 @@ impl Default for Identity {
         Self {
             client: "baude".into(),
             commit: None,
+            as_chat: None,
+            as_meta: false,
+            as_agent: None,
         }
     }
 }
@@ -184,9 +193,23 @@ impl Connection {
             if !valid_id(member) {
                 return Err(Error::Protocol("invalid mesh member id".into()));
             }
+            let mut relay = json!({"op": "relay", "to": member, "req": 0});
+            if let Some(chat) = &identity.as_chat {
+                relay["as"] = json!(chat);
+            }
+            if identity.as_meta {
+                relay["as_meta"] = json!(true);
+            }
+            if let Some(agent) = identity
+                .as_agent
+                .as_ref()
+                .filter(|_| identity.as_chat.is_none() && !identity.as_meta)
+            {
+                relay["as_agent"] = json!(agent);
+            }
             exchange(
                 &mut channel,
-                json!({"op": "relay", "to": member, "req": 0}),
+                relay,
                 "relayed",
                 Duration::from_secs(constants::OPEN_S as u64 + 5),
             )
@@ -199,6 +222,9 @@ impl Connection {
         }
         if matches!(endpoint, Endpoint::Local | Endpoint::Unix(_)) {
             hello["here"] = json!(true);
+            if let Some(chat) = &identity.as_chat {
+                hello["as"] = json!(chat);
+            }
         }
         let handshake = exchange(&mut channel, hello, "hello", HELLO_TIMEOUT).await;
         let reply = match handshake {
@@ -329,7 +355,7 @@ impl Drop for ClearPending {
     }
 }
 
-struct AbortOnDrop(JoinHandle<()>);
+pub(crate) struct AbortOnDrop(pub(crate) JoinHandle<()>);
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
@@ -344,6 +370,15 @@ fn with_diagnostics(error: Error, diagnostics: &Mutex<Vec<u8>>) -> Error {
     } else {
         Error::Protocol(format!("{error}: {}", text.trim()))
     }
+}
+
+/// Can this be given to ssh as where to go: a name, user@host or an address, not an option?
+pub(crate) fn valid_destination(destination: &str) -> bool {
+    !destination.is_empty()
+        && !destination.starts_with('-')
+        && destination
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.@%:[]+-".contains(&c))
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -574,16 +609,22 @@ impl Drop for Replies {
 /// Resolve the same local socket name as the Python desktop without creating directories.
 #[cfg(unix)]
 pub fn socket_path() -> io::Result<PathBuf> {
+    Ok(runtime_dir()?.join("host.sock"))
+}
+
+/// Where the host process listens and ssh keeps its shared connections, as `wire.runtime_dir` has it.
+#[cfg(unix)]
+pub fn runtime_dir() -> io::Result<PathBuf> {
     fn configured(key: &str) -> Option<PathBuf> {
         env::var_os(key)
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
     }
     if let Some(path) = configured("BAUDE_RUNTIME_DIR") {
-        return Ok(path.join("host.sock"));
+        return Ok(path);
     }
     if let Some(path) = configured("XDG_RUNTIME_DIR") {
-        return Ok(path.join("baude/host.sock"));
+        return Ok(path.join("baude"));
     }
     let state = configured("XDG_STATE_HOME")
         .or_else(|| configured("HOME").map(|home| home.join(".local/state")))
@@ -594,18 +635,19 @@ pub fn socket_path() -> io::Result<PathBuf> {
             )
         })?;
     let run = state.join("baude/run");
-    let run = if run
-        .join("host.sock.lock")
-        .as_os_str()
-        .as_encoded_bytes()
-        .len()
-        <= 100
-    {
-        run
-    } else {
-        PathBuf::from(format!("/tmp/baude-{}", rustix::process::getuid().as_raw()))
-    };
-    Ok(run.join("host.sock"))
+    Ok(
+        if run
+            .join("host.sock.lock")
+            .as_os_str()
+            .as_encoded_bytes()
+            .len()
+            <= 100
+        {
+            run
+        } else {
+            PathBuf::from(format!("/tmp/baude-{}", rustix::process::getuid().as_raw()))
+        },
+    )
 }
 
 #[cfg(unix)]
@@ -644,17 +686,60 @@ pub fn socket_path() -> io::Result<PathBuf> {
 }
 
 #[cfg(not(unix))]
+fn control_path(_destination: &str) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(unix))]
 async fn local(_path: &Path) -> Result<Box<dyn Transport>, Error> {
     Err(socket_path().unwrap_err().into())
 }
 
-fn ssh(destination: &str, strict: bool) -> Result<(Box<dyn Transport>, Option<Child>), Error> {
-    if destination.is_empty()
-        || destination.starts_with('-')
-        || !destination
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_.@%:[]+-".contains(&c))
+/// Where ssh keeps its shared connection to a destination, as `wire.control_path` has it: short enough for the
+/// socket ssh makes beside it, in a folder only this user can use. None if no folder has room.
+#[cfg(unix)]
+fn control_path(destination: &str) -> Option<PathBuf> {
+    use sha1::{Digest, Sha1};
+    const SOCKET_PATH_ROOM: usize = 104;
+    let hash = Sha1::digest(destination.as_bytes());
+    let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    let name = format!("c-{}", &hex[..12]);
+    let uid = rustix::process::getuid().as_raw();
+    [
+        runtime_dir().ok(),
+        Some(PathBuf::from(format!("/tmp/baude-{uid}"))),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|folder| folder.join(&name))
+    .find(|path| {
+        path.as_os_str().as_encoded_bytes().len() + 17 < SOCKET_PATH_ROOM
+            && path.parent().is_some_and(own_folder)
+    })
+}
+
+#[cfg(unix)]
+fn own_folder(path: &Path) -> bool {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    if fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .is_err()
     {
+        return false;
+    }
+    let Ok(meta) = path.symlink_metadata() else {
+        return false;
+    };
+    if !meta.is_dir() || meta.uid() != rustix::process::getuid().as_raw() {
+        return false;
+    }
+    meta.mode() & 0o077 == 0 || fs::set_permissions(path, fs::Permissions::from_mode(0o700)).is_ok()
+}
+
+fn ssh(destination: &str, strict: bool) -> Result<(Box<dyn Transport>, Option<Child>), Error> {
+    if !valid_destination(destination) {
         return Err(Error::Protocol("invalid SSH destination".into()));
     }
     let binary = env::var_os("BAUDE_SSH")
@@ -672,6 +757,13 @@ fn ssh(destination: &str, strict: bool) -> Result<(Box<dyn Transport>, Option<Ch
         "-o",
         "ServerAliveCountMax=3",
     ]);
+    match control_path(destination) {
+        Some(path) => command
+            .args(["-o", "ControlMaster=auto", "-o"])
+            .arg(format!("ControlPath={}", path.display()))
+            .args(["-o", "ControlPersist=60"]),
+        None => command.args(["-o", "ControlMaster=no", "-o", "ControlPath=none"]),
+    };
     if strict {
         command.args(["-o", "StrictHostKeyChecking=yes"]);
     }

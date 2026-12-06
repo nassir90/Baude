@@ -2,7 +2,7 @@
 
 use client_core::{
     connection::{Connection, Endpoint, Error, Identity},
-    state::AppState,
+    state::HostState,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -54,8 +54,10 @@ async fn relay_preserves_state_order_and_correlates_streamed_replies() {
     )
     .await
     .unwrap();
-    let mut state = AppState::default();
-    let state = state.connected(connection.server.clone()).unwrap();
+    let mut state = HostState {
+        info: Some(connection.server.clone()),
+        ..HostState::default()
+    };
     let mut inbox = connection.client.subscribe_desktop().await.unwrap();
     let mut stream = connection
         .client

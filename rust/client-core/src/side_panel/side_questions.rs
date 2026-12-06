@@ -233,6 +233,19 @@ pub async fn close(client: &Client, session: &str) -> Result<(), Error> {
         .await
 }
 
+/// What a message typed in the chat's own box asks on the side: "/btw <question>" (windowproc's send: even mid-turn,
+/// saving nothing). Some(None): "/btw" alone, taken and nothing asked; None: not one.
+pub fn btw(typed: &str) -> Option<Option<String>> {
+    let typed = typed.trim();
+    let rest = if typed == "/btw" {
+        ""
+    } else {
+        typed.strip_prefix("/btw ")?
+    };
+    let question = rest.trim();
+    Some((!question.is_empty()).then(|| question.to_owned()))
+}
+
 /// The window's note when one couldn't be asked.
 pub fn not_asked(why: &str) -> String {
     say(
@@ -244,6 +257,14 @@ pub fn not_asked(why: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn btw_is_asked_on_the_side() {
+        assert_eq!(btw("/btw why?"), Some(Some("why?".into())));
+        assert_eq!(btw("/btw"), Some(None));
+        assert_eq!(btw("/btwx"), None);
+        assert_eq!(btw("hello"), None);
+    }
 
     #[test]
     fn busy_till_its_result_then_marked_by_how_it_ended() {

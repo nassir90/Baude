@@ -1242,6 +1242,20 @@ impl Shell {
 
     fn send(self: &Rc<Self>) {
         let text = self.draft();
+        // ("/btw <question>": asked on the side, even mid-turn, saving nothing)
+        if let Some(question) = client_core::side_panel::side_questions::btw(&text) {
+            if let Some(question) = question
+                && self.view.borrow().selected_chat.is_some()
+            {
+                self.chat.input.buffer().set_text("");
+                crate::side_panel::side_questions::ask(self, &question);
+                self.panel_btn.set_active(true);
+                self.panel
+                    .show(client_core::side_panel::Page::SideQuestions);
+                self.panel.refresh(self);
+            }
+            return;
+        }
         if text.trim().is_empty() || self.pending.get() {
             return;
         }

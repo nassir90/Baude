@@ -584,6 +584,16 @@ fn live_of(shell: &Shell, q: &SideQuestion) -> Vec<serde_json::Value> {
     })
 }
 
+/// question asked on the side of the open chat ("/btw" in its box): a row at the top, open under its line.
+pub fn ask(shell: &Rc<Shell>, question: &str) {
+    let Some((item, key)) = lists::with(shell, |chat, _, item| {
+        (item.clone(), chat.questions.add(question))
+    }) else {
+        return;
+    };
+    start(shell, &item, key, question.to_owned(), false);
+}
+
 /// The question typed over the list asked: a row of its own at the top, open under its line; the box emptied. If it
 /// couldn't be asked, the row's dropped, the text back in the box, and the window's note says why (ask_typed).
 fn ask_typed(shell: &Rc<Shell>) {

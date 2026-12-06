@@ -133,6 +133,16 @@ fn own_box(
     input
 }
 
+/// question asked on the side of the open chat ("/btw" in its box): a row at the top, open under its line.
+pub fn ask(shell: &mut Shell, question: &str, cx: &mut Context<Shell>) {
+    let Some((item, key)) = lists::with(shell, cx, |chat, _, item| {
+        (item.clone(), chat.questions.add(question))
+    }) else {
+        return;
+    };
+    start(shell, item, key, question.to_owned(), false, cx);
+}
+
 /// The question typed over the list asked: a row at the top, open under its line; the box emptied (ask_typed).
 fn ask_typed(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     let Some(Some((item, text, key))) = lists::with(shell, cx, |chat, _, item| {

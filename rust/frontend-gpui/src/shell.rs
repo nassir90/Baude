@@ -748,11 +748,23 @@ impl Shell {
     }
 
     /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
-    fn send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value();
+        // ("/btw <question>": asked on the side, even mid-turn, saving nothing)
+        if let Some(question) = client_core::side_panel::side_questions::btw(&text) {
+            if let Some(question) = question
+                && side_panel::lists::chat_item(self).is_some()
+            {
+                let composer = self.composer.clone();
+                composer.update(cx, |input, cx| input.set_value("", window, cx));
+                side_panel::side_questions::ask(self, &question, cx);
+                self.show_page(client_core::side_panel::Page::SideQuestions, cx);
+            }
+            return;
+        }
         if self.pending {
             return;
         }
-        let text = self.composer.read(cx).value();
         if text.trim().is_empty() {
             return;
         }

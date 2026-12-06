@@ -71,10 +71,10 @@ shot() {  # scene theme mode [args for both apps]
         python+=(--theme "$package")
     fi
     timeout 90 dbus-run-session -- "$bin" --snapshot "$base-rust.png" "${both[@]}" "${rust[@]}" \
-        >"$sandbox/rust.log" 2>&1 || { echo "rust $scene $theme $mode failed:"; tail -5 "$sandbox/rust.log"; }
+        >"$base-rust.log" 2>&1 || { echo "rust $scene $theme $mode failed:"; grep -m3 -A3 panicked "$base-rust.log"; }
     timeout 90 dbus-run-session -- python3 "$here/python_shot.py" "$root" "$base-python.png" "${both[@]}" \
-        "${python[@]}" >"$sandbox/python.log" 2>&1 || { echo "python $scene $theme $mode failed:"; tail -5 "$sandbox/python.log"; }
-    python3 "$here/pair.py" "$base-python.png" "$base-rust.png" "$base.png" "$scene · $theme · $mode" || true
+        "${python[@]}" >"$base-python.log" 2>&1 || { echo "python $scene $theme $mode failed:"; tail -5 "$base-python.log"; }
+    [ -f "$base-python.png" ] && [ -f "$base-rust.png" ] && python3 "$here/pair.py" "$base-python.png" "$base-rust.png" "$base.png" "$scene · $theme · $mode"
     echo "drew $scene $theme $mode"
 }
 

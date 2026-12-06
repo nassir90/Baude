@@ -100,7 +100,7 @@
     },
     {
       "name": "Restart Now confirmation",
-      "shows": "The sidebar's Update button, when a new version waits and things are running, first asks: heading \"Restart now?\", body \"The new version is picked up now. These are stopped, and their chats can be continued after:\" then a bulleted list of what would be stopped (running commands, a side question's reply being written, a dialog open, \"you, using this window\"), buttons Cancel and \"Restart Now\" (red). With nothing running it restarts at once without asking. (The button itself belongs to the sidebar.)",
+      "shows": "Baude's Update button, when a new version waits and things are running, opens the \"Waiting For\" dialog (Sidebar's \"Daemon restart toast\" Details): this machine's host process's rows with See Thread, then a row for each thing of Baude's own a restart stops (\"running: <command>\", a side question's reply being written, a dialog open); the rows kept up as they change; Restart restarts once none of Baude's own is left and nothing on the host runs, Force Restart now. Record's Update, while a question is being answered, asks: heading \"Restart now?\", body \"The question being answered is stopped.\", buttons Cancel and \"Restart Now\" (red). With nothing running either restarts at once without asking. (The button itself belongs to the sidebar.)",
       "copy": [
         "window.restart_now_heading",
         "window.restart_now",
@@ -111,14 +111,15 @@
         "common.cancel"
       ],
       "text": [
-        "The new version is picked up now. These are stopped, and their chats can be continued after:"
+        "The question being answered is stopped."
       ],
       "actions": [
         {
           "by": "click Restart Now",
           "does": "asks this machine's host process to restart onto the update, then restarts the app"
         }
-      ]
+      ],
+      "decisions": [{"said": "this menu shouldn't exist when we have the other restart menu that actually lets you see what's on", "rule": "Baude's Update, with things running, opens \"Waiting For\" (the daemon restart's rows, See Thread on each, Restart and Force Restart, Baude's own blockers as rows under them); no separate notice listing what's stopped", "decided": "2026-12-06", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "3e7f6e4f-3867-47f7-a80f-6f5c0646e378"}]}]
     },
     {
       "name": "Read-only session",

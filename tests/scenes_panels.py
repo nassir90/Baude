@@ -294,6 +294,22 @@ def _(app):
     return _restart_details(_restart_pending(app, False, RESTART_BLOCKERS[:1]))
 
 
+@scene("56e3-update-with-things-running", "Update clicked while this Mac's host process runs things and a Desktop chat "
+                                         "runs a command: Waiting For lists them, with Restart and Force Restart")
+def _(app):
+    win = _restart_pending(app, False, RESTART_BLOCKERS[:2])
+    srv = baude.baudelib.hosts._HERE[0]
+    srv.set_update({"to": "f" * 40, "waiting": [{"session": b["session"], "what": b["what"]}
+                                                for b in RESTART_BLOCKERS[:2]]})
+    T.wait_for(lambda: baude.local_host() is not None and baude.local_host().info.get("update"), "the update held")
+    win.restart_blockers = lambda: ["running: cargo build --release"]
+    offer_update(app)
+    win.get_application().update_now(win)
+    T.wait_for(lambda: isinstance(win.get_visible_dialog(), baude.Adw.AlertDialog), "asked")
+    T.pump(0.5)
+    return win
+
+
 @scene("55-network-group-menu", "All groups ▾ under the search: which groups are listed (each group the sessions are "
                                 "in), then Group by and New Group… (BaudeInternal#541)")
 def _(app):

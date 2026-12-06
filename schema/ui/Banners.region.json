@@ -264,12 +264,11 @@
         },
         {
           "by": "click",
-          "does": "Restarts onto the new version. If that would stop running commands, first asks \"Restart now?\" listing them with Cancel and \"Restart Now\" (destructive style); stopped chats can be continued after"
+          "does": "Restarts onto the new version. If things are running, first opens \"Waiting For\" listing them (MenuActions' \"Restart Now confirmation\")"
         }
       ],
       "text": [
-        "Restart now?",
-        "The new version is picked up now. These are stopped, and their chats can be continued after:"
+        "Restart now?"
       ]
     },
     {

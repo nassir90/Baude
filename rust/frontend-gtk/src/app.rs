@@ -210,7 +210,8 @@ pub struct Shell {
     pub main_stack: gtk::Stack,
     pub chat: ChatPane,
     pub panel: SidePanel,
-    panel_btn: gtk::ToggleButton,
+    pub panel_btn: gtk::ToggleButton,
+    pub chrome: crate::chat_chrome::Chrome,
 }
 
 impl Shell {
@@ -438,6 +439,7 @@ impl Shell {
             chat,
             panel,
             panel_btn: panel_btn.clone(),
+            chrome: crate::chat_chrome::Chrome::new(),
         });
         let owner = RefCell::new(Some(Rc::clone(&shell)));
         shell.window.connect_close_request(move |_| {
@@ -496,6 +498,7 @@ impl Shell {
             glib::Propagation::Stop
         });
         shell.window.add_controller(keys);
+        crate::chat_chrome::install(&shell);
         shell.refresh();
         Ok(shell)
     }
@@ -588,6 +591,16 @@ impl Shell {
         self.drawn.borrow_mut().insert(part, hash) != Some(hash)
     }
 
+    pub fn settings(&self) -> &SettingsFile {
+        &self.settings
+    }
+
+    /// Every part drawn again (the theme's light or dark changed).
+    pub fn redraw_all(self: &Rc<Self>) {
+        self.drawn.borrow_mut().clear();
+        self.refresh();
+    }
+
     fn redraw(&self, part: &'static str) {
         self.drawn.borrow_mut().remove(part);
     }
@@ -609,6 +622,7 @@ impl Shell {
         self.refresh_transcript(false);
         self.refresh_status();
         self.refresh_processes();
+        crate::chat_chrome::refresh(self);
     }
 
     /// The chat asked for at launch, opened once its host lists it.
@@ -1195,6 +1209,7 @@ impl Shell {
         );
         self.show_main("chat");
         self.refresh_transcript(true);
+        crate::chat_chrome::chat_opened(self);
         self.refresh();
         self.chat.input.grab_focus();
     }
@@ -1267,6 +1282,7 @@ impl Shell {
         self.show_main("chat");
         self.refresh_transcript(true);
         self.redraw("sidebar");
+        crate::chat_chrome::chat_opened(self);
         self.refresh();
     }
 
@@ -1284,9 +1300,18 @@ impl Shell {
                 client.read_chat(&id).await.map(|()| None)
             }
         });
-        self.finish(task, move |shell, asked| {
-            if let Some(asked) = asked {
-                shell.asked.borrow_mut().insert(item, asked);
+        // (what goes wrong attaching is said in the chat's banner: #759)
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = task.await;
+            let Some(shell) = weak.upgrade() else { return };
+            match result {
+                Ok(Ok(Some(asked))) => {
+                    shell.asked.borrow_mut().insert(item, asked);
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => crate::chat_chrome::attach_failed(&shell, &item, &error.to_string()),
+                Err(error) => shell.failed(error.to_string()),
             }
         });
     }

@@ -7,6 +7,8 @@ mod chat;
 #[cfg(feature = "gtk")]
 mod chat_chrome;
 #[cfg(feature = "gtk")]
+mod chrome_menus;
+#[cfg(feature = "gtk")]
 mod composer;
 #[cfg(feature = "gtk")]
 mod sidebar;
@@ -38,6 +40,8 @@ mod tests {
             include_str!("chat.rs"),
             include_str!("sidebar.rs"),
             include_str!("widgets.rs"),
+            include_str!("chat_chrome.rs"),
+            include_str!("chrome_menus.rs"),
         ];
         let mut seen = 0;
         for source in sources {

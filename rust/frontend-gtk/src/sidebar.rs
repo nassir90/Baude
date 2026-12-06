@@ -33,7 +33,7 @@ pub struct Sidebar {
     inbox_count: gtk::Label,
     meta_row: gtk::Button,
     shared_row: gtk::Button,
-    search: gtk::SearchEntry,
+    pub search: gtk::SearchEntry,
     hosts_menu: gtk::MenuButton,
     groups_menu: gtk::MenuButton,
     list: gtk::ListBox,
@@ -225,6 +225,10 @@ impl Sidebar {
         }
     }
 
+    pub fn list(&self) -> &gtk::ListBox {
+        &self.list
+    }
+
     pub fn new_host(&self) -> Option<String> {
         self.new_hosts
             .borrow()
@@ -313,7 +317,13 @@ impl Sidebar {
                     (remote.key.clone(), name, remote.mine())
                 })
                 .collect();
-            (hosts, app.hosts.groups())
+            // (the groups known: settings' made and assigned ones, and the hosts' and chats': #541)
+            let settings = shell.settings().current();
+            let chats = app.hosts.remotes.values().flat_map(|r| {
+                let g = r.info.as_ref().and_then(|i| i.group.as_deref());
+                r.chats.iter().map(move |c| (c, g))
+            });
+            (hosts, client_core::groups::known_groups(&settings, chats))
         });
         let view = shell.view.borrow();
         let label = |picked: &BTreeSet<String>, names: &BTreeMap<String, String>, all: &str| {
@@ -336,7 +346,7 @@ impl Sidebar {
             &host_names,
             &say("subscriptions.all_hosts", &[]),
         ));
-        let group_names: BTreeMap<_, _> = groups.iter().map(|g| (g.clone(), g.clone())).collect();
+        let group_names: BTreeMap<_, _> = groups.iter().cloned().collect();
         self.groups_menu.set_label(&label(
             &view.sidebar_groups,
             &group_names,
@@ -377,7 +387,7 @@ impl Sidebar {
         )));
         let group_items = groups
             .into_iter()
-            .map(|group| (group.clone(), group, "folder-symbolic"))
+            .map(|(key, label)| (key, label, "folder-symbolic"))
             .collect();
         self.groups_menu.set_popover(Some(&filter_popover(
             shell,
@@ -389,13 +399,21 @@ impl Sidebar {
 
     /// The chats, grouped: folder headings (the window's folder's in the accent), each chat a row with its dot.
     pub fn fill(&self, shell: &Rc<Shell>) {
+        // (not rebuilt under a row's open menu: #160)
+        if shell.chrome.menu_open.get() {
+            return;
+        }
+        let by = client_core::groups::GroupBy::from_settings(&shell.settings().current());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
         let here = shell.here_folder();
         let view = shell.view.borrow();
         let folded = self.folded.borrow().clone();
         let searching = !view.sidebar_query.trim().is_empty();
         let rows: Vec<Built> = shell.network.read(|app| {
             let mut built = Vec::new();
-            for group in desktop::sidebar_groups(app, &view, here.as_ref(), &[]) {
+            for group in client_core::groups::regroup(desktop::sidebar_groups(app, &view, here.as_ref(), &[]), by, now) {
                 let shut = folded.contains(&group.key) && !searching;
                 if !group.bots {
                     built.push(Built::Header {
@@ -754,6 +772,7 @@ fn filter_popover(
         .activate_on_single_click(false)
         .css_classes(["model-list"])
         .build();
+    let popover = gtk::Popover::builder().css_classes(["model-palette"]).build();
     let picked = {
         let view = shell.view.borrow();
         if hosts {
@@ -780,6 +799,9 @@ fn filter_popover(
         );
         let row = gtk::ListBoxRow::builder().child(&line).build();
         list.append(&row);
+        if !hosts {
+            crate::chrome_menus::group_row_menu(shell, &row, &key, &popover);
+        }
         if picked.contains(&key) {
             list.select_row(Some(&row));
         }
@@ -810,6 +832,9 @@ fn filter_popover(
             } else {
                 &shell.sidebar.groups_menu
             };
+            if !hosts {
+                crate::chrome_menus::groups_picked(&shell);
+            }
             if !additive {
                 menu.popdown();
             }
@@ -833,8 +858,9 @@ fn filter_popover(
         }
     });
     content.append(&list);
-    gtk::Popover::builder()
-        .child(&content)
-        .css_classes(["model-palette"])
-        .build()
+    if !hosts {
+        content.append(&crate::chrome_menus::groups_extra(shell, &popover));
+    }
+    popover.set_child(Some(&content));
+    popover
 }

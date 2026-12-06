@@ -217,6 +217,8 @@ struct Shell {
     /// Start a new chat once this machine's host is reached (no chat was asked for).
     start_draft: bool,
     ready_file: Option<PathBuf>,
+    /// Its subagents and processes running, as the status bar says them, and its tooltip (update_tasks_indicator).
+    running: Option<(String, String)>,
 }
 
 impl Shell {
@@ -333,6 +335,7 @@ impl Shell {
             skin,
             start_draft,
             ready_file: std::env::var_os("BAUDE_READY_FILE").map(PathBuf::from),
+            running: None,
             view: ViewState::default(),
         };
         if let Some(id) = launch.chat {
@@ -529,6 +532,8 @@ impl Shell {
             self.start(self.cwd.clone(), None, cx);
         }
         self.maybe_ready(cx);
+        // (the open chat's subagents and processes read as they come, the panel shown or not: the status bar's count)
+        self.running = side_panel::lists::running_said(self, cx);
         cx.notify();
     }
 

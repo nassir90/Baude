@@ -1019,6 +1019,20 @@ impl Shell {
             .when_some(self.failure.clone(), |el, failure| {
                 el.child(div().text_color(theme.danger).truncate().child(failure))
             })
+            .when_some(self.running.clone(), |el, (said, tip)| {
+                // (its subagents and processes running: the side panel opened on them)
+                el.child(
+                    div()
+                        .id("tasks-running")
+                        .cursor_pointer()
+                        .font_weight(FontWeight::BOLD)
+                        .child(said)
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.show_default_page(cx))),
+                )
+            })
             .child(format!("${cost:.4}"))
             .child(meter);
         let empty = self.history.blocks.is_empty();

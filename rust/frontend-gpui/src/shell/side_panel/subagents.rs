@@ -52,9 +52,11 @@ fn rows_of(rows: &[Row], live: bool, metrics: Metrics, cx: &mut Context<Shell>) 
                 div().child(r.title.clone()).into_any_element(),
                 &r.line,
                 prefix,
-                vec![icon("adwaita/go-next-symbolic.svg")
-                    .text_color(theme.muted_foreground)
-                    .into_any_element()],
+                vec![
+                    icon("adwaita/go-next-symbolic.svg")
+                        .text_color(theme.muted_foreground)
+                        .into_any_element(),
+                ],
                 r.finished(),
                 i == 0,
                 metrics,
@@ -107,7 +109,9 @@ pub fn render(
             chat.agents_finished = true;
         }
         for id in lists::scene_values(&scene, "open:") {
-            if rows.iter().any(|r| r.id == id) && lists::scene_ask(&scene, chat, &format!("open:{id}")) {
+            if rows.iter().any(|r| r.id == id)
+                && lists::scene_ask(&scene, chat, &format!("open:{id}"))
+            {
                 chat.agent_shown = Some(id.to_owned());
             }
         }
@@ -153,7 +157,9 @@ pub fn render(
             page = page.child(
                 lists::finished_header("agents-finished", open, &theme).on_click(cx.listener(
                     |this, _, _, cx| {
-                        lists::with(this, cx, |chat, _, _| chat.agents_finished = !chat.agents_finished);
+                        lists::with(this, cx, |chat, _, _| {
+                            chat.agents_finished = !chat.agents_finished
+                        });
                         cx.notify();
                     },
                 )),
@@ -202,7 +208,12 @@ pub fn render(
                 .flex_1()
                 .ml(px(6.))
                 .gap(px(2.))
-                .child(div().truncate().font_weight(gpui::FontWeight::BOLD).child(title))
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(title),
+                )
                 .when(!info.is_empty(), |el| {
                     el.child(
                         div()
@@ -213,12 +224,17 @@ pub fn render(
                 }),
         )
         .child(
-            lists::icon_button("agent-back", "adwaita/go-previous-symbolic.svg", say("side_panel.all_subagents", &[]), &theme)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.side.lists.start_move(Page::Subagents, index, false);
-                    lists::with(this, cx, |chat, _, _| chat.agent_shown = None);
-                    cx.notify();
-                })),
+            lists::icon_button(
+                "agent-back",
+                "adwaita/go-previous-symbolic.svg",
+                say("side_panel.all_subagents", &[]),
+                &theme,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.side.lists.start_move(Page::Subagents, index, false);
+                lists::with(this, cx, |chat, _, _| chat.agent_shown = None);
+                cx.notify();
+            })),
         );
     if let Some((m, t)) = moving
         && m.opening

@@ -1,6 +1,6 @@
 //! Pieces the side panel's pages share: a boxed list card and its empty line (sidepanel._empty, boxed-list).
 
-use gpui::{Div, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder, px};
+use gpui::{Div, Styled, prelude::FluentBuilder, px};
 use gpui_component::Theme;
 
 use super::super::{
@@ -28,14 +28,4 @@ pub fn boxed_list(skin: &Skin, metrics: Metrics, theme: &Theme) -> Div {
             skin.look.surface("toolCard") == Some("blob") || skin.look.blob.is_some(),
             |el| el.rounded(px(18.)),
         )
-}
-
-/// A page's empty-state line, inside its boxed list (sidepanel._empty).
-pub fn empty(text: String, theme: &Theme) -> impl IntoElement {
-    div()
-        .py(px(20.))
-        .flex()
-        .justify_center()
-        .text_color(theme.muted_foreground)
-        .child(text)
 }

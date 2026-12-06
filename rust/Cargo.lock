@@ -1501,6 +1501,7 @@ dependencies = [
  "portable-pty",
  "regex",
  "ring",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha1_smol",

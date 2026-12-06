@@ -1137,6 +1137,7 @@ dependencies = [
  "futures-util",
  "image",
  "jiff 0.2.46",
+ "mime_guess",
  "notify 9.0.0",
  "notify-debouncer-mini",
  "notify-rust",

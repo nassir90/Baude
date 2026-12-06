@@ -609,6 +609,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "baude-glossary"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde_json",
+]
+
+[[package]]
 name = "baude-kube"
 version = "0.1.0"
 dependencies = [
@@ -1571,6 +1579,7 @@ dependencies = [
  "backon",
  "base64 0.22.1",
  "baude-accounts",
+ "baude-glossary",
  "baude-wire",
  "hex",
  "jiff 0.2.46",

@@ -12,6 +12,7 @@ fn rule(msg: &Value) -> Option<&'static str> {
     let what = msg["what"].as_str();
     Some(match msg["op"].as_str()? {
         "trust_folder" => "shell",
+        "catalogue" => "manage_read",
         "infer" => "providers",
         "files" => "model_files",
         "agent" => "spawn",
@@ -38,6 +39,7 @@ fn takes(op: &str) -> bool {
             | "login_code"
             | "trust_folder"
             | "telemetry"
+            | "catalogue"
             | "telemetry_set"
             | "telemetry_read"
     )
@@ -75,6 +77,23 @@ pub(crate) fn handle(
         "login" => crate::accounts::login(host, server, conn, msg),
         "login_code" => crate::accounts::login_code(server, conn, msg),
         "themes" | "theme_file" | "theme_save" | "theme_remove" => Some(crate::themes::handle(msg)),
+        "catalogue" => {
+            // (a member's: in the folder of a chat it reads; on a blocking task of its own, as it waits to be made)
+            if server.connections[&conn].origin.is_some() && !crate::hostops::managed_folder(server, conn, &msg["cwd"]) {
+                return Some(Some(deny(msg, "manage_read")));
+            }
+            let folders: Vec<std::path::PathBuf> = server
+                .sessions
+                .values()
+                .filter_map(|s| crate::state::text(&s.meta["cwd"]).map(|c| crate::state::real(std::path::Path::new(c))))
+                .collect();
+            let (kube, dbs) = (server.allowed(conn, "kube_read", None), server.allowed(conn, "databases", None));
+            later(tx, msg, move |msg| {
+                let got = crate::catalogue::answer(&msg["cwd"], crate::state::truthy(&msg["wait"]), &folders, kube, dbs);
+                Ok(reply(msg, "catalogue", Value::Object(got)))
+            });
+            None
+        }
         "telemetry" => {
             let telemetry = telemetry(server);
             Some(match telemetry.keep(msg) {

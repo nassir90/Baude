@@ -75,7 +75,7 @@ fn rule(msg: &Value) -> Option<&'static str> {
 }
 
 /// Is path (absolute) in the folder of a chat here conn may manage? (serverrun.managed_folder)
-fn managed_folder(server: &crate::server::Server, conn: u64, path: &Value) -> bool {
+pub(crate) fn managed_folder(server: &crate::server::Server, conn: u64, path: &Value) -> bool {
     let Some(path) = text(path).map(expand).filter(|p| p.is_absolute()) else {
         return false;
     };

@@ -147,7 +147,10 @@ fn ran(argv: &[String]) -> bool {
 /// A probe's count (kube_contexts, gh_signed_in), None for not ready.
 fn probe(name: &str) -> Option<i64> {
     match name {
-        "kube_contexts" => crate::hostkube::context_count(),
+        "kube_contexts" => {
+            let n = crate::lookupkube::contexts().iter().filter(|c| !c.get("cluster_only").is_some_and(crate::state::truthy)).count();
+            (n > 0).then_some(n as i64)
+        }
         "gh_signed_in" => {
             let exe = program("gh")?;
             ran(&[

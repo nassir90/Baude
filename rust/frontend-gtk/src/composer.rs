@@ -351,6 +351,9 @@ impl Composer {
         let text = shown.as_str();
         self.putting.set(true);
         self.undoing.set(true);
+        // (styled once, with the caret where it's going: styled as it went in, at the caret's old line, a heading's
+        // line was laid out with its "# " and left a row of those glyphs above it)
+        self.styling.set(true);
         self.buffer.begin_irreversible_action();
         self.buffer.set_text(text);
         self.buffer.end_irreversible_action();
@@ -358,12 +361,18 @@ impl Composer {
         let n = text::chars(text);
         let (a, b) = caret.unwrap_or((n, n));
         self.select(a.min(n), b.min(n));
+        self.styling.set(false);
         self.putting.set(false);
         self.restyle();
         // (drawn again once it's laid out: a heading's line first drawn with its "# " left a row of its old glyphs
-        // above it)
+        // above it; a redraw alone draws the same cached layout: the hidden tag set again remakes it)
         let card = self.card.downgrade();
+        let buffer = self.buffer.downgrade();
         glib::idle_add_local_once(move || {
+            if let Some(hidden) = buffer.upgrade().and_then(|b| b.tag_table().lookup("hidden")) {
+                hidden.set_invisible(false);
+                hidden.set_invisible(true);
+            }
             if let Some(card) = card.upgrade() {
                 card.queue_draw();
             }

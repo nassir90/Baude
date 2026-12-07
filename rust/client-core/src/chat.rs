@@ -172,6 +172,25 @@ impl Client {
             .ok_or_else(|| Error::Protocol("host started no session".into()))
     }
 
+    /// A chat this machine has a Claude transcript of, that its host has no session for, taken up again by its id with
+    /// the window's model, mode and effort (session_missing's adopt), on this machine's own host process.
+    pub async fn adopt_chat(&self, session: &str, cwd: &str, options: &ChatOptions) -> Result<Session, Error> {
+        let mut request = json!({"op": "start", "adopt": session, "cwd": cwd, "group": "", "env": claude_env(),
+                                 "mode": options.mode.as_deref().unwrap_or(default_mode(options.model.as_deref()))});
+        let fields = request.as_object_mut().unwrap();
+        for (key, value) in [("model", options.model.as_deref()), ("effort", options.effort.as_deref())] {
+            if let Some(value) = value {
+                fields.insert(key.into(), json!(value));
+            }
+        }
+        let reply: Started = self
+            .call(&serde_json::from_value::<Start>(request)?)
+            .await?;
+        reply
+            .session
+            .ok_or_else(|| Error::Protocol("host started no session".into()))
+    }
+
     /// The chat attached (its live messages come) and its transcript read. answers: this window answers what the
     /// chat asks (permissions, questions); false, the host leaves those to a window that does. Whether this head may
     /// change the chat (writes: false, its host lets it only read it).
@@ -254,6 +273,16 @@ pub fn control_reply<'a>(
     chat: &HostItem,
     request_id: &str,
 ) -> Option<&'a Value> {
+    control_answer(app, chat, request_id)?.ok()
+}
+
+/// A control request's answer either way, once given: Ok its response, Err why the agent refused it (its error, maybe
+/// empty).
+pub fn control_answer<'a>(
+    app: &'a AppState,
+    chat: &HostItem,
+    request_id: &str,
+) -> Option<Result<&'a Value, String>> {
     app.hosts
         .remotes
         .get(&chat.host)?
@@ -264,10 +293,13 @@ pub fn control_reply<'a>(
         .rev()
         .find_map(|frame| {
             let response = &frame["response"];
-            (frame["type"] == "control_response"
-                && response["request_id"] == request_id
-                && response["subtype"] == "success")
-                .then(|| &response["response"])
+            (frame["type"] == "control_response" && response["request_id"] == request_id).then(|| {
+                if response["subtype"] == "success" {
+                    Ok(&response["response"])
+                } else {
+                    Err(response["error"].as_str().unwrap_or_default().to_owned())
+                }
+            })
         })
 }
 
@@ -443,4 +475,29 @@ pub fn claude_env() -> std::collections::BTreeMap<String, String> {
     std::env::vars()
         .filter(|(k, _)| !HOST_SESSION_ENV.contains(&k.as_str()))
         .collect()
+}
+
+/// What a window does with a chat its host answered it has no session for (session_missing).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// Nothing of it shown and nothing sent (a draft its host dropped): a new chat in its place, the box as it is.
+    NewChat,
+    /// On this machine, with its Claude transcript here (in cwd): taken up again by its id (adopt_chat), once.
+    TakeUp { cwd: String },
+    /// Said once in the banner (with New chat), send off, not tried again till its host lists it again.
+    Say,
+}
+
+/// mine: its host is this machine's; shows_anything: a turn's drawn, or a transcript's viewed; retaken: this window
+/// already took it up once (a loss after that is said, not taken up again).
+pub fn missing(session: &str, mine: bool, shows_anything: bool, retaken: bool) -> Missing {
+    if mine && !shows_anything {
+        return Missing::NewChat;
+    }
+    match crate::disk::find(session).filter(|_| mine && !retaken) {
+        Some(found) => Missing::TakeUp {
+            cwd: found.cwd.flatten().unwrap_or_else(|| "~".into()),
+        },
+        None => Missing::Say,
+    }
 }

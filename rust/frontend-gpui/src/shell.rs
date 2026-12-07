@@ -194,6 +194,8 @@ struct Shell {
     new_host: Option<String>,
     frame: Frame,
     history: Rc<History>,
+    /// The chat this window last took up again for its host (session_missing: once).
+    retaken: Option<String>,
     /// Its rows (History::rows), and what each was drawn from, to redraw only what changed.
     rows: Rc<Vec<Row>>,
     drawn_rows: Vec<(Row, Vec<Item>)>,
@@ -308,6 +310,7 @@ impl Shell {
             new_host: None,
             frame: Frame::default(),
             history: Rc::new(History::default()),
+            retaken: None,
             rows: Rc::default(),
             drawn_rows: Vec::new(),
             opened: Rc::default(),
@@ -698,6 +701,10 @@ impl Shell {
                 Ok(Ok(writes)) => {
                     let _ = weak.update(cx, |this, cx| this.ask_chat(chat, !writes, cx));
                 }
+                Ok(Err(error)) if client_core::banners::says_missing(&error.to_string()) => {
+                    // (kept as attached: not tried again till its host's connection comes back)
+                    let _ = weak.update(cx, |this, cx| this.chat_missing(chat, error.to_string(), cx));
+                }
                 Ok(Err(error)) => {
                 let _ = weak.update(cx, |this, cx| {
                     // (said in the chat's banner too: #759)
@@ -750,6 +757,52 @@ impl Shell {
 
     fn current(&self) -> Option<&Session> {
         self.frame.current.as_ref()
+    }
+
+    /// The open chat's host has no session for it (session_missing): a chat that shows nothing becomes a new one, the
+    /// box as it is; one this machine has a Claude transcript of is taken up again (once); else it's said once in the
+    /// banner and not tried again.
+    fn chat_missing(&mut self, chat: HostItem, error: String, cx: &mut Context<Self>) {
+        if self.view.selected_chat.as_ref() != Some(&chat) {
+            return;
+        }
+        let mine = self.frame.local.as_deref() == Some(chat.host.as_str());
+        let shows_anything = !self.history.items.is_empty();
+        let retaken = self.retaken.as_deref() == Some(chat.id.as_str());
+        match client_core::chat::missing(&chat.id, mine, shows_anything, retaken) {
+            client_core::chat::Missing::NewChat => {
+                let cwd = self.cwd.clone();
+                self.start(cwd, String::new(), Vec::new(), cx);
+            }
+            client_core::chat::Missing::TakeUp { cwd } => {
+                self.retaken = Some(chat.id.clone());
+                let Some(client) = self.network.client(&chat.host) else { return };
+                let options = self.draft_options.clone();
+                let id = chat.id.clone();
+                let task = self.runtime.spawn(async move { client.adopt_chat(&id, &cwd, &options).await });
+                cx.spawn(async move |weak, cx| {
+                    let result = task.await;
+                    let _ = weak.update(cx, |this, cx| {
+                        match result {
+                            Ok(Ok(_)) => {
+                                this.attached = None;
+                                this.keep_attached(cx);
+                            }
+                            Ok(Err(why)) => this.chrome.watch.take_up_failed(&why.to_string()),
+                            Err(why) => this.failure = Some(why.to_string()),
+                        }
+                        this.chrome_refresh(cx);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            client_core::chat::Missing::Say => {
+                self.chrome.watch.attach_failed(&error);
+                self.chrome_refresh(cx);
+                cx.notify();
+            }
+        }
     }
 
     /// Whether the open chat's attach said this head may change it (false: its host lets it only read it).
@@ -843,16 +896,36 @@ impl Shell {
                 let Some(client) = self.network.client(&chat.host) else {
                     return;
                 };
+                // (the picker on it at once, as the Python app's is; a mode's put back if it's refused: mode_answered)
+                let was = self.draft_options.mode.clone();
+                self.draft_options.apply(setting.clone());
+                let mode = match &setting {
+                    ChatSetting::Mode(value) => Some(value.clone()),
+                    _ => None,
+                };
+                let id = chat.id.clone();
                 let task = self
                     .runtime
-                    .spawn(async move { client.control_chat(&chat.id, &setting).await });
+                    .spawn(async move { client.control_chat(&id, &setting).await });
                 cx.spawn(async move |weak, cx| {
-                    if let Ok(Err(error)) = task.await {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.failure = Some(error.to_string());
-                            cx.notify();
-                        });
-                    }
+                    let result = task.await;
+                    let _ = weak.update(cx, |this, cx| {
+                        match result {
+                            Ok(Ok(request)) => {
+                                if let Some(value) = mode {
+                                    this.composer.mode_ask = Some(client_core::model_menus::ModeAsk {
+                                        chat,
+                                        request,
+                                        value,
+                                        was,
+                                    });
+                                }
+                            }
+                            Ok(Err(error)) => this.failure = Some(error.to_string()),
+                            Err(_) => {}
+                        }
+                        cx.notify();
+                    });
                 })
                 .detach();
             }

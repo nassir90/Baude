@@ -313,6 +313,16 @@ pub fn chat_opened(shell: &Rc<Shell>) {
 }
 
 /// An attach (or a request about the open chat) failed: said in the banner, not as a chat note (#759).
+/// A chat its host has no session for, which couldn't be taken up again there: said once, with why.
+pub fn take_up_failed(shell: &Rc<Shell>, item: &HostItem, why: &str) {
+    let mut watch = shell.chrome.watch.borrow_mut();
+    if watch.item.as_ref() == Some(item) {
+        watch.take_up_failed(why);
+    }
+    drop(watch);
+    refresh_banner(shell);
+}
+
 pub fn attach_failed(shell: &Rc<Shell>, item: &HostItem, error: &str) {
     let mut watch = shell.chrome.watch.borrow_mut();
     if watch.item.as_ref() == Some(item) {

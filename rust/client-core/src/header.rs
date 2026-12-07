@@ -8,7 +8,7 @@ use crate::{
     chat::{ChatOptions, ChatSetting, ChatSettings},
     desktop,
     model_menus::{
-        EffortMenu, HostModels, ModeMenu, ModelChange, ModelMenu, effort_note, mode_note,
+        EffortMenu, HostModels, ModeMenu, ModelChange, ModelMenu, effort_note,
         model_change, model_name, model_note,
     },
     models::ModelChoices,
@@ -84,6 +84,19 @@ pub fn read(
     }
 }
 
+/// Claude's commands and skills for the / list: what the chat's agent said to initialize, else what its host's claude
+/// last said (info's init, as the model picker's list falls back to), till the chat's own claude has started.
+pub fn chat_commands(app: &AppState, host: Option<&str>, said: &ChatSettings) -> Vec<Value> {
+    if !said.commands.is_empty() {
+        return said.commands.clone();
+    }
+    host.and_then(|host| app.hosts.remotes.get(host))
+        .and_then(|r| r.info.as_ref())
+        .and_then(|i| serde_json::to_value(i).ok())
+        .and_then(|info| info["init"]["commands"].as_array().cloned())
+        .unwrap_or_default()
+}
+
 /// What the window does for a pick.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picked {
@@ -120,17 +133,11 @@ pub fn pick(pick: Pick, was: Option<&str>, busy: bool, listed: &[Value]) -> Pick
             setting: Some(ChatSetting::Effort(level)),
             after_turn: None,
         },
-        Pick::Mode(mode) => {
-            let label = crate::chat::permission_modes(was)
-                .into_iter()
-                .find(|(v, _)| *v == mode)
-                .map_or_else(|| mode.clone(), |(_, l)| l);
-            Picked {
-                note: Some(mode_note(&label)),
-                setting: Some(ChatSetting::Mode(mode)),
-                after_turn: None,
-            }
-        }
+        // (its note once the agent's taken it, or why it refused: model_menus::ModeAsk)
+        Pick::Mode(mode) => Picked {
+            setting: Some(ChatSetting::Mode(mode)),
+            ..Default::default()
+        },
         Pick::Fast(on) => Picked {
             setting: Some(ChatSetting::Fast(on)),
             ..Default::default()

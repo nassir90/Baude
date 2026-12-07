@@ -42,6 +42,10 @@ pub(super) struct Composer {
     pub asked: HashMap<HostItem, ChatAsked>,
     /// A model picked mid-turn, asked for as the turn ends.
     pub pending_model: Option<String>,
+    /// The mode last picked, till its agent answers (mode_answered).
+    pub mode_ask: Option<client_core::model_menus::ModeAsk>,
+    /// The @ list's catalogue asked of the box's host (none yet: asked once it's reachable, refresh_box).
+    pub catalogue_asked: bool,
     pub windows: HashMap<String, u64>,
     /// The transcript's length when last heard from, and when.
     heard: (usize, std::time::Instant),
@@ -73,6 +77,8 @@ impl Composer {
             list: None,
             asked: HashMap::new(),
             pending_model: None,
+            mode_ask: None,
+            catalogue_asked: false,
             windows: HashMap::new(),
             heard: (0, std::time::Instant::now()),
             status: Status::empty(),
@@ -605,6 +611,7 @@ impl Shell {
     /// A chat's kept draft put in the box as it's shown, then its host's (open_host_draft); its queue, its @ list's
     /// catalogue, its / commands.
     pub(super) fn load_draft(&mut self, cx: &mut Context<Self>) {
+        self.composer.catalogue_asked = false;
         let item = self.view.selected_chat.clone().filter(|c| !c.host.is_empty());
         let key = boxed::draft_key(item.as_ref().map(|i| (i.host.as_str(), i.id.as_str())));
         let kept = self.composer.drafts.get(&key).cloned().unwrap_or_default();
@@ -659,6 +666,7 @@ impl Shell {
     /// finding, so the list fills in.
     fn fetch_catalogue(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.box_client() else { return };
+        self.composer.catalogue_asked = true;
         let cwd = self
             .current()
             .and_then(|c| c.cwd.clone().flatten())
@@ -700,6 +708,10 @@ impl Shell {
     /// The box kept with its chat's host as the network changes (windowdrafts): reattached as its host comes back,
     /// another head's draft and queue taken in, a turn's end sending what's queued here.
     pub(super) fn refresh_box(&mut self, cx: &mut Context<Self>) {
+        // (the @ list's catalogue, if its host wasn't reachable yet when the chat was opened)
+        if !self.composer.catalogue_asked {
+            self.fetch_catalogue(cx);
+        }
         let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty()) else {
             return;
         };
@@ -863,8 +875,9 @@ impl Shell {
                     cwd: &cwd,
                 },
             );
-            if !said.commands.is_empty() {
-                let commands = slash::commands(&said.commands);
+            let commands = header::chat_commands(app, host.as_deref(), &said);
+            if !commands.is_empty() {
+                let commands = slash::commands(&commands);
                 if self.composer.state.commands != commands {
                     self.composer.state.commands = commands;
                 }
@@ -878,6 +891,9 @@ impl Shell {
         self.composer.state.gate("pending", self.pending || host.is_none());
         self.composer.status = status;
         self.composer.header = header;
+        if self.composer.mode_ask.is_some() && self.mode_answered(cx) {
+            return self.refresh_composer(cx);
+        }
         if ended {
             self.ask_usage(cx);
             if let Some(value) = self.composer.pending_model.take() {
@@ -897,6 +913,27 @@ impl Shell {
             })
             .detach();
         }
+    }
+
+    /// The agent's answer to the mode last picked, once given (true): its note, and on a refusal the picker back on the
+    /// mode it's still in, unless another's been picked since (windowdrafts.mode_taken / mode_refused).
+    fn mode_answered(&mut self, cx: &mut Context<Self>) -> bool {
+        use client_core::model_menus::ModeAnswer;
+        let Some(ask) = self.composer.mode_ask.clone() else { return false };
+        let modes = &self.composer.header.modes;
+        let Some(answer) = self.network.read(|app| ask.answer(app, modes)) else { return false };
+        self.composer.mode_ask = None;
+        let note = match answer {
+            ModeAnswer::Taken(note) => note,
+            ModeAnswer::Refused { note, back } => {
+                if let Some(back) = back.filter(|_| self.draft_options.mode.as_deref() == Some(&ask.value)) {
+                    self.draft_options.apply(ChatSetting::Mode(back));
+                }
+                note
+            }
+        };
+        self.app_note(note, cx);
+        true
     }
 
     /// What the chat's context holds now, asked of its agent after a turn (windowproc.refresh_context).
@@ -981,6 +1018,12 @@ impl Shell {
                 self.composer.state.inserted(typed, 0, "");
                 self.put_box(typed, None, cx);
                 self.complete(cx);
+                eprintln!(
+                    "scene {name}: {} commands, names {}, list {:?}",
+                    self.composer.state.commands.len(),
+                    self.composer.state.space.is_some(),
+                    self.composer.list.as_ref().map(|(c, _)| c.rows.len()),
+                );
             }
             "attached" => {
                 let cwd = PathBuf::from(self.cwd.clone().unwrap_or_default());

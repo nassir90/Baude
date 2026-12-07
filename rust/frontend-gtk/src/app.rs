@@ -187,6 +187,8 @@ pub struct Shell {
     settings: SettingsFile,
     /// What each chat's agent was asked as it was opened (its models, effort, context), by chat.
     asked: RefCell<std::collections::HashMap<HostItem, ChatAsked>>,
+    /// The mode last picked, till its agent answers (mode_answered).
+    mode_ask: RefCell<Option<client_core::model_menus::ModeAsk>>,
     initial_session: RefCell<Option<String>>,
     pending: Cell<bool>,
     was_busy: Cell<bool>,
@@ -194,6 +196,8 @@ pub struct Shell {
     drafts: RefCell<client_core::composer::Drafts>,
     /// The open chat's transcript as it's been taken in (History::update), and the chat it's of.
     history: RefCell<(Option<HostItem>, History)>,
+    /// The chat this window last took up again for its host (session_missing: once).
+    retaken: RefCell<Option<String>>,
     /// The transcript drawn, and what's been opened in it (a card's toggles, a group), kept as it's drawn again.
     transcript_view: Rc<TranscriptView>,
     opened: Rc<RefCell<HashSet<String>>>,
@@ -400,6 +404,7 @@ impl Shell {
             options: RefCell::new(ChatOptions::new_chat()),
             settings,
             asked: RefCell::default(),
+            mode_ask: RefCell::default(),
             initial_session: RefCell::new(launch.session.clone()),
             pending: Cell::new(false),
             was_busy: Cell::new(false),
@@ -407,6 +412,7 @@ impl Shell {
                 client_core::composer::Drafts::default_path(),
             )),
             history: RefCell::default(),
+            retaken: RefCell::default(),
             transcript_view: TranscriptView::new(
                 chat.transcript.clone(),
                 chat.scroller.clone(),
@@ -871,7 +877,8 @@ impl Shell {
                 &options,
                 pending.as_deref(),
             );
-            (header, said.commands, menu_item)
+            let commands = client_core::header::chat_commands(app, host.as_deref(), &said);
+            (header, commands, menu_item)
         });
         if let Some(action) = self
             .window
@@ -888,6 +895,12 @@ impl Shell {
             let mut st = self.chat.composer.state.borrow_mut();
             if st.commands != commands {
                 st.commands = commands;
+            }
+        }
+        if self.mode_ask.borrow().is_some() {
+            self.mode_answered(&header.modes);
+            if self.mode_ask.borrow().is_none() {
+                return self.refresh_header();
             }
         }
         if !self.changed("header", format!("{header:?}")) {
@@ -1576,12 +1589,58 @@ impl Shell {
                     shell.asked.borrow_mut().insert(item, asked);
                 }
                 Ok(Ok(None)) => {}
+                Ok(Err(error))
+                    if attach
+                        && client_core::banners::says_missing(&error.to_string())
+                        && shell.view.borrow().selected_chat.as_ref() == Some(&item) =>
+                {
+                    shell.chat_missing(item, error.to_string());
+                }
                 Ok(Err(error)) => {
                     crate::chat_chrome::attach_failed(&shell, &item, &error.to_string())
                 }
                 Err(error) => shell.failed(error.to_string()),
             }
         });
+    }
+
+    /// The open chat's host has no session for it (session_missing): a chat that shows nothing becomes a new one, the
+    /// box as it is; one this machine has a Claude transcript of is taken up again (once); else it's said once in the
+    /// banner and not tried again.
+    fn chat_missing(self: &Rc<Self>, item: HostItem, error: String) {
+        let mine = self.here().as_deref() == Some(item.host.as_str());
+        let shows_anything = {
+            let history = self.history.borrow();
+            history.0.as_ref() == Some(&item) && !history.1.items.is_empty()
+        };
+        let retaken = self.retaken.borrow().as_deref() == Some(item.id.as_str());
+        match client_core::chat::missing(&item.id, mine, shows_anything, retaken) {
+            client_core::chat::Missing::NewChat => {
+                let text = self.chat.composer.text();
+                let cwd = self.cwd.borrow().clone();
+                self.new_chat(cwd);
+                self.chat.composer.put(&text, None);
+            }
+            client_core::chat::Missing::TakeUp { cwd } => {
+                *self.retaken.borrow_mut() = Some(item.id.clone());
+                let Some(client) = self.network.client(&item.host) else {
+                    return;
+                };
+                let options = self.options.borrow().clone();
+                let id = item.id.clone();
+                let task = tokio::spawn(async move { client.adopt_chat(&id, &cwd, &options).await });
+                let weak = Rc::downgrade(self);
+                glib::spawn_future_local(async move {
+                    let Some(shell) = weak.upgrade() else { return };
+                    match task.await {
+                        Ok(Ok(_)) => shell.fetch(item, true),
+                        Ok(Err(why)) => crate::chat_chrome::take_up_failed(&shell, &item, &why.to_string()),
+                        Err(why) => shell.failed(why.to_string()),
+                    }
+                });
+            }
+            client_core::chat::Missing::Say => crate::chat_chrome::attach_failed(self, &item, &error),
+        }
     }
 
     fn is_busy(&self) -> bool {
@@ -1914,6 +1973,7 @@ impl Shell {
 
     /// A setting picked: the draft's options take it, and the open chat's agent is asked for it.
     fn control(self: &Rc<Self>, setting: ChatSetting) {
+        let was = self.options.borrow().mode.clone();
         self.options.borrow_mut().apply(setting.clone());
         let Some(item) = self.view.borrow().selected_chat.clone() else {
             return;
@@ -1921,8 +1981,45 @@ impl Shell {
         let Some(client) = self.network.client(&item.host) else {
             return;
         };
+        let mode = match &setting {
+            ChatSetting::Mode(value) => Some(value.clone()),
+            _ => None,
+        };
+        let chat = item.clone();
         let task = tokio::spawn(async move { client.control_chat(&item.id, &setting).await });
-        self.finish(task, |_, _| {});
+        // (a mode: its note once it's taken, or the picker back with why it was refused: refresh_header)
+        self.finish(task, move |shell, request| {
+            if let Some(value) = mode {
+                *shell.mode_ask.borrow_mut() = Some(client_core::model_menus::ModeAsk {
+                    chat,
+                    request,
+                    value,
+                    was,
+                });
+            }
+        });
+    }
+
+    /// The agent's answer to the mode last picked, once given: its note, and on a refusal the picker back on the mode
+    /// it's still in, unless another's been picked since (windowdrafts.mode_taken / mode_refused).
+    fn mode_answered(self: &Rc<Self>, modes: &client_core::model_menus::ModeMenu) {
+        use client_core::model_menus::ModeAnswer;
+        let Some(ask) = self.mode_ask.borrow().clone() else {
+            return;
+        };
+        let Some(answer) = self.network.read(|app| ask.answer(app, modes)) else {
+            return;
+        };
+        *self.mode_ask.borrow_mut() = None;
+        match answer {
+            ModeAnswer::Taken(note) => self.app_note(&note),
+            ModeAnswer::Refused { note, back } => {
+                if let Some(back) = back.filter(|_| self.options.borrow().mode.as_deref() == Some(&ask.value)) {
+                    self.options.borrow_mut().apply(ChatSetting::Mode(back));
+                }
+                self.app_note(&note);
+            }
+        }
     }
 
     fn finish<T: Send + 'static>(

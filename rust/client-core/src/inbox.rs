@@ -251,6 +251,8 @@ pub struct ChatRef {
     pub runs: Vec<(String, bool)>,
     /// How deep it sits under the chat that started it (spawned_by), when that one's in the same group.
     pub depth: usize,
+    /// Its host isn't connected now.
+    pub dead: bool,
 }
 
 /// Each chat under the one that started it when that one's listed too, as the sidebar's forks are under theirs;
@@ -433,15 +435,17 @@ pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
         }
     }
     for (key, remote) in &app.hosts.remotes {
-        if !remote.alive() {
-            continue;
-        }
+        // (a host out of reach keeps its rows, marked so, as the desktop keeps them; its warnings and unseen turns
+        // are only known while it's reached)
+        let alive = remote.alive();
         let label = remote.label().unwrap_or(key).to_owned();
         for alert in remote
             .info
             .as_ref()
             .and_then(|i| i.usage_alerts.clone())
             .unwrap_or_default()
+            .into_iter()
+            .filter(|_| alive)
         {
             out.warnings.push(Warning {
                 host: key.clone(),
@@ -463,12 +467,13 @@ pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
             let pending = chat.state == Some(SessionState::Waiting)
                 || asks.is_some()
                 || chat.cut.as_ref().is_some_and(Option::is_some)
-                || (turn_unseen(chat) && chat.state != Some(SessionState::Working));
+                || (alive && turn_unseen(chat) && chat.state != Some(SessionState::Working));
             let row = |tag: String, model: Option<ModelChoice>| ChatRef {
                 host: key.clone(),
                 host_label: label.clone(),
                 chat: chat.clone(),
-                dot: Dot::of(chat, false),
+                dot: Dot::of(chat, !alive),
+                dead: !alive,
                 tag,
                 permission: None,
                 model,

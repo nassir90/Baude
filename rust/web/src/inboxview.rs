@@ -263,7 +263,7 @@ fn InboxList() -> impl IntoView {
                     <ul class="navigation-sidebar">
                         <For
                             each=move || inbox.get().pending
-                            key=|c| (c.host.clone(), c.chat.id.clone(), c.dot, c.tag.clone(), c.model.as_ref().map(|m| m.label.clone()), c.runs.clone(), c.depth)
+                            key=|c| (c.host.clone(), c.chat.id.clone(), c.dot, c.tag.clone(), c.model.as_ref().map(|m| m.label.clone()), c.runs.clone(), c.depth, c.permission.as_ref().map(|p| p.request_id.clone()), c.dead, client_core::desktop::chat_title(&c.chat))
                             children=|c| view! { <ChatRow row=c pending=true/> }
                         />
                     </ul>
@@ -272,7 +272,7 @@ fn InboxList() -> impl IntoView {
                     <ul class="navigation-sidebar">
                         <For
                             each=move || inbox.get().running
-                            key=|c| (c.host.clone(), c.chat.id.clone(), c.dot, c.tag.clone(), c.model.as_ref().map(|m| m.label.clone()), c.runs.clone(), c.depth)
+                            key=|c| (c.host.clone(), c.chat.id.clone(), c.dot, c.tag.clone(), c.model.as_ref().map(|m| m.label.clone()), c.runs.clone(), c.depth, c.permission.as_ref().map(|p| p.request_id.clone()), c.dead, client_core::desktop::chat_title(&c.chat))
                             children=|c| view! { <ChatRow row=c pending=false/> }
                         />
                     </ul>
@@ -405,16 +405,17 @@ fn ChatRow(row: ChatRef, pending: bool) -> impl IntoView {
     let title = client_core::desktop::chat_title(&row.chat);
     let network = shell().network;
     let view = shell().view;
+    let note = RwSignal::new(None::<String>);
     let client = move || network.client(&item.host);
     let session = row.chat.id.clone();
     let answers = row.permission.clone().map(|ask| ask.request_id).map(|request| {
         let (allow_client, deny_client) = (client.clone(), client.clone());
         let (s1, s2, r1, r2) = (session.clone(), session.clone(), request.clone(), request);
         view! {
-            <button type="button" class="flat" on:click=move |_| answer(allow_client(), s1.clone(), r1.clone(), true)>
+            <button type="button" class="flat" on:click=move |_| answer(allow_client(), s1.clone(), r1.clone(), true, note)>
                 {say("common.allow", &[])}
             </button>
-            <button type="button" class="flat" on:click=move |_| answer(deny_client(), s2.clone(), r2.clone(), false)>
+            <button type="button" class="flat" on:click=move |_| answer(deny_client(), s2.clone(), r2.clone(), false, note)>
                 {say("common.deny", &[])}
             </button>
         }
@@ -425,7 +426,11 @@ fn ChatRow(row: ChatRef, pending: bool) -> impl IntoView {
             <button type="button" class="flat" on:click=move |_| {
                 if let Some(client) = client() {
                     let session = session.clone();
-                    spawn_local(async move { let _ = client.send_chat(&session, &say("cut_short.message", &[])).await; });
+                    spawn_local(async move {
+                        if client.send_chat(&session, &say("cut_short.message", &[])).await.is_err() {
+                            note.set(Some(say("inbox.not_waiting", &[])));
+                        }
+                    });
                 }
             }>{say("common.continue", &[])}</button>
         }
@@ -469,6 +474,13 @@ fn ChatRow(row: ChatRef, pending: bool) -> impl IntoView {
                 </button>
                 {answers}
                 {cut}
+                {row.dead.then(|| view! {
+                    <span class="dim-label" title=say("sidebar.no_connection", &[])>
+                        <Icon name="baude-no-connection-symbolic"/>
+                        <span class="visually-hidden">{say("sidebar.no_connection", &[])}</span>
+                    </span>
+                })}
+                <span class="error caption" role="alert" hidden=move || note.with(Option::is_none)>{move || note.get()}</span>
             </div>
         </li>
         {runs.into_iter().map(|(name, asking)| view! {
@@ -482,15 +494,23 @@ fn ChatRow(row: ChatRef, pending: bool) -> impl IntoView {
     }
 }
 
+/// A permission answered; refused (it's no longer waiting), said on its row.
 fn answer(
     client: Option<client_core::connection::Client>,
     session: String,
     request: String,
     allow: bool,
+    note: RwSignal<Option<String>>,
 ) {
     if let Some(client) = client {
         spawn_local(async move {
-            let _ = client.answer_permission(&session, &request, allow).await;
+            if client
+                .answer_permission(&session, &request, allow)
+                .await
+                .is_err()
+            {
+                note.set(Some(say("inbox.not_waiting", &[])));
+            }
         });
     }
 }

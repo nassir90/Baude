@@ -85,7 +85,11 @@ pub fn AskView(
         .cloned();
     let stopped = ask.stopped();
     let off = stopped || !latest || gone;
-    let body = shown.as_ref().map(inbox::under_title).unwrap_or_default();
+    // (a card leaves out a first heading saying its title again; a stopped ask's first heading is struck through)
+    let body = shown
+        .as_ref()
+        .map(|v| client_core::inboxask::body(&ask, v, cut))
+        .unwrap_or_default();
     let fields = shown.as_ref().map(|v| v.form.clone()).unwrap_or_default();
     let buttons = shown
         .as_ref()
@@ -124,6 +128,34 @@ pub fn AskView(
             }
         });
     }
+    // (what the person wrote to its latest version, as bubbles; Queued, with Send now, while its asker's yet to take it)
+    let comments = {
+        let network = shell().network;
+        client_core::inboxask::comments_now(&ask)
+            .into_iter()
+            .filter(|c| c.by.is_none())
+            .map(|c| {
+                let send_now = c.pending.then(|| {
+                    let (host, id, comment, network) = (ask.host.clone(), ask.ask.id.clone(), c.id.clone(), network.clone());
+                    view! {
+                        <span class="dim-label caption">{say("inbox.comment_pending", &[])}</span>
+                        <button type="button" class="flat" on:click=move |_| {
+                            if let Some(client) = network.client(&host) {
+                                let (id, comment) = (id.clone(), comment.clone());
+                                spawn_local(async move { let _ = client.inbox_send_now(&id, &comment).await; });
+                            }
+                        }>{say("inbox.send_comment_now", &[])}</button>
+                    }
+                });
+                view! {
+                    <div class="message user thread-comment">
+                        <Markdown source=c.text.clone() class="user-bubble ask-comment"/>
+                        <span class="ask-buttons">{send_now}</span>
+                    </div>
+                }
+            })
+            .collect_view()
+    };
     let proposal = ask.ask.proposal.clone().flatten();
     let proposed = proposal
         .as_ref()
@@ -291,6 +323,7 @@ pub fn AskView(
                 </button>
                 <span class="twins" class:hidden=move || !tasting.get()>{preview_row}</span>
         </div>
+        {comments}
         {proposal_view}
         // (the form and buttons: in a footer below the scrolling body where the ask has a tab of its own)
         <div class="ask-footer">

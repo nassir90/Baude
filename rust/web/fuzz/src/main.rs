@@ -442,6 +442,18 @@ async fn main() -> ExitCode {
                             )
                             .await;
                         walk.step("draft", kept).await;
+                        // Sent from its box: written back to it, and its tab closes.
+                        let _ = chrome
+                            .eval("(() => { const t = document.querySelector('.ask-page textarea'); t.value = 'What about refunds on the bank terminal?';
+                                t.dispatchEvent(new Event('input', {bubbles: true})); document.querySelector('.ask-page .send').click(); return true; })()")
+                            .await;
+                        let closed = chrome
+                            .wait_for(
+                                "!document.querySelector('.ask-page')",
+                                "the ask's tab closing once sent",
+                            )
+                            .await;
+                        walk.step("ask send", closed).await;
                         let _ = chrome
                             .eval("(() => { const t = document.querySelector('.ask-page textarea'); t.value = '';
                                 t.dispatchEvent(new Event('input', {bubbles: true})); return true; })()")

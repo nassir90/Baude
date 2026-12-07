@@ -243,6 +243,9 @@ async fn main() -> ExitCode {
                 seed: 0x9e3779b97f4a7c15 ^ width as u64 ^ dark as u64,
             };
             let _ = chrome.call("Network.clearBrowserCookies", json!({})).await;
+            if let Err(error) = rig.reseed().await {
+                failures.push(format!("{}: the Inbox's fixtures: {error}", walk.name));
+            }
             let ok = walk
                 .step("emulate", chrome.emulate(width, height, dark, mobile).await)
                 .await
@@ -284,6 +287,219 @@ async fn main() -> ExitCode {
             {
                 walk.shot("sessions").await;
                 walk.check("sessions").await;
+                let search = "(v) => { const e = document.querySelector('.sidebar-top input[type=search]'); e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})); return true; }";
+                let _ = chrome.eval(&format!("({search})('checkout')")).await;
+                if walk
+                    .step(
+                        "search",
+                        chrome
+                            .wait_for(
+                                "!!document.querySelector('.sidebar-list mark.find-match')",
+                                "the search's match shaded",
+                            )
+                            .await,
+                    )
+                    .await
+                {
+                    walk.shot("sessions-search").await;
+                    walk.check("sessions-search").await;
+                }
+                let _ = chrome.eval(&format!("({search})('')")).await;
+            }
+            // The Inbox: the fixture asks, Queued and Dismissed, Pending's chat waiting on Bash.
+            let _ = chrome.eval("[...document.querySelectorAll('.sidebar-action')].find(b => b.textContent.includes('Inbox'))?.click()").await;
+            if walk
+                .step(
+                    "inbox",
+                    chrome
+                        .wait_for(
+                            "document.querySelectorAll('.ask-card').length >= 2",
+                            "the Inbox's asks",
+                        )
+                        .await,
+                )
+                .await
+            {
+                walk.shot("inbox").await;
+                walk.check("inbox").await;
+                let _ = chrome
+                    .eval("document.querySelector('.inbox-top .filter-button')?.click()")
+                    .await;
+                if walk
+                    .step(
+                        "bots filter",
+                        chrome
+                            .wait_for(
+                                "!!document.querySelector('.filter-menu:not([hidden]) li')",
+                                "the Bots filter's list",
+                            )
+                            .await,
+                    )
+                    .await
+                {
+                    let _ = chrome.eval("document.querySelector('.filter-menu:not([hidden]) li button')?.click()").await;
+                    walk.shot("inbox-filter").await;
+                    walk.check("inbox-filter").await;
+                    let _ = chrome.eval("document.querySelector('.filter-menu:not([hidden]) li button')?.click()").await;
+                    let _ = chrome
+                        .eval("document.querySelector('.inbox-top .filter-button')?.click()")
+                        .await;
+                }
+                let _ = chrome.eval("(() => { const l = document.querySelector('.inbox-list'); l.scrollTop = l.scrollHeight; return true; })()").await;
+                walk.shot("inbox-groups").await;
+                let _ = chrome.eval("(() => { document.querySelector('.inbox-list').scrollTop = 0; return true; })()").await;
+                // An ask opened in its tab: its History, its box.
+                if walk
+                    .step(
+                        "pictures",
+                        chrome
+                            .wait_for(
+                                "document.querySelectorAll('.ask-picture img').length >= 2",
+                                "an ask's pictures",
+                            )
+                            .await,
+                    )
+                    .await
+                {
+                    walk.shot("inbox-pictures").await;
+                    let _ = chrome
+                        .eval("document.querySelector('.ask-picture .picture-button')?.click()")
+                        .await;
+                    if walk
+                        .step(
+                            "large view",
+                            chrome
+                                .wait_for(
+                                    "!!document.querySelector('.lightbox img')",
+                                    "the large view",
+                                )
+                                .await,
+                        )
+                        .await
+                    {
+                        walk.shot("lightbox").await;
+                        walk.check("lightbox").await;
+                        let _ = chrome.eval("document.querySelector('.lightbox')?.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))").await;
+                    }
+                    let _ = chrome.eval(&click_text("Pictures")).await;
+                    if walk
+                        .step(
+                            "gallery",
+                            chrome
+                                .wait_for(
+                                    "document.querySelectorAll('.gallery-tile img').length >= 1",
+                                    "the Inbox's pictures",
+                                )
+                                .await,
+                        )
+                        .await
+                    {
+                        walk.shot("gallery").await;
+                        walk.check("gallery").await;
+                    }
+                    let _ = chrome.eval(&click_text("Asks")).await;
+                }
+                let _ = chrome
+                    .eval("[...document.querySelectorAll('.ask-title .link-button')].find(b => b.textContent.includes('card terminal'))?.click()")
+                    .await;
+                if walk
+                    .step(
+                        "ask",
+                        chrome
+                            .wait_for("!!document.querySelector('.ask-page')", "the ask's tab")
+                            .await,
+                    )
+                    .await
+                {
+                    let _ = chrome
+                        .eval("document.querySelector('.ask-thread .ask-more')?.click()")
+                        .await;
+                    walk.shot("ask").await;
+                    walk.check("ask").await;
+                    // What's typed in its box is kept by its host: a reload puts the window back as it was, the
+                    // Inbox with this ask's tab open, and the words back in its box.
+                    let typed = format!("a draft from {}", walk.name);
+                    let _ = chrome
+                        .eval(&format!("(() => {{ const t = document.querySelector('.ask-page textarea'); t.value = {};
+                            t.dispatchEvent(new Event('input', {{bubbles: true}})); return true; }})()", json!(typed)))
+                        .await;
+                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    let _ = chrome.navigate(&rig.url).await;
+                    let back = chrome
+                        .wait_for(
+                            "!!document.querySelector('.ask-page')",
+                            "the ask's tab after a reload",
+                        )
+                        .await;
+                    if walk.step("reload", back).await {
+                        let kept = chrome
+                            .wait_for(
+                                &format!(
+                                    "document.querySelector('.ask-page textarea')?.value == {}",
+                                    json!(typed)
+                                ),
+                                "the box's draft after a reload",
+                            )
+                            .await;
+                        walk.step("draft", kept).await;
+                        // Sent from its box: written back to it, and its tab closes.
+                        let _ = chrome
+                            .eval("(() => { const t = document.querySelector('.ask-page textarea'); t.value = 'What about refunds on the bank terminal?';
+                                t.dispatchEvent(new Event('input', {bubbles: true})); document.querySelector('.ask-page .send').click(); return true; })()")
+                            .await;
+                        let closed = chrome
+                            .wait_for(
+                                "!document.querySelector('.ask-page')",
+                                "the ask's tab closing once sent",
+                            )
+                            .await;
+                        walk.step("ask send", closed).await;
+                        let _ = chrome
+                            .eval("(() => { const t = document.querySelector('.ask-page textarea'); t.value = '';
+                                t.dispatchEvent(new Event('input', {bubbles: true})); return true; })()")
+                            .await;
+                        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                    }
+                    let _ = chrome
+                        .eval("document.querySelector('.tab.pinned')?.click()")
+                        .await;
+                }
+            }
+            if mobile {
+                let _ = chrome
+                    .eval("document.querySelector('.headerbar .start button')?.click()")
+                    .await;
+            }
+            // A chat's own ask under its call, with Reply; replying puts its line over the box.
+            let _ = chrome.eval(&click_text("Fix the checkout total")).await;
+            if walk
+                .step(
+                    "ask in chat",
+                    chrome
+                        .wait_for(
+                            "!!document.querySelector('.ask-in-chat')",
+                            "the chat's own ask",
+                        )
+                        .await,
+                )
+                .await
+            {
+                let _ = chrome
+                    .eval("document.querySelector('.ask-in-chat .ask-reply')?.click()")
+                    .await;
+                let _ = chrome
+                    .wait_for(
+                        "!document.querySelector('.reply-bar').hidden",
+                        "the reply line",
+                    )
+                    .await;
+                walk.shot("ask-in-chat").await;
+                walk.check("ask-in-chat").await;
+            }
+            if mobile {
+                let _ = chrome
+                    .eval("document.querySelector('.headerbar .start button')?.click()")
+                    .await;
             }
             let _ = chrome.eval(&click_text("list the files")).await;
             if walk
@@ -300,6 +516,19 @@ async fn main() -> ExitCode {
             {
                 walk.shot("chat").await;
                 walk.check("chat").await;
+                // The box's list keys: Enter goes on with a list, Tab moves its item in a level.
+                let keys = chrome
+                    .eval("(() => { const t = document.querySelector('.composer textarea'); t.focus(); t.value = '- one';
+                        t.dispatchEvent(new Event('input', {bubbles: true})); t.setSelectionRange(5, 5);
+                        t.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+                        t.dispatchEvent(new KeyboardEvent('keydown', {key: 'Tab', bubbles: true, cancelable: true}));
+                        const v = t.value; t.value = ''; t.dispatchEvent(new Event('input', {bubbles: true})); return v; })()")
+                    .await
+                    .unwrap_or_default();
+                if keys != json!("- one\n  - ") {
+                    walk.failures
+                        .push(format!("composer {}: the list keys made {keys}", walk.name));
+                }
                 let _ = chrome
                     .eval("document.querySelector('.tool-toggle')?.click()")
                     .await;

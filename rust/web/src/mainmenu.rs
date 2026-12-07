@@ -19,6 +19,7 @@ pub fn MainMenu(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
         let on_signed_out = on_signed_out.clone();
         spawn_local(async move {
             server::sign_out().await;
+            crate::app::forget_view();
             on_signed_out();
         });
     };

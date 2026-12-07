@@ -12,7 +12,7 @@ use client_core::{
     history::{ChatBlock, ChatHistory},
     state::HostItem,
 };
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
 
 use crate::{app::shell, markdownview::Markdown, toolcards::ToolCard};
 
@@ -44,6 +44,16 @@ struct Kept {
 #[component]
 pub fn ChatPane() -> impl IntoView {
     let shell = shell();
+    // (an ask of this chat's being replied to from its box: what's sent goes to it, not the chat)
+    let replying = RwSignal::new(None::<client_core::inbox::AskRef>);
+    provide_context(replying);
+    Effect::new(move |previous: Option<Option<HostItem>>| {
+        let chat = shell_view_chat();
+        if previous.is_some_and(|p| p != chat) {
+            replying.set(None);
+        }
+        chat
+    });
     let kept = StoredValue::new(Kept::default());
     let blocks = RwSignal::new(Vec::<Drawn>::new());
     {
@@ -87,7 +97,7 @@ pub fn ChatPane() -> impl IntoView {
                         />
                     </div>
                 </div>
-                <Composer/>
+                <ChatComposer/>
             </Show>
         </section>
     }
@@ -108,6 +118,10 @@ fn Run(run: usize, blocks: RwSignal<Vec<Drawn>>) -> impl IntoView {
             <For each=move || part.get() key=|drawn| drawn.0 children=|drawn| draw_block(&drawn.1)/>
         </div>
     }
+}
+
+fn shell_view_chat() -> Option<HostItem> {
+    shell().view.with(|v| v.selected_chat.clone())
 }
 
 /// Takes in what came of the open chat's transcript since; true if what's drawn changed.
@@ -180,16 +194,17 @@ fn draw_block(block: &ChatBlock) -> AnyView {
     }
 }
 
-/// The box to write the next message in: Ctrl+Enter (⌘Enter on a Mac) sends, Enter starts a new line, as on
-/// the desktop.
+/// The chat's box (composerview's Composer): what's sent goes to the chat, or, while an ask of the chat's is being
+/// replied to, to that ask in words, its line over the box saying so.
 #[component]
-fn Composer() -> impl IntoView {
+fn ChatComposer() -> impl IntoView {
     let shell = shell();
-    let text = RwSignal::new(String::new());
+    let chat = Memo::new(move |_| shell_view_chat());
+    let replying = expect_context::<RwSignal<Option<client_core::inbox::AskRef>>>();
     let mac = web_sys::window()
         .and_then(|w| w.navigator().platform().ok())
         .is_some_and(|platform| platform.starts_with("Mac"));
-    let send_tip = say(
+    let tip = say(
         "composer.send",
         &[(
             "key",
@@ -204,51 +219,54 @@ fn Composer() -> impl IntoView {
             .into(),
         )],
     );
-    let send = {
+    let send: crate::composerview::OnSend = std::sync::Arc::new(move |words, files| {
         let shell = shell.clone();
-        move || {
-            let message = text.get_untracked();
-            if message.trim().is_empty() {
-                return;
+        Box::pin(async move {
+            if let Some(ask) = replying.get_untracked() {
+                let client = shell
+                    .network
+                    .client(&ask.host)
+                    .ok_or_else(|| say("server.host_offline", &[]))?;
+                replying.set(None);
+                return client
+                    .inbox_say(&ask.ask.id, &words, &files)
+                    .await
+                    .map_err(|e| e.to_string());
             }
-            let Some(chat) = shell.view.with_untracked(|v| v.selected_chat.clone()) else {
-                return;
-            };
-            let Some(client) = shell.network.client(&chat.host) else {
-                return;
-            };
-            text.set(String::new());
-            spawn_local(async move {
-                let _ = client.send_chat(&chat.id, &message).await;
-            });
-        }
-    };
-    let on_key = {
-        let send = send.clone();
-        move |event: leptos::ev::KeyboardEvent| {
-            let modifier = if mac {
-                event.meta_key()
-            } else {
-                event.ctrl_key()
-            };
-            if event.key() == "Enter" && modifier && !event.is_composing() {
-                event.prevent_default();
-                send();
-            }
-        }
-    };
+            let chat = shell
+                .view
+                .with_untracked(|v| v.selected_chat.clone())
+                .ok_or_default()?;
+            let client = shell
+                .network
+                .client(&chat.host)
+                .ok_or_else(|| say("server.host_offline", &[]))?;
+            client
+                .send_chat_with(&chat.id, &words, &files)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    });
     view! {
-        <form class="composer" on:submit=move |e| { e.prevent_default(); send(); }>
-            <textarea
-                rows="1"
-                aria-label=say("composer.label", &[])
-                prop:value=text
-                on:input=move |e| text.set(event_target_value(&e))
-                on:keydown=on_key
-            ></textarea>
-            <button type="submit" class="send" title=send_tip.clone() aria-label=send_tip>
-                <crate::widgets::Icon name="baude-return-symbolic"/>
-            </button>
-        </form>
+        <div class="reply-bar" hidden=move || replying.with(Option::is_none)>
+            <crate::widgets::Icon name="mail-reply-sender-symbolic"/>
+            <span class="row-title dim-label">{move || replying.get().map(|a| a.tab_title())}</span>
+            <crate::widgets::IconButton icon="window-close-symbolic" tip=say("inbox.reply_off", &[]) on_click=move || replying.set(None)/>
+        </div>
+        {move || {
+            // (the chat's draft, kept by its host: a box of its own for each chat, made again only as the chat changes)
+            let whose = chat.get().map(|c| crate::boxdraft::Whose { host: c.host, field: "session", key: c.id });
+            view! { <crate::composerview::Composer label=say("composer.label", &[]) send_tip=tip.clone() send=send.clone() draft=whose/> }
+        }}
+    }
+}
+
+trait OkOrDefault<T> {
+    fn ok_or_default(self) -> Result<T, String>;
+}
+
+impl<T> OkOrDefault<T> for Option<T> {
+    fn ok_or_default(self) -> Result<T, String> {
+        self.ok_or_else(String::new)
     }
 }

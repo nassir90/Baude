@@ -20,6 +20,9 @@ pub const PASSWORD: &str = "fixture password";
 
 pub struct Rig {
     pub url: String,
+    socket: PathBuf,
+    claude: PathBuf,
+    home: PathBuf,
     _folder: tempfile::TempDir,
     _runtime: tempfile::TempDir,
     _host: Child,
@@ -147,7 +150,7 @@ pub fn write_chats(
         let meta = json!({"id": id, "cwd": cwd, "model": "claude-opus-5-5", "effort": null, "mode": "default", "group": null,
             "title": title, "prompt": title, "created": 1_796_000_000.0 + made.len() as f64 * 60.0, "options": {},
             "fork_from": null, "ask_timeout": null, "ask_default": "deny", "ephemeral": false, "grace": null,
-            "spawned_by": null, "start_key": null, "draft": false});
+            "spawned_by": (id.ends_with("003")).then_some("0b1c2d3e-0000-4000-8000-000000000002"), "bot": (id.ends_with("003")).then(|| json!({"name": "Juniper"})), "start_key": null, "draft": false});
         std::fs::write(kept.join(format!("{id}.json")), meta.to_string())?;
         made.push((id.to_owned(), title.to_owned()));
     }
@@ -295,6 +298,9 @@ impl Rig {
             .map_err(|e| e.to_string())?;
         let dialling = tokio::spawn(dial::run(paired, command));
         Ok(Self {
+            socket: socket.clone(),
+            claude: claude.clone(),
+            home: home.clone(),
             url,
             _folder: folder,
             _runtime: runtime,
@@ -393,4 +399,167 @@ pub async fn probe(url: &str) -> Result<usize, String> {
             other => return Err(format!("{other:?}")),
         }
     }
+}
+
+impl Rig {
+    /// The Inbox's fixtures raised again: a walk's random clicks answer asks on the one host every walk shares.
+    pub async fn reseed(&self) -> Result<(), String> {
+        seed_inbox(&self.socket, &self.claude, &self.home).await
+    }
+}
+
+/// One line-delimited JSON exchange on the host's own socket, as a chat's own tools make it.
+async fn host_says(socket: &Path, chat: &str, messages: &[Value]) -> Result<Vec<Value>, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let stream = tokio::net::UnixStream::connect(socket)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (read, mut write) = stream.into_split();
+    let mut lines = BufReader::new(read).lines();
+    let mut hello = json!({"op": "hello", "client": "baude", "version": baude_wire::constants::VERSION, "here": true});
+    if !chat.is_empty() {
+        hello["as"] = json!(chat);
+    }
+    let mut out = Vec::new();
+    for (n, message) in std::iter::once(&hello).chain(messages).enumerate() {
+        let mut message = message.clone();
+        message["req"] = json!(n + 1);
+        write
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        loop {
+            let line = tokio::time::timeout(Duration::from_secs(15), lines.next_line())
+                .await
+                .map_err(|_| format!("no answer to {}", message["op"]))?
+                .map_err(|e| e.to_string())?
+                .ok_or("the host closed the socket")?;
+            let reply: Value = serde_json::from_str(&line).unwrap_or_default();
+            if reply["req"] == json!(n + 1) {
+                if reply["op"] == "error" {
+                    return Err(format!("{}: {}", message["op"], reply["error"]));
+                }
+                out.push(reply);
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The Inbox's fixtures: two asks a chat raised (one with a form, one long), one dismissed, and a chat left waiting
+/// on a permission.
+pub async fn seed_inbox(socket: &Path, claude: &Path, home: &Path) -> Result<(), String> {
+    let chat = "0b1c2d3e-0000-4000-8000-000000000002";
+    let body = "The checkout total is off by the delivery fee on orders over €50.\n\n\
+        I can fix it in `cart/total.py` and add a test for the threshold.\n\n| Order | Shown | Right |\n|---|---|---|\n\
+        | €49 | €53.50 | €53.50 |\n| €51 | €55.50 | €51.00 |\n\nShall I go ahead?";
+    let raised = host_says(socket, chat, &[
+        json!({"op": "inbox_raise", "session": chat, "title": "Fix the delivery fee over €50?", "body": body,
+               "buttons": [{"label": "Fix it", "style": "primary"}, {"label": "Not now"}],
+               "form": [{"name": "branch", "label": "Branch", "type": "choice", "choices": ["main", "fix/total"], "default": "fix/total"},
+                        {"name": "test", "label": "Add a test", "type": "bool", "default": true}]}),
+        json!({"op": "inbox_raise", "session": chat, "title": "Which payment provider?",
+               "body": "Stripe charges 1.4% here, the bank's terminal a flat 20c. Most orders are under €15.",
+               "buttons": [{"label": "Stripe"}, {"label": "The bank's"}]}),
+    ]).await?;
+    // The chat's own ask, as its model made it: its ask_user call and the result naming the ask, in its transcript.
+    let fee = raised
+        .get(1)
+        .and_then(|r| r["ask"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let cwd = home.join("projects/shop").to_string_lossy().into_owned();
+    let transcript = claude
+        .join("projects")
+        .join(cwd.replace(|c: char| !c.is_ascii_alphanumeric(), "-"))
+        .join(format!("{chat}.jsonl"));
+    let lines = [
+        record(
+            "assistant",
+            2,
+            chat,
+            &cwd,
+            json!({"id": "m-ask", "role": "assistant", "model": "claude-opus-5-5", "content": [
+            {"type": "text", "text": "I'll ask before changing the totals."},
+            {"type": "tool_use", "id": "ask-call", "name": "mcp__chat__ask_user", "input": {"title": "Fix the delivery fee over €50?"}}]}),
+        ),
+        record(
+            "user",
+            3,
+            chat,
+            &cwd,
+            json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "ask-call", "content": json!({"ask": fee, "status": "waiting"}).to_string()}]}),
+        ),
+    ];
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript)
+        .and_then(|mut f| f.write_all((lines.join("\n") + "\n").as_bytes()))
+        .map_err(|e| e.to_string())?;
+    // Its history: what was written back to the payment ask, and the version it was revised to after.
+    let payment = host_says(socket, chat, &[json!({"op": "inbox_raise", "session": chat, "title": "Which card terminal?",
+        "body": "The bank's terminal costs a flat 20c.\nStripe charges 1.4%.\nMost orders are under €15.",
+        "buttons": [{"label": "Stripe"}, {"label": "The bank's"}]})]).await?;
+    let id = payment
+        .last()
+        .and_then(|r| r["ask"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    host_says(
+        socket,
+        "",
+        &[json!({"op": "inbox_say", "ask": id, "text": "What about refunds?"})],
+    )
+    .await?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    host_says(socket, chat, &[json!({"op": "inbox_revise", "ask": id,
+        "body": "The bank's terminal costs a flat 20c, refunds free.\nStripe charges 1.4%, refunds keep the fee.\nMost orders are under €15."})]).await?;
+    // An ask with a picture in its body and a picture button (Baude's own screenshot of its Tasks page).
+    let shot = std::fs::read(checkout().join("docs/screenshots/bot-tasks-light.png"))
+        .map_err(|e| e.to_string())?;
+    let shot = {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(shot)
+    };
+    host_says(socket, chat, &[json!({"op": "inbox_raise", "session": chat, "title": "Keep this layout?",
+        "body": "The tasks page as it is now:\n\n![The tasks page](tasks.png)\n\nKeep it, or try the compact one?",
+        "pictures": [{"name": "tasks.png", "mime": "image/png", "data": shot}],
+        "buttons": [{"label": "Keep it", "picture": "tasks.png", "style": "primary"}, {"label": "Try compact"}]})])
+    .await?;
+    let raised = host_says(
+        socket,
+        chat,
+        &[
+            json!({"op": "inbox_raise", "session": chat, "title": "Rename the shop?",
+        "body": "A shorter name would fit the receipts.", "buttons": [{"label": "Rename"}]}),
+        ],
+    )
+    .await?;
+    let ask = raised
+        .last()
+        .and_then(|r| r["ask"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    host_says(socket, "", &[json!({"op": "inbox_dismiss", "ask": ask})])
+        .await
+        .ok();
+    // An ask a Bot made: its picture on the from line.
+    host_says(
+        socket,
+        "0b1c2d3e-0000-4000-8000-000000000003",
+        &[json!({"op": "inbox_raise",
+        "session": "0b1c2d3e-0000-4000-8000-000000000003", "title": "Send this week's summary?",
+        "body": "Three notes this week, all about the shop.", "buttons": [{"label": "Send"}]})],
+    )
+    .await?;
+    // A chat another started (spawned_by), waiting on a permission too: under its starter in Pending's tree.
+    host_says(socket, "", &[json!({"op": "input", "session": "0b1c2d3e-0000-4000-8000-000000000003", "msg": {
+        "type": "user", "uuid": "33333333-3333-4333-8333-333333333333", "message": {"role": "user", "content": "list the files"}}})]).await?;
+    // A chat waiting on a permission: the fake claude's listing turn asks for Bash.
+    host_says(socket, "", &[json!({"op": "input", "session": "0b1c2d3e-0000-4000-8000-000000000001", "msg": {
+        "type": "user", "uuid": "22222222-2222-4222-8222-222222222222", "message": {"role": "user", "content": "list the files"}}})]).await?;
+    Ok(())
 }

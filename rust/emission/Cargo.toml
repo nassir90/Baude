@@ -1,0 +1,48 @@
+[package]
+name = "emission"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Emission, Baude's browser: tabs of pages on a profile of their own, which a Bot's browser tools drive"
+
+[[bin]]
+name = "emission"
+path = "src/main.rs"
+
+[features]
+# The gtk-rs frontend (pages drawn by WebKitGTK 6 on Linux), the GPUI one (wry: WKWebView, WebView2, WebKitGTK), or
+# both: `emission --frontend gpui` picks one when both are built.
+gtk = ["dep:gtk4", "dep:libadwaita", "dep:webkit6", "dep:frontend-gtk", "frontend-gtk/gtk", "dep:x11-dl", "dep:gdk4-x11"]
+gpui = ["dep:gpui", "dep:gpui-component", "gpui-component/webview", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:baude-scene", "dep:objc2", "dep:objc2-foundation", "dep:objc2-web-kit", "dep:objc2-app-kit", "dep:block2", "dep:gtk3", "dep:x11-dl", "dep:raw-window-handle"]
+runtime-shaders = ["gpui", "gpui/runtime_shaders"]
+
+[dependencies]
+client-core.workspace = true
+baude-theme.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+frontend-gtk = { path = "../frontend-gtk", optional = true }
+gtk4 = { workspace = true, optional = true, features = ["v4_16"] }
+libadwaita = { workspace = true, optional = true, features = ["v1_6"] }
+frontend-gpui = { path = "../frontend-gpui", optional = true }
+gpui = { workspace = true, optional = true }
+gpui-component = { workspace = true, optional = true }
+baude-scene = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit6 = { version = "0.6", optional = true, features = ["v2_44"] }
+x11-dl = { version = "2", optional = true }
+gdk4-x11 = { version = "0.11", optional = true }
+# (wry's pages on Linux are WebKitGTK on GTK 3: started and its events run on GPUI's thread)
+gtk3 = { package = "gtk", version = "0.18", optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true, features = ["NSString", "NSError", "NSData", "NSDictionary", "NSURL"] }
+objc2-web-kit = { version = "0.3", optional = true, features = ["WKWebView", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "WKPDFConfiguration", "block2", "objc2-app-kit"] }
+objc2-app-kit = { version = "0.3", optional = true, features = ["NSImage", "NSBitmapImageRep", "NSImageRep"] }
+block2 = { version = "0.6", optional = true }

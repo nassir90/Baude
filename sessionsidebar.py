@@ -49,7 +49,7 @@ class StatusDot(Gtk.Image):
     done (blue: the turn finished, waiting for your next message); inactive shows nothing."""
 
     TIPS = {"working": wording.say("common.working"), "waiting": wording.say("asks.waiting"),
-            "done": "Finished — waiting for input",
+            "done": wording.say("sidebar.finished"),
             "inactive": "Inactive"}
 
     def __init__(self, state="inactive"):

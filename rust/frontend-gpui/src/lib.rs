@@ -1,0 +1,20 @@
+//! GPUI adapters for the shared Baude desktop models.
+
+#[cfg(feature = "gpui")]
+pub mod assets;
+#[cfg(feature = "gpui")]
+pub mod fonts;
+#[cfg(feature = "gpui")]
+pub mod scene;
+#[cfg(feature = "gpui")]
+pub mod theme;
+#[cfg(feature = "gpui")]
+pub mod header;
+#[cfg(feature = "gpui")]
+pub mod alert;
+
+/// GPUI's own warnings and errors (a window it couldn't draw, a font it couldn't load) on stderr; RUST_LOG for more.
+#[cfg(feature = "gpui")]
+pub fn log_to_stderr() {
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).try_init();
+}

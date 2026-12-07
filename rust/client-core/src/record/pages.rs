@@ -1,0 +1,494 @@
+//! A notebook's pages (recordstore's): their names (a sub-page is its parent's name, a colon, and its own), the
+//! [[links]] between them, their headings (Org mode's moves), and where each one's file goes.
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::LazyLock,
+};
+
+use regex::Regex;
+use unicode_normalization::UnicodeNormalization;
+
+use super::{HOME, base_name};
+
+/// [[Page]] and [[Page|label]].
+pub static LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]").unwrap());
+/// A heading line: its #s and its words.
+pub static HEADING_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^(#{1,6})\s+(.+?)\s*$").unwrap());
+/// [label](address), not an image.
+pub static MD_LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[([^\]\n]+)\]\(([^)\s]+)\)").unwrap());
+pub static URL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"\bhttps?://[^\s<>"]+[^\s<>".,;:!?)]"#).unwrap());
+/// + and what's typed after it, at the caret: +'s list of pages.
+pub static LINKING_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|\s)\+([\w.\-:]*)$").unwrap());
+/// An item of a list: its indent, its marker, the space after, its box.
+pub static LIST_ITEM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\s*)([-*+]|\d+[.)])(\s+)(?:\[([ xX])\]\s+)?").unwrap());
+
+fn fold(text: &str) -> String {
+    text.nfc().collect::<String>().to_lowercase()
+}
+
+/// A page name as its notebook has it (any case; / as :), or the name made even if none matches (Home when blank).
+pub fn resolve_page<'a>(name: &str, pages: impl IntoIterator<Item = &'a String> + Clone) -> String {
+    let raw = name.trim();
+    if !raw.is_empty() && pages.clone().into_iter().any(|p| p == raw) {
+        return raw.into();
+    }
+    let norm = raw.replace('/', ":");
+    let norm = norm.trim_matches(':');
+    if norm.is_empty() || fold(norm) == fold(HOME) {
+        return HOME.into();
+    }
+    let want = fold(norm);
+    pages
+        .clone()
+        .into_iter()
+        .find(|p| *p == norm)
+        .or_else(|| pages.into_iter().find(|p| fold(p) == want))
+        .cloned()
+        .unwrap_or_else(|| norm.into())
+}
+
+/// The page a link in page goes to, as Zim has it: [[+Ideas]] its own sub-page (page:Ideas), [[Name]] and [[:Name]]
+/// the page Name.
+pub fn page_target<'a>(
+    page: &str,
+    target: &str,
+    pages: impl IntoIterator<Item = &'a String> + Clone,
+) -> String {
+    let target = target.trim();
+    if let Some(rest) = target.strip_prefix('+') {
+        let rest = rest.trim().replace('/', ":");
+        let rest = rest.trim_matches(':');
+        let base = if page.is_empty() {
+            HOME.to_string()
+        } else {
+            resolve_page(page, pages.clone())
+        };
+        let candidate = if rest.is_empty() {
+            base
+        } else {
+            format!("{base}:{rest}")
+        };
+        return resolve_page(&candidate, pages);
+    }
+    resolve_page(target, pages)
+}
+
+/// How a link in page to target is written: +Ideas for one of its own sub-pages, else target's name.
+pub fn page_link(page: &str, target: &str) -> String {
+    match target.strip_prefix(page).and_then(|r| r.strip_prefix(':')) {
+        Some(own) => format!("+{own}"),
+        None => target.into(),
+    }
+}
+
+/// pages with moved's renamed ({old: new}) and every [[link]] to any of them following.
+pub fn relinked_pages(
+    pages: &BTreeMap<String, String>,
+    moved: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let names: Vec<String> = pages.keys().cloned().collect();
+    pages
+        .iter()
+        .map(|(here, text)| {
+            let there = moved.get(here).unwrap_or(here);
+            let text = LINK_RE.replace_all(text, |m: &regex::Captures| {
+                let to = page_target(here, &m[1], &names);
+                let Some(new) = moved.get(&to) else {
+                    return m[0].to_string();
+                };
+                let written = if m[1].trim().starts_with('+') {
+                    page_link(there, new)
+                } else {
+                    new.clone()
+                };
+                match m.get(2) {
+                    Some(label) => format!("[[{written}|{}]]", label.as_str()),
+                    None => format!("[[{written}]]"),
+                }
+            });
+            (there.clone(), text.into_owned())
+        })
+        .collect()
+}
+
+/// A page's own name, past its parents': Ideas, of Home:Ideas.
+pub fn short_page(name: &str) -> &str {
+    match name.rsplit_once(':') {
+        Some((_, own)) if !own.is_empty() => own,
+        _ => name,
+    }
+}
+
+/// The lines in ``` fences (their fences too).
+fn fenced(lines: &[&str]) -> HashSet<usize> {
+    let mut out = HashSet::new();
+    let mut open: Option<(usize, String)> = None;
+    for (n, line) in lines.iter().enumerate() {
+        let t = line.trim_start();
+        let fence: String = t.chars().take_while(|c| *c == '`' || *c == '~').collect();
+        match &open {
+            Some((_, mark)) => {
+                out.insert(n);
+                if fence.len() >= mark.len()
+                    && fence.starts_with(&mark[..1])
+                    && t[fence.len()..].trim().is_empty()
+                {
+                    open = None;
+                }
+            }
+            None if fence.len() >= 3
+                && fence.chars().all(|c| c == fence.chars().next().unwrap()) =>
+            {
+                out.insert(n);
+                open = Some((n, fence));
+            }
+            None => {}
+        }
+    }
+    out
+}
+
+/// Each line's heading level, as the notes draw headings: 0 if it isn't one (nor is a # in a code fence).
+pub fn heading_levels(lines: &[&str]) -> Vec<usize> {
+    let code = fenced(lines);
+    lines
+        .iter()
+        .enumerate()
+        .map(|(n, line)| {
+            if code.contains(&n) {
+                return 0;
+            }
+            let hashes = line.chars().take_while(|c| *c == '#').count();
+            if (1..=6).contains(&hashes) && line[hashes..].starts_with(char::is_whitespace) {
+                hashes
+            } else {
+                0
+            }
+        })
+        .collect()
+}
+
+/// The line after the heading at's subtree: the next heading no deeper than it, or the end.
+pub fn subtree_end(levels: &[usize], at: usize) -> usize {
+    (at + 1..levels.len())
+        .find(|&i| levels[i] > 0 && levels[i] <= levels[at])
+        .unwrap_or(levels.len())
+}
+
+/// The heading on line at and all under it swapped with its sibling above (by < 0) or below, as Org's M-up and M-down:
+/// (the new lines, from, to: the lines replaced; the heading's new line), or None if there's no sibling that way.
+pub fn swap_with_sibling(
+    lines: &[&str],
+    at: usize,
+    by: i32,
+) -> Option<(Vec<String>, usize, usize, usize)> {
+    let levels = heading_levels(lines);
+    let (level, end) = (levels[at], subtree_end(&levels, at));
+    let (one, two, three) = if by > 0 {
+        if end >= lines.len() || levels[end] != level {
+            return None;
+        }
+        (at, end, subtree_end(&levels, end))
+    } else {
+        let mut above = at as isize - 1;
+        while above >= 0 && (levels[above as usize] == 0 || levels[above as usize] > level) {
+            above -= 1;
+        }
+        if above < 0 || levels[above as usize] != level {
+            return None;
+        }
+        (above as usize, at, end)
+    };
+    let text_end = |start: usize, mut stop: usize| {
+        while stop > start + 1 && lines[stop - 1].trim().is_empty() {
+            stop -= 1;
+        }
+        stop
+    };
+    let (first, second) = (text_end(one, two), text_end(two, three));
+    let new: Vec<String> = [
+        &lines[two..second],
+        &lines[first..two],
+        &lines[one..first],
+        &lines[second..three],
+    ]
+    .concat()
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let moved = if by > 0 {
+        one + (second - two) + (two - first)
+    } else {
+        one
+    };
+    Some((new, one, three, moved))
+}
+
+/// A name as one part of a path: what a file's name can't hold goes from it.
+pub fn file_part(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':') || (c as u32) < 0x20 {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let clean = clean.trim_matches(|c| c == ' ' || c == '.');
+    let mut out = String::new();
+    for c in clean.chars() {
+        if out.len() + c.len_utf8() > 200 {
+            break;
+        }
+        out.push(c);
+    }
+    if out.is_empty() {
+        "Untitled".into()
+    } else {
+        out
+    }
+}
+
+/// path, or with a number if taken has it already (on a Mac's disk, Plans and plans are one file).
+pub fn fresh_path(path: &str, taken: &mut HashSet<String>) -> String {
+    let (mut out, mut n) = (path.to_string(), 1);
+    while taken.contains(&fold(&out)) {
+        n += 1;
+        out = format!("{path} ({n})");
+    }
+    taken.insert(fold(&out));
+    out
+}
+
+/// Something with pages that has a folder of its own (a notebook).
+pub trait Paged {
+    fn id(&self) -> &str;
+    fn name(&self) -> &str;
+    fn host(&self) -> Option<&str>;
+    fn page_names(&self) -> Vec<&String>;
+}
+
+/// A folder's name for each notebook, {its id: the name}, no two the same.
+pub fn book_folders<P: Paged>(notebooks: &[P]) -> BTreeMap<String, String> {
+    let key = |n: &P| {
+        (
+            n.host().unwrap_or("").to_string(),
+            fold(&file_part(&base_name(n.name()))),
+        )
+    };
+    let keys: Vec<_> = notebooks.iter().map(key).collect();
+    let mut taken = HashSet::new();
+    notebooks
+        .iter()
+        .map(|n| {
+            let twins = keys.iter().filter(|k| **k == key(n)).count() > 1;
+            let base = file_part(&base_name(n.name()));
+            let name = if twins {
+                format!("{base} ({})", n.id())
+            } else {
+                base
+            };
+            (n.id().to_string(), fresh_path(&name, &mut taken))
+        })
+        .collect()
+}
+
+/// Where each page's file goes (the mirrored pages, the export): {(its notebook's id, its name): a relative path}, a
+/// sub-page in a folder named for its parent, another host's in hosts/<its name>/.
+pub fn page_paths<P: Paged>(notebooks: &[P]) -> BTreeMap<(String, String), String> {
+    let (mut taken, mut out, books) = (HashSet::new(), BTreeMap::new(), book_folders(notebooks));
+    for n in notebooks {
+        let mut names = n.page_names();
+        names.sort();
+        for name in names {
+            let mut folder = books[n.id()].clone();
+            if let Some(host) = n.host() {
+                let host = if host.is_empty() {
+                    "host".into()
+                } else {
+                    file_part(host)
+                };
+                folder = format!("hosts/{host}/{folder}");
+            }
+            let parts: Vec<String> = name.split(':').map(file_part).collect();
+            let path = fresh_path(&format!("{folder}/{}", parts.join("/")), &mut taken);
+            out.insert((n.id().to_string(), name.clone()), format!("{path}.md"));
+        }
+    }
+    out
+}
+
+/// The headings of a page, (level, words), in order: its outline.
+pub fn headings(text: &str) -> Vec<(usize, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    heading_levels(&lines)
+        .into_iter()
+        .zip(&lines)
+        .filter(|(level, _)| *level > 0)
+        .map(|(level, line)| (level, line[level..].trim().to_string()))
+        .collect()
+}
+
+/// The pages a page's text links to, as the notebook names them.
+pub fn links_of(page: &str, text: &str, pages: &[String]) -> Vec<String> {
+    LINK_RE
+        .captures_iter(text)
+        .filter(|m| !m[1].trim_start().starts_with('@'))
+        .map(|m| page_target(page, &m[1], pages))
+        .collect()
+}
+
+static TO_LEARN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?mi)^#{{1,6}}\s+{}\s*$",
+        regex::escape(super::TO_LEARN)
+    ))
+    .unwrap()
+});
+
+/// A page with term listed under its To learn heading (made at the end if there's none).
+pub fn add_to_learn(text: &str, term: &str) -> String {
+    let Some(m) = TO_LEARN_RE.find(text) else {
+        let sep = if text.trim().is_empty() { "" } else { "\n\n" };
+        return format!("{}{sep}## {}\n- {term}\n", text.trim_end(), super::TO_LEARN);
+    };
+    let next = HEADING_RE
+        .find_at(text, m.end())
+        .filter(|n| n.start() > m.end());
+    let at = next.map_or(text.len(), |n| n.start());
+    let before = text[..at].trim_end_matches('\n');
+    format!(
+        "{before}\n- {term}\n{}",
+        if next.is_some() {
+            format!("\n{}", &text[at..])
+        } else {
+            String::new()
+        }
+    )
+}
+
+/// A page without its To learn list: what's on it isn't known yet.
+pub fn without_to_learn(text: &str) -> String {
+    let Some(m) = TO_LEARN_RE.find(text) else {
+        return text.into();
+    };
+    let next = HEADING_RE
+        .find_at(text, m.end())
+        .filter(|n| n.start() > m.end());
+    format!(
+        "{}{}",
+        &text[..m.start()],
+        next.map_or("", |n| &text[n.start()..])
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn links_resolve_as_zim_has_them() {
+        let pages = names(&["Home", "Ideas", "Ideas:Later"]);
+        assert_eq!(page_target("Ideas", "+Later", &pages), "Ideas:Later");
+        assert_eq!(page_target("Home", "ideas", &pages), "Ideas");
+        assert_eq!(page_target("Home", "Ideas/later", &pages), "Ideas:Later");
+        assert_eq!(page_target("Home", " home ", &pages), "Home");
+        assert_eq!(page_target("Home", "New one", &pages), "New one");
+        assert_eq!(page_link("Ideas", "Ideas:Later"), "+Later");
+        assert_eq!(short_page("Ideas:Later"), "Later");
+    }
+
+    #[test]
+    fn renames_relink() {
+        let pages: BTreeMap<String, String> = [
+            (
+                "Home".to_string(),
+                "see [[Ideas]] and [[Ideas:Later|soon]]".to_string(),
+            ),
+            ("Ideas".to_string(), "[[+Later]]".to_string()),
+            ("Ideas:Later".to_string(), String::new()),
+        ]
+        .into();
+        let moved: BTreeMap<String, String> = [
+            ("Ideas".into(), "Plans".into()),
+            ("Ideas:Later".into(), "Plans:Later".into()),
+        ]
+        .into();
+        let out = relinked_pages(&pages, &moved);
+        assert_eq!(out["Home"], "see [[Plans]] and [[Plans:Later|soon]]");
+        assert_eq!(out["Plans"], "[[+Later]]");
+        assert!(out.contains_key("Plans:Later"));
+    }
+
+    #[test]
+    fn headings_swap_as_org() {
+        let lines = ["# A", "a", "", "# B", "b", "## B1", "# C"];
+        let (new, from, to, at) = swap_with_sibling(&lines, 3, -1).unwrap();
+        assert_eq!((from, to, at), (0, 6, 0));
+        assert_eq!(new, ["# B", "b", "## B1", "", "# A", "a"]);
+        assert!(swap_with_sibling(&lines, 5, 1).is_none());
+        assert_eq!(
+            heading_levels(&["```", "# no", "```", "# yes"]),
+            [0, 0, 0, 1]
+        );
+    }
+
+    struct N(&'static str, &'static str, Vec<String>);
+    impl Paged for N {
+        fn id(&self) -> &str {
+            self.0
+        }
+        fn name(&self) -> &str {
+            self.1
+        }
+        fn host(&self) -> Option<&str> {
+            None
+        }
+        fn page_names(&self) -> Vec<&String> {
+            self.2.iter().collect()
+        }
+    }
+
+    #[test]
+    fn files_never_clash() {
+        let books = [
+            N("a", "Plans", names(&["Home", "Ideas:Later"])),
+            N("b", "plans", names(&["Home"])),
+        ];
+        let paths = page_paths(&books);
+        assert_eq!(
+            paths[&("a".into(), "Ideas:Later".into())],
+            "Plans (a)/Ideas/Later.md"
+        );
+        assert_eq!(paths[&("b".into(), "Home".into())], "plans (b)/Home.md");
+        assert_eq!(file_part("a/b: c."), "a-b- c");
+    }
+
+    #[test]
+    fn to_learn_gathers() {
+        let once = add_to_learn("Notes\n", "the platform");
+        assert_eq!(once, "Notes\n\n## To learn\n- the platform\n");
+        assert_eq!(
+            add_to_learn(&once, "SLOs"),
+            "Notes\n\n## To learn\n- the platform\n- SLOs\n"
+        );
+        assert_eq!(
+            add_to_learn("## To learn\n- a\n\n# B\nb", "c"),
+            "## To learn\n- a\n- c\n\n# B\nb"
+        );
+        assert_eq!(without_to_learn("x\n## To learn\n- a\n# B\n"), "x\n# B\n");
+    }
+}

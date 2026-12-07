@@ -1,0 +1,16 @@
+[package]
+name = "baude-accounts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+uuid = { version = "1", features = ["v4"] }
+dirs = "5"
+
+[dev-dependencies]
+tempfile = "3"

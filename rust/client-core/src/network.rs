@@ -1,0 +1,474 @@
+//! Every host Baude knows, kept connected: one desktop subscription per host, the list saved to servers.json,
+//! and this machine's host process told of what is linked, deactivated and removed. The equivalent of
+//! `client.Network`. In the browser there is no servers.json or host process here: the hosts are the ones the
+//! Baude server lists (`Network::listed`).
+
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard, Weak},
+    time::Duration,
+};
+
+use baude_wire::types::{Member, OutLink, ServerHost, Where, WhereVia};
+use serde_json::{Value, json};
+use tokio::sync::watch;
+
+use crate::{
+    connection::{Client, DesktopEvent, DesktopSubscription, Endpoint, Identity},
+    hosts::{File, FoundBy, HostBook, Unlink, valid_where},
+    rt::{self, Instant, Interval, Task, now},
+    state::AppState,
+};
+
+const TICK: Duration = Duration::from_secs(5);
+/// A burst of changes is saved at most this often, unless the user made the change.
+const SAVE_EVERY: Duration = Duration::from_secs(5);
+const LOOK_EVERY: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+pub struct NetworkOptions {
+    /// Where servers.json is. The default is the Python desktop's.
+    pub home: Option<PathBuf>,
+    /// ssh destinations to know too.
+    pub destinations: Vec<String>,
+    /// Never write the whole list, only the change the user made to one host (Record's way: Baude keeps it).
+    pub readonly: bool,
+    pub identity: Identity,
+}
+
+/// Where the Python desktop keeps servers.json.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn default_home() -> std::io::Result<PathBuf> {
+    use etcetera::BaseStrategy;
+    let strategy = etcetera::choose_base_strategy().map_err(std::io::Error::other)?;
+    Ok(strategy.data_dir().join("baude/network"))
+}
+
+struct Inner {
+    state: AppState,
+    /// One running subscription for each host, by slot.
+    running: HashMap<u64, Task>,
+    saved_at: Option<Instant>,
+    looked_at: Option<Instant>,
+}
+
+struct Shared {
+    inner: Mutex<Inner>,
+    revision: watch::Sender<u64>,
+    /// servers.json; none in the browser.
+    file: Option<PathBuf>,
+    readonly: bool,
+    identity: Identity,
+}
+
+/// A handle to the network. Dropping the last one stops every connection.
+#[derive(Clone)]
+pub struct Network {
+    shared: Arc<Shared>,
+    _tick: Arc<Task>,
+}
+
+impl Network {
+    /// Starts reaching every host known. Natively it needs a Tokio runtime.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn start(options: NetworkOptions) -> std::io::Result<Self> {
+        let home = match options.home.clone() {
+            Some(home) => home,
+            None => default_home()?,
+        };
+        Ok(Self::with_file(Some(home.join("servers.json")), options))
+    }
+
+    /// Starts with no host but those a Baude server lists, and no file: the browser's.
+    pub fn in_browser(identity: Identity) -> Self {
+        Self::with_file(
+            None,
+            NetworkOptions {
+                identity,
+                ..NetworkOptions::default()
+            },
+        )
+    }
+
+    fn with_file(file: Option<PathBuf>, options: NetworkOptions) -> Self {
+        let book = HostBook::load(&read_file(file.as_ref()), &options.destinations, now());
+        let (revision, _) = watch::channel(0);
+        let shared = Arc::new(Shared {
+            inner: Mutex::new(Inner {
+                state: AppState {
+                    hosts: book,
+                    ..AppState::default()
+                },
+                running: HashMap::new(),
+                saved_at: None,
+                looked_at: None,
+            }),
+            revision,
+            file,
+            readonly: options.readonly,
+            identity: options.identity,
+        });
+        {
+            let mut inner = shared.lock();
+            inner.state.hosts.here_if_socket();
+            shared.reconcile(&mut inner);
+        }
+        let tick = rt::spawn(tick(Arc::downgrade(&shared)));
+        Self {
+            shared,
+            _tick: Arc::new(tick),
+        }
+    }
+
+    /// Reads the state. Keep this short: connections wait on it.
+    pub fn read<R>(&self, read: impl FnOnce(&AppState) -> R) -> R {
+        read(&self.shared.lock().state)
+    }
+
+    /// Changes whenever anything listed does. Coalesces a burst into one.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.shared.revision.subscribe()
+    }
+
+    /// A host given by where it is, known by its id once it has said who it is. By hand: kept from now on,
+    /// reached or not, and linked to from this machine's host process. Returns its key, or None if it can't be
+    /// reached.
+    pub fn add(&self, address: Where, by_hand: bool) -> Option<String> {
+        if !valid_where(&address) {
+            return None;
+        }
+        let mut inner = self.shared.lock();
+        let key = inner.state.hosts.add(address, by_hand);
+        self.shared.reconcile(&mut inner);
+        if by_hand {
+            self.shared.link(&inner, &key);
+            self.shared.save(&mut inner, true, None);
+        }
+        self.shared.changed(&mut inner);
+        Some(key)
+    }
+
+    /// A host's name here. Only here: the host keeps its own.
+    pub fn rename(&self, key: &str, alias: &str) {
+        let mut inner = self.shared.lock();
+        inner.state.hosts.rename(key, alias);
+        self.shared.save(&mut inner, true, Some(key));
+        self.shared.changed(&mut inner);
+    }
+
+    /// A host removed here: not reached, listed or kept from now on, until it is added again by hand.
+    pub fn remove(&self, key: &str) {
+        let mut inner = self.shared.lock();
+        let unlink = inner.state.hosts.remove(key);
+        if let Some(unlink) = unlink {
+            self.shared.unlink(&inner, unlink);
+        }
+        self.shared.reconcile(&mut inner);
+        self.shared.save(&mut inner, true, None);
+        self.shared.changed(&mut inner);
+    }
+
+    /// A host deactivated (off) or activated again. Deactivated, it isn't reached by this window or this
+    /// machine's host process, which lets go of its links; its chats stay listed as they were last seen.
+    pub fn deactivate(&self, key: &str, off: bool) {
+        let mut inner = self.shared.lock();
+        inner.state.hosts.deactivate(key, off);
+        self.shared.reconcile(&mut inner);
+        self.shared.tell(&mut inner, key);
+        self.shared.save(&mut inner, true, Some(key));
+        self.shared.changed(&mut inner);
+    }
+
+    /// Look again now, as a restart would: every host that is gone is tried again, not at its next retry.
+    pub fn look(&self) {
+        let mut inner = self.shared.lock();
+        if inner.looked_at.is_some_and(|at| at.elapsed() < LOOK_EVERY) {
+            return;
+        }
+        inner.looked_at = Some(Instant::now());
+        let gone: Vec<_> = inner
+            .state
+            .hosts
+            .remotes
+            .values()
+            .filter(|remote| !remote.alive() && !remote.deactivated)
+            .map(|remote| remote.slot)
+            .collect();
+        for slot in gone {
+            inner.running.remove(&slot);
+        }
+        self.shared.reconcile(&mut inner);
+    }
+
+    /// The hosts a Baude server at `url` lists now, its own and the account's: each reached through it, and
+    /// any it listed before and no longer does let go of.
+    pub fn listed(&self, url: &str, hosts: &[ServerHost]) {
+        let mut inner = self.shared.lock();
+        if inner.state.hosts.listed(url, hosts) {
+            self.shared.reconcile(&mut inner);
+            self.shared.changed(&mut inner);
+        }
+    }
+
+    /// The connection to a host, for requests.
+    pub fn client(&self, key: &str) -> Option<Client> {
+        self.read(|state| state.hosts.remotes.get(key)?.client.clone())
+    }
+
+    /// The mesh's members, as this machine's host process has them. Empty with none, or no host process here.
+    pub fn members(&self) -> Vec<Member> {
+        self.read(|state| {
+            state
+                .hosts
+                .here_alive()
+                .and_then(|here| here.info.as_ref()?.mesh.as_ref()?.members.clone())
+                .unwrap_or_default()
+        })
+    }
+
+    /// The links this machine's host process makes.
+    pub fn links(&self) -> Vec<OutLink> {
+        self.read(|state| {
+            state
+                .hosts
+                .here_alive()
+                .and_then(|here| here.info.as_ref()?.mesh.as_ref()?.links.clone())
+                .unwrap_or_default()
+        })
+    }
+
+    /// Saves now, whole.
+    pub fn save(&self) {
+        let mut inner = self.shared.lock();
+        self.shared.save(&mut inner, true, None);
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap()
+    }
+
+    /// Listeners hear soon, and what is known is saved if it hasn't been lately.
+    fn changed(&self, inner: &mut Inner) {
+        self.revision.send_modify(|revision| *revision += 1);
+        if inner.saved_at.is_none_or(|at| at.elapsed() > SAVE_EVERY) {
+            self.save(inner, false, None);
+        }
+    }
+
+    /// Runs one subscription for every host that should be reached, and none for any other.
+    fn reconcile(self: &Arc<Self>, inner: &mut Inner) {
+        let wanted: HashMap<u64, (Where, FoundBy)> = inner
+            .state
+            .hosts
+            .remotes
+            .values()
+            .filter(|remote| !remote.deactivated)
+            .map(|remote| (remote.slot, (remote.address.clone(), remote.found_by)))
+            .collect();
+        inner.running.retain(|slot, _| wanted.contains_key(slot));
+        for (slot, (address, _)) in wanted {
+            if inner.running.contains_key(&slot) {
+                continue;
+            }
+            let Ok(endpoint) = Endpoint::try_from(address) else {
+                continue;
+            };
+            if let Some(remote) = inner.state.hosts.get_slot(slot) {
+                remote.tried = Some(Instant::now());
+            }
+            let subscription = DesktopSubscription::spawn(endpoint, self.identity.clone());
+            let task = rt::spawn(pump(Arc::downgrade(self), slot, subscription));
+            inner.running.insert(slot, task);
+        }
+    }
+
+    fn apply(self: &Arc<Self>, slot: u64, event: DesktopEvent) {
+        let mut inner = self.lock();
+        let Some(remote) = inner.state.hosts.get_slot(slot) else {
+            return;
+        };
+        match event {
+            DesktopEvent::Connected { server, client } => {
+                let id = server.id.clone();
+                if !inner.state.hosts.rekey(slot, &id) {
+                    self.reconcile(&mut inner);
+                    return self.changed(&mut inner);
+                }
+                let remote = inner.state.hosts.get_slot(slot).unwrap();
+                remote.info = Some(*server);
+                remote.seen = now();
+                remote.stopping = None;
+                remote.state.link = crate::state::LinkState::Connected;
+                remote.client = Some(client);
+            }
+            DesktopEvent::Update(packet) => {
+                remote.seen = now();
+                let sessions = packet["op"] == "sessions";
+                let mine = remote.mine();
+                let _ = remote.state.apply(packet, mine);
+                if sessions && mine {
+                    let key = remote.key.clone();
+                    self.meshed(&mut inner, &key);
+                }
+            }
+            DesktopEvent::Disconnected { reason, .. } => remote.lost(reason),
+        }
+        self.changed(&mut inner);
+    }
+
+    /// This machine's host process said what its info is: its mesh taken up, and what it needs told.
+    fn meshed(self: &Arc<Self>, inner: &mut Inner, here: &str) {
+        let meshed = inner.state.hosts.meshed(here);
+        for key in &meshed.link {
+            self.link(inner, key);
+        }
+        for key in &meshed.tell {
+            self.tell(inner, key);
+        }
+        for key in &meshed.wake {
+            if let Some(slot) = inner.state.hosts.remotes.get(key).map(|remote| remote.slot) {
+                inner.running.remove(&slot);
+            }
+        }
+        self.reconcile(inner);
+        if meshed.changed {
+            self.save(inner, false, None);
+        }
+    }
+
+    fn here_client(inner: &Inner) -> Option<Client> {
+        inner.state.hosts.here_alive()?.client.clone()
+    }
+
+    /// A host given by hand, linked to from this machine's host process: it, and every member it reaches, can
+    /// reach here too. Kept there; asked again each time it starts.
+    fn link(&self, inner: &Inner, key: &str) {
+        let Some(remote) = inner.state.hosts.remotes.get(key) else {
+            return;
+        };
+        if remote.by_hand
+            && matches!(remote.address.via, WhereVia::Ssh | WhereVia::Unix)
+            && let Some(here) = Self::here_client(inner)
+        {
+            send(here, json!({"op": "link", "where": remote.address}));
+        }
+    }
+
+    fn unlink(&self, inner: &Inner, unlink: Unlink) {
+        if let Some(here) = Self::here_client(inner) {
+            let mut request = json!({"op": "unlink"});
+            if let Some(address) = unlink.address {
+                request["where"] = json!(address);
+            }
+            if let Some(id) = unlink.id {
+                request["id"] = json!(id);
+            }
+            send(here, request);
+        }
+    }
+
+    /// This machine's host process told whether a host is deactivated here. Until it is, the change is kept as
+    /// untold and told again when the host process is back.
+    fn tell(&self, inner: &mut Inner, key: &str) {
+        let Some(here) = Self::here_client(inner) else {
+            return;
+        };
+        let Some(remote) = inner.state.hosts.remotes.get_mut(key).filter(|r| !r.mine()) else {
+            return;
+        };
+        remote.untold = false;
+        remote.toggled = Some(Instant::now());
+        let mut request = json!({"op": if remote.deactivated { "deactivate" } else { "activate" }});
+        if let Some(id) = remote.id().filter(|id| crate::connection::valid_id(id)) {
+            request["id"] = json!(id);
+        }
+        if matches!(remote.address.via, WhereVia::Ssh | WhereVia::Unix) {
+            request["where"] = json!(remote.address);
+        }
+        send(here, request);
+    }
+
+    /// servers.json written. A save the user asked for (force) is written at once; the rest wait for the next
+    /// change. Only one host's entry when the list is read-only here (only: its key).
+    fn save(&self, inner: &mut Inner, force: bool, only: Option<&str>) {
+        inner.saved_at = Some(Instant::now());
+        let Some(file) = &self.file else {
+            return;
+        };
+        if self.readonly && !force {
+            return;
+        }
+        let on_disk = read_file(Some(file));
+        let data = if self.readonly {
+            inner.state.hosts.to_file_one(only, &on_disk)
+        } else {
+            Some(inner.state.hosts.to_file(&on_disk))
+        };
+        if let Some(data) = data
+            && let Ok(mut bytes) = serde_json::to_vec_pretty(&data.to_value())
+        {
+            bytes.push(b'\n');
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = crate::files::write_atomic(file, &bytes);
+        }
+    }
+}
+
+fn send(client: Client, message: Value) {
+    rt::detach(async move {
+        let _ = client.request(message).await;
+    });
+}
+
+fn read_file(path: Option<&PathBuf>) -> File {
+    #[cfg(not(target_arch = "wasm32"))]
+    let value = path
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(Value::Null);
+    #[cfg(target_arch = "wasm32")]
+    let value = {
+        let _ = path;
+        Value::Null
+    };
+    File::parse(&value)
+}
+
+/// One host's events into the state, until its subscription is let go of.
+async fn pump(shared: Weak<Shared>, slot: u64, mut subscription: DesktopSubscription) {
+    while let Some(event) = subscription.events.recv().await {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        shared.apply(slot, event);
+    }
+}
+
+/// Every few seconds: this machine's host process looked for, and servers.json taken up as it is edited.
+async fn tick(shared: Weak<Shared>) {
+    let mut interval = Interval::new(TICK);
+    loop {
+        interval.tick().await;
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        if shared.file.is_none() {
+            continue;
+        }
+        let on_disk = read_file(shared.file.as_ref());
+        let mut inner = shared.lock();
+        let hosts = &mut inner.state.hosts;
+        let changed = [
+            hosts.here_if_socket(),
+            hosts.take_removed(&on_disk.removed),
+            hosts.take_saved(&on_disk),
+        ];
+        if changed.contains(&true) {
+            shared.reconcile(&mut inner);
+            shared.changed(&mut inner);
+        }
+    }
+}

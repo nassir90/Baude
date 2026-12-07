@@ -1,0 +1,4 @@
+{
+  "description": "A Baude server's pairing code works for this long after it was made, in seconds, and only once.",
+  "const": 600
+}

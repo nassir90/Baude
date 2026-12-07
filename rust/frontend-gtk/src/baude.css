@@ -1,0 +1,427 @@
+/* Baude's stylesheet, as theming.py's CSS and OVER_ADWAITA_CSS have it. Each brace-wrapped dotted path is a token's CSS value (baude_theme::css_template). */
+.update-bar button { font-weight: normal; }  /* (the text's own colour: white on a dark sidebar, as its rows are) */
+.cut-note { margin-top: 2px; }
+/* (the fast bolt a little nearer the model it's for: BaudeInternal#440) */
+headerbar button.baude-fast { margin-right: -4px; }
+/* (☰'s usage row: its words the menu's, in line with its items') */
+.baude-menu-usage { font-weight: normal; padding-left: 28px; }
+.baude-menu-usage .heading { font-weight: bold; }
+/* (☰'s Kubernetes, Docker, Databases, Terminal and Browser: each a split, its name as the menu's items are, its
+   host dropdown a caret at its end) */
+.baude-family-row { min-height: 30px; }
+.baude-family-row button.baude-family-main { font-weight: normal; padding: 0 8px 0 34px; min-height: 30px; }
+.baude-family-row .baude-family-hosts > button { padding: 0 8px; min-height: 30px; }
+.cut-note button { min-height: 0; padding: 1px 8px; font-size: 0.9em; }
+/* One look for Baude and Record: the frame round the work (the bars, the lists on the left, the panels on the
+   right: one colour, no lines between them), the inside where it's read and written (a box set into the frame),
+   one rule for every edge (the inside's, a card's, a table's), and one fill for what's raised inside it (a code
+   block, a table's head, a bubble). libadwaita's own colours, so light and dark and the accent follow. */
+@define-color baude_frame {baude.frame};
+@define-color baude_inside {baude.inside};
+@define-color baude_rule {baude.rule};
+@define-color baude_raised {baude.raised};
+.baude-frame { background-color: @baude_frame; box-shadow: none; }
+/* Emission and app tab bars: no fine vertical separator lines between tabs, and no headerbar shade/fill on the frame */
+tabbar tabbox > separator { background: none; opacity: 0; }
+/* (the tab a Bot's acting in glows inside its edge in the accent, as the page's edges do, no underline: #483) */
+tabbar.tab-agent-glow tab.needs-attention { background-image: none; box-shadow: inset 0 0 6px 1px alpha(@accent_color, 0.55), inset 0 0 0 1px alpha(@accent_color, 0.35); }
+tabbar.tab-agent-glow tab.needs-attention > indicator { opacity: 0; }
+/* the main area's panes (tiling.py, #574): each one's bar while it isn't alone; the one with the keys outlined inside its
+   edge in the accent, over what's in it */
+.tile-head { padding: 2px 4px 2px 10px; border-bottom: 1px solid @baude_rule; font-size: 0.92em; }
+.tile-head .tile-title { font-weight: 600; }
+.tile-head button.tile-close { min-height: 0; min-width: 0; padding: 2px; }
+.tile.tile-focus { outline: 2px solid alpha(@accent_color, 0.7); outline-offset: -2px; }
+paned.tile-split > separator { background: none; min-width: 0; min-height: 0; }
+/* Meta shell's drawer (metashell.py): a rule over it, and a bar along its top while Meta works */
+.meta-shell-prompt { color: @accent_color; font-weight: 700; }
+progressbar.meta-shell-bar > trough, progressbar.meta-shell-bar > trough > progress { min-height: 2px; }
+progressbar.meta-shell-bar > trough { background: none; border: none; }
+tabbar.inline .box, .baude-frame tabbar .box, .side-panel tabbar .box { background-color: transparent; box-shadow: none; }
+/* (square; its edge a border, inside it: a ring outside it was clipped where it meets the bar above) */
+.baude-inside { background-color: @baude_inside; border: 1px solid @baude_rule; }
+/* no focus ring: not on what's clicked, nor on what the keys move to, nor round a box being typed in. The theme's is on
+   what has the focus or, these others, on a part of it. */
+:focus:focus-visible, expander-widget:focus:focus-visible > box > title,
+notebook:focus:focus-visible > header > tabs > tab, scale:focus:focus-visible > trough > slider,
+tabbar tabbox > tabboxchild:focus-visible, tabbar tabbox > tabboxchild:focus-within:focus-visible,
+tabgrid > tabgridchild:focus:focus-visible .card, .navigation-sidebar > row:focus-visible:focus-within,
+entry:focus-within, spinbutton:focus-within, spinbutton.vertical > text:focus-within,
+row.entry.focused, row.spin.focused, editablelabel:focus-within { outline: none; }
+/* inside dialogs, keyboard Tab focus stays visible on buttons (a text box's caret already shows focus; a click clears
+   focus-visible in widgets.dialog_tabs) */
+dialog button { transition-property: background-color, color, opacity, border-color, box-shadow; }
+dialog button:focus:focus-visible { outline: 2px solid @accent_color; outline-offset: 2px; }
+.user-bubble { background: alpha(@accent_bg_color, 0.15); border-radius: {radius.bubble}; padding: {gap.bubble-v} {gap.bubble-h}; }
+.revert-turn { min-width: 24px; min-height: 24px; padding: 0; color: alpha(@view_fg_color, 0.6); }  /* (beside a
+   message of yours, on hover: small, and the grey of the chat's notes, .sysnote's) */
+.queue-arrow { font-weight: bold; font-size: 13px; }
+.user-bubble.queued-bubble { background: alpha(@view_fg_color, 0.07); color: alpha(@view_fg_color, 0.55); }  /* (a
+   message queued while the agent works: grey, QueuedTurn) */
+.user-bubble.unacked { opacity: 0.55; }  /* (sent, not yet taken up by its model: #353) */
+.dots-asking { color: @warning_color; }
+.dots-quiet { opacity: 0.45; }
+.user-bubble.sender-bubble { background: alpha(@view_fg_color, 0.07); }  /* (a message from another than you:
+   grey, as a queued one is, not your accent: SenderTurn; held, grey words too: HeldTurn) */
+.sender-from { font-size: 0.85em; color: alpha(@view_fg_color, 0.6); }
+.sender-from link { color: inherit; text-decoration: none; }  /* (#378: opens its chat as it's clicked, not drawn as a
+   link: the Inbox's from lines and the chats' bubbles alike, #427) */
+.tool-card { border: 1px solid @baude_rule; border-radius: {radius.card}; padding: {gap.card-v} {gap.card-h}; }
+.api-error { margin-left: 11px; margin-right: 11px; }  /* (its text where a .tool-card's is: border and padding in) */
+.tool-card.error { border-color: @error_color; }
+.tool-card.asking { border-color: @warning_color; }
+.tool-card.ask-call { border: none; padding: 0; }
+.inbox-reply-button { padding: 3px 10px; border-radius: 8px; background: alpha(currentColor, 0.1); font-weight: bold; }  /* (an ask of the person in its place: its card's the call's) */  /* (waiting for you to allow it: the approval's colour) */
+/* a subagent started on the mesh, or a chat there messaged (baude's MeshCard): its line a row, as a subagent's in the
+   side panel is, lit under the pointer as one is (it opens the chat); what the chat said back under it, a reply of
+   its own: in a bubble as yours are, in the raised fill */
+.mesh-card > .tool-card { padding: 0; }
+.mesh-card.error > .tool-card { border-color: @error_color; }
+.mesh-card.asking > .tool-card { border-color: @warning_color; }
+.mesh-card.flash > .tool-card { background: alpha(@accent_bg_color, 0.12); transition: background 400ms; }
+.mesh-card .mesh-head { padding: 7px {gap.card-h}; border-radius: 7px; }
+.mesh-card .mesh-head.openable:hover { background: alpha(currentColor, 0.05); }
+.mesh-card .mesh-answer { background: @baude_raised; border-radius: {radius.bubble}; padding: {gap.bubble-v} {gap.bubble-h}; }
+/* every box's border is 1px, a card's that waits on you too (its colour says so); a quote's rule at the left 3px */
+.perm-card { border: 1px solid @warning_color; border-radius: {radius.card}; padding: 8px 12px; }
+.finished-row { opacity: 0.55; }  /* (a subagent or process that's finished: grey till it goes into Finished) */
+.thinking { opacity: 0.62; }  /* Claude's narration between steps: part of the conversation, quieter */
+.mono { font-family: monospace; font-size: {font.mono-scale}em; }
+.device-code { font-family: monospace; font-size: {font.device-code-scale}em; font-weight: bold; letter-spacing: 0.08em; }  /* (a device-code sign-in's one-time code: read off, typed in elsewhere) */
+.statusbar { padding: 4px 10px; font-size: 0.85em; opacity: 0.75; }
+.host-tag { padding: 0 5px; border-radius: 4px; background: alpha(currentColor, 0.1); }
+.host-tag.apart { font-size: 0.85em; opacity: 0.75; }
+button.sort-on { background: alpha(currentColor, 0.15); }
+.sysnote { font-size: {font.small}em; opacity: 0.6; }
+.compact-mark label.error { opacity: 1; }
+.reply-bar { padding: 0 4px 0 8px; }  /* (replying to one of the chat's asks: its sign and subject, quiet, BaudeInternal#499) */
+.reply-bar image { opacity: 0.55; }
+.reply-bar .reply-subject { font-weight: 500; opacity: 0.82; }
+.reply-bar .reply-off { min-height: 20px; min-width: 20px; padding: 0; opacity: 0.55; }
+.ask-card .ask-reply { min-height: 24px; padding: 2px 8px; opacity: 0.78; }
+.summary-pin { background-color: @baude_inside; padding: 2px 0 4px; border-bottom: 1px solid @baude_rule; }  /* (over the chat's text as it scrolls under) */
+.composer-actions button { min-width: {composer.button}; min-height: {composer.button}; padding: 0; }
+.feedback-actions button { min-width: 34px; min-height: 34px; padding: 0; }
+.attach-chip { background: @baude_raised; border-radius: {radius.card}; padding: 2px 2px 2px 4px; }
+.attach-thumb { border-radius: 6px; }
+.file-thumb { border-radius: 3px; }
+.attach-chip.image { background: none; padding: 0; }
+.codeblock { background: @baude_raised; border-radius: {radius.code}; }
+.kube-error-fix, .dep-fix { background: @baude_raised; border-radius: {radius.code}; padding: 2px 2px 2px 10px; }
+.codeblock .code-scroll > viewport > label, .codeblock .code-scroll > label { padding: 6px 8px; }
+.codeblock .code-scroll box { padding: 6px 0; }
+/* the tag and copy button sit over the code's first line: give them the block's own colour (opaque, feathered in
+   from the left) so a long line runs under them instead of through them */
+.codeblock .code-corner { padding: 3px 4px 3px 18px; border-radius: 0 {radius.code} 0 0;
+  background-image: linear-gradient(to right, alpha(mix(@baude_inside, @view_fg_color, 0.06), 0),
+                                    mix(@baude_inside, @view_fg_color, 0.06) 14px); }
+/* a block on the side panel is on the frame (a side question's); in an open row of its list (Processes), on the
+   row's fill (libadwaita's: half its card shade) on the card on the frame: the corner's the block's colour over
+   that, layer by layer */
+.side-panel .codeblock .code-corner {
+  background-image: linear-gradient(to right, alpha(mix(@baude_frame, @view_fg_color, 0.06), 0),
+                                    mix(@baude_frame, @view_fg_color, 0.06) 14px); }
+.side-panel .baude-inside .codeblock .code-corner {
+  background-image: linear-gradient(to right, alpha(mix(@baude_inside, @view_fg_color, 0.06), 0),
+                                    mix(@baude_inside, @view_fg_color, 0.06) 14px); }
+.side-panel list.nested .codeblock .code-corner, .side-panel .process-row .process-body .codeblock .code-corner {
+  background-image: linear-gradient(to right, alpha(@baude_raised, 0), @baude_raised 14px),
+    linear-gradient(to right, transparent, color-mix(in srgb, var(--card-shade-color) 50%, transparent) 14px),
+    linear-gradient(to right, alpha(@card_bg_color, 0), @card_bg_color 14px),
+    linear-gradient(to right, alpha(@baude_frame, 0), @baude_frame 14px); }
+/* a wrapped block's lines can't be scrolled out from under them: they show while the pointer's on it */
+.codeblock.wrapped .code-corner { opacity: 0; transition: opacity 150ms; }
+.codeblock.wrapped:hover .code-corner, .codeblock.wrapped .code-corner:focus-within { opacity: 1; }
+/* a list in ExpandStack while its row opens into its page, or closes back into it: nothing lit up by the pointer
+   fading out, or in (ExpandStack._still) */
+.expand-still, .expand-still * { transition: none; }
+/* a one-line block stays one line tall: a vertical scrollbar's minimum would pad it out */
+.codeblock .code-scroll > scrollbar.vertical, .codeblock .code-scroll > scrollbar.vertical > range,
+.codeblock .code-scroll > scrollbar.vertical > range > trough { min-height: 0; }
+.codeblock .code-scroll > scrollbar.vertical slider { min-height: 16px; }
+.codeblock .code-lang { font-size: 0.8em; opacity: 0.5; }
+.codeblock .code-copy { min-height: 22px; min-width: 22px; padding: 0; }
+/* secondary icons share one fade: a fainter stroke reads as a thinner one */
+.soft-icon, .codeblock .code-copy, .sidebar-plus { opacity: 0.75; }
+.diff-del { background: {diff.removed-line}; padding: 0 8px; }
+.diff-add { background: {diff.added-line}; padding: 0 8px; }
+.diff-ctx { padding: 0 8px; }
+.md-marker { opacity: 0.7; font-weight: bold; }
+.md-h1 { font-size: 1.44em; }
+.md-h2 { font-size: 1.2em; }
+.md-quote { border-left: 3px solid alpha(@view_fg_color, 0.25); padding-left: 10px; opacity: 0.85; }
+.md-image { border-radius: 6px; }
+.tool-path { opacity: 0.85; }
+levelbar block.filled { background-color: @accent_bg_color; }
+levelbar block.ctx-mid, levelbar block.ctx-high { background-color: @accent_bg_color; }
+levelbar.context-meter trough, levelbar.context-meter block { min-height: 16px; border-radius: 6px; }
+/* every compact list on the left, and the Files page's tree: one row's height, padding and sides (rows.*), instead of
+   libadwaita's 38 (pickers.row_line's lines in them) */
+.session-sidebar list.navigation-sidebar > row, listview.file-tree > row {
+  min-height: {rows.row}; padding: {rows.pad} {rows.pad-h}; margin: {rows.space} {rows.margin} 0; }
+.session-sidebar list.navigation-sidebar > row:first-child > box.sidebar-header { margin-top: 0; }
+/* a list under a header of its own outside it (Record's, pickers.headed): no padding of its own over its first row or
+   under its last, as the sessions list has none between a header's row and the rows under it */
+.session-sidebar list.navigation-sidebar.headed { padding-top: 0; padding-bottom: 0; }
+/* a Bot: twice a chat's height, its picture and its name (baude's SessionSidebar.bot_row, Record's Bots) */
+.session-sidebar list.navigation-sidebar > row.bot-row { min-height: {rows.bot}; }
+.session-sidebar .bot-name { font-weight: {font.semibold}; }
+.session-sidebar .sidebar-action { min-height: 28px; padding-top: 0; padding-bottom: 0; font-weight: normal; }
+dropdown.choice > button, menubutton.choice > button { font-weight: normal; }
+/* the top bar's pickers (provider, model, effort, mode): each list's rows the same height, a palette's as a menu's */
+dropdown.choice popover listview > row, menubutton.choice popover modelbutton, .model-palette row.model-row {
+  min-height: 30px; padding-top: 0; padding-bottom: 0; }
+.model-palette row.model-row { padding-left: 8px; padding-right: 8px; border-radius: 6px; }
+.model-palette list.model-list { background: none; }
+.model-palette .model-family { font-size: 0.8em; font-weight: bold; margin: 8px 8px 2px; }
+/* a provider picker with one provider to pick (Baude's beside its model picker, Meta's in Settings): there, a little
+   greyed, as there's nothing to choose */
+.one-provider { opacity: 0.55; }
+banner label.heading { font-weight: normal; }
+.session-sidebar .sidebar-folder { font-size: {font.small}em; font-weight: {font.bold}; opacity: 0.6; }
+/* the Files page's tree: on the frame, its rows the sessions list's (above; a list view is a .view, which a GTK theme
+   fills with its views' white, edge to edge of the panel and the window); a level in as far as a nested chat's */
+listview.file-tree { background: none; }
+listview.file-tree treeexpander indent { -gtk-icon-size: {rows.indent}; }
+.session-sidebar .sidebar-folder.current { opacity: 1; color: @accent_color; }
+.session-sidebar .fork-title { opacity: 0.85; }
+.session-sidebar .fork-title.dim-label { opacity: 0.55; }
+/* (Running's pictures of what a working chat looks at: its browser's page, its terminal's last lines, #492) */
+.running-peek { border-radius: 6px; border: 1px solid @baude_rule; }
+.running-peek-terminal { font-size: 0.6em; padding: 4px 6px; background: @baude_raised; }
+.session-sidebar .row-tag { font-size: 0.75em; padding: 0 5px; border-radius: 4px;
+  background: @baude_raised; color: alpha(@view_fg_color, 0.7); }
+.feedback-thumb { padding: 0; border-radius: 8px; border: 1px solid @baude_rule; }
+.feedback-tag { font-size: 0.8em; padding: 1px 6px; border-radius: 6px; }
+/* (as .git-ref, Git's bubbles, a shade or two of its colours; its weight, not a head's bold) */
+.fix-status { font-size: {fixes.status-size}em; padding: 0 {fixes.status-pad}; border-radius: {radius.status};
+              background: alpha(@window_fg_color, 0.08);
+              color: alpha(@window_fg_color, 0.7); }
+.fix-status.working { background: alpha(@accent_bg_color, 0.14); color: @accent_color; }
+.fix-status.ready { background: alpha(#c88800, 0.16); color: #c88800; }
+.fix-status.merged, .fix-status.resolved { background: alpha(@success_color, 0.14); color: @success_color; }
+.fix-status.rejected { background: alpha(@error_color, 0.14); color: @error_color; }
+.fix-round { border: 1px solid @baude_rule; border-radius: 8px; padding: {fixes.round-pad-v} {fixes.round-pad-h}; }
+.fix-round.failed { border-color: @error_color; }
+.fix-shot { border: 1px solid @baude_rule; }
+.capture-bar { padding: 4px 6px; }
+.tool-card.flash { background: alpha(@accent_bg_color, 0.12); border-radius: {radius.card}; transition: background 400ms; }
+.status-dot.working { color: alpha(@view_fg_color, 0.55); }
+.status-dot.waiting { color: #e5a50a; }
+.status-dot.done { color: #3584e4; }
+.status-dot.inactive { color: alpha(@view_fg_color, 0.45); }
+.sidebar-header .folder-arrow { min-width: 20px; min-height: 20px; padding: 0; opacity: 0; transition: opacity 120ms; }
+.sidebar-header.hover .folder-arrow, .sidebar-header .folder-arrow.collapsed { opacity: 0.75; }
+.session-sidebar .sidebar-plus { min-width: 24px; min-height: 24px; padding: 0; }
+.tool-group { padding: 2px 0; }  /* (no indent: the calls' boxes start where the chat's text does) */
+.tool-group > box > box > label { opacity: 0.8; }
+/* a tool card's Command / Output: small toggle buttons after its name, only a little rounded */
+.tool-card button.tool-toggle { min-height: 0; min-width: 0; padding: 1px 7px; font-size: 0.85em; border-radius: 4px; }
+/* the side panel sits on the window background, split by a 1px rule; lists are outlined, not shadowed, and so are a
+   sidebar's host state (an island as they are: HostState) and the box a side question's asked in (inside its edge, as
+   theirs is: as tall as an empty list, it lines up with one) */
+.side-panel { background: transparent; }
+.side-panel .boxed-list, .boxed-list.host-state, .side-panel .composer-box.side-question-ask {
+  box-shadow: none; border: 1px solid @baude_rule; }
+/* a task's inputs, triggers and runs (TasksPage.listbox): as tall as a navigation list's rows (the Fixes page's,
+   Record's notebooks'), their buttons sized to fit */
+list.tasks-rows > row { min-height: 36px; padding-top: 1px; padding-bottom: 1px; }
+list.tasks-rows > row > box.header { min-height: 36px; }
+list.tasks-rows > row > box.header > box.title { margin-top: 0; margin-bottom: 0; }
+list.tasks-rows > row button { min-height: 24px; min-width: 24px; padding: 0; }
+.side-panel .side-question { padding: 0; }  /* (its thread's square set INSIDE_GAP into it) */
+.side-question-full { min-width: 28px; min-height: 28px; padding: 0; }
+/* a process's row: its line where a subagent's row has its own, on the same padding (Adwaita's for a list's row); its
+   command and output open under it across the card, on the row's fill (half its card shade, as an open expander
+   row's), a rule over them; filling the page, on the panel's own */
+.side-panel .process-row { padding: 0; }
+.side-panel .process-header { background: transparent; }
+.side-panel .process-row .process-body { background-color: color-mix(in srgb, var(--card-shade-color) 50%, transparent);
+  box-shadow: inset 0 1px var(--border-color); }
+/* (the inside's edge is the line. Filled as the frame is: left clear, the pixel between the panes shows the darker window
+   behind them, a second line beside it. The paned too, as the rule's moved off that pixel, below) */
+paned.main-split { background-color: @baude_frame; }
+paned.main-split > separator { min-width: 1px; background: @baude_frame; box-shadow: none; }
+/* where it's dragged from, GTK's 6px either side of the rule: on the inside's edge, not that gap short of it */
+paned.main-split.inside-after > separator { margin-left: 6px; margin-right: -6px; }
+paned.main-split.inside-before > separator { margin-left: -6px; margin-right: 6px; }
+.composer-box { border-radius: {radius.composer}; box-shadow: 0 0 0 1px @baude_rule; }
+.composer-head { background-color: @view_bg_color; }  /* (as the text under it is: Composer.head) */
+.composer-box:disabled { opacity: 0.55; }
+.ref-pop contents { padding: 4px; }  /* (a list to pick from as you type: PickList) */
+.ref-pop listview { background: none; }
+/* a list of names (widgets.RefRow: the @ list, ⌘K, a Signal link's places), each row as tall as a table's */
+listview.ref-list { background: none; }
+listview.ref-list > row { padding: {kube.row-pad} 4px; min-height: 0; }
+/* an access rule's field, as an email's To (accessview.RuleField): an entry's fill, its pills rounded, each a picture
+   (or Everybody's icon), a name and × */
+.access-field { background-color: alpha(currentColor, 0.1); border-radius: 6px; padding: 3px 4px; min-height: 28px; }
+.access-field:focus-within { outline: 2px solid alpha(@accent_color, 0.5); outline-offset: -2px; }
+.access-field:disabled { opacity: 0.55; }
+.access-field text { padding: 0 4px; min-height: 24px; }
+.access-field text placeholder { color: alpha(currentColor, 0.55); }
+.access-pill { border-radius: 99px; background-color: alpha(currentColor, 0.1); padding: 1px 1px 1px 3px; min-height: 22px; }
+.access-pill.fixed { padding-right: 10px; }
+.access-pill.access-all { background-color: alpha(@accent_bg_color, 0.22); color: @accent_color; padding-left: 7px; }
+.access-pill button { min-width: 20px; min-height: 20px; padding: 0; }
+.access-pill button image { -gtk-icon-size: 10px; }
+button.access-more { border-radius: 99px; min-height: 22px; padding: 1px 10px; background-color: alpha(currentColor, 0.06);
+  box-shadow: inset 0 0 0 1px alpha(currentColor, 0.15); }
+.access-pop contents { padding: 4px; }
+.access-pop list { background: none; }
+.access-pop list > row { border-radius: 6px; }
+.lightbox { color: white; }  /* (what's behind it dimmed: Lightbox.do_snapshot) */
+.lightbox .dim-label { color: alpha(white, 0.7); }
+.lightbox-arrow { min-width: 44px; min-height: 44px; }
+.lightbox-strip, .lightbox-strip > row { background: none; }
+.lightbox-strip > row { padding: 3px; margin: 0 2px; border-radius: 6px; }
+.lightbox-strip > row:selected { background: alpha(white, 0.85); }
+.lightbox-strip > row:hover:not(:selected) { background: alpha(white, 0.25); }
+.lightbox-thumb { border-radius: 4px; }
+.gallery { background: none; padding: 6px 8px; }
+.gallery > row { padding: 0; background: none; }
+.gallery-tile { padding: 0; border-radius: 6px; min-width: 0; min-height: 0; background: alpha(currentColor, 0.06); }
+.gallery-tile-pic { border-radius: 6px; }
+.gallery-folder { padding: 4px 10px; }
+.md-table-scroll { margin: 2px 0; }
+.md-table { border: 1px solid @baude_rule; border-radius: 8px; }
+.md-table .md-head { background: @baude_raised; padding: 5px 12px;
+                     border-bottom: 1px solid @baude_rule; }
+.md-table .md-cell { padding: 4px 12px; border-bottom: 1px solid alpha(@baude_rule, 0.5); }
+.artifact-chip .artifact-icon { color: @accent_color; }
+.tasks-indicator { padding: 0 8px; min-height: 0; font-size: 0.95em; }
+.ref-kind { font-size: 0.85em; font-weight: bold; opacity: 0.6; }
+/* (shaded_picture: someone's picture pressed into the page, its rim in shadow, as evenly a square's as a circle's,
+   its middle as it is. The frame clips the picture and its shade to one shape: round, under a square theme square) */
+.picture-frame, .picture-frame avatar, .picture-frame picture, .picture-shade { border-radius: 9999px; }
+.picture-shade { box-shadow: inset 0 0 {picture-shade.blur} {picture-shade.blur-color},
+  inset 0 {picture-shade.top-y} {picture-shade.top-blur} {picture-shade.top-color},
+  inset 0 0 0 {picture-shade.ring} {picture-shade.ring-color}; }
+.git-log { background: transparent; }
+.git-log row { padding: 0 8px 0 2px; }
+.git-ref { font-size: 0.78em; padding: 0 5px; border-radius: 4px; background: alpha(@accent_bg_color, 0.14); color: @accent_color; }
+.git-ref.remote { background: alpha(@window_fg_color, 0.08); color: alpha(@window_fg_color, 0.7); }
+.git-ref.tag { background: alpha(#c88800, 0.16); color: #c88800; }
+.git-ref.head { font-weight: bold; }
+.git-ref.chat, .git-chat-btn { background: alpha(#7f77dd, 0.18); color: #7f77dd; }
+.git-own { font-weight: 500; }
+.git-log row.git-found { background: alpha(@accent_bg_color, 0.2); box-shadow: inset 3px 0 @accent_bg_color; }
+.git-log row.git-hover { background: alpha(@accent_bg_color, 0.14); }
+/* a pull request's pill on the Git page's list of the chat's (where it stands: PR_COLORS, set below), as a chip;
+   the list's rows as the log's are, theirs a little apart */
+.git-pr { font-size: 0.78em; font-weight: normal; padding: 0 5px 0 4px; border-radius: 4px;
+          background: alpha(currentColor, 0.16); }
+.git-pr.closed { background: alpha(currentColor, 0.09); }
+.git-pr.closed label { text-decoration-line: line-through; }
+.git-log.git-pulls row { padding-top: 2px; padding-bottom: 2px; }
+/* the branch picker: its button's names as a choice's are (not a button's bold); its list's rows 26px apart, as
+   ⌘K's are, instead of libadwaita's 34, the rule between this chat's branches and the rest a faint one */
+menubutton.git-branches > button { font-weight: normal; }
+popover.git-branches list { background: transparent; }
+popover.git-branches list > row { min-height: 0; margin: 0; padding: 5px 8px; border-radius: 6px; }
+popover.git-branches list > separator { margin: 4px 6px; }
+/* the sessions sidebar's ⋮ filters (Hosts, Groups): rows as the menu's own items are, what's listed ticked rather
+   than highlighted */
+list.filter-list { background: transparent; }
+list.filter-list > row { min-height: 0; margin: 0; padding: 6px 10px; border-radius: 6px; }
+list.filter-list > row:selected { background: none; color: inherit; }
+list.filter-list > row:hover, list.filter-list > row:selected:hover { background: alpha(currentColor, 0.07); }
+/* the Inbox's or Meta's row while the main area's theirs, lit as a chat's row is while it's open (#428) */
+button.sidebar-action.current { background: alpha(@accent_bg_color, 0.16); }
+/* chats picked with Ctrl or Shift, lit as one open is; cut ones dimmed till they're pasted (#525) */
+.navigation-sidebar > row.picked { background: alpha(@accent_bg_color, 0.22); }
+.navigation-sidebar > row.cut { opacity: 0.45; }
+/* a chat picked in @'s list, lit where the left bar lists it (SessionSidebar.light_ref, #476) */
+.navigation-sidebar > row.ref-lit { background: alpha(@accent_bg_color, 0.16); }
+list.filter-list > row:focus-visible { outline-offset: -2px; }
+.ref-loc { padding: 2px 6px; min-height: 24px; }
+.ref-on image { color: @accent_color; }
+.ref-links image { color: alpha(@accent_color, 0.5); }
+.reader-glossary { font-size: 0.85em; margin-left: 10px; padding-left: 8px; border-left: 3px solid @accent_color; }
+.reader-part { font-size: 0.8em; opacity: 0.55; margin-top: 4px; }
+.reader-refused { font-size: 0.8em; color: @warning_color; margin-left: 10px; }
+.ref-option { padding: 2px 12px; min-height: 26px; font-weight: normal; background: none; box-shadow: inset 0 0 0 1px alpha(currentColor, 0.18); }
+.ref-option:hover { background: alpha(currentColor, 0.07); }
+.ref-option:checked { background: alpha(@accent_bg_color, 0.22); color: @accent_color;
+                      box-shadow: inset 0 0 0 1px alpha(@accent_color, 0.45); }
+/* swapping what a view shows (the chat, a cluster, a database): it goes lighter until the new one is in (Fade) */
+.switchable { transition: opacity 120ms ease-out, filter 120ms ease-out; }
+.switchable.switching { opacity: 0.45; filter: grayscale(0.6); }
+/* code on the inside's background, as the chat and the notes are, its line numbers' column too; its page's bar on the
+   frame's, as the window's bars are */
+.baude-inside .code-view, .baude-inside .code-view > border { background: none; }
+.code-view { font-family: monospace; font-size: {font.mono-scale}em; }
+.code-view text { background: transparent; }
+.code-gutter { font-family: monospace; font-size: {font.mono-scale}em; }
+.code-bar { background-color: @baude_frame; box-shadow: inset 0 -1px @baude_rule; padding: 3px 8px 3px 10px; }
+.code-member { padding: 1px 6px; min-height: 22px; font-family: monospace; font-size: 0.85em; font-weight: normal; }
+.code-member.current { background: alpha(@accent_bg_color, 0.18); }
+.code-class { border: 1px solid @baude_rule; border-radius: 8px; padding: 6px 8px; }
+/* the table on the inside's background, as the chat's tables are: a column view is a .view, whose darker colour
+   (#1d1d20 in dark) read as navy beside the rest; its header row shaded; no rules between rows, a little more room
+   in each instead (the theme's hover tint and selection stay) */
+columnview.kube-table { background: none; }
+columnview.kube-table > header { background: @baude_raised;
+                                 box-shadow: inset 0 -1px @baude_rule; }
+columnview.kube-table > listview > row > cell { padding-top: {kube.row-pad}; padding-bottom: {kube.row-pad}; }
+.kube-row-btn, .kube-row-btn > button { padding: 0 4px; min-height: 0; min-width: 0; }
+/* a column's filter (kubeview.ColumnFilters): at its heading's right end, seen while the heading's hovered, kept (in
+   the accent) while it filters or its checks are open */
+.kube-col-filter > button { padding: 0 2px; min-height: 0; min-width: 0; margin: -2px 0; }
+.kube-col-filter { opacity: 0; }
+columnview > header > button:hover .kube-col-filter, .kube-col-filter.kube-col-filtering,
+.kube-col-filter.kube-col-open { opacity: 1; }
+.kube-col-filter.kube-col-filtering > button { color: @accent_color; }
+.kube-side-head { font-weight: bold; font-size: 0.85em; opacity: 0.7; }
+/* the side panel's page names (Subagents, Processes, Side questions, Artifacts…): libadwaita draws them bold */
+.side-panel viewswitcher button label { font-weight: normal; }
+/* as compact as the sessions list: rows 28px apart instead of libadwaita's 38 */
+list.navigation-sidebar.kube-side > row { min-height: 26px; padding-top: 1px; padding-bottom: 1px;
+  margin-top: 1px; margin-bottom: 0; }
+/* a category's gap above it is outside its row, so its hover tint sits evenly around its icon and name */
+list.navigation-sidebar.kube-side > row.kube-side-head-row { margin-top: 9px; }
+.kube-status-line { padding: 4px 12px; font-size: 0.9em; opacity: 0.8; }
+/* the Kubernetes view's dock: its tabs on the frame, its grey, as the bars and the sidebar are */
+.kube-dock-bar { padding-top: 4px; }
+.kube-dock-tab { border-radius: {radius.code} {radius.code} 0 0; padding: 2px 2px 2px 4px; }
+.kube-dock-tab.picked { background-color: @baude_inside; box-shadow: inset 1px 1px @baude_rule, inset -1px 0 @baude_rule; }
+.kube-dock-tab > button { min-height: 0; padding: 2px 6px; }
+/* (lit as one under the pointer, its × too, as libadwaita's tab is: the tab box takes the fill) */
+.kube-dock-tab:hover:not(.picked) { background-color: alpha(currentColor, 0.07); }
+.kube-dock-tab > button:not(.circular), .kube-dock-tab > button:not(.circular):hover,
+.kube-dock-tab > button:not(.circular):active { background: none; box-shadow: none; }
+.kube-dock-tab > button.circular { min-width: 22px; min-height: 22px; padding: 0; }
+.kube-link { padding: 0 4px; min-height: 0; font-weight: normal; }
+.kube-ok { color: @success_color; }
+.kube-warn { color: @warning_color; }
+.kube-bad { color: @error_color; }
+/* Home: a card each for CPU and memory, a bar each for requested (the accent), used (green) and limits (grey), the
+   part past what the nodes can give a segment of its own in orange, a tick where that is; its tables plain, on the
+   inside */
+.kube-home-card { border: 1px solid @baude_rule; border-radius: 10px; padding: 14px 16px; }
+.kube-bar { min-height: 10px; border-radius: 5px; background: alpha(currentColor, 0.1); }
+.kube-fill { border-radius: 5px; }
+.kube-fill.kube-joined { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.kube-requested { background: @accent_bg_color; }
+.kube-used { background: @success_color; }
+.kube-limits { background: alpha(currentColor, 0.45); }
+.kube-fill.kube-over { background: @warning_color; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.kube-tick { background: alpha(currentColor, 0.75); border-radius: 1px; }
+.kube-spark { color: @success_color; }
+.proc-spark { color: @success_color; }
+.proc-head { font-size: 0.85em; font-weight: bold; }
+.proc-sort { padding: 2px 4px; min-height: 0; margin-left: -4px; }
+.kube-home-head { font-size: 0.85em; font-weight: bold; opacity: 0.6; padding: 2px 4px; min-height: 0; }
+.schema-canvas { font-size: 0.92em; }
+.schema-rows { background: @baude_inside; }  /* (opaque: nothing of the diagram shows through) */
+.schema-status { background: alpha(@baude_inside, 0.85); border-radius: 6px; padding: 3px 8px; font-size: 0.85em; }
+.ref-now { font-size: 0.9em; }
+
+/* OVER_ADWAITA_CSS */
+.baude-frame headerbar { background-color: @baude_frame; box-shadow: none; }
+headerbar .title.baude-title { padding-left: 0; padding-right: 0; font-weight: inherit; }
+/* (the box a side question's asked in, over their list: an entry's fill, as Search sessions' is: a theme's entries
+   have its own, and the box keeps a view's) */
+.composer-box.side-question-ask { background-color: alpha(currentColor, 0.1); }
+.side-question-ask textview, .side-question-ask textview > text, .side-question-ask .composer-head {
+  background-color: transparent; }

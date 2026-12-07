@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Packages one built binary of the Rust suite (cargo build --release) into rust/dist/ for its OS:
+#   macOS: a .app zipped with ditto (GTK's libraries and data inside for gtk-rs); the daemon as a tarball
+#   Linux: a tarball
+#   Windows: a zip with bin\ (and GTK's DLLs, share\ and lib\ for gtk-rs)
+# Usage: package.sh daemon|gtk|gpui <target triple> <version>
+set -euo pipefail
+app=$1 target=$2 version=$3
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here/.."
+case $app in
+  daemon) crate=baude-daemon product="" ;;
+  gtk) crate=frontend-gtk product="Baude GTK" ;;
+  gpui) crate=frontend-gpui product="Baude GPUI" ;;
+  *) echo "unknown app $app" >&2; exit 2 ;;
+esac
+stem="baude-$app-$version-$target"
+# (the companion apps built beside a desktop: put beside its binary, where Baude and the daemon look for them)
+companions=()
+for c in emission multiplex record; do
+  [ "$app" = daemon ] && [ "$c" = record ] && continue
+  [ -f "target/release/$c" ] && companions+=("target/release/$c")
+done
+dist=$PWD/dist stage=$PWD/target/stage/$stem
+rm -rf "$stage" && mkdir -p "$dist" "$stage"
+
+case $target in
+  *-apple-darwin)
+    if [ -z "$product" ]; then
+      cp "target/release/$crate" "$stage/"
+      for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$stage/"; done
+      cp target/release/pi-claude "$stage/"  # (local models' chats, beside the daemon: models::pi_exe)
+      tar -C "$(dirname "$stage")" -czf "$dist/$stem.tar.gz" "$stem"
+    else
+      cargo packager -p "$crate" --release --formats app --out-dir "$stage"
+      bundle="$stage/$product.app"
+      [ "$app" = gtk ] && "$here/macos-gtk-runtime.sh" "$bundle"
+      for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$bundle/Contents/MacOS/"; done
+      ditto -c -k --keepParent "$bundle" "$dist/$stem.zip"
+    fi ;;
+  *-linux-*)
+    cp "target/release/$crate" "$stage/"
+    for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$stage/"; done
+    [ "$app" = daemon ] && cp target/release/pi-claude "$stage/"
+    tar -C "$(dirname "$stage")" -czf "$dist/$stem.tar.gz" "$stem" ;;
+  *-windows-*)
+    mkdir -p "$stage/bin"
+    cp "target/release/$crate.exe" "$stage/bin/"
+    [ "$app" = gtk ] && "$here/windows-gtk-runtime.sh" "$stage"
+    (cd "$(dirname "$stage")" && 7z a -tzip -bd "$dist/$stem.zip" "$stem" >/dev/null) ;;
+esac
+ls -l "$dist"

@@ -1,0 +1,52 @@
+[package]
+name = "daemon-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+runtime = []
+
+[dependencies]
+baude-accounts.workspace = true
+baude-glossary.workspace = true
+baude-wire.workspace = true
+baude-notesync.workspace = true
+baude-pipe.workspace = true
+tokio.workspace = true
+jiff.workspace = true
+portable-pty.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+glob = "0.3"
+hex = "0.4"
+dirs = "5"
+memchr = "2"
+memmap2 = "0.9"
+regex = "1"
+fancy-regex = "0.14"
+percent-encoding = "2"
+rusqlite.workspace = true
+ring = "0.17"
+sha1_smol = "1"
+similar = "3"
+uuid = { version = "1", features = ["v4", "v5"] }
+shlex = "1"
+url = "2"
+which = "6"
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+backtrace = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+pprof = "0.15"
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

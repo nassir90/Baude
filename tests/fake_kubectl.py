@@ -553,6 +553,10 @@ def main():
         out(json.dumps(["_system", "kg_test"]))
     if rest[:1] == ["exec"]:  # (psql in a Postgres pod: the databases, a database's tables or schema)
         sql = sys.stdin.read()
+        if not sql.strip():  # (psql -c ... -c ...: the statements as its arguments, the read-only transaction's left out)
+            after = rest[rest.index("psql"):] if "psql" in rest else []
+            sql = "\n".join(after[i + 1] for i, a in enumerate(after[:-1]) if a == "-c"
+                            and not after[i + 1].lower().startswith(("begin", "rollback")))
         db = rest[rest.index("-d") + 1] if "-d" in rest else ""
         if not sql.lstrip().lower().startswith("select"):
             sys.stderr.write("fake kubectl: psql asked for more than a read\n")

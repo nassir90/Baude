@@ -1,0 +1,36 @@
+{
+  "folders": {
+    "proj": "projects/sessions-proj",
+    "acme": "projects/acme-app",
+    "home": ""
+  },
+  "chats": [
+    {"key": "touch", "folder": "home", "title": "Restart the touchscreen", "prompts": ["How do I restart the touchscreen driver?"]},
+    {"key": "create", "folder": "acme", "title": "App creation test", "prompts": ["Scaffold the app"]},
+    {"key": "questions", "folder": "acme", "title": "Acme code questions", "prompts": ["Where is the router defined?"]},
+    {"key": "refactor", "folder": "proj", "title": "Refactor settings", "prompts": ["Move the settings loader into its own module"]},
+    {"key": "juniper", "folder": "proj", "title": "Juniper", "bot": "Juniper", "prompts": ["Keep an eye on the release checklist"]},
+    {"key": "login", "folder": "proj", "title": "Login bug", "prompts": ["list the files"], "allow": true},
+    {"key": "long", "folder": "proj", "title": "Settings file format", "prompts": [
+      "Part 1: what format do the settings use?",
+      "Part 2: how are they loaded?",
+      "Part 3: how do I add a key?",
+      "Part 4: what about migrations?",
+      "Part 5: and the tests?",
+      "Part 6: summarise it"
+    ]}
+  ],
+  "answers": {
+    "How do I restart the touchscreen driver?": "Reload the module:\n\n```bash\nsudo modprobe -r hid_multitouch && sudo modprobe hid_multitouch\n```\n\nIf it comes back dead, check `dmesg` for the controller's errors.",
+    "Scaffold the app": "Made the app's skeleton: a `src/` with the entry point, a router and one page, and a test that loads the page.",
+    "Where is the router defined?": "In `src/router.ts`: `createRouter()` takes the routes from `src/pages/` and the guard from `src/auth.ts`.",
+    "Move the settings loader into its own module": "Moved it to `settings/loader.py` and left a re-export in the old place, so nothing that imports it breaks.",
+    "Keep an eye on the release checklist": "I'll check the checklist each morning and tell you what's left before the release.",
+    "Part 1": "## The format\n\nSettings are **one JSON object** in `settings.json`, written atomically:\n\n- each key is a setting's name, in `snake_case`\n- a value is a string, a number, a boolean or a list\n- a missing key means the default\n\n```json\n{\n  \"zoom\": 1.0,\n  \"sidebar\": true,\n  \"collapsed_folders\": [\"archived\"]\n}\n```",
+    "Part 2": "## Loading\n\n`load_settings()` reads the file once and keeps it, and a file watcher reads it again when another app writes it.\n\n1. Read the bytes\n2. Parse them as JSON; a broken file is set aside, not lost\n3. Merge the defaults under what was read\n\n```python\ndef load_settings():\n    try:\n        with open(path) as f:\n            return {**DEFAULTS, **json.load(f)}\n    except FileNotFoundError:\n        return dict(DEFAULTS)\n```",
+    "Part 3": "## Adding a key\n\nAdd its default to `DEFAULTS`, read it where it's used with `load_settings().get(\"key\")`, and save it with `save_settings(key=value)`. That's all: the file keeps whatever keys it has, so an older app ignores a newer key.",
+    "Part 4": "## Migrations\n\nThere aren't any. A renamed key is read under both names for a release, then the old one is dropped:\n\n```python\nzoom = s.get(\"zoom\", s.get(\"text_zoom\", 1.0))\n```\n\n> Keep the old name for at least one release, so a window still running the old code doesn't lose the setting.",
+    "Part 5": "## Tests\n\n`tests/test_settings.py` writes a file in a temporary home, loads it and checks:\n\n| Case | Expected |\n| --- | --- |\n| missing file | defaults |\n| broken JSON | defaults, file set aside |\n| unknown key | kept on save |\n\nRun them with `pytest tests/test_settings.py -q`.",
+    "Part 6": "In short: one JSON file, defaults merged under it, saved atomically and watched for changes. New keys need a default and nothing else; renames are read under both names for a release."
+  }
+}

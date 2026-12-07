@@ -1,0 +1,38 @@
+//! What the other apps' gtk-rs windows (Multiplex, Emission, Record) share with Baude's: its look (the stylesheet,
+//! a theme package over it, its skin and its scene behind the window) and its small widget helpers.
+
+#[cfg(feature = "gtk")]
+mod app;
+#[cfg(feature = "gtk")]
+pub mod chat;
+#[cfg(feature = "gtk")]
+mod dialogs;
+#[cfg(feature = "gtk")]
+mod docs_pane;
+#[cfg(feature = "gtk")]
+mod host_ask;
+#[cfg(feature = "gtk")]
+mod main_menu;
+#[cfg(feature = "gtk")]
+mod page_editor;
+#[cfg(feature = "gtk")]
+mod review_bar;
+#[cfg(feature = "gtk")]
+pub mod scene;
+#[cfg(feature = "gtk")]
+mod settings;
+#[cfg(feature = "gtk")]
+mod side_panel;
+#[cfg(feature = "gtk")]
+mod sidebar;
+#[cfg(feature = "gtk")]
+pub mod skin;
+#[cfg(feature = "gtk")]
+pub mod style;
+#[cfg(feature = "gtk")]
+pub mod widgets;
+
+#[cfg(feature = "gtk")]
+pub fn run() -> std::process::ExitCode {
+    app::run()
+}

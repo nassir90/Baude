@@ -1,0 +1,35 @@
+[package]
+name = "frontend-gtk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# The macOS .app (cargo-packager, run by rust/packaging/package.sh).
+[package.metadata.packager]
+product-name = "Baude GTK"
+identifier = "ie.mpts.baude.gtk"
+formats = ["app"]
+
+[features]
+gtk = ["baude-theme/presents", "dep:gtk4", "dep:libadwaita", "dep:pulldown-cmark", "dep:serde_json", "dep:tokio", "dep:baude-scene", "dep:pango", "dep:pangocairo", "dep:image", "dep:etcetera"]
+# Hot patching under `dx serve --hot-patch` (Dioxus's subsecond): an edit to the window's drawing code is patched into
+# the running app, which redraws. See rust/frontend-gtk/HOTPATCH.md.
+hotpatch = ["gtk", "dep:subsecond", "dep:dioxus-devtools"]
+
+[dependencies]
+baude-theme.workspace = true
+client-core.workspace = true
+gtk4 = { workspace = true, optional = true, features = ["v4_16"] }
+libadwaita = { workspace = true, optional = true, features = ["v1_7"] }
+pangocairo = { version = "0.22", optional = true }
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
+serde_json = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["rt-multi-thread"] }
+subsecond = { version = "0.7", optional = true }
+dioxus-devtools = { version = "0.7", optional = true }
+baude-scene = { workspace = true, optional = true }
+# Pango 1.56's add_font_file: a theme package's fonts given to the text drawn
+pango = { version = "0.22", features = ["v1_56"], optional = true }
+image = { version = "0.25", default-features = false, optional = true }
+etcetera = { version = "0.11", optional = true }

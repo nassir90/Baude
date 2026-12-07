@@ -584,7 +584,7 @@ def lab_bots(win):
     win.connect("unrealize", lambda *_: made(False))
     made(True)
     T.wait_for(lambda: sum(win.sidebar.list.get_row_at_index(i).has_css_class("bot-row") for i in range(40)
-                           if win.sidebar.list.get_row_at_index(i) is not None) == len(BOTS), "the Bots' rows", 30)
+                           if win.sidebar.list.get_row_at_index(i) is not None) >= len(BOTS), "the Bots' rows", 30)
 
 
 @scene("55v-network-bots", "Two of lab-mac's chats made Bots: listed first, each by its picture (its initials) and its "
@@ -647,6 +647,130 @@ def _(app):
     T.wait_for(lambda: win.session_id == bot and win.panel.memory_page.get_visible(), "Juniper open, its Memory")
     win.show_panel(True, "memory")
     T.pump(1.5)
+    return win
+
+
+MEMORY_SEEN = ("# Juniper\n\nWrites the release notes for each version.\n\n## Keep in mind\n"
+               "- Notes go in docs/releases, one file a version\n- Ask before naming people\n")
+MEMORY_NOW = ("# Juniper\n\nWrites the release notes for each version, and the changelog.\n\n## Keep in mind\n"
+              "- Notes go in docs/releases, one file a version\n- Ask before naming people\n"
+              "- Check [[Work:Plans]] before each release\n")
+DOC_PAGES = {"Work.md": "# Work\n\nWhat's on now.\n", "Work/Plans.md": "# Plans\n\n- 2.4 notes by Friday\n- 2.5 in March\n",
+             "Ideas/Later.md": "# Later\n\nA release checklist.\n"}
+
+
+def bot_memory_docs(win, bot, seen=MEMORY_SEEN, now=MEMORY_NOW, pages=True):
+    """lab-mac's Bot (bot) given its memory (what's accepted of it seen, the Bot's changes since: now) and docs pages
+    (Work, Work:Plans, Ideas:Later, Ideas a folder with no page of its own), accepted; gone again as the window goes.
+    The memtasks side panel shots (tests/side_panel_scenes/memtasks.py) make the same through the wire."""
+    import shutil
+    from baudelib import docsreview, serverrun
+    server = NET["lab"][0]
+    with server.lock:
+        s = server.sessions[bot]
+        folder = serverrun.bot_dir(server.state_dir, s.meta)
+        win.connect("unrealize", lambda *_: shutil.rmtree(folder, ignore_errors=True))
+        if pages:
+            for path, text in DOC_PAGES.items():
+                server.bot_docs(s, {"action": "write", "path": path, "text": text})
+            review = docsreview.Review(os.path.join(folder, "docs"))
+            review.seen = {**review.seen, **review.current}
+            review.save()
+        if now is not None:
+            server.bot_memory(s, now, seen)
+
+
+def bot_memory_open(win, bot, pages=False, pick=None):
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot and win.panel.memory_page.get_visible(), "the Bot open, its Memory")
+    win.show_panel(True, "memory")
+    mem = win.panel.memory
+    T.wait_for(lambda: mem.editor is not None and mem.editor.get_sensitive(), "its memory read")
+    if pages:
+        T.wait_for(lambda: mem.bar.get_visible(), "its docs listed")
+        mem.show_pages(True)
+    if pick:
+        mem.pick(pick)
+        T.wait_for(lambda: mem.doc == pick and mem.editor.get_sensitive(), "the page read")
+    T.pump(1.5)
+    return mem
+
+
+@scene("55v4-network-bot-memory-changes", "Side panel, Memory: what Juniper wrote in its memory since you last decided, "
+                                          "red and green in the page, the grey review bar under it (P297, P729)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    bot_memory_docs(win, bot, pages=False)
+    bot_memory_open(win, bot)
+    return win
+
+
+@scene("55v5-network-bot-docs", "Side panel, Memory: Juniper's docs, its list of pages open beside the page (Record's "
+                                "compact rows, Ideas a folder with no page: grey italic), Work:Plans shown under the "
+                                "breadcrumb docs / Work / Plans (P646, P652, P653)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    bot_memory_docs(win, bot, now=MEMORY_SEEN)
+    bot_memory_open(win, bot, pages=True, pick="Work:Plans")
+    return win
+
+
+@scene("55v6-network-bot-docs-menu", "Side panel, Memory: the breadcrumb's docs clicked, its menu of the pages at the "
+                                     "top (P646, P649)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    bot_memory_docs(win, bot, now=MEMORY_SEEN)
+    mem = bot_memory_open(win, bot)
+    mem.crumbs.get_first_child().popup()
+    T.pump(0.8)
+    return win
+
+
+@scene("55v7-network-bot-memory-empty", "Side panel, Memory: Fern's, nothing written in it yet: the page empty to write "
+                                        "in, no line about it (P363)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot_memory_open(win, NET["ids"]["Plan the Q1 roadmap"])
+    return win
+
+
+@scene("55v8-network-bot-memory-hold", "Side panel, Memory: Juniper's changes under review, Accept held halfway: its "
+                                       "fill over half the button, flush and clipped to its corners, the bar saying "
+                                       "what letting it fill does (P729, P757)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    bot_memory_docs(win, bot, pages=False)
+    mem = bot_memory_open(win, bot)
+    accept = mem.review.actions[0]  # (held, and stopped partway: reviewbar.HoldAction's fill and its tick's holding)
+    accept.fill = 0.5
+    accept.holding(0.5)
+    accept.progress.queue_draw()
+    T.pump(0.5)
+    return win
+
+
+@scene("55v9-network-bot-memory-offline", "Side panel, Memory: Juniper's host out of reach after its memory was read: "
+                                          "the line saying so above it, the page greyed as it was last read (P306)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    from baudelib.client import UNREACHED
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    bot_memory_docs(win, bot, now=MEMORY_SEEN, pages=False)
+    mem = bot_memory_open(win, bot)
+    mem.reached(False, UNREACHED[0])  # (a read's answer when its host wasn't reached: Remote.request's)
+    T.pump(0.5)
     return win
 
 
@@ -1003,6 +1127,18 @@ def _(app):
     T.wait_for(lambda: "bg1" in win.panel.proc_rows, "row")
     win.show_panel(True, "processes")
     win.panel.proc_rows["bg1"].set_expanded(True)
+    T.pump(1.2)  # one output poll
+    return win
+
+
+@scene("72c-panel-process-full", "Side panel, Processes: a process filling the page, its row its header, back out",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    T.type_and_send(win, "BACKGROUND HOLD")
+    T.wait_for(lambda: "bg1" in win.panel.proc_rows, "row")
+    win.show_panel(True, "processes")
+    win.panel.open_process(win.panel.proc_rows["bg1"])
     T.pump(1.2)  # one output poll
     return win
 
@@ -1680,6 +1816,24 @@ def _(app):
     return win
 
 
+@scene("57a2-task-started-open", "That run's first Started row clicked: the chat it started opened",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot, rid, chats = task_agents(win)
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot and win.panel.tasks.sid == bot, "Juniper open")
+    win.show_panel(True, "tasks")
+    tasks = win.panel.tasks
+    tasks.open_run({"id": rid, "name": "Deploy site", "status": "done"})
+    T.wait_for(lambda: tasks.chats_drawn and len(tasks.chats_drawn) == 3, "the run's chats")
+    tasks.open_chat(tasks.chats_drawn[0][0])
+    T.wait_for(lambda: win.session_id == tasks.chats_drawn[0][0], "the chat it started, open")
+    T.pump(2)
+    return win
+
+
 @scene("57b-task-agent-chat", "A chat a Bot's task run started, open: its first message from the task, its line a "
                               "link to that run on the Bot's Tasks page", size=(1200 + SIDEBAR, H))
 def _(app):
@@ -2185,6 +2339,30 @@ def _(app):
     return win
 
 
+@scene("72e-panel-closed", "The side panel shut over a chat with a command running: the chat the whole width, the "
+                            "status bar's ⚙ button a click from the panel", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    T.type_and_send(win, "BACKGROUND HOLD")
+    T.wait_for(lambda: "bg1" in win.panel.proc_rows, "row")
+    T.pump(0.5)
+    return win
+
+
+@scene("72f-panel-narrow", "The side panel dragged as narrow as it goes: its page switcher scrolled sideways, the page "
+                            "shown (Signal, the last) kept in view (PR #748)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    T.type_and_send(win, "BACKGROUND HOLD")
+    T.wait_for(lambda: "bg1" in win.panel.proc_rows, "row")
+    win.show_panel(True, "refs")
+    for _ in range(4):
+        T.pump(0.4)
+        win.split.set_position(win.split.get_width())
+    T.pump(0.5)
+    return win
+
+
 @scene("72d-panel-browser-not-started", "A Bot's Browser page while its browser isn't running and has no pages to open "
                                         "again: not started for a blank page, said quietly, its address there to start "
                                         "it (BaudeInternal#484)", size=(1200 + SIDEBAR, H))
@@ -2631,6 +2809,107 @@ def _(app):
     assert win.panel.agent_rows, "the focused chat's subagents not shown"
     win.show_panel(True, "agents")
     T.pump(0.8)
+
+
+TASK_PAGE = {"name": "Deploy site", "runtime": "python",
+             "script": "import baudetask as task\ntask.say('deployed', task.inputs.get('target'))\n",
+             "form": [{"name": "target", "label": "Target", "type": "choice", "choices": ["staging", "production"],
+                       "default": "staging"},
+                      {"name": "retries", "label": "Retries", "type": "number", "default": 2},
+                      {"name": "notes", "label": "Release notes", "type": "text"},
+                      {"name": "dry", "label": "Check only", "type": "bool"}],
+             "triggers": [{"kind": "schedule", "every": 120}, {"kind": "schedule", "at": "09:00", "days": [0, 1, 2, 3, 4]}]}
+
+
+def juniper_task(win, spec, run=True):
+    """A task of Juniper's as spec gives it, run once by hand (run), gone with the window: (the Bot, the task, its
+    run's id). The memtasks shots (tests/side_panel_scenes/memtasks.py) make the same through the wire."""
+    server = NET["lab"][0]
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    with server.lock:
+        s = server.sessions[bot]
+        st = server.tasks.store(s)
+        task, kept = baude.baudelib.tasks.clean(dict(spec))
+        st.put_script(task, kept)
+        st.tasks.append(task)
+        st.save()
+        rid = server.tasks.start(s, task, None, "manual", {})["id"] if run else None
+    if rid:
+        T.wait_for(lambda: st.runs[rid]["status"] not in ("running", "asking"), "the run", 30)
+
+    def gone(*_):
+        with server.lock:
+            st.tasks = [t for t in st.tasks if t["id"] != task["id"]]
+            st.forget(task["id"])
+            st.save()
+    win.connect("unrealize", gone)
+    return bot, task, rid
+
+
+def tasks_page_of(win, bot):
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot and win.panel.tasks.sid == bot, "Juniper open")
+    win.show_panel(True, "tasks")
+    tasks = win.panel.tasks
+    tasks.refresh()
+    return tasks
+
+
+@scene("57l-tasks-empty", "A Bot's Tasks page with no tasks yet: the empty pill as wide as the panel's others (P601)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    tasks_page_of(win, NET["ids"]["Write the release notes for 2.4"])
+    T.pump(1.5)
+    return win
+
+
+def task_page_scene(app, then=None):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot, task, _rid = juniper_task(win, TASK_PAGE)
+    tasks = tasks_page_of(win, bot)
+    T.wait_for(lambda: any(t["id"] == task["id"] for t in tasks.tasks), "the task")
+    tasks.open_task(task["id"])
+    T.wait_for(lambda: tasks.runs and tasks.task, "the task's page")
+    if then is not None:
+        then(tasks, tasks.task)
+    T.pump(1.5)
+    return win
+
+
+@scene("57m-task-page", "A task's page: Notify on failure and on graceful exit, its two schedules, its four Inputs and "
+                        "its run (P471, P500, P510, P514)", size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_page_scene(app)
+
+
+@scene("57n-task-run-form", "Run Deploy site: its inputs as setting rows (a choice, a number, text, a check box), "
+                            "Cancel and Run (P488, P499)", size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_page_scene(app, lambda tasks, t: tasks.run_form(t))
+
+
+@scene("57o-task-change", "Change Task: its name only (P471)", size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_page_scene(app, lambda tasks, t: tasks.change(t))
+
+
+@scene("57p-task-add-trigger", "Add Trigger: a schedule every so many hours, and which payload key fills each input",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_page_scene(app, lambda tasks, t: tasks.add_trigger(t))
+
+
+@scene("57q-task-inputs", "Change Inputs: each input's name, type, choices and default, Add input", size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_page_scene(app, lambda tasks, t: tasks.edit_form(t))
+
+
+@scene("57r-task-delete", "Delete Deploy site?: Cancel and Delete", size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_page_scene(app, lambda tasks, t: tasks.delete(t))
 
 
 @scene("57e-tasks-inline", "A Bot's Tasks list with its task and the scripts it ran once (inline_task): one going, one "

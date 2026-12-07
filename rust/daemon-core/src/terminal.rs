@@ -1,0 +1,721 @@
+//! Terminals the host runs (the wire's terminal op, baudelib/hostterminal.py): a program in a pty here (portable-pty),
+//! its bytes carried to whoever's attached (a connection each), what they type carried back. One is kept running a
+//! while (TERMINAL_KEEP_S) once no one's attached, so a page that's been away attaches to it again (the last
+//! TERMINAL_KEPT_BYTES of what it wrote shown first, its program's questions to the terminal left out).
+
+use std::{
+    collections::BTreeMap,
+    env,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use baude_wire::constants;
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, watch};
+
+use crate::{
+    clear_relay::{Clears, HOLD_DURATION},
+    server::{Host, Server},
+    state::{expand, home, text},
+};
+
+const KEEP: Duration = Duration::from_secs(constants::TERMINAL_KEEP_S as u64);
+const KEPT: usize = constants::TERMINAL_KEPT_BYTES as usize;
+const REAP_EVERY: Duration = Duration::from_secs(60);
+
+struct Terminal {
+    id: String,
+    argv: Vec<String>,
+    cwd: String,
+    title: String,
+    columns: i64,
+    rows: i64,
+    kept: Vec<u8>,
+    /// Each connection attached: the req of its terminal request, its answers carry.
+    viewers: BTreeMap<u64, Value>,
+    status: Option<i32>,
+    left: Instant,
+    pid: i32,
+    master: Box<dyn MasterPty + Send>,
+    /// What's typed, carried to the program asynchronously (never under the host's lock).
+    input: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    /// Notifies the clear-screen filter when the terminal is resized.
+    resized: Option<watch::Sender<(usize, usize)>>,
+    _child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+    /// (Windows: no process group to hang up, so its killer)
+    #[cfg(not(unix))]
+    killer: Option<std::sync::Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>>,
+}
+
+impl Terminal {
+    fn info(&self) -> Value {
+        json!({"id": self.id, "title": self.title, "argv": self.argv, "cwd": self.cwd, "columns": self.columns,
+            "rows": self.rows, "viewers": self.viewers.len(), "running": self.status.is_none()})
+    }
+
+    fn resize(&mut self, columns: i64, rows: i64) {
+        self.columns = columns;
+        self.rows = rows;
+        if self.status.is_none() {
+            let _ = self.master.resize(size(columns, rows));
+            if let Some(tx) = &self.resized {
+                let _ = tx.send((rows.max(1) as usize, columns.max(1) as usize));
+            }
+        }
+    }
+
+    fn hang_up(&self) {
+        if self.status.is_none() {
+            #[cfg(unix)]
+            {
+                let group = unsafe { libc::getpgid(self.pid) };
+                if group < 0 || unsafe { libc::killpg(group, libc::SIGHUP) } != 0 {
+                    unsafe { libc::kill(self.pid, libc::SIGHUP) };
+                }
+            }
+            #[cfg(not(unix))]
+            if let Some(killer) = self.killer.as_ref()
+                && let Ok(mut k) = killer.lock()
+            {
+                let _ = k.kill();
+            }
+        }
+    }
+}
+
+fn size(columns: i64, rows: i64) -> PtySize {
+    PtySize {
+        rows: rows.clamp(1, u16::MAX.into()) as u16,
+        cols: columns.clamp(1, u16::MAX.into()) as u16,
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
+/// The terminals here, in the order they were made, and which one each connection has.
+#[derive(Default)]
+pub(crate) struct Terminals {
+    terms: Vec<Terminal>,
+    by_conn: BTreeMap<u64, String>,
+    reaped: Option<Instant>,
+}
+
+impl Terminals {
+    fn get(&mut self, tid: &str) -> Option<&mut Terminal> {
+        self.terms.iter_mut().find(|t| t.id == tid)
+    }
+
+    fn forget(&mut self, tid: &str) {
+        self.terms.retain(|t| t.id != tid);
+    }
+}
+
+/// What a program asks the terminal it's in (device attributes, version, cursor's place, a mode, its colours, a
+/// capability): in what's replayed to one attaching, left out, so it isn't answered again into what's typed.
+fn unasked(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        if let Some(n) = query_at(&data[i..]) {
+            i += n;
+        } else {
+            out.push(data[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The length of the terminal query data starts with (QUERIES' patterns, in order), if it starts with one.
+fn query_at(d: &[u8]) -> Option<usize> {
+    if d.len() < 2 || d[0] != 0x1b {
+        return None;
+    }
+    let digits = |from: usize, semi: bool| {
+        let mut j = from;
+        while j < d.len() && (d[j].is_ascii_digit() || semi && d[j] == b';') {
+            j += 1;
+        }
+        j
+    };
+    if d[1] == b'[' {
+        // DA1, DA2, DA3: ESC [ [>=?]? [0-9;]* c
+        let mut j = 2;
+        if j < d.len() && b">=?".contains(&d[j]) {
+            j += 1;
+        }
+        let k = digits(j, true);
+        if k < d.len() && d[k] == b'c' {
+            return Some(k + 1);
+        }
+        // XTVERSION: ESC [ > [0-9]* q
+        if d.get(2) == Some(&b'>') {
+            let k = digits(3, false);
+            if k < d.len() && d[k] == b'q' {
+                return Some(k + 1);
+            }
+        }
+        // DSR, cursor position: ESC [ ?? [56] n
+        let j = if d.get(2) == Some(&b'?') { 3 } else { 2 };
+        if j + 1 < d.len() && (d[j] == b'5' || d[j] == b'6') && d[j + 1] == b'n' {
+            return Some(j + 2);
+        }
+        // DECRQM: ESC [ ?? [0-9;]* $ p
+        let k = digits(j, true);
+        if k + 1 < d.len() && d[k] == b'$' && d[k + 1] == b'p' {
+            return Some(k + 2);
+        }
+        // window size reports: ESC [ 1 [0-9] t
+        if d.len() >= 5 && d[2] == b'1' && d[3].is_ascii_digit() && d[4] == b't' {
+            return Some(5);
+        }
+        return None;
+    }
+    let ends = |from: usize| -> Option<usize> {
+        if d.get(from) == Some(&0x07) {
+            Some(from + 1)
+        } else if d.get(from) == Some(&0x1b) && d.get(from + 1) == Some(&b'\\') {
+            Some(from + 2)
+        } else {
+            None
+        }
+    };
+    if d[1] == b']' {
+        // OSC colour queries: ESC ] [0-9]+ ; ? (BEL | ST)
+        let k = digits(2, false);
+        if k > 2 && d.get(k) == Some(&b';') && d.get(k + 1) == Some(&b'?') {
+            return ends(k + 2);
+        }
+        return None;
+    }
+    if d[1] == b'P' {
+        if d.get(2) == Some(&b'+') && d.get(3) == Some(&b'q') {
+            // XTGETTCAP: ESC P + q [0-9A-Fa-f;]* (BEL | ST)
+            let mut k = 4;
+            while k < d.len() && (d[k].is_ascii_hexdigit() || d[k] == b';') {
+                k += 1;
+            }
+            return ends(k);
+        }
+        if d.get(2) == Some(&b'$') && d.get(3) == Some(&b'q') {
+            // DECRQSS: ESC P $ q [^ESC BEL]* (BEL | ST)
+            let mut k = 4;
+            while k < d.len() && d[k] != 0x1b && d[k] != 0x07 {
+                k += 1;
+            }
+            return ends(k);
+        }
+    }
+    None
+}
+
+fn which(name: &str) -> Option<PathBuf> {
+    which::which(name).ok()
+}
+
+/// A terminal request on conn (terminal, terminal_in, terminal_resize, terminal_close, terminals): None, or the
+/// error said.
+pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<String> {
+    let op = msg["op"].as_str().unwrap_or_default();
+    let req = msg["req"].clone();
+    if op == "terminals" {
+        let listed: Vec<Value> = server.terminals.terms.iter().map(Terminal::info).collect();
+        server.send(
+            conn,
+            json!({"op": "terminals", "req": req, "terminals": listed}),
+        );
+        return None;
+    }
+    let mine = server.terminals.by_conn.get(&conn).cloned();
+    if op == "terminal" {
+        if mine.is_some() {
+            return Some("one terminal a connection".to_owned());
+        }
+        if let Some(tid) = text(&msg["attach"]) {
+            let tid = tid.to_owned();
+            let Some(term) = server.terminals.get(&tid) else {
+                return Some(format!(
+                    "no terminal {tid} here (terminals: the ones there are)"
+                ));
+            };
+            if let (Some(c), Some(r)) = (
+                msg["columns"].as_i64().filter(|c| *c != 0),
+                msg["rows"].as_i64().filter(|r| *r != 0),
+            ) {
+                term.resize(c, r);
+            }
+            attach(server, conn, &tid, req);
+            return None;
+        }
+        let argv = match &msg["argv"] {
+            Value::Null => None,
+            Value::Array(a) if !a.is_empty() && a.iter().all(Value::is_string) => Some(
+                a.iter()
+                    .map(|s| s.as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => return Some("argv is a list of strings".to_owned()),
+        };
+        match open(
+            server,
+            argv,
+            &msg["cwd"],
+            &msg["title"],
+            &msg["columns"],
+            &msg["rows"],
+        ) {
+            Ok(tid) => attach(server, conn, &tid, req),
+            Err(e) => return Some(e),
+        }
+        return None;
+    }
+    let Some(tid) = mine else {
+        return Some(format!("{op}: this connection has no terminal"));
+    };
+    let Some(term) = server.terminals.get(&tid) else {
+        return Some(format!("{op}: this connection has no terminal"));
+    };
+    match op {
+        "terminal_in" => {
+            let Ok(data) = crate::text::b64_decode(msg["data"].as_str().unwrap_or_default()) else {
+                return Some("terminal_in's data is base64".to_owned());
+            };
+            if term.status.is_none()
+                && let Some(input) = &term.input
+            {
+                let _ = input.send(data);
+            }
+        }
+        "terminal_resize" => {
+            let (Some(c), Some(r)) = (msg["columns"].as_i64(), msg["rows"].as_i64()) else {
+                let missing = if msg["columns"].is_null() {
+                    "columns"
+                } else {
+                    "rows"
+                };
+                return Some(format!("missing {missing}"));
+            };
+            term.resize(c, r);
+        }
+        "terminal_close" => {
+            term.hang_up();
+            detach(server, conn);
+        }
+        _ => {}
+    }
+    None
+}
+
+/// A program started in a pty of its own: its terminal's id.
+fn open(
+    server: &mut Server,
+    argv: Option<Vec<String>>,
+    cwd: &Value,
+    title: &Value,
+    columns: &Value,
+    rows: &Value,
+) -> Result<String, String> {
+    let mut argv = argv.unwrap_or_else(|| {
+        vec![
+            env::var("SHELL")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "/bin/sh".to_owned()),
+            "-l".to_owned(),
+        ]
+    });
+    if matches!(argv[0].as_str(), "kubectl" | "helm") {
+        let tool = env::var(format!("BAUDE_{}", argv[0].to_uppercase()))
+            .ok()
+            .filter(|t| !t.is_empty())
+            .or_else(|| which(&argv[0]).map(|p| p.display().to_string()))
+            .unwrap_or_else(|| argv[0].clone());
+        argv[0] = tool;
+    }
+    let cwd = text(cwd)
+        .filter(|c| expand(c).is_dir())
+        .map(str::to_owned)
+        .unwrap_or_else(|| home().display().to_string());
+    let title = text(title).map(str::to_owned).unwrap_or_else(|| {
+        Path::new(&argv[0])
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+    });
+    let columns = columns.as_i64().filter(|c| *c != 0).unwrap_or(80);
+    let rows = rows.as_i64().filter(|r| *r != 0).unwrap_or(24);
+    let pair = native_pty_system()
+        .openpty(size(columns, rows))
+        .map_err(|e| e.to_string())?;
+    // (one that can't be run: its child says why, as Python's forked child does, and ends with 127)
+    let missing = match which(&argv[0]) {
+        Some(_) => None,
+        None if argv[0].contains('/') && Path::new(&argv[0]).exists() => Some("Permission denied"),
+        None => Some("No such file or directory"),
+    };
+    let run: Vec<String> = match missing {
+        Some(why) => vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf '%s\\r\\n' \"$0\"; exit 127".into(),
+            format!("{}: {why}", argv[0]),
+        ],
+        None => argv.clone(),
+    };
+    let mut command = CommandBuilder::new(&run[0]);
+    command.args(&run[1..]);
+    command.cwd(expand(&cwd));
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+    command.env("TERM_PROGRAM", "Multiplex");
+    let child = match pair.slave.spawn_command(command) {
+        Ok(child) => child,
+        Err(e) => {
+            // (as Python's child says it can't run it, and ends: 127)
+            let said = format!(
+                "{}: {}\r\n",
+                argv[0],
+                e.to_string().rsplit(": ").next().unwrap_or_default()
+            );
+            return open_failed(server, argv, cwd, title, columns, rows, said, pair);
+        }
+    };
+    drop(pair.slave);
+    let pid = child.process_id().unwrap_or(0) as i32;
+    #[cfg(not(unix))]
+    let killer = Some(std::sync::Mutex::new(child.clone_killer()));
+    // (Unix keeps the child and waits on its pid; Windows hands the child to the pump to wait on)
+    #[cfg(unix)]
+    let (kept_child, waited) = (Some(child), None);
+    #[cfg(not(unix))]
+    let (kept_child, waited) = (None, Some(child));
+    let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    let (input, mut typed) = mpsc::unbounded_channel::<Vec<u8>>();
+    tokio::task::spawn_blocking(move || {
+        while let Some(data) = typed.blocking_recv() {
+            if writer
+                .write_all(&data)
+                .and_then(|()| writer.flush())
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
+    let (resized_tx, resized_rx) = watch::channel((rows.max(1) as usize, columns.max(1) as usize));
+    let tid = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
+    server.terminals.terms.push(Terminal {
+        id: tid.clone(),
+        argv,
+        cwd,
+        title,
+        columns,
+        rows,
+        kept: Vec::new(),
+        viewers: BTreeMap::new(),
+        status: None,
+        left: Instant::now(),
+        pid,
+        master: pair.master,
+        input: Some(input),
+        resized: Some(resized_tx),
+        _child: kept_child,
+        #[cfg(not(unix))]
+        killer,
+    });
+    if let Some(host) = crate::tasks::host_of(server) {
+        let tid = tid.clone();
+        tokio::spawn(pump(
+            host,
+            tid,
+            reader,
+            resized_rx,
+            rows.max(1) as usize,
+            columns.max(1) as usize,
+            pid,
+            waited,
+        ));
+    }
+    Ok(tid)
+}
+
+/// A program that couldn't start: a terminal that says so and has ended (127).
+#[allow(clippy::too_many_arguments)]
+fn open_failed(
+    server: &mut Server,
+    argv: Vec<String>,
+    cwd: String,
+    title: String,
+    columns: i64,
+    rows: i64,
+    said: String,
+    pair: portable_pty::PtyPair,
+) -> Result<String, String> {
+    drop(pair.slave);
+    let tid = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
+    server.terminals.terms.push(Terminal {
+        id: tid.clone(),
+        argv,
+        cwd,
+        title,
+        columns,
+        rows,
+        kept: said.into_bytes(),
+        viewers: BTreeMap::new(),
+        status: Some(127),
+        left: Instant::now(),
+        pid: 0,
+        master: pair.master,
+        input: None,
+        resized: None,
+        _child: None,
+        #[cfg(not(unix))]
+        killer: None,
+    });
+    Ok(tid)
+}
+
+fn deliver(host: &Host, tid: &str, data: &[u8]) -> bool {
+    if data.is_empty() {
+        return true;
+    }
+    let mut server = host.lock().unwrap();
+    let Some(term) = server.terminals.get(tid) else {
+        return false;
+    };
+    term.kept.extend_from_slice(data);
+    if term.kept.len() > KEPT {
+        let over = term.kept.len() - KEPT;
+        term.kept.drain(..over);
+    }
+    let viewers: Vec<(u64, Value)> = term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
+    let said = STANDARD.encode(data);
+    for (conn, req) in viewers {
+        server.send(
+            conn,
+            json!({"op": "terminal_out", "req": req, "data": said}),
+        );
+    }
+    true
+}
+
+/// What a terminal's program writes, its clears rewritten cleanly and carried to its viewers till it ends;
+/// then its status, and its end said.
+async fn pump(
+    host: Host,
+    tid: String,
+    mut reader: Box<dyn Read + Send>,
+    mut resized: watch::Receiver<(usize, usize)>,
+    rows: usize,
+    columns: usize,
+    pid: i32,
+    // (Windows: the child itself, waited on as it ends; Unix waits on pid)
+    waited: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+) {
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(32);
+    tokio::task::spawn_blocking(move || {
+        let mut buf = vec![0u8; 65536];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx.blocking_send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut clears = Clears::new(rows, columns);
+    let mut sizing = true;
+    loop {
+        if clears.has_held() {
+            tokio::select! {
+                chunk = rx.recv() => match chunk {
+                    Some(data) => {
+                        let out = clears.take(&data, true);
+                        if !deliver(&host, &tid, &out) {
+                            break;
+                        }
+                    }
+                    None => {
+                        let out = clears.flush();
+                        deliver(&host, &tid, &out);
+                        break;
+                    }
+                },
+                res = resized.changed(), if sizing => {
+                    // (the terminal gone, its sender with it: not waited on again, or this would spin)
+                    if res.is_ok() {
+                        let (r, c) = *resized.borrow();
+                        clears.size(r, c);
+                    } else {
+                        sizing = false;
+                    }
+                }
+                () = tokio::time::sleep(HOLD_DURATION) => {
+                    let out = clears.flush();
+                    if !deliver(&host, &tid, &out) {
+                        break;
+                    }
+                }
+            }
+        } else {
+            tokio::select! {
+                chunk = rx.recv() => match chunk {
+                    Some(data) => {
+                        let out = clears.take(&data, true);
+                        if !deliver(&host, &tid, &out) {
+                            break;
+                        }
+                    }
+                    None => break,
+                },
+                res = resized.changed(), if sizing => {
+                    // (the terminal gone, its sender with it: not waited on again, or this would spin)
+                    if res.is_ok() {
+                        let (r, c) = *resized.borrow();
+                        clears.size(r, c);
+                    } else {
+                        sizing = false;
+                    }
+                }
+            }
+        }
+    }
+    let code = tokio::task::spawn_blocking(move || {
+        #[cfg(not(unix))]
+        {
+            let _ = pid;
+            return waited
+                .and_then(|mut c| c.wait().ok())
+                .map_or(-1, |s| s.exit_code() as i32);
+        }
+        #[cfg(unix)]
+        let _ = waited;
+        #[cfg(unix)]
+        let mut status = 0;
+        #[cfg(unix)]
+        if pid > 0 && unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
+            if libc::WIFEXITED(status) {
+                libc::WEXITSTATUS(status)
+            } else if libc::WIFSIGNALED(status) {
+                -libc::WTERMSIG(status)
+            } else {
+                -1
+            }
+        } else {
+            -1
+        }
+    })
+    .await
+    .unwrap_or(-1);
+    let mut server = host.lock().unwrap();
+    let Some(term) = server.terminals.get(&tid) else {
+        return;
+    };
+    term.status = Some(code);
+    let viewers: Vec<(u64, Value)> = term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
+    for (conn, req) in &viewers {
+        server.send(
+            *conn,
+            json!({"op": "terminal_end", "req": req, "status": code}),
+        );
+    }
+    if viewers.is_empty() {
+        server.terminals.forget(&tid);
+    }
+}
+
+fn attach(server: &mut Server, conn: u64, tid: &str, req: Value) {
+    let Some(term) = server.terminals.get(tid) else {
+        return;
+    };
+    term.viewers.insert(conn, req.clone());
+    let opened = json!({"op": "terminal_opened", "req": req, "id": term.id, "title": term.title, "argv": term.argv,
+        "cwd": term.cwd});
+    let kept = unasked(&term.kept);
+    let status = term.status;
+    server.terminals.by_conn.insert(conn, tid.to_owned());
+    server.send(conn, opened);
+    if !kept.is_empty() {
+        server.send(
+            conn,
+            json!({"op": "terminal_out", "req": req, "data": STANDARD.encode(&kept)}),
+        );
+    }
+    if let Some(status) = status {
+        server.send(
+            conn,
+            json!({"op": "terminal_end", "req": req, "status": status}),
+        );
+    }
+}
+
+fn detach(server: &mut Server, conn: u64) {
+    let Some(tid) = server.terminals.by_conn.remove(&conn) else {
+        return;
+    };
+    let Some(term) = server.terminals.get(&tid) else {
+        return;
+    };
+    term.viewers.remove(&conn);
+    if term.viewers.is_empty() {
+        term.left = Instant::now();
+    }
+    if term.status.is_some() && term.viewers.is_empty() {
+        server.terminals.forget(&tid);
+    }
+}
+
+/// conn's gone: its terminal left running, for KEEP, to be attached to again.
+pub(crate) fn gone(server: &mut Server, conn: u64) {
+    detach(server, conn);
+}
+
+/// Each minute: a terminal no one's been attached to for KEEP hung up.
+pub(crate) fn reap(server: &mut Server) {
+    let terms = &mut server.terminals;
+    if terms.reaped.is_some_and(|r| r.elapsed() < REAP_EVERY) {
+        return;
+    }
+    if terms.reaped.is_none() {
+        terms.reaped = Some(Instant::now());
+        return;
+    }
+    terms.reaped = Some(Instant::now());
+    let idle: Vec<String> = terms
+        .terms
+        .iter()
+        .filter(|t| t.viewers.is_empty() && t.left.elapsed() > KEEP)
+        .map(|t| t.id.clone())
+        .collect();
+    for tid in idle {
+        if let Some(t) = terms.get(&tid) {
+            t.hang_up();
+            if t.status.is_some() {
+                terms.forget(&tid);
+            }
+        }
+    }
+}
+
+/// Each terminal running that someone's attached to, as a pending restart lists it (RestartBlocker).
+pub(crate) fn blocking(server: &Server) -> Vec<Value> {
+    server
+        .terminals
+        .terms
+        .iter()
+        .filter(|t| !t.viewers.is_empty() && t.status.is_none())
+        .map(|t| json!({"kind": "terminal", "terminal": t.id, "name": t.title, "what": t.argv.join(" ")}))
+        .collect()
+}
+
+/// Is a terminal still running here?
+pub(crate) fn running(server: &Server) -> bool {
+    server.terminals.terms.iter().any(|t| t.status.is_none())
+}

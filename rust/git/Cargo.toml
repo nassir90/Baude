@@ -1,0 +1,12 @@
+[package]
+name = "baude-git"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+gitoxide = ["dep:gix"]
+
+[dependencies]
+gix = { workspace = true, optional = true }

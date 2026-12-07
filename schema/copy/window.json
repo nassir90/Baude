@@ -19,6 +19,8 @@
     "blocker_dialog": "a dialog open",
     "blocker_using": "you, using this window",
     "read_only": "Read-only session",
-    "maximise": "Maximise"
+    "maximise": "Maximise",
+    "sidebar_tip": "Sessions sidebar (Ctrl+B)",
+    "menu_tip": "Main menu"
   }
 }

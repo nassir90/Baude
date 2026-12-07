@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "Somewhere wire.reach can go: this machine's host process, one listening on another socket, one over ssh, or a member of the mesh through this machine's.",
+  "description": "Somewhere wire.reach can go: this machine's host process, one listening on another socket, one over ssh, a member of the mesh through this machine's, or a host that dials out to a Baude server, through that server.",
   "properties": {
     "via": {
-      "enum": ["local", "unix", "ssh", "mesh"],
+      "enum": ["local", "unix", "ssh", "mesh", "server"],
       "description": "How it's reached."
     },
     "path": {
@@ -21,7 +21,11 @@
     },
     "host": {
       "type": "string",
-      "description": "mesh: the member's id."
+      "description": "mesh: the member's id; server: the host's id on the server."
+    },
+    "url": {
+      "type": "string",
+      "description": "server: the Baude server's address (https://…)."
     }
   },
   "required": ["via"],

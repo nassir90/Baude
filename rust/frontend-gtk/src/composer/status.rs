@@ -147,21 +147,7 @@ impl ContextMeter {
     }
 }
 
-/// What the status bar shows, as the window reads it from the chat (update_status, update_tasks_indicator).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct StatusInput {
-    pub dots: Dots,
-    /// "local", or the chat's host's name.
-    pub host: String,
-    pub host_tip: String,
-    /// The folder as people say it, then what the last turn did (status_extra).
-    pub folder: String,
-    pub extra: String,
-    /// The background tasks button: its label and tooltip; None: hidden.
-    pub tasks: Option<(String, String)>,
-    pub cost: String,
-    pub meter: Meter,
-}
+pub use client_core::status::Status as StatusInput;
 
 /// The status bar's widgets.
 pub struct StatusBar {
@@ -240,12 +226,7 @@ impl StatusBar {
             step: Cell::new(0),
             ticking: Cell::new(false),
         });
-        bar.update(&StatusInput {
-            meter: Meter::new(None, None, false),
-            host: say("senders.local", &[]),
-            cost: client_core::model_menus::cost(0.0, None),
-            ..Default::default()
-        });
+        bar.update(&StatusInput::empty());
         bar
     }
 
@@ -265,12 +246,7 @@ impl StatusBar {
                 .filter(|t| !t.is_empty())
                 .map(String::as_str),
         );
-        let line = if input.extra.is_empty() {
-            input.folder.clone()
-        } else {
-            format!("{}   {}", input.folder, input.extra)
-        };
-        self.status.set_text(&line);
+        self.status.set_text(&input.line());
         match &input.tasks {
             Some((label, tip)) => {
                 self.tasks_label.set_text(label);

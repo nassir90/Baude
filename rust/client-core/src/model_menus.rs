@@ -872,6 +872,17 @@ impl ModelMenu {
     }
 
     /// The provider picker is greyed: only one provider has the chat's model.
+    /// The provider picker's rows: (key, "host / provider" cut in the middle past 24 characters).
+    pub fn provider_rows(&self) -> Vec<(String, String)> {
+        self.providers
+            .iter()
+            .flat_map(|(host, list)| {
+                list.iter()
+                    .map(move |(key, name)| (key.clone(), cut_middle(&format!("{host} / {name}"), 24)))
+            })
+            .collect()
+    }
+
     pub fn provider_only(&self) -> bool {
         self.alike.len() == 1
     }
@@ -1599,4 +1610,19 @@ mod tests {
             "3 turns · 4.2s · ↓ 12.4k / ↑ 950 tok"
         );
     }
+}
+
+/// text cut to n characters in its middle, an ellipsis where it's cut.
+pub fn cut_middle(text: &str, n: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= n {
+        return text.to_owned();
+    }
+    let keep = n.saturating_sub(1);
+    let head = keep.div_ceil(2);
+    let tail = keep - head;
+    let mut out: String = chars[..head].iter().collect();
+    out.push('…');
+    out.extend(&chars[chars.len() - tail..]);
+    out
 }

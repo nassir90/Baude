@@ -14,18 +14,7 @@ pub const WIDTH: i32 = 520;
 pub const HEIGHT: i32 = 360;
 
 /// What a row shows.
-#[derive(Clone, Debug, Default)]
-pub struct Row {
-    /// A link's logo (schema/icons/links' name), else a themed icon's name.
-    pub icon: Option<String>,
-    pub name: String,
-    /// Its dim line.
-    pub about: String,
-    pub tip: Option<String>,
-    pub faint: bool,
-    /// The words typed, lit where they're found.
-    pub words: Vec<String>,
-}
+pub use client_core::composer::boxed::ListRow as Row;
 
 pub struct PickList {
     pub pop: gtk::Popover,

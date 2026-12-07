@@ -783,113 +783,56 @@ impl Shell {
     }
 
     fn refresh_header(self: &Rc<Self>) {
-        use client_core::model_menus::{EffortMenu, HostModels, ModeMenu, ModelMenu};
         let item = self.view.borrow().selected_chat.clone();
         let host = self.selection_host();
         let options = self.options.borrow().clone();
         let asked = item
             .as_ref()
             .and_then(|item| self.asked.borrow().get(item).cloned());
-        let (title, said, models) = self.network.read(|app| {
-            let title = item
-                .as_ref()
-                .and_then(|item| app.session(item))
-                .map(desktop::chat_title);
+        let pending = self.pending_model.borrow().clone();
+        let header = self.network.read(|app| {
             let said = asked
                 .zip(item.as_ref())
                 .map(|(asked, item)| asked.read(app, item))
                 .unwrap_or_default();
-            let models = host
-                .as_deref()
-                .map(|host| HostModels::read(app, host))
-                .unwrap_or_default();
-            (title, said, models)
+            client_core::header::read(
+                app,
+                item.as_ref(),
+                host.as_deref(),
+                &said,
+                &options,
+                pending.as_deref(),
+            )
         });
-        let pending = self.pending_model.borrow().clone();
-        let menu = ModelMenu::build(&models.input(
-            &said.models,
-            options.model.as_deref(),
-            pending.as_deref(),
-        ));
-        let value = menu
-            .pick
-            .clone()
-            .or_else(|| options.model.clone())
-            .unwrap_or_else(|| "default".into());
-        let name = menu
-            .picked()
-            .map(|row| row.name.clone())
-            .unwrap_or_default();
-        let info = menu.picked_info().cloned();
-        let effort = options.effort.clone().or_else(|| said.effort.clone());
-        let efforts = EffortMenu::new(info.as_ref(), effort.as_deref(), &name, &value);
-        let mode = options
-            .mode
-            .clone()
-            .or_else(|| said.mode.clone())
-            .unwrap_or_else(|| "default".into());
-        let modes = ModeMenu::new(&value, Some(&mode), models.takes_modes);
-        let fast = ModelChoices::new(&said.models)
-            .shown(Some(&value))
-            .is_some_and(|s| s.fast)
-            .then_some(options.fast);
-        if !self.changed(
-            "header",
-            (&title, format!("{menu:?}{efforts:?}{modes:?}"), fast),
-        ) {
+        if !self.changed("header", format!("{header:?}")) {
             return;
         }
-        let title = title.unwrap_or_else(|| say("sidebar.new_session", &[]));
+        let title = header
+            .title
+            .unwrap_or_else(|| say("sidebar.new_session", &[]));
         self.title.set_text(&title);
         self.window.set_title(Some(&title));
-        self.controls.update(menu, efforts, modes, fast);
+        self.controls
+            .update(header.menu, header.efforts, header.modes, header.fast);
     }
 
-    /// What the header's pickers pick, done (on_model_changed, on_effort_changed, the mode and Fast): the chat told,
-    /// a quiet note where the Python app leaves one; a model of another program mid-turn waits for the turn's end.
+    /// What the header's pickers pick, done (client_core::header::pick): the chat told, a quiet note where the Python
+    /// app leaves one; a model of another program mid-turn waits for the turn's end.
     fn connect_controls(self: &Rc<Self>) {
-        use crate::composer::Pick;
-        use client_core::model_menus::{
-            ModelChange, effort_note, mode_note, model_change, model_name,
-        };
         let weak = Rc::downgrade(self);
         self.controls.on_pick(move |pick| {
             let Some(shell) = weak.upgrade() else { return };
-            match pick {
-                Pick::Model(value) | Pick::Provider(value) => {
-                    let was = shell.options.borrow().model.clone();
-                    let busy = shell.is_busy();
-                    let listed = shell.listed_models();
-                    match model_change(was.as_deref(), &value, busy, false) {
-                        ModelChange::Same => {}
-                        ModelChange::AfterTurn => {
-                            *shell.pending_model.borrow_mut() = Some(value);
-                        }
-                        change => {
-                            let note = client_core::model_menus::model_note(
-                                &model_name(&value, &listed),
-                                change == ModelChange::NewConversation,
-                            );
-                            shell.control(ChatSetting::Model(value));
-                            shell.app_note(&note);
-                        }
-                    }
-                }
-                Pick::Effort(level) => {
-                    shell.control(ChatSetting::Effort(level.clone()));
-                    shell.app_note(&effort_note(&level));
-                }
-                Pick::Mode(mode) => {
-                    let label = client_core::chat::permission_modes(
-                        shell.options.borrow().model.as_deref(),
-                    )
-                    .into_iter()
-                    .find(|(v, _)| *v == mode)
-                    .map_or_else(|| mode.clone(), |(_, l)| l);
-                    shell.control(ChatSetting::Mode(mode));
-                    shell.app_note(&mode_note(&label));
-                }
-                Pick::Fast(on) => shell.control(ChatSetting::Fast(on)),
+            let was = shell.options.borrow().model.clone();
+            let picked =
+                client_core::header::pick(pick, was.as_deref(), shell.is_busy(), &shell.listed_models());
+            if let Some(value) = picked.after_turn {
+                *shell.pending_model.borrow_mut() = Some(value);
+            }
+            if let Some(setting) = picked.setting {
+                shell.control(setting);
+            }
+            if let Some(note) = picked.note {
+                shell.app_note(&note);
             }
             shell.refresh_header();
         });
@@ -1047,95 +990,13 @@ impl Shell {
     }
 
     fn refresh_status(self: &Rc<Self>) {
-        use client_core::model_menus::{self as mm, Dots, Meter};
+        use client_core::model_menus::Dots;
         let item = self.view.borrow().selected_chat.clone();
         let host = self.selection_host();
         let cwd = self.cwd.borrow().to_string_lossy().into_owned();
         let asked = item
             .as_ref()
             .and_then(|item| self.asked.borrow().get(item).cloned());
-        let (chat, name, home, mine, address, usage, ended, window) = self.network.read(|app| {
-            let chat = item.as_ref().and_then(|item| app.session(item)).cloned();
-            let said = asked
-                .zip(item.as_ref())
-                .map(|(asked, item)| asked.read(app, item));
-            let remote = host.as_ref().and_then(|host| app.hosts.remotes.get(host));
-            let ended = item
-                .as_ref()
-                .and_then(|item| serde_json::to_value(remote?.turn_ended.get(&item.id)?).ok());
-            let usage = said
-                .as_ref()
-                .and_then(|said| said.usage.clone())
-                .or_else(|| {
-                    chat.as_ref()
-                        .and_then(|c| serde_json::to_value(c.context.clone().flatten()?).ok())
-                });
-            // (the window its model has before its session says: as its provider lists it, else as its last session said)
-            let model = chat
-                .as_ref()
-                .and_then(|c| c.model.clone().flatten())
-                .unwrap_or_else(|| "default".into());
-            let window = host
-                .as_deref()
-                .map(|host| client_core::model_menus::HostModels::read(app, host))
-                .and_then(|m| {
-                    m.host_models
-                        .iter()
-                        .find(|x| x["value"] == model.as_str())?["window"]
-                        .as_u64()
-                })
-                .or_else(|| self.windows.borrow().get(&model).copied());
-            if let Some(max) = usage
-                .as_ref()
-                .and_then(|u| u["maxTokens"].as_u64())
-                .filter(|m| *m > 0)
-            {
-                self.windows.borrow_mut().insert(model.clone(), max);
-            }
-            (
-                chat,
-                remote.map(|remote| remote.label().unwrap_or(&remote.key).to_owned()),
-                remote.and_then(|remote| remote.info.as_ref()?.home.clone()),
-                remote.is_some_and(|remote| remote.mine()),
-                remote.and_then(|remote| remote.through().map(str::to_owned)),
-                usage,
-                ended,
-                window,
-            )
-        });
-        let busy = chat.as_ref().is_some_and(busy);
-        let asking = chat
-            .as_ref()
-            .is_some_and(|c| c.state == Some(client_core::wire::types::SessionState::Waiting));
-        let running: Vec<(bool, String)> = chat
-            .as_ref()
-            .map(|c| {
-                let value = serde_json::to_value(c).unwrap_or_default();
-                let mut out: Vec<(bool, String)> = value["running_tasks"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|t| t.as_str())
-                    .map(|id| {
-                        let task = self.history.borrow().1.tasks.get(id).map(|t| {
-                            (
-                                t.task_type.as_deref() == Some("local_agent"),
-                                t.description.clone().unwrap_or_else(|| id.to_owned()),
-                            )
-                        });
-                        task.unwrap_or((false, id.to_owned()))
-                    })
-                    .collect();
-                for command in value["commands"].as_array().into_iter().flatten() {
-                    let what = command["what"]
-                        .as_str()
-                        .or(command["command"].as_str())
-                        .unwrap_or("");
-                    out.push((false, what.to_owned()));
-                }
-                out
-            })
-            .unwrap_or_default();
         if self.heard.get().is_none() || self.changed("heard", self.history.borrow().1.items.len())
         {
             self.heard.set(Some(std::time::Instant::now()));
@@ -1144,39 +1005,23 @@ impl Shell {
             .heard
             .get()
             .map_or(f64::MAX, |at| at.elapsed().as_secs_f64());
-        let path = chat
-            .as_ref()
-            .and_then(|chat| chat.cwd.clone().flatten())
-            .unwrap_or(cwd);
-        let model = chat.as_ref().and_then(|c| c.model.clone().flatten());
-        let cost = self.history.borrow().1.cost.unwrap_or(0.0);
-        let extra = ended
-            .as_ref()
-            .map(|e| &e["result"])
-            .filter(|r| r.is_object() && r.get("usage").is_some())
-            .map(mm::last_turn)
-            .unwrap_or_default();
-        let account = chat
-            .as_ref()
-            .and_then(|c| serde_json::to_value(c.account.clone().flatten()?).ok())
-            .and_then(|a| a["name"].as_str().map(str::to_owned));
-        let input = crate::composer::StatusInput {
-            dots: mm::dots(busy, asking, since, !running.is_empty()),
-            host: if mine || name.is_none() {
-                say("senders.local", &[])
-            } else {
-                name.unwrap_or_default()
-            },
-            host_tip: mm::host_tip(
-                (!mine).then_some(address.as_deref()).flatten(),
-                account.as_deref(),
-            ),
-            folder: desktop::pretty_path(&path, home.as_deref()),
-            extra,
-            tasks: mm::tasks(&running),
-            cost: mm::cost(cost, model.as_deref()),
-            meter: Meter::new(usage.as_ref(), window, false),
-        };
+        let (input, busy) = self.network.read(|app| {
+            let usage = asked
+                .zip(item.as_ref())
+                .and_then(|(asked, item)| asked.read(app, item).usage);
+            client_core::status::read(
+                app,
+                client_core::status::Facts {
+                    item: item.as_ref(),
+                    host: host.as_deref(),
+                    usage,
+                    history: &self.history.borrow().1,
+                    windows: &mut self.windows.borrow_mut(),
+                    since,
+                    cwd: &cwd,
+                },
+            )
+        });
         if self.was_busy.replace(busy) && !busy {
             self.ask_usage(); // (a turn's over: what it's used now, windowproc.refresh_context)
             if let Some(value) = self.pending_model.borrow_mut().take() {
@@ -1370,31 +1215,18 @@ impl Shell {
     }
 
     fn draft_key(item: Option<&HostItem>) -> String {
-        item.map_or_else(String::new, |item| format!("{}/{}", item.host, item.id))
+        client_core::composer::boxed::draft_key(item.map(|i| (i.host.as_str(), i.id.as_str())))
     }
 
     /// The open chat's draft kept as it's left (WindowDrafts.keep_draft): its text, caret, attachments, queue.
     fn save_draft(&self) {
         let item = self.view.borrow().selected_chat.clone();
         let composer = &self.chat.composer;
-        let (epoch, base) = composer.draft.borrow().typed_from();
-        let dirty = composer.draft.borrow().dirty();
-        composer.draft.borrow_mut().stop_all();
-        let (atts, queue, upto) = {
-            let mut st = composer.state.borrow_mut();
-            let q = std::mem::take(&mut st.queue);
-            (std::mem::take(&mut st.atts), q.turns, q.upto)
-        };
-        let kept = client_core::composer::Kept {
-            text: composer.text(),
-            caret: Some(composer.selection()),
-            atts,
-            dirty,
-            epoch,
-            base,
-            queue,
-            upto,
-        };
+        let kept = composer.state.borrow_mut().keep(
+            &mut composer.draft.borrow_mut(),
+            composer.text(),
+            composer.selection(),
+        );
         let mut drafts = self.drafts.borrow_mut();
         let key = Self::draft_key(item.as_ref());
         drafts.forget(&key);
@@ -1408,12 +1240,7 @@ impl Shell {
         let kept = self.drafts.borrow().get(&key).cloned().unwrap_or_default();
         let composer = &self.chat.composer;
         composer.put(&kept.text, kept.caret);
-        {
-            let mut st = composer.state.borrow_mut();
-            st.atts = kept.atts.clone();
-            st.queue.turns = kept.queue.clone();
-            st.queue.upto = kept.upto.clone();
-        }
+        composer.state.borrow_mut().load(&kept);
         composer.draw_attachments();
         self.draw_queue();
         composer.set_client(item.and_then(|item| self.network.client(&item.host)));
@@ -1483,48 +1310,26 @@ impl Shell {
     }
 
     fn queue_act(self: &Rc<Self>, id: &str, act: crate::composer::QueueAct) {
-        use crate::composer::QueueAct;
         let composer = Rc::clone(&self.chat.composer);
-        let Some(item) = self.view.borrow().selected_chat.clone() else {
-            let _ = composer.state.borrow_mut().queue.drop(&[id.to_owned()]);
-            self.draw_queue();
-            return;
-        };
-        match act {
-            QueueAct::Drop => {
-                let op = composer.state.borrow_mut().queue.drop(&[id.to_owned()]);
-                if let Some(op) = op {
-                    composer.queue_op(&item.id, op, |_| {});
-                }
-            }
-            QueueAct::Edit => {
-                let turn = composer.state.borrow_mut().queue.take(id);
-                if let Some(turn) = turn {
-                    if turn.hosted != client_core::composer::queue::Hosted::No {
-                        composer.queue_op(&item.id, serde_json::json!({"drop": [turn.id]}), |_| {});
-                    }
-                    let (text, caret) =
-                        client_core::composer::queue::put_ahead(&turn.text, &composer.text());
-                    composer.put(&text, Some((caret, caret)));
-                    composer.add_attachments(turn.atts);
-                    composer.typed();
-                }
-            }
-            QueueAct::SendNow => {
-                // (this one and those ahead of it sent now: the turn interrupted, they go as one message)
-                let turns = composer.state.borrow_mut().queue.take_through(id);
-                let ids: Vec<String> = turns
-                    .iter()
-                    .filter(|t| t.hosted != client_core::composer::queue::Hosted::No)
-                    .map(|t| t.id.clone())
-                    .collect();
-                if !ids.is_empty() {
-                    composer.queue_op(&item.id, serde_json::json!({"drop": ids}), |_| {});
-                }
-                self.control(ChatSetting::Interrupt);
-                let (text, atts, said) = client_core::composer::queue::joined(&turns);
-                self.send_to(&item, text, atts, said);
-            }
+        let item = self.view.borrow().selected_chat.clone();
+        let text = composer.text();
+        let did = composer
+            .state
+            .borrow_mut()
+            .queue_act(id, act, &text, item.is_some());
+        if let (Some(op), Some(item)) = (did.op, &item) {
+            composer.queue_op(&item.id, op, |_| {});
+        }
+        if let Some((text, caret, atts)) = did.put {
+            composer.put(&text, Some((caret, caret)));
+            composer.add_attachments(atts);
+            composer.typed();
+        }
+        if did.interrupt {
+            self.control(ChatSetting::Interrupt);
+        }
+        if let (Some((text, atts, said)), Some(item)) = (did.send, &item) {
+            self.send_to(item, text, atts, said);
         }
         self.draw_queue();
     }
@@ -2090,12 +1895,7 @@ impl Shell {
 
 /// A DropDown over labels, as pickers.ChoiceDropDown: its list centred under it.
 
-fn busy(chat: &Session) -> bool {
-    matches!(
-        chat.state,
-        Some(SessionState::Working | SessionState::Waiting)
-    )
-}
+use client_core::status::busy;
 
 /// The chat's column: its conversation in a clamp, its box, its status line (ChatView.build).
 fn chat_pane() -> ChatPane {

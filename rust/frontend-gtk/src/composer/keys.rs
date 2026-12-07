@@ -5,21 +5,15 @@
 use std::rc::Rc;
 
 use client_core::composer::{
-    mentions::{self, LIMIT},
-    sends, slash,
-    text::{self, Change},
+    boxed::{ListKind, now},
+    sends,
+    text::{self},
 };
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 use libadwaita::prelude::*;
 
 use super::{Composer, pick::Row};
-
-fn now() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64())
-}
 
 impl Composer {
     /// The keys and the lists wired to the box.
@@ -46,13 +40,8 @@ impl Composer {
                 return;
             }
             let offset = at.offset() as usize;
-            if let Some(slash_at) = slash::typed_slash(inserted, offset) {
-                me.state.borrow_mut().slash_typed = Some(slash_at);
-            }
-            if inserted == "@" && mentions::starts_search(&me.text(), offset) {
-                me.state.borrow_mut().ref_at = Some(offset);
-                me.state.borrow_mut().ref_moved = false;
-            }
+            let content = me.text();
+            me.state.borrow_mut().inserted(inserted, offset, &content);
         });
         let weak = Rc::downgrade(self);
         self.buffer.connect_changed(move |_| {
@@ -108,9 +97,7 @@ impl Composer {
                 }
                 gdk::Key::Escape => {
                     list.hide();
-                    let mut st = self.state.borrow_mut();
-                    st.slash_typed = None;
-                    st.ref_at = None;
+                    self.state.borrow_mut().close_lists();
                     return true;
                 }
                 gdk::Key::Tab => {
@@ -122,13 +109,11 @@ impl Composer {
                     return true;
                 }
                 gdk::Key::Return | gdk::Key::KP_Enter if !ctrl && !meta => {
-                    let take = slash || {
-                        let st = self.state.borrow();
-                        mentions::enter_picks(
-                            st.ref_word.as_ref().map_or("", |(_, q)| q.as_str()),
-                            st.ref_moved,
-                        )
-                    };
+                    let take = self.state.borrow().enter_picks(if slash {
+                        ListKind::Slash
+                    } else {
+                        ListKind::Ref
+                    });
                     if take && list.picked().is_some() {
                         if slash {
                             self.pick_slash()
@@ -244,165 +229,54 @@ impl Composer {
     pub(super) fn complete(self: &Rc<Self>) {
         let content = self.text();
         let caret = self.caret();
-        let typed = self.state.borrow().slash_typed;
-        let word = slash::word(&content, caret, typed);
-        if let Some((start, q)) = word.clone() {
-            let commands = self.state.borrow().commands.clone();
-            let found = slash::matches(&commands, &q);
-            if found.is_empty() {
-                self.slash.hide();
-            } else {
-                let rows: Vec<Row> = found
-                    .iter()
-                    .map(|c| Row {
-                        icon: None,
-                        name: format!(
-                            "/{}{}",
-                            c.name,
-                            if c.argument_hint.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" {}", c.argument_hint)
-                            }
-                        ),
-                        about: slash::about(c),
-                        tip: None,
-                        faint: false,
-                        words: vec![q.clone()],
-                    })
-                    .collect();
-                let n = rows.len();
-                self.slash.fit(&self.card);
-                self.slash.show(
-                    rows,
-                    Some(0),
-                    &slash::found(n),
-                    false,
-                    Some(super::PickList::over(
-                        self.view.upcast_ref(),
-                        start,
-                        &self.card,
-                    )),
-                );
-            }
-            self.state.borrow_mut().slash_word = Some((start, q));
-            self.refs.hide();
-            return;
-        }
-        self.state.borrow_mut().slash_word = None;
-        self.slash.hide();
-        let at = self.state.borrow().ref_at;
-        let found = at.and_then(|at| mentions::word(&content, at, caret, false));
+        let found = self.state.borrow_mut().complete(&content, caret, now());
+        let (list, other) = match found.as_ref().map(|c| c.kind) {
+            Some(ListKind::Slash) => (&self.slash, &self.refs),
+            _ => (&self.refs, &self.slash),
+        };
+        other.hide();
         match found {
-            Some((start, q)) => {
-                self.state.borrow_mut().ref_word = Some((start, q.clone()));
-                let st = self.state.borrow();
-                let Some(space) = &st.space else {
-                    drop(st);
-                    self.refs.fit(&self.card);
-                    self.refs.show(
-                        vec![],
-                        None,
-                        "",
-                        true,
-                        Some(super::PickList::over(
-                            self.view.upcast_ref(),
-                            start,
-                            &self.card,
-                        )),
-                    );
-                    return;
-                };
-                let (items, total) = space.search(&q, LIMIT, now());
-                let rows: Vec<Row> = items
-                    .iter()
-                    .map(|item| Row {
-                        icon: Some(item.icon.clone()).filter(|i| !i.is_empty()),
-                        name: item.name().to_owned(),
-                        about: item.summary.clone(),
-                        tip: item.tip.clone(),
-                        faint: item.faint,
-                        words: q.split_whitespace().map(str::to_owned).collect(),
-                    })
-                    .collect();
-                let busy = space.busy;
-                drop(st);
-                let note = if total > rows.len() {
-                    client_core::copy::say("references.more", &[("n", (total - rows.len()).into())])
-                } else {
-                    String::new()
-                };
-                self.refs.fit(&self.card);
-                let first = (!rows.is_empty()).then_some(0);
-                self.refs.show(
-                    rows,
-                    first,
-                    &note,
-                    busy,
+            Some(c) => {
+                list.fit(&self.card);
+                list.show(
+                    c.rows,
+                    c.first,
+                    &c.note,
+                    c.busy,
                     Some(super::PickList::over(
                         self.view.upcast_ref(),
-                        start,
+                        c.start,
                         &self.card,
                     )),
                 );
             }
-            None => {
-                let mut st = self.state.borrow_mut();
-                st.ref_word = None;
-                if at.is_some_and(|at| caret <= at) {
-                    st.ref_at = None;
-                }
-                drop(st);
-                self.refs.hide();
-            }
+            None => list.hide(),
         }
         self.restyle();
     }
 
-    /// The / list's pick put in for the word (SlashCompleter.pick): "/name " with the caret after it.
-    fn pick_slash(self: &Rc<Self>) {
-        let Some(i) = self.slash.picked() else { return };
-        let Some((start, q)) = self.state.borrow().slash_word.clone() else {
-            return;
-        };
-        let commands = self.state.borrow().commands.clone();
-        let found = slash::matches(&commands, &q);
-        let Some(command) = found.get(i) else { return };
-        let content = self.text();
-        let change = slash::replace(
-            &content,
-            start,
-            self.caret(),
-            &format!("/{} ", command.name),
-        );
-        self.slash.hide();
-        self.state.borrow_mut().slash_typed = None;
-        self.apply(&change);
+    fn pick(self: &Rc<Self>, kind: ListKind) {
+        let list = if kind == ListKind::Slash { &self.slash } else { &self.refs };
+        let Some(i) = list.picked() else { return };
+        let (content, caret) = (self.text(), self.caret());
+        let change = self
+            .state
+            .borrow_mut()
+            .pick(kind, i, &content, caret, now());
+        if let Some(change) = change {
+            list.hide();
+            self.apply(&change);
+        }
     }
 
-    /// The @ list's pick put in for the search (RefCompleter.pick): its canonical @name and a space.
+    /// The / list's pick put in for the word (SlashCompleter.pick).
+    fn pick_slash(self: &Rc<Self>) {
+        self.pick(ListKind::Slash);
+    }
+
+    /// The @ list's pick put in for the search (RefCompleter.pick).
     fn pick_ref(self: &Rc<Self>) {
-        let Some(i) = self.refs.picked() else { return };
-        let Some((start, q)) = self.state.borrow().ref_word.clone() else {
-            return;
-        };
-        let name = {
-            let st = self.state.borrow();
-            let Some(space) = &st.space else { return };
-            let (items, _) = space.search(&q, LIMIT, now());
-            let Some(item) = items.get(i) else { return };
-            item.canonical.clone()
-        };
-        let content = self.text();
-        let insert = format!("@{} ", name.trim_start_matches('@'));
-        let change: Change = slash::replace(&content, start, self.caret(), &insert);
-        {
-            let mut st = self.state.borrow_mut();
-            st.ref_at = None;
-            st.ref_word = None;
-        }
-        self.refs.hide();
-        self.apply(&change);
+        self.pick(ListKind::Ref);
     }
 }
 

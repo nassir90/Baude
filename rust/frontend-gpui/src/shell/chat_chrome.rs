@@ -734,7 +734,7 @@ impl Shell {
             }
             Shortcut::NewChat => {
                 let cwd = self.cwd.clone();
-                self.start(cwd, None, cx);
+                self.start(cwd, String::new(), Vec::new(), cx);
                 true
             }
             Shortcut::ToggleSidebar => {
@@ -1093,7 +1093,7 @@ impl Shell {
         match action {
             BannerAction::NewChat => {
                 let cwd = self.cwd.clone();
-                self.start(cwd, None, cx);
+                self.start(cwd, String::new(), Vec::new(), cx);
             }
             BannerAction::Apart(_) => {
                 self.chrome.watch.apart = None;
@@ -1652,7 +1652,7 @@ impl Shell {
                     .network
                     .read(|app| app.session(&first).and_then(|c| c.cwd.clone().flatten()));
                 self.new_host = Some(first.host.clone());
-                self.start(cwd.or(self.cwd.clone()), None, cx);
+                self.start(cwd.or(self.cwd.clone()), String::new(), Vec::new(), cx);
             }
             Action::Rotate | Action::Demote => {
                 self.rotate(first, action == Action::Demote, false, cx)

@@ -15,16 +15,7 @@ use gtk::{glib, pango};
 use gtk4 as gtk;
 use libadwaita::prelude::*;
 
-/// What a picker picked.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Model(String),
-    /// A provider's copy of the chat's model (its value).
-    Provider(String),
-    Effort(String),
-    Mode(String),
-    Fast(bool),
-}
+pub use client_core::header::Pick;
 
 /// The palette's most height and least width (Palette: 420, 280).
 const MOST_HEIGHT: i32 = 420;
@@ -343,15 +334,7 @@ impl Menus {
         self.model_icon.set_icon_name(icon.as_deref());
         self.model_icon.set_visible(icon.is_some());
         // (the provider picker: only for a model run on a provider, one row per provider that has it)
-        let rows: Vec<(String, String)> = menu
-            .providers
-            .iter()
-            .flat_map(|(host, list)| {
-                list.iter().map(move |(key, name)| {
-                    (key.clone(), cut_middle(&format!("{host} / {name}"), 24))
-                })
-            })
-            .collect();
+        let rows = menu.provider_rows();
         self.provider.set_visible(!rows.is_empty());
         self.provider.set_sensitive(!menu.provider_only());
         self.provider.set_tooltip_text(Some(&menu.provider_tip()));
@@ -442,16 +425,3 @@ fn model_row(row: &ModelRow, picked: bool) -> gtk::ListBoxRow {
 }
 
 /// Text cut with … in the middle past n characters.
-fn cut_middle(text: &str, n: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= n {
-        return text.to_owned();
-    }
-    let keep = n.saturating_sub(1);
-    let head = keep.div_ceil(2);
-    let tail = keep - head;
-    let mut out: String = chars[..head].iter().collect();
-    out.push('…');
-    out.extend(&chars[chars.len() - tail..]);
-    out
-}

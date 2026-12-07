@@ -84,16 +84,16 @@ const PANEL_WIDTH: f32 = 362.;
 
 /// Sizes from schema/tokens, read once per frame from the theme.
 #[derive(Clone, Copy)]
-struct Metrics {
-    body: f32,
-    caption: f32,
-    bar: f32,
-    chat_max: f32,
-    chat_tighten: f32,
-    chat_h: f32,
-    message: f32,
-    card: f32,
-    composer: f32,
+pub(super) struct Metrics {
+    pub(super) body: f32,
+    pub(super) caption: f32,
+    pub(super) bar: f32,
+    pub(super) chat_max: f32,
+    pub(super) chat_tighten: f32,
+    pub(super) chat_h: f32,
+    pub(super) message: f32,
+    pub(super) card: f32,
+    pub(super) composer: f32,
 }
 
 impl Metrics {
@@ -117,19 +117,19 @@ impl Metrics {
     }
 }
 
-fn column() -> Div {
+pub(super) fn column() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
 }
 
-fn row() -> Div {
+pub(super) fn row() -> Div {
     div().flex().flex_row().items_center().min_w_0()
 }
 
-fn icon(path: &'static str) -> gpui::Svg {
+pub(super) fn icon(path: &'static str) -> gpui::Svg {
     svg().path(path).size(px(16.)).flex_shrink_0()
 }
 
-fn tinted(path: &'static str, color: Hsla) -> impl IntoElement {
+pub(super) fn tinted(path: &'static str, color: Hsla) -> impl IntoElement {
     icon(path).text_color(color)
 }
 
@@ -148,7 +148,7 @@ pub(super) fn menu_button_pub(
 }
 
 /// A flat header or sidebar button: an icon, a label, or both (pressed: the toggle's shade).
-fn flat(id: impl Into<gpui::ElementId>) -> Button {
+pub(super) fn flat(id: impl Into<gpui::ElementId>) -> Button {
     Button::new(id).ghost().small()
 }
 
@@ -239,7 +239,7 @@ impl Render for Shell {
 }
 
 /// A button with its menu hanging under it when open: from its left edge, or (right) its right edge.
-fn hang(trigger: impl IntoElement, menu: Option<AnyElement>, right: bool) -> Div {
+pub(super) fn hang(trigger: impl IntoElement, menu: Option<AnyElement>, right: bool) -> Div {
     div().relative().child(trigger).children(menu.map(|menu| {
         let spot = div().absolute().top_full().mt(px(4.));
         let spot = if right { spot.right_0() } else { spot.left_0() };
@@ -387,35 +387,6 @@ impl Shell {
         } else {
             title
         };
-        let model_value = self.model_value();
-        let selected = self.frame.models.find(model_value.as_deref());
-        let model_name = selected
-            .map(|m| m.label.clone())
-            .or(model_value.clone())
-            .unwrap_or_default();
-        let effort = self
-            .current()
-            .and_then(|chat| chat.effort.clone().flatten())
-            .or(self.draft_options.effort.clone())
-            .or_else(|| selected.and_then(|m| m.default_effort.clone()))
-            // (none said: the picker's first level, as the Python one shows, while the model has levels)
-            .or_else(|| selected.and_then(|m| m.efforts.first().cloned()));
-        let modes = chat::permission_modes(model_value.as_deref());
-        let mode = self
-            .current()
-            .and_then(|chat| chat.mode.clone().flatten())
-            .or(self.draft_options.mode.clone())
-            .unwrap_or_else(|| chat::default_mode(model_value.as_deref()).into());
-        let mode_label = modes
-            .iter()
-            .find(|(v, _)| *v == mode)
-            .map(|(_, l)| l.clone())
-            .unwrap_or_else(|| say("report.mode", &[]));
-        let fast = self
-            .current()
-            .map(|chat| chat.fast == Some(true))
-            .unwrap_or(self.draft_options.fast);
-        let has_efforts = selected.is_some_and(|m| !m.efforts.is_empty());
         let unhealthy = !self.frame.problems.is_empty();
         let health_tip = if unhealthy {
             say(
@@ -433,18 +404,6 @@ impl Shell {
                 .map(|(_, element)| element)
         };
         let pressed = theme.foreground.opacity(0.1);
-        let dropdown = |id: &'static str, label: String, enabled: bool| {
-            flat(id).child(
-                row()
-                    .gap(px(6.))
-                    .text_color(if enabled { ink } else { ink.opacity(0.45) })
-                    .child(label)
-                    .child(tinted(
-                        "adwaita/pan-down-symbolic.svg",
-                        if enabled { ink } else { ink.opacity(0.45) },
-                    )),
-            )
-        };
         let title_font = skin.font("title");
         let left = row()
             .gap(px(6.))
@@ -474,72 +433,11 @@ impl Shell {
                 menu_for(Menu::Health),
                 false,
             ));
+        let pickers = self.header_pickers(ink, &mut menu_for, cx);
         let right = row()
             .gap(px(4.))
             .pr(px(4.))
-            .when(selected.is_some_and(|m| m.fast) || fast, |el| {
-                el.child(
-                    flat("fast")
-                        .tooltip(say("chat_header.fast_tip", &[]))
-                        .child(tinted(
-                            "baude/baude-fast-symbolic.svg",
-                            if fast { theme.warning } else { ink },
-                        ))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.setting(ChatSetting::Fast(!fast), cx)
-                        })),
-                )
-            })
-            .child(hang(
-                flat("model")
-                    .tooltip(say("common.model", &[]))
-                    .child(
-                        row()
-                            .gap(px(6.))
-                            .text_color(ink)
-                            .when(!model_name.is_empty(), |el| {
-                                el.child(tinted("baude/baude-claude-symbolic.svg", ink))
-                            })
-                            .child(model_name)
-                            .child(tinted("adwaita/pan-down-symbolic.svg", ink)),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_menu(Menu::Model, cx);
-                        if this.menu == Some(Menu::Model) {
-                            this.model_search.update(cx, |input, cx| {
-                                input.set_value("", window, cx);
-                                input.focus(window, cx);
-                            });
-                        }
-                    })),
-                menu_for(Menu::Model),
-                true,
-            ))
-            .child(hang(
-                dropdown(
-                    "effort",
-                    effort
-                        .as_deref()
-                        .map(chat::effort_label)
-                        .unwrap_or_else(|| say("meta_settings.effort", &[])),
-                    has_efforts,
-                )
-                .tooltip(say("chat_header.effort_tip", &[]))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if has_efforts {
-                        this.toggle_menu(Menu::Effort, cx)
-                    }
-                })),
-                menu_for(Menu::Effort),
-                true,
-            ))
-            .child(hang(
-                dropdown("mode", mode_label, true)
-                    .tooltip(say("chat_header.mode_tip", &[]))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Mode, cx))),
-                menu_for(Menu::Mode),
-                true,
-            ))
+            .child(pickers)
             .child(
                 flat("panel-toggle")
                     .tooltip(say("side_panel.toggle_tip", &[]))
@@ -678,7 +576,7 @@ impl Shell {
                         .flex_1()
                         .on_click(cx.listener(|this, _, _, cx| {
                             let cwd = this.cwd.clone();
-                            this.start(cwd, None, cx)
+                            this.start(cwd, String::new(), Vec::new(), cx)
                         })),
                     )
                     .child(hang(
@@ -958,72 +856,8 @@ impl Shell {
                     )));
                 }
             }
-            Menu::Model | Menu::Mode | Menu::Effort => {
-                let picked_model = self.model_value();
-                let mut options = Vec::new();
-                match menu {
-                    Menu::Model => {
-                        entries = entries.child(Input::new(&self.model_search).small());
-                        let query = self.model_search.read(cx).value().to_lowercase();
-                        for model in self.frame.models.models.iter().filter(|m| {
-                            m.label.to_lowercase().contains(&query)
-                                || m.value.to_lowercase().contains(&query)
-                        }) {
-                            let picked = self
-                                .frame
-                                .models
-                                .find(picked_model.as_deref())
-                                .is_some_and(|choice| choice.value == model.value);
-                            options.push((
-                                model.value.clone(),
-                                model.label.clone(),
-                                picked,
-                                ChatSetting::Model(model.value.clone()),
-                            ));
-                        }
-                    }
-                    Menu::Effort => {
-                        if let Some(model) = self.frame.models.find(picked_model.as_deref()) {
-                            let effort = self
-                                .current()
-                                .and_then(|chat| chat.effort.clone().flatten())
-                                .or(self.draft_options.effort.clone())
-                                .or(model.default_effort.clone());
-                            for level in &model.efforts {
-                                options.push((
-                                    level.clone(),
-                                    chat::effort_label(level),
-                                    effort.as_ref() == Some(level),
-                                    ChatSetting::Effort(level.clone()),
-                                ));
-                            }
-                        }
-                    }
-                    _ => {
-                        let mode = self
-                            .current()
-                            .and_then(|chat| chat.mode.clone().flatten())
-                            .or(self.draft_options.mode.clone());
-                        options.extend(
-                            chat::permission_modes(picked_model.as_deref())
-                                .into_iter()
-                                .map(|(value, label)| {
-                                    (
-                                        value.to_string(),
-                                        label,
-                                        mode.as_deref() == Some(value),
-                                        ChatSetting::Mode(value.to_string()),
-                                    )
-                                }),
-                        );
-                    }
-                }
-                for (id, label, picked, setting) in options {
-                    entries =
-                        entries.child(menu_button(SharedString::from(id), label, picked).on_click(
-                            cx.listener(move |this, _, _, cx| this.setting(setting.clone(), cx)),
-                        ));
-                }
+            Menu::Model | Menu::Mode | Menu::Effort | Menu::Provider => {
+                entries = self.picker_entries(menu, entries, cx);
             }
         }
         if menu == Menu::Groups {
@@ -1032,7 +866,8 @@ impl Shell {
         let width = match menu {
             Menu::Health => 320.,
             Menu::Main => 220.,
-            Menu::Model => 290.,
+            Menu::Model => 320.,
+            Menu::Provider => 240.,
             Menu::Effort => 200.,
             Menu::Mode => 215.,
             Menu::Host => 194.,
@@ -1129,6 +964,7 @@ impl Shell {
             can_revert: chat.is_some(),
             row: 0,
         };
+        let queue_ctx = ctx.clone();
         let transcript = list(self.list.clone(), move |index, _window, _cx| {
             let ctx = super::transcript::Ctx {
                 row: index,
@@ -1177,130 +1013,17 @@ impl Shell {
                 .bg(theme.list.opacity(glass.pane)),
             None => inside.border_color(border).bg(theme.list),
         };
-        let send_key = say(
-            if cfg!(target_os = "macos") {
-                "composer.send_key_mac"
-            } else {
-                "composer.send_key"
-            },
-            &[],
-        );
-        let send = if working {
-            flat("stop")
-                .child(tinted(
-                    "adwaita/media-playback-stop-symbolic.svg",
-                    theme.danger,
-                ))
-                .on_click(cx.listener(|this, _, _, cx| this.setting(ChatSetting::Interrupt, cx)))
-        } else {
-            Button::new("send")
-                .small()
-                .outline()
-                .tooltip(say("composer.send", &[("key", send_key.as_str().into())]))
-                .child(tinted("baude/baude-return-symbolic.svg", theme.foreground))
-                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+        let (box_border, box_fill) = match glass.filter(|_| home) {
+            Some(glass) => (hsla(glass.edge), hsla(glass.fill)),
+            None => (theme.input, theme.list),
         };
-        let composer = row()
-            .items_end()
-            .gap(px(6.))
-            .pl(px(10.))
-            .pr(px(6.))
-            .py(px(3.))
-            .rounded(px(metrics.composer))
-            .border_1()
-            .map(|el| match glass.filter(|_| home) {
-                Some(glass) => el.border_color(hsla(glass.edge)).bg(hsla(glass.fill)),
-                None => el.border_color(theme.input).bg(theme.list),
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .pb(px(2.))
-                    .child(Input::new(&self.composer).appearance(false)),
-            )
-            .child(send);
-        let chip = |text: String| {
-            div()
-                .px(px(5.))
-                .rounded(px(4.))
-                .bg(theme.foreground.opacity(0.08))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(metrics.caption * 0.85))
-                .child(text)
-        };
-        let host = self
-            .view
-            .selected_chat
-            .as_ref()
-            .and_then(|chat| self.frame.hosts.iter().find(|h| h.key == chat.host))
-            .filter(|h| !h.local)
-            .map(|h| h.label.clone())
-            .unwrap_or_else(|| say("senders.local", &[]));
-        let cwd = self
-            .current()
-            .and_then(|chat| chat.cwd.clone().flatten())
-            .or(self.cwd.clone())
-            .unwrap_or_default();
-        let cwd = desktop::pretty_path(&cwd, self.home.as_deref());
-        let cost = self.history.cost.unwrap_or(0.);
-        let context = self
-            .current()
-            .and_then(|chat| chat.context.clone().flatten())
-            .and_then(|context| serde_json::to_value(context).ok());
-        let used = context
-            .as_ref()
-            .and_then(|c| c["totalTokens"].as_f64().or(c["tokens"].as_f64()));
-        let max = context
-            .as_ref()
-            .and_then(|c| c["maxTokens"].as_f64().or(c["max"].as_f64()))
-            .unwrap_or(200_000.);
-        // (as the Python meter: a dash until the chat has said how much of its context it's used)
-        let meter_text = match used {
-            Some(used) => format!("{} / {}", tokens(used), tokens(max)),
-            None => "—".to_owned(),
-        };
-        let fraction = used.map(|u| (u / max).clamp(0., 1.) as f32).unwrap_or(0.);
-        let meter = div()
-            .relative()
-            .w(px(110.))
-            .h(px(15.))
-            .rounded(px(6.))
-            .bg(theme.foreground.opacity(0.1))
-            .overflow_hidden()
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(relative(fraction))
-                    .bg(theme.primary),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(metrics.caption * 0.85))
-                    .text_color(theme.muted_foreground)
-                    .child(meter_text),
-            );
-        let status = row()
-            .h(px(26.))
-            .gap(px(12.))
-            .px(px(2.))
-            .text_size(px(metrics.caption))
-            .text_color(theme.muted_foreground)
-            .child(chip(host))
-            .child(div().flex_1().min_w_0().truncate().child(cwd))
-            .when_some(self.failure.clone(), |el, failure| {
-                el.child(div().text_color(theme.danger).truncate().child(failure))
-            })
-            .child(format!("${cost:.4}"))
-            .child(meter);
+        let composer = self.composer_box(metrics, box_border, box_fill, cx);
+        let step = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() / client_core::model_menus::DOTS_MS as u128)
+            % 3) as u8;
+        let status = self.status_bar(metrics, step, cx);
+        let queue = self.queue_rows(&queue_ctx, metrics, cx);
         let empty = self.history.items.is_empty();
         inside = inside
             .child(if empty {
@@ -1343,6 +1066,7 @@ impl Shell {
             } else {
                 transcript.into_any_element()
             })
+            .children(queue)
             .child(
                 column()
                     .flex_shrink_0()
@@ -1583,7 +1307,7 @@ fn filter_label(label: &str, count: usize) -> String {
     }
 }
 
-fn menu_button(
+pub(super) fn menu_button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     selected: bool,

@@ -2582,22 +2582,20 @@ impl super::Shell {
     /// A message reverted, tentatively (windowdrafts.revert_to): it and all after it hidden, what it said put in the
     /// box (another's: the box left as it is); Esc puts them back (cancel_revert), sending makes it (commit_revert).
     fn revert_to(&mut self, uuid: String, window: &mut Window, cx: &mut gpui::Context<Self>) {
-        let draft = self.composer.read(cx).value().to_string();
+        let draft = self.box_text(cx);
         let Some(put) = Rc::make_mut(&mut self.history).revert_to(&uuid, draft) else {
             return;
         };
         if let Some(text) = put {
-            self.composer
-                .update(cx, |input, cx| input.set_value(text, window, cx));
+            self.put_box(&text, None, cx);
         }
-        self.composer
-            .update(cx, |input, cx| input.focus(window, cx));
+        self.focus_box(window, cx);
         self.retake_rows();
         cx.notify();
     }
 
     /// The rows taken in again after the history changed here (a revert begun or let go of).
-    fn retake_rows(&mut self) {
+    pub(super) fn retake_rows(&mut self) {
         let before = self.rows.len();
         let keep = self.take_rows(false);
         let now = self.rows.len();
@@ -2620,8 +2618,8 @@ impl super::Shell {
         let Some(draft) = Rc::make_mut(&mut self.history).cancel_revert() else {
             return false;
         };
-        self.composer
-            .update(cx, |input, cx| input.set_value(draft, window, cx));
+        let _ = window;
+        self.put_box(&draft, None, cx);
         self.retake_rows();
         cx.notify();
         true

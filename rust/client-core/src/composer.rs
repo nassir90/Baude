@@ -11,6 +11,7 @@
 //! - `route`: what Enter does with what's written.
 
 pub mod attach;
+pub mod boxed;
 pub mod draft;
 pub mod mentions;
 pub mod queue;

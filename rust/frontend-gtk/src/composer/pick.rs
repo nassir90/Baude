@@ -3,10 +3,10 @@
 //! dots at the left while more are coming. ↑ ↓ Page Up and Page Down move in it; Enter or Tab, or a click, take the
 //! row picked.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 use client_core::composer::mentions::find_spans;
-use gtk::{gdk, gio, glib, graphene, pango, prelude::*};
+use gtk::{gdk, glib, graphene, pango, prelude::*};
 use gtk4 as gtk;
 
 /// Its width, and the height past which it scrolls (PickList.WIDTH, HEIGHT).
@@ -314,11 +314,13 @@ pub(crate) fn show_row(row: &gtk::Box, item: &Row) {
     let Some(about) = name.next_sibling().and_downcast::<gtk::Label>() else {
         return;
     };
+    // (a link's logo drawn in the text's colour, as widgets.RefIcon draws it: GTK's symbolic icons fill a stroked
+    // logo's shape, or drop it)
     match item.icon.as_deref() {
-        Some(key) => {
-            let link = link_icon(key);
-            icon.set_icon_name(Some(link.as_deref().unwrap_or(key)));
-        }
+        Some(key) => match link_logo(key, &name.color()) {
+            Some(logo) => icon.set_paintable(Some(&logo)),
+            None => icon.set_icon_name(Some(key)),
+        },
         None => icon.set_icon_name(None),
     }
     let words: Vec<&str> = item
@@ -365,35 +367,34 @@ fn lit(label: &gtk::Label, text: &str, words: &[&str], letters: bool) {
 
 /// A link's logo as a themed icon (baude-link-<name>-symbolic), drawn in the text's colour as Python draws it: the
 /// links' SVGs copied once under that name into a folder the icon theme searches.
-fn link_icon(key: &str) -> Option<String> {
+fn link_logo(key: &str, color: &gdk::RGBA) -> Option<gdk::Texture> {
     thread_local! {
-        static FOLDER: Option<PathBuf> = links_folder();
+        static LOGOS: RefCell<std::collections::HashMap<(String, String), gdk::Texture>> = RefCell::default();
     }
-    FOLDER.with(|folder| {
-        let folder = folder.as_ref()?;
-        let name = format!("baude-link-{key}-symbolic");
-        folder.join(format!("{name}.svg")).is_file().then_some(name)
-    })
-}
-
-fn links_folder() -> Option<PathBuf> {
-    let source = crate::app::icons_folder().join("links");
-    let folder = glib::user_cache_dir().join("baude").join("link-icons");
-    std::fs::create_dir_all(&folder).ok()?;
-    for entry in std::fs::read_dir(&source).ok()?.flatten() {
-        let path = entry.path();
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if path.extension().is_some_and(|e| e == "svg") {
-            let _ = std::fs::copy(
-                &path,
-                folder.join(format!("baude-link-{stem}-symbolic.svg")),
-            );
-        }
+    let hex = format!(
+        "#{:02x}{:02x}{:02x}",
+        (color.red() * 255.0).round() as u8,
+        (color.green() * 255.0).round() as u8,
+        (color.blue() * 255.0).round() as u8
+    );
+    let cached = LOGOS.with(|l| l.borrow().get(&(key.to_owned(), hex.clone())).cloned());
+    if cached.is_some() {
+        return cached;
     }
-    let display = gdk::Display::default()?;
-    gtk::IconTheme::for_display(&display).add_search_path(&folder);
-    let _ = gio::File::for_path(&folder);
-    Some(folder)
+    let svg = std::fs::read_to_string(
+        crate::app::icons_folder()
+            .join("links")
+            .join(format!("{key}.svg")),
+    )
+    .ok()?;
+    // (drawn at twice its size, sharp on a HiDPI screen, shown at 16px)
+    let svg = svg
+        .replace("currentColor", &hex)
+        .replacen("width=\"16\" height=\"16\"", "width=\"32\" height=\"32\"", 1);
+    let logo = gdk::Texture::from_bytes(&glib::Bytes::from_owned(svg.into_bytes())).ok()?;
+    LOGOS.with(|l| {
+        l.borrow_mut()
+            .insert((key.to_owned(), hex), logo.clone())
+    });
+    Some(logo)
 }

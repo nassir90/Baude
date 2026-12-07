@@ -1801,7 +1801,7 @@ impl Shell {
         let task = tokio::spawn(async move {
             // (attached as it starts, so its first turn's live messages come: this window answers it)
             let session = client
-                .start_chat(Some(&cwd), &options, &first, Some(true))
+                .start_chat(Some(&cwd), &options, &first, Some(true), mine)
                 .await?;
             client.read_chat(&session.id).await?;
             let asked = ChatAsked::ask(&client, &session.id).await?;

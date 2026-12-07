@@ -543,6 +543,10 @@ impl Shell {
         let Some(client) = self.network.client(&host) else {
             return;
         };
+        // (this machine's own host process: the agent gets this window's environment)
+        let mine = self
+            .network
+            .read(|app| app.hosts.remotes.get(&host).is_some_and(|r| r.mine()));
         self.pending = true;
         self.failure = None;
         if let Some(cwd) = &cwd {
@@ -551,7 +555,7 @@ impl Shell {
         let options = self.draft_options.clone();
         let task = self.runtime.spawn(async move {
             let session = client
-                .start_chat(cwd.as_deref(), &options, &message, Some(true))
+                .start_chat(cwd.as_deref(), &options, &message, Some(true), mine)
                 .await?;
             client.read_chat(&session.id).await?;
             let asked = ChatAsked::ask(&client, &session.id).await?;

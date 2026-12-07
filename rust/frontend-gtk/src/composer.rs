@@ -323,6 +323,9 @@ impl Composer {
         self.select(a.min(n), b.min(n));
         self.putting.set(false);
         self.restyle();
+        // (laid out again once styled: a heading's line drawn first at the text's size left its tops above the
+        // heading)
+        self.view.queue_resize();
     }
 
     pub fn select(&self, anchor: usize, caret: usize) {

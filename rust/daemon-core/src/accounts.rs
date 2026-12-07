@@ -1134,12 +1134,12 @@ fn answer(host: &Host, conn: u64, msg: &Value, tx: &Sender, done: Done) {
                 if off {
                     subscription_disabled(&mut server, &key);
                 } else {
-                    server.dirty = true;
+                    crate::hostresume::switched(&mut server);
                 }
             }
             "auto_resume" => {
                 store::set_auto_resume(&key_of(&profile), crate::state::truthy(&msg["on"]))?;
-                host.lock().unwrap().dirty = true;
+                crate::hostresume::switched(&mut host.lock().unwrap());
             }
             "use" => use_account(host, &msg["session"], &profile)?,
             "usage" => {
@@ -1196,7 +1196,7 @@ fn finish(host: &Host, tx: &Sender, msg: &Value, extra: Value) {
 fn exhausted_now(host: &Host, key: &str, limits: &[Limit], provider: &str) {
     let reset = store::limits_reset(limits, provider, None);
     if store::limits_exhausted(limits, provider, None)
-        && store::exhausted(key, reset.map(|r| r + 60.0))
+        && store::exhausted(key, reset.map(crate::hostresume::after))
     {
         subscription_disabled(&mut host.lock().unwrap(), key);
     }
@@ -1917,9 +1917,15 @@ pub(crate) fn account_kept(server: &mut Server, program: &str, profile: &str) {
 
 /// A subscription disabled: every chat on it stopped, and listed so.
 pub(crate) fn subscription_disabled(server: &mut Server, key: &str) {
+    crate::hostresume::forget();
+    let dir = server.dir.clone();
     for s in server.sessions.values_mut() {
         if subscription(&s.meta).as_deref() != Some(key) {
             continue;
+        }
+        // (not resumed onto it: disabled by hand)
+        if !crate::hostresume::wanted(&s.meta) && s.meta.as_object_mut().and_then(|m| m.shift_remove("resume_at")).is_some() {
+            let _ = s.save(&dir);
         }
         if let Some(proc) = s.process.as_mut().filter(|p| !p.stopping) {
             proc.stop(false, false);
@@ -2147,7 +2153,7 @@ pub(crate) fn claude_message(server: &mut Server, session: &mut crate::state::Se
     if msg["type"] == "rate_limit_event" {
         let key = store::usage_key("claude", &profile);
         let reset = server.setup.limit_resets.get(&sid).copied();
-        let until = reset.map(|r| (r.max(crate::state::now()) + RESUME_MARGIN_S).round_ties_even());
+        let until = reset.map(crate::hostresume::after);
         if note_limits(&server.dir, &key, &msg["rate_limit_info"]) && store::exhausted(&key, until) {
             if subscription(&session.meta).as_deref() == Some(key.as_str())
                 && let Some(proc) = session.process.as_mut().filter(|p| !p.stopping)
@@ -2156,13 +2162,18 @@ pub(crate) fn claude_message(server: &mut Server, session: &mut crate::state::Se
                 eprintln!("baude-server: {sid}: its subscription's disabled: its agent stopped");
             }
             subscription_disabled(server, &key);
+            // (this chat's resume kept for when the limit resets, as it's what the limit stopped)
+            if subscription(&session.meta).as_deref() == Some(key.as_str())
+                && crate::hostresume::keep(server, session, reset).is_none()
+                && !crate::hostresume::wanted(&session.meta)
+            {
+                crate::hostresume::drop_resume(server, session);
+            }
         }
     }
     heard(server, &sid, msg);
 }
 
-/// hostresume.MARGIN: a chat's resumed (and its subscription enabled again) this long after its limit resets.
-const RESUME_MARGIN_S: f64 = 60.0;
 
 /// hostresume.claude_limit: when the limit a Claude Code message says refused its request resets, or None.
 fn claude_limit(msg: &Value) -> Option<f64> {
@@ -2178,4 +2189,55 @@ fn claude_limit(msg: &Value) -> Option<f64> {
         return None;
     }
     store::reset_time(&info["resetsAt"])
+}
+
+/// A chat's claude started under its Claude account (claude.py's claude_launch, with the profile the chat's meta
+/// keeps; "": the CLI's own sign-in, nothing changed). A folder account's folder is its CLAUDE_CONFIG_DIR; a token
+/// account's token goes on a pipe whose reading end only the child gets, nothing in its environment that would sign it
+/// in otherwise. The reading end returned is the caller's to drop once the child's started.
+pub(crate) fn claude_account(
+    meta: &Value,
+    command: &mut tokio::process::Command,
+) -> std::io::Result<Option<std::os::fd::OwnedFd>> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let profile = meta["profiles"]["claude"].as_str().unwrap_or_default();
+    if profile.is_empty() {
+        return Ok(None);
+    }
+    let failed = |e: StoreError| std::io::Error::other(said(&e));
+    let launch = store::claude_launch(&BTreeMap::new(), profile).map_err(failed)?;
+    for key in store::CLAUDE_KEYS {
+        command.env_remove(key);
+    }
+    let Some((var, token)) = launch.token else {
+        for key in store::FOLDER_KEYS {
+            command.env_remove(key);
+        }
+        for (k, v) in launch.env {
+            command.env(k, v);
+        }
+        return Ok(None);
+    };
+    let mut fds = [0; 2];
+    // SAFETY: a pipe made here; both ends owned below.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    // (no other child started meanwhile gets it: close-on-exec, cleared in this one's child only)
+    unsafe { libc::fcntl(fds[0], libc::F_SETFD, libc::FD_CLOEXEC) };
+    unsafe { libc::fcntl(fds[1], libc::F_SETFD, libc::FD_CLOEXEC) };
+    let mut writer = std::fs::File::from(write);
+    std::io::Write::write_all(&mut writer, token.as_bytes())?;
+    drop(writer);
+    let fd = fds[0];
+    command.env(var, fd.to_string());
+    // SAFETY: only fcntl, async-signal-safe, between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            libc::fcntl(fd, libc::F_SETFD, 0);
+            Ok(())
+        });
+    }
+    Ok(Some(read))
 }

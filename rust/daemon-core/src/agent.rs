@@ -123,7 +123,10 @@ impl Agent {
             .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true);
+        // (its Claude account's sign-in: claude.py's claude_launch)
+        let token = crate::accounts::claude_account(&session.meta, &mut command)?;
         let mut child = command.spawn()?;
+        drop(token);
         let pid = child.id().expect("started child");
         let mut stdin = child.stdin.take();
         let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout")).lines();

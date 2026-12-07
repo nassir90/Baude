@@ -220,6 +220,7 @@ pub(crate) fn start(host: &Host, socket: &std::path::Path) {
         }
     });
     refresh_providers(host);
+    crate::hostresume::watch(host);
 }
 
 /// The host's health looked at: usage alerts worked out again with it (Python's health.watch).
@@ -325,10 +326,13 @@ pub(crate) fn info(server: &Server) -> (Value, Value) {
 }
 
 /// A turn of a session of this host's ended (its result, msg): its tokens kept (telemetry's turn_ended).
-pub(crate) fn turn_ended(server: &Server, session: &crate::state::Session, msg: &Value) {
+pub(crate) fn turn_ended(server: &mut Server, session: &mut crate::state::Session, msg: &Value) {
     if let Some(t) = &server.setup.telemetry {
         t.turn(server.id(), session.session_id(), msg, &session.meta["model"], &session.meta["effort"], None);
     }
+    // (a usage limit stopped it: resumed as it resets, if it's to be; the reset its agent said, this turn's only)
+    let reset = server.setup.limit_resets.remove(session.session_id());
+    crate::hostresume::turn_over(server, session, reset, msg);
 }
 
 /// Its sessions running on a local model (MLX's, Ollama's), for telemetry's local_models: [{session, title, model,

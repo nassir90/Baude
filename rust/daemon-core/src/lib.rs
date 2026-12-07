@@ -15,6 +15,7 @@ mod hostdocker;
 mod hostfiles;
 mod hostkube;
 mod hostops;
+mod hostresume;
 mod hostsetup;
 mod infer;
 mod localmodels;

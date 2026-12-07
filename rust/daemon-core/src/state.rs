@@ -445,7 +445,7 @@ impl Session {
             "subagents": subagents(path.as_deref().filter(|_| !self.keeps_transcript())).values().map(|st| mtime_ns(st)).max().unwrap_or(0),
             "commands": self.running_commands(), "running_tasks": self.track.running_tasks(), "task_asks": [], "task_runs": [], "autofix": null, "acting": false,
             "doing": [], "peeks": [], "on_phone": false, "elsewhere": false, "account": account.0,
-            "account_gone": account.1, "account_disabled": account.2, "account_exhausted": false, "account_resets": null,
+            "account_gone": account.1, "account_disabled": account.2, "account_exhausted": crate::hostresume::listed(dir, &self.meta).0, "account_resets": crate::hostresume::listed(dir, &self.meta).1,
             "context": context, "bot": bot_name.map(|name| json!({"name": name, "since": bot["since"], "picture": fs::metadata(bot_dir(dir,&self.meta).join("picture")).ok().map(|st| mtime(&st))})),
             "rotated": if bot_name.is_some() {self.meta["rotated"].clone()} else {Value::Null},
             "browser": browser, "held": self.meta["held"].as_array().cloned().unwrap_or_default(),

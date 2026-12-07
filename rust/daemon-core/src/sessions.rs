@@ -1509,7 +1509,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 }
                 server.dirty |= session.track.follow(&msg);
                 if kind == "result" {
-                    crate::hostsetup::turn_ended(server, &session, &msg);
+                    crate::hostsetup::turn_ended(server, &mut session, &msg);
                     session.busy = false;
                     session.asks.clear();
                     session.ask_due.clear();
@@ -1974,7 +1974,7 @@ fn put_queue(
     Ok(())
 }
 
-fn send_queue(server: &mut Server, session: &mut Session) -> io::Result<()> {
+pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Result<()> {
     let value = queue(session);
     let turns = value["turns"].as_array().unwrap();
     let upto = value["upto"].as_str();

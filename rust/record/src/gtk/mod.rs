@@ -296,6 +296,7 @@ impl Win {
         host.set_tooltip_text(Some(&format!("The host whose {} are listed", book(true).to_lowercase())));
         host.add_css_class("flat");
         host.add_css_class("notes-host");
+        host.add_css_class("one-provider"); // (dimmed: no other host to pick)
         host.set_valign(gtk::Align::Center);
         head.pack_start(&host);
         let title = gtk::Label::builder().max_width_chars(48).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["title", "baude-title"]).build();

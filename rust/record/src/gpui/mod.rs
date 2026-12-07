@@ -38,6 +38,7 @@ use gpui_component::{
 use crate::Launch;
 
 pub fn run(launch: Launch) -> ExitCode {
+    frontend_gpui::log_to_stderr();
     let package = match load_theme(launch.theme.as_deref()) {
         Ok(package) => package,
         Err(error) => {
@@ -1113,7 +1114,8 @@ impl Render for Record {
             this.side = !this.side;
             cx.notify();
         }));
-        let host = div().px_2().text_sm().text_color(theme.muted_foreground).child(say("senders.local", &[]));
+        // (dimmed, as there's no other host to pick)
+        let host = div().px_2().flex().items_center().gap_1().opacity(0.55).text_sm().child(say("senders.local", &[])).child(gpui_component::Icon::new(IconName::ChevronDown).size(px(12.)));
         let menu_me = me.clone();
         let menu = Button::new("menu").ghost().icon(IconName::Menu).dropdown_menu(move |menu, _, _| {
             let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 7] = [

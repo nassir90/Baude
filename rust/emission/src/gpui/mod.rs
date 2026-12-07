@@ -76,6 +76,7 @@ pub struct Model {
 }
 
 pub fn run(launch: Launch) -> ExitCode {
+    frontend_gpui::log_to_stderr();
     let package = match load_theme(launch.theme.as_deref()) {
         Ok(package) => package,
         Err(error) => {

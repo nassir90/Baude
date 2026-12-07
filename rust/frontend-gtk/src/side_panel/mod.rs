@@ -28,7 +28,7 @@ use std::{
 
 use adw::prelude::*;
 use client_core::side_panel::{self as core, Page, RunningTask, width};
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, glib};
 use libadwaita as adw;
 use serde_json::{Map, Value};
 
@@ -82,7 +82,6 @@ pub struct SidePanel {
     pub root: gtk::Box,
     pub stack: adw::ViewStack,
     pub switcher: adw::ViewSwitcher,
-    pub switcher_scroll: gtk::ScrolledWindow,
     pub pages: Pages,
     stack_pages: BTreeMap<Page, adw::ViewStackPage>,
     /// The window's splits it and the sessions sidebar slide in (attach).
@@ -163,7 +162,6 @@ impl SidePanel {
             root,
             stack,
             switcher,
-            switcher_scroll,
             pages,
             stack_pages,
             frame: OnceCell::new(),

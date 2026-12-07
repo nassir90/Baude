@@ -20,7 +20,7 @@ use client_core::{
     prefs::{self, GeneralSettings},
     state::Settings,
 };
-use gtk::{gdk, glib, prelude::*};
+use gtk::{gdk, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
 use serde_json::{Value, json};

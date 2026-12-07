@@ -433,9 +433,13 @@ impl PageEditor {
             if gone && !it.starts_line() && !tracked.kept.is_empty() {
                 green.insert(0, '\n');
             }
-            let g0 = self.buffer.create_mark(None, &it, false);
+            // (its marks made once it's in: what's typed just before it stays out of it, as what's typed after)
+            let from = it.offset();
             self.buffer.insert(&mut it, &green);
             let g1 = self.buffer.create_mark(None, &it, true);
+            let g0 = self
+                .buffer
+                .create_mark(None, &self.buffer.iter_at_offset(from), false);
             shown.push((i, Shown { a, b, g0, g1, adds }));
         }
         shown.sort_by_key(|(i, _)| *i);

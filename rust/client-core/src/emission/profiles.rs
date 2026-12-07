@@ -269,3 +269,96 @@ mod tests {
         assert_eq!(bot_profile_id("abc"), Uuid::new_v5(&PROFILE_SPACE, b"bot:abc").to_string());
     }
 }
+
+/// The id of a Bot's own profile on this host (made if it has none; named after the Bot, again if it's renamed;
+/// name None: as it's named now).
+pub fn bot_profile(bot_id: &str, name: Option<&str>) -> String {
+    let pid = bot_profile_id(bot_id);
+    changing(|| {
+        let items = read_profiles();
+        let mine = items.iter().find(|p| p.id == pid).cloned();
+        if name.is_none() && mine.is_some() {
+            return;
+        }
+        let label: String = name.unwrap_or("Bot").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
+        let mut taken: std::collections::HashSet<String> = items.iter().filter(|p| p.id != pid).map(|p| p.name.clone()).collect();
+        taken.insert(DEFAULT.into());
+        if let Some(mine) = &mine {
+            let numbered = mine
+                .name
+                .strip_prefix(&format!("{label} "))
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+            if mine.name == label || (taken.contains(&label) && numbered && !taken.contains(&mine.name)) {
+                return;
+            }
+        }
+        let (mut last, mut n) = (label.clone(), 2);
+        while taken.contains(&last) {
+            last = format!("{label} {n}");
+            n += 1;
+        }
+        let mut items: Vec<Profile> = items.into_iter().filter(|p| p.id != pid).collect();
+        items.push(Profile { name: last, id: pid.clone(), bot: Some(bot_id.to_string()) });
+        let _ = write_profiles(&items);
+        if mine.is_none() && leftovers().contains(&pid) {
+            note_leftover(&pid, false);
+        }
+    });
+    pid
+}
+
+/// Removed profiles whose folders may still be written to by pages that were closing: deleted again later.
+pub fn leftovers() -> Vec<String> {
+    read_json(&data_home().join("removed.json"))
+        .and_then(|v| v.as_array().cloned())
+        .map(|a| a.iter().filter_map(|i| i.as_str().and_then(|s| Uuid::parse_str(s).ok()).map(|u| u.to_string())).collect())
+        .unwrap_or_default()
+}
+
+pub fn note_leftover(pid: &str, add: bool) {
+    let mut left: Vec<String> = leftovers().into_iter().filter(|i| i != pid).collect();
+    if add {
+        left.push(pid.into());
+    }
+    let _ = write_json(&data_home().join("removed.json"), &json!(left));
+}
+
+/// Removed profiles' folders deleted again (none of their pages open now: each one's lock had first).
+pub fn clear_leftovers() {
+    for pid in leftovers() {
+        let mine = HELD.lock().expect("locks").as_ref().is_some_and(|h| h.contains_key(&pid));
+        if mine || !lock_profile(&pid) {
+            continue;
+        }
+        let folder = data_home().join("profiles").join(&pid);
+        let _ = fs::remove_dir_all(&folder);
+        if !folder.exists() {
+            note_leftover(&pid, false);
+        }
+        let _ = fs::remove_file(data_home().join("profiles").join(format!("{pid}.lock")));
+        unlock_profile(&pid);
+    }
+}
+
+/// msg to the Emission that has pid's profile: its answer, or why there's none (it said what went wrong, or none's
+/// there).
+#[cfg(unix)]
+pub fn call(pid: &str, msg: &Value, timeout: std::time::Duration) -> Result<Value, String> {
+    let got = crate::lines::ask(&profile_socket(pid).map_err(|e| e.to_string())?, msg, timeout).map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof => {
+            "lost the connection to the browser before it answered".to_string()
+        }
+        _ => e.to_string(),
+    })?;
+    if let Some(why) = got.get("error").and_then(Value::as_str).filter(|w| !w.is_empty()) {
+        return Err(why.into());
+    }
+    Ok(got)
+}
+
+/// urls opened in the Emission that has pid's profile: whether it took them.
+#[cfg(unix)]
+pub fn hand_over(pid: &str, urls: &[String]) -> bool {
+    call(pid, &json!({"op": "open", "urls": urls}), std::time::Duration::from_secs(10))
+        .is_ok_and(|got| got.get("ok").and_then(Value::as_bool).unwrap_or(false))
+}

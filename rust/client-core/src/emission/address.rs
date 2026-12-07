@@ -130,6 +130,26 @@ pub fn pdf_path(asked: Option<&str>, title: &str, url: &str) -> Result<PathBuf, 
     Ok(std::path::absolute(&path).unwrap_or(path))
 }
 
+/// Where a download goes: the Downloads folder, under the name the site gave (its last part only), made unique.
+pub fn download_path(suggested: &str) -> PathBuf {
+    let base = suggested.replace('\\', "/");
+    let name = base.rsplit('/').next().unwrap_or("").trim().trim_start_matches('.');
+    let name = if name.is_empty() { "download" } else { name };
+    let folder = downloads_folder();
+    let _ = std::fs::create_dir_all(&folder);
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let mut path = folder.join(name);
+    let mut n = 2;
+    while path.exists() {
+        path = folder.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    path
+}
+
 pub fn is_pdf(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
 }

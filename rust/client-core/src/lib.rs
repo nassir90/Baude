@@ -11,6 +11,7 @@ mod files;
 pub mod glow;
 pub mod history;
 pub mod hosts;
+pub mod lines;
 pub mod models;
 pub mod network;
 pub mod state;

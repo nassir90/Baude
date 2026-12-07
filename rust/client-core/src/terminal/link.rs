@@ -8,7 +8,7 @@
 //! which each frontend's terminal (VTE's, alacritty_terminal's) gives.
 
 use std::{
-    io::{BufRead, BufReader, Write},
+
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -79,17 +79,12 @@ pub fn socket_path(pid: u32) -> std::io::Result<PathBuf> {
 /// msg to the process listening at path: its answer (Err with what went wrong, or what it said did).
 #[cfg(unix)]
 pub fn ask(path: &Path, msg: &Value, timeout: Duration) -> Result<Value, String> {
-    use std::os::unix::net::UnixStream;
-    let mut stream = UnixStream::connect(path).map_err(|e| e.to_string())?;
-    stream.set_read_timeout(Some(timeout)).ok();
-    stream.set_write_timeout(Some(timeout)).ok();
-    stream.write_all(format!("{msg}\n").as_bytes()).map_err(|e| e.to_string())?;
-    let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).map_err(|e| e.to_string())?;
-    if line.is_empty() {
-        return Err("lost the connection to the terminal before it answered".into());
-    }
-    let got: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    let got = crate::lines::ask(path, msg, timeout).map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof => {
+            "lost the connection to the terminal before it answered".to_string()
+        }
+        _ => e.to_string(),
+    })?;
     if let Some(error) = got.get("error").and_then(Value::as_str) {
         return Err(error.to_string());
     }
@@ -137,14 +132,12 @@ pub fn hand_over(argv: Option<&[String]>, cwd: &Path, title: Option<&str>) -> bo
 /// One request from a Bot's tools, to answer once.
 pub struct Call {
     pub request: Result<Request, String>,
-    answer: Option<Box<dyn FnOnce(Value) + Send>>,
+    asked: crate::lines::Asked,
 }
 
 impl Call {
-    pub fn answer(mut self, reply: Value) {
-        if let Some(answer) = self.answer.take() {
-            answer(reply);
-        }
+    pub fn answer(self, reply: Value) {
+        self.asked.answer(reply);
     }
 
     pub fn fail(self, why: impl Into<String>) {
@@ -152,46 +145,24 @@ impl Call {
     }
 }
 
-/// Serves this process's socket on a thread; each request to `calls`. Dropped, the socket is removed.
+/// This process's socket (socket_path), each request to `calls` (parsed). Dropped, the socket is removed.
 pub struct Server {
-    path: PathBuf,
+    _lines: crate::lines::Server,
 }
 
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-#[cfg(unix)]
 impl Server {
     pub fn listen(calls: UnboundedSender<Call>) -> std::io::Result<Self> {
-        use std::os::unix::net::UnixListener;
-        let path = socket_path(std::process::id())?;
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path)?;
-        std::thread::Builder::new().name("multiplex-link".into()).spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
-                let calls = calls.clone();
-                std::thread::spawn(move || {
-                    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
-                    let mut line = String::new();
-                    let mut reader = BufReader::new(stream.try_clone().expect("a socket clones"));
-                    if reader.read_line(&mut line).is_err() {
-                        return;
-                    }
-                    let Ok(Value::Object(msg)) = serde_json::from_str::<Value>(&line) else { return };
-                    let mut stream = stream;
-                    let answer = Box::new(move |reply: Value| {
-                        stream.set_write_timeout(Some(Duration::from_secs(30))).ok();
-                        let _ = stream.write_all(format!("{reply}\n").as_bytes());
-                    });
-                    let _ = calls.send(Call { request: Request::parse(&msg), answer: Some(answer) });
-                });
+        let (asked_tx, mut asked) = tokio::sync::mpsc::unbounded_channel::<crate::lines::Asked>();
+        let lines = crate::lines::Server::listen(socket_path(std::process::id())?, "multiplex-link", asked_tx)?;
+        std::thread::Builder::new().name("multiplex-calls".into()).spawn(move || {
+            while let Some(asked) = asked.blocking_recv() {
+                let request = Request::parse(&asked.msg);
+                if calls.send(Call { request, asked }).is_err() {
+                    return;
+                }
             }
         })?;
-        Ok(Self { path })
+        Ok(Self { _lines: lines })
     }
 }
 

@@ -119,6 +119,39 @@ pub fn repl_bodies(text: &str) -> Vec<String> {
     bodies
 }
 
+/// What a page that couldn't be opened shows (the same on every engine).
+pub fn failure_page(url: &str, why: &str) -> String {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;");
+    format!(
+        "<!doctype html><meta charset=utf-8><title>Couldn't open this page</title><style>body{{font:15px \
+         system-ui,sans-serif;margin:3em auto;max-width:36em;color:#333}}@media(prefers-color-scheme:dark){{body{{\
+         background:#1e1e1e;color:#ddd}}}}h1{{font-size:20px}}code{{word-break:break-all}}</style><h1>Couldn't open this \
+         page</h1><p>{}</p><p><code>{}</code></p>",
+        esc(why),
+        esc(url)
+    )
+}
+
+/// The script every page of a Bot's is given for its console (the tools' console op reads it).
+pub const CONSOLE_JS: &str = r#"
+(() => {
+  const K = Symbol.for('emission.console');
+  if (window[K]) return;
+  try { performance.setResourceTimingBufferSize(2000); } catch (e) {}
+  const log = [];
+  Object.defineProperty(window, K, {value: log});
+  const put = (level, text) => { log.push({level, text: String(text).slice(0, 2000), at: Date.now()});
+    if (log.length > 300) log.shift(); };
+  const show = x => { try { return typeof x === 'string' ? x : JSON.stringify(x); } catch (e) { return String(x); } };
+  for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
+    const was = console[level];
+    console[level] = function (...a) { try { put(level, a.map(show).join(' ')); } catch (e) {} return was.apply(this, a); };
+  }
+  addEventListener('error', e => put('error', e.message + (e.filename ? ' (' + e.filename + ':' + e.lineno + ')' : '')));
+  addEventListener('unhandledrejection', e => put('error', 'unhandled rejection: ' + show(e.reason)));
+})();
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +164,8 @@ mod tests {
         assert!(FRAME_PAGE.contains("__PATH__"));
         assert!(RIGHT_CLICK_JS.contains("contextmenu"));
         assert!(REPL_RUN.contains("\\u2063threw") && REPL_RUN.contains("BODY"));
+        let core = include_str!("../../../../emissioncore.py");
+        assert!(core.contains(CONSOLE_JS.trim_start_matches('\n')), "emissioncore.py's CONSOLE_JS has changed");
         let python = include_str!("../../../../emissioncontrol.py");
         for line in [
             "EM_REF = \"id = 'ref_' + (++n)\"",

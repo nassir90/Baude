@@ -9,3 +9,7 @@ pub mod page;
 pub mod profiles;
 
 pub const APP_ID: &str = "dev.baude.Emission";
+/// Each page's title, address, progress, back and forward read this often, on every engine.
+pub const POLL_MS: u64 = 200;
+/// An Emission started for a Bot: gone after this long without a request.
+pub const AGENT_IDLE_S: u64 = 30 * 60;

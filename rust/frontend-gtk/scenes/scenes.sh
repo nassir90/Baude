@@ -93,15 +93,14 @@ shot() {  # scene theme mode [args for both apps]
         BAUDE_READY_FILE="$base-gpui.ready" VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/nvidia_icd.json} \
             setsid env -u WAYLAND_DISPLAY "$BAUDE_GPUI_BIN" "${gpui[@]}" >"$base-gpui.log" 2>&1 </dev/null &
         local gp=$!
-        # (GPUI reads X events only as its socket wakes it: the pointer moved now and then to draw it)
-        for n in $(seq 120); do
-            [ -f "$base-gpui.ready" ] && break
-            xdotool mousemove $((600 + n % 2)) 8 2>/dev/null || true
-            sleep 0.5
-        done
-        for n in 1 2 3; do xdotool mousemove $((600 + n % 2)) 8 2>/dev/null || true; sleep 0.3; done
+        # (GPUI reads X events only as its socket wakes it: the display's pointer moved now and then: nudge.py)
+        python3 "$here/nudge.py" ${size%x*} ${size#*x} 75 &
+        local nudger=$!
+        for _ in $(seq 120); do [ -f "$base-gpui.ready" ] && break; sleep 0.5; done
+        sleep 1.5
         python3 -c "import sys; from PIL import ImageGrab; w, h = map(int, sys.argv[2].split('x')); ImageGrab.grab(bbox=(0, 0, w, h)).save(sys.argv[1])" \
             "$base-gpui.png" "$size" || echo "gpui $scene $theme $mode: no grab"
+        kill "$nudger" 2>/dev/null || true
         kill -TERM -- "-$gp" 2>/dev/null || kill "$gp" 2>/dev/null || true
         sleep 0.5
     fi

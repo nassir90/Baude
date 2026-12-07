@@ -8,6 +8,8 @@ pub mod scene;
 pub mod theme;
 #[cfg(feature = "gpui")]
 pub mod header;
+#[cfg(feature = "gpui")]
+pub mod alert;
 
 /// GPUI's own warnings and errors (a window it couldn't draw, a font it couldn't load) on stderr; RUST_LOG for more.
 #[cfg(feature = "gpui")]

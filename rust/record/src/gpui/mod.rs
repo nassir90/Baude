@@ -27,7 +27,11 @@ use client_core::{
     },
     wire::constants,
 };
-use frontend_gpui::{assets::Assets, theme as gpui_theme};
+use frontend_gpui::{
+    alert::{Alert, Kind as AlertKind},
+    assets::Assets,
+    theme as gpui_theme,
+};
 use gpui::{
     App, AppContext, Application, Bounds, ClickEvent, Context, Entity, Hsla, Render, SharedString,
     Subscription, Window, WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::*,
@@ -421,30 +425,36 @@ impl Record {
         entry.update(cx, |e, cx| e.focus(window, cx));
         let me = cx.entity().downgrade();
         let done = std::rc::Rc::new(done);
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let (entry2, me, done) = (entry.clone(), me.clone(), done.clone());
-            dialog
-                .title(heading.clone())
-                .child(
+            Alert {
+                heading: heading.clone().into(),
+                body: Some(
                     div()
+                        .w_full()
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .when(!body.is_empty(), |el| el.child(body.clone()))
-                        .child(Input::new(&entry)),
-                )
-                .confirm()
-                .button_props(
-                    gpui_component::dialog::DialogButtonProps::default()
-                        .ok_text(doing.clone())
-                        .cancel_text(say("common.cancel", &[])),
-                )
-                .on_ok(move |_, window, cx| {
+                        .when(!body.is_empty(), |el| el.child(div().text_center().child(body.clone())))
+                        .child(Input::new(&entry))
+                        .into_any_element(),
+                ),
+                tall: if body.is_empty() { 36. } else { 64. },
+                cancel: say("common.cancel", &[]).into(),
+                ok: doing.clone().into(),
+                kind: AlertKind::Suggested,
+            }
+            .dialog(
+                dialog,
+                window,
+                cx,
+                std::rc::Rc::new(move |window, cx| {
                     let typed = entry2.read(cx).value().to_string();
                     let done = done.clone();
                     let _ = me.update(cx, |this, cx| done(this, typed, window, cx));
                     true
-                })
+                }),
+            )
         });
     }
 
@@ -459,23 +469,26 @@ impl Record {
     ) {
         let me = cx.entity().downgrade();
         let done = std::rc::Rc::new(done);
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let (me, done) = (me.clone(), done.clone());
-            dialog
-                .title(heading.clone())
-                .when(!body.is_empty(), |d| d.child(body.clone()))
-                .confirm()
-                .button_props(
-                    gpui_component::dialog::DialogButtonProps::default()
-                        .ok_text(doing.clone())
-                        .ok_variant(gpui_component::button::ButtonVariant::Danger)
-                        .cancel_text(say("common.cancel", &[])),
-                )
-                .on_ok(move |_, window, cx| {
+            Alert {
+                heading: heading.clone().into(),
+                body: (!body.is_empty()).then(|| div().text_center().child(body.clone()).into_any_element()),
+                tall: if body.is_empty() { 0. } else { 44. },
+                cancel: say("common.cancel", &[]).into(),
+                ok: doing.clone().into(),
+                kind: AlertKind::Destructive,
+            }
+            .dialog(
+                dialog,
+                window,
+                cx,
+                std::rc::Rc::new(move |window, cx| {
                     let done = done.clone();
                     let _ = me.update(cx, |this, cx| done(this, window, cx));
                     true
-                })
+                }),
+            )
         });
     }
 
@@ -883,7 +896,7 @@ impl Record {
         })
         .detach();
         let me = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let q = search.read(cx).value().to_lowercase();
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -933,20 +946,44 @@ impl Record {
                         })
                 })
                 .collect();
-            dialog.title("Open a chat").w(px(560.)).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(Input::new(&search))
-                    .child(
-                        div()
-                            .id("chats")
-                            .max_h(px(520.))
-                            .overflow_y_scroll()
-                            .children(rows),
-                    ),
-            )
+            // as the gtk-rs dialog: 560 by 620, centred, its heading bold and centred, the chats one card
+            let top = ((f32::from(window.viewport_size().height) - 620.) / 2.).max(16.);
+            let ink = cx.theme().foreground;
+            let card = cx.theme().popover;
+            let count = rows.len();
+            dialog
+                .title(
+                    div()
+                        .w_full()
+                        .text_center()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child("Open a chat"),
+                )
+                .w(px(560.))
+                .h(px(620.))
+                .margin_top(px(top))
+                .bg(cx.theme().background)
+                .rounded(px(13.))
+                .pt(px(16.))
+                .px(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(Input::new(&search).prefix(gpui_component::Icon::new(IconName::Search).text_color(ink.opacity(0.6))))
+                        .child(
+                            div()
+                                .id("chats")
+                                .max_h(px(500.))
+                                .overflow_y_scroll()
+                                .rounded(px(8.))
+                                .bg(card)
+                                .children(rows.into_iter().enumerate().map(|(i, r)| {
+                                    r.rounded(px(0.)).when(i + 1 < count, |el| el.border_b_1().border_color(ink.opacity(0.08)))
+                                })),
+                        ),
+                )
         });
     }
 
@@ -1089,14 +1126,14 @@ impl Record {
         let extras = cx.new(|_| false);
         let me = cx.entity().downgrade();
         let heading = format!("Export {name}");
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let (extras2, notebooks, name, me) =
                 (extras.clone(), notebooks.clone(), name.clone(), me.clone());
             let on = *extras.read(cx);
             let toggled = extras.clone();
-            dialog
-                .title(heading.clone())
-                .child(
+            Alert {
+                heading: heading.clone().into(),
+                body: Some(
                     gpui_component::checkbox::Checkbox::new("extras")
                         .label("Include glossary and chats")
                         .checked(on)
@@ -1105,15 +1142,19 @@ impl Record {
                                 *x = *v;
                                 cx.notify();
                             })
-                        }),
-                )
-                .confirm()
-                .button_props(
-                    gpui_component::dialog::DialogButtonProps::default()
-                        .ok_text("Export…")
-                        .cancel_text(say("common.cancel", &[])),
-                )
-                .on_ok(move |_, _, cx| {
+                        })
+                        .into_any_element(),
+                ),
+                tall: 20.,
+                cancel: say("common.cancel", &[]).into(),
+                ok: "Export…".into(),
+                kind: AlertKind::Suggested,
+            }
+            .dialog(
+                dialog,
+                window,
+                cx,
+                std::rc::Rc::new(move |_, cx| {
                     let with = *extras2.read(cx);
                     let (notebooks, name, me) = (notebooks.clone(), name.clone(), me.clone());
                     let dir = client_core::terminal::pty::home();
@@ -1149,7 +1190,8 @@ impl Record {
                     })
                     .detach();
                     true
-                })
+                }),
+            )
         });
     }
 

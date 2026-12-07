@@ -49,3 +49,12 @@ pub const PAST_KEEP: usize = 20;
 pub const CONFIRM_WAIT: u64 = 600;
 /// Seconds since a chat's transcript was written before delete_chats takes it.
 pub const DELETE_QUIET: f64 = 600.0;
+
+/// A scene's --do that's Meta's (each frontend's Meta scene step): meta-shell, shell-type:TEXT, type:TEXT, busy[:TEXT],
+/// reply:TEXT, form:NAME, act:GROUP, send:TEXT, select-all. (The Inbox's have a plain reply: Meta's always says what.)
+pub fn scene_step(what: &str) -> bool {
+    match what.split_once(':') {
+        Some((name, _)) => matches!(name, "shell-type" | "type" | "busy" | "reply" | "form" | "act" | "send"),
+        None => matches!(what, "meta-shell" | "busy" | "select-all"),
+    }
+}

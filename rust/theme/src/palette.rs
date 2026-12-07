@@ -404,6 +404,9 @@ fn css_value(
                 css_value(flat, target, depth + 1)
             } else if let Some(made) = token.gtk {
                 substitute(made, &|inner| css_value(flat, inner, depth + 1))
+            } else if let Some(hex) = token.value.get("hex").and_then(Value::as_str) {
+                // (a colour of its own, as the token gives it: accent.*, diff.*)
+                Ok(hex.to_owned())
             } else {
                 Err(invalid(format!("{path}: no colour GTK's CSS can name")))
             }

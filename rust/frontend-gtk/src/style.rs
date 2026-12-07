@@ -27,7 +27,11 @@ impl Style {
         );
         // (the Inbox's own, over the app's: inboxview.css)
         let inbox = gtk::CssProvider::new();
-        inbox.load_from_string(&css_template(include_str!("inbox.css"))?);
+        inbox.load_from_string(&format!(
+            "{}\n{}",
+            css_template(include_str!("inbox.css"))?,
+            ask_colours()?
+        ));
         gtk::style_context_add_provider_for_display(
             &display,
             &inbox,
@@ -80,4 +84,19 @@ impl Style {
 
 fn apply(theme: &Theme, provider: &gtk::CssProvider, dark: bool) {
     provider.load_from_string(&theme.gtk_stylesheet(if dark { Mode::Dark } else { Mode::Light }));
+}
+
+/// An ask's buttons in the accent palette's colours (schema/tokens accent.*, inboxview.css): yellow's words dark, the
+/// rest's white.
+fn ask_colours() -> Result<String, Box<dyn std::error::Error>> {
+    let mut rules = String::new();
+    for c in client_core::inbox::COLOURS {
+        let words = if c == "yellow" { "rgba(0, 0, 0, 0.8)" } else { "white" };
+        rules.push_str(&format!(
+            "button.ask-{c} {{ background-color: {{accent.{c}}}; color: {words}; }}\n\
+             button.ask-{c}:hover {{ background-image: image(alpha(currentColor, 0.1)); }}\n\
+             button.ask-{c}:active {{ background-image: image(alpha(black, 0.12)); }}\n"
+        ));
+    }
+    Ok(css_template(&rules)?)
 }

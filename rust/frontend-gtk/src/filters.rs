@@ -9,19 +9,7 @@ use gtk4 as gtk;
 
 /// The menu's button's label: all, or the names picked.
 pub fn label(picked: &BTreeSet<String>, names: &[(String, String)], all: &str) -> String {
-    if picked.is_empty() {
-        return all.to_owned();
-    }
-    let said: Vec<String> = picked
-        .iter()
-        .map(|k| {
-            names
-                .iter()
-                .find(|(key, _)| key == k)
-                .map_or_else(|| k.clone(), |(_, n)| n.clone())
-        })
-        .collect();
-    said.join(", ")
+    client_core::desktop::filter_label(picked, names, all)
 }
 
 /// The menu: items (key, name, face), picked lit; on_pick(key, additive) as one's clicked.

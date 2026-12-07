@@ -69,10 +69,6 @@ pub(super) struct MetaState {
     /// The sidebar's chats Meta changed (till they're kept), and those lit under the card the pointer's over.
     pub(super) marks: BTreeMap<String, String>,
     pub(super) lit: BTreeSet<String>,
-    /// A toast over the window (a refusal, what's in Baude's trash), and when it goes.
-    pub(super) toast: Option<(String, std::time::Instant)>,
-    /// A scene's --do's still to be done.
-    pub(super) scene: Vec<String>,
 }
 
 impl MetaState {
@@ -115,8 +111,6 @@ impl MetaState {
             before: None,
             marks: BTreeMap::new(),
             lit: BTreeSet::new(),
-            toast: None,
-            scene: Vec::new(),
         }
     }
 }
@@ -151,7 +145,7 @@ impl Shell {
     }
 
     /// Meta's core and its loops, once the window's made: its events, a tick, the sidebar's marks.
-    pub(super) fn meta_connect(&mut self, scene: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn meta_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // (Meta's tools spawn on the runtime; the window's thread stays in it)
         std::mem::forget(self.runtime.enter());
         let _ = tools::RUNTIME.set(self.runtime.handle().clone());
@@ -166,7 +160,6 @@ impl Shell {
         };
         let core = Rc::new(RefCell::new(MetaCore::new(store, settings, Some(self.network.clone()), tx)));
         self.meta.core = Some(core.clone());
-        self.meta.scene = scene;
         cx.spawn_in(window, async move |weak, cx| {
             while let Some(event) = rx.recv().await {
                 let gone = weak
@@ -199,10 +192,7 @@ impl Shell {
                             }
                             this.meta_pump(window, cx);
                         }
-                        if this.meta.toast.as_ref().is_some_and(|(_, until)| *until < std::time::Instant::now()) {
-                            this.meta.toast = None;
-                        }
-                        if this.meta.busy || this.meta.toast.is_some() || this.meta_shell.open {
+                        if this.meta.busy || this.meta_shell.open {
                             cx.notify();
                         }
                     })
@@ -213,31 +203,6 @@ impl Shell {
             }
         })
         .detach();
-        // a scene's --do's, a second or so apart once the window's up
-        if !self.meta.scene.is_empty() {
-            cx.spawn_in(window, async move |weak, cx| {
-                loop {
-                    cx.background_executor().timer(Duration::from_millis(1200)).await;
-                    let more = weak
-                        .update_in(cx, |this, window, cx| {
-                            if this.meta.scene.is_empty() {
-                                return false;
-                            }
-                            let what = this.meta.scene.remove(0);
-                            this.meta_scene_do(&what, window, cx);
-                            if this.meta.scene.is_empty() {
-                                this.maybe_ready(cx);
-                            }
-                            true
-                        })
-                        .unwrap_or(false);
-                    if !more {
-                        break;
-                    }
-                }
-            })
-            .detach();
-        }
         core.borrow_mut().push_effect(Effect::Redraw);
         core.borrow_mut().push_effect(Effect::MarksChanged);
         self.meta_pump(window, cx);
@@ -292,9 +257,9 @@ impl Shell {
                 Effect::OpenChat(item) => self.meta_open(item, window, cx),
                 Effect::PickHost(key) => self.new_host = Some(key),
                 Effect::Trash(item) => self.meta_press(&Press::Trash(item), window, cx),
-                Effect::Toast(said) => self.meta_toast(said),
+                Effect::Toast(said) => self.toast(&said, cx),
                 // (out of sight: the toast stands in for a desktop notification, which GPUI hasn't)
-                Effect::Notify(said) => self.meta_toast(said),
+                Effect::Notify(said) => self.toast(&said, cx),
                 Effect::SetBox(text) => self.meta.input.update(cx, |i, cx| i.set_value(text, window, cx)),
                 Effect::FocusBox => self.meta.input.update(cx, |i, cx| i.focus(window, cx)),
                 Effect::Busy(b) => {
@@ -319,12 +284,6 @@ impl Shell {
         drop(c);
         self.meta.busy = busy;
         cx.notify();
-    }
-
-    pub(super) fn meta_toast(&mut self, said: String) {
-        if !said.is_empty() {
-            self.meta.toast = Some((said, std::time::Instant::now() + Duration::from_secs(4)));
-        }
     }
 
     fn meta_open(&mut self, item: HostItem, window: &mut Window, cx: &mut Context<Self>) {
@@ -1072,8 +1031,7 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, w, cx| match &open {
                             Some(item) => this.meta_open(item.clone(), w, cx),
                             None if removed => {
-                                this.meta_toast("It's in Baude's trash: undo brings it back".into());
-                                cx.notify();
+                                this.toast("It's in Baude's trash: undo brings it back", cx);
                             }
                             None => {}
                         })),

@@ -1269,6 +1269,47 @@ pub fn on_colour_dark(style: &str) -> bool {
     style == "yellow"
 }
 
+/// A line of what one version changed from the one before (botmemory.review's way): kept, put in, or taken out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineChange {
+    Same,
+    Added,
+    Removed,
+}
+
+/// What one version changed from the one before, line by line: a longest common subsequence of lines, the rest put
+/// in or taken out.
+pub fn line_changes(before: &str, after: &str) -> Vec<(LineChange, String)> {
+    let old: Vec<&str> = before.lines().collect();
+    let new: Vec<&str> = after.lines().collect();
+    let (n, m) = (old.len(), new.len());
+    let mut lcs = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            lcs[i][j] = if old[i] == new[j] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j, mut out) = (0, 0, vec![]);
+    while i < n || j < m {
+        if i < n && j < m && old[i] == new[j] {
+            out.push((LineChange::Same, old[i].to_owned()));
+            i += 1;
+            j += 1;
+        } else if j < m && (i == n || lcs[i][j + 1] >= lcs[i + 1][j]) {
+            out.push((LineChange::Added, new[j].to_owned()));
+            j += 1;
+        } else {
+            out.push((LineChange::Removed, old[i].to_owned()));
+            i += 1;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1278,6 +1319,22 @@ mod tests {
             "pictures": [{"name": "a.png", "mime": "image/png", "size": 1}],
             "buttons": [{"label": "A", "picture": "a.png"}, {"label": "B"}], "form": []}))
         .unwrap()
+    }
+
+    #[test]
+    fn changed_lines() {
+        use LineChange::*;
+        let got = line_changes("a\nb\nc", "a\nB\nc\nd");
+        assert_eq!(
+            got,
+            vec![
+                (Same, "a".into()),
+                (Added, "B".into()),
+                (Removed, "b".into()),
+                (Same, "c".into()),
+                (Added, "d".into())
+            ]
+        );
     }
 
     #[test]

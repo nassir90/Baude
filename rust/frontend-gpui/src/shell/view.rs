@@ -220,20 +220,21 @@ impl Render for Shell {
                 ),
             )
             .children(dismiss)
-            // (a toast over the window: Meta's refusals, what's in Baude's trash)
-            .children(self.meta.toast.as_ref().map(|(said, _)| {
-                div().absolute().bottom(px(48.)).left_0().right_0().flex().justify_center().child(
+            .children(self.toast.as_ref().map(|(text, _)| {
+                // (widgets.toast: a moment at the window's foot)
+                div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(
                     div()
-                        .px(px(14.))
-                        .py(px(8.))
-                        .rounded(px(18.))
-                        .bg(theme.popover)
-                        .border_1()
-                        .border_color(theme.border)
+                        .max_w(px(560.))
+                        .px(px(16.))
+                        .py(px(10.))
+                        .rounded(px(20.))
+                        .bg(gpui::hsla(0., 0., 0.15, 0.95))
+                        .text_color(gpui::white())
                         .shadow_lg()
-                        .child(said.clone()),
+                        .child(text.clone()),
                 )
             }))
+            .children(gpui_component::Root::render_dialog_layer(window, cx))
             // Ctrl+M: Meta shown, or the page it came from; Ctrl+/: Meta shell (Control on macOS too)
             .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 let m = &e.keystroke.modifiers;
@@ -313,7 +314,7 @@ impl Shell {
 }
 
 /// A button with its menu hanging under it when open: from its left edge, or (right) its right edge.
-fn hang(trigger: impl IntoElement, menu: Option<AnyElement>, right: bool) -> Div {
+pub(super) fn hang(trigger: impl IntoElement, menu: Option<AnyElement>, right: bool) -> Div {
     div().relative().child(trigger).children(menu.map(|menu| {
         let spot = div().absolute().top_full().mt(px(4.));
         let spot = if right { spot.right_0() } else { spot.left_0() };
@@ -1557,7 +1558,7 @@ impl Shell {
 
 /// Adw.Clamp's size for its child given `width`: all of it up to `tighten`, then eased (cubic, out) up to `max`,
 /// reached at four times the gap between them past `tighten`.
-fn clamp_width(width: f32, max: f32, tighten: f32) -> f32 {
+pub(super) fn clamp_width(width: f32, max: f32, tighten: f32) -> f32 {
     let lower = tighten.min(max);
     let amplitude = max.max(lower) - lower;
     if width <= lower || amplitude <= 0. {
@@ -1608,50 +1609,7 @@ fn transcript_item(
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let markdown = |id: &'static str, text: &str, window: &mut Window, cx: &mut App| {
-        let mono = theme.mono_font_family.clone();
-        let code_bg = theme.foreground.opacity(0.06);
-        let dim = theme.muted_foreground;
-        let mut style = TextViewStyle::default()
-            .paragraph_gap(gpui::rems(0.35))
-            .heading_font_size(move |level, _| {
-                px(match level {
-                    1 => 22.,
-                    2 => 18.,
-                    3 => 16.,
-                    _ => 15.,
-                })
-            });
-        style.is_dark = dark;
-        if dark {
-            style.highlight_theme =
-                gpui_component::highlighter::HighlightTheme::default_dark().clone();
-        }
-        let mut refinement = gpui::StyleRefinement::default();
-        refinement.background = Some(code_bg.into());
-        TextView::markdown((id, index), text.to_owned(), window, cx)
-            .selectable(true)
-            .style(style.code_block(refinement))
-            .code_block_actions(move |block, _, _| {
-                let code = block.code();
-                let id = SharedString::from(format!("copy:{:x}", fxhash(&code)));
-                row()
-                    .gap(px(6.))
-                    .text_size(px(11.))
-                    .text_color(dim)
-                    .font_family(mono.clone())
-                    .children(block.lang().map(|lang| div().child(lang)))
-                    .child(
-                        div()
-                            .id(id)
-                            .cursor_pointer()
-                            .child(icon("adwaita/edit-copy-symbolic.svg").text_color(dim))
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    code.to_string(),
-                                ))
-                            }),
-                    )
-            })
+        markdown_view((id, index), text, dark, window, cx)
     };
     let item = match item {
         ChatBlock::User(text) => row().justify_end().child(
@@ -1758,6 +1716,66 @@ pub(super) fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::The
 }
 
 /// A short id for a piece of text (element ids for code boxes and their copy buttons).
+/// Text as Markdown, as the chat draws it (its code blocks with their language and a copy button).
+pub(super) fn markdown_view(
+    id: impl Into<gpui::ElementId>,
+    text: &str,
+    dark: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> TextView {
+    let theme = cx.theme().clone();
+    let mono = theme.mono_font_family.clone();
+    let code_bg = theme.foreground.opacity(0.06);
+    let dim = theme.muted_foreground;
+    let mut style = TextViewStyle::default()
+        .paragraph_gap(gpui::rems(0.35))
+        .heading_font_size(move |level, _| {
+            px(match level {
+                1 => 22.,
+                2 => 18.,
+                3 => 16.,
+                _ => 15.,
+            })
+        });
+    style.is_dark = dark;
+    if dark {
+        style.highlight_theme = gpui_component::highlighter::HighlightTheme::default_dark().clone();
+    }
+    let mut refinement = gpui::StyleRefinement::default();
+    refinement.background = Some(code_bg.into());
+    TextView::markdown(id, text.to_owned(), window, cx)
+        .selectable(true)
+        .style(style.code_block(refinement))
+        .code_block_actions(move |block, _, _| {
+            let code = block.code();
+            let id = SharedString::from(format!("copy:{:x}", fxhash(&code)));
+            row()
+                .gap(px(6.))
+                .text_size(px(11.))
+                .text_color(dim)
+                .font_family(mono.clone())
+                .children(block.lang().map(|lang| div().child(lang)))
+                .child(
+                    div()
+                        .id(id)
+                        .cursor_pointer()
+                        .child(icon("adwaita/edit-copy-symbolic.svg").text_color(dim))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.to_string()))
+                        }),
+                )
+        })
+}
+
+/// A picture of one colour, as PNG bytes (a scene's attachment: scenelib.png_bytes).
+pub(super) fn png_bytes(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let picture = image::RgbaImage::from_pixel(w, h, image::Rgba(rgba));
+    let mut out = std::io::Cursor::new(Vec::new());
+    let _ = picture.write_to(&mut out, image::ImageFormat::Png);
+    out.into_inner()
+}
+
 pub(super) fn fxhash(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();

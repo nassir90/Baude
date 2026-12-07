@@ -15,6 +15,8 @@ mod filters;
 #[cfg(feature = "gtk")]
 mod ask;
 #[cfg(feature = "gtk")]
+mod attachtray;
+#[cfg(feature = "gtk")]
 mod chat;
 #[cfg(feature = "gtk")]
 mod chatselect;
@@ -82,6 +84,7 @@ mod tests {
             include_str!("feedback.rs"),
             include_str!("notify.rs"),
             include_str!("ask.rs"),
+            include_str!("attachtray.rs"),
             include_str!("lightbox.rs"),
             include_str!("media.rs"),
             include_str!("pictures.rs"),

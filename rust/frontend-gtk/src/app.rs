@@ -48,10 +48,11 @@ struct Launch {
     scroll: Option<f64>,
     /// The main area's page at launch (--page inbox|meta|shared|feedback; an ask's tab: --page ask:<id>).
     page: Option<String>,
+    /// What a scene does once the window's up and settled, in turn, before its shot (--do ACTION, as the scenes'
+    /// python_shot.py takes them).
+    dos: Vec<String>,
     /// Built, connected and listed, never shown: what it found said on stdout, then it quits.
     check: bool,
-    /// What a scene does once the window's up (Meta's: busy, form:<name>, type:<text>; meta-shell, shell-type:<text>).
-    dos: Vec<String>,
 }
 
 impl Launch {
@@ -85,10 +86,10 @@ impl Launch {
                     launch.scroll = value()?.to_str().and_then(|v| v.parse().ok());
                 }
                 Some("--page") => launch.page = Some(value()?.to_string_lossy().into_owned()),
+                Some("--do") => launch.dos.push(value()?.to_string_lossy().into_owned()),
                 Some("--panel") => launch.panel = true,
                 Some("--dark") => launch.dark = true,
                 Some("--check") => launch.check = true,
-                Some("--do") => launch.dos.push(value()?.to_string_lossy().into_owned()),
                 _ => return Err(format!("Unknown option {}", arg.to_string_lossy())),
             }
         }
@@ -134,7 +135,7 @@ pub fn run() -> ExitCode {
                 shell.window.present();
                 crate::corners::probe(shell.window.upcast_ref());
                 if let Some(path) = launch.snapshot.clone() {
-                    shell.capture(app, path, launch.scroll, Rc::clone(&result));
+                    shell.capture(app, path, launch.scroll, launch.dos.clone(), Rc::clone(&result));
                 }
             }
             Err(error) => {
@@ -234,8 +235,6 @@ pub struct Shell {
     pub notifier: Notifier,
     pub panel: SidePanel,
     panel_btn: gtk::ToggleButton,
-    /// A scene's --do's still to be done (its snapshot waits).
-    scene_busy: Cell<bool>,
 }
 
 impl Shell {
@@ -472,7 +471,6 @@ impl Shell {
             notifier: Notifier::default(),
             panel,
             panel_btn: panel_btn.clone(),
-            scene_busy: Cell::new(false),
         });
         let owner = RefCell::new(Some(Rc::clone(&shell)));
         shell.window.connect_close_request(move |_| {
@@ -488,23 +486,6 @@ impl Shell {
         shell.feedback.connect(&shell);
         if let Some(page) = launch.page.as_deref() {
             shell.open_page(page);
-        }
-        // (a scene's --do's, a second or so apart once the window's up; its snapshot waits for them)
-        if !launch.dos.is_empty() {
-            shell.scene_busy.set(true);
-            let dos = launch.dos.clone();
-            let weak = Rc::downgrade(&shell);
-            glib::spawn_future_local(async move {
-                for what in dos {
-                    glib::timeout_future(Duration::from_millis(1200)).await;
-                    let Some(shell) = weak.upgrade() else { return };
-                    shell.scene_do(&what);
-                }
-                glib::timeout_future(Duration::from_millis(4000)).await;
-                if let Some(shell) = weak.upgrade() {
-                    shell.scene_busy.set(false);
-                }
-            });
         }
         // (Ctrl+M, Ctrl+/: before a box takes them, Ctrl+/ being a text view's Select All)
         let meta_keys = gtk::EventControllerKey::new();
@@ -691,6 +672,45 @@ impl Shell {
 
     fn redraw(&self, part: &'static str) {
         self.drawn.borrow_mut().remove(part);
+    }
+
+    /// One of a scene's --do actions: the Inbox's, or its large view's step.
+    fn act(self: &Rc<Self>, what: &str) {
+        if what == "step" {
+            crate::lightbox::step(1);
+            return;
+        }
+        if let Some(what) = what.strip_prefix("feedback:") {
+            crate::feedback::FeedbackPage::act(self, what);
+            return;
+        }
+        if client_core::meta::scene_step(what) {
+            self.scene_do(what);
+            return;
+        }
+        if what == "dump" {
+            // (the widget tree, each with whether it's shown and its size: why a scene's drawn as it is)
+            fn walk(w: &gtk::Widget, depth: usize) {
+                eprintln!(
+                    "{:depth$}{} {}{} {}x{} {:?}",
+                    "",
+                    w.type_().name(),
+                    if w.is_visible() { "" } else { "hidden " },
+                    if w.is_mapped() { "mapped" } else { "unmapped" },
+                    w.width(),
+                    w.height(),
+                    w.css_classes().iter().map(|c| c.to_string()).collect::<Vec<_>>(),
+                );
+                let mut c = w.first_child();
+                while let Some(child) = c {
+                    walk(&child, depth + 1);
+                    c = child.next_sibling();
+                }
+            }
+            walk(self.inbox.root.upcast_ref(), 0);
+            return;
+        }
+        self.inbox.act(self, what);
     }
 
     /// Said for a moment over the window (widgets.toast).
@@ -913,9 +933,14 @@ impl Shell {
         let main = self.view.borrow().main;
         self.header_controls.set_visible(main == MainPage::Chat);
         self.signal_btn.set_visible(main == MainPage::Chat);
-        if main == MainPage::Inbox {
+        if main != MainPage::Chat {
             self.redraw("header");
-            let title = say("inbox.title", &[]);
+            let title = match main {
+                MainPage::Feedback => self.feedback.title(),
+                MainPage::Meta => say("meta_settings.title", &[]),
+                MainPage::Shared => say("shared_docs.title", &[]),
+                _ => say("inbox.title", &[]),
+            };
             self.title.set_text(&title);
             self.window.set_title(Some(&title));
             return;
@@ -1692,6 +1717,7 @@ impl Shell {
         app: &adw::Application,
         path: PathBuf,
         scroll: Option<f64>,
+        dos: Vec<String>,
         result: Rc<Cell<ExitCode>>,
     ) {
         let app = app.clone();
@@ -1699,6 +1725,7 @@ impl Shell {
         let start = std::time::Instant::now();
         let mut quiet_since = None::<std::time::Instant>;
         let mut last = 0u64;
+        let mut dos: std::collections::VecDeque<String> = dos.into();
         let mut scrolled = false;
         glib::timeout_add_local(Duration::from_millis(100), move || {
             let Some(shell) = weak.upgrade() else {
@@ -1710,10 +1737,19 @@ impl Shell {
                 last = revision;
                 quiet_since = Some(std::time::Instant::now());
             }
+            if shell.pictures.fetching() > 0 {
+                // (pictures still on their way: drawn half a second after the last comes)
+                quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
+            }
             let settled = quiet_since.is_some_and(|at| at.elapsed() > Duration::from_millis(1500));
             if start.elapsed() < Duration::from_secs(30)
-                && (!shell.window.is_mapped() || waiting_for_chat || !settled || revision == 0 || shell.scene_busy.get())
+                && (!shell.window.is_mapped() || waiting_for_chat || !settled || revision == 0)
             {
+                return glib::ControlFlow::Continue;
+            }
+            if let Some(what) = dos.pop_front() {
+                shell.act(&what);
+                quiet_since = Some(std::time::Instant::now() - Duration::from_millis(500));
                 return glib::ControlFlow::Continue;
             }
             if let Some(fraction) = scroll.filter(|_| !scrolled) {

@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 use crate::{
     app::Shell,
-    ask::{self, AskCard, AskPage, clamped, clear, now, tz},
+    ask::{self, AskCard, AskPage, clear, now, tz},
     filters,
     pictures,
     sidebar::{bot_row, chat_row, group_header},
@@ -238,7 +238,13 @@ impl InboxPage {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .css_classes(["inbox-page"])
             .build();
-        scroll.set_child(Some(&col));
+        let clamp = adw::Clamp::builder()
+            .child(&col)
+            .css_classes(["inbox-clamp"])
+            .maximum_size(px("gap.chat-max"))
+            .tightening_threshold(px("gap.chat-tighten"))
+            .build();
+        scroll.set_child(Some(&clamp));
         Self {
             root,
             tabs,
@@ -277,13 +283,12 @@ impl InboxPage {
     /// Its signals, once the window's made.
     pub fn connect(&self, shell: &Rc<Shell>) {
         // (its list, pinned first: ✉, as wide as the chat's column)
-        let col = self.list.scroll.child().and_then(|c| c.first_child());
-        if let Some(col) = self.list.scroll.child() {
-            self.list.scroll.set_child(gtk::Widget::NONE);
-            let clamp = clamped(shell, &col);
-            self.list.scroll.set_child(Some(&clamp));
+        if shell.setting("full_width").as_bool().unwrap_or(false)
+            && let Some(clamp) = self.list.scroll.child().and_then(|v| v.first_child()).and_downcast::<adw::Clamp>()
+        {
+            clamp.set_maximum_size(100_000);
+            clamp.set_tightening_threshold(100_000);
         }
-        let _ = col;
         let page = self.tabs.append(&self.list.scroll);
         self.tabs.set_page_pinned(&page, true);
         page.set_title(&say("inbox.title", &[]));
@@ -385,6 +390,80 @@ impl InboxPage {
         }
     }
 
+    /// One of a scene's --do actions (python_shot.py's act).
+    pub fn act(&self, shell: &Rc<Shell>, what: &str) {
+        let (name, value) = what.split_once(':').unwrap_or((what, ""));
+        let foot = |scroll: &gtk::ScrolledWindow| {
+            let adj = scroll.vadjustment();
+            adj.set_value(adj.upper() - adj.page_size());
+        };
+        let ask = self.tabs.selected_page().and_then(|p| {
+            self.asks.borrow().values().find(|(page, _)| *page == p).map(|(_, a)| Rc::clone(a))
+        });
+        match name {
+            "pictures" => self.list.view_pictures.set_active(true),
+            "search" => self.list.search.set_text(value),
+            "dismissed-open" => {
+                if !shell.setting("inbox_dismissed_open").as_bool().unwrap_or(false) {
+                    self.list.dismissed_arrow.emit_clicked();
+                }
+                let scroll = self.list.scroll.clone();
+                glib::timeout_add_local_once(Duration::from_millis(300), move || foot(&scroll));
+            }
+            "inbox-foot" => foot(&self.list.scroll),
+            "show-more" => {
+                let cards: Vec<_> = self.list.cards.borrow().values().map(|(_, c)| Rc::clone(c)).collect();
+                for card in cards {
+                    card.view.set_opened(true);
+                }
+            }
+            "bots-filter" => {
+                let first = shell.network.read(|app| inbox::lists(app, &Filter::default(), now(), &tz()).bots.first().cloned());
+                if let Some(first) = first {
+                    save_picks(shell, "inbox_bots", &BTreeSet::from([first]));
+                    self.list.drawn.borrow_mut().clear();
+                    self.refresh(shell);
+                }
+                self.list.bots_menu.popup();
+            }
+            "foot" => {
+                if let Some(a) = ask {
+                    foot(&a.scroll);
+                }
+            }
+            "history" => {
+                if let Some(a) = ask {
+                    a.view.more.popup();
+                }
+            }
+            "forward" => {
+                if let Some(a) = ask
+                    && let Some(route) = a.view.route.borrow().as_ref()
+                {
+                    route.popup();
+                }
+            }
+            "attach" => {
+                if let Some(a) = ask {
+                    let chart = crate::attachtray::png_bytes(160, 100, 0x3b82f6ff);
+                    a.tray.add(client_core::attachments::Attachment::from_bytes("chart.png", chart));
+                    a.composer
+                        .input
+                        .buffer()
+                        .set_text("Here's the chart from staging, for comparison.");
+                }
+            }
+            "viewer" | "viewer-next" => {
+                if let Some(a) = ask
+                    && let Some(pic) = first_media(a.view.root.upcast_ref())
+                {
+                    crate::lightbox::open(&pic);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn pictures_came(&self, shell: &Rc<Shell>) {
         pictures::came(shell);
     }
@@ -399,7 +478,8 @@ impl InboxPage {
 
     /// Drawn again from the hosts' state; called on every change while the window's up.
     pub fn refresh(&self, shell: &Rc<Shell>) {
-        if let Some(id) = self.open_when.borrow().clone() {
+        let wanted = self.open_when.borrow().clone();
+        if let Some(id) = wanted {
             let key = shell.network.read(|app| {
                 inbox::asks(app)
                     .into_iter()
@@ -1204,4 +1284,19 @@ fn task_run_row(r: &ChatRow, run: &inbox::TaskRun) -> gtk::ListBoxRow {
     let row = gtk::ListBoxRow::builder().child(&b).activatable(true).build();
     row.set_widget_name(&format!("{}\u{1}{}", r.host, r.chat.id));
     row
+}
+
+/// The first picture under widget that shows its media (one a click opens large).
+fn first_media(widget: &gtk::Widget) -> Option<gtk::Widget> {
+    if widget.is::<gtk::Picture>() && crate::media::media_of(widget).is_some() {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Some(found) = first_media(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
 }

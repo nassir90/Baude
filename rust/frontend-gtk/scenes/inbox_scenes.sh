@@ -98,6 +98,7 @@ print(p)' "$seeded" "$page")
     [ -n "$chat" ] && { python+=(--session "$chat"); gtk+=(--session "$chat"); gpui+=(--chat "$chat"); }
     python+=("$@")
     gtk+=("$@")
+    for a in ${GTK_DO:-}; do gtk+=(--do "$a"); done  # (gtk-only actions, e.g. dump: its widget tree in the log)
     gpui+=("$@")
     timeout 120 dbus-run-session -- python3 "$here/python_shot.py" "$root" "$base-python.png" "${python[@]}" \
         >"$base-python.log" 2>&1 || { echo "python $scene $theme $mode failed:"; tail -5 "$base-python.log"; }
@@ -161,7 +162,7 @@ run_scenes() {  # theme
         if [ -n "${SCENES:-}" ] && [[ " $SCENES " != *" $scene "* ]]; then continue; fi
         local dos=()
         for a in $acts; do dos+=(--do "$a"); done
-        for mode in light dark; do
+        for mode in ${MODES:-light dark}; do
             shot "$scene" "$theme" "$mode" "$page" "${dos[@]}"
         done
     done

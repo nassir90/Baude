@@ -16,6 +16,9 @@ impl FeedbackState {
 }
 
 impl Shell {
+    /// One of a scene's --do actions on Ongoing Feedback.
+    pub(super) fn feedback_act(&mut self, _what: &str, _window: &mut Window, _cx: &mut Context<Self>) {}
+
     /// Drawn in the main area (or, for Meta shell, under it) while it's shown.
     pub(super) fn feedback_view(
         &mut self,

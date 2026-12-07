@@ -2118,6 +2118,7 @@ mod tests {
         use baude_wire::types::{Where, WhereVia};
         let mut app = crate::state::AppState::default();
         let address = Where {
+            url: None,
             via: WhereVia::Local,
             dest: None,
             host: None,

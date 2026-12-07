@@ -66,7 +66,9 @@ export FAKE_ANSWERS
 . "$here/transcript.sh"
 transcript_env
 
-display=:$((90 + RANDOM % 400))
+# (SCENES_DISPLAY: a display known to be free on a shared machine; a random one may be taken)
+display=${SCENES_DISPLAY:-:$((90 + RANDOM % 400))}
+[ -e "/tmp/.X11-unix/X${display#:}" ] && { echo "display $display is in use"; exit 1; }
 setsid Xvfb "$display" -screen 0 1600x1000x24 -nolisten tcp >/dev/null 2>&1 &
 pids+=($!)
 export DISPLAY=$display

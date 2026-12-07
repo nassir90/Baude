@@ -27,6 +27,9 @@ const RELEASES: &str = "https://api.github.com/repos/nassir90/Baude/releases?per
 pub(crate) const CHECK_S: u64 = 30 * 60;
 
 static BROKEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Held for a whole check: a head's update and the updater's never overlap (each would download into the same
+/// folder, and the second could keep the first's new binary as the one to roll back to).
+static CHECKING: Mutex<()> = Mutex::new(());
 
 /// "0.1.12" as (0, 1, 12), for ordering; None if it isn't one.
 fn version(v: &str) -> Option<(u64, u64, u64)> {
@@ -349,6 +352,7 @@ fn runs(exe: &Path) -> bool {
 /// One look: (the release to restart onto, its binary put in place), or (None, why) as selfupdate::check says it:
 /// "broken" if the newest won't run, (None, None) if there's nothing newer (or releases can't be read now).
 pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
+    let _one = CHECKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(found) = newest() else {
         return (None, None);
     };

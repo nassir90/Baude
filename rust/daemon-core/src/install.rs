@@ -46,7 +46,6 @@ const PYTHON_ONLY: &[&str] = &[
     "activate",
     "mesh",
     "tools",
-    "mcp-relay",
 ];
 
 /// The release this binary is (the release workflow's BAUDE_RELEASE, 0.1.N), if it's one.

@@ -468,11 +468,7 @@ fn deliver(host: &Host, tid: &str, data: &[u8]) -> bool {
         let over = term.kept.len() - KEPT;
         term.kept.drain(..over);
     }
-    let viewers: Vec<(u64, Value)> = term
-        .viewers
-        .iter()
-        .map(|(c, r)| (*c, r.clone()))
-        .collect();
+    let viewers: Vec<(u64, Value)> = term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
     let said = STANDARD.encode(data);
     for (conn, req) in viewers {
         server.send(
@@ -579,11 +575,7 @@ async fn pump(
         return;
     };
     term.status = Some(code);
-    let viewers: Vec<(u64, Value)> = term
-        .viewers
-        .iter()
-        .map(|(c, r)| (*c, r.clone()))
-        .collect();
+    let viewers: Vec<(u64, Value)> = term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
     for (conn, req) in &viewers {
         server.send(
             *conn,

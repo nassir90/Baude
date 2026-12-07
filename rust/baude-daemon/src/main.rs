@@ -62,6 +62,23 @@ async fn run() -> io::Result<()> {
             println!("{}", daemon_core::install::install(&rest)?);
             return Ok(());
         }
+        Some("mcp-relay") => {
+            // (an agent run here's MCP server, relayed to its caller: agentproxy's --mcp-config names this)
+            let rest: Vec<String> = args.skip(1).collect();
+            let [flag, socket, run, name, token] = rest.as_slice() else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "usage: baude-daemon mcp-relay --socket PATH RUN NAME TOKEN",
+                ));
+            };
+            if flag != "--socket" {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "mcp-relay: --socket PATH first",
+                ));
+            }
+            return daemon_core::mcp_relay(std::path::Path::new(socket), run, name, token).await;
+        }
         Some("uninstall") => {
             println!("{}", daemon_core::install::uninstall()?);
             return Ok(());

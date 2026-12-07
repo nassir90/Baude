@@ -559,6 +559,9 @@ mod tests {
         assert_eq!(c.take(b"\x1b[2J\x1b[H", true), b"\x1b[2J\x1b[H");
         c.take(b"\x1b[?1049l", true);
         // Back on primary screen: row 0 has "hi"
-        assert_eq!(c.take(b"\x1b[H\x1b[2J", true), b"\x1b[1;1H\n\n\n\n\n\x1b[H\x1b[J");
+        assert_eq!(
+            c.take(b"\x1b[H\x1b[2J", true),
+            b"\x1b[1;1H\n\n\n\n\n\x1b[H\x1b[J"
+        );
     }
 }

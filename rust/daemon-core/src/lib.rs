@@ -81,6 +81,7 @@ mod wording;
 mod worktree;
 
 pub use baude_wire as wire;
+pub use mcprelay::relay_client as mcp_relay;
 pub use selfupdate::restart_exe;
 pub use server::{Options, connect, serve};
 pub use state::{runtime_dir, widened_path};

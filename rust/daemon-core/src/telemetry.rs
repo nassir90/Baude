@@ -2264,9 +2264,7 @@ impl Telemetry {
                 got.2 = got.2.max(seconds);
             }
             // (at most COUNTS_MAX names a minute: op names come from the peer)
-            None if room => {
-                counts.counts.push((key, (1, seconds, seconds)))
-            }
+            None if room => counts.counts.push((key, (1, seconds, seconds))),
             None => {}
         }
     }

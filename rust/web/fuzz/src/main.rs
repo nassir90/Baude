@@ -317,7 +317,7 @@ async fn main() -> ExitCode {
                     walk.shot("inbox-pictures").await;
                 }
                 let _ = chrome
-                    .eval("document.querySelector('.ask-title .link-button')?.click()")
+                    .eval("[...document.querySelectorAll('.ask-title .link-button')].find(b => b.textContent.includes('card terminal'))?.click()")
                     .await;
                 if walk
                     .step(
@@ -328,6 +328,9 @@ async fn main() -> ExitCode {
                     )
                     .await
                 {
+                    let _ = chrome
+                        .eval("document.querySelector('.ask-thread .ask-more')?.click()")
+                        .await;
                     walk.shot("ask").await;
                     walk.check("ask").await;
                     let _ = chrome

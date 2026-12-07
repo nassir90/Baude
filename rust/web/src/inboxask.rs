@@ -395,23 +395,7 @@ pub fn AskPage(ask: AskRef) -> impl IntoView {
         let act = act(&ask, RwSignal::new(None), RwSignal::new(Map::new()), None);
         view! { <button type="button" role="menuitem" class="flat" on:click=move |_| act(Action::Remove)>{say("common.remove", &[])}</button> }
     });
-    let comments = ask.ask.comments.clone().unwrap_or_default();
-    let thread = comments
-        .into_iter()
-        .map(|c| match c.by.clone() {
-            None => view! {
-                <div class="message user">
-                    <Markdown source=c.text.clone() class="user-bubble ask-comment"/>
-                    {c.pending.then(|| view! { <span class="dim-label caption">{say("inbox.comment_pending", &[])}</span> })}
-                </div>
-            }
-            .into_any(),
-            Some(by) => view! {
-                <div class="message ask-reply"><strong>{by}</strong><Markdown source=c.text.clone()/></div>
-            }
-            .into_any(),
-        })
-        .collect_view();
+    let thread = view! { <Thread ask=ask.clone()/> };
     let writes = ask.writes_to();
     let to = ask
         .ask
@@ -626,4 +610,97 @@ fn Forward(ask: AskRef, error: RwSignal<Option<String>>) -> impl IntoView {
             </div>
         </div>
     }
+}
+
+/// An ask's thread (AskPage.draw_thread), folded under Show Thread History at its foot: each earlier version
+/// (what it changed from the one before, as Record draws a change, or the whole of it: Changes | Whole once there
+/// are two or more) and what was written back between them, oldest first. Not shown with neither.
+#[component]
+fn Thread(ask: AskRef) -> impl IntoView {
+    use client_core::{
+        botmemory::{Piece, review},
+        inboxask::{ThreadItem, thread},
+    };
+    let items = thread(&ask);
+    if items.is_empty() {
+        return ().into_any();
+    }
+    let open = RwSignal::new(false);
+    let whole = RwSignal::new(false);
+    let toggles = (ask.ask.versions.len() > 2).then(|| view! {
+        <div class="linked" role="group">
+            <button type="button" aria-pressed=move || (!whole.get()).to_string() on:click=move |_| whole.set(false)>
+                {say("meta.tool_changes", &[])}
+            </button>
+            <button type="button" aria-pressed=move || whole.get().to_string() on:click=move |_| whole.set(true)>
+                {say("inbox.whole", &[])}
+            </button>
+        </div>
+    });
+    let now = rt::now();
+    let versions = ask.ask.versions.clone();
+    let drawn = items
+        .into_iter()
+        .map(|item| match item {
+            ThreadItem::Comment(c) => {
+                let when = inbox::clock_when(c.at.as_f64().unwrap_or(0.0), now);
+                match c.by.clone() {
+                    None => view! {
+                        <div class="message user thread-comment">
+                            <Markdown source=c.text.clone() class="user-bubble ask-comment"/>
+                            <span class="dim-label caption">{when}</span>
+                        </div>
+                    }
+                    .into_any(),
+                    Some(by) => view! {
+                        <div class="message ask-reply"><strong>{by}</strong><Markdown source=c.text.clone()/>
+                            <span class="dim-label caption">{when}</span></div>
+                    }
+                    .into_any(),
+                }
+            }
+            ThreadItem::Version(n) => {
+                let v = versions[n - 1].clone();
+                let before = (n > 1).then(|| versions[n - 2].body.clone());
+                let when = inbox::clock_when(v.at.as_f64().unwrap_or(0.0), now);
+                let body = v.body.clone();
+                view! {
+                    <div class="ask-thread-item">
+                        <div class="ask-head">
+                            <strong>{say("inbox.version_n", &[("n", n.to_string().into())])}</strong>
+                            <span class="dim-label caption">{when}</span>
+                        </div>
+                        {move || match (&before, whole.get()) {
+                            (Some(old), false) => view! {
+                                <div class="changes">
+                                    {review(old, &body).into_iter().map(|piece| match piece {
+                                        Piece::Same(text) => view! { <span class="same">{text}</span> }.into_any(),
+                                        Piece::Changed { old, new } => view! {
+                                            <del>{old}</del><ins>{new}</ins>
+                                        }.into_any(),
+                                    }).collect_view()}
+                                </div>
+                            }.into_any(),
+                            _ => view! { <Markdown source=body.clone()/> }.into_any(),
+                        }}
+                    </div>
+                }
+                .into_any()
+            }
+        })
+        .collect_view();
+    view! {
+        <div class="ask-thread">
+            <button type="button" class="flat ask-more" aria-expanded=move || open.get().to_string()
+                on:click=move |_| open.update(|o| *o = !*o)>
+                <Icon name=Signal::derive(move || if open.get() { "pan-down-symbolic" } else { "pan-end-symbolic" }.to_owned())/>
+                {say("inbox.thread_history", &[])}
+            </button>
+            <div class="thread-items" class:hidden=move || !open.get()>
+                {toggles}
+                {drawn}
+            </div>
+        </div>
+    }
+    .into_any()
 }

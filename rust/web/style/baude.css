@@ -310,3 +310,15 @@ input[role=switch]:checked::after { left: 20px; }
 .forward-menu ul { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; }
 .forward-menu .row-button.picked { background: color-mix(in srgb, var(--libadwaita-accent_bg_color) 22%, transparent); }
 .forward-note { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--baude-rule); background: var(--baude-inside); }
+.thread-items { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
+.ask-thread-item { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-top: 1px solid var(--baude-rule); }
+.changes { white-space: pre-wrap; font-size: 0.95em; }
+.changes del { color: var(--libadwaita-error_color); text-decoration: line-through; }
+.changes ins { color: var(--libadwaita-success_color); text-decoration: none; }
+.linked { display: inline-flex; }
+.linked button { border-radius: 0; }
+.linked button:first-child { border-radius: 6px 0 0 6px; }
+.linked button:last-child { border-radius: 0 6px 6px 0; }
+.linked button[aria-pressed=true] { background: color-mix(in srgb, currentColor 22%, transparent); }
+.thread-comment { flex-direction: column; align-items: flex-end; gap: 2px; }
+.ask-buttons .menu-anchor > button { display: inline-flex; align-items: center; gap: 4px; }

@@ -453,6 +453,24 @@ pub async fn seed_inbox(socket: &Path) -> Result<(), String> {
                "body": "Stripe charges 1.4% here, the bank's terminal a flat 20c. Most orders are under €15.",
                "buttons": [{"label": "Stripe"}, {"label": "The bank's"}]}),
     ]).await?;
+    // Its history: what was written back to the payment ask, and the version it was revised to after.
+    let payment = host_says(socket, chat, &[json!({"op": "inbox_raise", "session": chat, "title": "Which card terminal?",
+        "body": "The bank's terminal costs a flat 20c.\nStripe charges 1.4%.\nMost orders are under €15.",
+        "buttons": [{"label": "Stripe"}, {"label": "The bank's"}]})]).await?;
+    let id = payment
+        .last()
+        .and_then(|r| r["ask"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    host_says(
+        socket,
+        "",
+        &[json!({"op": "inbox_say", "ask": id, "text": "What about refunds?"})],
+    )
+    .await?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    host_says(socket, chat, &[json!({"op": "inbox_revise", "ask": id,
+        "body": "The bank's terminal costs a flat 20c, refunds free.\nStripe charges 1.4%, refunds keep the fee.\nMost orders are under €15."})]).await?;
     // An ask with a picture in its body and a picture button (Baude's own screenshot of its Tasks page).
     let shot = std::fs::read(checkout().join("docs/screenshots/bot-tasks-light.png"))
         .map_err(|e| e.to_string())?;

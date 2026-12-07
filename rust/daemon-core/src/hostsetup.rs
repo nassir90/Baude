@@ -234,6 +234,7 @@ pub(crate) fn start(host: &Host, socket: &std::path::Path) {
     });
     refresh_providers(host);
     crate::codex::start(host);
+    crate::antigravity::start(host);
     crate::hostresume::watch(host);
 }
 
@@ -488,6 +489,24 @@ pub(crate) fn spawn_adapter(server: &mut Server, session: &mut crate::state::Ses
                 writable: vec![],
             };
             let (command, wire) = crate::codex::spawn(start, &session.environment)?;
+            crate::agent::Agent::run(command, Box::new(wire), session.session_id().to_owned(), server.agents.clone())
+                .map_err(|e| crate::state::os_text(&e, None))
+        }
+        "antigravity" => {
+            if let Some(dep) = crate::deps::missing("antigravity") {
+                return Err(crate::deps::say(&dep, "programs.antigravity"));
+            }
+            let start = crate::antigravity::Start {
+                cwd: session.meta["cwd"].as_str().unwrap_or(".").to_owned(),
+                model,
+                resume: crate::state::text(&session.meta["cli_id"]).map(str::to_owned),
+                mode: crate::antigravity::mode(session.meta["mode"].as_str()).to_owned(),
+                instructions: None,
+                profile: crate::accounts::profile(&session.meta),
+                home: None,
+                servers: vec![],
+            };
+            let (command, wire) = crate::antigravity::spawn(start, &session.environment)?;
             crate::agent::Agent::run(command, Box::new(wire), session.session_id().to_owned(), server.agents.clone())
                 .map_err(|e| crate::state::os_text(&e, None))
         }

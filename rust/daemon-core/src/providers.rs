@@ -9,32 +9,34 @@ use crate::server::{Host, Sender};
 
 /// Whether the host's Antigravity CLI default is signed in (a probe started in the background when stale).
 pub(crate) fn antigravity_cli_signed_in(_host: &Host) -> bool {
-    false
+    crate::antigravity::cli_signed_in()
 }
 
 /// Whether the first look at the Antigravity CLI's sign-in hasn't answered yet.
 pub(crate) fn antigravity_cli_pending(_host: &Host) -> bool {
-    false
+    crate::antigravity::cli_pending()
 }
 
 /// An Antigravity account signed in: its models looked for now.
-pub(crate) fn antigravity_signed_in(_host: &Host, _profile: &str) {}
-
-/// Whether agy, run with an isolated Gemini folder, is signed in there.
-pub(crate) fn antigravity_probe_home(_home: &Path) -> bool {
-    false
+pub(crate) fn antigravity_signed_in(host: &Host, profile: &str) {
+    crate::antigravity::signed_in(&mut host.lock().unwrap(), profile);
 }
 
-/// agy's sign-in for an account (antigravity.launch_spec's login).
+/// Whether agy, run with an isolated Gemini folder, is signed in there.
+pub(crate) fn antigravity_probe_home(home: &Path) -> bool {
+    crate::antigravity::exe().is_some_and(|exe| {
+        crate::antigravity::probe(&exe, "", Some(&home.to_string_lossy()), std::time::Duration::from_secs(45)).0
+    })
+}
+
+/// agy's sign-in for an account (antigravity.launch_spec's login): accounts.rs's.
 pub(crate) fn antigravity_sign_in(
-    _host: &Host,
-    _conn: u64,
-    _msg: &Value,
-    _tx: &Sender,
+    host: &Host,
+    conn: u64,
+    msg: &Value,
+    tx: &Sender,
 ) -> Result<(), baude_accounts::Error> {
-    Err(baude_accounts::Error::Say(
-        "subscriptions.antigravity_failed",
-    ))
+    crate::accounts::antigravity_sign_in(host, conn, msg, tx)
 }
 
 /// A Codex subscription's limits (its ChatGPT usage endpoint), None for an API-key sign-in; an expired login
@@ -54,9 +56,10 @@ pub(crate) fn codex_usage(
     }
 }
 
-/// A running Antigravity app's quota pools, if its local server says them.
-pub(crate) fn antigravity_limits(_profile: &str) -> Option<Vec<baude_accounts::Limit>> {
-    None
+/// A running Antigravity app's quota pools, if its local server says them (else a disposable agy's).
+pub(crate) fn antigravity_limits(profile: &str) -> Option<Vec<baude_accounts::Limit>> {
+    let home = if profile.is_empty() { String::new() } else { baude_accounts::antigravity_home(profile).ok()? };
+    crate::antigravityquota::read(&home, true)
 }
 
 

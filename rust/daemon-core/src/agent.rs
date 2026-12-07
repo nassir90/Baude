@@ -47,6 +47,8 @@ pub(crate) trait Wire: Send + 'static {
     fn input(&mut self, msg: Value, io: &mut Io);
     /// What a blocking job it asked for (Io::jobs) came back with; its stdout isn't read till then.
     fn back(&mut self, _back: Value, _io: &mut Io) {}
+    /// The time it asked to be woken at (Io::wake) come.
+    fn tick(&mut self, _io: &mut Io) {}
 }
 
 /// What a Wire's call does: lines sent on as Claude Code's (emit), lines written to the program (write), jobs run
@@ -59,6 +61,8 @@ pub(crate) struct Io {
     pub kill: bool,
     pub close: bool,
     pub jobs: Vec<Box<dyn FnOnce() -> Value + Send>>,
+    /// Woken (tick) this long from now (Some(Some)), or not (Some(None)); None: as it was.
+    pub wake: Option<Option<Duration>>,
 }
 
 /// Claude Code's own stream-json, as it is.
@@ -214,8 +218,12 @@ impl Agent {
             let mut exit = None;
             let mut jobs = 0usize; // (blocking jobs wire's waiting on: its stdout read once they're back, in order)
             let mut io = Io::default();
+            let mut wake_at: Option<Instant> = None;
             wire.start(&mut io);
             loop {
+                if let Some(wake) = io.wake.take() {
+                    wake_at = wake.map(|d| Instant::now() + d);
+                }
                 for job in io.jobs.drain(..) {
                     jobs += 1;
                     let back = backs_tx.clone();
@@ -289,6 +297,10 @@ impl Agent {
                         exit = Some(status.ok().and_then(|status| status.code().or_else(|| status.signal().map(|n| -n))));
                         stdin.take();
                         deadline = Some(Instant::now() + Duration::from_millis(100));
+                    }
+                    _ = async { sleep_until(wake_at.expect("set wake")).await }, if wake_at.is_some() && exit.is_none() => {
+                        wake_at = None;
+                        wire.tick(&mut io);
                     }
                     _ = async { sleep_until(deadline.expect("set deadline")).await }, if deadline.is_some() => {
                         if exit.is_some() {

@@ -4,6 +4,8 @@ mod access;
 mod accounts;
 mod agent;
 mod agentproxy;
+mod antigravity;
+mod antigravityquota;
 mod atomic;
 mod bot;
 mod catalogue;

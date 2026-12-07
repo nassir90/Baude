@@ -265,6 +265,7 @@ impl Server {
             .filter(|m| !matches!(sessions::program(&m["value"]), "codex" | "antigravity"))
             .cloned()
             .chain(crate::codex::models(None))
+            .chain(crate::antigravity::models(None))
             .chain(crate::providers::runnable())
             .collect()
     }
@@ -277,8 +278,9 @@ impl Server {
             .flatten()
             .filter(|m| !matches!(sessions::program(&m["value"]), "codex" | "antigravity"))
             .map(|m| json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])}))
-            // (Codex's catalog whole, as its App Server lists it: codex.rs)
+            // (Codex's and Antigravity's catalogs whole, as their agents list them: codex.rs, antigravity.rs)
             .chain(crate::codex::models(None))
+            .chain(crate::antigravity::models(None))
             // (then this machine's providers' models: Apple's, MLX's, Ollama's, an endpoint's; providers.rs)
             .chain(crate::providers::runnable().into_iter().map(|m| {
                 json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])})

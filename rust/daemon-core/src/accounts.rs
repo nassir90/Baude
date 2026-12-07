@@ -355,7 +355,7 @@ fn spawn_merged(cmd: &mut Command, stdin: bool) -> std::io::Result<(Child, fs::F
     cmd.stdout(Stdio::from(write)).stderr(Stdio::from(write2));
     cmd.stdin(if stdin { Stdio::piped() } else { Stdio::null() });
     let child = cmd.spawn()?;
-    drop(cmd.stdout(Stdio::null()).stderr(Stdio::null()));
+    cmd.stdout(Stdio::null()).stderr(Stdio::null()); // (the Command's write ends closed here)
     Ok((child, fs::File::from(read)))
 }
 
@@ -2161,6 +2161,28 @@ pub(crate) fn claude_message(server: &mut Server, session: &mut crate::state::Se
             }
             return true;
         }
+        (Some("_agy_models"), _) => {
+            // (a chat's agy said its account's models: antigravity.rs's catalog)
+            let choices = msg["choices"].as_array().cloned().unwrap_or_default();
+            if crate::antigravity::model_update(choices, msg["profile"].as_str().unwrap_or_default()) {
+                server.info_dirty = true;
+            }
+            return true;
+        }
+        (Some("_agy_exhausted"), _) => {
+            // (agy said its quota's used up: the subscription disabled only where its limits say every other model
+            // family's used up too, so chats on another family go on)
+            let profile = msg["profile"].as_str().unwrap_or_default();
+            let key = store::usage_key("antigravity", profile);
+            let reset = msg["reset"].as_f64();
+            let read = last_usage().remove(&key).map(|r| r.1);
+            if all_families_exhausted(read.as_deref(), msg["model"].as_str())
+                && store::exhausted(&key, reset.map(crate::hostresume::after))
+            {
+                limit_reached(server, session, &key, reset);
+            }
+            return true;
+        }
         (Some("system"), Some("codex_discard_empty_thread")) => {
             session.meta.as_object_mut().unwrap().shift_remove("cli_id");
             let _ = session.save(&server.dir);
@@ -2205,6 +2227,17 @@ pub(crate) fn claude_message(server: &mut Server, session: &mut crate::state::Se
     }
     heard(server, &sid, msg);
     false
+}
+
+/// Whether an Antigravity subscription's limits say every quota family's used up, spent_model's counted as used up.
+fn all_families_exhausted(limits: Option<&[Limit]>, spent_model: Option<&str>) -> bool {
+    let Some(limits) = limits.filter(|l| !l.is_empty()) else { return false };
+    let rows: Vec<&Limit> = limits.iter().filter(|l| !l.0.contains("overage")).collect();
+    let spent = store::model_family("antigravity", spent_model);
+    ["gemini", "claude_gpt"].iter().filter(|f| Some(**f) != spent).all(|fam| {
+        let of: Vec<&&Limit> = rows.iter().filter(|r| r.0.starts_with(&format!("{fam}_"))).collect();
+        !of.is_empty() && of.iter().any(|r| r.1 >= 100.0)
+    })
 }
 
 /// A chat's subscription (key) disabled as its agent said it's used up (reset: when the limit resets): its agent
@@ -2293,4 +2326,85 @@ pub(crate) fn claude_account(
         });
     }
     Ok(Some(read))
+}
+
+/// agy's own sign-in for an Antigravity account (hostaccounts.py's _antigravity_sign_in): `agy acp --login` in a new
+/// account's isolated folder (or the account's own: id), never the CLI's own keychain sign-in. What it says is told as
+/// it comes (line); once it's done and a disposable session there says it's signed in, the account's kept.
+pub(crate) fn antigravity_sign_in(host: &Host, conn: u64, msg: &Value, tx: &Sender) -> Result<(), StoreError> {
+    let key = ("accounts", conn);
+    if host.lock().unwrap().setup.running.get(&key).is_some_and(Running::live) {
+        finish(host, tx, msg, json!({"error": "this connection runs a sign-in already"}));
+        return Ok(());
+    }
+    let profile = msg["id"].as_str().unwrap_or_default().to_owned();
+    let fresh = profile.is_empty();
+    let name = if fresh { store::check_name("antigravity", msg["name"].as_str())? } else { String::new() };
+    if let Some(dep) = crate::deps::missing("antigravity") {
+        return Err(StoreError::Os(std::io::Error::other(crate::deps::say(&dep, "programs.antigravity"))));
+    }
+    let directory = if fresh { store::make_folder("antigravity-")? } else { PathBuf::from(store::antigravity_home(&profile)?) };
+    let directory = fs::canonicalize(&directory).unwrap_or(directory).to_string_lossy().into_owned();
+    let exe = crate::antigravity::exe().unwrap_or_else(|| PathBuf::from("agy"));
+    let mut base: BTreeMap<String, String> = BTreeMap::new();
+    no_browser(&mut base);
+    let (args, mut env) = crate::antigravity::launch_spec(&exe, Some(&directory), &base, true);
+    env.remove("DISPLAY");
+    env.remove("WAYLAND_DISPLAY");
+    let mut cmd = Command::new(&args[0]);
+    cmd.args(&args[1..]).env_clear().envs(env);
+    let (mut child, out) = match spawn_merged(&mut cmd, true) {
+        Ok(started) => started,
+        Err(e) => {
+            if fresh {
+                let _ = fs::remove_dir_all(&directory);
+            }
+            return Err(StoreError::Os(e));
+        }
+    };
+    let done_flag = Arc::new(AtomicBool::new(false));
+    host.lock().unwrap().setup.running.insert(key, running(&mut child, &done_flag));
+    let (host, msg, tx) = (host.clone(), msg.clone(), tx.clone());
+    std::thread::spawn(move || {
+        let mut got = vec![];
+        lines(out, |line| {
+            let line = ESCAPES.replace_all(&line, "").trim().to_owned();
+            if !line.is_empty() {
+                got.push(line.clone());
+                let _ = tx.send(crate::server::reply(&msg, "accounts", json!({"what": "sign_in", "line": line})));
+            }
+        });
+        let rc = child.wait().map(returncode).unwrap_or(-1);
+        done_flag.store(true, Ordering::SeqCst);
+        let ok = rc == 0 && crate::providers::antigravity_probe_home(Path::new(&directory));
+        let mut who = profile.clone();
+        if ok && fresh {
+            match store::add("antigravity", Some(&name), &directory, None, None) {
+                Ok(id) => who = id,
+                Err(e) => {
+                    let _ = fs::remove_dir_all(&directory);
+                    return finish(&host, &tx, &msg, json!({"error": said(&e)}));
+                }
+            }
+        } else if !ok && fresh {
+            let _ = fs::remove_dir_all(&directory);
+        } else if ok {
+            forget_usage(&profile);
+            let dir = host.lock().unwrap().dir.clone();
+            forget_seen_limits(&dir, &profile);
+        }
+        if !ok {
+            let why = got
+                .iter()
+                .rev()
+                .find(|l| l.to_lowercase().starts_with("error"))
+                .cloned()
+                .unwrap_or_else(|| wording::say("subscriptions.antigravity_failed", &[]));
+            return finish(&host, &tx, &msg, json!({"error": why}));
+        }
+        crate::providers::antigravity_signed_in(&host, &who);
+        let shown = if name.is_empty() { store::account(&who).map_or(Value::Null, |a| a["name"].clone()) } else { json!(name) };
+        finish(&host, &tx, &msg, json!({"signed_in": true, "who": shown}));
+    });
+    Ok(())
 }

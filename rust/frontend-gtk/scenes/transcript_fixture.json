@@ -1,9 +1,49 @@
 {
-  "folders": {"proj": "projects/sessions-proj"},
+  "folders": {
+    "proj": "projects/sessions-proj"
+  },
   "chats": [
-    {"key": "tourcards", "folder": "proj", "title": "Broken settings file", "prompts": ["REPLAY cards"]},
-    {"key": "tourmore", "folder": "proj", "title": "Release checklist", "prompts": ["REPLAY more"]},
-    {"key": "askperm", "folder": "proj", "title": "Show the files", "prompts": ["show me the files"], "ask": true},
-    {"key": "askq", "folder": "proj", "title": "App categories", "prompts": ["QUESTION about categories"], "ask": true}
+    {
+      "key": "tourcards",
+      "folder": "proj",
+      "title": "Broken settings file",
+      "prompts": [
+        "REPLAY cards"
+      ]
+    },
+    {
+      "key": "tourmore",
+      "folder": "proj",
+      "title": "Release checklist",
+      "prompts": [
+        "REPLAY more"
+      ]
+    },
+    {
+      "key": "askperm",
+      "folder": "proj",
+      "title": "Show the files",
+      "prompts": [
+        "show me the files"
+      ],
+      "ask": true
+    },
+    {
+      "key": "askq",
+      "folder": "proj",
+      "title": "App categories",
+      "prompts": [
+        "QUESTION about categories"
+      ],
+      "ask": true
+    },
+    {
+      "key": "askuser",
+      "folder": "proj",
+      "title": "Release notes",
+      "prompts": [
+        "CHAT TOOL ask_user {\"title\": \"Ship the release notes?\", \"body\": \"# Ship the release notes?\\nThe notes for **2.4** are drafted from the merged pull requests:\\n\\n- The settings file is checked before it's read\\n- Exports keep their folder\\n- Search shows the newest first\\n\\nShip them as they are, or hold them for the next release?\", \"buttons\": [{\"label\": \"Ship them\", \"style\": \"primary\"}, {\"label\": \"Hold\", \"style\": \"red\"}], \"form\": [{\"name\": \"note\", \"label\": \"Note for the changelog\", \"type\": \"text\"}, {\"name\": \"tag\", \"label\": \"Tag\", \"type\": \"choice\", \"choices\": [\"stable\", \"beta\"], \"default\": \"stable\"}, {\"name\": \"announce\", \"label\": \"Announce it\", \"type\": \"bool\", \"default\": true}]}"
+      ]
+    }
   ]
 }

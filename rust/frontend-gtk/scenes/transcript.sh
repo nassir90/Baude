@@ -31,6 +31,7 @@ transcript_scenes() {
             shot transcript-more-end "$theme" "$mode" --session "$(tid tourmore)"
             shot transcript-ask "$theme" "$mode" --session "$(tid askperm)"
             shot transcript-question "$theme" "$mode" --session "$(tid askq)"
+            shot transcript-askuser "$theme" "$mode" --session "$(tid askuser)"
         done
     done
 }

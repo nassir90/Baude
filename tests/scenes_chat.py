@@ -1115,7 +1115,7 @@ def git_gh_prs():
         prs.append({"number": n, "title": f"Feature part {n}: carts and their totals across every currency we take",
                     "state": state, "isDraft": draft, "reviewDecision": review, "headRefName": "feature",
                     "url": f"https://github.com/acme/widgets/pull/{n}", "isCrossRepository": False})
-    return prs
+    return prs[::-1]  # (the latest first, as gh lists them: the branch's own, gh pr list --head's first)
 
 
 def git_gh():
@@ -1169,6 +1169,9 @@ def _(app):
     os.environ.update(BAUDE_GH=git_gh(), FAKE_GH_STATE=GIT_GH, FAKE_GH_SIGNED_IN="1")
     lookupgit.PULLS.forget()
     win = git_github(app, "git-pulls", True)
+    import gitview
+    latest = git_gh_prs()[0]  # (the branch's own, as the host's gh pr list --head says it)
+    gitview._gh_json = lambda *a, timeout=20: [{**latest, "state": "OPEN"}] if a[:2] == ("pr", "list") else None
     page = win.panel.git_page
     page.load(gh=True)
     T.wait_for(lambda: page.pulls_scroll.get_visible(), "the pull requests", 20)

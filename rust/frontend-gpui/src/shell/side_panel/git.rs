@@ -51,6 +51,8 @@ pub struct State {
     pulls: ScrollHandle,
     toasts: Vec<(String, Instant)>,
     scene: Option<Vec<String>>,
+    /// The panel's width, as last drawn.
+    width: f32,
     /// Authors' pictures, decoded once.
     pictures: std::collections::HashMap<String, Arc<gpui::Image>>,
 }
@@ -241,7 +243,9 @@ pub fn render(
         .git
         .toasts
         .retain(|(_, at)| at.elapsed() < Duration::from_secs(4));
+    let width = shell.side.frame.width.unwrap_or(super::PANEL_WIDTH);
     let state = &mut shell.side.git;
+    state.width = width;
     state.view.scroll = -f32::from(state.log.offset().y) as f64;
     let body = match state.view.shown {
         Shown::List => list_page(
@@ -761,12 +765,25 @@ fn list_page(
         }
         let repo_name = state.view.page.as_ref().and_then(|p| p.repo.clone());
         // (as tall as its rows, up to PULLS_SHOWN; with more, half the last of those shows)
-        let row_h = f32::from(window.line_height()) * 1. + 4.;
-        let tall = if pulls.len() <= core::PULLS_SHOWN {
-            None
-        } else {
-            Some(row_h * (core::PULLS_SHOWN as f32 - 0.5))
+        // (each row one line or two, as its title wraps in the text's width, about)
+        let line_h = f32::from(window.line_height());
+        let font = f32::from(window.text_style().font_size.to_pixels(window.rem_size()));
+        let width = (state.width - 16. - gutter - core::ROW_GAP - 10.).max(80.);
+        let row_h = |p: &Pull| {
+            let lines = if p.title.chars().count() as f32 * font * 0.5 > width {
+                2.
+            } else {
+                1.
+            };
+            lines * line_h + 4.
         };
+        let tall = (pulls.len() > core::PULLS_SHOWN).then(|| {
+            pulls[..core::PULLS_SHOWN - 1]
+                .iter()
+                .map(row_h)
+                .sum::<f32>()
+                + row_h(&pulls[core::PULLS_SHOWN - 1]) / 2.
+        });
         let mut list = column()
             .id("git-pulls")
             .track_scroll(&state.pulls)

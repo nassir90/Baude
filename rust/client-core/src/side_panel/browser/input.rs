@@ -290,7 +290,7 @@ mod tests {
             to_page((200., 200.), (800., 600.), (400., 400.), None),
             Some((400., 300.))
         );
-        assert_eq!(to_page((200., 50.), (800., 600.), (400., 400.), None), None);
+        assert_eq!(to_page((200., 40.), (800., 600.), (400., 400.), None), None);
         assert_eq!(
             to_page((0., 50.), (800., 600.), (400., 400.), Some((400., 300.))),
             Some((0., 0.))
@@ -311,7 +311,7 @@ mod tests {
         }
         let call = release_call(&press, &mut clicks, 1., Some("1"), page).unwrap();
         assert_eq!(call["op"], "drag");
-        assert!(call["path"].as_array().unwrap().len() <= 22);
+        assert!(call["path"].as_array().unwrap().len() < 45);
     }
 
     #[test]

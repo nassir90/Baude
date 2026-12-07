@@ -1,0 +1,223 @@
+"""Files and Signal: the chat's folder as a tree and as a gallery (schema/ui/Files.panel.json), and Signal's page, its
+header popover, its links in a reply and their popovers (Signal.panel.json, SignalMenu.menu.json,
+SignalLink.menu.json).
+
+The Python scenes pair with tests/scenes_chat.py's 37-signal and 38-signal-popover (a small repository whose reply
+names a file, a constant, a route, an env var, commits and a branch, things not there and a line since gone); the
+Rust apps get the same repository (its commits are the same: fixed dates) and the same reply, from the fake claude
+(FAKE_ANSWERS), and look its names up themselves. The Files scenes and Signal's off, menu and link-kinds states have
+Python windows built here.
+
+The Rust apps' --scene asks: files-open:PATH (the tree opened down to it), files-gallery[:PATH], signal-on (the chat's
+Activate Signal on), signal-links:off, signal-stale:NAME (a name marked stale once found, as the Python scene's
+mark_stale), signal-card:NAME (its card open), signal-pop:NAME (its link's popover open), signal-menu (the header's
+popover open), panel:WIDTH.
+"""
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+import time
+
+from side_panel_shots import PROJ, Scene, T  # noqa: F401
+from scenelib import SIDEBAR, H, opts
+
+FILES = os.path.join(T.TMP, "files-proj")
+REPO = os.path.join(T.TMP, "rust-ref-proj")
+KINDS = os.path.join(T.TMP, "rust-link-kinds")
+
+
+def _repo_reply():
+    """The 37-signal reply, with the repository's commits as test_baude's _git_repo makes them (the same each time:
+    its dates are fixed)."""
+    tmp = tempfile.mkdtemp(prefix="sig-hashes-")
+    try:
+        git, rewritten, _ = T._git_repo(tmp)
+        start = git("rev-parse", "--short", "HEAD~1")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    text = (f"The runner loop is in `loop.py:11`: `tick()` waits `STALE_AFTER` seconds, then calls "
+            f"`POST /v1/private/jobs/claim` with the key from `SVC_RUNNER_KEY`.\n\n"
+            f"- It started in `{start}` and moved to `feature/x`; the old `{rewritten[:9]}` was amended away.\n"
+            f"- The settings live in `settings.py:3`, and the compose file sets SVC_RUNNER_KEY for local runs.\n"
+            f"- Not here (yet): `SVC_PREVIEW_PORT` and `preview_routes.py`.\n\n"
+            f"The tick used to be at `loop.py:13`.")
+    return text, start
+
+
+REPLY, START = _repo_reply()
+LINK_KINDS = None  # (read from scenes_chat as the scenes run)
+
+
+def _answer(key, text):
+    """The fake claude's answer to a message with key in it (FAKE_ANSWERS: read by every claude the host starts)."""
+    answers = json.loads(os.environ.get("FAKE_ANSWERS") or "{}")
+    answers[key] = text
+    os.environ["FAKE_ANSWERS"] = json.dumps(answers)
+
+
+_answer("SIGNAL SCENE REPLY", REPLY)
+_answer("FILES SCENE", "The project's files are on the Files page.")
+
+
+def _link_kinds_reply():
+    import scenes_chat
+    return scenes_chat.LINK_KINDS_REPLY
+
+
+try:
+    _answer("SIGNAL LINK KINDS", _link_kinds_reply())
+except Exception:  # noqa: BLE001 (no GTK here: the Rust apps' scene only)
+    pass
+
+
+# ---------------------------------------------------------------------------------------------------------- Files --
+
+def _files_folder():
+    """A project: folders with files in them, pictures of several shapes, a file git ignores, a folder of pictures."""
+    from PIL import Image
+    shutil.rmtree(FILES, ignore_errors=True)
+    for rel, text in {"src/app/main.py": "print('hi')\n", "src/app/util.py": "x = 1\n", "src/lib/core.rs": "fn main() {}\n",
+                      "docs/guide.md": "# Guide\n", "README.md": "# Files\n", "notes.txt": "notes\n",
+                      ".gitignore": "build/\n*.log\n", "build/out.bin": "x", "debug.log": "log\n",
+                      "photos/trips/readme.txt": "trips\n"}.items():
+        os.makedirs(os.path.dirname(os.path.join(FILES, rel)) or FILES, exist_ok=True)
+        with open(os.path.join(FILES, rel), "w") as f:
+            f.write(text)
+    colours = [(214, 96, 77), (86, 156, 214), (106, 168, 79), (230, 180, 60), (150, 110, 200), (60, 170, 170)]
+    for i, (w, h) in enumerate([(400, 300), (300, 400), (500, 250), (300, 300), (420, 280), (260, 390)]):
+        img = Image.new("RGB", (w, h), colours[i])
+        for y in range(0, h, 20):
+            for x in range(0, w, 20):
+                if (x // 20 + y // 20) % 2:
+                    img.putpixel((x, y), (255, 255, 255))
+        img.save(os.path.join(FILES, "photos", f"shot-{i + 1}.png"))
+    img = Image.new("RGB", (320, 200), (90, 90, 140))
+    img.save(os.path.join(FILES, "logo.png"))
+    import subprocess
+    subprocess.run(["git", "-C", FILES, "init", "-q"], check=True)
+
+
+def _files_window(app, gallery=None, open_=()):
+    win = app.window(opts(cwd=FILES))
+    win.show_panel(True, "files")
+    win.panel.set_size_request(430, -1)
+    page = win.panel.files_page
+    page.set_root(FILES)
+    for rel in open_:
+        page.reveal(os.path.join(FILES, rel))
+    if gallery is not None:
+        page.show_gallery(True, os.path.join(FILES, gallery) if gallery else None, save=False)
+    T.pump(1.0)  # (thumbnails and git's ignores, made off the main loop)
+    return win
+
+
+def files_tree_py(app):
+    _files_folder()
+    return _files_window(app, open_=("src/app", "src/lib"))
+
+
+def files_tree(host):
+    _files_folder()
+    sid = host.start("FILES SCENE", cwd=FILES)
+    return {"session": sid, "scene": ["files-open:src/app", "files-open:src/lib", "panel:430"]}
+
+
+def files_gallery_py(app):
+    _files_folder()
+    return _files_window(app, gallery="photos")
+
+
+def files_gallery(host):
+    _files_folder()
+    sid = host.start("FILES SCENE", cwd=FILES)
+    return {"session": sid, "scene": ["files-gallery:photos", "panel:430"]}
+
+
+# --------------------------------------------------------------------------------------------------------- Signal --
+
+def signal_repo(host):
+    """37-signal's repository, a chat in it whose reply names its things, Signal on for it, loop.py:13 stale."""
+    shutil.rmtree(REPO, ignore_errors=True)
+    os.makedirs(REPO)
+    T._git_repo(REPO)
+    sid = host.start("SIGNAL SCENE REPLY", cwd=REPO)
+    return sid
+
+
+def signal_page(host):
+    sid = signal_repo(host)
+    return {"session": sid, "scene": ["signal-on", "signal-stale:loop.py:13", "panel:430"]}
+
+
+def signal_popover(host):
+    sid = signal_repo(host)
+    return {"session": sid, "scene": ["signal-on", "signal-stale:loop.py:13", "panel:430",
+                                      f"signal-card:{START}", "signal-pop:SVC_RUNNER_KEY"]}
+
+
+def signal_off_py(app):
+    win = app.window(opts(cwd=T.TMP))
+    win.show_panel(True, "refs")
+    win.panel.set_size_request(430, -1)
+    win.signal_show.set_active(False)
+    win.panel.signal_page.rebuild()
+    return win
+
+
+def signal_off(host):
+    sid = host.start("FILES SCENE", cwd=FILES if os.path.isdir(FILES) else PROJ)
+    return {"session": sid, "scene": ["signal-links:off", "panel:430"]}
+
+
+def signal_menu_py(app):
+    win = app.window(opts(cwd=T.TMP))
+    win.signal_btn.popup() if hasattr(win.signal_btn, "popup") else win.signal_btn.activate()
+    T.pump(0.4)
+    return win
+
+
+def signal_menu(host):
+    sid = host.start("FILES SCENE", cwd=PROJ)
+    return {"session": sid, "scene": ["signal-menu"]}
+
+
+def _kinds_glossary(folder):
+    """37b's names as a glossary the Rust apps read with Show links alone (the Python scene's StandInSignal, kept)."""
+    import scenes_chat
+    stand_in = scenes_chat.StandInSignal()
+    store = os.path.join(folder, ".baude")
+    os.makedirs(store, exist_ok=True)
+    import lookup
+    db = sqlite3.connect(os.path.join(store, "signal.db"))
+    db.executescript(lookup.REF_SCHEMA)
+    for r in stand_in.refs.values():
+        eid = db.execute("INSERT INTO entity (checkout, scope, kind, canonical, status, reason, data, updated_at) "
+                         "VALUES ('', '', ?, ?, ?, ?, ?, ?)", (r.kind, r.canonical, r.status, r.reason,
+                                                              json.dumps(r.data), time.time())).lastrowid
+        for loc in r.locations:
+            db.execute("INSERT INTO location (entity_id, role, path, line, note) VALUES (?, ?, ?, ?, ?)",
+                       (eid, loc["role"], loc["path"], loc.get("line"), loc.get("note") or ""))
+        db.execute("INSERT INTO alias (checkout, scope, surface, entity_id) VALUES ('', '', ?, ?)", (r.surface, eid))
+    db.commit()
+    db.close()
+
+
+def signal_link_kinds(host):
+    shutil.rmtree(KINDS, ignore_errors=True)
+    os.makedirs(KINDS)
+    _kinds_glossary(KINDS)
+    sid = host.start("SIGNAL LINK KINDS", cwd=KINDS)
+    return {"session": sid, "scene": []}
+
+
+SCENES = [
+    Scene("files-tree", "files", files_tree, py_build=files_tree_py),
+    Scene("files-gallery", "files", files_gallery, py_build=files_gallery_py),
+    Scene("signal-page", "refs", signal_page, python="37-signal", size=(1250 + SIDEBAR, H), settle=4),
+    Scene("signal-popover", "refs", signal_popover, python="38-signal-popover", size=(1250 + SIDEBAR, H), settle=4),
+    Scene("signal-off", "refs", signal_off, py_build=signal_off_py),
+    Scene("signal-menu", "refs", signal_menu, py_build=signal_menu_py),
+    Scene("signal-link-kinds", "refs", signal_link_kinds, python="37b-signal-link-kinds", settle=3),
+]

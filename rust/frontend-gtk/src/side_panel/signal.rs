@@ -107,8 +107,16 @@ pub fn window(shell: &Rc<Shell>) {
         match ask.as_str() {
             "signal-on" => set_signal(shell, Some(true), None, false),
             "signal-links:off" => set_signal(shell, None, Some(false), false),
+            "signal-menu" => {
+                let btn = shell.signal_btn.clone();
+                glib::timeout_add_local_once(Duration::from_millis(400), move || btn.popup());
+            }
             _ => {
-                if let Some(name) = ask.strip_prefix("signal-stale:") {
+                if let Some(name) = ask.strip_prefix("signal-pop:") {
+                    if !scene_popover(shell, name) {
+                        with(|w| w.queued.remove(&format!("\u{1}{ask}")));
+                    }
+                } else if let Some(name) = ask.strip_prefix("signal-stale:") {
                     let found = signal().is_some_and(|s| s.with(|st| st.refs.get(name).is_some_and(|r| r.found())));
                     if found {
                         signal().unwrap().mark_stale(name);
@@ -119,6 +127,39 @@ pub fn window(shell: &Rc<Shell>) {
             }
         }
     }
+}
+
+/// A name's link's popover opened, as a click on it would (the scenes' signal-pop): false till its link's drawn.
+fn scene_popover(shell: &Rc<Shell>, name: &str) -> bool {
+    let Some(signal) = signal() else { return false };
+    if signal.busy() || !signal.with(|s| s.refs.get(name).is_some_and(|r| r.status != "pending")) {
+        return false;
+    }
+    let want = format!("{}{}", links::SCHEME, links::href(name, "").trim_start_matches(links::SCHEME).trim_end_matches('#'));
+    let mut stack = vec![shell.chat.transcript.clone().upcast::<gtk::Widget>()];
+    while let Some(w) = stack.pop() {
+        if let Some(label) = w.downcast_ref::<gtk::Label>()
+            && label.label().contains(&want)
+            && label.is_mapped()
+        {
+            let text = label.text().to_string();
+            let Some(at) = text.find(name) else { return false };
+            let pos = label.layout().index_to_pos((at + name.len() / 2) as i32);
+            let (ox, oy) = label.layout_offsets();
+            let x = ox as f64 + pos.x() as f64 / gtk::pango::SCALE as f64;
+            let y = oy as f64 + (pos.y() + pos.height()) as f64 / gtk::pango::SCALE as f64;
+            with(|w| w.pointer = (x, y));
+            let (label, shell, name) = (label.clone(), shell.clone(), name.to_owned());
+            glib::timeout_add_local_once(Duration::from_millis(300), move || open_ref(&shell, &signal, &name, &label));
+            return true;
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            stack.push(c);
+        }
+    }
+    false
 }
 
 /// This chat's two switches (None: as they are), saved for the chat if save (set_signal): Signal made for its folder
@@ -206,6 +247,7 @@ fn watch(shell: &Rc<Shell>, signal: &Arc<Signal>) {
             sync_header(&shell);
             shell.panel.pages.signal.changed(&shell);
             refresh_popover();
+            window(&shell);
         }
     });
 }

@@ -52,3 +52,8 @@ fn copies() -> &'static HashMap<String, Vec<(String, String)>> {
 pub(crate) fn part_by_copy(entity: &str, key: &str) -> Option<String> {
     copies().get(key)?.iter().find(|(e, _)| e == entity).map(|(_, p)| p.clone())
 }
+
+/// The checkout the host runs from, once it's set.
+pub(crate) fn checkout() -> Option<&'static Path> {
+    CHECKOUT.get().map(PathBuf::as_path)
+}

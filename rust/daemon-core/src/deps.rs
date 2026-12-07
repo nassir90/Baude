@@ -307,7 +307,12 @@ pub(crate) fn info(key: &str) -> Value {
     out["present"] = json!(there);
     out["fix"] = fix.as_str().map_or(fix.clone(), |f| json!(filled(f)));
     if there {
-        let ready = d["ready"].as_str().unwrap_or("deps.installed");
+        // (Ollama answered, wanting a key: its probe says so, deps.running_key)
+        let ready = if n == Some(crate::providers::WANTS_KEY) {
+            "deps.running_key"
+        } else {
+            d["ready"].as_str().unwrap_or("deps.installed")
+        };
         out["ready"] = json!(wording::say(ready, &[("n", json!(n.unwrap_or(0)))]));
     }
     out

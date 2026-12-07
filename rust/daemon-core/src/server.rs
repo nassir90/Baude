@@ -228,9 +228,9 @@ impl Server {
             "version": constants::VERSION, "traces": true, "models": self.listed_models(), "host": self.host,
             "home": home(), "pid": std::process::id(), "checkout": self.checkout, "init": self.identity["init"],
             "commit": self.commit, "made": self.made, "heads": self.heads(),
-            "update": null, "restart": self.restart_state(), "providers": [], "mesh": mesh,
+            "update": null, "restart": self.restart_state(), "providers": crate::hostsetup::providers_here(self), "mesh": mesh,
             "notes": format!(":{}", crate::bot::docs_key(&self.dir, &self.sessions)), "edits": "", "front": crate::hostsetup::info(self).1, "health": self.health.state(),
-            "usage_alerts": [],
+            "usage_alerts": crate::usagealerts::state(self),
             "telemetry": crate::hostsetup::info(self).0,
             "tool_names": crate::toolnames::table(&self.identity["mcp_servers"]),
         });
@@ -259,6 +259,10 @@ impl Server {
                 "codex" | "antigravity" => m.clone(),
                 _ => json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])}),
             })
+            // (then this machine's providers' models: Apple's, MLX's, Ollama's, an endpoint's; providers.rs)
+            .chain(crate::providers::runnable().into_iter().map(|m| {
+                json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])})
+            }))
             .collect()
     }
 
@@ -410,12 +414,15 @@ impl Server {
     }
 
     fn blockers(&self) -> Vec<Value> {
-        self.sessions.values().filter_map(|session| {
+        let mut out: Vec<Value> = self.sessions.values().filter_map(|session| {
             let command = session.running_commands().into_iter().next()?;
             Some(json!({"kind":"chat","session":session.session_id(),
                 "name":text(&session.meta["bot"]["name"]).or_else(||text(&session.meta["title"])).unwrap_or_default(),
                 "what":command["what"]}))
-        }).collect()
+        }).collect();
+        // (each agent run here for a chat on another host: agentproxy.rs)
+        out.extend(crate::agentproxy::blockers(self));
+        out
     }
 
     pub fn halt(&mut self, restart: bool) {
@@ -884,7 +891,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         }
     }
     Mesh::start(&local);
-    crate::hostsetup::start(&local);
+    crate::hostsetup::start(&local, &options.socket);
     tokio::spawn(watch_health(local.clone()));
     let mut connections = tokio::task::JoinSet::new();
     let mut watch = interval(Duration::from_millis(500));
@@ -987,6 +994,7 @@ async fn watch_health(host: Host) {
         if server.health.apply(look) {
             server.info_dirty = true;
         }
+        crate::hostsetup::health_looked(&mut server);
     }
 }
 

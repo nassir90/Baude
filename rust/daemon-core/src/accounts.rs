@@ -597,7 +597,7 @@ fn forget_usage(key: &str) {
 }
 
 /// Each subscription's last read limits and when they were read.
-fn last_usage() -> BTreeMap<String, (f64, Vec<Limit>)> {
+pub(crate) fn last_usage() -> BTreeMap<String, (f64, Vec<Limit>)> {
     USAGE
         .lock()
         .unwrap()
@@ -885,7 +885,7 @@ fn forget_seen_limits(dir: &Path, key: &str) {
 }
 
 /// A subscription's limits as its chats' turns last said them, and when the latest was seen.
-fn seen_limits(dir: &Path, key: &str) -> Option<(Vec<Limit>, f64)> {
+pub(crate) fn seen_limits(dir: &Path, key: &str) -> Option<(Vec<Limit>, f64)> {
     let mine = seen_file(dir).get(key)?.as_object()?.clone();
     if mine.is_empty() {
         return None;

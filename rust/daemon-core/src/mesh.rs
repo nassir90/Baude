@@ -544,7 +544,7 @@ impl Mesh {
     pub fn publish(server: &mut Server) {
         let local = server.id().to_owned();
         let mut info = server.hello();
-        info["providers"] = json!([]);
+        info["providers"] = crate::hostsetup::providers_published(server);
         info["deciders"] = json!([]);
         info["commit"] = json!(server.commit);
         info["made"] = json!(server.made);

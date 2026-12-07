@@ -42,6 +42,9 @@ fn takes(op: &str) -> bool {
             | "catalogue"
             | "telemetry_set"
             | "telemetry_read"
+            | "agent"
+            | "infer"
+            | "usage_alert_dismiss"
     )
 }
 
@@ -53,6 +56,15 @@ pub(crate) fn handle(
     msg: &Value,
 ) -> Option<Option<Value>> {
     let op = msg["op"].as_str()?;
+    // (an agent run here for this connection's caller: what it says to its program)
+    if matches!(op, "in" | "close" | "kill" | "mcp" | "mcp_close") && crate::agentproxy::runs_on(server, conn) {
+        crate::agentproxy::take(server, conn, msg);
+        return Some(None);
+    }
+    // (a relay of an agent run's program: its line carried to the run's caller)
+    if op == "mcp_line" && crate::agentproxy::relay_line(server, conn, msg).is_some() {
+        return Some(None);
+    }
     if !takes(op) {
         return None;
     }
@@ -92,6 +104,19 @@ pub(crate) fn handle(
                 let got = crate::catalogue::answer(&msg["cwd"], crate::state::truthy(&msg["wait"]), &folders, kube, dbs);
                 Ok(reply(msg, "catalogue", Value::Object(got)))
             });
+            None
+        }
+        "usage_alert_dismiss" => {
+            // (a head's dismissed a usage alert: gone from every head's Warnings)
+            crate::usagealerts::dismiss(server, msg);
+            Some(reply(msg, "accepted", serde_json::json!({})))
+        }
+        "agent" => {
+            let socket = server.setup.socket.clone();
+            Some(crate::agentproxy::start(host, server, conn, &socket, msg))
+        }
+        "infer" => {
+            crate::infer::infer(tx, server.name().to_owned(), msg.clone());
             None
         }
         "telemetry" => {
@@ -154,11 +179,20 @@ pub(crate) struct Setup {
     pub limit_resets: std::collections::BTreeMap<String, f64>,
     /// Each chat's sign-in (ChatLogin), by session.
     pub chat_logins: std::collections::BTreeMap<String, crate::accounts::ChatLogin>,
+    /// Agents run here for chats on other hosts (agentproxy.rs).
+    pub agents: crate::agentproxy::Runs,
+    /// Its subscriptions near a limit (usagealerts.rs: Inbox's Warnings).
+    pub usage_alerts: crate::usagealerts::UsageAlerts,
+    /// The host's socket (what an agent's MCP relays connect to).
+    pub socket: std::path::PathBuf,
+    /// This machine's providers that run models, as last looked at (providers.local_providers: the mesh's local).
+    pub providers: Vec<Value>,
 }
 
 /// A connection gone: what it ran here with it.
 pub(crate) fn connection_gone(server: &mut Server, conn: u64) {
     crate::accounts::connection_gone(server, conn);
+    crate::agentproxy::connection_gone(server, conn);
 }
 
 /// The host's telemetry, made the first time it's asked.
@@ -170,17 +204,109 @@ pub(crate) fn telemetry(server: &mut Server) -> std::sync::Arc<crate::telemetry:
 }
 
 /// These modules started with the host: telemetry's sampling.
-pub(crate) fn start(host: &Host) {
+pub(crate) fn start(host: &Host, socket: &std::path::Path) {
     let telemetry = {
         let mut server = host.lock().unwrap();
         crate::uiindex::set_checkout(&server.checkout.clone());
+        server.setup.socket = socket.to_owned();
         telemetry(&mut server)
     };
     telemetry.start(host);
+    // (this machine's providers: looked at now, and again whenever what's found changes)
+    let weak = std::sync::Arc::downgrade(host);
+    crate::providers::on_change(move || {
+        if let Some(host) = weak.upgrade() {
+            refresh_providers(&host);
+        }
+    });
+    refresh_providers(host);
+}
+
+/// The host's health looked at: usage alerts worked out again with it (Python's health.watch).
+pub(crate) fn health_looked(server: &mut Server) {
+    crate::usagealerts::look(server);
+}
+
+/// This machine's providers looked at again, on a thread of its own: the mesh told, and heads, if they've changed.
+fn refresh_providers(host: &Host) {
+    let weak = std::sync::Arc::downgrade(host);
+    std::thread::Builder::new()
+        .name("providers-here".into())
+        .spawn(move || {
+            let found = crate::providers::local_providers();
+            let Some(host) = weak.upgrade() else { return };
+            let mut server = host.lock().unwrap();
+            let published = |ps: &[Value]| ps.iter().map(|p| published(p)).collect::<Vec<_>>();
+            if published(&found) != published(&server.setup.providers) {
+                server.setup.providers = found;
+                server.info_dirty = true;
+                crate::mesh::Mesh::publish(&mut server);
+            } else {
+                server.setup.providers = found;
+            }
+        })
+        .ok();
+}
+
+/// A provider as the mesh is told of it (mesh.py's published): what it is and its models, no address or key.
+pub(crate) fn published(p: &Value) -> Value {
+    let cut = |v: &Value, n: usize| -> Value { serde_json::json!(v.as_str().unwrap_or("").chars().take(n).collect::<String>()) };
+    let text = |v: &Value| baude_wire::py::py_str(v);
+    let models: Vec<Value> = p["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(200)
+        .filter(|m| m["value"].is_string())
+        .map(|m| {
+            let name = if crate::state::truthy(&m["displayName"]) { text(&m["displayName"]) } else { text(&m["value"]) };
+            let mut out = serde_json::json!({"value": cut(&m["value"], 200), "displayName": name.chars().take(200).collect::<String>()});
+            if m["id"].is_string() {
+                out["id"] = cut(&m["id"], 200);
+            }
+            for k in ["tools", "thinking"] {
+                if m[k].is_boolean() {
+                    out[k] = m[k].clone();
+                }
+            }
+            if m["window"].is_i64() || m["window"].is_u64() {
+                out["window"] = m["window"].clone();
+            }
+            if m["version"].is_string() {
+                out["version"] = cut(&m["version"], 32);
+            }
+            if m["digest"].is_string() {
+                out["digest"] = cut(&m["digest"], 80);
+            }
+            if let Some(input) = m["input"].as_array() {
+                out["input"] = input.iter().take(8).filter(|x| x.is_string()).map(|x| cut(x, 32)).collect();
+            }
+            out
+        })
+        .collect();
+    let kind = if crate::state::truthy(&p["kind"]) { text(&p["kind"]) } else { "openai".into() };
+    let name = if crate::state::truthy(&p["name"]) { text(&p["name"]) } else { text(&p["id"]) };
+    serde_json::json!({"id": p["id"], "kind": kind.chars().take(32).collect::<String>(),
+        "name": name.chars().take(64).collect::<String>(), "http": crate::state::truthy(&p["base_url"]), "models": models})
+}
+
+/// This machine's providers for its info (mesh.providers_here): as published, with their base_url.
+pub(crate) fn providers_here(server: &Server) -> Value {
+    server.setup.providers.iter().map(|p| {
+        let mut out = published(p);
+        out["base_url"] = p["base_url"].clone();
+        out
+    }).collect()
+}
+
+/// This machine's providers as the mesh is told of them.
+pub(crate) fn providers_published(server: &Server) -> Value {
+    server.setup.providers.iter().map(published).collect()
 }
 
 /// These modules stopped with the host: telemetry's errors and counts written.
 pub(crate) fn stop(host: &Host) {
+    crate::agentproxy::end_all(&mut host.lock().unwrap());
     let telemetry = host.lock().unwrap().setup.telemetry.clone();
     if let Some(t) = telemetry {
         t.stop();

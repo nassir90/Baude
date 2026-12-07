@@ -247,10 +247,16 @@ fn opened(msg: &Value, checkout: &Path, python: &str) -> Result<Value, Failed> {
         .create(true)
         .open(&log_path)
         .map_err(|e| Failed::Os(say(&e)))?;
-    let multiplex = checkout.join("multiplex.py");
-    let mut command = Command::new(python);
+    // (the Rust Multiplex; while the Python one's in the checkout, that one if there's no Rust one here)
+    let mut command = match crate::state::companion("multiplex") {
+        Some(exe) => Command::new(exe),
+        None => {
+            let mut c = Command::new(python);
+            c.arg(checkout.join("multiplex.py"));
+            c
+        }
+    };
     command
-        .arg(&multiplex)
         .arg("--empty")
         .current_dir(checkout)
         .stdin(Stdio::null())

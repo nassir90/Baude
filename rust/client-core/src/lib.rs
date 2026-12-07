@@ -24,9 +24,14 @@ pub mod dock;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod docs;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod emission;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod feedback;
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod fonts;
+pub mod glow;
 pub mod history;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host_ask;
@@ -34,6 +39,7 @@ pub mod host_filter;
 pub mod hosts;
 pub mod inbox;
 pub mod inboxask;
+pub mod lines;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod main_menu;
 #[cfg(not(target_arch = "wasm32"))]
@@ -64,7 +70,13 @@ pub mod telemetry_events;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod telemetry_page;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod terminal;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod themes;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod transcript_report;
 pub mod when;
 
 pub use baude_wire as wire;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod record;

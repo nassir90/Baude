@@ -401,9 +401,16 @@ impl Launch {
     fn start(&self, args: &[&str], log: &Path) -> io::Result<Child> {
         fs::create_dir_all(log.parent().unwrap())?;
         let log = fs::OpenOptions::new().append(true).create(true).open(log)?;
-        let mut command = Command::new(&self.python);
+        // (the Rust Emission; while the Python one's in the checkout, that one if there's no Rust one here)
+        let mut command = match crate::state::companion("emission") {
+            Some(exe) => Command::new(exe),
+            None => {
+                let mut c = Command::new(&self.python);
+                c.arg(self.checkout.join("emission.py"));
+                c
+            }
+        };
         command
-            .arg(self.checkout.join("emission.py"))
             .args(args)
             .current_dir(&self.checkout)
             .stdin(Stdio::null())

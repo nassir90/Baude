@@ -1109,3 +1109,26 @@ pub(crate) fn own_exe() -> PathBuf {
         None => exe,
     }
 }
+
+/// A companion app's Rust binary (emission, multiplex, record): BAUDE_<NAME>_BIN, else the one beside this program
+/// (a release's, or a build's target folder), else the one on PATH that isn't a Python launcher. None: none here.
+pub(crate) fn companion(name: &str) -> Option<PathBuf> {
+    let var = format!("BAUDE_{}_BIN", name.to_uppercase());
+    if let Some(p) = std::env::var_os(&var)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
+        return Some(p);
+    }
+    let beside = own_exe().parent().map(|d| d.join(name));
+    if let Some(p) = beside.filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    let on_path = which::which(name).ok()?;
+    // (a launcher of Python's ~/.local/bin commands runs a .py: not the Rust app)
+    let text = std::fs::read(&on_path).ok()?;
+    let script = String::from_utf8_lossy(&text[..text.len().min(4096)]).into_owned();
+    (!text.starts_with(b"#!") || !(script.contains(".py") || script.contains("python")))
+        .then_some(on_path)
+}

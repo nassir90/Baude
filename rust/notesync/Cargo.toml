@@ -1,0 +1,11 @@
+[package]
+name = "baude-notesync"
+description = "Notebooks changed from more than one place: merge3, and changes checked and applied (daemon and Record)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+similar = "3"

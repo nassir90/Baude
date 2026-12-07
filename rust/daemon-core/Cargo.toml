@@ -12,6 +12,7 @@ runtime = []
 baude-accounts.workspace = true
 baude-glossary.workspace = true
 baude-wire.workspace = true
+baude-notesync.workspace = true
 baude-pipe.workspace = true
 tokio.workspace = true
 jiff.workspace = true

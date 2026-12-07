@@ -1,33 +1,6 @@
 //! GTK 4 desktop application.
 
 #[cfg(feature = "gtk")]
-mod app;
-#[cfg(feature = "gtk")]
-mod chat;
-#[cfg(feature = "gtk")]
-mod dialogs;
-#[cfg(feature = "gtk")]
-mod docs_pane;
-#[cfg(feature = "gtk")]
-mod host_ask;
-#[cfg(feature = "gtk")]
-mod main_menu;
-#[cfg(feature = "gtk")]
-mod page_editor;
-#[cfg(feature = "gtk")]
-mod review_bar;
-#[cfg(feature = "gtk")]
-mod settings;
-#[cfg(feature = "gtk")]
-mod side_panel;
-#[cfg(feature = "gtk")]
-mod sidebar;
-#[cfg(feature = "gtk")]
-mod style;
-#[cfg(feature = "gtk")]
-mod widgets;
-
-#[cfg(feature = "gtk")]
 fn main() -> std::process::ExitCode {
     // (Signal's reader's tools: Claude Code starts this binary as their MCP server, relaying to the window's Signal)
     let args: Vec<String> = std::env::args().collect();
@@ -36,7 +9,7 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     use_packaged_gtk_data();
-    app::run()
+    frontend_gtk::run()
 }
 
 /// A macOS package carries GTK's data (GSettings schemas, icon themes) in Contents/Resources/share, which GTK doesn't

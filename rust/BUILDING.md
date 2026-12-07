@@ -129,6 +129,21 @@ gain code.
 
 [published theme index]: https://mpts.ie/apps/baude/themes.json
 
+## Record, Emission and Multiplex
+
+Each app is its own binary, drawn by gtk-rs, GPUI or both (`--frontend gtk|gpui` picks one when both are built):
+
+```sh
+cargo build -p record --features gtk,gpui
+cargo build -p multiplex --features gtk,gpui
+cargo build -p emission --features gtk     # Linux: one frontend per build
+cargo build -p emission --features gpui
+```
+
+On Linux Emission's GPUI frontend shows pages through wry, which is WebKitGTK on GTK 3, and GTK 4 won't start in a
+process that has GTK 3 in it, so its two frontends are built one at a time there. On macOS add `runtime-shaders` to
+the GPUI builds when Xcode's Metal compiler isn't installed.
+
 ## Switching a host to the Rust daemon, and back
 
 A host's host process is what `~/.local/bin/baude-headless` starts: ssh runs `baude-headless connect` there, and

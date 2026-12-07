@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "accounts",
+    "notesync",
     "testkit",
     "pipe",
     "baude-daemon",
@@ -15,6 +16,9 @@ members = [
     "glossary",
     "kube",
     "mcp",
+    "multiplex",
+    "record",
+    "emission",
     "providers",
     "scene",
     "telemetry",
@@ -33,6 +37,7 @@ publish = false
 [workspace.dependencies]
 baude-accounts = { path = "accounts" }
 baude-wire = { path = "baude-wire" }
+baude-notesync = { path = "notesync" }
 baude-pipe = { path = "pipe" }
 baude-tokens = { path = "baude-tokens" }
 client-core = { path = "client-core" }

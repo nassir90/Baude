@@ -15,6 +15,12 @@ case $app in
   *) echo "unknown app $app" >&2; exit 2 ;;
 esac
 stem="baude-$app-$version-$target"
+# (the companion apps built beside a desktop: put beside its binary, where Baude and the daemon look for them)
+companions=()
+for c in emission multiplex record; do
+  [ "$app" = daemon ] && [ "$c" = record ] && continue
+  [ -f "target/release/$c" ] && companions+=("target/release/$c")
+done
 dist=$PWD/dist stage=$PWD/target/stage/$stem
 rm -rf "$stage" && mkdir -p "$dist" "$stage"
 
@@ -22,16 +28,19 @@ case $target in
   *-apple-darwin)
     if [ -z "$product" ]; then
       cp "target/release/$crate" "$stage/"
+      for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$stage/"; done
       cp target/release/pi-claude "$stage/"  # (local models' chats, beside the daemon: models::pi_exe)
       tar -C "$(dirname "$stage")" -czf "$dist/$stem.tar.gz" "$stem"
     else
       cargo packager -p "$crate" --release --formats app --out-dir "$stage"
       bundle="$stage/$product.app"
       [ "$app" = gtk ] && "$here/macos-gtk-runtime.sh" "$bundle"
+      for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$bundle/Contents/MacOS/"; done
       ditto -c -k --keepParent "$bundle" "$dist/$stem.zip"
     fi ;;
   *-linux-*)
     cp "target/release/$crate" "$stage/"
+    for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$stage/"; done
     [ "$app" = daemon ] && cp target/release/pi-claude "$stage/"
     tar -C "$(dirname "$stage")" -czf "$dist/$stem.tar.gz" "$stem" ;;
   *-windows-*)

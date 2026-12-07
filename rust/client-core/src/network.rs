@@ -211,6 +211,26 @@ impl Network {
         }
     }
 
+    /// The settings, as the head has them (a head keeps them where it does: a file, a browser's storage), changed.
+    pub fn set_settings(&self, change: impl FnOnce(&mut crate::state::Settings)) {
+        let mut inner = self.shared.lock();
+        change(&mut inner.state.settings);
+        self.shared.changed(&mut inner);
+    }
+
+    /// What a host relayed of the MCP servers this head runs for its sessions since last asked (HostState's
+    /// relayed), taken: each frame is the head's to answer once.
+    pub fn relayed(&self, key: &str) -> Vec<Value> {
+        let mut inner = self.shared.lock();
+        inner
+            .state
+            .hosts
+            .remotes
+            .get_mut(key)
+            .map(|remote| std::mem::take(&mut remote.state.relayed))
+            .unwrap_or_default()
+    }
+
     /// The connection to a host, for requests.
     pub fn client(&self, key: &str) -> Option<Client> {
         self.read(|state| state.hosts.remotes.get(key)?.client.clone())

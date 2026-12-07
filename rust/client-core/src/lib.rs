@@ -36,8 +36,10 @@ pub mod inboxask;
 pub mod main_menu;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mesh_versions;
+pub mod meta;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod meta_settings;
+pub mod metaagent;
 pub mod models;
 pub mod network;
 #[cfg(not(target_arch = "wasm32"))]

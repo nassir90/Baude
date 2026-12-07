@@ -52,6 +52,9 @@ pub struct HostState {
     pub stopping: Option<Stopping>,
     pub update: Option<AppsUpdate>,
     pub turn_ended: BTreeMap<String, TurnEnded>,
+    /// What the host relayed of an MCP server the head runs for one of its sessions (start's app_tools):
+    /// mcp_open, mcp, mcp_late and mcp_close frames, in order, till the head takes them (Network::relayed).
+    pub relayed: Vec<Value>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -203,6 +206,7 @@ impl HostState {
                 self.task_runs
                     .insert((frame.session.clone(), frame.run.id.clone()), frame);
             }
+            Some("mcp_open" | "mcp" | "mcp_late" | "mcp_close") => self.relayed.push(packet),
             Some("stopping") => self.stopping = Some(serde_json::from_value(packet)?),
             Some("apps_update") => self.update = Some(serde_json::from_value(packet)?),
             Some("turn_ended") => {
@@ -332,6 +336,36 @@ impl Settings {
             .get("full_width")
             .and_then(Value::as_bool)
             .unwrap_or(false)
+    }
+
+    /// {session id: the group a chat's been put in, "" for none} (sessionlist.chat_groups).
+    pub fn chat_groups(&self) -> BTreeMap<String, String> {
+        self.0
+            .get("chat_groups")
+            .and_then(Value::as_object)
+            .map(|found| {
+                found
+                    .iter()
+                    .filter_map(|(id, group)| Some((id.clone(), group.as_str()?.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The groups made (New Group…), empty or not (sessionlist.made_groups).
+    pub fn made_groups(&self) -> Vec<String> {
+        self.0
+            .get("group_names")
+            .and_then(Value::as_array)
+            .map(|found| {
+                found
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Where the Python desktop keeps settings.json, which Baude and Record share.

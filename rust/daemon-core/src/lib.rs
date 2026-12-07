@@ -2,7 +2,6 @@
 
 mod access;
 mod accounts;
-mod fileuri;
 mod agent;
 mod agentproxy;
 mod agenttools;
@@ -22,6 +21,7 @@ mod docs;
 mod drafts;
 mod edits;
 mod emission;
+mod fileuri;
 mod fixes;
 mod forms;
 mod gitread;

@@ -406,7 +406,9 @@ impl Session {
         }
         TranscriptFinder::Agent {
             path: self.meta["path"].as_str().map(PathBuf::from),
-            cli_id: id(&self.meta["cli_id"]).unwrap_or(self.session_id()).to_owned(),
+            cli_id: id(&self.meta["cli_id"])
+                .unwrap_or(self.session_id())
+                .to_owned(),
         }
     }
 
@@ -414,9 +416,11 @@ impl Session {
     pub(crate) fn title(&self) -> Value {
         let prompt = tidy(self.meta["prompt"].as_str().unwrap_or_default(), 90);
         let info_title = self.scan.title();
-        json!(text(&self.meta["title"])
-            .or(info_title.as_deref())
-            .or_else(|| (!prompt.is_empty()).then_some(prompt.as_str())))
+        json!(
+            text(&self.meta["title"])
+                .or(info_title.as_deref())
+                .or_else(|| (!prompt.is_empty()).then_some(prompt.as_str()))
+        )
     }
 
     pub fn keeps_transcript(&self) -> bool {
@@ -722,7 +726,10 @@ pub(crate) fn bot_dir(dir: &Path, meta: &Value) -> PathBuf {
 /// A session's transcript to look for (Session.transcript_finder).
 pub(crate) enum TranscriptFinder {
     Kept(PathBuf),
-    Agent { path: Option<PathBuf>, cli_id: String },
+    Agent {
+        path: Option<PathBuf>,
+        cli_id: String,
+    },
 }
 
 impl TranscriptFinder {

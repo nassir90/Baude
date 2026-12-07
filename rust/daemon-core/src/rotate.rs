@@ -197,7 +197,11 @@ fn rotate(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
         took.push((name, at.elapsed().as_secs_f64()));
         at = Instant::now();
     };
-    can_rotate(session, anyway, crate::tasks::asking(server, session.session_id()))?;
+    can_rotate(
+        session,
+        anyway,
+        crate::tasks::asking(server, session.session_id()),
+    )?;
     if anyway {
         session.track.forget();
     }
@@ -416,7 +420,11 @@ fn rotate_to(
         )
         .into());
     }
-    can_rotate(session, false, crate::tasks::asking(server, session.session_id()))?;
+    can_rotate(
+        session,
+        false,
+        crate::tasks::asking(server, session.session_id()),
+    )?;
     let thread = if session.transcript(&server.dir).is_some() {
         Some(rotate(server, session, false)?)
     } else {

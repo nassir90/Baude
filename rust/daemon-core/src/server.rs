@@ -979,7 +979,10 @@ pub(crate) fn behind(checkout: &Path, commit: Option<&str>, newest: Option<&str>
     }
     let key = (commit.to_owned(), newest.to_owned());
     let mut counts = COUNTS.lock().unwrap();
-    let due = counts.retry.get(&key).is_some_and(|at| Instant::now() >= *at);
+    let due = counts
+        .retry
+        .get(&key)
+        .is_some_and(|at| Instant::now() >= *at);
     if !counts.counted.contains_key(&key) || due {
         counts.retry.remove(&key);
         counts.counted.insert(key.clone(), None);
@@ -1029,7 +1032,12 @@ async fn count_behind(mut asked: mpsc::UnboundedReceiver<(PathBuf, String, Strin
         let mut n = git_in(&checkout, &count, Duration::from_secs(10)).await;
         if n.is_none() && fetched.is_none_or(|at| at.elapsed() >= FETCH_S) {
             fetched = Some(Instant::now());
-            git_in(&checkout, &["fetch", "-q", "origin"], Duration::from_secs(120)).await;
+            git_in(
+                &checkout,
+                &["fetch", "-q", "origin"],
+                Duration::from_secs(120),
+            )
+            .await;
             n = git_in(&checkout, &count, Duration::from_secs(10)).await;
         }
         let key = (commit, newest);

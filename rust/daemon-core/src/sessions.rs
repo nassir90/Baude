@@ -608,7 +608,10 @@ pub(crate) fn docs_off_lock(
     work: impl FnOnce() -> Value + Send + 'static,
     after: impl FnOnce(&mut Server, &Value) + Send + 'static,
 ) -> Option<Value> {
-    let (Some(tx), Some(host)) = (server.connections.get(&conn).map(|c| c.tx.clone()), crate::tasks::host_of(server)) else {
+    let (Some(tx), Some(host)) = (
+        server.connections.get(&conn).map(|c| c.tx.clone()),
+        crate::tasks::host_of(server),
+    ) else {
         return Some(crate::docs::one_at_a_time(work));
     };
     tokio::task::spawn_blocking(move || {
@@ -1326,8 +1329,9 @@ fn read_file(server: &Server, conn: u64, msg: &Value) -> Option<Value> {
                 json!({"path":path,"size":size,"offset":offset,"truncated":offset.saturating_add(bytes.len() as u64)<size,"data":STANDARD.encode(bytes)}),
             )
         };
-        let fields = read()
-            .unwrap_or_else(|e| json!({"path":path,"error":e.to_string().split(" (os error ").next()}));
+        let fields = read().unwrap_or_else(
+            |e| json!({"path":path,"error":e.to_string().split(" (os error ").next()}),
+        );
         reply(&msg, "file", fields)
     };
     let (Some(tx), Some(_)) = (
@@ -1965,7 +1969,11 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     };
                     crate::tasks::chat_over(server, &mut session, &msg["result"], over);
                     let followed = std::mem::take(&mut session.sent_at_turn)
-                        || server.setup.kept.get(&sid).is_some_and(|k| !k.told.is_empty());
+                        || server
+                            .setup
+                            .kept
+                            .get(&sid)
+                            .is_some_and(|k| !k.told.is_empty());
                     crate::bot::child_finished(server, &mut session, followed);
                     let held = std::mem::take(&mut session.queue_held);
                     session.queue_left = held && queued(&session);

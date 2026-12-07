@@ -264,14 +264,22 @@ fn export(
 impl Shared {
     /// The pages kept, and where; what to write out of them as skills (written_out, after the host's lock's let go
     /// of: files written).
-    fn keep(&mut self, dir: &Path, pages: BTreeMap<String, String>, found: Option<String>) -> Exported {
+    fn keep(
+        &mut self,
+        dir: &Path,
+        pages: BTreeMap<String, String>,
+        found: Option<String>,
+    ) -> Exported {
         self.misses = 0;
         if found.is_some() {
             self.none_anywhere = false;
         }
         self.pages = pages;
         self.where_ = found;
-        Exported { skills: skills(&self.pages), manifest: dir.join("shared-skills.json") }
+        Exported {
+            skills: skills(&self.pages),
+            manifest: dir.join("shared-skills.json"),
+        }
     }
 
     /// When to read again sooner than REFRESH: AGAIN_S, then twice as long each time in a row it reaches too
@@ -297,7 +305,10 @@ struct Exported {
 
 /// The skills written out, on a blocking thread (the host's lock not held: files written).
 async fn written_out(exported: Exported) {
-    let _ = tokio::task::spawn_blocking(move || export(&exported.skills, &targets(), &exported.manifest)).await;
+    let _ = tokio::task::spawn_blocking(move || {
+        export(&exported.skills, &targets(), &exported.manifest)
+    })
+    .await;
 }
 
 /// Is this host's own the Shared notebook to show and write in: it keeps it, or it's sure none has pages.
@@ -356,7 +367,12 @@ async fn find(host: &Host) -> (Option<String>, bool) {
         (server.dir.clone(), server.id().to_owned())
     };
     // (this host's own pages looked at off the host's lock)
-    if tokio::task::spawn_blocking(move || has_pages(&local_list(&dir), &local_read(&dir, "Home.md"))).await.unwrap_or(false) {
+    if tokio::task::spawn_blocking(move || {
+        has_pages(&local_list(&dir), &local_read(&dir, "Home.md"))
+    })
+    .await
+    .unwrap_or(false)
+    {
         return (Some(me), true);
     }
     let (me, members, sure) = {
@@ -411,7 +427,9 @@ async fn listed(host: &Host, at: &str) -> Option<Vec<String>> {
     };
     if let Some(dir) = here {
         // (its pages listed off the host's lock)
-        return tokio::task::spawn_blocking(move || local_list(&dir)).await.ok();
+        return tokio::task::spawn_blocking(move || local_list(&dir))
+            .await
+            .ok();
     }
     let asked = [json!({"op": "bot_docs", "session": SESSION, "action": "list"})];
     let got = Mesh::ask_all(host, at, &asked, Duration::from_secs(10))
@@ -486,9 +504,14 @@ async fn refresh(host: &Host) -> Option<Duration> {
         // (its own pages read off the host's lock)
         let docs = folder(&host.lock().unwrap().dir);
         let asked = paths.clone();
-        tokio::task::spawn_blocking(move || asked.iter().map(|p| (p.clone(), docs::local_read(&docs, p))).collect())
-            .await
-            .unwrap_or_default()
+        tokio::task::spawn_blocking(move || {
+            asked
+                .iter()
+                .map(|p| (p.clone(), docs::local_read(&docs, p)))
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
     } else {
         let asked: Vec<Value> = paths
             .iter()
@@ -567,7 +590,11 @@ pub(crate) fn op(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
             server,
             conn,
             move || match docs::bot_docs(&dir, &meta, &request) {
-                Ok(fields) => reply(&request, "bot_docs", crate::sessions::keyed_session(SESSION, fields)),
+                Ok(fields) => reply(
+                    &request,
+                    "bot_docs",
+                    crate::sessions::keyed_session(SESSION, fields),
+                ),
                 Err(issue) => error(&request, issue),
             },
             move |server, answer| {

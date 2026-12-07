@@ -729,7 +729,10 @@ fn read_bot_notebooks(books: BotBooks) -> Vec<Value> {
 
 /// Record's changes to Bots' docs (ids bot:<session>): each page written, or deleted (None). The ids done; whether the
 /// Shared notebook's changed. Given each Bot's meta (taken under the host's lock); run off it, one at a time.
-fn write_bot_notebooks(dir: &std::path::Path, changes: &[(Value, Value)]) -> Result<(Vec<Value>, bool), String> {
+fn write_bot_notebooks(
+    dir: &std::path::Path,
+    changes: &[(Value, Value)],
+) -> Result<(Vec<Value>, bool), String> {
     let mut done = Vec::new();
     let mut shared = false;
     for (c, meta) in changes {
@@ -818,9 +821,11 @@ async fn run(host: &Host, msg: Value) -> (&'static str, Value) {
                     .collect();
                 (server.dir.clone(), metas)
             };
-            let wrote = tokio::task::spawn_blocking(move || crate::docs::one_at_a_time(|| write_bot_notebooks(&dir, &metas)))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
+            let wrote = tokio::task::spawn_blocking(move || {
+                crate::docs::one_at_a_time(|| write_bot_notebooks(&dir, &metas))
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
             match wrote {
                 Ok((more, shared)) => {
                     if shared {
@@ -846,9 +851,11 @@ async fn run(host: &Host, msg: Value) -> (&'static str, Value) {
         .unwrap_or(Value::Null);
     if out.get("error").is_none() {
         let wanted = bot_books(&host.lock().unwrap());
-        let books = tokio::task::spawn_blocking(move || crate::docs::one_at_a_time(|| read_bot_notebooks(wanted)))
-            .await
-            .unwrap_or_default();
+        let books = tokio::task::spawn_blocking(move || {
+            crate::docs::one_at_a_time(|| read_bot_notebooks(wanted))
+        })
+        .await
+        .unwrap_or_default();
         let mut sent = out["notebooks"].as_array().cloned().unwrap_or_default();
         sent.extend(
             books

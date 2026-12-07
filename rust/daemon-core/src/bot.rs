@@ -611,7 +611,10 @@ pub(crate) fn archive_children(server: &mut Server) {
         let has_due = !s.meta["bot_child_archive_at"].is_null();
         if working {
             if has_due {
-                s.meta.as_object_mut().unwrap().shift_remove("bot_child_archive_at");
+                s.meta
+                    .as_object_mut()
+                    .unwrap()
+                    .shift_remove("bot_child_archive_at");
                 s.meta["bot_child_done"] = json!(true);
                 let _ = s.save(&dir);
                 server.dirty = true;
@@ -622,7 +625,10 @@ pub(crate) fn archive_children(server: &mut Server) {
             server.dirty = true;
         } else if due.is_some_and(|due| due <= now) {
             s.meta["archived"] = json!(true);
-            s.meta.as_object_mut().unwrap().shift_remove("bot_child_archive_at");
+            s.meta
+                .as_object_mut()
+                .unwrap()
+                .shift_remove("bot_child_archive_at");
             if let Some(proc) = &mut s.process {
                 proc.stop(false, false);
             }

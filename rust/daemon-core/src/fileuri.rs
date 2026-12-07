@@ -12,8 +12,10 @@ use fancy_regex::Regex;
 use serde_json::Value;
 
 static SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^[a-z][a-z0-9+.-]*:").unwrap());
-static NAME_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^[a-z][a-z0-9+.-]*:\d+(?::\d+)?$").unwrap());
-static PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^file://(?:localhost)?(?=/)").unwrap());
+static NAME_LINE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^[a-z][a-z0-9+.-]*:\d+(?::\d+)?$").unwrap());
+static PREFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^file://(?:localhost)?(?=/)").unwrap());
 static TARGET: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?$").unwrap());
 static MD_LINK: LazyLock<Regex> =
@@ -172,12 +174,27 @@ mod tests {
     fn links_read_as_python_reads_them() {
         let cwd = Some("/w");
         let got = |t: &str| -> Vec<String> {
-            linked_paths(t, cwd).into_iter().map(|p| p.display().to_string()).collect()
+            linked_paths(t, cwd)
+                .into_iter()
+                .map(|p| p.display().to_string())
+                .collect()
         };
-        assert_eq!(got("see [it](file:///a/b%20c.txt#L3)"), ["/a/b c.txt", "/a/b%20c.txt", "/w/20c.txt"]);
-        assert_eq!(got("wrote `out/report.pdf` and ./x/../y.md:12"), ["/w/out/report.pdf", "/w/y.md"]);
-        assert_eq!(got("https://example.com/a.html and mailto:x@y.z"), Vec::<String>::new());
-        assert_eq!(got("file://localhost/tmp/z.log, then /etc/hosts"), ["/etc/hosts", "/tmp/z.log"]);
+        assert_eq!(
+            got("see [it](file:///a/b%20c.txt#L3)"),
+            ["/a/b c.txt", "/a/b%20c.txt", "/w/20c.txt"]
+        );
+        assert_eq!(
+            got("wrote `out/report.pdf` and ./x/../y.md:12"),
+            ["/w/out/report.pdf", "/w/y.md"]
+        );
+        assert_eq!(
+            got("https://example.com/a.html and mailto:x@y.z"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            got("file://localhost/tmp/z.log, then /etc/hosts"),
+            ["/etc/hosts", "/tmp/z.log"]
+        );
         assert_eq!(split("notes.md:12"), Some(("notes.md".into(), Some(12))));
         assert!(is_web("https://x"));
         assert!(!is_web("name:12"));

@@ -146,7 +146,12 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option
             let bot = text(&s.meta["bot"]["name"])
                 .filter(|b| !b.is_empty())
                 .map(str::to_owned);
-            (s.session_id().to_owned(), s.title(), bot, s.transcript_finder(&server.dir))
+            (
+                s.session_id().to_owned(),
+                s.title(),
+                bot,
+                s.transcript_finder(&server.dir),
+            )
         })
         .collect();
     let since = msg["since"].as_f64().filter(|s| *s != 0.0);

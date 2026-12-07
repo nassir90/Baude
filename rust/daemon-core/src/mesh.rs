@@ -24,7 +24,6 @@ use tokio::{
 };
 
 use crate::{
-    wording::say,
     server::{
         Host, Origin, PING, Sender, Server, behind, error, mesh_commit, reply, send, serve_channel,
     },
@@ -32,6 +31,7 @@ use crate::{
         id, new_id, now, output, own_dir, own_socket, read_json, runtime_dir, shorten, text,
         timestamp, uid, write_json, write_strict,
     },
+    wording::say,
 };
 
 const OPEN: Duration = Duration::from_secs(constants::OPEN_S as u64);
@@ -996,15 +996,7 @@ impl Mesh {
             server.mesh.unlinked.remove(peer["id"].as_str().unwrap());
             let _ = server.mesh.save(&dir);
         }
-        Self::run_link(
-            host.clone(),
-            input,
-            write,
-            theirs,
-            Some(token),
-            direct,
-        )
-        .await;
+        Self::run_link(host.clone(), input, write, theirs, Some(token), direct).await;
         Err(format!(
             "the link to {} dropped",
             peer["name"].as_str().unwrap_or_default()
@@ -1757,7 +1749,10 @@ fn telling(failed: &[(Value, String, bool)]) -> Option<String> {
     if failed.is_empty() {
         return None;
     }
-    if failed.iter().all(|(_, e, reached)| unresolved(e) && !reached) {
+    if failed
+        .iter()
+        .all(|(_, e, reached)| unresolved(e) && !reached)
+    {
         let names: Vec<String> = failed.iter().map(|(w, _, _)| said_where(w)).collect();
         return Some(say(
             "host_status.none_resolved",
@@ -1773,13 +1768,19 @@ fn telling(failed: &[(Value, String, bool)]) -> Option<String> {
     }
     let said = said_where(place);
     if error.to_lowercase().contains("port 22: connection refused") {
-        return Some(say("host_status.remote_login_off", &[("where", json!(said))]));
+        return Some(say(
+            "host_status.remote_login_off",
+            &[("where", json!(said))],
+        ));
     }
     Some(say(
         "host_status.failed_at",
         &[
             ("where", json!(said)),
-            ("why", json!(SSH_SAID.replace(error.trim(), "").into_owned())),
+            (
+                "why",
+                json!(SSH_SAID.replace(error.trim(), "").into_owned()),
+            ),
         ],
     ))
 }
@@ -1907,31 +1908,56 @@ mod telling_tests {
     fn said_as_python_says_it() {
         let ssh = |d: &str| json!({"via": "ssh", "dest": d});
         let t = |f: &[(&str, &str, bool)]| {
-            telling(&f.iter().map(|(d, e, r)| (ssh(d), e.to_string(), *r)).collect::<Vec<_>>()).unwrap()
+            telling(
+                &f.iter()
+                    .map(|(d, e, r)| (ssh(d), e.to_string(), *r))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap()
         };
         assert_eq!(
             t(&[
-                ("a.local", "ssh: Could not resolve hostname a.local: nodename nor servname provided", false),
-                ("u@b", "ssh: connect to host b port 22: Connection refused", false)
+                (
+                    "a.local",
+                    "ssh: Could not resolve hostname a.local: nodename nor servname provided",
+                    false
+                ),
+                (
+                    "u@b",
+                    "ssh: connect to host b port 22: Connection refused",
+                    false
+                )
             ]),
             "u@b: ssh was refused (on a Mac, Remote Login is off: System Settings → General → Sharing)"
         );
         assert_eq!(
             t(&[
-                ("a.local", "ssh: Could not resolve hostname a.local: x", false),
+                (
+                    "a.local",
+                    "ssh: Could not resolve hostname a.local: x",
+                    false
+                ),
                 ("c", "ssh: Could not resolve hostname c: x", false)
             ]),
             "none of its names resolved (a.local, c)"
         );
         assert_eq!(
             t(&[
-                ("a", "ssh: connect to host a port 22: Operation timed out", false),
+                (
+                    "a",
+                    "ssh: connect to host a port 22: Operation timed out",
+                    false
+                ),
                 ("b", "refused: not a member", true)
             ]),
             "refused: not a member"
         );
         assert_eq!(
-            t(&[("a", "ssh: connect to host a port 22: Operation timed out", false)]),
+            t(&[(
+                "a",
+                "ssh: connect to host a port 22: Operation timed out",
+                false
+            )]),
             "a: Operation timed out"
         );
     }

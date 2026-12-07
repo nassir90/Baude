@@ -1,0 +1,198 @@
+[
+ {
+  "name": "autofix",
+  "description": "Auto-fix for this chat's pull request (the open one of the branch checked out in this chat's folder): on, this chat's host reads it every five minutes and sends you a message from Auto-fix when a check fails, it conflicts with its base, or someone comments on it or reviews it, between your turns; it goes off by itself once the pull request is merged or closed. on: true to turn it on, false to turn it off, left out to say whether it's on. Answers with the pull request it follows (null: it's off).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "on": {
+     "type": "boolean",
+     "description": "On or off; left out: as it is"
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "ask_user",
+  "description": "Ask the person something in their Inbox: a title, a Markdown body (tables, pictures you made between paragraphs and in table cells), buttons (in styles or with pictures) and an optional form. It shows on all their devices. By default end your turn: their answer comes as your next turn, a <baude-inbox ask=… title=…> block with <pressed> (the button) and a <field> per form value, or <wrote> (their own words, which answer it as a button would). Use wait_s only for a quick ask: it waits here instead, and the answer isn't also sent as a message. Answers with the ask's id. Ask only what's theirs to decide, never what you could do yourself (a command, a deploy, a check), and never make it sound small (\"just one\", \"quick\"). Don't add a button or field for their own words: the Inbox's reply box covers it. For a plain question in conversation, just reply in the chat.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "title": {
+     "type": "string",
+     "description": "What it's called in the Inbox's list, and over it as it's opened (its body's first line, if none): a subject line in plain words saying what's asked or decided (\"Approve the Android release\"), never only numbers, ids or terms; a number, id or term goes with the words that say what it is (\"Merge PR #776: Inbox delivery\", not \"#776\")"
+    },
+    "body": {
+     "type": "string",
+     "description": "What it says, in Markdown, as a message is written: headings, bold, lists, tables, code, and links ([its PR](https://…), a bare address), which open where they lead: link what it's about rather than describe where to find it. ![alt](name) on a line of its own, or alone in a table's cell, shows one of its pictures there, by its name"
+    },
+    "buttons": {
+     "type": "array",
+     "description": "What the person may press, one at least: each a label, or {label, style?: primary|secondary|blue|teal|green|yellow|orange|red|pink|purple|slate, picture?: a picture's name, shown over its label}",
+     "items": {
+      "type": [
+       "object",
+       "string"
+      ]
+     }
+    },
+    "form": {
+     "type": "array",
+     "description": "Fields for the person to fill, their values sent with the button pressed, drawn above the buttons: each {name, type: text|number|bool|choice, label?, choices? (a choice's), default?, required?}. Only for input the decision needs (checks to tick, a value to give): never a free-text field for notes, advice, \"how\" or \"anything else\": the buttons are the decision, and their own words go in the Inbox's reply box (a text field beside buttons makes the ask incoherent)",
+     "items": {
+      "type": "object"
+     }
+    },
+    "pictures": {
+     "type": "array",
+     "description": "Its pictures, for the body and buttons to show by name: each {name, path} (a picture file on this chat's host: one you made, say; relative to this chat's folder) or {name, data} (its bytes, base64). PNG, JPEG, GIF or WebP (3.75 MB each), or MP4 (20 MB each)",
+     "items": {
+      "type": "object"
+     }
+    },
+    "wait_s": {
+     "type": "integer",
+     "description": "Seconds to wait for the answer (600 at most; 0 or left out: not at all)"
+    }
+   },
+   "required": [
+    "body",
+    "buttons"
+   ]
+  }
+ },
+ {
+  "name": "revise_ask",
+  "description": "Put a new version of one of this chat's asks (ask_user's). Fields left out stay as they were. The person sees it at once, with earlier versions under History. One already answered opens again; if its answer hadn't reached you yet, it's given to you as answered.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "ask": {
+     "type": "string",
+     "description": "The ask's id (ask_user gave it)"
+    },
+    "title": {
+     "type": "string",
+     "description": "As in ask_user. Left out: unchanged"
+    },
+    "body": {
+     "type": "string",
+     "description": "As in ask_user. Left out: unchanged"
+    },
+    "buttons": {
+     "type": "array",
+     "items": {
+      "type": [
+       "object",
+       "string"
+      ]
+     },
+     "description": "As in ask_user. Left out: unchanged"
+    },
+    "form": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     },
+     "description": "As in ask_user. Left out: unchanged"
+    },
+    "pictures": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     },
+     "description": "As in ask_user. Given: they replace all of them"
+    }
+   },
+   "required": [
+    "ask"
+   ]
+  }
+ },
+ {
+  "name": "reply_ask",
+  "description": "Answer, in one of this chat's asks' thread, what the person wrote under it, when they asked something (a clarification) and the proposal itself stays as it is: short text, no pictures, buttons or forms. The ask then waits on their press again. When their words change what's proposed, revise_ask instead. Only ever in reply to their words: never to start a thread.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "ask": {
+     "type": "string",
+     "description": "The ask's id (ask_user gave it)"
+    },
+    "text": {
+     "type": "string",
+     "description": "Your reply, in Markdown: short"
+    }
+   },
+   "required": [
+    "ask",
+    "text"
+   ]
+  }
+ },
+ {
+  "name": "withdraw_ask",
+  "description": "Take back one of this chat's asks that's still waiting: it leaves the person's Inbox.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "ask": {
+     "type": "string",
+     "description": "The ask's id (ask_user gave it)"
+    }
+   },
+   "required": [
+    "ask"
+   ]
+  }
+ },
+ {
+  "name": "read_ask",
+  "description": "One of this chat's asks as it is: its status (waiting, answered, withdrawn, stopped), its answer (the button pressed, its label, the form's values, by whom if not the person), how many versions it has. wait_s waits for an answer first (its answer then isn't sent you as a message as well).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "ask": {
+     "type": "string",
+     "description": "The ask's id (ask_user gave it)"
+    },
+    "wait_s": {
+     "type": "integer",
+     "description": "Seconds to wait for the answer (600 at most; 0 or left out: not at all)"
+    }
+   },
+   "required": [
+    "ask"
+   ]
+  }
+ },
+ {
+  "name": "shared_docs",
+  "description": "The Shared docs: what every agent on every host is told of, a notebook the person keeps. list: its pages; read: one page (its path, as list gives it); write: a page's new text, proposed to the person, who accepts or rejects it.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "action": {
+     "type": "string",
+     "enum": [
+      "list",
+      "read",
+      "write"
+     ]
+    },
+    "path": {
+     "type": "string",
+     "description": "A page's path, as list gives it (read's, write's)"
+    },
+    "text": {
+     "type": "string",
+     "description": "The page's new text (write's)"
+    }
+   },
+   "required": [
+    "action"
+   ]
+  }
+ }
+]

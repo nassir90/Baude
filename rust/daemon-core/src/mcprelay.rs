@@ -1,7 +1,5 @@
 //! An agent run here's MCP servers, relayed to its caller (serverrun's mcp_relay, mcp, mcp_close and mcp_line, with
-//! baudelib/agentproxy.py's Run). Agent runs (the agent op) come with the providers' port; till then no run is here,
-//! so mcp_relay is "no such agent here" and the lines of a connection that relays nothing fall through, as Python's
-//! do, to "no session None".
+//! baudelib/agentproxy.py's Run): the runs themselves are agentproxy.rs's.
 
 use serde_json::{Value, json};
 

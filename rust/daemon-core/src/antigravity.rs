@@ -400,6 +400,7 @@ pub(crate) struct Start {
     pub profile: String,
     pub home: Option<String>,
     pub servers: Vec<Value>,
+    pub allowed_tools: Vec<String>,
 }
 
 enum Then {
@@ -411,12 +412,30 @@ enum Then {
     Prompt(Option<Value>), // (a turn's session/prompt; Some: a steer, kept for a turn of its own if refused)
 }
 
+/// agent_tools's {name: {command, args, env}} as ACP's McpServerStdio list.
+pub(crate) fn mcp_servers(servers: &Value) -> Vec<Value> {
+    let Some(servers) = servers.as_object() else { return vec![] };
+    servers
+        .iter()
+        .filter(|(_, entry)| entry.is_object() && truthy(&entry["command"]))
+        .map(|(name, entry)| {
+            let env: Vec<Value> = entry["env"]
+                .as_object()
+                .map(|env| env.iter().map(|(k, v)| json!({"name": k, "value": baude_wire::py::py_str(v)})).collect())
+                .unwrap_or_default();
+            let args = entry["args"].as_array().cloned().unwrap_or_default();
+            json!({"name": name, "command": entry["command"], "args": args, "env": env})
+        })
+        .collect()
+}
+
 pub(crate) struct AgyWire {
     cwd: String,
     model: String,
     mode: String,
     profile: String,
     servers: Vec<Value>,
+    allowed_tools: std::collections::HashSet<String>,
     instructions: Option<String>,
     resume: Option<String>,
     ids: u64,
@@ -460,6 +479,7 @@ fn wire(start: Start, home: Option<&str>) -> AgyWire {
         mode: start.mode,
         profile: start.profile,
         servers: start.servers,
+        allowed_tools: start.allowed_tools.into_iter().collect(),
         instructions: start.instructions,
         resume: start.resume,
         ids: 0,
@@ -501,6 +521,15 @@ fn new_id() -> String {
 }
 
 impl AgyWire {
+    /// A tool a chat's own allowed tools name (its title, or its name as normalized): run without asking.
+    fn auto_allowed(&self, tool: &Value) -> bool {
+        if self.allowed_tools.is_empty() {
+            return false;
+        }
+        let title = tool["title"].as_str().unwrap_or_default().trim();
+        self.allowed_tools.contains(title) || self.allowed_tools.contains(&normalize_tool(tool).0)
+    }
+
     fn write(&self, io: &mut Io, msg: Value) {
         let mut v = json!({"jsonrpc": "2.0"});
         v.as_object_mut().unwrap().extend(msg.as_object().cloned().unwrap_or_default());
@@ -848,7 +877,7 @@ impl AgyWire {
         } else if method == "session/request_permission" && let Some(rid) = rid {
             let tool = if truthy(&params["toolCall"]) { params["toolCall"].clone() } else { json!({}) };
             let options = params["options"].as_array().cloned().unwrap_or_default();
-            if self.mode == "bypassPermissions" {
+            if self.mode == "bypassPermissions" || self.auto_allowed(&tool) {
                 let choice = options.iter().find(|o| o["kind"] == "allow_once").or_else(|| options.iter().find(|o| o["kind"] == "allow_always"));
                 if let Some(choice) = choice {
                     return self.write(io, json!({"id": rid, "result": {"outcome": {"outcome": "selected", "optionId": choice["optionId"]}}}));
@@ -1055,7 +1084,7 @@ pub(crate) fn probe(exe: &Path, profile: &str, home: Option<&str>, timeout: Dura
     let home = home.map(realpath).or_else(|| resolve_home(profile));
     let (args, env) = launch_spec(exe, home.as_deref(), &Default::default(), false);
     let start = Start { cwd: folder.to_string_lossy().into_owned(), model: "antigravity/default".into(), resume: None,
-        mode: "default".into(), instructions: None, profile: profile.to_owned(), home: home.clone(), servers: vec![] };
+        mode: "default".into(), instructions: None, profile: profile.to_owned(), home: home.clone(), servers: vec![], allowed_tools: vec![] };
     let mut wire = wire(start, home.as_deref());
     let mut cmd = std::process::Command::new(&args[0]);
     cmd.args(&args[1..]).current_dir(&folder).env_clear().envs(env)

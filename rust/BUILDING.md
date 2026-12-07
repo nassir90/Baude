@@ -9,7 +9,7 @@ cargo test --locked --workspace
 cargo fmt --all --check
 ```
 
-The workspace builds the protocol library and scaffold binaries. To compile
+The workspace builds the protocol, desktop client and theme libraries, and scaffold binaries. To compile
 individual sets of optional integration dependencies, use these checks.
 
 ```sh
@@ -28,7 +28,8 @@ native dependencies on Linux.
 
 | Area | Crate | Dependencies |
 | --- | --- | --- |
-| Shared protocol | `baude-wire` | Serde and serde_json |
+| Shared protocol | `baude-wire` | Serde, serde_json and generated schema types |
+| Design tokens | `baude-tokens` | Embedded token documents |
 | Host executable | `baude-daemon` | Daemon core and feature-gated adapters |
 | Daemon protocol and process lifecycle | `daemon-core` | Tokio, portable-pty, Jiff |
 | Agent providers | `baude-providers` | Tokio, backon |
@@ -36,8 +37,8 @@ native dependencies on Linux.
 | Git repositories and worktrees | `baude-git` | Gitoxide |
 | Telemetry | `baude-telemetry` | tracing, OpenTelemetry, rusqlite, Jiff |
 | MCP | `baude-mcp` | rmcp |
-| Desktop protocol and view state | `client-core` | Tokio, backon |
-| Shared theming | `baude-theme` | Shared design tokens |
+| Desktop protocol and view state | `client-core` | Tokio, tokio-util, backon, system OpenSSH |
+| Shared theming | `baude-theme` | baude-tokens, zip, ttf-parser |
 | GTK desktop | `frontend-gtk` | gtk-rs and libadwaita |
 | GPUI desktop | `frontend-gpui` | Zed's GPUI and gpui-component |
 
@@ -47,13 +48,39 @@ share `client-core` and `baude-theme`. Enable an adapter's dependencies only
 on the crate that uses it so switching between desktop and daemon work keeps
 the native dependency builds separate.
 
+## Desktop integration
+
+Use `client_core::connection::DesktopSubscription` for one configured
+endpoint. Its connected event provides the request client. Apply its update
+events to the matching `HostState` in order. Call `AppState::disconnected`
+on disconnect to keep the listings while clearing live attachments. A fresh
+connection supplies a new client and refreshes the session and Inbox
+snapshots. Use `ViewState` for per-window navigation and transcript anchors.
+
+Use `baude_theme::Theme::load` for a package or `load_directory` for a host
+theme with loose CSS or token overrides. Pass the caller's wire version to
+choose whether to expose artwork. The raw stylesheet and asset bytes are
+available to GTK, and `gtk_stylesheet` prepends the resolved token overrides.
+The GPUI adapter installs the palette and fonts in gpui-component. Renderers
+can read scenes, skin properties, and both resolutions of 3-slice art from
+the same package model.
+
+To check packages against their bundled Python-resolved colors, place
+downloaded packages from the [published theme index] in a scratch directory
+and run:
+
+```sh
+BAUDE_TEST_THEME_DIR=/path/to/packages cargo test --locked -p baude-theme
+```
+
 ## Schema
 
 Edit `../schema/types`, `../schema/variables` or `../schema/tokens` and rebuild.
-Cargo regenerates the Rust structs, constants and token document index into
-`OUT_DIR`. The build embeds the original token documents so the theme engine
-can read their aliases, contexts and extensions from the same source as
-Python and Kotlin.
+`baude-wire` generates structs and constants. `baude-tokens` indexes and embeds
+the original token documents so the theme engine can read their aliases,
+contexts and extensions from the same source as Python and Kotlin. The theme
+crate depends on the token crate. The frontends also use generated protocol
+types through `client-core`.
 
 Each generated message implements `baude_wire::Message`, which supplies its
 operation and direction. Decode a message once its direction and operation are
@@ -99,3 +126,5 @@ on macOS. Measure dependency-heavy feature sets separately as the adapters
 gain code.
 
 [GPUI Linux build prerequisites]: https://github.com/zed-industries/zed/blob/main/docs/src/development/linux.md
+
+[published theme index]: https://mpts.ie/apps/baude/themes.json

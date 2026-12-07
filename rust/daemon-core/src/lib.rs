@@ -26,12 +26,15 @@ mod localmodels;
 mod lookupgit;
 mod lookupkube;
 mod mcprelay;
+mod agenttools;
+mod desktopchats;
 mod drafts;
-#[allow(dead_code)] // (till the Inbox and tasks ports use them)
+mod emission;
 mod forms;
+mod gitread;
 mod health;
-#[allow(dead_code)] // (till the Inbox and tasks ports use them)
 mod imagehead;
+mod lookup;
 mod mesh;
 mod mlxserver;
 mod models;
@@ -44,11 +47,19 @@ mod sessions;
 mod state;
 mod telemetry;
 mod themes;
+mod multiplex;
+mod phones;
+mod reports;
+mod tasks;
+mod taskvars;
+mod terminal;
 mod toolnames;
+pub mod tools;
 mod track;
 mod uiindex;
 mod usagealerts;
 mod wording;
+mod worktree;
 
 pub use baude_wire as wire;
 pub use selfupdate::restart_exe;

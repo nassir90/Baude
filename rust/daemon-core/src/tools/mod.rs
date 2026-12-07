@@ -1,0 +1,98 @@
+//! The tools a chat's agent has of its host (BaudeInternal#604), each an MCP server on stdin and stdout that Claude
+//! Code starts from the chat's --mcp-config: `baude-daemon chat-tools|mesh-tools|emission-tools|multiplex-tools
+//! --socket <the host's socket>`. Each is a client of the host process's socket, as Python's were (the same wire
+//! requests, the same hello `as`, the same relays through the mesh), in a process of this binary's a few MB big, not
+//! a Python interpreter each.
+
+pub(crate) mod chat;
+pub(crate) mod client;
+pub(crate) mod emission;
+pub(crate) mod mcp;
+pub(crate) mod mesh;
+pub(crate) mod multiplex;
+
+/// Each server's tools/list, as Python's servers list them (tools/*.json, written by tools/generate.py).
+pub(crate) mod lists {
+    pub(crate) const CHAT: &str = include_str!("../../tools/chat.json");
+    pub(crate) const MESH: &str = include_str!("../../tools/mesh.json");
+    pub(crate) const EMISSION: &str = include_str!("../../tools/emission.json");
+    pub(crate) const MULTIPLEX: &str = include_str!("../../tools/multiplex.json");
+}
+
+use std::path::PathBuf;
+
+use serde_json::Value;
+
+/// Why a call failed, as Python's tools say it to the model: "ValueError: …", "OSError: …", "KeyError: 'x'".
+#[derive(Debug, Clone)]
+pub(crate) struct Error {
+    pub kind: &'static str,
+    pub text: String,
+}
+
+impl Error {
+    pub fn value(text: impl Into<String>) -> Self {
+        Error {
+            kind: "ValueError",
+            text: text.into(),
+        }
+    }
+    pub fn os(text: impl Into<String>) -> Self {
+        Error {
+            kind: "OSError",
+            text: text.into(),
+        }
+    }
+    pub fn key(key: &str) -> Self {
+        Error {
+            kind: "KeyError",
+            text: crate::procs::py_repr(key),
+        }
+    }
+    pub fn said(&self) -> String {
+        format!("{}: {}", self.kind, self.text)
+    }
+}
+
+/// d[key], or KeyError: Python's subscript of a reply.
+pub(crate) fn field(d: &Value, key: &str) -> Result<Value, Error> {
+    d.get(key).cloned().ok_or_else(|| Error::key(key))
+}
+
+/// The tools servers' own subcommands, run in place of the daemon: Some(exit code) if args name one.
+pub fn run(args: &[String]) -> Option<i32> {
+    let name = match args.first().map(String::as_str)? {
+        "chat-tools" => "chat",
+        "mesh-tools" => "mesh",
+        "emission-tools" => "emission",
+        "multiplex-tools" => "multiplex",
+        _ => return None,
+    };
+    let (mut socket, mut meta, mut only) = (None, false, None);
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(a, b)| (a, Some(b.to_owned())));
+        match flag {
+            "--socket" => socket = inline.or_else(|| rest.next().cloned()).map(PathBuf::from),
+            "--as-meta" => meta = true,
+            "--only" => only = inline.or_else(|| rest.next().cloned()),
+            _ => {
+                eprintln!("baude-headless {}: unrecognized argument: {arg}", args[0]);
+                return Some(2);
+            }
+        }
+    }
+    let me = std::env::var("BAUDE_SESSION")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let only: Option<Vec<String>> = only.map(|o| o.split(',').map(str::to_owned).collect());
+    match name {
+        "chat" => chat::serve(me, socket),
+        "mesh" => mesh::serve(me, socket, meta, only),
+        "emission" => emission::serve(me, socket),
+        _ => multiplex::serve(me, socket),
+    }
+    Some(0)
+}

@@ -1,0 +1,286 @@
+//! ☰ → Mesh (meshui.mesh_dialog, mesh_machines, version_standing): each machine in the mesh and each host known
+//! here, what code its daemon and the apps connected to it run against the newest in the mesh, Update on one
+//! that's behind and Update All; ⋮ Rename… (an alias here) and Remove…. Looked at again every 2 seconds.
+
+use std::collections::BTreeSet;
+
+use serde_json::{Value, json};
+
+use crate::{copy::say, state::AppState};
+
+pub const LOOK_S: u64 = 2;
+
+/// A daemon's or app's code: its commit, when made, how many commits behind the mesh's newest.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Code {
+    pub commit: Option<String>,
+    pub made: Option<f64>,
+    pub behind: Option<i64>,
+}
+
+fn code(x: &Value) -> Code {
+    Code {
+        commit: x["commit"].as_str().map(str::to_owned),
+        made: x["made"].as_f64(),
+        behind: x["behind"].as_i64(),
+    }
+}
+
+/// A machine on the dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Machine {
+    pub id: String,
+    pub name: String,
+    /// Its Remote's key here, for Update, Rename and Remove; None for this machine.
+    pub key: Option<String>,
+    /// The Remote to ask its Update of (this machine's own host's key too); None while it's down or a phone.
+    pub ask: Option<String>,
+    pub phone: bool,
+    pub daemon: Code,
+    pub apps: Vec<(String, Code)>,
+    /// What's said of one not reached now (greyed), else None.
+    pub down: Option<String>,
+}
+
+impl Machine {
+    pub fn behind(&self) -> bool {
+        std::iter::once(&self.daemon)
+            .chain(self.apps.iter().map(|(_, c)| c))
+            .any(|c| c.behind.is_some_and(|b| b > 0))
+    }
+
+    /// Update shows on it: behind, and reachable to ask.
+    pub fn can_update(&self) -> bool {
+        self.behind() && self.ask.is_some()
+    }
+
+    /// Its rows: (title, code).
+    pub fn rows(&self) -> Vec<(String, Code)> {
+        if self.down.is_some() {
+            return vec![];
+        }
+        if self.phone {
+            return vec![(say("mesh_versions.android", &[]), self.daemon.clone())];
+        }
+        let mut out = vec![(say("host_menu.daemon", &[]), self.daemon.clone())];
+        for (client, c) in &self.apps {
+            let known = match client.as_str() {
+                "baude" => Some("baude"),
+                "record" => Some("record"),
+                "emission" => Some("emission"),
+                "baude-android" => Some("android"),
+                _ => None,
+            };
+            let title = known.map_or_else(
+                || client.clone(),
+                |k| say(&format!("mesh_versions.{k}"), &[]),
+            );
+            out.push((title, c.clone()));
+        }
+        out
+    }
+}
+
+/// The newest code in the mesh: (commit, when made).
+pub type Newest = Option<(String, Option<f64>)>;
+
+/// The machines (mesh_machines): the mesh as this machine's host has it (or the first reached host that has one),
+/// that one first; then each host known here it doesn't list, by name; then those the mesh reached lately. None
+/// with none known.
+pub fn machines(app: &AppState) -> Option<(Newest, Vec<Machine>)> {
+    let removed = &app.hosts.removed;
+    let remotes: Vec<_> = app.hosts.remotes.values().collect();
+    let info_of = |r: &crate::hosts::Remote| {
+        r.info
+            .as_ref()
+            .and_then(|i| serde_json::to_value(i).ok())
+            .unwrap_or(Value::Null)
+    };
+    let reached: Vec<_> = remotes
+        .iter()
+        .filter(|r| r.alive() && info_of(r)["mesh"].is_object())
+        .collect();
+    let source = reached
+        .iter()
+        .find(|r| r.mine())
+        .or_else(|| reached.first())
+        .copied();
+    let id_of = |r: &crate::hosts::Remote| {
+        info_of(r)["id"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| r.key.clone())
+    };
+    let mut out: Vec<Machine> = vec![];
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let label = |r: &crate::hosts::Remote| r.label().unwrap_or(&r.key).to_owned();
+    let add = |hid: String,
+               info: &Value,
+               r: Option<&crate::hosts::Remote>,
+               down: Option<String>,
+               out: &mut Vec<Machine>,
+               seen: &mut BTreeSet<String>| {
+        seen.insert(hid.clone());
+        if let Some(r) = r {
+            seen.insert(r.key.clone());
+        }
+        let here = r.is_some_and(|r| r.mine());
+        let name = r.map(label).unwrap_or_else(|| {
+            info["name"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| hid.chars().take(8).collect())
+        });
+        let down = match r {
+            Some(r) if r.deactivated => {
+                Some(say("hosts.deactivated", &[("host", name.clone().into())]))
+            }
+            _ => down,
+        };
+        let phone = info["dial"] == false || r.is_some_and(|r| r.phone());
+        let apps = info["heads"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|h| (h["client"].as_str().unwrap_or_default().to_owned(), code(h)))
+            .collect();
+        out.push(Machine {
+            id: hid,
+            name,
+            key: r.filter(|_| !here).map(|r| r.key.clone()),
+            ask: if phone || down.is_some() {
+                None
+            } else {
+                r.map(|r| r.key.clone())
+            },
+            phone,
+            daemon: code(info),
+            apps,
+            down,
+        });
+    };
+    let down_of = |r: Option<&crate::hosts::Remote>, listed: bool| -> Option<String> {
+        let r = r?;
+        if r.alive() {
+            return None;
+        }
+        let connecting = r.link == crate::state::LinkState::Connecting;
+        if connecting && listed {
+            return None;
+        }
+        Some(say(
+            if connecting {
+                "hosts.looking"
+            } else {
+                "hosts.down"
+            },
+            &[("host", label(r).into())],
+        ))
+    };
+    let by_id = |hid: &str| remotes.iter().find(|r| id_of(r) == hid).copied();
+    let mesh = source
+        .map(|s| info_of(s)["mesh"].clone())
+        .unwrap_or(Value::Null);
+    if let Some(source) = source {
+        let mut listed = vec![info_of(source)];
+        listed.extend(mesh["members"].as_array().into_iter().flatten().cloned());
+        for h in listed {
+            let Some(hid) = h["id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            if seen.contains(&hid) || removed.contains(&hid) {
+                continue;
+            }
+            let r = by_id(&hid);
+            let down = down_of(r, true);
+            add(hid, &h, r, down, &mut out, &mut seen);
+        }
+    }
+    let mut sorted = remotes.clone();
+    sorted.sort_by_key(|r| label(r).to_lowercase());
+    for r in sorted {
+        let hid = id_of(r);
+        if seen.contains(&hid) || seen.contains(&r.key) {
+            continue;
+        }
+        let info = info_of(r);
+        let down = down_of(Some(r), false);
+        add(hid, &info, Some(r), down, &mut out, &mut seen);
+    }
+    for g in mesh["gone"].as_array().into_iter().flatten() {
+        let Some(hid) = g["id"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        if seen.contains(&hid) || removed.contains(&hid) {
+            continue;
+        }
+        let name = g["name"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| hid.chars().take(8).collect());
+        let down = Some(say("hosts.down", &[("host", name.into())]));
+        add(hid, g, None, down, &mut out, &mut seen);
+    }
+    if out.is_empty() {
+        return None;
+    }
+    let newest = mesh["newest"].as_str().map(|commit| {
+        let made = out
+            .iter()
+            .filter(|m| m.down.is_none())
+            .flat_map(|m| std::iter::once(&m.daemon).chain(m.apps.iter().map(|(_, c)| c)))
+            .find(|c| c.commit.as_deref() == Some(commit) && c.made.is_some())
+            .and_then(|c| c.made);
+        (commit.to_owned(), made)
+    });
+    Some((newest, out))
+}
+
+/// Where a code stands against the newest: (kind, what's said): "newest" (dim), "behind"/"older" (warning),
+/// "unknown" (no commit), "" (nothing to say).
+pub fn standing(c: &Code, newest: &Newest) -> (&'static str, String) {
+    let Some(commit) = &c.commit else {
+        return ("unknown", String::new());
+    };
+    let Some((newest, made)) = newest else {
+        return ("", String::new());
+    };
+    if commit == newest {
+        return ("newest", say("mesh_versions.newest", &[]));
+    }
+    if let Some(behind) = c.behind.filter(|b| *b > 0) {
+        return (
+            "behind",
+            say("mesh_versions.behind", &[("n", behind.into())]),
+        );
+    }
+    if let (Some(at), Some(newest_at)) = (c.made, made)
+        && at < *newest_at
+    {
+        return ("older", say("mesh_versions.older", &[]));
+    }
+    ("", String::new())
+}
+
+pub fn update_msg() -> Value {
+    json!({"op": "update"})
+}
+
+/// What Update's answer says (a toast), and the restart state it carries for Waiting For.
+pub fn update_said(reply: &Value, host: &str) -> (String, Option<Value>) {
+    if reply["op"] == "updating" {
+        (
+            say("mesh_versions.updating", &[("host", host.into())]),
+            reply.get("restart").filter(|r| !r.is_null()).cloned(),
+        )
+    } else {
+        let why = crate::host_ask::said(reply);
+        (
+            say(
+                "mesh_versions.update_failed",
+                &[("host", host.into()), ("why", why.into())],
+            ),
+            None,
+        )
+    }
+}

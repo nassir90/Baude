@@ -3,8 +3,8 @@
 #![allow(dead_code)] // (used as the area ports land)
 
 use std::{
-    io::{self, Write},
-    process::{Command, Stdio},
+    io::{self, Read, Write},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::mpsc,
     time::Duration,
 };
@@ -42,32 +42,9 @@ pub(crate) fn timed_out(argv: &[String], timeout: Duration) -> io::Error {
     )
 }
 
-/// Python's repr of a str: single quotes unless it has one and no double quote.
+/// Python's repr of a str.
 pub(crate) fn py_repr(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::from(quote);
-    for c in text.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
-                out.push_str(&format!("\\x{:02x}", c as u32))
-            }
-            c => out.push(c),
-        }
-    }
-    out.push(quote);
-    out
+    baude_wire::request::repr(&serde_json::Value::String(text.to_owned()))
 }
 
 /// Runs command (its stdout and stderr captured; stdin given input, or none) to its end, or till timeout.
@@ -120,4 +97,55 @@ pub(crate) fn run(
         stdout: got.stdout,
         stderr: got.stderr,
     })
+}
+
+/// A run's end: its exit status, or killed at its timeout; its output (stdout and stderr together) all the same.
+pub(crate) struct Merged {
+    pub status: Option<ExitStatus>,
+    pub output: Vec<u8>,
+}
+
+impl Merged {
+    /// Python's returncode: the exit code, or minus the signal that ended it.
+    pub fn returncode(&self) -> i32 {
+        use std::os::unix::process::ExitStatusExt;
+        self.status
+            .map_or(-9, |s| s.code().unwrap_or_else(|| -s.signal().unwrap_or(0)))
+    }
+}
+
+/// argv run with nothing on its stdin and its stdout and stderr in one pipe, read till it ends (status Some), or
+/// killed once timeout's passed (status None) and read till then.
+pub(crate) fn run_merged(argv: &[String], timeout: Duration) -> io::Result<Merged> {
+    let (mut reader, writer) = io::pipe()?;
+    let mut command = Command::new(&argv[0]);
+    command
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .stdout(writer.try_clone()?)
+        .stderr(writer);
+    let spawned = command.spawn();
+    drop(command); // (the pipe's writing ends ours no more: its end read once the program's gone)
+    let mut child: Child = spawned?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = reader.read_to_end(&mut out);
+        let _ = tx.send(out);
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(output) => Ok(Merged {
+            status: Some(child.wait()?),
+            output,
+        }),
+        Err(_) => {
+            let _ = child.kill();
+            let output = rx.recv().unwrap_or_default();
+            let _ = child.wait();
+            Ok(Merged {
+                status: None,
+                output,
+            })
+        }
+    }
 }

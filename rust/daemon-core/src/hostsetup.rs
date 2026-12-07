@@ -463,6 +463,7 @@ fn errorbook_shape(text: &str) -> String {
 /// (codex.rs), said to the session as claude's stream-json. Why it can't start, said.
 pub(crate) fn spawn_adapter(server: &mut Server, session: &mut crate::state::Session) -> Result<crate::agent::Agent, String> {
     let model = crate::state::text(&session.meta["model"]).unwrap_or_default().to_owned();
+    let tools = crate::agenttools::agent_tools(server, session);
     match crate::sessions::program(&session.meta["model"]) {
         "codex" => {
             if let Some(dep) = crate::deps::missing("codex") {
@@ -482,11 +483,15 @@ pub(crate) fn spawn_adapter(server: &mut Server, session: &mut crate::state::Ses
                 mode: crate::codex::mode(session.meta["mode"].as_str()).to_owned(),
                 recover_empty: cli_id.is_some() && codex_empty_thread(server, session),
                 profile,
-                // (the host's MCP servers and what it tells a chat as it starts: given claude by this host's core,
-                // not yet, so not Codex either)
-                servers: None,
+                // (the host's MCP servers, as claude's; what it tells a chat as it starts: not given claude yet either)
+                servers: tools.as_ref().and_then(|t| crate::codex::servers(&t.config["mcpServers"], session.meta["mode"].as_str().unwrap_or("default"), &crate::agenttools::ASKED)),
                 instructions: None,
-                writable: vec![],
+                // (a Bot's memory's folder its to edit, as the chat's own is, without asking)
+                writable: if crate::state::truthy(&session.meta["bot"]) {
+                    vec![crate::state::bot_dir(&server.dir, &session.meta).join("docs").display().to_string()]
+                } else {
+                    vec![]
+                },
             };
             let (command, wire) = crate::codex::spawn(start, &session.environment)?;
             crate::agent::Agent::run(command, Box::new(wire), session.session_id().to_owned(), server.agents.clone())
@@ -504,7 +509,8 @@ pub(crate) fn spawn_adapter(server: &mut Server, session: &mut crate::state::Ses
                 instructions: None,
                 profile: crate::accounts::profile(&session.meta),
                 home: None,
-                servers: vec![],
+                servers: tools.as_ref().map(|t| crate::antigravity::mcp_servers(&t.config["mcpServers"])).unwrap_or_default(),
+                allowed_tools: tools.map(|t| t.rules).unwrap_or_default(),
             };
             let (command, wire) = crate::antigravity::spawn(start, &session.environment)?;
             crate::agent::Agent::run(command, Box::new(wire), session.session_id().to_owned(), server.agents.clone())

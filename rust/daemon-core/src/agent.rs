@@ -99,6 +99,7 @@ impl Agent {
         resumed: bool,
         told: Option<String>,
         events: mpsc::UnboundedSender<Event>,
+        tools: Option<crate::agenttools::Tools>,
     ) -> io::Result<Self> {
         let exe = claude().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "Claude Code isn't installed")
@@ -152,6 +153,24 @@ impl Agent {
             ("disallowed_tools", "--disallowedTools"),
         ] {
             let option = &session.meta["options"][field];
+            // (the host's tool servers' tools never asked about: their rules first, the chat's own after them)
+            if field == "allowed_tools"
+                && let Some(tools) = tools.as_ref().filter(|t| !t.rules.is_empty())
+            {
+                let own: Vec<&str> = text(option).map_or_else(
+                    || {
+                        option
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect()
+                    },
+                    |arg| vec![arg],
+                );
+                command.arg(flag).args(&tools.rules).args(own);
+                continue;
+            }
             if field == "system"
                 && let Some(told) = &told
             {
@@ -169,6 +188,12 @@ impl Agent {
         // (Claude's fast mode, as it was left, where its model and its claude have it: #440)
         if session.meta["fast"] == true && crate::models::fast_capable(&session.meta["model"]) && has_flag(&exe, "--fast-mode") {
             command.args(["--fast-mode", "on"]);
+        }
+        if let Some(tools) = &tools {
+            command.args(["--mcp-config", &baude_wire::py::dumps(&tools.config)]);
+            if let Some(settings) = &tools.settings {
+                command.args(["--settings", &baude_wire::py::dumps(settings)]);
+            }
         }
         for (key, _) in env::vars_os() {
             if key.to_string_lossy().starts_with("CLAUDE_CODE_")

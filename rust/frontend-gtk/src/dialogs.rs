@@ -1,0 +1,2410 @@
+//! The dialogs ☰ opens and what its app section does (baudewindow, update, meshui, feedback, windowproc,
+//! sidebarmenu's Bot Settings): Changelog, Mesh (with Update and Waiting For), Send Feedback (its Capture bar and
+//! Mark regions), Bot Settings, Copy Transcript for an Issue, Read-only session, Restart Baude, Restart Daemon, Quit
+//! Baude; and the window-wide pieces Settings needs (toasts, the accent's cross-fade, the window's logo).
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
+
+use adw::prelude::*;
+use client_core::{
+    bot_settings, copy::say, feedback, host_ask, host_filter, mesh_versions, prefs, restart,
+    state::HostItem, transcript_report,
+};
+use gtk::{gdk, gio, glib, prelude::*};
+use gtk4 as gtk;
+use libadwaita as adw;
+use serde_json::Value;
+
+use crate::{app::Shell, settings::tokio_ask};
+
+thread_local! {
+    /// The window's toast overlay and top overlay (install): toasts, the capture bar, the accent's fade.
+    static FRAME: RefCell<Option<(adw::ToastOverlay, gtk::Overlay)>> = const { RefCell::new(None) };
+    static DRAFT: RefCell<feedback::Draft> = RefCell::new(feedback::Draft::default());
+    static CAPTURE_BAR: RefCell<Option<gtk::Revealer>> = const { RefCell::new(None) };
+}
+
+/// What the window needs from this module: its content wrapped for toasts and overlays, the accent and theme
+/// followed, ☰'s actions, the keys, a restart's windows and drafts put back, notes not filed yet filed.
+pub fn install(shell: &Rc<Shell>) {
+    if let Some(content) = shell.window.content() {
+        shell.window.set_content(None::<&gtk::Widget>);
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&content));
+        content.set_vexpand(true);
+        // (the Capture bar under the window's content, pushing it up while a capture's pending: a bottom bar)
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        column.append(&toasts);
+        let bar = capture_bar(shell);
+        column.append(&bar);
+        let top = gtk::Overlay::builder().child(&column).build();
+        shell.window.set_content(Some(&top));
+        FRAME.with(|f| *f.borrow_mut() = Some((toasts, top.clone())));
+        CAPTURE_BAR.with(|b| *b.borrow_mut() = Some(bar));
+    }
+    let _ = prefs_running_font();
+    crate::settings::follow_app(shell);
+    crate::main_menu::install(shell);
+    restored(shell);
+    feedback::keep_filing();
+}
+
+fn prefs_running_font() -> String {
+    running_code_font()
+}
+
+/// The code font this process draws with: what Settings said as it started (a change since is the next start's).
+pub fn running_code_font() -> String {
+    use prefs::GeneralSettings;
+    static RUNNING: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RUNNING
+        .get_or_init(|| {
+            client_core::state::Settings::load_default()
+                .map(|s| s.code_font())
+                .unwrap_or_else(|_| prefs::DEFAULT_CODE_FONT.to_owned())
+        })
+        .clone()
+}
+
+/// A toast over what widget is in: its Settings (or other preferences dialog), else the window.
+pub fn toast(widget: &impl IsA<gtk::Widget>, text: &str) {
+    let t = adw::Toast::builder()
+        .title(glib::markup_escape_text(text).as_str())
+        .timeout(3)
+        .build();
+    if let Some(dialog) = widget
+        .ancestor(adw::PreferencesDialog::static_type())
+        .and_downcast::<adw::PreferencesDialog>()
+    {
+        dialog.add_toast(t);
+        return;
+    }
+    window_toast(t);
+}
+
+pub fn window_toast(t: adw::Toast) {
+    FRAME.with(|f| match f.borrow().as_ref() {
+        Some((toasts, _)) => toasts.add_toast(t),
+        None => eprintln!("baude: {}", t.title().unwrap_or_default()),
+    });
+}
+
+/// The window drawn as it is now, faded out over the next duration: an accent change cross-fades the whole window.
+pub fn cross_fade(window: &adw::ApplicationWindow, duration: Duration) {
+    let Some(top) = FRAME.with(|f| f.borrow().as_ref().map(|(_, top)| top.clone())) else {
+        return;
+    };
+    let (w, h) = (window.width(), window.height());
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let snap = gtk::Snapshot::new();
+    gtk::WidgetPaintable::new(Some(&top)).snapshot(&snap, f64::from(w), f64::from(h));
+    let Some(texture) = snap
+        .to_node()
+        .zip(window.renderer())
+        .map(|(node, r)| r.render_texture(&node, None))
+    else {
+        return;
+    };
+    let picture = gtk::Picture::builder()
+        .paintable(&texture)
+        .can_target(false)
+        .content_fit(gtk::ContentFit::Fill)
+        .build();
+    top.add_overlay(&picture);
+    let target = adw::CallbackAnimationTarget::new({
+        let picture = picture.clone();
+        move |v| picture.set_opacity(1.0 - v)
+    });
+    let animation =
+        adw::TimedAnimation::new(&picture, 0.0, 1.0, duration.as_millis() as u32, target);
+    let (top_ref, pic) = (top.downgrade(), picture.clone());
+    animation.connect_done(move |_| {
+        if let Some(top) = top_ref.upgrade() {
+            top.remove_overlay(&pic);
+        }
+    });
+    animation.play();
+}
+
+/// The window's logo in the accent: written where the icon theme looks, the window told its name (Linux's window
+/// icon); macOS's Dock tile set from it.
+pub fn window_logo(window: &adw::ApplicationWindow, accent: Option<&str>) {
+    let svg = client_core::app_list::baude_logo(accent);
+    if svg.is_empty() {
+        return;
+    }
+    if let Some(cache) = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
+    {
+        let folder = cache.join("baude/rust-icons");
+        let apps = folder.join("hicolor/scalable/apps");
+        let name = format!("dev.baude.Baude.{}", accent.unwrap_or("own"));
+        if std::fs::create_dir_all(&apps).is_ok()
+            && std::fs::write(apps.join(format!("{name}.svg")), &svg).is_ok()
+        {
+            if let Some(display) = gdk::Display::default() {
+                let theme = gtk::IconTheme::for_display(&display);
+                if !theme.search_path().iter().any(|p| p == &folder) {
+                    theme.add_search_path(&folder);
+                }
+            }
+            window.set_icon_name(Some(&name));
+        }
+    }
+    client_core::dock::set_icon(&svg);
+}
+
+/// ☰ → Changelog (update.changelog_dialog): the running version's commits (or commit's), 50 then Show N more.
+pub fn changelog(shell: &Rc<Shell>, commit: Option<String>) {
+    let commit = commit.or_else(prefs::started);
+    let entries = prefs::changelog(commit.as_deref());
+    let page = crate::settings::wide_page("", "");
+    let group = adw::PreferencesGroup::new();
+    let add = |group: &adw::PreferencesGroup, c: &prefs::Commit| {
+        group.add(
+            &adw::ActionRow::builder()
+                .title(c.subject.as_str())
+                .use_markup(false)
+                .subtitle(prefs::made_when(c.made))
+                .tooltip_text(c.short.as_str())
+                .build(),
+        );
+    };
+    let shown = entries.len().min(prefs::CHANGELOG_FIRST);
+    for c in &entries[..shown] {
+        add(&group, c);
+    }
+    if shown < entries.len() {
+        let more = adw::ButtonRow::builder()
+            .title(say(
+                "meta.show_more",
+                &[("n", (entries.len() - shown).into())],
+            ))
+            .build();
+        let rest: Vec<prefs::Commit> = entries[shown..].to_vec();
+        let g = group.downgrade();
+        more.connect_activated(move |row| {
+            if let Some(group) = g.upgrade() {
+                group.remove(row);
+                for c in &rest {
+                    add(&group, c);
+                }
+            }
+        });
+        group.add(&more);
+    }
+    if entries.is_empty() {
+        group.add(
+            &adw::ActionRow::builder()
+                .title(say("changelog.empty", &[]))
+                .build(),
+        );
+    }
+    page.add(&group);
+    let title = adw::WindowTitle::new(
+        &say("changelog.title", &[]),
+        &version_subtitle(commit.as_deref()),
+    );
+    let head = adw::HeaderBar::builder().title_widget(&title).build();
+    let view = adw::ToolbarView::builder().content(&page).build();
+    view.add_top_bar(&head);
+    let dialog = adw::Dialog::builder()
+        .title(say("changelog.title", &[]))
+        .content_width(640)
+        .content_height(720)
+        .child(&view)
+        .build();
+    dialog.present(Some(&shell.window));
+}
+
+fn version_subtitle(commit: Option<&str>) -> String {
+    prefs::version(commit)
+        .map(|(short, made)| {
+            say(
+                "changelog.version_made",
+                &[
+                    ("commit", short.into()),
+                    ("made", prefs::made_when(made).into()),
+                ],
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// ☰ → Mesh (meshui.mesh_dialog): a group per machine, its daemon and apps a line each, Update where it's behind,
+/// ⋮ Rename… and Remove…; looked at again every 2 s while it's open.
+pub fn mesh(shell: &Rc<Shell>) {
+    let view = adw::ToolbarView::new();
+    let bar = adw::HeaderBar::new();
+    view.add_top_bar(&bar);
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&view));
+    let dialog = adw::Dialog::builder()
+        .title(say("mesh_versions.title", &[]))
+        .content_width(640)
+        .content_height(720)
+        .child(&toasts)
+        .build();
+    let update_all = gtk::Button::builder()
+        .label(say("mesh_versions.update_all", &[]))
+        .css_classes(["suggested-action"])
+        .visible(false)
+        .build();
+    bar.pack_end(&update_all);
+    let shown: Rc<RefCell<Option<String>>> = Rc::default();
+    let open = Rc::new(Cell::new(true));
+    let pending: Rc<RefCell<Vec<(String, Value)>>> = Rc::default();
+    let showing = Rc::new(Cell::new(false));
+    let fill: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
+    let update: Rc<dyn Fn(&mesh_versions::Machine)> = {
+        let (weak, toasts, pending, showing) = (
+            Rc::downgrade(shell),
+            toasts.downgrade(),
+            Rc::clone(&pending),
+            Rc::clone(&showing),
+        );
+        Rc::new(move |m: &mesh_versions::Machine| {
+            let (Some(shell), Some(key)) = (weak.upgrade(), m.ask.clone()) else {
+                return;
+            };
+            let client = shell.network.client(&key);
+            let (toasts, name, pending, showing, weak) = (
+                toasts.clone(),
+                m.name.clone(),
+                Rc::clone(&pending),
+                Rc::clone(&showing),
+                weak.clone(),
+            );
+            glib::spawn_future_local(async move {
+                let reply = tokio_ask(client, mesh_versions::update_msg()).await;
+                let (said, state) = mesh_versions::update_said(&reply, &name);
+                if let Some(t) = toasts.upgrade() {
+                    t.add_toast(
+                        adw::Toast::builder()
+                            .title(glib::markup_escape_text(&said).as_str())
+                            .timeout(6)
+                            .build(),
+                    );
+                }
+                if let (Some(state), Some(shell)) = (state, weak.upgrade()) {
+                    pending.borrow_mut().push((key, state));
+                    show_update_blockers(&shell, &pending, &showing);
+                }
+            });
+        })
+    };
+    {
+        let (weak, update) = (Rc::downgrade(shell), Rc::clone(&update));
+        update_all.connect_clicked(move |_| {
+            let Some(shell) = weak.upgrade() else { return };
+            if let Some((_, machines)) = shell.network.read(mesh_versions::machines) {
+                for m in machines.iter().filter(|m| m.can_update()) {
+                    update(m);
+                }
+            }
+        });
+    }
+    let make_fill: Rc<dyn Fn()> = {
+        let (weak, view, shown, update_all, update, dialog_ref, fill_ref) = (
+            Rc::downgrade(shell),
+            view.downgrade(),
+            Rc::clone(&shown),
+            update_all.clone(),
+            Rc::clone(&update),
+            dialog.downgrade(),
+            Rc::clone(&fill),
+        );
+        Rc::new(move || {
+            let (Some(shell), Some(view)) = (weak.upgrade(), view.upgrade()) else {
+                return;
+            };
+            let got = shell.network.read(mesh_versions::machines);
+            let said = format!("{got:?}");
+            if shown.borrow().as_deref() == Some(said.as_str()) {
+                return;
+            }
+            *shown.borrow_mut() = Some(said);
+            let page = crate::settings::wide_page("", "");
+            match got {
+                None => page.add(
+                    &adw::PreferencesGroup::builder()
+                        .description(say("mesh_versions.none", &[]))
+                        .build(),
+                ),
+                Some((newest, machines)) => {
+                    update_all.set_visible(machines.iter().any(mesh_versions::Machine::can_update));
+                    for m in machines {
+                        let group = adw::PreferencesGroup::builder()
+                            .title(glib::markup_escape_text(&m.name).as_str())
+                            .build();
+                        let suffix = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                        if m.can_update() {
+                            let button = gtk::Button::builder()
+                                .label(say("update_bar.update", &[]))
+                                .valign(gtk::Align::Center)
+                                .build();
+                            let (update, m2) = (Rc::clone(&update), m.clone());
+                            button.connect_clicked(move |_| update(&m2));
+                            suffix.append(&button);
+                        }
+                        if let Some(key) = &m.key {
+                            suffix.append(&machine_menu(
+                                &shell,
+                                key,
+                                dialog_ref.clone(),
+                                Rc::clone(&fill_ref),
+                            ));
+                        }
+                        if suffix.first_child().is_some() {
+                            group.set_header_suffix(Some(&suffix));
+                        }
+                        if let Some(down) = &m.down {
+                            group.set_description(Some(&glib::markup_escape_text(down)));
+                            group.add_css_class("dim-label");
+                        }
+                        for (title, code) in m.rows() {
+                            group.add(&version_row(&shell, &title, &code, &newest));
+                        }
+                        page.add(&group);
+                    }
+                }
+            }
+            view.set_content(Some(&page));
+        })
+    };
+    *fill.borrow_mut() = Some(Rc::clone(&make_fill));
+    make_fill();
+    {
+        let (open, f) = (Rc::clone(&open), Rc::clone(&make_fill));
+        glib::timeout_add_seconds_local(mesh_versions::LOOK_S as u32, move || {
+            if open.get() {
+                f();
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
+        });
+    }
+    dialog.connect_closed(move |_| open.set(false));
+    dialog.present(Some(&shell.window));
+}
+
+fn machine_menu(
+    shell: &Rc<Shell>,
+    key: &str,
+    dialog: glib::WeakRef<adw::Dialog>,
+    fill: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+) -> gtk::MenuButton {
+    let menu = gio::Menu::new();
+    menu.append(
+        Some(&format!("{}…", say("common.rename", &[]))),
+        Some("mesh.rename"),
+    );
+    menu.append(
+        Some(&format!("{}…", say("common.remove", &[]))),
+        Some("mesh.remove"),
+    );
+    let actions = gio::SimpleActionGroup::new();
+    for name in ["rename", "remove"] {
+        let action = gio::SimpleAction::new(name, None);
+        let (weak, key, dialog, fill) = (
+            Rc::downgrade(shell),
+            key.to_owned(),
+            dialog.clone(),
+            Rc::clone(&fill),
+        );
+        action.connect_activate(move |_, _| {
+            let (Some(shell), Some(parent)) = (weak.upgrade(), dialog.upgrade()) else {
+                return;
+            };
+            let refill = fill.borrow().clone();
+            if name == "rename" {
+                mesh_rename(&shell, &parent, &key, refill);
+            } else {
+                mesh_remove(&shell, &parent, &key, refill);
+            }
+        });
+        actions.add_action(&action);
+    }
+    let button = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .menu_model(&menu)
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .tooltip_text(say("chat_header.menu", &[]))
+        .build();
+    button.insert_action_group("mesh", Some(&actions));
+    button
+}
+
+fn mesh_rename(shell: &Rc<Shell>, parent: &adw::Dialog, key: &str, then: Option<Rc<dyn Fn()>>) {
+    let (label, own, alias) = shell.network.read(|app| {
+        let r = app.hosts.remotes.get(key);
+        (
+            r.and_then(|r| r.label().map(str::to_owned))
+                .unwrap_or_else(|| key.to_owned()),
+            r.and_then(|r| r.info.as_ref().and_then(|i| i.name.clone()))
+                .unwrap_or_default(),
+            r.and_then(|r| r.alias.clone()).unwrap_or_default(),
+        )
+    });
+    let entry = gtk::Entry::builder()
+        .text(alias)
+        .activates_default(true)
+        .width_chars(30)
+        .placeholder_text(own.as_str())
+        .build();
+    let dialog = adw::AlertDialog::builder()
+        .heading(say(
+            "mesh_versions.rename_heading",
+            &[("host", label.into())],
+        ))
+        .body(say("mesh_versions.rename_body", &[("name", own.into())]))
+        .extra_child(&entry)
+        .default_response("rename")
+        .close_response("cancel")
+        .build();
+    dialog.add_response("cancel", &say("common.cancel", &[]));
+    dialog.add_response("rename", &say("common.rename", &[]));
+    dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+    let (weak, key) = (Rc::downgrade(shell), key.to_owned());
+    dialog.connect_response(Some("rename"), move |_, _| {
+        if let Some(shell) = weak.upgrade() {
+            shell.network.rename(&key, entry.text().as_str());
+            if let Some(then) = &then {
+                then();
+            }
+        }
+    });
+    dialog.present(Some(parent));
+}
+
+fn mesh_remove(shell: &Rc<Shell>, parent: &adw::Dialog, key: &str, then: Option<Rc<dyn Fn()>>) {
+    let label = shell.network.read(|app| {
+        app.hosts
+            .remotes
+            .get(key)
+            .and_then(|r| r.label().map(str::to_owned))
+            .unwrap_or_else(|| key.to_owned())
+    });
+    let dialog = adw::AlertDialog::builder()
+        .heading(say(
+            "mesh_versions.remove_heading",
+            &[("host", label.into())],
+        ))
+        .body(say("mesh_versions.remove_body", &[]))
+        .default_response("cancel")
+        .close_response("cancel")
+        .build();
+    dialog.add_response("cancel", &say("common.cancel", &[]));
+    dialog.add_response("remove", &say("common.remove", &[]));
+    dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    let (weak, key) = (Rc::downgrade(shell), key.to_owned());
+    dialog.connect_response(Some("remove"), move |_, _| {
+        if let Some(shell) = weak.upgrade() {
+            shell.network.remove(&key);
+            if let Some(then) = &then {
+                then();
+            }
+        }
+    });
+    dialog.present(Some(parent));
+}
+
+/// A daemon's or app's line: what it is, its commit (a link to its changelog), where that stands.
+fn version_row(
+    shell: &Rc<Shell>,
+    title: &str,
+    code: &mesh_versions::Code,
+    newest: &mesh_versions::Newest,
+) -> gtk::ListBoxRow {
+    let row = gtk::ListBoxRow::builder()
+        .activatable(false)
+        .selectable(false)
+        .build();
+    let line = gtk::Box::builder()
+        .spacing(12)
+        .margin_top(5)
+        .margin_bottom(5)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    line.append(
+        &gtk::Label::builder()
+            .label(title)
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build(),
+    );
+    let (kind, said) = mesh_versions::standing(code, newest);
+    match &code.commit {
+        Some(commit) => {
+            let link = gtk::Label::builder()
+                .label(&commit[..commit.len().min(7)])
+                .css_classes(["monospace", "accent"])
+                .cursor(
+                    &gdk::Cursor::from_name("pointer", None)
+                        .unwrap_or_else(|| gdk::Cursor::from_name("default", None).unwrap()),
+                )
+                .build();
+            let click = gtk::GestureClick::new();
+            let (weak, commit) = (Rc::downgrade(shell), commit.clone());
+            click.connect_released(move |_, _, _, _| {
+                if let Some(shell) = weak.upgrade() {
+                    changelog(&shell, Some(commit.clone()));
+                }
+            });
+            link.add_controller(click);
+            line.append(&link);
+        }
+        None => line.append(
+            &gtk::Label::builder()
+                .label(say("updates.version_unknown", &[]))
+                .css_classes(["dim-label"])
+                .build(),
+        ),
+    }
+    let behind = gtk::Label::builder()
+        .label(said)
+        .xalign(1.0)
+        .width_chars(16)
+        .build();
+    behind.add_css_class(if kind == "newest" {
+        "dim-label"
+    } else {
+        "warning"
+    });
+    line.append(&behind);
+    row.set_child(Some(&line));
+    row
+}
+
+fn show_update_blockers(
+    shell: &Rc<Shell>,
+    pending: &Rc<RefCell<Vec<(String, Value)>>>,
+    showing: &Rc<Cell<bool>>,
+) {
+    if showing.get() || pending.borrow().is_empty() {
+        return;
+    }
+    let (key, state) = pending.borrow_mut().remove(0);
+    showing.set(true);
+    let (weak, pending, showing2) = (Rc::downgrade(shell), Rc::clone(pending), Rc::clone(showing));
+    waiting_for(
+        shell,
+        Some(key),
+        Some(state),
+        vec![],
+        Box::new(move || {
+            showing2.set(false);
+            if let Some(shell) = weak.upgrade() {
+                show_update_blockers(&shell, &pending, &showing2);
+            }
+        }),
+    );
+}
+
+/// Waiting For (meshui.restart_dialog): what a host's restart waits for, held while open; Restart (once nothing's
+/// running), Force Restart (now); See Thread on a row opens it. own: what the app restarting with it stops besides.
+pub fn waiting_for(
+    shell: &Rc<Shell>,
+    host: Option<String>,
+    initial: Option<Value>,
+    own: Vec<String>,
+    finished: Box<dyn Fn()>,
+) {
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .valign(gtk::Align::Start)
+        .build();
+    let nothing = gtk::Label::builder()
+        .label(say("hosts.restart_nothing", &[]))
+        .css_classes(["dim-label"])
+        .margin_top(12)
+        .margin_bottom(12)
+        .build();
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .propagate_natural_height(true)
+        .max_content_height(320)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .width_request(560)
+        .focusable(false)
+        .build();
+    let dialog = adw::AlertDialog::builder()
+        .heading(say("hosts.restart_blockers", &[]))
+        .extra_child(&scroll)
+        .default_response("restart")
+        .close_response("close")
+        .prefer_wide_layout(true)
+        .build();
+    dialog.add_response("force", &say("hosts.force_restart", &[]));
+    dialog.add_response("restart", &say("shared_settings.restart", &[]));
+    dialog.set_response_appearance("force", adw::ResponseAppearance::Destructive);
+    dialog.set_response_appearance("restart", adw::ResponseAppearance::Suggested);
+    let open = Rc::new(Cell::new(true));
+    let shown: Rc<RefCell<Option<String>>> = Rc::default();
+    let draw = {
+        let (weak, host, list, nothing, shown, open, dialog_ref) = (
+            Rc::downgrade(shell),
+            host.clone(),
+            list.clone(),
+            nothing.clone(),
+            Rc::clone(&shown),
+            Rc::clone(&open),
+            dialog.downgrade(),
+        );
+        move || -> bool {
+            let Some(shell) = weak.upgrade() else {
+                return false;
+            };
+            if !open.get() {
+                return false;
+            }
+            let state = host
+                .as_ref()
+                .and_then(|h| {
+                    shell.network.read(|app| {
+                        app.hosts
+                            .remotes
+                            .get(h)
+                            .and_then(|r| r.info.as_ref())
+                            .and_then(|i| serde_json::to_value(&i.restart).ok())
+                    })
+                })
+                .filter(|v| v.is_object())
+                .or_else(|| initial.clone())
+                .unwrap_or(Value::Null);
+            let hostkey = host.clone().unwrap_or_default();
+            let chat = |id: &str| {
+                shell.network.read(|app| {
+                    let s = app
+                        .hosts
+                        .remotes
+                        .get(&hostkey)?
+                        .chats
+                        .iter()
+                        .find(|c| c.id == id)?
+                        .clone();
+                    let v = serde_json::to_value(&s).ok()?;
+                    let name = v["bot"]["name"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_default();
+                    let bot = v["bot"]
+                        .is_object()
+                        .then(|| (hostkey.clone(), id.to_owned(), name.clone()));
+                    Some((name, bot))
+                })
+            };
+            let rows = restart::blockers(&state, &own, &hostkey, chat);
+            let said = format!("{rows:?}");
+            if shown.borrow().as_deref() == Some(said.as_str()) {
+                return true;
+            }
+            *shown.borrow_mut() = Some(said);
+            while let Some(row) = list.row_at_index(0) {
+                list.remove(&row);
+            }
+            list.set_placeholder(if rows.is_empty() {
+                Some(&nothing)
+            } else {
+                None
+            });
+            for b in rows {
+                let row = adw::ActionRow::builder()
+                    .title(b.title.as_str())
+                    .title_lines(1)
+                    .use_markup(false)
+                    .focusable(false)
+                    .build();
+                if let Some(tip) = &b.tip {
+                    row.set_tooltip_text(Some(tip));
+                }
+                match &b.bot {
+                    Some((_, _, name)) => row.add_prefix(
+                        &adw::Avatar::builder()
+                            .size(20)
+                            .text(name.as_str())
+                            .show_initials(true)
+                            .valign(gtk::Align::Center)
+                            .build(),
+                    ),
+                    None => {
+                        let icon = gtk::Image::from_icon_name(b.icon);
+                        if b.waiting {
+                            icon.add_css_class("warning");
+                        }
+                        row.add_prefix(&icon);
+                    }
+                }
+                if let Some(session) = b.session.clone() {
+                    let go = gtk::Button::builder()
+                        .label(say("hosts.see_thread", &[]))
+                        .valign(gtk::Align::Center)
+                        .build();
+                    let (weak, host, dialog_ref) =
+                        (Rc::downgrade(&shell), hostkey.clone(), dialog_ref.clone());
+                    go.connect_clicked(move |_| {
+                        if let Some(d) = dialog_ref.upgrade() {
+                            d.force_close();
+                        }
+                        if let Some(shell) = weak.upgrade() {
+                            shell.open(HostItem {
+                                host: host.clone(),
+                                id: session.clone(),
+                            });
+                        }
+                    });
+                    row.add_suffix(&go);
+                }
+                list.append(&row);
+            }
+            true
+        }
+    };
+    draw();
+    glib::timeout_add_local(Duration::from_millis(500), move || {
+        if draw() {
+            glib::ControlFlow::Continue
+        } else {
+            glib::ControlFlow::Break
+        }
+    });
+    let client = host.as_ref().and_then(|h| shell.network.client(h));
+    if let Some(client) = client.clone() {
+        glib::spawn_future_local(async move {
+            let _ = tokio_ask(Some(client), restart::pause_msg()).await;
+        });
+    }
+    let finished = Rc::new(finished);
+    let (weak, open2, host2) = (Rc::downgrade(shell), Rc::clone(&open), host.clone());
+    dialog.connect_response(None, move |_, response| {
+        if !open2.get() {
+            return;
+        }
+        open2.set(false);
+        let client = client.clone();
+        let msg = match response {
+            "restart" => Some(restart::restart_msg(false)),
+            "force" => Some(restart::restart_msg(true)),
+            _ => host2.as_ref().map(|_| restart::free_msg()),
+        };
+        if let Some(msg) = msg {
+            glib::spawn_future_local(async move {
+                let _ = tokio_ask(client, msg).await;
+            });
+        }
+        let _ = weak.upgrade();
+        finished();
+    });
+    dialog.present(Some(&shell.window));
+}
+
+/// ☰ → Restart Daemon: this machine's host process restarted once nothing runs on it (asked of an older one as it
+/// was then); its toasts as it waits and once it's back.
+pub fn restart_daemon(shell: &Rc<Shell>) {
+    let Some(key) = shell.here() else {
+        window_toast(adw::Toast::new(&say("hosts.daemon_restarted", &[])));
+        return;
+    };
+    let client = shell.network.client(&key);
+    let weak = Rc::downgrade(shell);
+    glib::spawn_future_local(async move {
+        let reply = tokio_ask(client.clone(), restart::restart_msg(false)).await;
+        if reply["code"] == restart::UNSUPPORTED {
+            loop {
+                let reply = tokio_ask(client.clone(), restart::older_msg(false)).await;
+                if reply["op"] != "busy" {
+                    break;
+                }
+                let n = reply["sessions"].as_array().map_or(1, |s| s.len().max(1));
+                window_toast(adw::Toast::new(&say(
+                    "hosts.restart_waiting",
+                    &[("n", n.into())],
+                )));
+                glib::timeout_future_seconds(5).await;
+            }
+        } else if reply["op"] == "error" || reply.get("error").is_some() {
+            window_toast(adw::Toast::new(&say(
+                "hosts.restart_failed",
+                &[("why", host_ask::said(&reply).into())],
+            )));
+            return;
+        }
+        // (its pending restart toasted with Details while it waits; once it's back, said)
+        let Some(shell) = weak.upgrade() else { return };
+        let state = shell.network.read(|app| {
+            app.hosts
+                .remotes
+                .get(&key)
+                .and_then(|r| r.info.as_ref())
+                .and_then(|i| serde_json::to_value(&i.restart).ok())
+        });
+        if let Some(said) = state.as_ref().and_then(|s| restart::said(s, None)) {
+            let t = adw::Toast::builder()
+                .title(glib::markup_escape_text(&said).as_str())
+                .button_label(say("hosts.restart_details", &[]))
+                .timeout(10)
+                .build();
+            let (weak, key) = (Rc::downgrade(&shell), key.clone());
+            t.connect_button_clicked(move |_| {
+                if let Some(shell) = weak.upgrade() {
+                    waiting_for(&shell, Some(key.clone()), None, vec![], Box::new(|| {}));
+                }
+            });
+            window_toast(t);
+        }
+        let mut changes = shell.network.changes();
+        drop(shell);
+        let mut gone = false;
+        while changes.changed().await.is_ok() {
+            let Some(shell) = weak.upgrade() else { return };
+            let alive = shell
+                .network
+                .read(|app| app.hosts.remotes.get(&key).is_some_and(|r| r.alive()));
+            if !alive {
+                gone = true;
+            } else if gone {
+                window_toast(adw::Toast::new(&say("hosts.daemon_restarted", &[])));
+                return;
+            }
+        }
+    });
+}
+
+/// What the window keeps across a restart: its folder, chat, size, side panel; every chat's draft.
+fn restart_state(shell: &Rc<Shell>) -> restart::RestartState {
+    let buffer = shell.chat.input.buffer();
+    let typed = buffer
+        .text(&buffer.start_iter(), &buffer.end_iter(), true)
+        .to_string();
+    let selected = shell.view.borrow().selected_chat.clone();
+    let mut drafts = shell.drafts.borrow().clone();
+    if typed.is_empty() {
+        drafts.remove(&selected);
+    } else {
+        drafts.insert(selected.clone(), typed);
+    }
+    restart::RestartState {
+        windows: vec![restart::WindowState {
+            cwd: shell.cwd.borrow().display().to_string(),
+            session: selected.map(|item| item.id),
+            size: Some((shell.window.width(), shell.window.height())),
+            panel: shell.panel.root.is_visible(),
+        }],
+        drafts: drafts.into_iter().collect(),
+    }
+}
+
+/// ☰ → Restart Baude: this process replaced by a fresh one that puts the window back as it was, drafts too.
+pub fn restart_app(shell: &Rc<Shell>) {
+    let state = restart_state(shell);
+    if let Err(error) = restart::keep(&state) {
+        toast(&shell.window, &error.to_string());
+        return;
+    }
+    let args = state
+        .windows
+        .first()
+        .map(restart::window_args)
+        .unwrap_or_default();
+    let error = restart::exec_self(&args);
+    toast(&shell.window, &error.to_string());
+}
+
+/// A restart's drafts put back (the window itself came back from its arguments).
+fn restored(shell: &Rc<Shell>) {
+    let Some(state) = restart::take() else { return };
+    *shell.drafts.borrow_mut() = restart::drafts(&state);
+    let selected = shell.view.borrow().selected_chat.clone();
+    if let Some(text) = shell.drafts.borrow().get(&selected) {
+        shell.chat.input.buffer().set_text(text);
+    }
+}
+
+/// ☰ → Quit Baude: the daemon (asked first when something runs, said), every Emission, then Baude.
+pub fn quit(shell: &Rc<Shell>, confirmed: bool) {
+    let weak = Rc::downgrade(shell);
+    let Some(key) = shell.here() else {
+        restart::quit_emissions();
+        if let Some(app) = shell.window.application() {
+            app.quit();
+        }
+        return;
+    };
+    let client = shell.network.client(&key);
+    glib::spawn_future_local(async move {
+        let reply = tokio_ask(client, restart::quit_msg(confirmed)).await;
+        let Some(shell) = weak.upgrade() else { return };
+        if reply["op"] == "busy" && !confirmed {
+            let why = restart::quit_blockers(&reply, &host_filter::this_machine());
+            let dialog = adw::AlertDialog::builder()
+                .heading(say("code_apart.quit_heading", &[("app", "Baude".into())]))
+                .body(format!(
+                    "{}\n{}",
+                    say("code_apart.quit_body", &[("app", "Baude".into())]),
+                    why.iter()
+                        .map(|w| format!("• {w}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ))
+                .default_response("cancel")
+                .close_response("cancel")
+                .build();
+            dialog.add_response("cancel", &say("common.cancel", &[]));
+            dialog.add_response("quit", &say("code_apart.quit", &[]));
+            dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+            let weak = Rc::downgrade(&shell);
+            dialog.connect_response(Some("quit"), move |_, _| {
+                if let Some(shell) = weak.upgrade() {
+                    quit(&shell, true);
+                }
+            });
+            dialog.present(Some(&shell.window));
+            return;
+        }
+        if reply["op"] == "error" || reply["op"] == "busy" || reply.get("error").is_some() {
+            toast(
+                &shell.window,
+                &say(
+                    "code_apart.quit_failed",
+                    &[("why", host_ask::said(&reply).into())],
+                ),
+            );
+            return;
+        }
+        std::thread::spawn(restart::quit_emissions).join().ok();
+        if let Some(app) = shell.window.application() {
+            app.quit();
+        }
+    });
+}
+
+/// ☰ → Copy Transcript for an Issue: the open chat as text for an issue on the clipboard, "Transcript copied".
+pub fn copy_transcript(shell: &Rc<Shell>) {
+    let text = report(shell, transcript_report::REPORT_MOST)
+        .unwrap_or_else(|| say("report.nothing_said", &[]) + "\n");
+    shell.window.clipboard().set_text(&text);
+    toast(&shell.window, &say("window.transcript_copied", &[]));
+}
+
+/// The open chat's report (windowproc.report), None with no transcript yet.
+pub fn report(shell: &Rc<Shell>, most: usize) -> Option<String> {
+    let item = shell.view.borrow().selected_chat.clone()?;
+    let (entries, session, host) = shell.network.read(|app| {
+        let remote = app.hosts.remotes.get(&item.host)?;
+        let entries = remote
+            .transcripts
+            .get(&item.id)
+            .map(transcript_report::entries)?;
+        let session = remote
+            .chats
+            .iter()
+            .find(|c| c.id == item.id)
+            .and_then(|s| serde_json::to_value(s).ok());
+        let host = if remote.mine() {
+            host_filter::this_machine()
+        } else {
+            remote.label().unwrap_or(&remote.key).to_owned()
+        };
+        Some((entries, session.unwrap_or(Value::Null), host))
+    })?;
+    if entries.is_empty() {
+        return None;
+    }
+    let model = session["model"].as_str().unwrap_or("default").to_owned();
+    let head = transcript_report::head(
+        Some(&item.id),
+        &model,
+        None,
+        session["effort"].as_str(),
+        session["mode"].as_str().unwrap_or_default(),
+        &host,
+        session["account"].as_str(),
+        session["cwd"].as_str().unwrap_or_default(),
+        session["claude_code_version"].as_str().unwrap_or_default(),
+        session["context"]["label"].as_str(),
+        &[],
+    );
+    Some(transcript_report::report(&head, entries, most))
+}
+
+/// ☰ → Read-only session: the chat's text box hidden or shown, kept for the session (archived: forced on).
+pub fn set_read_only(shell: &Rc<Shell>, on: bool) {
+    let Some(item) = shell.view.borrow().selected_chat.clone() else {
+        apply_read_only(shell);
+        return;
+    };
+    let settings = shell.settings.current();
+    crate::settings::save(
+        shell,
+        "read_only_sessions",
+        client_core::main_menu::read_only_kept(&settings, &item.id, on),
+    );
+    apply_read_only(shell);
+}
+
+/// The text box as the chat asks: read-only by choice, or archived (☰'s item checked and greyed).
+pub fn apply_read_only(shell: &Rc<Shell>) {
+    let item = shell.view.borrow().selected_chat.clone();
+    let archived = item.as_ref().is_some_and(|item| {
+        shell.network.read(|app| {
+            app.hosts
+                .remotes
+                .get(&item.host)
+                .and_then(|r| r.chats.iter().find(|c| c.id == item.id))
+                .and_then(|s| serde_json::to_value(s).ok())
+                .is_some_and(|v| v["archived"].as_bool() == Some(true))
+        })
+    });
+    let chosen = item
+        .as_ref()
+        .is_some_and(|i| client_core::main_menu::read_only(&shell.settings.current(), &i.id));
+    let on = chosen || archived;
+    if let Some(action) = shell
+        .window
+        .lookup_action("readonly")
+        .and_downcast::<gio::SimpleAction>()
+    {
+        action.set_state(&on.to_variant());
+        action.set_enabled(!archived);
+    }
+    if let Some(composer) = shell.chat.input.ancestor(gtk::Overlay::static_type()) {
+        let column = composer.parent().unwrap_or(composer);
+        column.set_visible(!on);
+    }
+}
+
+/// ☰ → Open in Record: the Record running here handed this chat, else started on it (one gone as it started said).
+pub fn open_record(shell: &Rc<Shell>) {
+    let chat = shell.view.borrow().selected_chat.clone().and_then(|item| {
+        shell.network.read(|app| {
+            let r = app.hosts.remotes.get(&item.host)?;
+            r.mine().then_some(())?;
+            let s = r.chats.iter().find(|c| c.id == item.id)?;
+            serde_json::to_value(s).ok()?["path"]
+                .as_str()
+                .map(str::to_owned)
+        })
+    });
+    let chat = chat.filter(|p| std::path::Path::new(p).exists());
+    if client_core::record_launch::hand_over(chat.as_deref()).is_some() {
+        return;
+    }
+    match client_core::record_launch::start(chat.as_deref()) {
+        Err(why) => toast(&shell.window, &why),
+        Ok(child) => {
+            let child = Rc::new(RefCell::new(child));
+            let weak = Rc::downgrade(shell);
+            let started = std::time::Instant::now();
+            glib::timeout_add_local(Duration::from_millis(500), move || {
+                let gone = child.borrow_mut().try_wait().ok().flatten().is_some();
+                if gone {
+                    if let (Some(said), Some(shell)) = (
+                        client_core::record_launch::died(&mut child.borrow_mut()),
+                        weak.upgrade(),
+                    ) {
+                        toast(&shell.window, &said);
+                    }
+                    return glib::ControlFlow::Break;
+                }
+                if started.elapsed().as_secs() < client_core::record_launch::RECORD_DIED_S {
+                    glib::ControlFlow::Continue
+                } else {
+                    glib::ControlFlow::Break
+                }
+            });
+        }
+    }
+}
+
+/// Promote… / Bot Settings… for a chat on a host (sidebarmenu.ask_bot).
+pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
+    let listed = shell.network.read(|app| {
+        app.hosts
+            .remotes
+            .get(host)
+            .and_then(|r| r.chats.iter().find(|c| c.id == session))
+            .and_then(|s| serde_json::to_value(s).ok())
+    });
+    let listed = listed.unwrap_or(Value::Null);
+    let bot = listed.get("bot").filter(|b| b.is_object()).cloned();
+    let named =
+        bot_settings::first_name(bot.as_ref(), listed["title"].as_str().unwrap_or_default());
+    let entry = gtk::Entry::builder()
+        .text(named.as_str())
+        .placeholder_text(say("common.name", &[]))
+        .activates_default(true)
+        .build();
+    let avatar = adw::Avatar::builder()
+        .size(64)
+        .text(if named.is_empty() {
+            say("sidebar.bot", &[])
+        } else {
+            named.clone()
+        })
+        .show_initials(true)
+        .halign(gtk::Align::Center)
+        .build();
+    // (Tab: the name, Cancel, then Save, as the Python dialogs' one helper has it: the picture's buttons by click)
+    let choose = gtk::Button::builder()
+        .label(say("bot_settings.choose_picture", &[]))
+        .can_focus(false)
+        .build();
+    let remove = gtk::Button::builder()
+        .label(say("bot_settings.remove_picture", &[]))
+        .visible(false)
+        .can_focus(false)
+        .build();
+    let pick: Rc<RefCell<Option<Vec<u8>>>> = Rc::default();
+    if bot
+        .as_ref()
+        .is_some_and(|b| b["picture"].as_str().is_some_and(|p| !p.is_empty()))
+    {
+        let (client, avatar, remove, pick, session) = (
+            shell.network.client(host),
+            avatar.downgrade(),
+            remove.downgrade(),
+            Rc::clone(&pick),
+            session.to_owned(),
+        );
+        glib::spawn_future_local(async move {
+            let reply = tokio_ask(client, bot_settings::picture_msg(&session)).await;
+            if let (Some(png), Some(avatar), Some(remove)) = (
+                bot_settings::picture_of(&reply),
+                avatar.upgrade(),
+                remove.upgrade(),
+            ) && pick.borrow().is_none()
+                && let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from(&png))
+            {
+                avatar.set_custom_image(Some(&texture));
+                remove.set_visible(true);
+            }
+        });
+    }
+    {
+        let (weak, avatar, remove, pick) = (
+            Rc::downgrade(shell),
+            avatar.clone(),
+            remove.clone(),
+            Rc::clone(&pick),
+        );
+        choose.connect_clicked(move |_| {
+            let Some(shell) = weak.upgrade() else { return };
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some("Pictures"));
+            filter.add_pixbuf_formats();
+            let filters = gio::ListStore::new::<gtk::FileFilter>();
+            filters.append(&filter);
+            let picker = gtk::FileDialog::builder()
+                .title(say("bot_settings.choose_a_picture", &[]))
+                .filters(&filters)
+                .build();
+            let (avatar, remove, pick) = (avatar.clone(), remove.clone(), Rc::clone(&pick));
+            picker.open(Some(&shell.window), gio::Cancellable::NONE, move |result| {
+                let Some(path) = result.ok().and_then(|f| f.path()) else {
+                    return;
+                };
+                match bot_settings::picture_file(&path) {
+                    Ok(png) => {
+                        if let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from(&png)) {
+                            avatar.set_custom_image(Some(&texture));
+                        }
+                        *pick.borrow_mut() = Some(png);
+                        remove.set_visible(true);
+                    }
+                    Err(why) => toast(&avatar, &why),
+                }
+            });
+        });
+    }
+    {
+        let (avatar, pick, had) = (
+            avatar.clone(),
+            Rc::clone(&pick),
+            bot.as_ref()
+                .is_some_and(|b| b["picture"].as_str().is_some_and(|p| !p.is_empty())),
+        );
+        remove.connect_clicked(move |b| {
+            *pick.borrow_mut() = had.then(Vec::new);
+            avatar.set_custom_image(None::<&gdk::Paintable>);
+            b.set_visible(false);
+        });
+    }
+    let buttons = gtk::Box::builder()
+        .spacing(6)
+        .halign(gtk::Align::Center)
+        .build();
+    buttons.append(&choose);
+    buttons.append(&remove);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.append(&avatar);
+    body.append(&buttons);
+    body.append(&entry);
+    let (heading, text, save_label) = bot_settings::words(bot.is_some());
+    let dialog = adw::AlertDialog::builder()
+        .heading(heading)
+        .extra_child(&body)
+        .default_response("save")
+        .close_response("cancel")
+        .build();
+    if let Some(text) = text {
+        dialog.set_body(&text);
+    }
+    dialog.add_response("cancel", &say("common.cancel", &[]));
+    dialog.add_response("save", &save_label);
+    dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+    {
+        let (dialog_ref, avatar) = (dialog.downgrade(), avatar.clone());
+        let typed = move |e: &gtk::Entry| {
+            let name = bot_settings::name_of(&e.text());
+            avatar.set_text(Some(&if name.is_empty() {
+                say("sidebar.bot", &[])
+            } else {
+                name.clone()
+            }));
+            if let Some(d) = dialog_ref.upgrade() {
+                d.set_response_enabled("save", !name.is_empty());
+            }
+        };
+        typed(&entry);
+        entry.connect_changed(typed);
+    }
+    let (client, session, entry2, weak) = (
+        shell.network.client(host),
+        session.to_owned(),
+        entry.clone(),
+        Rc::downgrade(shell),
+    );
+    dialog.connect_response(Some("save"), move |_, _| {
+        let name = bot_settings::name_of(&entry2.text());
+        if name.is_empty() {
+            return;
+        }
+        let msg = bot_settings::bot_msg(&session, &name, pick.borrow().as_deref());
+        let (client, weak) = (client.clone(), weak.clone());
+        glib::spawn_future_local(async move {
+            let reply = tokio_ask(client, msg).await;
+            if let (Some(why), Some(shell)) = (bot_settings::failed(&reply), weak.upgrade()) {
+                toast(&shell.window, &why);
+            }
+        });
+    });
+    dialog.present(Some(&shell.window));
+    entry.grab_focus();
+}
+
+// ---- Send Feedback
+
+/// ☰ → Send Feedback… (⌘. / Ctrl+.): the note, its captures, Attach open chat transcripts; Save keeps it and files it.
+pub fn open_feedback(shell: &Rc<Shell>) {
+    let draft = DRAFT.with(|d| d.borrow().clone());
+    let note = gtk::TextView::builder()
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .top_margin(10)
+        .bottom_margin(30)
+        .left_margin(12)
+        .right_margin(36)
+        .build();
+    note.buffer().set_text(&draft.text);
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&note)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .min_content_height(140)
+        .max_content_height(280)
+        .propagate_natural_height(true)
+        .build();
+    let card = gtk::Overlay::builder()
+        .child(&scroller)
+        .css_classes(["card", "composer-box", "feedback-note"])
+        .build();
+    let add = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .css_classes(["flat", "circular"])
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::End)
+        .margin_end(6)
+        .margin_bottom(6)
+        .tooltip_text(say("feedback.add_capture", &[]))
+        .build();
+    card.add_overlay(&add);
+    let strip = gtk::Box::builder().spacing(8).build();
+    let strip_scroll = gtk::ScrolledWindow::builder()
+        .child(&strip)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .visible(!draft.captures.is_empty())
+        .build();
+    let attach = gtk::CheckButton::builder()
+        .label(say("feedback.attach_transcripts", &[]))
+        .active(draft.send_transcript)
+        .visible(shell.view.borrow().selected_chat.is_some())
+        .build();
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .margin_top(12)
+        .margin_bottom(18)
+        .margin_start(18)
+        .margin_end(18)
+        .build();
+    content.append(&strip_scroll);
+    content.append(&card);
+    content.append(&attach);
+    let head = adw::HeaderBar::builder()
+        .show_end_title_buttons(false)
+        .show_start_title_buttons(false)
+        .build();
+    let cancel = gtk::Button::builder()
+        .label(say("common.cancel", &[]))
+        .build();
+    let save = gtk::Button::builder()
+        .label(say("common.save", &[]))
+        .css_classes(["suggested-action"])
+        .build();
+    head.pack_start(&cancel);
+    head.pack_end(&save);
+    let view = adw::ToolbarView::builder().content(&content).build();
+    view.add_top_bar(&head);
+    let dialog = adw::Dialog::builder()
+        .title(say("feedback.title", &[]))
+        .content_width(560)
+        .child(&view)
+        .build();
+    let sync = {
+        let (note, save, attach) = (note.clone(), save.clone(), attach.clone());
+        Rc::new(move || {
+            let b = note.buffer();
+            let text = b.text(&b.start_iter(), &b.end_iter(), true).to_string();
+            DRAFT.with(|d| {
+                let mut d = d.borrow_mut();
+                d.text = text;
+                d.send_transcript = attach.is_active();
+                save.set_sensitive(d.can_save());
+            });
+        })
+    };
+    sync();
+    let fill_strip = {
+        let (strip, strip_scroll, sync, weak, dialog_ref) = (
+            strip.clone(),
+            strip_scroll.clone(),
+            Rc::clone(&sync),
+            Rc::downgrade(shell),
+            dialog.downgrade(),
+        );
+        Rc::new(RefCell::new(None::<Rc<dyn Fn()>>)).tap(|me| {
+            let me2 = Rc::clone(me);
+            *me.borrow_mut() = Some(Rc::new(move || {
+                while let Some(c) = strip.first_child() {
+                    strip.remove(&c);
+                }
+                let captures = DRAFT.with(|d| d.borrow().captures.clone());
+                strip_scroll.set_visible(!captures.is_empty());
+                for (i, cap) in captures.iter().enumerate() {
+                    let thumb = thumb(cap);
+                    let overlay = gtk::Overlay::builder().child(&thumb).build();
+                    let tag = gtk::Label::builder()
+                        .label(cap.tag())
+                        .halign(gtk::Align::Start)
+                        .valign(gtk::Align::End)
+                        .css_classes(["capture-tag", "caption"])
+                        .build();
+                    overlay.add_overlay(&tag);
+                    let x = gtk::Button::builder()
+                        .icon_name("window-close-symbolic")
+                        .css_classes(["circular", "osd"])
+                        .halign(gtk::Align::End)
+                        .valign(gtk::Align::Start)
+                        .tooltip_text(say("feedback.remove_capture", &[]))
+                        .build();
+                    let (sync, me) = (Rc::clone(&sync), Rc::clone(&me2));
+                    x.connect_clicked(move |_| {
+                        DRAFT.with(|d| {
+                            let mut d = d.borrow_mut();
+                            if i < d.captures.len() {
+                                d.captures.remove(i);
+                            }
+                        });
+                        sync();
+                        if let Some(f) = me.borrow().clone() {
+                            f();
+                        }
+                    });
+                    overlay.add_overlay(&x);
+                    let click = gtk::GestureClick::new();
+                    let (weak, dialog_ref, me) =
+                        (weak.clone(), dialog_ref.clone(), Rc::clone(&me2));
+                    click.connect_released(move |_, _, _, _| {
+                        if let (Some(shell), Some(parent)) = (weak.upgrade(), dialog_ref.upgrade())
+                        {
+                            let me = Rc::clone(&me);
+                            mark_regions(
+                                &shell,
+                                Some(parent.upcast_ref()),
+                                i,
+                                Box::new(move || {
+                                    if let Some(f) = me.borrow().clone() {
+                                        f();
+                                    }
+                                }),
+                            );
+                        }
+                    });
+                    thumb.add_controller(click);
+                    thumb.set_tooltip_text(Some(&say("feedback.mark_capture", &[])));
+                    thumb.set_cursor_from_name(Some("zoom-in"));
+                    strip.append(&overlay);
+                }
+            }));
+        })
+    };
+    if let Some(f) = fill_strip.borrow().clone() {
+        f();
+    }
+    {
+        let sync = Rc::clone(&sync);
+        note.buffer().connect_changed(move |b| {
+            markdown_tags(b);
+            sync();
+        });
+        markdown_tags(&note.buffer());
+    }
+    {
+        let sync = Rc::clone(&sync);
+        attach.connect_toggled(move |_| sync());
+    }
+    {
+        let d = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            DRAFT.with(|draft| *draft.borrow_mut() = feedback::Draft::default());
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+    }
+    {
+        let (weak, d) = (Rc::downgrade(shell), dialog.downgrade());
+        add.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+            CAPTURE_BAR.with(|b| {
+                if let Some(bar) = b.borrow().as_ref() {
+                    bar.set_reveal_child(true);
+                }
+            });
+            let _ = weak.upgrade();
+        });
+    }
+    let saving = Rc::new(Cell::new(false));
+    let do_save = {
+        let (weak, d, save_btn, saving) = (
+            Rc::downgrade(shell),
+            dialog.downgrade(),
+            save.clone(),
+            Rc::clone(&saving),
+        );
+        Rc::new(move || {
+            let (Some(shell), Some(dialog)) = (weak.upgrade(), d.upgrade()) else {
+                return;
+            };
+            if saving.get() || !save_btn.is_sensitive() {
+                return;
+            }
+            save_feedback(&shell, &dialog, &save_btn, &saving);
+        })
+    };
+    {
+        let s = Rc::clone(&do_save);
+        save.connect_clicked(move |_| s());
+    }
+    let keys = gtk::ShortcutController::new();
+    keys.set_scope(gtk::ShortcutScope::Managed);
+    let s = Rc::clone(&do_save);
+    keys.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("<Primary>Return"),
+        Some(gtk::CallbackAction::new(move |_, _| {
+            s();
+            glib::Propagation::Stop
+        })),
+    ));
+    note.add_controller(keys);
+    dialog.present(Some(&shell.window));
+    note.grab_focus();
+    let end = note.buffer().end_iter();
+    note.buffer().place_cursor(&end);
+}
+
+trait Tap: Sized {
+    fn tap(self, f: impl FnOnce(&Self)) -> Self {
+        f(&self);
+        self
+    }
+}
+impl<T> Tap for T {}
+
+fn thumb(cap: &feedback::Capture) -> gtk::Picture {
+    let texture = gdk::Texture::from_bytes(&glib::Bytes::from(
+        &cap.marked_png(crate::settings::accent_now()),
+    ))
+    .ok();
+    let (w, h) = (cap.width.max(1), cap.height.max(1));
+    let scale = 160.0 / f64::from(w.max(h));
+    gtk::Picture::builder()
+        .paintable(
+            &texture
+                .map(|t| t.upcast::<gdk::Paintable>())
+                .unwrap_or_else(|| gdk::Paintable::new_empty(1, 1)),
+        )
+        .width_request((f64::from(w) * scale) as i32)
+        .height_request((f64::from(h) * scale) as i32)
+        .content_fit(gtk::ContentFit::Contain)
+        .css_classes(["capture-thumb"])
+        .build()
+}
+
+fn save_feedback(
+    shell: &Rc<Shell>,
+    dialog: &adw::Dialog,
+    save: &gtk::Button,
+    saving: &Rc<Cell<bool>>,
+) {
+    let draft = DRAFT.with(|d| d.borrow().clone());
+    let mut context = vec![];
+    if let Some(item) = shell.view.borrow().selected_chat.clone() {
+        let title = shell.network.read(|app| {
+            app.hosts
+                .remotes
+                .get(&item.host)
+                .and_then(|r| r.chats.iter().find(|c| c.id == item.id))
+                .and_then(|s| s.title.clone())
+        });
+        context.push(format!(
+            "- session: {} ({})",
+            item.id,
+            title.flatten().unwrap_or_default()
+        ));
+    }
+    context.push(say(
+        "report.folder_line",
+        &[("folder", shell.cwd.borrow().display().to_string().into())],
+    ));
+    context.push(format!(
+        "- app: {}",
+        std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    ));
+    if draft.send_transcript
+        && let Some(text) = report(shell, feedback::REPORT_MOST)
+    {
+        context.extend(feedback::report_lines(&[(
+            say("report.the_chat", &[]),
+            text,
+        )]));
+    }
+    let files = feedback::note_files(&draft, &context, crate::settings::accent_now());
+    saving.set(true);
+    save.set_sensitive(false);
+    let (weak, dialog, save, saving) = (
+        Rc::downgrade(shell),
+        dialog.downgrade(),
+        save.clone(),
+        Rc::clone(saving),
+    );
+    glib::spawn_future_local(async move {
+        let repo = gio::spawn_blocking(feedback::issues_repo)
+            .await
+            .ok()
+            .flatten();
+        let saved = gio::spawn_blocking(move || match feedback::save(files) {
+            feedback::Saved::Folder(f) => Ok(f),
+            feedback::Saved::Unsaved(u) => Err(Some(u)),
+            feedback::Saved::Failed(why) => {
+                eprintln!("baude: feedback: {why}");
+                Err(None)
+            }
+        })
+        .await
+        .unwrap_or(Err(None));
+        saving.set(false);
+        save.set_sensitive(true);
+        let Some(shell) = weak.upgrade() else { return };
+        match saved {
+            Ok(folder) => {
+                DRAFT.with(|d| *d.borrow_mut() = feedback::Draft::default());
+                if let Some(d) = dialog.upgrade() {
+                    d.close();
+                }
+                let t = adw::Toast::builder()
+                    .title(say(
+                        if repo.is_some() {
+                            "feedback.saved_filing"
+                        } else {
+                            "feedback.saved"
+                        },
+                        &[],
+                    ))
+                    .button_label(say("feedback.open_folder", &[]))
+                    .timeout(6)
+                    .build();
+                let (f2, w2) = (folder.clone(), shell.window.downgrade());
+                t.connect_button_clicked(move |_| {
+                    gtk::FileLauncher::new(Some(&gio::File::for_path(&f2))).launch(
+                        w2.upgrade().as_ref(),
+                        gio::Cancellable::NONE,
+                        |_| {},
+                    );
+                });
+                window_toast(t);
+                if let Some(repo) = repo {
+                    let r2 = repo.clone();
+                    let result =
+                        gio::spawn_blocking(move || feedback::file_issue(&folder, &r2, false))
+                            .await
+                            .unwrap_or_else(|_| Err(String::new()));
+                    filed_toast(&shell, &repo, &result, 8);
+                }
+            }
+            Err(Some(unsaved)) => {
+                let Some(repo) = repo else {
+                    window_toast(
+                        adw::Toast::builder()
+                            .title(
+                                glib::markup_escape_text(&say("feedback.disk_full_kept", &[]))
+                                    .as_str(),
+                            )
+                            .timeout(10)
+                            .build(),
+                    );
+                    return;
+                };
+                window_toast(
+                    adw::Toast::builder()
+                        .title(
+                            glib::markup_escape_text(&say(
+                                "feedback.disk_full_filing",
+                                &[("repo", repo.clone().into())],
+                            ))
+                            .as_str(),
+                        )
+                        .timeout(10)
+                        .build(),
+                );
+                let r2 = repo.clone();
+                let result = gio::spawn_blocking(move || feedback::file_unsaved(&unsaved, &r2))
+                    .await
+                    .unwrap_or_else(|_| Err(String::new()));
+                match &result {
+                    Ok(_) => {
+                        DRAFT.with(|d| *d.borrow_mut() = feedback::Draft::default());
+                        if let Some(d) = dialog.upgrade() {
+                            d.close();
+                        }
+                        filed_toast(&shell, &repo, &result, 8);
+                    }
+                    Err(why) => window_toast(
+                        adw::Toast::builder()
+                            .title(
+                                glib::markup_escape_text(&say(
+                                    "feedback.disk_full_not_filed",
+                                    &[(
+                                        "why",
+                                        why.lines()
+                                            .next()
+                                            .unwrap_or_default()
+                                            .chars()
+                                            .take(100)
+                                            .collect::<String>()
+                                            .into(),
+                                    )],
+                                ))
+                                .as_str(),
+                            )
+                            .timeout(10)
+                            .build(),
+                    ),
+                }
+            }
+            Err(None) => {}
+        }
+    });
+}
+
+fn filed_toast(shell: &Rc<Shell>, repo: &str, result: &Result<String, String>, timeout: u32) {
+    let t = adw::Toast::builder()
+        .title(glib::markup_escape_text(&feedback::filed_said(repo, result)).as_str())
+        .timeout(if result.is_ok() { timeout } else { 10 })
+        .build();
+    if let Ok(url) = result {
+        t.set_button_label(Some(&say("feedback.open_issue", &[])));
+        let (url, w) = (url.clone(), shell.window.downgrade());
+        t.connect_button_clicked(move |_| {
+            gtk::UriLauncher::new(&url).launch(
+                w.upgrade().as_ref(),
+                gio::Cancellable::NONE,
+                |_| {},
+            );
+        });
+    }
+    window_toast(t);
+}
+
+/// The Capture bar: while a capture's pending, a bar at the window's foot (a camera, what to do, Cancel, Capture).
+fn capture_bar(shell: &Rc<Shell>) -> gtk::Revealer {
+    // (a Gtk.ActionBar, as the Python app's: the camera and the line at its start, Capture and Cancel at its end)
+    let bar = gtk::ActionBar::new();
+    bar.add_css_class("capture-bar");
+    bar.pack_start(&gtk::Image::from_icon_name("camera-photo-symbolic"));
+    bar.pack_start(
+        &gtk::Label::builder()
+            .label(say("feedback.capture_bar", &[]))
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build(),
+    );
+    let cancel = gtk::Button::builder()
+        .label(say("common.cancel", &[]))
+        .build();
+    let capture = gtk::Button::builder()
+        .label(say("feedback.capture", &[]))
+        .css_classes(["suggested-action"])
+        .build();
+    bar.pack_end(&capture);
+    bar.pack_end(&cancel);
+    let revealer = gtk::Revealer::builder()
+        .child(&bar)
+        .transition_type(gtk::RevealerTransitionType::SlideUp)
+        .reveal_child(false)
+        .build();
+    {
+        let (weak, r) = (Rc::downgrade(shell), revealer.downgrade());
+        cancel.connect_clicked(move |_| {
+            if let Some(r) = r.upgrade() {
+                r.set_reveal_child(false);
+            }
+            if let Some(shell) = weak.upgrade() {
+                open_feedback(&shell);
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(shell);
+        capture.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                take_capture(&shell);
+            }
+        });
+    }
+    revealer
+}
+
+/// Capture pressed: the bar hidden at once, then (120 ms on) the window captured, then Mark regions over it.
+pub fn take_capture(shell: &Rc<Shell>) {
+    CAPTURE_BAR.with(|b| {
+        if let Some(bar) = b.borrow().as_ref() {
+            bar.set_transition_duration(0);
+            bar.set_reveal_child(false);
+            bar.set_transition_duration(250);
+        }
+    });
+    let weak = Rc::downgrade(shell);
+    glib::timeout_add_local_once(Duration::from_millis(120), move || {
+        let Some(shell) = weak.upgrade() else { return };
+        let Some(cap) = capture_window(&shell) else {
+            return;
+        };
+        let at = DRAFT.with(|d| {
+            let mut d = d.borrow_mut();
+            d.captures.push(cap);
+            d.captures.len() - 1
+        });
+        let w2 = Rc::downgrade(&shell);
+        mark_regions(
+            &shell,
+            None,
+            at,
+            Box::new(move || {
+                if let Some(shell) = w2.upgrade() {
+                    open_feedback(&shell);
+                }
+            }),
+        );
+    });
+}
+
+/// The window as an image, with the text on screen: each label's lines, where they were and which part of the window.
+fn capture_window(shell: &Rc<Shell>) -> Option<feedback::Capture> {
+    let window = &shell.window;
+    let (w, h) = (window.width(), window.height());
+    let snap = gtk::Snapshot::new();
+    gtk::WidgetPaintable::new(Some(window)).snapshot(&snap, f64::from(w), f64::from(h));
+    let texture = window.renderer()?.render_texture(&snap.to_node()?, None);
+    let png = texture.save_to_png_bytes().to_vec();
+    let mut items = vec![];
+    let mut stack = vec![window.clone().upcast::<gtk::Widget>()];
+    while let Some(widget) = stack.pop() {
+        if !widget.is_mapped() {
+            continue;
+        }
+        if let Some(label) = widget.downcast_ref::<gtk::Label>()
+            && !label.text().is_empty()
+            && let Some(bounds) = label.compute_bounds(window)
+        {
+            let area = area_of(&widget);
+            let layout = label.layout();
+            let (ox, oy) = label.layout_offsets();
+            let text = label.text().to_string();
+            let mut iter = layout.iter();
+            loop {
+                let Some(line) = iter.line_readonly() else {
+                    break;
+                };
+                let (_, logical) = iter.line_extents();
+                let start = line.start_index() as usize;
+                let end = start + line.length() as usize;
+                let piece = text
+                    .get(start..end.min(text.len()))
+                    .unwrap_or_default()
+                    .trim_end_matches('\n')
+                    .to_owned();
+                if !piece.trim().is_empty() {
+                    let lx = f64::from(bounds.x())
+                        + f64::from(ox)
+                        + f64::from(logical.x()) / f64::from(gtk::pango::SCALE);
+                    let ly = f64::from(bounds.y())
+                        + f64::from(oy)
+                        + f64::from(logical.y()) / f64::from(gtk::pango::SCALE);
+                    let lw = f64::from(logical.width()) / f64::from(gtk::pango::SCALE);
+                    let lh = f64::from(logical.height()) / f64::from(gtk::pango::SCALE);
+                    let mut words = vec![];
+                    let mut at = start;
+                    for word in piece.split_inclusive(' ') {
+                        let a = layout.index_to_pos(at as i32);
+                        let b = layout.index_to_pos((at + word.len()) as i32);
+                        let x0 = f64::from(bounds.x())
+                            + f64::from(ox)
+                            + f64::from(a.x()) / f64::from(gtk::pango::SCALE);
+                        let x1 = f64::from(bounds.x())
+                            + f64::from(ox)
+                            + f64::from(b.x()) / f64::from(gtk::pango::SCALE);
+                        words.push(serde_json::json!([
+                            word,
+                            x0.round(),
+                            x1.max(x0 + 1.0).round()
+                        ]));
+                        at += word.len();
+                    }
+                    items.push(serde_json::json!({
+                        "x": lx.round(), "y": ly.round(), "w": lw.round(), "h": lh.round(),
+                        "text": piece, "area": area, "words": words
+                    }));
+                }
+                if !iter.next_line() {
+                    break;
+                }
+            }
+        }
+        let mut child = widget.last_child();
+        while let Some(c) = child {
+            child = c.prev_sibling();
+            stack.push(c);
+        }
+    }
+    Some(feedback::Capture {
+        png,
+        width: w,
+        height: h,
+        items,
+        regions: vec![],
+    })
+}
+
+/// Which part of the window a widget's in, as a capture's lines say it.
+fn area_of(widget: &gtk::Widget) -> &'static str {
+    let mut at = Some(widget.clone());
+    while let Some(w) = at {
+        for (class, area) in [
+            ("composer-box", "input box"),
+            ("sidebar", "sidebar"),
+            ("side-panel", "side panel"),
+            ("status-line", "status bar"),
+            ("banner", "banner"),
+        ] {
+            if w.has_css_class(class) {
+                return area;
+            }
+        }
+        if w.is::<adw::HeaderBar>() {
+            return "header";
+        }
+        at = w.parent();
+    }
+    "chat"
+}
+
+/// Mark regions (feedback.RegionEditor): the capture fitted whole, drag over what you mean; right-click takes the
+/// newest region there out; Clear, Done (Esc). done(): after it closes.
+fn mark_regions(shell: &Rc<Shell>, over: Option<&gtk::Widget>, at: usize, done: Box<dyn Fn()>) {
+    let Some(cap) = DRAFT.with(|d| d.borrow().captures.get(at).cloned()) else {
+        return;
+    };
+    let texture = gdk::Texture::from_bytes(&glib::Bytes::from(&cap.png)).ok();
+    let picture = gtk::Picture::builder()
+        .content_fit(gtk::ContentFit::Contain)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    if let Some(t) = &texture {
+        picture.set_paintable(Some(t));
+    }
+    let layer = gtk::DrawingArea::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    layer.set_cursor_from_name(Some("crosshair"));
+    let overlay = gtk::Overlay::builder().child(&picture).build();
+    overlay.add_overlay(&layer);
+    let hint = gtk::Label::builder()
+        .label(say("feedback_regions.hint", &[]))
+        .css_classes(["dim-label"])
+        .margin_top(6)
+        .margin_bottom(6)
+        .build();
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    body.append(&hint);
+    body.append(&overlay);
+    let head = adw::HeaderBar::new();
+    let clear = gtk::Button::builder()
+        .label(say("common.clear", &[]))
+        .build();
+    let finish = gtk::Button::builder()
+        .label(say("common.done", &[]))
+        .css_classes(["suggested-action"])
+        .build();
+    head.pack_start(&clear);
+    head.pack_end(&finish);
+    let view = adw::ToolbarView::builder().content(&body).build();
+    view.add_top_bar(&head);
+    let dialog = adw::Dialog::builder()
+        .title(say("feedback_regions.title", &[]))
+        .content_width(1100)
+        .content_height(760)
+        .child(&view)
+        .build();
+    let (iw, ih) = (f64::from(cap.width.max(1)), f64::from(cap.height.max(1)));
+    let fit = move |w: f64, h: f64| {
+        let s = (w / iw).min(h / ih);
+        (s, (w - iw * s) / 2.0, (h - ih * s) / 2.0)
+    };
+    let dragging: Rc<Cell<Option<(f64, f64, f64, f64)>>> = Rc::default();
+    {
+        let dragging = Rc::clone(&dragging);
+        layer.set_draw_func(move |area, cr, w, h| {
+            let (s, ox, oy) = fit(f64::from(w), f64::from(h));
+            let accent = crate::settings::accent_now();
+            cr.set_source_rgb(accent[0].into(), accent[1].into(), accent[2].into());
+            cr.set_line_width(2.0);
+            let regions = DRAFT.with(|d| {
+                d.borrow()
+                    .captures
+                    .get(at)
+                    .map(|c| c.regions.clone())
+                    .unwrap_or_default()
+            });
+            for (n, (x, y, rw, rh)) in regions.iter().enumerate() {
+                let (x, y, rw, rh) = (
+                    ox + f64::from(*x) * s,
+                    oy + f64::from(*y) * s,
+                    f64::from(*rw) * s,
+                    f64::from(*rh) * s,
+                );
+                cr.rectangle(x, y, rw, rh);
+                let _ = cr.stroke();
+                let layout = area.create_pango_layout(Some(&(n + 1).to_string()));
+                let (tw, th) = layout.pixel_size();
+                let top = if y >= f64::from(th + 4) {
+                    y - f64::from(th + 4)
+                } else {
+                    y
+                };
+                let left = x + rw - f64::from(tw + 10);
+                cr.rectangle(left, top, f64::from(tw + 10), f64::from(th + 4));
+                let _ = cr.fill();
+                cr.set_source_rgb(1.0, 1.0, 1.0);
+                cr.move_to(left + 5.0, top + 2.0);
+                pangocairo::functions::show_layout(cr, &layout);
+                cr.set_source_rgb(accent[0].into(), accent[1].into(), accent[2].into());
+            }
+            if let Some((x0, y0, x1, y1)) = dragging.get() {
+                cr.rectangle(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs());
+                let _ = cr.stroke();
+            }
+        });
+    }
+    let drag = gtk::GestureDrag::new();
+    {
+        let (dragging, layer2) = (Rc::clone(&dragging), layer.downgrade());
+        drag.connect_drag_begin(move |_, x, y| {
+            dragging.set(Some((x, y, x, y)));
+            if let Some(l) = layer2.upgrade() {
+                l.queue_draw();
+            }
+        });
+    }
+    {
+        let (dragging, layer2) = (Rc::clone(&dragging), layer.downgrade());
+        drag.connect_drag_update(move |_, dx, dy| {
+            if let Some((x0, y0, _, _)) = dragging.get() {
+                dragging.set(Some((x0, y0, x0 + dx, y0 + dy)));
+            }
+            if let Some(l) = layer2.upgrade() {
+                l.queue_draw();
+            }
+        });
+    }
+    {
+        let (dragging, layer2) = (Rc::clone(&dragging), layer.downgrade());
+        drag.connect_drag_end(move |_, _, _| {
+            let Some(layer) = layer2.upgrade() else {
+                return;
+            };
+            if let Some((x0, y0, x1, y1)) = dragging.take() {
+                let (s, ox, oy) = fit(f64::from(layer.width()), f64::from(layer.height()));
+                let to =
+                    |x: f64, y: f64| (((x - ox) / s).clamp(0.0, iw), ((y - oy) / s).clamp(0.0, ih));
+                let (a, b) = (to(x0.min(x1), y0.min(y1)), to(x0.max(x1), y0.max(y1)));
+                let (w, h) = ((b.0 - a.0).round() as i32, (b.1 - a.1).round() as i32);
+                if w > 4 && h > 4 {
+                    DRAFT.with(|d| {
+                        if let Some(c) = d.borrow_mut().captures.get_mut(at) {
+                            c.regions
+                                .push((a.0.round() as i32, a.1.round() as i32, w, h));
+                        }
+                    });
+                }
+            }
+            layer.queue_draw();
+        });
+    }
+    layer.add_controller(drag);
+    let right = gtk::GestureClick::builder().button(3).build();
+    {
+        let layer2 = layer.downgrade();
+        right.connect_pressed(move |_, _, x, y| {
+            let Some(layer) = layer2.upgrade() else {
+                return;
+            };
+            let (s, ox, oy) = fit(f64::from(layer.width()), f64::from(layer.height()));
+            let (ix, iy) = ((x - ox) / s, (y - oy) / s);
+            DRAFT.with(|d| {
+                if let Some(c) = d.borrow_mut().captures.get_mut(at)
+                    && let Some(i) = c.regions.iter().rposition(|(rx, ry, rw, rh)| {
+                        ix >= f64::from(*rx)
+                            && ix <= f64::from(rx + rw)
+                            && iy >= f64::from(*ry)
+                            && iy <= f64::from(ry + rh)
+                    })
+                {
+                    c.regions.remove(i);
+                }
+            });
+            layer.queue_draw();
+        });
+    }
+    layer.add_controller(right);
+    {
+        let layer2 = layer.downgrade();
+        clear.connect_clicked(move |_| {
+            DRAFT.with(|d| {
+                if let Some(c) = d.borrow_mut().captures.get_mut(at) {
+                    c.regions.clear();
+                }
+            });
+            if let Some(l) = layer2.upgrade() {
+                l.queue_draw();
+            }
+        });
+    }
+    {
+        let d = dialog.downgrade();
+        finish.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+    }
+    dialog.connect_closed(move |_| done());
+    match over {
+        Some(parent) => dialog.present(Some(parent)),
+        None => dialog.present(Some(&shell.window)),
+    }
+}
+
+/// A scene's dialog, page or menu opened over the window once it's settled (--open): settings[:subscriptions|
+/// dependencies|telemetry|access], changelog, mesh, feedback, menu, bot-settings:<chat>, chat-access:<chat>,
+/// waiting-for, add-subscription, quit.
+pub fn open_scene(shell: &Rc<Shell>, what: &str) {
+    SCENE.with(|s| s.set(Some(std::time::Instant::now())));
+    let (what, arg) = what
+        .split_once(':')
+        .map_or((what, None), |(a, b)| (a, Some(b.to_owned())));
+    let (weak, what) = (Rc::downgrade(shell), what.to_owned());
+    glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+        let Some(shell) = weak.upgrade() else { return };
+        let host = shell.here().unwrap_or_default();
+        match what.as_str() {
+            "settings" => {
+                crate::settings::open(&shell, arg.as_deref());
+            }
+            "changelog" => changelog(&shell, None),
+            "mesh" => mesh(&shell),
+            "feedback" => open_feedback(&shell),
+            "capture" => {
+                CAPTURE_BAR.with(|b| {
+                    if let Some(bar) = b.borrow().as_ref() {
+                        bar.set_reveal_child(true);
+                    }
+                });
+            }
+            "menu" => {
+                if let Some(button) = shell
+                    .window
+                    .content()
+                    .and_then(|c| crate::main_menu::menu_button(&c))
+                {
+                    button.popup();
+                }
+            }
+            "bot-settings" => {
+                bot_settings_dialog(&shell, &host, arg.as_deref().unwrap_or_default())
+            }
+            "chat-access" => {
+                let id = arg.unwrap_or_default();
+                let title = chat_name(&shell, &host, &id);
+                crate::settings::chat_access(&shell, &host, &id, &title);
+            }
+            "waiting-for" => waiting_for(&shell, Some(host), None, vec![], Box::new(|| {})),
+            "quit" => quit(&shell, false),
+            _ => eprintln!("baude: no scene {what}"),
+        }
+    });
+}
+
+thread_local! {
+    static SCENE: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+}
+
+/// A scene's --open still settling (opening, then its hosts' answers drawn): the snapshot waits.
+pub fn scene_settling() -> bool {
+    SCENE.with(|s| {
+        s.get()
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(9))
+    })
+}
+
+thread_local! {
+    static RECORDER: RefCell<client_core::telemetry_events::Recorder> =
+        RefCell::new(client_core::telemetry_events::Recorder::new("baude"));
+}
+
+/// Telemetry's chat events as the window changes (telemetryview.Recorder.look): told to this machine's host while
+/// it collects.
+pub fn telemetry_look(shell: &Rc<Shell>) {
+    let Some(here) = shell.here() else { return };
+    let (on, pid) = shell.network.read(|app| {
+        let info = app
+            .hosts
+            .remotes
+            .get(&here)
+            .and_then(|r| r.info.as_ref())
+            .and_then(|i| serde_json::to_value(i).ok());
+        let info = info.unwrap_or(Value::Null);
+        (
+            info["telemetry"]["on"].as_bool() == Some(true),
+            info["pid"].as_i64(),
+        )
+    });
+    let chat = shell.view.borrow().selected_chat.clone().and_then(|item| {
+        let host_id = shell.network.read(|app| {
+            app.hosts
+                .remotes
+                .get(&item.host)
+                .and_then(|r| r.info.as_ref())
+                .map(|i| i.id.clone())
+        })?;
+        Some((host_id, item.id))
+    });
+    let front = chat.clone().filter(|_| shell.window.is_active());
+    let msg = RECORDER.with(|r| {
+        let mut r = r.borrow_mut();
+        let hello = r.heard(on, pid);
+        r.look(&chat.into_iter().collect::<Vec<_>>(), front.as_ref());
+        r.message(hello).filter(|_| r.on)
+    });
+    let Some(msg) = msg else { return };
+    let client = shell.network.client(&here);
+    glib::spawn_future_local(async move {
+        let reply = tokio_ask(client, msg.clone()).await;
+        if reply["op"] != "telemetry_kept" {
+            RECORDER.with(|r| r.borrow_mut().give_back(&msg));
+        }
+    });
+}
+
+/// The note's markdown shown as it's typed (headings, quotes, list markers, bold, italic, code), the text kept as
+/// typed: the chat's box does the same (composerview's live formatting).
+fn markdown_tags(buffer: &gtk::TextBuffer) {
+    let table = buffer.tag_table();
+    let tag = |name: &str, setup: &dyn Fn(&gtk::TextTag)| {
+        table.lookup(name).unwrap_or_else(|| {
+            let t = gtk::TextTag::new(Some(name));
+            setup(&t);
+            table.add(&t);
+            t
+        })
+    };
+    let heading = tag("md-heading", &|t| {
+        t.set_weight(700);
+        t.set_scale(1.2);
+    });
+    let bold = tag("md-bold", &|t| t.set_weight(700));
+    let italic = tag("md-italic", &|t| t.set_style(gtk::pango::Style::Italic));
+    let code = tag("md-code", &|t| t.set_family(Some("monospace")));
+    let quote = tag("md-quote", &|t| {
+        t.set_foreground_rgba(Some(&gdk::RGBA::new(0.5, 0.5, 0.5, 1.0)));
+        t.set_left_margin(16);
+    });
+    let dim = tag("md-mark", &|t| {
+        t.set_foreground_rgba(Some(&gdk::RGBA::new(0.55, 0.55, 0.55, 1.0)))
+    });
+    let (start, end) = buffer.bounds();
+    for t in [&heading, &bold, &italic, &code, &quote, &dim] {
+        buffer.remove_tag(t, &start, &end);
+    }
+    let text = buffer.text(&start, &end, true).to_string();
+    let at = |byte: usize| buffer.iter_at_offset(text[..byte].chars().count() as i32);
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches('\n');
+        let trimmed = body.trim_start();
+        let indent = body.len() - trimmed.len();
+        if trimmed.starts_with('#') {
+            buffer.apply_tag(&heading, &at(offset), &at(offset + body.len()));
+        } else if trimmed.starts_with('>') {
+            buffer.apply_tag(&quote, &at(offset), &at(offset + body.len()));
+        } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+            buffer.apply_tag(&dim, &at(offset + indent), &at(offset + indent + 1));
+        }
+        offset += line.len();
+    }
+    let mut i = 0;
+    let bytes = text.as_bytes();
+    while i < bytes.len() {
+        let rest = &text[i..];
+        if let Some(r) = rest.strip_prefix("**")
+            && let Some(close) = r.find("**").filter(|c| !r[..*c].contains('\n') && *c > 0)
+        {
+            buffer.apply_tag(&bold, &at(i), &at(i + 2 + close + 2));
+            i += 4 + close;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix('`')
+            && let Some(close) = r.find('`').filter(|c| !r[..*c].contains('\n') && *c > 0)
+        {
+            buffer.apply_tag(&code, &at(i), &at(i + 1 + close + 1));
+            i += 2 + close;
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix('*')
+            && let Some(close) = r.find('*').filter(|c| !r[..*c].contains('\n') && *c > 0)
+        {
+            buffer.apply_tag(&italic, &at(i), &at(i + 1 + close + 1));
+            i += 2 + close;
+            continue;
+        }
+        i += rest.chars().next().map_or(1, char::len_utf8);
+    }
+}
+
+/// Tab and Shift+Tab move through order and round again (widgets.dialog_tabs: a dialog's own order, not its
+/// widgets' place in it); the hidden and greyed skipped.
+pub fn tab_order(dialog: &impl IsA<gtk::Widget>, order: Vec<gtk::Widget>) {
+    let keys = gtk::EventControllerKey::builder()
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    keys.connect_key_pressed(move |c, key, _, state| {
+        if key != gdk::Key::Tab && key != gdk::Key::ISO_Left_Tab {
+            return glib::Propagation::Proceed;
+        }
+        let back = key == gdk::Key::ISO_Left_Tab || state.contains(gdk::ModifierType::SHIFT_MASK);
+        let live: Vec<&gtk::Widget> = order
+            .iter()
+            .filter(|w| w.is_visible() && w.is_sensitive() && w.is_mapped())
+            .collect();
+        if live.is_empty() {
+            return glib::Propagation::Proceed;
+        }
+        let root = c.widget().and_then(|w| w.root());
+        let focus = root.and_then(|r| r.focus());
+        let at = focus.and_then(|f| live.iter().position(|w| f == **w || f.is_ancestor(*w)));
+        let n = live.len();
+        let next = match at {
+            Some(i) if back => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+            None => 0,
+        };
+        live[next].grab_focus();
+        glib::Propagation::Stop
+    });
+    dialog.add_controller(keys);
+}
+
+/// A chat's name as its row menu's dialogs say it: its Bot's name, else its title.
+pub fn chat_name(shell: &Rc<Shell>, host: &str, id: &str) -> String {
+    shell
+        .network
+        .read(|app| {
+            let s = app
+                .hosts
+                .remotes
+                .get(host)?
+                .chats
+                .iter()
+                .find(|c| c.id == id)?;
+            let v = serde_json::to_value(s).ok()?;
+            v["bot"]["name"]
+                .as_str()
+                .or(v["title"].as_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
+}
+
+/// A turn sent in the chat open (telemetryview.Recorder.turn_sent): told with the rest of Telemetry's events.
+pub fn telemetry_turn_sent(shell: &Rc<Shell>) {
+    let chat = shell.view.borrow().selected_chat.clone().and_then(|item| {
+        let id = shell.network.read(|app| {
+            app.hosts
+                .remotes
+                .get(&item.host)
+                .and_then(|r| r.info.as_ref())
+                .map(|i| i.id.clone())
+        })?;
+        Some((id, item.id))
+    });
+    if let Some(chat) = chat {
+        RECORDER.with(|r| r.borrow_mut().turn_sent(&chat));
+        telemetry_look(shell);
+    }
+}

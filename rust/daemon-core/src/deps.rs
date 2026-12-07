@@ -83,7 +83,7 @@ fn glob_first(pattern: &str) -> Option<PathBuf> {
     if !name.contains(['*', '?', '[']) {
         return path
             .metadata()
-            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0 && !m.is_dir())
             .then_some(path.clone());
     }
     let (head, tail) = name.split_once('*').unwrap_or((&name, ""));
@@ -147,10 +147,7 @@ fn ran(argv: &[String]) -> bool {
 /// A probe's count (kube_contexts, gh_signed_in), None for not ready.
 fn probe(name: &str) -> Option<i64> {
     match name {
-        "kube_contexts" => {
-            let n = crate::lookupkube::contexts().iter().filter(|c| !c.get("cluster_only").is_some_and(crate::state::truthy)).count();
-            (n > 0).then_some(n as i64)
-        }
+        "kube_contexts" => crate::hostkube::context_count(),
         "gh_signed_in" => {
             let exe = program("gh")?;
             ran(&[
@@ -422,4 +419,9 @@ print(int(sys.prefix == sys.base_prefix and os.path.exists(os.path.join(sysconfi
             ""
         },
     )
+}
+
+/// Is it hidden (BAUDE_HIDE_DEPS: fault injection, as if it weren't there)?
+pub(crate) fn hidden_has(key: &str) -> bool {
+    hidden().iter().any(|h| h == key)
 }

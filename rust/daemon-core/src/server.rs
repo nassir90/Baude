@@ -107,6 +107,11 @@ pub(crate) struct Server {
     pub checkout: PathBuf,
     pub models: Value,
     pub updated: BTreeMap<String, Instant>,
+    /// A Bot's tasks, the terminals here, Bots' browsers on phones and Emission panes watching (BaudeInternal#602).
+    pub tasks: crate::tasks::Tasks,
+    pub terminals: crate::terminal::Terminals,
+    pub phones: crate::phones::Phones,
+    pub emission: crate::emission::Watches,
     shutdown: Option<oneshot::Sender<()>>,
     idle: Duration,
     exit: Duration,
@@ -317,6 +322,9 @@ impl Server {
             session.routes.retain(|_, (c, _)| *c != conn);
             session.init.retain(|(c, _)| *c != conn);
         }
+        crate::terminal::gone(self, conn);
+        crate::phones::gone(self, conn);
+        crate::emission::gone(self, conn);
         if detach {
             self.expire_drafts();
         }
@@ -420,6 +428,8 @@ impl Server {
             && self.connections.is_empty()
             && !running
             && self.mesh.is_empty()
+            && !crate::tasks::keeps_host(self)
+            && !crate::terminal::running(self)
         {
             self.halt(false);
         }
@@ -461,14 +471,17 @@ impl Server {
                 "name":text(&session.meta["bot"]["name"]).or_else(||text(&session.meta["title"])).unwrap_or_default(),
                 "what":command["what"]}))
         }).collect();
+        out.extend(crate::tasks::blocking(self));
         // (each agent run here for a chat on another host: agentproxy.rs)
         out.extend(crate::agentproxy::blockers(self));
+        out.extend(crate::terminal::blocking(self));
         out
     }
 
     pub fn halt(&mut self, restart: bool) {
         self.stopped = true;
         self.restart = restart;
+        crate::tasks::stop_all(self);
         let _ = write_atomic(&self.dir.join(".stopping"), b"");
         let dir = self.dir.clone();
         let mut total = 0;
@@ -497,10 +510,16 @@ impl Server {
     }
 }
 
-pub(crate) fn reply(message: &Value, op: &str, mut fields: Value) -> Value {
-    fields["op"] = json!(op);
-    fields["req"] = message["req"].clone();
-    fields
+/// A reply as Python's `{"op": op, "req": req, **fields}` orders it.
+pub(crate) fn reply(message: &Value, op: &str, fields: Value) -> Value {
+    let mut out = serde_json::Map::new();
+    out.insert("op".into(), json!(op));
+    out.insert("req".into(), message["req"].clone());
+    if let Value::Object(fields) = fields {
+        // (a field named op or req overwrites it where it is, as **fields does)
+        out.extend(fields);
+    }
+    Value::Object(out)
 }
 
 pub(crate) fn error(message: &Value, detail: impl Into<String>) -> Value {
@@ -532,9 +551,57 @@ enum Dispatch {
     Join(Value),
     Relay(Value),
     Stop,
+    /// A chat's removed worktree to make again (cwd, its transcript) before msg is taken: git runs off the lock.
+    Restore(Value, String, Option<PathBuf>),
+}
+
+/// The removed worktree a message to a chat makes again first (serverrun's restore_folder): one that runs its
+/// claude (a message, a revert, a held message sent), to a chat conn may write to, whose folder isn't there.
+fn restore_wanted(server: &Server, conn: u64, msg: &Value) -> Option<(String, Option<PathBuf>)> {
+    let sent = &msg["msg"];
+    let runs = match msg["op"].as_str()? {
+        "input" => sent["type"] == "user" || sent["type"] == "control_request" && sent["request"]["subtype"] == "rewind_conversation",
+        "held" => truthy(&msg["send"]),
+        _ => false,
+    };
+    let session = server.sessions.get(id(&msg["session"])?).filter(|s| runs && s.deleting.is_none())?;
+    let cwd = text(&session.meta["cwd"]).filter(|c| !Path::new(c).is_dir())?;
+    server.allowed(conn, "manage_write", Some(session)).then(|| (cwd.to_owned(), session.transcript(&server.dir)))
+}
+
+/// What a restore made of a chat's folder, said: its watchers told it's back, or msg's error if it can't be.
+/// False if msg's not to be taken now.
+fn restored(host: &Host, conn: u64, msg: &Value, cwd: &str, got: Result<Option<String>, crate::worktree::Gone>) -> bool {
+    let server = host.lock().unwrap();
+    match got {
+        Ok(None) => true,
+        Ok(Some(branch)) => {
+            let sid = msg["session"].as_str().unwrap_or_default();
+            eprintln!("baude-server: made {cwd} again, on {branch}, for {sid}");
+            let note = json!({"op": "claude", "session": sid, "msg": crate::worktree::note(cwd, &branch)});
+            let mut told: Vec<u64> = server.sessions.get(sid).map_or_else(Vec::new, |s| {
+                s.viewers.iter().filter(|(_, live)| **live).map(|(c, _)| *c).collect()
+            });
+            if !told.contains(&conn) {
+                told.push(conn);
+            }
+            for c in told {
+                server.send(c, note.clone());
+            }
+            true
+        }
+        Err(gone) => {
+            server.send(conn, crate::worktree::refused(msg, &gone));
+            false
+        }
+    }
 }
 
 fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
+    dispatch_as(host, conn, msg, false)
+}
+
+fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
     if msg["op"] == "ping" {
         return Dispatch::Continue;
     }
@@ -546,28 +613,41 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
     if server.stopped {
         return Dispatch::Continue;
     }
-    let op = msg["op"].as_str().unwrap();
+    if !restored
+        && let Some((cwd, transcript)) = restore_wanted(&server, conn, &msg)
+    {
+        return Dispatch::Restore(msg, cwd, transcript);
+    }
+    let op = msg["op"].as_str().unwrap().to_owned();
+    let op = op.as_str();
     if op == "hello" && server.connections[&conn].origin.is_none() {
-        if msg["task"].is_object() {
-            server.send(
-                conn,
-                refused(
-                    &msg,
-                    "access_denied",
-                    "access denied",
-                    "no task's run going here has that token: its calls aren't taken",
-                ),
-            );
-            return Dispatch::Continue;
-        }
-        if server.connections[&conn].task.is_none()
+        if msg["task"].is_object() && server.connections[&conn].task.is_none() {
+            // A task's script: its run's Bot's from now on, judged as the Bot's own tools are.
+            match crate::tasks::hello(&mut server, conn, &msg) {
+                Err(refusal) => {
+                    server.send(conn, refusal);
+                    return Dispatch::Continue;
+                }
+                Ok(started) => {
+                    if let Some(member) = id(&started["id"]) {
+                        let origin = Origin {
+                            member: member.to_owned(),
+                            verified: started["verified"] == true,
+                            sender: Value::Null,
+                        };
+                        server.connections.get_mut(&conn).unwrap().origin = Some(origin);
+                    }
+                }
+            }
+        } else if server.connections[&conn].task.is_none()
             && let Some(sid) = id(&msg["as"])
         {
             server.connections.get_mut(&conn).unwrap().acting = Some(sid.to_owned());
         }
-        if let Some(started) = id(&msg["as"])
-            .and_then(|sid| server.sessions.get(sid))
-            .map(|s| &s.meta["started_by"])
+        if server.connections[&conn].task.is_none()
+            && let Some(started) = id(&msg["as"])
+                .and_then(|sid| server.sessions.get(sid))
+                .map(|s| &s.meta["started_by"])
             && let Some(member) = id(&started["id"])
         {
             let origin = Origin {
@@ -578,7 +658,25 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
             server.connections.get_mut(&conn).unwrap().origin = Some(origin);
         }
     }
+    // A task's: its Bot's own browser and terminals, never another's.
+    let mut msg = msg;
+    if let Some(task) = server.connections[&conn].task.as_ref()
+        && matches!(op, "emission" | "multiplex" | "emission_watch")
+    {
+        if crate::state::truthy(&msg["default"]) {
+            server.send(conn, crate::emission::task_default(&msg));
+            return Dispatch::Continue;
+        }
+        msg["bot"] = task["bot"].clone();
+    }
+    let op = msg["op"].as_str().unwrap().to_owned();
+    let op = op.as_str();
     let cap = match op {
+        "terminal" | "terminal_in" | "terminal_resize" | "terminal_close" | "terminals"
+        | "multiplex" => Some("shell"),
+        "emission_watch" if msg["default"] == true => Some("browser_write"),
+        "emission_watch" | "emission_watch_say" => Some("browser_read"),
+        "emission" | "emission_serve" | "emission_answer" | "browser_open" => Some("browser_write"),
         "quit" | "restart" | "link" | "unlink" | "activate" | "deactivate" | "update"
         | "access_set" => Some("access_write"),
         "start" => Some("spawn"),
@@ -700,6 +798,23 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
                 Dispatch::Continue
             };
         }
+        "terminal" | "terminal_in" | "terminal_resize" | "terminal_close" | "terminals" => {
+            crate::terminal::take(&mut server, conn, &msg).map(|bad| error(&msg, bad))
+        }
+        "emission" | "browser_open" | "emission_watch" | "emission_watch_say" => {
+            crate::emission::take(&mut server, conn, &msg)
+        }
+        "emission_serve" => {
+            crate::phones::serve(&mut server, conn, &msg);
+            None
+        }
+        "emission_answer" => {
+            crate::phones::answer(&mut server, conn, &msg);
+            None
+        }
+        "multiplex" => multiplex(&mut server, conn, &msg),
+        "task_report" | "task_ask" => crate::tasks::script_op(&mut server, conn, &msg),
+        "task_output" => Some(crate::tasks::task_output(&server, conn, &msg)),
         op if crate::hostops::handles(op) => crate::hostops::handle(host, &mut server, conn, &msg),
         _ => sessions::handle(&mut server, conn, &msg),
     };
@@ -707,6 +822,39 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
         server.send(conn, result);
     }
     Dispatch::Continue
+}
+
+/// A Bot's terminal tools' request: Multiplex's terminals here, on a thread of its own.
+fn multiplex(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
+    let bot = if msg["bot"].is_object() {
+        msg["bot"].clone()
+    } else {
+        json!({})
+    };
+    let Some(bid) = text(&bot["id"])
+        .map(str::to_owned)
+        .filter(|_| msg["call"].is_object())
+    else {
+        return Some(error(msg, "multiplex needs a Bot (its id) and a call"));
+    };
+    let host = crate::tasks::host_of(server)?;
+    let (checkout, python) = (server.checkout.clone(), crate::tasks::python_of(server));
+    let msg = msg.clone();
+    tokio::spawn(async move {
+        let call = msg["call"].clone();
+        let who = json!({"id": bid, "name": bot["name"]});
+        let got = tokio::task::spawn_blocking(move || {
+            crate::multiplex::call(&call, who, &checkout, &python)
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        let answer = match got {
+            Ok(result) => reply(&msg, "multiplex", json!({"result": result})),
+            Err(e) => error(&msg, e),
+        };
+        host.lock().unwrap().send(conn, answer);
+    });
+    None
 }
 
 pub(crate) fn behind(checkout: &Path, commit: Option<&str>, newest: Option<&str>) -> Option<u64> {
@@ -773,7 +921,16 @@ where
                 let Ok(Some(message)) = message else { break };
                 silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
                 asked.asking(&message);
-                match dispatch(&host, conn, message) {
+                let mut next = dispatch(&host, conn, message);
+                while let Dispatch::Restore(msg, cwd, transcript) = next {
+                    // (this connection waits, as Python's thread for it did; the others and the lock don't)
+                    let at = cwd.clone();
+                    let got = tokio::task::spawn_blocking(move || crate::worktree::restore(&at, transcript.as_deref()))
+                        .await
+                        .unwrap_or(Ok(None));
+                    next = if restored(&host, conn, &msg, &cwd, got) { dispatch_as(&host, conn, msg, true) } else { Dispatch::Continue };
+                }
+                match next {
                     Dispatch::Continue => {}
                     // Kept open as the host stops, so it hears each agent go; let go of once the last has.
                     Dispatch::Stop => {}
@@ -797,6 +954,8 @@ where
 }
 
 pub(crate) async fn send(output: &mut (impl AsyncWrite + Unpin), message: &Value) -> bool {
+    // (fields given as null that the schema doesn't let be null left out, as Python's Channel.send does)
+    let message = &baude_wire::unnull::unnulled(message.clone());
     matches!(
         timeout(SILENT, write_line(output, message)).await,
         Ok(Ok(()))
@@ -902,6 +1061,10 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         restart_requested: false,
         restart_holds: BTreeSet::new(),
         updated: BTreeMap::new(),
+        tasks: Default::default(),
+        terminals: Default::default(),
+        phones: Default::default(),
+        emission: Default::default(),
         shutdown: Some(shutdown),
         idle: options.idle,
         exit: options.exit,
@@ -911,6 +1074,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         last_info: Value::Null,
     }));
     let (mut listener, mut inode) = bind(&options.socket)?;
+    crate::agenttools::set_socket(&options.socket);
     {
         let server = local.lock().unwrap();
         println!(
@@ -931,6 +1095,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     Mesh::start(&local);
     crate::hostsetup::start(&local, &options.socket);
     crate::selfupdate::updater(&local, options.auto_update, options.follow_checkout);
+    crate::tasks::start(&local, &options.socket);
     tokio::spawn(watch_health(local.clone()));
     let mut connections = tokio::task::JoinSet::new();
     let mut watch = interval(Duration::from_millis(500));

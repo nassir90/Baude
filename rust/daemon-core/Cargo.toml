@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-runtime = ["dep:portable-pty"]
+runtime = []
 
 [dependencies]
 baude-accounts.workspace = true
@@ -14,7 +14,7 @@ baude-glossary.workspace = true
 baude-wire.workspace = true
 tokio.workspace = true
 jiff.workspace = true
-portable-pty = { workspace = true, optional = true }
+portable-pty.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 backon.workspace = true
@@ -23,10 +23,11 @@ hex = "0.4"
 libc = "0.2"
 memchr = "2"
 memmap2 = "0.9"
+regex = "1"
+rusqlite.workspace = true
 ring = "0.17"
 sha1_smol = "1"
 uuid = { version = "1", features = ["v4", "v5"] }
-regex = "1"
 shlex = "1"
 url = "2"
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }

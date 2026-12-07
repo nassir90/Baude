@@ -829,6 +829,29 @@ fn fetch_usage(tokens: &Value, timeout: Duration) -> Result<Option<Value>, Usage
 
 // ---- a chat's Codex thread (CodexProc)
 
+/// agent_tools's servers as a Codex thread's mcp_servers config (serversessions.codex_servers): each tool run without
+/// asking, as claude's --allowedTools has them, but for the mesh's that run code here (ASKED), asked about as a command
+/// is but in full access; chat's and the mesh's given as long as their longest wait. None for none.
+pub(crate) fn servers(servers: &Value, mode: &str, asked: &[&str]) -> Option<Value> {
+    let servers = servers.as_object().filter(|s| !s.is_empty())?;
+    let mut out = Map::new();
+    for (name, entry) in servers {
+        let mut e = entry.as_object().cloned().unwrap_or_default();
+        e.insert("default_tools_approval_mode".into(), json!("approve"));
+        if name == "chat" {
+            e.insert("tool_timeout_sec".into(), json!(crate::tools::chat::WAIT_MAX_S + 60));
+        }
+        if name == "mesh" {
+            e.insert("tool_timeout_sec".into(), json!(crate::tools::mesh::WAIT_MAX_S as i64 + 60));
+            if self::mode(Some(mode)) != "bypassPermissions" {
+                e.insert("tools".into(), Value::Object(asked.iter().map(|t| (t.to_string(), json!({"approval_mode": "prompt"}))).collect()));
+            }
+        }
+        out.insert(name.clone(), Value::Object(e));
+    }
+    Some(Value::Object(out))
+}
+
 /// What a chat's Codex thread starts with (serversessions.py's CodexProc call).
 pub(crate) struct Start {
     pub cwd: String,

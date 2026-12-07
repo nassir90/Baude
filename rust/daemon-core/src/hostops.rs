@@ -32,11 +32,10 @@ pub(crate) fn handles(op: &str) -> bool {
     )
 }
 
-/// What went wrong in a read, as Python's handlers say it: a ValueError's or OSError's text as it is (`Said`), any
-/// other exception's with its type's name first (`Typed`: "KeyError: 'x'").
+/// What went wrong in a read, as Python's handlers say it: an exception's type's name and its text ("KeyError",
+/// "'x'"). kube, docker and databases say both; the folder reads say a ValueError's or OSError's text alone.
 #[derive(Debug)]
 pub(crate) enum Failure {
-    Said(String),
     Typed(&'static str, String),
 }
 
@@ -80,12 +79,17 @@ pub(crate) fn managed_folder(server: &crate::server::Server, conn: u64, path: &V
         return false;
     };
     let resolved = real(&path);
-    server.sessions.values().any(|s| {
+    let own = server.sessions.values().any(|s| {
         text(&s.meta["cwd"]).is_some_and(|cwd| {
             let folder = real(Path::new(cwd));
             resolved.starts_with(&folder)
         }) && server.allowed(conn, "manage_read", Some(s))
-    })
+    });
+    // (Claude Desktop's chats listed here too: judged by the host's own rule, as a chat with none of its own)
+    own || server.allowed(conn, "manage_read", None)
+        && crate::desktopchats::folders(|cli| server.sessions.contains_key(cli))
+            .iter()
+            .any(|cwd| resolved.starts_with(real(Path::new(cwd))))
 }
 
 /// An op of this module's, taken: checked, then answered on a blocking thread (or refused at once).
@@ -117,8 +121,9 @@ pub(crate) fn handle(
     match op {
         "mcp_relay" => return Some(crate::mcprelay::relay(server, conn, msg)),
         "mcp" | "mcp_close" | "mcp_line" => {
+            // (a connection relaying nothing: on to the chats' path, which says "no session None")
             return crate::mcprelay::line(server, conn, msg)
-                .or_else(|| Some(error(msg, "no session None")));
+                .or_else(|| crate::sessions::handle(server, conn, msg));
         }
         "kube_follow" | "docker_follow" => {
             let (host, msg, kube) = (host.clone(), msg.clone(), op == "kube_follow");
@@ -132,7 +137,7 @@ pub(crate) fn handle(
             return None;
         }
         "files" => {
-            crate::modelfiles::serve(host, msg, tx);
+            crate::modelfiles::serve(server.name(), msg, tx);
             return None;
         }
         _ => {}
@@ -142,7 +147,7 @@ pub(crate) fn handle(
         && member
         && let Some(map) = msg.as_object_mut()
     {
-        map.remove("repo"); // (a member's git: the repository its folder's, not one named)
+        map.shift_remove("repo"); // (a member's git: the repository its folder's, not one named)
     }
     tokio::task::spawn_blocking(move || {
         let op = op.as_str();
@@ -161,7 +166,6 @@ pub(crate) fn handle(
         let typed_always = matches!(op, "kube" | "docker" | "databases");
         let _ = tx.send(match answered {
             Ok((name, fields)) => reply(&msg, name, fields),
-            Err(Failure::Said(said)) => error(&msg, said),
             Err(Failure::Typed(kind, said)) if !typed_always && is_os_or_value(kind) => {
                 error(&msg, said)
             }

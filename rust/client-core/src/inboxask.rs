@@ -1,0 +1,364 @@
+//! An ask, as every head draws it (inboxview.py's AskView and AskPage, schema/ui/InboxAsk.page.json): its pictures
+//! (fetched from its host by name, a cut ask's previews, the numbers tying a preview to its picture button), its
+//! body as drawn (a stopped ask's first heading struck through), what was written to its latest version, its
+//! thread (each earlier version and what was written between, oldest first), the Bots Forward… offers, and what it
+//! asks of its host: a picture, Forward…, Send now, and words written back with what's attached.
+
+use std::sync::LazyLock;
+
+use base64::Engine;
+use baude_wire::types::{InboxAskCommentsItem, InboxPicture, InboxVersion};
+use regex_lite::Regex;
+use serde_json::{Value, json};
+
+use crate::{
+    connection::{Client, Error},
+    desktop,
+    inbox::AskRef,
+    state::AppState,
+};
+
+/// A Markdown picture, ![alt](name), as a task's ask names one of its pictures (inboxview._ANY_IMAGE).
+static IMAGE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"!\[([^\]]*)\]\(([^)\s]+)\)").expect("a regex"));
+
+/// One of a version's pictures, as a cut ask previews it: its name, what it shows (its alt text, a picture
+/// button's label), and its size as listed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preview {
+    pub name: String,
+    pub alt: String,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    /// Its picture button's number (numbered), if it's a picture button's.
+    pub number: Option<usize>,
+}
+
+/// A version's pictures, as a cut ask previews them: each in its body, then its picture buttons', in the order
+/// they come, each once (inboxview.previewed).
+pub fn previewed(version: &InboxVersion) -> Vec<Preview> {
+    let numbers = numbered(version);
+    let mut seen = std::collections::BTreeSet::new();
+    let body = IMAGE
+        .captures_iter(&version.body)
+        .map(|c| (c[1].to_owned(), c[2].to_owned()));
+    let buttons = version
+        .buttons
+        .iter()
+        .filter_map(|b| Some((b.label.clone(), b.picture.clone().flatten()?)));
+    body.chain(buttons)
+        .filter_map(|(alt, name)| {
+            let listed = picture(version, &name)?;
+            seen.insert(name.clone()).then(|| Preview {
+                alt: if alt.is_empty() { name.clone() } else { alt },
+                width: listed.width.clone().flatten().and_then(|w| w.as_i64()),
+                height: listed.height.clone().flatten().and_then(|h| h.as_i64()),
+                number: numbers.iter().find(|(n, _)| *n == name).map(|(_, i)| *i),
+                name,
+            })
+        })
+        .collect()
+}
+
+/// Every picture of an ask's latest version, as the Inbox's Pictures show them: those its body and picture
+/// buttons show, in their order, then the rest it lists (inboxview.gallery_pictures).
+pub fn gallery_pictures(version: &InboxVersion) -> Vec<Preview> {
+    let mut out = previewed(version);
+    for p in &version.pictures {
+        if !out.iter().any(|seen| seen.name == p.name) {
+            out.push(Preview {
+                name: p.name.clone(),
+                alt: p.name.clone(),
+                width: p.width.clone().flatten().and_then(|w| w.as_i64()),
+                height: p.height.clone().flatten().and_then(|h| h.as_i64()),
+                number: None,
+            });
+        }
+    }
+    out
+}
+
+/// The version's picture of that name, as listed.
+pub fn picture<'a>(version: &'a InboxVersion, name: &str) -> Option<&'a InboxPicture> {
+    version.pictures.iter().find(|p| p.name == name)
+}
+
+/// Each picture button's picture and its number, 1, 2, 3 as they come: what ties a preview to its plain button
+/// while the ask's cut (inboxview.numbered).
+pub fn numbered(version: &InboxVersion) -> Vec<(String, usize)> {
+    version
+        .buttons
+        .iter()
+        .filter_map(|b| b.picture.clone().flatten())
+        .zip(1..)
+        .collect()
+}
+
+/// The Markdown with its listed pictures taken out (a table's cell of one left empty).
+pub fn without_pictures(text: &str, version: &InboxVersion) -> String {
+    IMAGE
+        .replace_all(text, |c: &regex_lite::Captures| {
+            if picture(version, &c[2]).is_some() {
+                String::new()
+            } else {
+                c[0].to_owned()
+            }
+        })
+        .into_owned()
+}
+
+/// An ask's body as drawn: a card's without the heading its title says (under_title), a stopped ask's first
+/// heading struck through.
+pub fn body(ask: &AskRef, version: &InboxVersion, cut: bool) -> String {
+    let text = if cut {
+        crate::inbox::under_title(version)
+    } else {
+        version.body.clone()
+    };
+    if !ask.stopped() || text != version.body {
+        return text;
+    }
+    static HEADING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^(#{1,6})\s+(.+)$").expect("a regex"));
+    HEADING
+        .replacen(&text, 1, |c: &regex_lite::Captures| {
+            format!("{} ~~{}~~", &c[1], c[2].trim())
+        })
+        .into_owned()
+}
+
+/// What the person wrote to its latest version (the rest's in its thread), with Send now on one its model has
+/// yet to take.
+pub fn comments_now(ask: &AskRef) -> Vec<InboxAskCommentsItem> {
+    let since = ask.latest().and_then(|v| v.at.as_f64()).unwrap_or(0.0);
+    ask.ask
+        .comments
+        .iter()
+        .flatten()
+        .filter(|c| c.at.as_f64().unwrap_or(0.0) >= since)
+        .cloned()
+        .collect()
+}
+
+/// One of an ask's thread's items, oldest first.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ThreadItem {
+    /// An earlier version, by its number (1 the first).
+    Version(usize),
+    Comment(InboxAskCommentsItem),
+}
+
+/// Its thread: each earlier version and what was written back between them, oldest first (AskPage.draw_thread);
+/// empty with no earlier version or comment.
+pub fn thread(ask: &AskRef) -> Vec<ThreadItem> {
+    let versions = &ask.ask.versions;
+    let earlier = versions.len().saturating_sub(1);
+    let mut items: Vec<(f64, ThreadItem)> = versions[..earlier]
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (v.at.as_f64().unwrap_or(0.0), ThreadItem::Version(i + 1)))
+        .chain(
+            ask.ask
+                .comments
+                .iter()
+                .flatten()
+                .map(|c| (c.at.as_f64().unwrap_or(0.0), ThreadItem::Comment(c.clone()))),
+        )
+        .collect();
+    items.sort_by(|a, b| a.0.total_cmp(&b.0));
+    items.into_iter().map(|(_, item)| item).collect()
+}
+
+/// A Bot Forward… offers: on any host the head sees.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForwardBot {
+    pub host: String,
+    /// Its host's id, as another host names it (bot_host).
+    pub host_id: String,
+    pub host_label: String,
+    pub session: String,
+    pub name: String,
+}
+
+impl ForwardBot {
+    /// What a search matches: its name and its host.
+    pub fn words(&self) -> String {
+        format!("{} {}", self.name, self.host_label).to_lowercase()
+    }
+}
+
+/// Every Bot in the mesh, by name (forward_popover's list), not archived.
+pub fn forward_bots(app: &AppState) -> Vec<ForwardBot> {
+    let mut bots: Vec<ForwardBot> = app
+        .hosts
+        .remotes
+        .iter()
+        .flat_map(|(key, remote)| {
+            remote
+                .chats
+                .iter()
+                .filter(|c| c.bot.as_ref().is_some_and(Option::is_some) && c.archived != Some(true))
+                .map(move |chat| ForwardBot {
+                    host: key.clone(),
+                    host_id: remote.id().unwrap_or(key).to_owned(),
+                    host_label: remote.label().unwrap_or(key).to_owned(),
+                    session: chat.id.clone(),
+                    name: desktop::chat_title(chat),
+                })
+        })
+        .collect();
+    bots.sort_by_key(|b| b.name.to_lowercase());
+    bots
+}
+
+/// An image or PDF attached to what's written back (BaudeInternal#546): a chat box's content block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attachment {
+    pub name: String,
+    pub media_type: String,
+    pub data: Vec<u8>,
+}
+
+impl Attachment {
+    /// At most this many go with one message, each at most ATTACHMENT_BYTES (InboxSay's).
+    pub const MOST: usize = 10;
+    pub const BYTES: usize = 10 * 1024 * 1024;
+
+    /// Its content block: {type: image|document, source: {type: base64, media_type, data}, title}.
+    pub fn block(&self) -> Value {
+        let kind = if self.media_type == "application/pdf" {
+            "document"
+        } else {
+            "image"
+        };
+        json!({
+            "type": kind,
+            "source": {
+                "type": "base64",
+                "media_type": self.media_type,
+                "data": base64::engine::general_purpose::STANDARD.encode(&self.data),
+            },
+            "title": self.name,
+        })
+    }
+
+    /// Is it a kind an ask's box takes: an image, or a PDF?
+    pub fn taken(media_type: &str) -> bool {
+        media_type == "application/pdf"
+            || matches!(
+                media_type,
+                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+            )
+    }
+}
+
+impl Client {
+    /// One of an ask's pictures (its version n, 1 the first), its bytes.
+    pub async fn inbox_picture(
+        &self,
+        ask: &str,
+        version: usize,
+        name: &str,
+    ) -> Result<Vec<u8>, Error> {
+        let reply = self
+            .ask_host(json!({"op": "inbox_picture", "ask": ask, "version": version, "name": name}))
+            .await?;
+        base64::engine::general_purpose::STANDARD
+            .decode(reply["data"].as_str().unwrap_or_default())
+            .map_err(|why| Error::Frame(why.to_string()))
+    }
+
+    /// The ask forwarded to a Bot, with a message (Forward…, BaudeInternal#436). A Bot on the ask's host is told
+    /// by that host; one on another, by this head: the ask's host gives what to tell it (deliver), sent to its
+    /// chat here, by `to`, that Bot's host's client.
+    pub async fn inbox_forward(
+        &self,
+        ask: &str,
+        bot: &ForwardBot,
+        note: &str,
+        to: Option<&Client>,
+    ) -> Result<(), Error> {
+        let mut message = json!({"op": "inbox_route", "ask": ask, "bot": bot.session});
+        if !note.trim().is_empty() {
+            message["note"] = note.trim().into();
+        }
+        if to.is_some() {
+            message["bot_host"] = bot.host_id.clone().into();
+            message["bot_name"] = bot.name.clone().into();
+        }
+        let reply = self.ask_host(message).await?;
+        match (reply.get("deliver").filter(|d| !d.is_null()), to) {
+            (Some(deliver), Some(to)) => {
+                to.chat_input(
+                    &bot.session,
+                    json!({
+                        "type": "user", "uuid": uuid::Uuid::new_v4().to_string(),
+                        "message": {"role": "user", "content": deliver},
+                    }),
+                )
+                .await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// A model's proposed answer put away, the ask sent to nobody (inbox_route with no Bot).
+    pub async fn inbox_route_off(&self, ask: &str) -> Result<(), Error> {
+        self.ask_host(json!({"op": "inbox_route", "ask": ask}))
+            .await
+            .map(drop)
+    }
+
+    /// A comment its chat's model hasn't taken yet given to it now (BaudeInternal#509).
+    pub async fn inbox_send_now(&self, ask: &str, comment: &str) -> Result<(), Error> {
+        self.ask_host(json!({"op": "inbox_send_now", "ask": ask, "comment": comment}))
+            .await
+            .map(drop)
+    }
+
+    /// Words written to whoever asked, with what's attached.
+    pub async fn inbox_say(
+        &self,
+        ask: &str,
+        text: &str,
+        attachments: &[Attachment],
+    ) -> Result<(), Error> {
+        let mut message = json!({"op": "inbox_say", "ask": ask, "text": text});
+        if !attachments.is_empty() {
+            message["attachments"] = attachments.iter().map(Attachment::block).collect();
+        }
+        self.ask_host(message).await.map(drop)
+    }
+}
+
+/// The tools a chat's model asks the person with: their calls are shown in the chat as the Inbox shows the ask
+/// (toolcards.ASKS_PERSON).
+pub const ASKS_PERSON: [&str; 2] = ["mcp__chat__ask_user", "mcp__chat__revise_ask"];
+
+/// The ask an ask_user or revise_ask call made or put anew: its result's ask id (toolcards.ask_made).
+pub fn ask_made(output: &str) -> Option<String> {
+    let mut got: Value = serde_json::from_str(output).ok()?;
+    if let Some(content) = got.get("content").and_then(Value::as_array) {
+        let text: String = content.iter().filter_map(|c| c["text"].as_str()).collect();
+        got = serde_json::from_str(&text).ok()?;
+    }
+    got["ask"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+/// A host's ask while it waits on the person (waiting, or stopped), as the Inbox has it: what a chat shows under the
+/// call that made it (AskInChat.find).
+pub fn live_ask(app: &AppState, host: &str, id: &str) -> Option<AskRef> {
+    let none = Default::default();
+    let filters = crate::inbox::Filters {
+        query: "",
+        bots: &none,
+        hosts: &none,
+    };
+    crate::inbox::inbox(app, &filters, crate::rt::now())
+        .asks
+        .into_iter()
+        .find(|a| a.host == host && a.ask.id == id)
+}

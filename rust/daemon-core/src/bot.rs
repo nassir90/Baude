@@ -427,7 +427,12 @@ pub(crate) fn bot_system(name: &str, memory_path: &Path, memory: &str) -> String
 
 /// A Bot's memory as its agent's told it: its Home's path and text (bot_memory's, read: "" if there's none).
 fn memory_of(server: &Server, meta: &Value) -> Result<(std::path::PathBuf, String), String> {
-    let docs = crate::docs::docs_folder(&bot_dir(&server.dir, meta))?;
+    let folder = bot_dir(&server.dir, meta);
+    let docs = crate::docs::docs_folder(&folder)?;
+    // (its docs kept in its folder's git history as it's read, as Python's bot_memory keeps them; git off the lock)
+    std::thread::spawn(move || {
+        let _ = crate::docs::version(&folder);
+    });
     let path = docs.join(crate::docs::MEMORY);
     let text = match fs::read(&path) {
         Ok(bytes) => String::from_utf8(bytes).map_err(|e| e.to_string())?,

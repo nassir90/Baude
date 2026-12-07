@@ -2133,11 +2133,56 @@ fn walk(dir: &Path, each: &mut dyn FnMut(&Path)) {
 /// account, a usage limit that refused its turn kept (till when), its rate_limit_events kept as its subscription's
 /// usage (usage_seen.json) and the subscription auto-disabled where that says it's exhausted; and its sign-in
 /// moved (heard).
-pub(crate) fn claude_message(server: &mut Server, session: &mut crate::state::Session, msg: &Value) {
-    if crate::sessions::program(&session.meta["model"]) != "claude" {
-        return;
-    }
+/// What a chat's agent said that's the host's own: its account's limits and sign-in (claude's), and an adapter's
+/// notes for the host (Codex's: its thread's id, when a limit resets, its subscription used up). Whether it's
+/// taken here (true: not a head's).
+pub(crate) fn claude_message(server: &mut Server, session: &mut crate::state::Session, msg: &Value) -> bool {
     let sid = session.session_id().to_owned();
+    crate::hostkept::heard(server, session, msg);
+    match (msg["type"].as_str(), msg["subtype"].as_str()) {
+        (Some("_stopping"), _) => {
+            // (an adapter's agent that can't go on, stopping itself: as one the host stopped)
+            if let Some(proc) = session.process.as_mut() {
+                proc.stopping = true;
+            }
+            return true;
+        }
+        (Some("_limit_reset"), _) => {
+            if let Some(reset) = msg["reset"].as_f64() {
+                server.setup.limit_resets.insert(sid, reset);
+            }
+            return true;
+        }
+        (Some("_codex_exhausted"), _) => {
+            let key = store::usage_key("codex", msg["profile"].as_str().unwrap_or_default());
+            let reset = msg["reset"].as_f64();
+            if store::exhausted(&key, reset.map(crate::hostresume::after)) {
+                limit_reached(server, session, &key, reset);
+            }
+            return true;
+        }
+        (Some("system"), Some("codex_discard_empty_thread")) => {
+            session.meta.as_object_mut().unwrap().shift_remove("cli_id");
+            let _ = session.save(&server.dir);
+            return true;
+        }
+        (Some("system"), Some("codex_turn_started")) => {
+            if session.meta["ephemeral"] != true && session.meta["cli_id"] != msg["session_id"] {
+                session.meta["cli_id"] = msg["session_id"].clone();
+                session.meta["codex_started"] = json!(true);
+                let _ = session.save(&server.dir);
+            }
+            return false;
+        }
+        (Some("system"), Some("codex_context")) => {
+            crate::sessions::keep_context(server, session, &msg["usage"]);
+            return false;
+        }
+        _ => {}
+    }
+    if crate::sessions::program(&session.meta["model"]) != "claude" {
+        return false;
+    }
     let profile = profile(&session.meta);
     if msg["type"] == "system"
         && msg["subtype"] == "init"
@@ -2155,23 +2200,31 @@ pub(crate) fn claude_message(server: &mut Server, session: &mut crate::state::Se
         let reset = server.setup.limit_resets.get(&sid).copied();
         let until = reset.map(crate::hostresume::after);
         if note_limits(&server.dir, &key, &msg["rate_limit_info"]) && store::exhausted(&key, until) {
-            if subscription(&session.meta).as_deref() == Some(key.as_str())
-                && let Some(proc) = session.process.as_mut().filter(|p| !p.stopping)
-            {
-                proc.stop(false, false);
-                eprintln!("baude-server: {sid}: its subscription's disabled: its agent stopped");
-            }
-            subscription_disabled(server, &key);
-            // (this chat's resume kept for when the limit resets, as it's what the limit stopped)
-            if subscription(&session.meta).as_deref() == Some(key.as_str())
-                && crate::hostresume::keep(server, session, reset).is_none()
-                && !crate::hostresume::wanted(&session.meta)
-            {
-                crate::hostresume::drop_resume(server, session);
-            }
+            limit_reached(server, session, &key, reset);
         }
     }
     heard(server, &sid, msg);
+    false
+}
+
+/// A chat's subscription (key) disabled as its agent said it's used up (reset: when the limit resets): its agent
+/// stopped, every chat on it turned off (subscription_disabled), and its resume kept for when the limit resets.
+fn limit_reached(server: &mut Server, session: &mut crate::state::Session, key: &str, reset: Option<f64>) {
+    let sid = session.session_id().to_owned();
+    if subscription(&session.meta).as_deref() == Some(key)
+        && let Some(proc) = session.process.as_mut().filter(|p| !p.stopping)
+    {
+        proc.stop(false, false);
+        eprintln!("baude-server: {sid}: its subscription's disabled: its agent stopped");
+    }
+    subscription_disabled(server, key);
+    // (this chat's resume kept for when the limit resets, as it's what the limit stopped)
+    if subscription(&session.meta).as_deref() == Some(key)
+        && crate::hostresume::keep(server, session, reset).is_none()
+        && !crate::hostresume::wanted(&session.meta)
+    {
+        crate::hostresume::drop_resume(server, session);
+    }
 }
 
 

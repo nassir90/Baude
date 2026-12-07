@@ -255,16 +255,30 @@ impl Server {
         info
     }
 
+    /// Every model it can run, as a chat's initialize lists them (Python's models()): Claude's, as claude last said
+    /// them; Codex's catalog (codex.rs); this machine's providers' (providers.rs).
+    pub fn all_models(&self) -> Vec<Value> {
+        self.models
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| !matches!(sessions::program(&m["value"]), "codex" | "antigravity"))
+            .cloned()
+            .chain(crate::codex::models(None))
+            .chain(crate::providers::runnable())
+            .collect()
+    }
+
     /// Models as hello lists them: Codex's and Antigravity's whole, the rest by value and name.
     fn listed_models(&self) -> Vec<Value> {
         self.models
             .as_array()
             .into_iter()
             .flatten()
-            .map(|m| match sessions::program(&m["value"]) {
-                "codex" | "antigravity" => m.clone(),
-                _ => json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])}),
-            })
+            .filter(|m| !matches!(sessions::program(&m["value"]), "codex" | "antigravity"))
+            .map(|m| json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])}))
+            // (Codex's catalog whole, as its App Server lists it: codex.rs)
+            .chain(crate::codex::models(None))
             // (then this machine's providers' models: Apple's, MLX's, Ollama's, an endpoint's; providers.rs)
             .chain(crate::providers::runnable().into_iter().map(|m| {
                 json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])})
@@ -849,13 +863,10 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     };
     let commit = git(&["rev-parse", "HEAD"]);
     let made = git(&["show", "-s", "--format=%ct", "HEAD"]).and_then(|s| s.parse().ok());
-    let mut models = identity["claude_models"]
+    let models = identity["claude_models"]
         .as_array()
         .cloned()
         .unwrap_or_default();
-    if agent::executable(Path::new("codex")).is_some() {
-        models.push(json!({"value":"codex/default","displayName":"Codex (default model)"}));
-    }
     let (agents, mut agent_events) = mpsc::unbounded_channel();
     let (shutdown, mut stopped) = oneshot::channel();
     let endpoints = options

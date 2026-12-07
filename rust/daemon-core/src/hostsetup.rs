@@ -183,6 +183,8 @@ pub(crate) struct Setup {
     pub remembered: std::collections::BTreeSet<String>,
     /// When the usage limit that last refused a chat's turn resets (claude.py's limit_reset), by session.
     pub limit_resets: std::collections::BTreeMap<String, f64>,
+    /// What's held for chats whose transcript the host keeps (hostkept.rs).
+    pub kept: std::collections::BTreeMap<String, crate::hostkept::Kept>,
     /// Each chat's sign-in (ChatLogin), by session.
     pub chat_logins: std::collections::BTreeMap<String, crate::accounts::ChatLogin>,
     /// Agents run here for chats on other hosts (agentproxy.rs).
@@ -231,6 +233,7 @@ pub(crate) fn start(host: &Host, socket: &std::path::Path) {
         }
     });
     refresh_providers(host);
+    crate::codex::start(host);
     crate::hostresume::watch(host);
 }
 
@@ -453,4 +456,58 @@ fn errorbook_shape(text: &str) -> String {
     static NUMBERS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = NUMBERS.get_or_init(|| regex::Regex::new(r"0x[0-9a-fA-F]+|[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|\d+").unwrap());
     re.replace_all(&errorbook_plain(text), "#").chars().take(120).collect()
+}
+
+/// A chat's agent on a program that isn't claude (serversessions.py's ensure_proc for them): Codex's App Server
+/// (codex.rs), said to the session as claude's stream-json. Why it can't start, said.
+pub(crate) fn spawn_adapter(server: &mut Server, session: &mut crate::state::Session) -> Result<crate::agent::Agent, String> {
+    let model = crate::state::text(&session.meta["model"]).unwrap_or_default().to_owned();
+    match crate::sessions::program(&session.meta["model"]) {
+        "codex" => {
+            if let Some(dep) = crate::deps::missing("codex") {
+                return Err(crate::deps::say(&dep, "programs.codex"));
+            }
+            let profile = crate::accounts::profile(&session.meta);
+            let catalog = crate::codex::models(Some(&profile));
+            let ephemeral = session.meta["ephemeral"] == true;
+            let cli_id = crate::state::text(&session.meta["cli_id"]).map(str::to_owned);
+            let start = crate::codex::Start {
+                cwd: session.meta["cwd"].as_str().unwrap_or(".").to_owned(),
+                effort: crate::codex::effort(&catalog, &model, crate::state::text(&session.meta["effort"]).map(str::to_owned)),
+                model,
+                resume: cli_id.clone().filter(|_| !ephemeral),
+                ephemeral,
+                catalog,
+                mode: crate::codex::mode(session.meta["mode"].as_str()).to_owned(),
+                recover_empty: cli_id.is_some() && codex_empty_thread(server, session),
+                profile,
+                // (the host's MCP servers and what it tells a chat as it starts: given claude by this host's core,
+                // not yet, so not Codex either)
+                servers: None,
+                instructions: None,
+                writable: vec![],
+            };
+            let (command, wire) = crate::codex::spawn(start, &session.environment)?;
+            crate::agent::Agent::run(command, Box::new(wire), session.session_id().to_owned(), server.agents.clone())
+                .map_err(|e| crate::state::os_text(&e, None))
+        }
+        _ => Err("this model's provider adapter is unavailable".into()),
+    }
+}
+
+/// Whether a chat's Codex thread id was kept by an older Baude before Codex had a rollout for it.
+fn codex_empty_thread(server: &Server, session: &crate::state::Session) -> bool {
+    if crate::state::truthy(&session.meta["codex_started"]) || crate::state::truthy(&session.meta["context_usage"]) {
+        return false;
+    }
+    let Some(path) = session.transcript(&server.dir) else { return true };
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let mut lines = vec![];
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        match serde_json::from_str::<Value>(line) {
+            Ok(v) => lines.push(v),
+            Err(_) => return false,
+        }
+    }
+    !lines.iter().any(|v| v["type"] == "assistant")
 }

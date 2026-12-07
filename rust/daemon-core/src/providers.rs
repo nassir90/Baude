@@ -37,11 +37,21 @@ pub(crate) fn antigravity_sign_in(
     ))
 }
 
-/// A Codex subscription's limits (its ChatGPT usage endpoint), None for an API-key sign-in.
+/// A Codex subscription's limits (its ChatGPT usage endpoint), None for an API-key sign-in; an expired login
+/// refreshed by Codex's App Server first.
 pub(crate) fn codex_usage(
-    _profile: &str,
+    profile: &str,
 ) -> Result<Option<Vec<baude_accounts::Limit>>, baude_accounts::Error> {
-    Ok(None)
+    let exe = crate::codex::exe();
+    match crate::codex::rate_limits(exe.as_deref(), profile, std::time::Duration::from_secs(20)) {
+        Ok(Some(snapshot)) => {
+            let limits = baude_accounts::codex_limits(&snapshot);
+            Ok((!limits.is_empty()).then_some(limits))
+        }
+        Ok(None) => Ok(None),
+        Err(crate::codex::LimitsError::SignedOut) => Err(baude_accounts::Error::Say("subscriptions.codex_signed_out")),
+        Err(crate::codex::LimitsError::Failed(e)) => Err(baude_accounts::Error::Os(std::io::Error::other(e))),
+    }
 }
 
 /// A running Antigravity app's quota pools, if its local server says them.

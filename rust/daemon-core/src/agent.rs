@@ -30,6 +30,57 @@ enum Input {
     Stop(bool),
 }
 
+/// What an agent's program says, as Claude Code's stream-json: claude's lines as they are (Claude); Codex's App
+/// Server's and agy's translated (codex.rs, antigravity.rs). Each is called on its agent's task, one at a time.
+pub(crate) trait Wire: Send + 'static {
+    /// As it's started: what it's sent first.
+    fn start(&mut self, _io: &mut Io) {}
+    /// A line of its stdout.
+    fn out(&mut self, line: &str, io: &mut Io);
+    /// A line of its stderr.
+    fn err(&mut self, line: &str, io: &mut Io) {
+        if !line.trim().is_empty() {
+            io.emit.push(json!({"type":"_stderr","text":line.trim()}));
+        }
+    }
+    /// A message for it, in Claude Code's terms.
+    fn input(&mut self, msg: Value, io: &mut Io);
+    /// What a blocking job it asked for (Io::jobs) came back with; its stdout isn't read till then.
+    fn back(&mut self, _back: Value, _io: &mut Io) {}
+}
+
+/// What a Wire's call does: lines sent on as Claude Code's (emit), lines written to the program (write), jobs run
+/// off the task (jobs), and it told to end (kill) or its stdin closed (close).
+#[derive(Default)]
+pub(crate) struct Io {
+    pub emit: Vec<Value>,
+    pub write: Vec<Value>,
+    pub settle: bool,
+    pub kill: bool,
+    pub close: bool,
+    pub jobs: Vec<Box<dyn FnOnce() -> Value + Send>>,
+}
+
+/// Claude Code's own stream-json, as it is.
+struct Claude;
+
+impl Wire for Claude {
+    fn out(&mut self, line: &str, io: &mut Io) {
+        if let Ok(value) = serde_json::from_str::<Value>(line) {
+            if value.is_object() {
+                io.settle |= value["type"] == "result";
+                io.emit.push(value);
+            }
+        } else if !line.trim().is_empty() {
+            io.emit.push(json!({"type":"_stderr","text":line.trim()}));
+        }
+    }
+
+    fn input(&mut self, msg: Value, io: &mut Io) {
+        io.write.push(msg);
+    }
+}
+
 pub(crate) struct Agent {
     pid: u32,
     input: mpsc::UnboundedSender<Input>,
@@ -117,22 +168,42 @@ impl Agent {
         }
         command
             .current_dir(session.meta["cwd"].as_str().unwrap_or("."))
-            .envs(&session.environment)
+            .envs(&session.environment);
+        // (its Claude account's sign-in: claude.py's claude_launch)
+        let token = crate::accounts::claude_account(&session.meta, &mut command)?;
+        let agent = Self::run(command, Box::new(Claude), session.session_id().to_owned(), events);
+        drop(token);
+        let agent = agent?;
+        agent.send(
+            json!({"type":"control_request","request_id":"baude_1","request":{
+                "subtype":"initialize","hooks":null,"perTaskStopAffordance":true
+            }}),
+        );
+        Ok(agent)
+    }
+
+    /// command started (its stdio piped, a process group of its own) and spoken to through wire: what it says sent
+    /// on events as Claude Code's stream-json, what it's sent given to wire; told to stop, asked (stdin closed), then
+    /// told (SIGTERM), then killed.
+    pub fn run(
+        mut command: Command,
+        mut wire: Box<dyn Wire>,
+        sid: String,
+        events: mpsc::UnboundedSender<Event>,
+    ) -> io::Result<Self> {
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true);
-        // (its Claude account's sign-in: claude.py's claude_launch)
-        let token = crate::accounts::claude_account(&session.meta, &mut command)?;
         let mut child = command.spawn()?;
-        drop(token);
         let pid = child.id().expect("started child");
         let mut stdin = child.stdin.take();
         let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
         let mut stderr = BufReader::new(child.stderr.take().expect("piped stderr")).lines();
         let (input, mut commands) = mpsc::unbounded_channel();
-        let sid = session.session_id().to_owned();
+        let (backs_tx, mut backs) = mpsc::unbounded_channel::<Value>();
         tokio::spawn(async move {
             let mut out_open = true;
             let mut err_open = true;
@@ -141,41 +212,64 @@ impl Agent {
             // Told to go (SIGTERM) at the first deadline when it was asked first; killed at the next.
             let mut term_next = false;
             let mut exit = None;
+            let mut jobs = 0usize; // (blocking jobs wire's waiting on: its stdout read once they're back, in order)
+            let mut io = Io::default();
+            wire.start(&mut io);
             loop {
+                for job in io.jobs.drain(..) {
+                    jobs += 1;
+                    let back = backs_tx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let _ = back.send(job());
+                    });
+                }
+                for value in io.write.drain(..) {
+                    if let Some(writer) = stdin.as_mut()
+                        && !matches!(tokio::time::timeout(Duration::from_secs(3), write_line(writer, &value)).await, Ok(Ok(())))
+                    {
+                        stdin.take();
+                    }
+                }
+                if !io.emit.is_empty() {
+                    if std::mem::take(&mut io.settle) {
+                        // (a turn's end is read from its transcript's size: what claude writes in it as it says
+                        // it's done, written first, as Python's slower reader always sees it)
+                        tokio::time::sleep(RESULT_SETTLE).await;
+                    }
+                    for value in io.emit.drain(..) {
+                        let _ = events.send(Event::Message(sid.clone(), pid, value));
+                    }
+                }
+                if std::mem::take(&mut io.kill) && exit.is_none() {
+                    // (it can't go on: told to end, and killed if it hasn't 3 s on, as ClaudeProc.kill)
+                    stdin.take();
+                    signal_group(pid, libc::SIGTERM);
+                    term_next = false;
+                    deadline = Some(Instant::now() + Duration::from_secs(3));
+                }
+                if std::mem::take(&mut io.close) {
+                    stdin.take();
+                }
+                if exit.is_some() && !out_open && !err_open {
+                    break;
+                }
                 tokio::select! {
-                    line = stdout.next_line(), if out_open => match line {
-                        Ok(Some(line)) => {
-                            if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                                if value.is_object() {
-                                    if value["type"] == "result" {
-                                        // (a turn's end is read from its transcript's size: what claude writes in
-                                        // it as it says it's done, written first, as Python's slower reader always
-                                        // sees it)
-                                        tokio::time::sleep(RESULT_SETTLE).await;
-                                    }
-                                    let _ = events.send(Event::Message(sid.clone(), pid, value));
-                                }
-                            } else if !line.trim().is_empty() {
-                                let _ = events.send(Event::Message(sid.clone(), pid, json!({"type":"_stderr","text":line.trim()})));
-                            }
-                        },
+                    line = stdout.next_line(), if out_open && jobs == 0 => match line {
+                        Ok(Some(line)) => wire.out(&line, &mut io),
                         _ => out_open = false,
                     },
                     line = stderr.next_line(), if err_open => match line {
-                        Ok(Some(line)) if !line.trim().is_empty() => {
-                            let _ = events.send(Event::Message(sid.clone(), pid, json!({"type":"_stderr","text":line.trim()})));
-                        },
-                        Ok(Some(_)) => {},
+                        Ok(Some(line)) => wire.err(&line, &mut io),
                         _ => err_open = false,
                     },
-                    command = commands.recv(), if commands_open && exit.is_none() => match command {
-                        Some(Input::Message(value)) => {
-                            if let Some(writer) = stdin.as_mut()
-                                && !matches!(tokio::time::timeout(Duration::from_secs(3), write_line(writer, &value)).await, Ok(Ok(())))
-                            {
-                                stdin.take();
-                            }
+                    back = backs.recv(), if jobs > 0 => {
+                        jobs -= 1;
+                        if let Some(back) = back {
+                            wire.back(back, &mut io);
                         }
+                    },
+                    command = commands.recv(), if commands_open && exit.is_none() => match command {
+                        Some(Input::Message(value)) => wire.input(value, &mut io),
                         Some(Input::Stop(graceful)) => {
                             stdin.take();
                             // Asked first (stdin closed); half the grace on, told to (SIGTERM); at its end, killed.
@@ -209,25 +303,16 @@ impl Agent {
                         }
                     }
                 }
-                if exit.is_some() && !out_open && !err_open {
-                    break;
-                }
             }
             let _ = events.send(Event::Exit(sid, pid, exit.flatten()));
         });
-        let agent = Self {
+        Ok(Self {
             pid,
             input,
             stopping: false,
             restarting: false,
             initializing: true,
-        };
-        agent.send(
-            json!({"type":"control_request","request_id":"baude_1","request":{
-                "subtype":"initialize","hooks":null,"perTaskStopAffordance":true
-            }}),
-        );
-        Ok(agent)
+        })
     }
 
     pub fn pid(&self) -> u32 {

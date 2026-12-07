@@ -450,7 +450,7 @@ impl Session {
             "rotated": if bot_name.is_some() {self.meta["rotated"].clone()} else {Value::Null},
             "browser": browser, "held": self.meta["held"].as_array().cloned().unwrap_or_default(),
             "senders": self.meta["senders"].as_u64().unwrap_or(0), "always_allow": self.allowed,
-            "asks": self.asks.iter().map(|(rid,msg)| json!({"request_id":rid,"tool":msg["request"]["tool_name"],"input":msg["request"]["input"]})).collect::<Vec<_>>(),
+            "asks": self.asks.values().map(|msg| json!({"request_id":msg["request_id"],"tool":msg["request"]["tool_name"],"input":msg["request"]["input"]})).collect::<Vec<_>>(),
         });
         for field in [
             "id",

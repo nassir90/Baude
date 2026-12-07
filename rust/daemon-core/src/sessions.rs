@@ -31,6 +31,15 @@ impl From<io::Error> for Failure {
     }
 }
 
+/// The key a permission an agent asked for is held by: its request id, text as it is, a number (Codex's) as its digits.
+pub(crate) fn ask_key(rid: &Value) -> Option<String> {
+    match rid {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
 fn invalid(message: impl Into<String>) -> Failure {
     Failure::Value(message.into())
 }
@@ -565,8 +574,8 @@ fn session_request(
             let going = inner["type"] == "user";
             let command_perm = inner["type"] == "control_response"
                 && response["response"]["behavior"] != "deny"
-                && text(&response["request_id"])
-                    .and_then(|id| session.asks.get(id))
+                && ask_key(&response["request_id"])
+                    .and_then(|id| session.asks.get(&id))
                     .is_none_or(|ask| shell_tool(&ask["request"]["tool_name"]));
             let command_mode = inner["type"] == "control_request"
                 && request["subtype"] == "set_permission_mode"
@@ -1108,9 +1117,7 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
     if session.process.as_ref().is_some_and(|proc| !proc.stopping) {
         return Ok(());
     }
-    if program(&session.meta["model"]) != "claude" {
-        return Err(invalid("this model's provider adapter is unavailable"));
-    }
+    let adapter = program(&session.meta["model"]) != "claude";
     // What the claude before ran is gone with it; heads attached told of its background tasks.
     if session.track.is_tracking() {
         let ended = session.track.forget();
@@ -1126,7 +1133,12 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
         server.dirty = true;
     }
     let resumed = session.transcript(&server.dir).is_some();
-    session.process = Some(Agent::spawn(session, resumed, None, server.agents.clone())?);
+    session.process = Some(if adapter {
+        // (Codex's App Server, agy's ACP: hostsetup.rs's adapters, said as claude's stream-json)
+        crate::hostsetup::spawn_adapter(server, session).map_err(invalid)?
+    } else {
+        Agent::spawn(session, resumed, None, server.agents.clone())?
+    });
     server
         .updated
         .insert(session.session_id().to_owned(), Instant::now());
@@ -1149,6 +1161,7 @@ fn input(
     let sid = session.session_id().to_owned();
     match value["type"].as_str() {
         Some("user") => {
+            let at_turn = session.busy;
             let given = id(&value["uuid"]).map(str::to_owned);
             let mut taken = session.meta["taken"]
                 .as_array()
@@ -1217,7 +1230,9 @@ fn input(
                 }
             }
             session.process.as_ref().unwrap().send(value.clone());
-            if !start {
+            // (a chat whose transcript the host keeps: kept in it, or held till it's taken in: hostkept.rs)
+            let told = crate::hostkept::sent(server, session, &value, conn, start, at_turn);
+            if !start && told {
                 server.session_event(session, json!({"op":"claude","session":sid,"msg":{"type":"_said","uuid":uuid,"message":value["message"]}}), true, Some(conn));
             }
             reuse(session);
@@ -1229,10 +1244,7 @@ fn input(
         }
         Some("control_response") => {
             let response = &value["response"];
-            let rid = response["request_id"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
+            let rid = ask_key(&response["request_id"]).unwrap_or_default();
             if response["response"]["behavior"] == "allow"
                 && response["response"].get("updatedInput").is_none()
             {
@@ -1302,6 +1314,12 @@ fn input(
                     session.meta["fast"] = json!(fast == true);
                 }
             }
+            if program(&session.meta["model"]) == "codex" {
+                // (Codex's effort: its model's own where the one kept isn't one it has; codex.rs)
+                let catalog = crate::codex::models(Some(&crate::accounts::profile(&session.meta)));
+                let model = text(&session.meta["model"]).unwrap_or_default().to_owned();
+                session.meta["effort"] = json!(crate::codex::effort(&catalog, &model, text(&session.meta["effort"]).map(str::to_owned)));
+            }
             session.save(&server.dir)?;
             if kind == "rewind_conversation" {
                 session.queue_held = session.busy;
@@ -1324,9 +1342,11 @@ fn input(
                         json!({"applied":{"model":session.meta["model"],"effort":session.meta["effort"]}})
                     }
                     "interrupt" => json!({"running":false}),
-                    "get_context_usage" => session.meta["context_usage"]
-                        .as_object()
-                        .map_or_else(|| json!({}), |_| session.meta["context_usage"].clone()),
+                    "get_context_usage" => session.meta["context_usage"].as_object().map_or_else(
+                        // (Codex's: said by it as it goes, none yet)
+                        || if program(&session.meta["model"]) == "codex" { json!({"showWithoutLimit":true}) } else { json!({}) },
+                        |_| session.meta["context_usage"].clone(),
+                    ),
                     _ => json!({}),
                 };
                 server.send(
@@ -1356,7 +1376,11 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
     if let Event::Message(_, _, msg) = &event
         && session.process.as_ref().is_some_and(|p| p.pid() == pid)
     {
-        crate::accounts::claude_message(server, &mut session, msg);
+        // (what's the host's own of it, an adapter's notes for it, taken here: not a head's)
+        if crate::accounts::claude_message(server, &mut session, msg) {
+            server.sessions.insert(sid, session);
+            return;
+        }
     }
     let Some(proc) = session.process.as_mut().filter(|proc| proc.pid() == pid) else {
         server.sessions.insert(sid, session);
@@ -1407,7 +1431,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                         let _ =
                             write_json_indented(&server.dir.join("server.json"), &server.identity);
                         msg["response"]["response"] = session.meta["init"].clone();
-                        msg["response"]["response"]["models"] = server.models.clone();
+                        msg["response"]["response"]["models"] = json!(server.all_models());
                         let _ = session.save(&server.dir);
                         server.info_dirty = true;
                         if session.meta["context_usage"].is_null() {
@@ -1450,7 +1474,8 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     .is_some_and(|tool| session.allowed.contains(tool))
                 {
                     proc.send(control(rid, json!({"behavior":"allow","updatedInput":request.get("input").cloned().unwrap_or_else(|| json!({}))})));
-                } else if let Some(rid) = rid.as_str() {
+                } else if let Some(rid) = ask_key(rid) {
+                    let rid = rid.as_str();
                     session.asks.insert(rid.to_owned(), msg.clone());
                     if let Some(wait) = ask_timeout(&session) {
                         session
@@ -1492,6 +1517,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 }
                 if kind == "system"
                     && msg["subtype"] == "init"
+                    && program(&session.meta["model"]) != "codex"
                     && let Some(cli) = id(&msg["session_id"])
                     && cli != id(&session.meta["cli_id"]).unwrap_or(&sid)
                 {
@@ -1625,6 +1651,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             }
         }
     }
+    crate::hostkept::after(server, &session);
     server.dirty = true;
     server.updated.insert(sid.clone(), Instant::now());
     let pending = if session.process.is_none() {
@@ -1790,7 +1817,7 @@ fn ask_context(server: &mut Server, session: &mut Session) {
 }
 
 /// What the agent said of its context, kept as every head is told it.
-fn keep_context(server: &mut Server, session: &mut Session, usage: &Value) {
+pub(crate) fn keep_context(server: &mut Server, session: &mut Session, usage: &Value) {
     let Some(kept) = context_kept(usage) else {
         return;
     };
@@ -2087,7 +2114,7 @@ pub(crate) fn resolve_asks(sessions: &mut BTreeMap<String, Session>) -> bool {
             }
             if let Some(ask) = session.asks.remove(rid) {
                 let input = ask["request"].get("input").cloned().unwrap_or_else(|| json!({}));
-                proc.send(control(&json!(rid), if allow { json!({"behavior":"allow","updatedInput":input}) }
+                proc.send(control(&ask["request_id"], if allow { json!({"behavior":"allow","updatedInput":input}) }
                     else { json!({"behavior":"deny","message":format!("Nobody answered within {} s.",wait.as_secs_f64())}) }));
                 changed = true;
             }

@@ -11,7 +11,7 @@ use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     app::shell,
-    widgets::{Icon, IconButton, Shaded},
+    widgets::{Avatar, Icon, IconButton, Shaded},
 };
 
 #[component]
@@ -133,8 +133,14 @@ fn ChatRow(row: SidebarRow) -> impl IntoView {
         move |_| open_chat(item.clone())
     };
     let title = desktop::chat_title(&row.chat);
+    let title_for_face = title.clone();
+    // (a Bot: its picture beside its name, the row twice a chat's height)
+    let bot = row.chat.bot.clone().flatten().map(|b| {
+        let stamp = b.picture.clone().flatten().map(|p| p.to_string());
+        stamp.map(|stamp| (row.host.clone(), row.chat.id.clone(), stamp))
+    });
     view! {
-        <li class="chat-row" class:sub-row={row.depth > 0} class:selected=selected>
+        <li class="chat-row" class:sub-row={row.depth > 0} class:selected=selected class:bot-row=bot.is_some()>
             <button
                 type="button"
                 class="row-button"
@@ -142,6 +148,10 @@ fn ChatRow(row: SidebarRow) -> impl IntoView {
                 style:padding-left=format!("calc(var(--rows-start) + {}px)", row.depth * 18)
                 on:click=open
             >
+                {bot.clone().map(|key| match key {
+                    Some(key) => view! { <Avatar name=title_for_face.clone() size=32 bot=key/> }.into_any(),
+                    None => view! { <Avatar name=title_for_face.clone() size=32/> }.into_any(),
+                })}
                 <span class="row-title" class:fork-title={row.depth > 0}>
                     <Shaded text=title query=Signal::derive(move || view.with(|v| v.sidebar_query.clone()))/>
                 </span>

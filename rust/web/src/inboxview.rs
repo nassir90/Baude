@@ -16,7 +16,7 @@ use crate::{
     hostfilter::{HostFilter, Words},
     inboxask::{AskPage, AskView},
     sidebar::open_chat,
-    widgets::{Icon, IconButton, Shaded},
+    widgets::{Avatar, Icon, IconButton, Shaded},
 };
 
 /// The Inbox in the main area: its tabs (its list first, pinned, then each ask opened), and the one picked.
@@ -408,10 +408,19 @@ fn ChatRow(row: ChatRef, pending: bool) -> impl IntoView {
         move |_| open_chat(item.clone())
     };
     let runs = row.runs.clone();
+    // (a Bot: its picture, small, before its name)
+    let face = row.chat.bot.clone().flatten().map(|b| {
+        let name = b.name.clone();
+        match b.picture.clone().flatten().map(|p| p.to_string()) {
+            Some(stamp) => view! { <Avatar name=name size=20 bot=(row.host.clone(), row.chat.id.clone(), stamp)/> }.into_any(),
+            None => view! { <Avatar name=name size=20/> }.into_any(),
+        }
+    });
     view! {
         <li class="chat-row" class:sub-row={row.depth > 0} style:--depth=row.depth.to_string()>
             <div class="row-line">
                 <button type="button" class="row-button" on:click=open>
+                    {face}
                     <span class="row-title">
                         <Shaded text=title query=Signal::derive(move || shell().view.with(|v| v.inbox_query.clone()))/>
                     </span>

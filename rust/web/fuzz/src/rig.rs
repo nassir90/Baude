@@ -150,7 +150,7 @@ pub fn write_chats(
         let meta = json!({"id": id, "cwd": cwd, "model": "claude-opus-5-5", "effort": null, "mode": "default", "group": null,
             "title": title, "prompt": title, "created": 1_796_000_000.0 + made.len() as f64 * 60.0, "options": {},
             "fork_from": null, "ask_timeout": null, "ask_default": "deny", "ephemeral": false, "grace": null,
-            "spawned_by": (id.ends_with("003")).then_some("0b1c2d3e-0000-4000-8000-000000000002"), "start_key": null, "draft": false});
+            "spawned_by": (id.ends_with("003")).then_some("0b1c2d3e-0000-4000-8000-000000000002"), "bot": (id.ends_with("003")).then(|| json!({"name": "Juniper"})), "start_key": null, "draft": false});
         std::fs::write(kept.join(format!("{id}.json")), meta.to_string())?;
         made.push((id.to_owned(), title.to_owned()));
     }

@@ -12,6 +12,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 base64 = "0.22"
 futures-util = { version = "0.3", features = ["sink"] }
 serde_json.workspace = true
+sha2 = "0.10"
 tempfile = "3"
 tokio = { workspace = true, features = ["fs", "rt-multi-thread"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }

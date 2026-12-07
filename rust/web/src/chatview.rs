@@ -2,8 +2,8 @@
 //! said in a bubble, Claude's replies and thinking as markdown, tool calls as cards), kept at the bottom while
 //! you're there, and the box to write the next message in.
 //!
-//! A long chat streams in without being drawn again: blocks that have settled keep their DOM, and only the ones
-//! still streaming at the end are replaced.
+//! A long chat streams in without being drawn again: blocks that have settled keep their DOM, only the ones
+//! still streaming at the end are replaced, and the list is drawn in runs so a change re-diffs one run.
 
 use std::sync::Arc;
 
@@ -12,18 +12,31 @@ use client_core::{
     history::{ChatBlock, ChatHistory},
     state::HostItem,
 };
-use leptos::{html, prelude::*, task::spawn_local};
+use leptos::{prelude::*, task::spawn_local};
 
 use crate::{app::shell, markdownview::Markdown, toolcards::ToolCard};
 
-/// A block drawn, under a key that changes only when the block does.
-type Drawn = (u64, Arc<ChatBlock>);
+/// A block drawn, under a key that changes only when the block does; equal by its key alone, so telling what
+/// changed costs a number's compare, not the text's.
+#[derive(Clone)]
+struct Drawn(u64, Arc<ChatBlock>);
+
+impl PartialEq for Drawn {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+/// Blocks are drawn in runs of this many: a message streaming in redraws only its run's list, not the chat's.
+const RUN: usize = 64;
 
 #[derive(Default)]
 struct Kept {
     chat: Option<HostItem>,
     history: ChatHistory,
     rebuilds: u64,
+    /// How many of the blocks had settled at the last update: those never change till a rebuild.
+    settled: usize,
     drawn: Vec<Drawn>,
     next_key: u64,
 }
@@ -33,8 +46,6 @@ pub fn ChatPane() -> impl IntoView {
     let shell = shell();
     let kept = StoredValue::new(Kept::default());
     let blocks = RwSignal::new(Vec::<Drawn>::new());
-    let list = NodeRef::<html::Div>::new();
-    let at_bottom = StoredValue::new(true);
     {
         let shell = shell.clone();
         Effect::new(move |_| {
@@ -48,20 +59,10 @@ pub fn ChatPane() -> impl IntoView {
             });
             if updated {
                 blocks.set(kept.with_value(|kept| kept.drawn.clone()));
-                if at_bottom.get_value()
-                    && let Some(list) = list.get_untracked()
-                {
-                    request_animation_frame(move || list.set_scroll_top(list.scroll_height()));
-                }
             }
         });
     }
-    let on_scroll = move |_| {
-        if let Some(list) = list.get_untracked() {
-            at_bottom
-                .set_value(list.scroll_height() - list.scroll_top() - list.client_height() < 24);
-        }
-    };
+    let runs = Memo::new(move |_| blocks.with(|blocks| blocks.len().div_ceil(RUN)));
     let title = {
         let shell = shell.clone();
         Signal::derive(move || {
@@ -69,24 +70,40 @@ pub fn ChatPane() -> impl IntoView {
             shell.read(|app| app.session(&chat).map(client_core::desktop::chat_title))
         })
     };
+    // (the scroller's column runs bottom up, so the browser keeps it at the end as the chat grows, and where
+    // you scrolled to when you're further up, with no script reading the layout)
     view! {
         <section class="chat-pane" aria-label=move || title.get().unwrap_or_default()>
             <Show
                 when=move || shell.view.with(|v| v.selected_chat.is_some())
                 fallback=|| view! { <div class="chat-empty"></div> }
             >
-                <div class="chat-scroll" node_ref=list on:scroll=on_scroll role="log" aria-live="polite">
+                <div class="chat-scroll" role="log" aria-live="polite">
                     <div class="chat-column">
                         <For
-                            each=move || blocks.get()
-                            key=|(key, _)| *key
-                            children=|(_, block)| draw_block(&block)
+                            each=move || 0..runs.get()
+                            key=|run| *run
+                            children=move |run| view! { <Run run=run blocks=blocks/> }
                         />
                     </div>
                 </div>
                 <Composer/>
             </Show>
         </section>
+    }
+}
+
+/// One run of RUN blocks, redrawn only when a block in it changes.
+#[component]
+fn Run(run: usize, blocks: RwSignal<Vec<Drawn>>) -> impl IntoView {
+    let part = Memo::new(move |_| {
+        blocks.with(|blocks| {
+            let start = (run * RUN).min(blocks.len());
+            blocks[start..(start + RUN).min(blocks.len())].to_vec()
+        })
+    });
+    view! {
+        <For each=move || part.get() key=|drawn| drawn.0 children=|drawn| draw_block(&drawn.1)/>
     }
 }
 
@@ -98,10 +115,11 @@ fn take_in(
 ) -> bool {
     if kept.chat.as_ref() != chat || transcript.is_none() {
         let had = !kept.drawn.is_empty();
-        kept.chat = chat.cloned();
-        kept.history = ChatHistory::default();
-        kept.rebuilds = 0;
-        kept.drawn.clear();
+        *kept = Kept {
+            chat: chat.cloned(),
+            next_key: kept.next_key,
+            ..Kept::default()
+        };
         if transcript.is_none() {
             return had;
         }
@@ -113,22 +131,18 @@ fn take_in(
         return false;
     }
     let history = &kept.history;
-    // Blocks before the stream's keep their keys unless the transcript was read again from the start.
+    // Blocks that had settled keep their keys (and their DOM) unless the transcript was read again from the start.
     let keep = if history.rebuilds != kept.rebuilds {
         0
     } else {
-        kept.drawn
-            .iter()
-            .zip(&history.blocks)
-            .take(history.settled())
-            .take_while(|((_, drawn), block)| drawn.as_ref() == *block)
-            .count()
+        kept.settled.min(history.settled()).min(kept.drawn.len())
     };
     kept.rebuilds = history.rebuilds;
+    kept.settled = history.settled();
     kept.drawn.truncate(keep);
     for block in &history.blocks[keep..] {
         kept.next_key += 1;
-        kept.drawn.push((kept.next_key, Arc::new(block.clone())));
+        kept.drawn.push(Drawn(kept.next_key, Arc::new(block.clone())));
     }
     true
 }

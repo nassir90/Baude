@@ -145,12 +145,8 @@ async fn axe_source(cache: &Path) -> Result<String, String> {
         }
     }
     let source = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-    let digest = std::process::Command::new("shasum")
-        .args(["-a", "256"])
-        .arg(&file)
-        .output()
-        .map_err(|e| e.to_string())?;
-    let digest = String::from_utf8_lossy(&digest.stdout);
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(source.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
     if !digest.starts_with(AXE_SHA256) {
         let _ = std::fs::remove_file(&file);
         return Err(format!(
@@ -328,6 +324,16 @@ async fn main() -> ExitCode {
                 let _ = chrome.eval("(() => { window.__frames = []; let last = performance.now();
                     const tick = now => { window.__frames.push(now - last); last = now; if (window.__frames.length < 100000) requestAnimationFrame(tick); };
                     requestAnimationFrame(tick); return true; })()").await;
+                // Light walks watch the end as it grows; dark ones scroll up first, and the message in view must stay put.
+                let anchor = "(() => { const s = document.querySelector('.chat-scroll').getBoundingClientRect();
+                    const m = [...document.querySelectorAll('.chat-column .message')].find(e => e.getBoundingClientRect().top >= s.top);
+                    return m ? [m.dataset.at || '', Math.round(m.getBoundingClientRect().top)] : null; })()";
+                if dark {
+                    let _ = chrome.eval("(() => { const s = document.querySelector('.chat-scroll'); s.scrollTop -= 1500; return s.scrollTop; })()").await;
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+                let _ = chrome.eval("document.querySelectorAll('.chat-column .message').forEach((e, i) => e.dataset.at = i)").await;
+                let held = chrome.eval(anchor).await.unwrap_or_default();
                 let streamed = std::time::Instant::now();
                 let _ = chrome.eval("(() => { const t = document.querySelector('.composer textarea'); t.value = 'STEPS';
                     t.dispatchEvent(new Event('input', {bubbles: true})); document.querySelector('.composer .send').click(); return true; })()").await;
@@ -340,6 +346,17 @@ async fn main() -> ExitCode {
                         return {frames: t.length, median: t[t.length >> 1], p95: t[Math.floor(t.length * 0.95)], worst: t[t.length - 1]}; })()")
                     .await
                     .unwrap_or_default();
+                let now = chrome.eval(anchor).await.unwrap_or_default();
+                let at_end = chrome
+                    .eval("(() => { const s = document.querySelector('.chat-scroll'); return Math.abs(s.scrollTop) < 4; })()")
+                    .await
+                    .unwrap_or_default();
+                if dark && now != held {
+                    walk.failures.push(format!("streaming {}: the message in view moved from {held} to {now}", walk.name));
+                }
+                if !dark && at_end != json!(true) {
+                    walk.failures.push(format!("streaming {}: the chat didn't stay at its end", walk.name));
+                }
                 if walk.step("streaming", caught_up).await {
                     report.push(json!({"walk": walk.name, "streamed_steps": rig::STEPS, "all_drawn_ms": took.as_millis(), "frame_ms_while_streaming": stream_frames}));
                 }

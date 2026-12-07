@@ -15,7 +15,7 @@ use crate::{
 /// One group of the sessions sidebar, as `SessionSidebar.groups` lists them: Bots first with no heading, Claude
 /// Desktop's chats, then each folder (the window's own first, then by when each was last used), a folder on another
 /// host with that host's name, and Archived last.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SidebarGroup {
     pub key: String,
     pub title: String,
@@ -30,7 +30,7 @@ pub struct SidebarGroup {
     pub start_in: Option<(String, String)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SidebarRow {
     pub host: String,
     pub chat: Session,

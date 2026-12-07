@@ -113,8 +113,8 @@ button.circular { border-radius: 9999px; }
 
 /* the chat (chatview.py): one column, at most gap.chat-max wide, what you said in a bubble on the right */
 .chat-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.chat-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; }
-.chat-column { max-width: calc(var(--gap-chat-max) + 2 * var(--gap-chat-h)); margin: 0 auto;
+.chat-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column-reverse; }
+.chat-column { width: 100%; max-width: calc(var(--gap-chat-max) + 2 * var(--gap-chat-h)); margin: 0 auto auto;
     padding: var(--gap-chat-v) var(--gap-chat-h); display: flex; flex-direction: column; gap: var(--gap-message); }
 .message { content-visibility: auto; contain-intrinsic-size: auto 40px; }
 .message.user { display: flex; justify-content: flex-end; }

@@ -18,13 +18,15 @@ use crate::{
 pub fn Sidebar() -> impl IntoView {
     let shell = shell();
     let view = shell.view;
+    // (worked out once per change, and drawn again only where it differs)
     let groups = {
         let shell = shell.clone();
-        move || {
+        Memo::new(move |_| {
             let view = view.get();
             shell.read(|app| desktop::sidebar_groups(app, &view, None, &[]))
-        }
+        })
     };
+    provide_context(groups);
     view! {
         <nav class="session-sidebar baude-sidebar baude-frame" aria-label=say("sidebar.sessions", &[])>
             <div class="sidebar-top">
@@ -41,7 +43,7 @@ pub fn Sidebar() -> impl IntoView {
             </div>
             <div class="sidebar-list">
                 <For
-                    each=groups
+                    each=move || groups.get()
                     key=|group| (group.key.clone(), group.title.clone(), group.current)
                     children=move |group| view! { <Group group=group/> }
                 />
@@ -59,18 +61,14 @@ fn Group(group: SidebarGroup) -> impl IntoView {
         let key = key.clone();
         move || view.with(|v| v.folded_groups.contains(&key))
     };
+    let groups = expect_context::<Memo<Vec<SidebarGroup>>>();
     let rows = {
-        let (shell, key) = (shell.clone(), key.clone());
-        move || {
-            let view = view.get();
-            shell.read(|app| {
-                desktop::sidebar_groups(app, &view, None, &[])
-                    .into_iter()
-                    .find(|group| group.key == key)
-                    .map(|group| group.rows)
-                    .unwrap_or_default()
+        let key = key.clone();
+        Memo::new(move |_| {
+            groups.with(|groups| {
+                groups.iter().find(|group| group.key == key).map(|group| group.rows.clone()).unwrap_or_default()
             })
-        }
+        })
     };
     let toggle = {
         let key = key.clone();
@@ -107,7 +105,7 @@ fn Group(group: SidebarGroup) -> impl IntoView {
             {heading}
             <ul class="navigation-sidebar" hidden=folded>
                 <For
-                    each=rows
+                    each=move || rows.get()
                     key=|row| (row.item(), desktop::chat_title(&row.chat), row.depth, row.dot, row.dead)
                     children=move |row| view! { <ChatRow row=row/> }
                 />

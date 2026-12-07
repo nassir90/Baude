@@ -21,7 +21,7 @@ use crate::{
 enum Account {
     Checking,
     SignedOut,
-    SignedIn(String),
+    SignedIn,
     /// The server couldn't be asked.
     Unreachable(String),
 }
@@ -33,7 +33,7 @@ pub fn App() -> impl IntoView {
     let check = move || {
         spawn_local(async move {
             account.set(match server::me().await {
-                Ok(Some(name)) => Account::SignedIn(name),
+                Ok(Some(_)) => Account::SignedIn,
                 Ok(None) => Account::SignedOut,
                 Err(why) => Account::Unreachable(why),
             });
@@ -49,7 +49,7 @@ pub fn App() -> impl IntoView {
             };
             view! { <SignIn unreachable=unreachable on_signed_in=move || check()/> }.into_any()
         }
-        Account::SignedIn(_) => {
+        Account::SignedIn => {
             view! { <Window on_signed_out=move || account.set(Account::SignedOut)/> }.into_any()
         }
     }
@@ -77,9 +77,11 @@ impl Shell {
 fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
     let network = Network::in_browser(Identity::default());
     let (revision, set_revision) = signal(0u64);
+    // (a burst of host frames is drawn once, at the next frame: one revision per animation frame at most)
     let mut changes = network.changes();
     spawn_local(async move {
         while changes.changed().await.is_ok() {
+            next_frame().await;
             let now = *changes.borrow_and_update();
             set_revision.set(now);
         }
@@ -136,6 +138,15 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
             </main>
         </div>
     }
+}
+
+/// Resolves at the browser's next animation frame.
+async fn next_frame() {
+    let (tx, rx) = futures_channel::oneshot::channel::<()>();
+    request_animation_frame(move || {
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
 }
 
 pub fn shell() -> Shell {

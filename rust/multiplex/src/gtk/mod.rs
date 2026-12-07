@@ -165,7 +165,7 @@ impl App {
         head.set_title_widget(Some(&heading));
         view.add_top_bar(&head);
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&view));
+        toasts.set_child(Some(&frontend_gtk::scene::window(&window, &view, &holder)));  // (a theme's scene behind it)
         window.set_content(Some(&toasts));
         let me = Rc::downgrade(self);
         new.connect_clicked(move |_| {

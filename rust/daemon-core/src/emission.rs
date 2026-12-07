@@ -302,7 +302,7 @@ pub(crate) fn phone_note(pid: &str, note: &str) {
 // --------------------------------------------------------------------------------------------------- the socket
 
 /// Where the Emission that has pid's profile takes requests (short, for macOS's limit on socket paths).
-fn profile_socket(pid: &str) -> Result<PathBuf, String> {
+pub(crate) fn profile_socket(pid: &str) -> Result<PathBuf, String> {
     let key = format!("{}\0{pid}", data_home().display());
     let name = format!(
         "{}.sock",

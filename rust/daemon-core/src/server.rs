@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     env, fs,
     io::{self, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -39,6 +39,10 @@ pub struct Options {
     pub group: Option<String>,
     pub idle: Duration,
     pub exit: Duration,
+    /// --auto-update: kept up to date from git (selfupdate.rs), as Baude's setting also asks.
+    pub auto_update: bool,
+    /// --follow-checkout: only the checkout's HEAD followed, as something else moves it (no fetch).
+    pub follow_checkout: bool,
 }
 
 impl Default for Options {
@@ -50,6 +54,8 @@ impl Default for Options {
             group: None,
             idle: Duration::from_secs(30 * 60),
             exit: Duration::from_secs(4 * 3600),
+            auto_update: false,
+            follow_checkout: false,
         }
     }
 }
@@ -84,6 +90,8 @@ pub(crate) struct Server {
     pub mesh: Mesh,
     pub access: Access,
     pub health: crate::health::Health,
+    /// BaudeInternal#603's modules' own state (sign-ins, catalogues, telemetry): hostsetup.rs.
+    pub setup: crate::hostsetup::Setup,
     pub agents: mpsc::UnboundedSender<agent::Event>,
     pub dirty: bool,
     pub info_dirty: bool,
@@ -98,6 +106,13 @@ pub(crate) struct Server {
     pub next: u64,
     pub checkout: PathBuf,
     pub models: Value,
+    pub inbox: crate::inbox::Inbox,
+    pub shared: crate::shared::Shared,
+    pub notes: crate::notes::Notes,
+    /// peek's, by chat: shared by every head that asks within PEEK_FRESH, one fetch at a time (sessions::peek_cached).
+    pub peeked: std::collections::HashMap<String, crate::sessions::Peeked>,
+    pub usage_alerts: crate::usagealerts::UsageAlerts,
+    pub deciders: std::sync::Arc<crate::deciders::Deciders>,
     pub updated: BTreeMap<String, Instant>,
     /// A Bot's tasks, the terminals here, Bots' browsers on phones and Emission panes watching (BaudeInternal#602).
     pub tasks: crate::tasks::Tasks,
@@ -152,7 +167,7 @@ impl Server {
             .sessions
             .values()
             .filter(|s| s.meta["ephemeral"] != true && (archived || s.meta["archived"] != true))
-            .map(|s| s.listing(&self.dir))
+            .map(|s| crate::bot::listing(self, s))
             .collect();
         listing.sort_by(|a, b| {
             b["said"]
@@ -231,17 +246,10 @@ impl Server {
             "version": constants::VERSION, "traces": true, "models": self.listed_models(), "host": self.host,
             "home": home(), "pid": std::process::id(), "checkout": self.checkout, "init": self.identity["init"],
             "commit": self.commit, "made": self.made, "heads": self.heads(),
-            "update": null, "restart": self.restart_state(), "providers": [], "mesh": mesh,
-            "notes": format!(":{}", crate::bot::docs_key(&self.dir, &self.sessions)), "edits": "", "front": [], "health": self.health.state(),
-            "usage_alerts": [],
-            "telemetry": {
-                "on": true, "line_profiler": false, "line_profiling": false, "trace_memory": false, "machine": true,
-                "profiling": [
-                    {"app":"host","functions":["baudelib.serverrun.ServerRunning.handle"],"default":true,"picked":[],"error":null},
-                    {"app":"baude","functions":["windowview.WindowView.load_history","markdownview.markdown_parse"],"default":true,"picked":[],"error":null},
-                    {"app":"record","functions":["recordstore.Store.take","markdownview.markdown_parse"],"default":true,"picked":[],"error":null},
-                ]
-            },
+            "update": crate::selfupdate::update_state(self), "restart": self.restart_state(), "providers": crate::hostsetup::providers_here(self), "mesh": mesh,
+            "notes": self.notes.seen, "edits": self.notes.edits_seen, "front": crate::hostsetup::info(self).1, "health": self.health.state(),
+            "usage_alerts": self.usage_alerts.items,
+            "telemetry": crate::hostsetup::info(self).0,
             "tool_names": crate::toolnames::table(&self.identity["mcp_servers"]),
         });
         info["behind"] = json!(behind(
@@ -259,16 +267,36 @@ impl Server {
         info
     }
 
+    /// Every model it can run, as a chat's initialize lists them (Python's models()): Claude's, as claude last said
+    /// them; Codex's catalog (codex.rs); this machine's providers' (providers.rs).
+    pub fn all_models(&self) -> Vec<Value> {
+        self.models
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| !matches!(sessions::program(&m["value"]), "codex" | "antigravity"))
+            .cloned()
+            .chain(crate::codex::models(None))
+            .chain(crate::antigravity::models(None))
+            .chain(crate::providers::runnable())
+            .collect()
+    }
+
     /// Models as hello lists them: Codex's and Antigravity's whole, the rest by value and name.
     fn listed_models(&self) -> Vec<Value> {
         self.models
             .as_array()
             .into_iter()
             .flatten()
-            .map(|m| match sessions::program(&m["value"]) {
-                "codex" | "antigravity" => m.clone(),
-                _ => json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])}),
-            })
+            .filter(|m| !matches!(sessions::program(&m["value"]), "codex" | "antigravity"))
+            .map(|m| json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])}))
+            // (Codex's and Antigravity's catalogs whole, as their agents list them: codex.rs, antigravity.rs)
+            .chain(crate::codex::models(None))
+            .chain(crate::antigravity::models(None))
+            // (then this machine's providers' models: Apple's, MLX's, Ollama's, an endpoint's; providers.rs)
+            .chain(crate::providers::runnable().into_iter().map(|m| {
+                json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])})
+            }))
             .collect()
     }
 
@@ -278,6 +306,7 @@ impl Server {
     }
 
     fn remove_connection(&mut self, conn: u64, detach: bool) {
+        crate::hostsetup::connection_gone(self, conn);
         if self
             .connections
             .remove(&conn)
@@ -340,8 +369,21 @@ impl Server {
             return;
         }
         self.expire_drafts();
-        self.dirty |= sessions::resolve_asks(&mut self.sessions);
+        if counted_since() {
+            self.info_dirty = true;
+        }
+        let mut closed = Vec::new();
+        self.dirty |= sessions::resolve_asks(&mut self.sessions, &mut closed);
+        for (sid, rid) in closed {
+            crate::inbox::question_closed(self, &sid, &rid, false);
+        }
         sessions::rename_overdue(self);
+        crate::bot::archive_children(self);
+        sessions::send_ready(self);
+        crate::notes::look(self);
+        if self.inbox.woken || crate::inbox::due(self) {
+            crate::inbox::deliver(self);
+        }
         if self.restart_requested && self.restart_holds.is_empty() && self.blockers().is_empty() {
             self.halt(true);
             return;
@@ -416,11 +458,30 @@ impl Server {
     }
 
     fn restart_state(&self) -> Value {
-        if self.restart_requested {
-            json!({"by":"head","paused":!self.restart_holds.is_empty(),"blockers":self.blockers()})
-        } else {
-            Value::Null
-        }
+        // (its owners and the commit an update's onto: selfupdate.rs)
+        crate::selfupdate::restart_state(self)
+    }
+
+    pub(crate) fn restart_requested(&self) -> bool {
+        self.restart_requested
+    }
+
+    pub(crate) fn request_restart(&mut self) {
+        self.restart_requested = true;
+    }
+
+    /// The restart let go of, the heads' pauses with it.
+    pub(crate) fn cancel_restart(&mut self) {
+        self.restart_requested = false;
+        self.restart_holds.clear();
+    }
+
+    pub(crate) fn restart_paused(&self) -> bool {
+        !self.restart_holds.is_empty()
+    }
+
+    pub(crate) fn restart_blockers(&self) -> Vec<Value> {
+        self.blockers()
     }
 
     fn blockers(&self) -> Vec<Value> {
@@ -431,6 +492,8 @@ impl Server {
                 "what":command["what"]}))
         }).collect();
         out.extend(crate::tasks::blocking(self));
+        // (each agent run here for a chat on another host: agentproxy.rs)
+        out.extend(crate::agentproxy::blockers(self));
         out.extend(crate::terminal::blocking(self));
         out
     }
@@ -656,11 +719,31 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         | "access_set" => Some("access_write"),
         "start" => Some("spawn"),
         "read_file" => Some("manage_read"),
-        "access" => Some("access_read"),
+        "access" | "usage_alert_dismiss" => Some("access_read"),
+        // (the Inbox's, notes', feedback's and deciders' ops, chatless: checked as they come, as Python's are)
+        "notes" if msg["action"] == "write" => Some("manage_write"),
+        "notes" | "edits" => Some("manage_read"),
+        "edit_propose" | "edit_revise" | "edit_withdraw" | "edit_decide" | "edit_adopt" => {
+            Some("manage_write")
+        }
+        "feedback" => Some("access_write"),
+        "deciders" if matches!(msg["what"].as_str(), Some("add" | "remove" | "test")) => {
+            Some("access_write")
+        }
+        "deciders" | "decide" => Some("providers"),
+        "fixes" if matches!(msg["what"].as_str(), Some("list" | "shot")) => Some("access_read"),
+        "fixes" => Some("access_write"),
         _ => None,
     };
     if let Some(cap) = cap.filter(|cap| !server.allowed(conn, cap, None)) {
         server.send(conn, deny(&msg, cap));
+        return Dispatch::Continue;
+    }
+    // BaudeInternal#603's modules: accounts, providers, models, telemetry, themes, deps, updates (hostsetup.rs).
+    if let Some(result) = crate::hostsetup::handle(host, &mut server, conn, &msg) {
+        if let Some(result) = result {
+            server.send(conn, result);
+        }
         return Dispatch::Continue;
     }
     let result = match op {
@@ -766,6 +849,48 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 Dispatch::Continue
             };
         }
+        "usage_alert_dismiss" => Some(crate::usagealerts::dismiss(&mut server, &msg)),
+        "search_chats" => crate::search::op(host, &server, conn, &msg),
+        "autofix" => {
+            let session = text(&msg["session"]).and_then(|sid| server.sessions.get(sid));
+            let cap = if msg["on"].is_null() {
+                "manage_read"
+            } else {
+                "manage_write"
+            };
+            if session.is_some_and(|s| !server.allowed(conn, cap, Some(s))) {
+                Some(deny(&msg, cap))
+            } else {
+                crate::autofix::op(host, &server, conn, &msg)
+            }
+        }
+        "deciders" => {
+            crate::deciders::op(host, &server, conn, &msg);
+            None
+        }
+        "decide" => {
+            crate::deciders::decide(host, conn, &msg);
+            None
+        }
+        "fixes" => {
+            crate::fixes::fixes(host, conn, &msg, &server.checkout);
+            None
+        }
+        "feedback" => {
+            let name = server.name().to_owned();
+            crate::fixes::feedback(host, conn, &msg, &server.checkout, &server.dir, &name);
+            None
+        }
+        _ if crate::notes::OPS.contains(&op) => {
+            crate::notes::op(host, &mut server, conn, &msg);
+            None
+        }
+        "bot_docs" | "memory" if msg["session"] == crate::shared::SESSION => {
+            crate::shared::op(&mut server, conn, &msg)
+        }
+        _ if crate::inbox::OPS.contains(&op) || op == "draft_save" && !msg["ask"].is_null() => {
+            crate::inbox::op(host, &mut server, conn, &msg)
+        }
         "terminal" | "terminal_in" | "terminal_resize" | "terminal_close" | "terminals" => {
             crate::terminal::take(&mut server, conn, &msg).map(|bad| error(&msg, bad))
         }
@@ -788,6 +913,10 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
     };
     if let Some(result) = result {
         server.send(conn, result);
+    }
+    if server.inbox.woken {
+        // (an Inbox answer to tell its chat: at once, as Python's woken watch does)
+        crate::inbox::deliver(&mut server);
     }
     Dispatch::Continue
 }
@@ -825,18 +954,104 @@ fn multiplex(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
     None
 }
 
+/// A commit git here hasn't, to count how far behind something is: origin fetched at most this often (FETCH_S).
+const FETCH_S: Duration = Duration::from_secs(300);
+
+/// What behind has counted ((commit, newest) → its count, None till it's counted), when one git couldn't count is
+/// asked for again, the counter's queue, and whether a count's come in since the heads were last told (Python's
+/// Mesh.counted, retry, counting).
+#[derive(Default)]
+struct Counts {
+    counted: HashMap<(String, String), Option<u64>>,
+    retry: HashMap<(String, String), Instant>,
+    queue: Option<mpsc::UnboundedSender<(PathBuf, String, String)>>,
+}
+
+static COUNTS: std::sync::LazyLock<Mutex<Counts>> = std::sync::LazyLock::new(Default::default);
+static COUNTED_NEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How many commits commit lacks of newest, if git here has counted them; None if it can't (or hasn't yet: asked for,
+/// counted off the lock by count_behind, and heads told once it has: counted_since).
 pub(crate) fn behind(checkout: &Path, commit: Option<&str>, newest: Option<&str>) -> Option<u64> {
     let (commit, newest) = commit.zip(newest)?;
     if commit == newest {
         return Some(0);
     }
-    let range = format!("{commit}..{newest}");
-    output(
-        "git",
-        &["-C", checkout.to_str()?, "rev-list", "--count", &range],
-    )?
-    .parse()
-    .ok()
+    let key = (commit.to_owned(), newest.to_owned());
+    let mut counts = COUNTS.lock().unwrap();
+    let due = counts
+        .retry
+        .get(&key)
+        .is_some_and(|at| Instant::now() >= *at);
+    if !counts.counted.contains_key(&key) || due {
+        counts.retry.remove(&key);
+        counts.counted.insert(key.clone(), None);
+        if counts.queue.is_none()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            let (tx, rx) = mpsc::unbounded_channel();
+            rt.spawn(count_behind(rx));
+            counts.queue = Some(tx);
+        }
+        if let Some(queue) = &counts.queue {
+            let _ = queue.send((checkout.to_owned(), key.0.clone(), key.1.clone()));
+        }
+    }
+    counts.counted[&key]
+}
+
+/// Whether a count's come in since this was last asked (the heads to be told: info again).
+pub(crate) fn counted_since() -> bool {
+    COUNTED_NEW.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// git's answer in a checkout, stripped, or None if it failed or took longer than limit.
+async fn git_in(checkout: &Path, args: &[&str], limit: Duration) -> Option<String> {
+    let out = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(checkout)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = timeout(limit, out).await.ok()?.ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// What behind asks for, counted by git here, one at a time. One git here can't count (it hasn't one of the
+/// commits: this checkout's never fetched them) is counted again once origin's fetched, at most every FETCH_S; the
+/// checkout itself isn't moved (Python's Mesh._count).
+async fn count_behind(mut asked: mpsc::UnboundedReceiver<(PathBuf, String, String)>) {
+    let mut fetched: Option<Instant> = None;
+    while let Some((checkout, commit, newest)) = asked.recv().await {
+        let range = format!("{commit}..{newest}");
+        let count = ["rev-list", "--count", range.as_str()];
+        let mut n = git_in(&checkout, &count, Duration::from_secs(10)).await;
+        if n.is_none() && fetched.is_none_or(|at| at.elapsed() >= FETCH_S) {
+            fetched = Some(Instant::now());
+            git_in(
+                &checkout,
+                &["fetch", "-q", "origin"],
+                Duration::from_secs(120),
+            )
+            .await;
+            n = git_in(&checkout, &count, Duration::from_secs(10)).await;
+        }
+        let key = (commit, newest);
+        let mut counts = COUNTS.lock().unwrap();
+        match n.and_then(|n| n.parse::<u64>().ok()) {
+            Some(n) => {
+                counts.counted.insert(key, Some(n));
+                COUNTED_NEW.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            None => {
+                counts.retry.insert(key, Instant::now() + FETCH_S); // (asked for again once origin can be fetched again)
+            }
+        }
+    }
 }
 
 pub(crate) fn mesh_commit(value: &Value) -> Option<&str> {
@@ -875,17 +1090,20 @@ where
     let silent = tokio::time::sleep(SILENT);
     tokio::pin!(silent);
     let mut handoff = None;
+    let mut asked = crate::hostsetup::Asked::default();
     loop {
         tokio::select! {
             biased;
             message = outgoing.recv() => {
                 let Some(message) = message else { break };
+                crate::hostsetup::errored(&host, conn, &asked, &message);
                 if !send(&mut output, &message).await { break; }
             }
             _ = &mut silent => break,
             message = input.read(), if handoff.is_none() => {
                 let Ok(Some(message)) = message else { break };
                 silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
+                asked.asking(&message);
                 let mut next = dispatch(&host, conn, message);
                 while let Dispatch::Restore(msg, cwd, transcript) = next {
                     // (this connection waits, as Python's thread for it did; the others and the lock don't)
@@ -953,7 +1171,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let mut sig_term = signal(SignalKind::terminate())?;
     let mut sig_int = signal(SignalKind::interrupt())?;
     let mut sig_bind = signal(SignalKind::user_defined1())?;
-    let host = output("hostname", &[]).unwrap_or_else(|| "localhost".to_owned());
+    let host = crate::state::hostname();
     let _lock = lock(&options.state, &host)?;
     let me = options.state.join("server.json");
     let mut identity = read_json(&me)
@@ -989,13 +1207,10 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     };
     let commit = git(&["rev-parse", "HEAD"]);
     let made = git(&["show", "-s", "--format=%ct", "HEAD"]).and_then(|s| s.parse().ok());
-    let mut models = identity["claude_models"]
+    let models = identity["claude_models"]
         .as_array()
         .cloned()
         .unwrap_or_default();
-    if agent::executable(Path::new("codex")).is_some() {
-        models.push(json!({"value":"codex/default","displayName":"Codex (default model)"}));
-    }
     let (agents, mut agent_events) = mpsc::unbounded_channel();
     let (shutdown, mut stopped) = oneshot::channel();
     let endpoints = options
@@ -1004,11 +1219,21 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .join("mesh-endpoints.json");
+    let mut sessions = load_sessions(&options.state);
+    crate::rotate::settle(&options.state, &mut sessions);
+    let inbox = crate::inbox::Inbox::load(&options.state, &sessions);
     let local = Arc::new(Mutex::new(Server {
         health: crate::health::Health::start(&options.state, &[]),
+        setup: crate::hostsetup::Setup::default(),
         mesh: Mesh::load(&options.state)?,
         access: Access::load(&options.state),
-        sessions: load_sessions(&options.state),
+        sessions,
+        inbox,
+        shared: crate::shared::Shared::default(),
+        notes: crate::notes::Notes::new(),
+        peeked: std::collections::HashMap::new(),
+        usage_alerts: crate::usagealerts::UsageAlerts::load(&options.state),
+        deciders: crate::deciders::Deciders::load(&options.state),
         checkout,
         dir: options.state.clone(),
         identity,
@@ -1051,15 +1276,16 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         io::stdout().flush()?;
     }
     {
-        let mut server = local.lock().unwrap();
-        let dir = server.dir.clone();
-        for session in server.sessions.values_mut() {
-            if let Err(issue) = crate::bot::recover(&dir, session) {
-                eprintln!("baude-server: {issue}");
-            }
-        }
+        // (each Bot's folder by its name, its memory its docs' Home)
+        crate::bot::settle(&mut local.lock().unwrap());
     }
     Mesh::start(&local);
+    crate::hostsetup::start(&local, &options.socket);
+    crate::selfupdate::updater(&local, options.auto_update, options.follow_checkout);
+    crate::shared::start(&local);
+    crate::autofix::start(&local);
+    // (queues a restart cut short: sent as at a turn's end, hostqueue.send_left)
+    sessions::send_left(&mut local.lock().unwrap());
     crate::tasks::start(&local, &options.socket);
     tokio::spawn(watch_health(local.clone()));
     let mut connections = tokio::task::JoinSet::new();
@@ -1124,6 +1350,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         let _ = fs::remove_file(&options.socket);
     }
     crate::health::stop(&options.state);
+    crate::hostsetup::stop(&local);
     // .stopping stays: the next host to start takes it away as it takes the lock, as Python's does.
     if read_json(&endpoints).is_some_and(|info| info["pid"] == std::process::id()) {
         let _ = fs::remove_file(endpoints);
@@ -1162,6 +1389,7 @@ async fn watch_health(host: Host) {
         if server.health.apply(look) {
             server.info_dirty = true;
         }
+        crate::hostsetup::health_looked(&mut server);
     }
 }
 

@@ -16,7 +16,7 @@ use crate::{
 };
 
 const TOOLED: [&str; 4] = ["claude", "pi", "codex", "antigravity"];
-const ASKED: [&str; 5] = [
+pub(crate) const ASKED: [&str; 5] = [
     "set_task",
     "run_task",
     "inline_task",

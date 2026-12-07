@@ -1,8 +1,8 @@
 //! The programs a host's features need that aren't Baude's own (schema/deps), as baudelib/deps.py finds them:
 //! `program` (where one is), `info` (the wire's Dep) and `missing` (its Dep if it isn't here). A way is an env var
 //! (`decides`: set, even empty, it's the only answer), `which` (on PATH, but not `not`), a `glob`, a `run` that
-//! succeeds (its answer kept 30 s), or a probe. GObject typelibs and Python modules are the apps' (no Python here):
-//! they count as not found. BAUDE_HIDE_DEPS hides some, as in Python.
+//! succeeds (its answer kept 30 s), or a probe. A GObject typelib is found by its file, a Python module by python3's
+//! import system. BAUDE_HIDE_DEPS hides some, as in Python.
 #![allow(dead_code)] // (used as the area ports land)
 
 use std::{
@@ -43,24 +43,7 @@ fn table() -> &'static HashMap<String, Value> {
 
 /// Python's shutil.which: a runnable file of that name on PATH (a path with a slash: itself, if runnable).
 pub(crate) fn which(name: &str) -> Option<PathBuf> {
-    let runnable = |p: &Path| {
-        p.metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
-    if name.contains('/') {
-        let p = PathBuf::from(name);
-        return runnable(&p).then_some(p);
-    }
-    env::split_paths(&env::var_os("PATH")?)
-        .map(|dir| {
-            if dir.as_os_str().is_empty() {
-                PathBuf::from(".")
-            } else {
-                dir
-            }
-            .join(name)
-        })
-        .find(|p| runnable(p))
+    which::which(name).ok()
 }
 
 fn hidden() -> Vec<String> {
@@ -73,28 +56,12 @@ fn hidden() -> Vec<String> {
         .collect()
 }
 
+/// The first runnable path (sorted, os.access X_OK, as Python's: a folder counts) that pattern, its ~ expanded, names.
 fn glob_first(pattern: &str) -> Option<PathBuf> {
-    // (the table's globs have their pattern only in the last part, if at all)
     let path = expand(pattern);
-    let (dir, name) = (
-        path.parent()?,
-        path.file_name()?.to_string_lossy().into_owned(),
-    );
-    if !name.contains(['*', '?', '[']) {
-        return path
-            .metadata()
-            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0 && !m.is_dir())
-            .then_some(path.clone());
-    }
-    let (head, tail) = name.split_once('*').unwrap_or((&name, ""));
-    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+    let mut found: Vec<PathBuf> = glob::glob(&path.to_string_lossy())
         .ok()?
         .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            let n = p.file_name().unwrap_or_default().to_string_lossy();
-            n.starts_with(head) && n.ends_with(tail) && n.len() >= head.len() + tail.len()
-        })
         .collect();
     found.sort();
     found.into_iter().find(|p| {
@@ -157,8 +124,31 @@ fn probe(name: &str) -> Option<i64> {
             ])
             .then_some(1)
         }
+        // (Ollama's and MLX's: the providers' own looks, BaudeInternal#603)
+        "ollama" | "mlx" => crate::providers::probe(name),
         _ => None,
     }
+}
+
+/// Is a GObject typelib of namespace and version here (GI_TYPELIB_PATH's, then the system's folders)? The apps load
+/// it with PyGObject; the host only looks for its file.
+fn typelib(namespace: &str, version: &str) -> bool {
+    let file = format!("{namespace}-{version}.typelib");
+    let mut dirs: Vec<PathBuf> = env::var_os("GI_TYPELIB_PATH")
+        .map(|p| env::split_paths(&p).collect())
+        .unwrap_or_default();
+    for dir in [
+        "/opt/homebrew/lib",
+        "/usr/local/lib",
+        "/usr/lib",
+        "/usr/lib64",
+    ] {
+        dirs.push(Path::new(dir).join("girepository-1.0"));
+    }
+    if let Ok(entries) = std::fs::read_dir("/usr/lib") {
+        dirs.extend(entries.flatten().map(|e| e.path().join("girepository-1.0")));
+    }
+    dirs.iter().any(|d| d.join(&file).is_file())
 }
 
 /// What a way gives: Some(None) found, Some(Some(n)) a probe's count, None not found.
@@ -168,6 +158,19 @@ fn found(way: &Value) -> Option<Option<i64>> {
     }
     if let Some(name) = way["probe"].as_str() {
         return probe(name).map(Some);
+    }
+    if let (Some(namespace), Some(version)) = (way["gi"].as_str(), way["version"].as_str()) {
+        return typelib(namespace, version).then_some(None);
+    }
+    if let Some(module) = way["python"].as_str() {
+        // (a module the apps' Python can import, asked of python3 on PATH)
+        let argv = [
+            "python3",
+            "-c",
+            "import importlib.util, sys; sys.exit(importlib.util.find_spec(sys.argv[1]) is None)",
+            module,
+        ];
+        return ran(&argv.map(str::to_owned)).then_some(None);
     }
     if let Some(argv) = way["run"].as_array() {
         let argv: Vec<String> = argv
@@ -266,9 +269,14 @@ pub(crate) fn info(key: &str) -> Value {
         fix = platform().map_or(Value::Null, |p| d["start"][p].clone());
     }
     out["present"] = json!(there);
-    out["fix"] = fix;
+    out["fix"] = fix.as_str().map_or(fix.clone(), |f| json!(filled(f)));
     if there {
-        let ready = d["ready"].as_str().unwrap_or("deps.installed");
+        // (Ollama answered, wanting a key: its probe says so, deps.running_key)
+        let ready = if n == Some(crate::providers::WANTS_KEY) {
+            "deps.running_key"
+        } else {
+            d["ready"].as_str().unwrap_or("deps.installed")
+        };
         out["ready"] = json!(wording::say(ready, &[("n", json!(n.unwrap_or(0)))]));
     }
     out
@@ -306,6 +314,77 @@ pub(crate) fn say(dep: &Value, feature: &str) -> String {
     wording::say(
         "deps.needs",
         &[("feature", json!(name)), ("dep", json!(depname))],
+    )
+}
+
+/// Settings → Dependencies' groups, in its order.
+const GROUPS: [&str; 9] = [
+    "deps.providers",
+    "deps.git_github",
+    "window.kubernetes",
+    "window.docker",
+    "window.database_schemas",
+    "deps.multiplex",
+    "mesh_versions.emission",
+    "side_panel.signal",
+    "telemetry.title",
+];
+
+/// Every dependency of this platform's (the deps op's answer), in Settings → Dependencies' order: by GROUPS, then by
+/// name, each check after its program (a check of a program that isn't here left out), as deps.report.
+pub(crate) fn report() -> Vec<Value> {
+    let t = table();
+    let group = |k: &str| {
+        let g = t[k]["group"].as_str().unwrap_or_default();
+        GROUPS.iter().position(|x| *x == g).unwrap_or(GROUPS.len())
+    };
+    let name = |k: &str| t[k]["name"].as_str().unwrap_or_default().to_lowercase();
+    let mut keys: Vec<&String> = t
+        .keys()
+        .filter(|k| needed(&t[*k]) && t[*k].get("of").is_none())
+        .collect();
+    keys.sort_by_key(|k| (group(k), name(k)));
+    let mut checks: Vec<&String> = t.keys().collect();
+    checks.sort_by_key(|k| name(k));
+    let mut out = vec![];
+    for k in keys {
+        let got = info(k);
+        let present = got["present"] == true;
+        out.push(got);
+        if present {
+            out.extend(
+                checks
+                    .iter()
+                    .filter(|c| t[**c]["of"] == json!(k) && needed(&t[**c]))
+                    .map(|c| info(c)),
+            );
+        }
+    }
+    out
+}
+
+/// An install command with the apps' Python put in, as deps._filled: {python} its executable, {managed}
+/// --break-system-packages where it's externally managed (PEP 668's marker, outside a venv). Asked of python3 once.
+fn filled(fix: &str) -> String {
+    static PYTHON: OnceLock<(String, bool)> = OnceLock::new();
+    if !fix.contains('{') {
+        return fix.to_owned();
+    }
+    let (python, managed) = PYTHON.get_or_init(|| {
+        let code = "import os, shlex, sys, sysconfig; print(shlex.quote(sys.executable)); \
+print(int(sys.prefix == sys.base_prefix and os.path.exists(os.path.join(sysconfig.get_path('stdlib'), 'EXTERNALLY-MANAGED'))))";
+        let out = Command::new("python3").args(["-c", code]).stdin(Stdio::null()).output();
+        let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let mut lines = text.lines();
+        (lines.next().unwrap_or("python3").to_owned(), lines.next() == Some("1"))
+    });
+    fix.replace("{python}", python).replace(
+        "{managed}",
+        if *managed {
+            "--break-system-packages "
+        } else {
+            ""
+        },
     )
 }
 

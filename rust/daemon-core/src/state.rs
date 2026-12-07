@@ -216,6 +216,17 @@ pub(crate) fn output(program: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// The machine's name, as Python's socket.gethostname() says it (no `hostname` program: a PATH without one too).
+pub(crate) fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most buf.len() bytes into buf.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return "localhost".to_owned();
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
 pub(crate) fn read_json(path: &Path) -> Option<Value> {
     let data = fs::read(path).ok()?;
     serde_json::from_slice(&data).ok()
@@ -334,6 +345,22 @@ pub(crate) struct Session {
     pub deleting: Option<(u64, Value)>,
     pub track: crate::track::Track,
     pub queue_held: bool,
+    /// Its queue kept past a turn a revert stopped (hostqueue's queue_left): sent at the next turn's end or a send-now.
+    pub queue_left: bool,
+    /// Its agent sent a follow-up at the turn going on (not one the host keeps): one more turn of its own to come.
+    pub sent_at_turn: bool,
+    /// A remote Bot's Home.md, fetched for its child before its agent starts (prefetch_bot_memory).
+    pub remote_bot_memory: Option<String>,
+    /// At its browser's tools now (Emission's: what its browser glows for), and whose call's begun (None: its own,
+    /// else a subagent's Agent call id): serverstate's acting, acting_by.
+    pub acting: bool,
+    pub acting_by: BTreeMap<Option<String>, bool>,
+    /// Its agent streams what it writes (text come whole after is what was streamed already).
+    pub streamed: bool,
+    /// Its turn's latest tool calls in plain words ({text, at}, the newest last): Inbox Running's lines (#492).
+    pub doing: Vec<Value>,
+    /// What its turn's tools looked at: browser, terminal ({at, id?}), Running's pictures (#492).
+    pub peeks: BTreeMap<String, Value>,
     pub scan: TranscriptInfo,
     /// The request id of the host's own get_context_usage still unanswered.
     pub context_route: Option<String>,
@@ -342,6 +369,15 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    /// What its turn's tools looked at, of this turn (peek's).
+    pub fn this_turns_peeks(&self) -> BTreeMap<String, Value> {
+        self.peeks
+            .iter()
+            .filter(|(_, v)| v["at"].as_f64().unwrap_or(0.0) >= self.turn_began.unwrap_or(0.0))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
     pub fn session_id(&self) -> &str {
         self.meta["id"].as_str().expect("validated session ID")
     }
@@ -357,17 +393,34 @@ impl Session {
     }
 
     pub fn transcript(&self, dir: &Path) -> Option<PathBuf> {
+        self.transcript_finder(dir).find()
+    }
+
+    /// Where to look for its transcript, taken under the lock and looked for (find) off it.
+    pub(crate) fn transcript_finder(&self, dir: &Path) -> TranscriptFinder {
         if self.keeps_transcript() {
             let path = dir
                 .join("transcripts")
                 .join(format!("{}.jsonl", self.session_id()));
-            return path.is_file().then_some(path);
+            return TranscriptFinder::Kept(path);
         }
-        self.meta["path"]
-            .as_str()
-            .map(PathBuf::from)
-            .filter(|p| p.is_file())
-            .or_else(|| find_transcript(id(&self.meta["cli_id"]).unwrap_or(self.session_id())))
+        TranscriptFinder::Agent {
+            path: self.meta["path"].as_str().map(PathBuf::from),
+            cli_id: id(&self.meta["cli_id"])
+                .unwrap_or(self.session_id())
+                .to_owned(),
+        }
+    }
+
+    /// Its title as the listing gives it: its own, its transcript's, else its prompt cut at 90.
+    pub(crate) fn title(&self) -> Value {
+        let prompt = tidy(self.meta["prompt"].as_str().unwrap_or_default(), 90);
+        let info_title = self.scan.title();
+        json!(
+            text(&self.meta["title"])
+                .or(info_title.as_deref())
+                .or_else(|| (!prompt.is_empty()).then_some(prompt.as_str()))
+        )
     }
 
     pub fn keeps_transcript(&self) -> bool {
@@ -422,11 +475,7 @@ impl Session {
         } else {
             json!({"id": "chats", "name": "Chats"})
         };
-        let prompt = tidy(self.meta["prompt"].as_str().unwrap_or_default(), 90);
-        let info_title = info.title();
-        let title = text(&self.meta["title"])
-            .or(info_title.as_deref())
-            .or_else(|| (!prompt.is_empty()).then_some(prompt.as_str()));
+        let title = self.title();
         let mut context = self.meta["context_usage"].clone();
         if let Some(context) = context.as_object_mut() {
             context.shift_remove("categories");
@@ -434,14 +483,7 @@ impl Session {
         if context["maxTokens"].as_i64().unwrap_or(0) <= 0 && context["showWithoutLimit"] != true {
             context = Value::Null;
         }
-        let profile = if self.meta["model"]
-            .as_str()
-            .is_some_and(|m| m.starts_with("codex/"))
-        {
-            "codex"
-        } else {
-            "claude"
-        };
+        let account = crate::accounts::listed(&self.meta);
         let listed = crate::tasks::listed(self.session_id(), truthy(&self.meta["bot"]));
         let mut listing = json!({
             "title": title, "created": info.born.zip(self.meta["created"].as_f64()).map(|(born, created)| json!(born.min(created))).unwrap_or_else(|| self.meta["created"].clone()),
@@ -451,14 +493,20 @@ impl Session {
             "state": if self.process.is_none() {"stopped"} else if !self.asks.is_empty() {"waiting"} else if self.busy {"working"} else {"idle"},
             "prompts": info.prompts, "transcript": path,
             "subagents": subagents(path.as_deref().filter(|_| !self.keeps_transcript())).values().map(|st| mtime_ns(st)).max().unwrap_or(0),
-            "commands": self.running_commands(), "running_tasks": self.track.running_tasks(), "task_asks": listed.0, "task_runs": listed.1, "autofix": null, "acting": false,
-            "doing": [], "peeks": [], "on_phone": crate::phones::on_phone(self.session_id()), "elsewhere": false, "account": null,
-            "account_gone": text(&self.meta["profiles"][profile]).is_some(), "account_disabled": false, "account_exhausted": false, "account_resets": null,
+            "commands": self.running_commands(), "running_tasks": self.track.running_tasks(), "task_asks": listed.0, "task_runs": listed.1, "autofix": crate::autofix::listing(&self.meta["autofix"]),
+            "acting": self.acting && self.busy && self.asks.is_empty(),
+            "doing": if self.busy && self.asks.is_empty() {
+                self.doing.iter().filter(|d| d["at"].as_f64().unwrap_or(0.0) >= self.turn_began.unwrap_or(0.0)).cloned().collect()
+            } else { vec![] },
+            "peeks": if self.busy && self.asks.is_empty() {
+                self.this_turns_peeks().into_keys().collect()
+            } else { vec![] }, "on_phone": crate::phones::on_phone(self.session_id()), "elsewhere": false, "account": account.0,
+            "account_gone": account.1, "account_disabled": account.2, "account_exhausted": crate::hostresume::listed(dir, &self.meta).0, "account_resets": crate::hostresume::listed(dir, &self.meta).1,
             "context": context, "bot": bot_name.map(|name| json!({"name": name, "since": bot["since"], "picture": fs::metadata(bot_dir(dir,&self.meta).join("picture")).ok().map(|st| mtime(&st))})),
             "rotated": if bot_name.is_some() {self.meta["rotated"].clone()} else {Value::Null},
             "browser": browser, "held": self.meta["held"].as_array().cloned().unwrap_or_default(),
             "senders": self.meta["senders"].as_u64().unwrap_or(0), "always_allow": self.allowed,
-            "asks": self.asks.iter().map(|(rid,msg)| json!({"request_id":rid,"tool":msg["request"]["tool_name"],"input":msg["request"]["input"]})).collect::<Vec<_>>(),
+            "asks": self.asks.values().map(|msg| json!({"request_id":msg["request_id"],"tool":msg["request"]["tool_name"],"input":msg["request"]["input"]})).collect::<Vec<_>>(),
         });
         for field in [
             "id",
@@ -673,6 +721,26 @@ pub(crate) fn bot_dir(dir: &Path, meta: &Value) -> PathBuf {
     }
     dir.join("bots")
         .join(meta["id"].as_str().unwrap_or_default())
+}
+
+/// A session's transcript to look for (Session.transcript_finder).
+pub(crate) enum TranscriptFinder {
+    Kept(PathBuf),
+    Agent {
+        path: Option<PathBuf>,
+        cli_id: String,
+    },
+}
+
+impl TranscriptFinder {
+    pub(crate) fn find(self) -> Option<PathBuf> {
+        match self {
+            TranscriptFinder::Kept(path) => path.is_file().then_some(path),
+            TranscriptFinder::Agent { path, cli_id } => path
+                .filter(|p| p.is_file())
+                .or_else(|| find_transcript(&cli_id)),
+        }
+    }
 }
 
 pub(crate) fn find_transcript(sid: &str) -> Option<PathBuf> {

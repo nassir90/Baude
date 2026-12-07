@@ -59,8 +59,9 @@ async fn run() -> io::Result<()> {
             "--group" => options.group = Some(value()?),
             "--idle-minutes" => options.idle = duration(&value()?, 60.0)?,
             "--exit-after-hours" => options.exit = duration(&value()?, 3600.0)?,
-            "--no-menu-bar" | "--advertise" | "--no-advertise" | "--follow-checkout"
-            | "--auto-update" => {}
+            "--auto-update" => options.auto_update = true,
+            "--follow-checkout" => options.follow_checkout = true,
+            "--no-menu-bar" | "--advertise" | "--no-advertise" => {}
             "--help" | "-h" => {
                 println!(
                     "Usage: baude-daemon [serve|socket|connect] [--state DIR] [--socket PATH] [--name NAME] [--group NAME] [--idle-minutes N] [--exit-after-hours N]"
@@ -76,7 +77,12 @@ async fn run() -> io::Result<()> {
         }
     }
     if serve(options).await? {
-        return Err(std::process::Command::new(env::current_exe()?)
+        // (the binary an update built, else this one: daemon_core::restart_exe)
+        let exe = match daemon_core::restart_exe() {
+            Some(exe) => exe,
+            None => env::current_exe()?,
+        };
+        return Err(std::process::Command::new(exe)
             .args(env::args_os().skip(1))
             .exec());
     }

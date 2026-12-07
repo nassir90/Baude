@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "accounts",
     "baude-daemon",
     "baude-server",
     "baude-wire",
@@ -9,6 +10,7 @@ members = [
     "frontend-gpui",
     "frontend-gtk",
     "git",
+    "glossary",
     "kube",
     "mcp",
     "providers",
@@ -27,6 +29,7 @@ rust-version = "1.99"
 publish = false
 
 [workspace.dependencies]
+baude-accounts = { path = "accounts" }
 baude-wire = { path = "baude-wire" }
 baude-tokens = { path = "baude-tokens" }
 client-core = { path = "client-core" }
@@ -34,6 +37,7 @@ daemon-core = { path = "daemon-core" }
 baude-git = { path = "git" }
 baude-kube = { path = "kube" }
 baude-mcp = { path = "mcp" }
+baude-glossary = { path = "glossary" }
 baude-providers = { path = "providers" }
 baude-scene = { path = "scene" }
 baude-telemetry = { path = "telemetry" }

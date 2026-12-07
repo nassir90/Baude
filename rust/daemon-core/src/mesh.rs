@@ -31,6 +31,7 @@ use crate::{
         id, new_id, now, output, own_dir, own_socket, read_json, runtime_dir, shorten, text,
         timestamp, uid, write_json, write_strict,
     },
+    wording::say,
 };
 
 const OPEN: Duration = Duration::from_secs(constants::OPEN_S as u64);
@@ -313,7 +314,6 @@ impl Mesh {
     }
 
     /// The members reached now, nearest first (by hops, then id), as Python's Shared.find walks them.
-    #[allow(dead_code)] // (the ports' that ask members: shared docs, deciders)
     pub(crate) fn nearest(&self, local: &str) -> Vec<String> {
         let mut members: Vec<(usize, String)> = self
             .routes(local)
@@ -324,8 +324,38 @@ impl Mesh {
         members.into_iter().map(|(_, id)| id).collect()
     }
 
+    /// The deciders of the members reached, as their records say them: [(member id, its name, [decider])], by name.
+    pub(crate) fn member_deciders(
+        &self,
+        local: &str,
+        own: &str,
+    ) -> Vec<(String, String, Vec<Value>)> {
+        let mut members: Vec<String> = self.routes(local).into_keys().collect();
+        members.sort_by_key(|m| self.name(local, own, m).to_lowercase());
+        members
+            .into_iter()
+            .filter_map(|m| {
+                let info = &self.records.get(&m)?["info"];
+                let decs = crate::deciders::from_record(&info["deciders"]);
+                (!decs.is_empty())
+                    .then(|| (m, text(&info["name"]).unwrap_or_default().to_owned(), decs))
+            })
+            .collect()
+    }
+
+    /// A member reached, by its id or its name (any case): its id.
+    pub(crate) fn member_named(&self, local: &str, own: &str, name: &str) -> Option<String> {
+        let routes = self.routes(local);
+        if routes.contains_key(name) {
+            return Some(name.to_owned());
+        }
+        let low = name.to_lowercase();
+        routes
+            .into_keys()
+            .find(|m| self.name(local, own, m).to_lowercase() == low)
+    }
+
     /// Are there links made from here (Python's mesh.outs)?
-    #[allow(dead_code)] // (the ports' that ask members: shared docs, deciders)
     pub(crate) fn has_outs(&self) -> bool {
         !self.configured.is_empty()
     }
@@ -565,8 +595,8 @@ impl Mesh {
     pub fn publish(server: &mut Server) {
         let local = server.id().to_owned();
         let mut info = server.hello();
-        info["providers"] = json!([]);
-        info["deciders"] = json!([]);
+        info["providers"] = crate::hostsetup::providers_published(server);
+        info["deciders"] = crate::deciders::published(server);
         info["commit"] = json!(server.commit);
         info["made"] = json!(server.made);
         info["heads"] = json!(server.heads());
@@ -802,19 +832,27 @@ impl Mesh {
                 continue;
             }
             let started = Instant::now();
-            let mut detail = None;
+            let (mut detail, mut failed) = (None, Vec::new());
             for place in &places {
                 let made = Instant::now();
                 match Self::dial_once(&host, token, place, direct).await {
                     Ok(()) => break,
-                    Err(error) => {
+                    Err((error, reached)) => {
                         let linked = error.starts_with("the link to ");
+                        if linked {
+                            failed.clear(); // (it was linked, and dropped: said as it is)
+                        } else {
+                            failed.push((place.clone(), error.clone(), reached));
+                        }
                         detail = Some(error);
                         if linked || made.elapsed() > Duration::from_secs(60) {
                             break;
                         }
                     }
                 }
+            }
+            if direct && !failed.is_empty() {
+                detail = telling(&failed);
             }
             {
                 let mut server = host.lock().unwrap();
@@ -841,8 +879,14 @@ impl Mesh {
         }
     }
 
-    async fn dial_once(host: &Host, token: u64, place: &Value, direct: bool) -> Result<(), String> {
-        let mut transport = Transport::open(place).await?;
+    /// One try at a place; its failure says whether a host process there answered (and turned it down).
+    async fn dial_once(
+        host: &Host,
+        token: u64,
+        place: &Value,
+        direct: bool,
+    ) -> Result<(), (String, bool)> {
+        let mut transport = Transport::open(place).await.map_err(|e| (e, false))?;
         let mut input = LineReader::new(BufReader::new(transport.read));
         let remote = if place["via"] == "unix" {
             place["path"].as_str().unwrap()
@@ -857,11 +901,29 @@ impl Mesh {
         .await;
         let Some(info) = hello.filter(|reply| reply["op"] == "hello") else {
             let detail = format!("{remote} isn't a Baude host");
-            return Err(transport
-                .ssh
-                .as_mut()
-                .map_or_else(|| detail.clone(), |ssh| ssh.message(remote, &detail)));
+            return Err((
+                transport
+                    .ssh
+                    .as_mut()
+                    .map_or_else(|| detail.clone(), |ssh| ssh.message(remote, &detail)),
+                false,
+            ));
         };
+        Self::joined(host, token, place, direct, transport.write, input, info)
+            .await
+            .map_err(|e| (e, true))
+    }
+
+    /// The rest of dial_once, once a host process there has answered.
+    async fn joined(
+        host: &Host,
+        token: u64,
+        place: &Value,
+        direct: bool,
+        mut write: Box<dyn AsyncWrite + Unpin + Send>,
+        mut input: LineReader<BufReader<Box<dyn AsyncRead + Unpin + Send>>>,
+        info: Value,
+    ) -> Result<(), String> {
         let Some(peer) = peer_hello(&info["server"]) else {
             return Err("it gave no id Baude can use".into());
         };
@@ -900,7 +962,7 @@ impl Mesh {
         if direct {
             join["straight"] = json!(true);
         }
-        write_line(&mut transport.write, &join)
+        write_line(&mut write, &join)
             .await
             .map_err(|e| e.to_string())?;
         let joined = answer(&mut input, OPEN).await.unwrap_or(Value::Null);
@@ -934,15 +996,7 @@ impl Mesh {
             server.mesh.unlinked.remove(peer["id"].as_str().unwrap());
             let _ = server.mesh.save(&dir);
         }
-        Self::run_link(
-            host.clone(),
-            input,
-            transport.write,
-            theirs,
-            Some(token),
-            direct,
-        )
-        .await;
+        Self::run_link(host.clone(), input, write, theirs, Some(token), direct).await;
         Err(format!(
             "the link to {} dropped",
             peer["name"].as_str().unwrap_or_default()
@@ -1395,7 +1449,6 @@ impl Mesh {
     /// Requests to member to's host, sent in turn on one tunnel past hello, as Python's mesh.channel and
     /// Shared._ask_all have it: their answers in order (an error answer's text as Err in its place); Err if it can't
     /// be reached, or the tunnel's lost before they're answered.
-    #[allow(dead_code)] // (the ports' that ask members: shared docs, deciders)
     pub(crate) async fn ask_all(
         host: &Host,
         to: &str,
@@ -1546,7 +1599,7 @@ pub(crate) fn relay_sender(server: &Server, msg: &Value) -> Value {
         );
     }
     if let Some(source) = source {
-        let listing = source.listing(&server.dir);
+        let listing = crate::bot::listing(server, &source);
         let bot = &listing["bot"]["name"];
         return clean_sender(&json!({"kind":if bot.is_string() {"bot"} else {"chat"},
             "name":text(bot).or_else(||text(&listing["title"])),
@@ -1659,6 +1712,77 @@ async fn answer<R: AsyncRead + Unpin>(
 struct Ssh {
     _child: Child,
     messages: Arc<std::sync::Mutex<VecDeque<String>>>,
+}
+
+/// ssh's own prefix to what it says (ssh: connect to host … port 22: ), left out of a failure said with its name.
+static SSH_SAID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"^(?:ssh: )?(?:connect to host \S+ port \d+: )?").unwrap()
+});
+
+/// Is it ssh saying a name didn't resolve (a guess at a name, mostly: <name>.local)? (Python's backoff.unresolved)
+fn unresolved(error: &str) -> bool {
+    let error = error.to_lowercase();
+    [
+        "could not resolve hostname",
+        "nodename nor servname",
+        "name or service not known",
+        "temporary failure in name resolution",
+        "no address associated",
+    ]
+    .iter()
+    .any(|w| error.contains(w))
+}
+
+/// Where a host process is, as people say it: user@host, through the mesh, or local (Python's wire.said_where).
+fn said_where(place: &Value) -> String {
+    match place["via"].as_str() {
+        Some("mesh") => say("senders.through_mesh", &[]),
+        Some("ssh") => place["dest"].as_str().unwrap_or_default().to_owned(),
+        _ => say("senders.local", &[]),
+    }
+}
+
+/// Of a pass's failures ((place, error, reached), in the order tried; reached: a host process answered, and turned
+/// it down), the error that says most of why there's no link: a host's own word; else a name that resolved and
+/// answered (refused, keys, timed out); else that none resolved. Said with the name it was (Python's mesh.telling).
+fn telling(failed: &[(Value, String, bool)]) -> Option<String> {
+    if failed.is_empty() {
+        return None;
+    }
+    if failed
+        .iter()
+        .all(|(_, e, reached)| unresolved(e) && !reached)
+    {
+        let names: Vec<String> = failed.iter().map(|(w, _, _)| said_where(w)).collect();
+        return Some(say(
+            "host_status.none_resolved",
+            &[("names", json!(names.join(", ")))],
+        ));
+    }
+    let (place, error, reached) = failed
+        .iter()
+        .find(|f| f.2)
+        .or_else(|| failed.iter().find(|f| !unresolved(&f.1)))?;
+    if *reached {
+        return Some(error.clone());
+    }
+    let said = said_where(place);
+    if error.to_lowercase().contains("port 22: connection refused") {
+        return Some(say(
+            "host_status.remote_login_off",
+            &[("where", json!(said))],
+        ));
+    }
+    Some(say(
+        "host_status.failed_at",
+        &[
+            ("where", json!(said)),
+            (
+                "why",
+                json!(SSH_SAID.replace(error.trim(), "").into_owned()),
+            ),
+        ],
+    ))
 }
 
 impl Ssh {
@@ -1774,4 +1898,67 @@ fn control_path(dest: &str) -> Option<PathBuf> {
         let path = dir.join(&name);
         (path.as_os_str().len() + 17 < 104 && own_dir(&dir).is_ok()).then_some(path)
     })
+}
+
+#[cfg(test)]
+mod telling_tests {
+    use super::*;
+
+    #[test]
+    fn said_as_python_says_it() {
+        let ssh = |d: &str| json!({"via": "ssh", "dest": d});
+        let t = |f: &[(&str, &str, bool)]| {
+            telling(
+                &f.iter()
+                    .map(|(d, e, r)| (ssh(d), e.to_string(), *r))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            t(&[
+                (
+                    "a.local",
+                    "ssh: Could not resolve hostname a.local: nodename nor servname provided",
+                    false
+                ),
+                (
+                    "u@b",
+                    "ssh: connect to host b port 22: Connection refused",
+                    false
+                )
+            ]),
+            "u@b: ssh was refused (on a Mac, Remote Login is off: System Settings → General → Sharing)"
+        );
+        assert_eq!(
+            t(&[
+                (
+                    "a.local",
+                    "ssh: Could not resolve hostname a.local: x",
+                    false
+                ),
+                ("c", "ssh: Could not resolve hostname c: x", false)
+            ]),
+            "none of its names resolved (a.local, c)"
+        );
+        assert_eq!(
+            t(&[
+                (
+                    "a",
+                    "ssh: connect to host a port 22: Operation timed out",
+                    false
+                ),
+                ("b", "refused: not a member", true)
+            ]),
+            "refused: not a member"
+        );
+        assert_eq!(
+            t(&[(
+                "a",
+                "ssh: connect to host a port 22: Operation timed out",
+                false
+            )]),
+            "a: Operation timed out"
+        );
+    }
 }

@@ -11,14 +11,33 @@ pub fn apply(
     window: Option<&mut Window>,
     cx: &mut App,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let themes: ThemeSet = serde_json::from_value(package.gpui_theme_set())?;
+    let mut set = package.gpui_theme_set();
+    // (text in the desktop's fonts where the package names none, as the Python app's is in GTK's)
+    let (ui, mono) = desktop_fonts(cx);
+    for theme in set["themes"].as_array_mut().into_iter().flatten() {
+        for (key, family) in [("font.family", ui), ("mono_font.family", mono)] {
+            if let Some(family) = family
+                && theme.get(key).is_none()
+            {
+                theme[key] = serde_json::json!(family);
+            }
+        }
+    }
+    let themes: ThemeSet = serde_json::from_value(set)?;
     if let Some(artwork) = package.artwork() {
-        let fonts: Vec<_> = artwork
+        let mut fonts: Vec<_> = artwork
             .fonts
             .values()
             .filter(|font| !font.families.is_empty())
             .map(|font| Cow::Owned(font.bytes.to_vec()))
             .collect();
+        // (and a variable one's weights as static faces: crate::fonts)
+        let weights: Vec<_> = fonts
+            .iter()
+            .flat_map(|font| crate::fonts::instances(font))
+            .map(Cow::Owned)
+            .collect();
+        fonts.extend(weights);
         if !fonts.is_empty() {
             cx.text_system()
                 .add_fonts(fonts)
@@ -36,4 +55,30 @@ pub fn apply(
     }
     Theme::change(mode, window, cx);
     Ok(())
+}
+
+/// The desktop's interface and monospace families, read once; their variable faces' weights added the first time
+/// (before anything's drawn in them: gpui keeps a family's faces once it's looked them up).
+fn desktop_fonts(cx: &mut App) -> (Option<&'static str>, Option<&'static str>) {
+    static FAMILIES: std::sync::OnceLock<(Option<String>, Option<String>)> =
+        std::sync::OnceLock::new();
+    let mut first = false;
+    let (ui, mono) = FAMILIES.get_or_init(|| {
+        first = true;
+        crate::fonts::desktop_families()
+    });
+    if first {
+        let families: Vec<&str> = [ui, mono]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        let weights = crate::fonts::system_instances(&families);
+        if !weights.is_empty()
+            && let Err(error) = cx.text_system().add_fonts(weights)
+        {
+            eprintln!("baude: the desktop font's weights: {error}");
+        }
+    }
+    (ui.as_deref(), mono.as_deref())
 }

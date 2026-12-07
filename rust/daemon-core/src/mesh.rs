@@ -8,7 +8,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use baude_wire::{LineReader, constants, request, write_line};
+use baude_wire::{LineReader, constants, py, request, write_line};
 use ring::{
     rand::{SecureRandom, SystemRandom},
     signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey},
@@ -34,6 +34,8 @@ use crate::{
 };
 
 const OPEN: Duration = Duration::from_secs(constants::OPEN_S as u64);
+/// A member linked to straight before: remembered, and tried, till it's been out of reach this long.
+const KEEP_FOUND_S: f64 = 7.0 * 86_400.0;
 const SILENT: Duration = Duration::from_secs(constants::SILENT_S as u64);
 
 pub(crate) struct Mesh {
@@ -49,6 +51,12 @@ pub(crate) struct Mesh {
     links: BTreeMap<u64, Link>,
     configured: BTreeMap<u64, Outgoing>,
     found: Vec<Value>,
+    /// Members that refused a link straight from here (unlinked or deactivated this host), this run: not tried again
+    /// till they're activated here.
+    refused: BTreeSet<String>,
+    /// Other members' HTTP providers here (meshproxy): started once a member has providers; Some(None) if it
+    /// couldn't be.
+    proxy: Option<Option<crate::meshproxy::Proxy>>,
     /// Each member's waits for a link straight to it (Mesh.backoff_of), kept from one try at it to the next.
     backoffs: BTreeMap<String, crate::backoff::Backoff>,
 }
@@ -205,6 +213,8 @@ impl Mesh {
             seq: timestamp(),
             links: BTreeMap::new(),
             found: saved["found"].as_array().cloned().unwrap_or_default(),
+            refused: BTreeSet::new(),
+            proxy: None,
             backoffs: BTreeMap::new(),
         })
     }
@@ -246,8 +256,19 @@ impl Mesh {
                 .flatten()
         };
         let (mut address, mut was_gap) = (look().await, gap());
-        loop {
+        for tick in 1u64.. {
             tokio::time::sleep(Duration::from_secs(NET_S)).await;
+            // (every minute: members out of reach too long let go of)
+            if tick % 12 == 0 {
+                let Some(host) = host.upgrade() else {
+                    return;
+                };
+                let mut server = host.lock().unwrap();
+                if server.stopped {
+                    return;
+                }
+                Self::reroute(&mut server);
+            }
             let now = look().await;
             let woke = (gap() - was_gap).abs() > 30.0;
             let changed = now != address || woke;
@@ -297,6 +318,64 @@ impl Mesh {
         }
     }
 
+    /// (Python's Mesh.reroute, once a minute) Records of members out of reach for an hour let go of; members linked
+    /// to straight before kept while in reach (seen again, an hour at a time), let go of after KEEP_FOUND_S out of
+    /// it; and links straight to members no longer wanted told to look again.
+    fn reroute(server: &mut Server) {
+        let local = server.id().to_owned();
+        let mesh = &mut server.mesh;
+        let known = mesh.records.len();
+        mesh.expire(&local);
+        let routes = mesh.routes(&local);
+        let at = now();
+        let mut old = false;
+        mesh.found.retain_mut(|r| {
+            let seen = r["seen"].as_f64().unwrap_or_default();
+            let near = id(&r["id"]).is_some_and(|m| routes.contains_key(m));
+            if near && at - seen > 3600.0 {
+                r["seen"] = json!(at);
+                old = true;
+            } else if !near && at - seen > KEEP_FOUND_S {
+                old = true;
+                return false;
+            }
+            true
+        });
+        if old && let Err(issue) = mesh.save(&server.dir) {
+            eprintln!("mesh: links.json: {issue}");
+        }
+        let mesh = &server.mesh;
+        for (&token, out) in &mesh.configured {
+            if out.direct && id(&out.id).is_none_or(|m| !mesh.wants(&local, m, Some(token))) {
+                out.wake.notify_one();
+            }
+        }
+        if old || server.mesh.records.len() != known {
+            server.info_dirty = true;
+            Self::changed(server);
+        }
+    }
+
+    /// Is a link straight to member still wanted (Python's Mesh.wants): it's known (its record here, or it's been
+    /// linked to straight within KEEP_FOUND_S), not deactivated or unlinked here, hasn't refused one, isn't this host,
+    /// and isn't linked to otherwise (a link of another's, or one made from here other than except).
+    fn wants(&self, local: &str, member: &str, except: Option<u64>) -> bool {
+        member != local
+            && (self.records.contains_key(member)
+                || self.found.iter().any(|r| {
+                    r["id"] == member
+                        && now() - r["seen"].as_f64().unwrap_or_default() <= KEEP_FOUND_S
+                }))
+            && !self.inactive.contains(member)
+            && !self.unlinked.contains(member)
+            && !self.refused.contains(member)
+            && !self.peers().contains_key(member)
+            && !self
+                .configured
+                .iter()
+                .any(|(t, out)| Some(*t) != except && out.id == member)
+    }
+
     pub fn discover(host: &Host) {
         let mut server = host.lock().unwrap();
         if server.stopped {
@@ -313,19 +392,13 @@ impl Mesh {
         candidates.extend(
             mesh.found
                 .iter()
-                .filter(|r| now() - r["seen"].as_f64().unwrap_or_default() <= 7.0 * 86_400.0)
+                .filter(|r| now() - r["seen"].as_f64().unwrap_or_default() <= KEEP_FOUND_S)
                 .filter_map(|r| id(&r["id"]))
                 .map(str::to_owned),
         );
         let starts: Vec<_> = candidates
             .into_iter()
-            .filter(|id| {
-                id != &local
-                    && !mesh.inactive.contains(id)
-                    && !mesh.unlinked.contains(id)
-                    && !mesh.peers().contains_key(id.as_str())
-                    && !mesh.configured.values().any(|out| out.id == *id)
-            })
+            .filter(|id| mesh.wants(&local, id, None))
             .filter_map(|member| {
                 let places = mesh.places(&member);
                 let name = mesh.name(&local, server.name(), &member);
@@ -644,15 +717,42 @@ impl Mesh {
             .filter(|out| out.direct)
             .map(|out| json!({"id":out.id,"name":out.name,"state":out.state,"error":out.error}))
             .collect::<Vec<_>>();
+        let proxy = match &self.proxy {
+            Some(Some(p)) => json!({"url": p.url, "key": p.key}),
+            _ => Value::Null,
+        };
         json!({"members":members,"links":links,
-            "found":found,"proxy":null,"inactive":self.inactive,"gone":gone,"newest":newest})
+            "found":found,"proxy":proxy,"inactive":self.inactive,"gone":gone,"newest":newest})
     }
 
     /// The mesh has changed (Python's Mesh.changed): what runs here told of other members' providers, if that's news:
-    /// those that serve no API (Apple's, MLX's run as agents there: agentproxy) as agents. The HTTP proxy for those
-    /// that serve one isn't ported, so there are no endpoints and no proxy.
+    /// those that serve HTTP as endpoints (through the proxy: meshproxy), those that serve no API (Apple's) as agents
+    /// (agentproxy).
     pub fn changed(server: &mut Server) {
-        let view = server.mesh.view(server);
+        let mut view = server.mesh.view(server);
+        let reached: Vec<String> = view["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| id(&m["id"]).map(str::to_owned))
+            .collect();
+        let wanted = view["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|m| m["providers"].as_array().is_some_and(|p| !p.is_empty()));
+        if server.mesh.proxy.is_none() && wanted && tokio::runtime::Handle::try_current().is_ok() {
+            let started = crate::meshproxy::Proxy::start(server.setup.socket.clone());
+            if let Err(e) = &started {
+                eprintln!("mesh: no proxy for other members' models: {e}");
+            }
+            server.mesh.proxy = Some(started.ok());
+            view = server.mesh.view(server);
+        }
+        if let Some(Some(p)) = &server.mesh.proxy {
+            p.reached(reached);
+        }
+        let proxy = view["proxy"].clone();
         let keep = [
             "value",
             "displayName",
@@ -694,12 +794,61 @@ impl Mesh {
                     })
             })
             .collect();
-        let told = json!({"endpoints": [], "agents": agents, "proxy": null});
+        let endpoints: Vec<Value> = if proxy.is_null() {
+            vec![]
+        } else {
+            view["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|m| {
+                    let proxy = &proxy;
+                    m["providers"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| crate::state::truthy(&p["http"]))
+                        .map(move |p| {
+                            let (member, provider) = (
+                                m["id"].as_str().unwrap_or_default(),
+                                p["id"].as_str().unwrap_or_default(),
+                            );
+                            const QUOTE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+                                .remove(b'-')
+                                .remove(b'.')
+                                .remove(b'_')
+                                .remove(b'~');
+                            let quoted = percent_encoding::utf8_percent_encode(provider, QUOTE);
+                            let models: Vec<Value> = p["models"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|x| {
+                                    let mut out = serde_json::Map::new();
+                                    for k in ["id", "displayName", "window", "digest", "tools", "input", "thinking"] {
+                                        if let Some(v) = x.get(k) {
+                                            out.insert(k.into(), v.clone());
+                                        }
+                                    }
+                                    Value::Object(out)
+                                })
+                                .collect();
+                            json!({"id": crate::meshproxy::endpoint_id(member, provider),
+                                   "name": format!("{} on {}", py::py_str(&p["name"]), py::py_str(&m["name"])),
+                                   "provider": p["id"], "provider_name": p["name"], "host": m["id"],
+                                   "host_name": m["name"],
+                                   "url": format!("{}/{member}/{quoted}", proxy["url"].as_str().unwrap_or_default()),
+                                   "key": proxy["key"], "models": models})
+                        })
+                })
+                .collect()
+        };
+        let told = json!({"endpoints": endpoints, "agents": agents, "proxy": proxy});
         if server.endpoints_told.as_ref() == Some(&told) {
             return;
         }
         server.endpoints_told = Some(told);
-        let body = json!({"pid": std::process::id(), "endpoints": [], "agents": agents, "proxy": null,
+        let body = json!({"pid": std::process::id(), "endpoints": endpoints, "agents": agents, "proxy": proxy,
                           "me": {"id": server.id(), "name": server.name()}});
         let options = crate::atomic::Options {
             mode: Some(0o600),
@@ -814,6 +963,7 @@ impl Mesh {
                     let active = op == "activate";
                     if active {
                         mesh.inactive.retain(|id| !members.contains(id));
+                        mesh.refused.retain(|id| !members.contains(id));
                     } else {
                         mesh.inactive.extend(members.iter().cloned());
                     }
@@ -928,7 +1078,10 @@ impl Mesh {
                     return;
                 };
                 let direct = out.direct;
-                if direct && id(&out.id).is_some_and(|id| mesh.peers().contains_key(id)) {
+                let local = server.id().to_owned();
+                let mesh = &mut server.mesh;
+                let out = &mesh.configured[&token];
+                if direct && id(&out.id).is_none_or(|m| !mesh.wants(&local, m, Some(token))) {
                     mesh.configured.remove(&token);
                     server.info_dirty = true;
                     Self::changed(&mut server);
@@ -1048,6 +1201,23 @@ impl Mesh {
             }
             if direct && !failed.is_empty() {
                 detail = telling(&failed);
+            }
+            // (refused there: not tried again this run, till it's activated here)
+            if direct
+                && let Some(member) = member.as_deref()
+                && let Some((_, refusal, _)) = failed.iter().find(|(_, e, _)| {
+                    e.starts_with("unlinked on") || e.starts_with("deactivated on")
+                })
+            {
+                let mut server = host.lock().unwrap();
+                let local = server.id().to_owned();
+                let name = server.mesh.name(&local, server.name(), member);
+                eprintln!("mesh: no link straight to {name}: {refusal}");
+                server.mesh.refused.insert(member.to_owned());
+                server.mesh.configured.remove(&token);
+                server.info_dirty = true;
+                Self::changed(&mut server);
+                return;
             }
             let errors: BTreeMap<String, crate::backoff::Failure> = failed
                 .iter()

@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        LazyLock, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicU32, Ordering},
     },
     time::Duration,
@@ -23,7 +23,8 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
     process::Command,
-    sync::mpsc,
+    sync::{mpsc, watch},
+    task::spawn_blocking,
     time::{Instant, sleep_until, timeout},
 };
 
@@ -180,8 +181,21 @@ fn head(path: &Path) -> Option<Value> {
     (head["type"] == "session").then_some(head)
 }
 
-/// A chat's pi session file, kept as pi run on another host adds to it (Python's PiSession): one for each session,
-/// whatever runs it; its owner the run whose notices it takes.
+/// A chat's pi session (Python's PiSession): one for each session, whatever runs it. Its owner is the run whose
+/// notices it takes, with what tells a run after it that it's ended (its end handled: what it said, all taken). Its
+/// file's only read and written on a blocking thread.
+struct Pi {
+    owner: Mutex<Option<(u32, watch::Receiver<()>)>>,
+    file: Mutex<PiSession>,
+}
+
+impl Pi {
+    fn owner(&self) -> Option<u32> {
+        self.owner.lock().unwrap().as_ref().map(|(run, _)| *run)
+    }
+}
+
+/// A chat's pi session file, kept as pi run on another host adds to it.
 struct PiSession {
     root: PathBuf,
     sid: String,
@@ -189,14 +203,11 @@ struct PiSession {
     path: Option<PathBuf>,
     lines: Vec<String>,
     stamp: Value,
-    owner: Option<u32>,
     whole: bool,
 }
 
-static PI_SESSIONS: LazyLock<Mutex<HashMap<(PathBuf, String), PiSession>>> =
+static PI_SESSIONS: LazyLock<Mutex<HashMap<(PathBuf, String), Arc<Pi>>>> =
     LazyLock::new(Default::default);
-/// Runs whose end is handled (what they said of pi's session, all taken): a run after them waits for it.
-static FINISHED: LazyLock<Mutex<BTreeSet<u32>>> = LazyLock::new(Default::default);
 
 fn pi_root() -> PathBuf {
     crate::models::pi_dir().join("sessions")
@@ -204,12 +215,12 @@ fn pi_root() -> PathBuf {
 
 /// (pi run here, on this machine, as it's started) No run elsewhere writes to a session's file from now on.
 pub(crate) fn release(sid: &str) {
-    if let Some(one) = PI_SESSIONS
+    if let Some(pi) = PI_SESSIONS
         .lock()
         .unwrap()
-        .get_mut(&(pi_root(), sid.to_owned()))
+        .get(&(pi_root(), sid.to_owned()))
     {
-        one.owner = None;
+        *pi.owner.lock().unwrap() = None;
     }
 }
 
@@ -271,9 +282,10 @@ impl PiSession {
         self.path = Some(path);
     }
 
-    /// A notice of run's: false if it's of no use (not its owner's now, another session's, entries missing before
-    /// it, or not written). One that starts the session again is written beside it, not over it.
-    fn take(&mut self, said: &Value, run: u32) -> bool {
+    /// A notice of a run's (owned: the run's its owner now): false if it's of no use (not its owner's, another
+    /// session's, entries missing before it, or not written). One that starts the session again is written beside
+    /// it, not over it.
+    fn take(&mut self, said: &Value, owned: bool) -> bool {
         let (header, start, entries) = (&said["header"], &said["from"], &said["entries"]);
         let Some(start) = start.as_u64().map(|s| s as usize) else {
             return false;
@@ -281,7 +293,7 @@ impl PiSession {
         let Some(entries) = entries.as_array() else {
             return false;
         };
-        if self.owner != Some(run)
+        if !owned
             || !header.is_object()
             || header["id"] != self.sid.as_str()
             || start > self.lines.len()
@@ -419,6 +431,8 @@ struct Run {
     checked: bool,
     relays: HashMap<i64, mpsc::UnboundedSender<Option<String>>>,
     to_mesh: Vec<Value>,
+    /// (pi's session's owner) Dropped at its end: a run of the session's after it told.
+    done: Option<watch::Sender<()>>,
 }
 
 impl Run {
@@ -594,7 +608,7 @@ impl Run {
 }
 
 /// The next message that isn't a ping, if one comes within wait.
-async fn next_frame<R: tokio::io::AsyncRead + Unpin>(
+pub(crate) async fn next_frame<R: tokio::io::AsyncRead + Unpin>(
     r: &mut LineReader<BufReader<R>>,
     wait: Duration,
 ) -> Option<Value> {
@@ -674,48 +688,61 @@ async fn run(
         checked: false,
         relays: HashMap::new(),
         to_mesh: vec![],
+        done: None,
     };
     let member = me.start.member.clone();
     let short: String = member.chars().take(8).collect();
     // (pi's session: a run of this session's before it, its last notices taken first; then the file pi takes up)
     if let Some(sid) = me.start.pi.clone() {
-        let k = (pi_root(), sid.clone());
-        let before = PI_SESSIONS.lock().unwrap().get(&k).and_then(|o| o.owner);
-        if let Some(before) = before.filter(|b| *b != key) {
-            let until = Instant::now() + Duration::from_secs(6);
-            while Instant::now() < until && !FINISHED.lock().unwrap().contains(&before) {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
+        let pi = PI_SESSIONS
+            .lock()
+            .unwrap()
+            .entry((pi_root(), sid.clone()))
+            .or_insert_with(|| {
+                Arc::new(Pi {
+                    owner: Mutex::new(None),
+                    file: Mutex::new(PiSession {
+                        root: pi_root(),
+                        sid,
+                        cwd: me.start.cwd.clone(),
+                        path: None,
+                        lines: vec![],
+                        stamp: Value::Null,
+                        whole: false,
+                    }),
+                })
+            })
+            .clone();
+        let before = pi.owner.lock().unwrap().clone();
+        if let Some((_, mut ended)) = before.filter(|(b, _)| *b != key) {
+            let _ = timeout(Duration::from_secs(6), ended.changed()).await;
         }
-        let path = {
-            let mut all = PI_SESSIONS.lock().unwrap();
-            let one = all.entry(k).or_insert_with(|| PiSession {
-                root: pi_root(),
-                sid: sid.clone(),
-                cwd: me.start.cwd.clone(),
-                path: None,
-                lines: vec![],
-                stamp: Value::Null,
-                owner: None,
-                whole: false,
-            });
-            one.cwd = me.start.cwd.clone();
-            one.owner = Some(key);
-            one.load();
-            one.path.clone()
-        };
-        let shipped = match &path {
-            Some(p) => pack(
-                &pi_root(),
-                &[p.file_name().unwrap().to_string_lossy().into_owned()],
-            ),
-            None => Some(serde_json::Map::new()),
-        };
+        let (done, ended) = watch::channel(());
+        me.done = Some(done);
+        *pi.owner.lock().unwrap() = Some((key, ended));
+        let cwd = me.start.cwd.clone();
+        let shipped = spawn_blocking(move || {
+            let path = {
+                let mut file = pi.file.lock().unwrap();
+                file.cwd = cwd;
+                file.load();
+                file.path.clone()
+            };
+            let shipped = match &path {
+                Some(p) => pack(
+                    &pi_root(),
+                    &[p.file_name().unwrap().to_string_lossy().into_owned()],
+                ),
+                None => Some(serde_json::Map::new()),
+            };
+            shipped.filter(|s| path.is_none() || !s.is_empty())
+        })
+        .await
+        .ok()
+        .flatten();
         match shipped {
-            Some(s) if path.is_none() || !s.is_empty() => {
-                me.start.ask_for["sessions"] = Value::Object(s)
-            }
-            _ => {
+            Some(s) => me.start.ask_for["sessions"] = Value::Object(s),
+            None => {
                 me.say(say("agent_proxy.pi_too_big", &[]), false);
                 return end(&mut me, Some(1), None).await;
             }
@@ -757,7 +784,32 @@ async fn run(
     };
     let host = text(&info["name"]).map_or_else(|| short.clone(), str::to_owned);
     let _ = write_line(&mut w, &me.start.ask_for).await;
-    let reply = next_frame(&mut r, Duration::from_secs(constants::OPEN_S as u64 + 60)).await;
+    // (its answer waited for; stopped, killed or deleted meanwhile: gone at once, and stopped there if it's started)
+    let until = Instant::now() + Duration::from_secs(constants::OPEN_S as u64 + 60);
+    let reply = {
+        let answer = next_frame(&mut r, until.saturating_duration_since(Instant::now()));
+        tokio::pin!(answer);
+        loop {
+            tokio::select! {
+                got = &mut answer => break Some(got),
+                cmd = commands.recv() => match cmd {
+                    Some(Input::Message(v)) => waiting.push(json!({"op": "in", "line": py::dumps(&v)})),
+                    Some(Input::Stop(true)) => waiting.push(json!({"op": "close"})),
+                    _ => break None,
+                },
+            }
+        }
+    };
+    let Some(reply) = reply else {
+        tokio::spawn(async move {
+            let reply = next_frame(&mut r, until.saturating_duration_since(Instant::now())).await;
+            if reply.is_some_and(|f| f["op"] == "agent_started") {
+                let _ = write_line(&mut w, &json!({"op": "kill"})).await;
+            }
+            let _ = w.shutdown().await;
+        });
+        return end(&mut me, Some(-1), None).await;
+    };
     if reply.as_ref().is_none_or(|r| r["op"] != "agent_started") {
         let s = reply
             .as_ref()
@@ -802,13 +854,18 @@ async fn run(
                         let said: Value = serde_json::from_str(&line)
                             .unwrap_or_else(|_| json!({"type": "_stderr", "text": line}));
                         if said["type"] == "system" && said["subtype"] == "baude_pi_session" {
-                            let kept = me.start.pi.as_ref().is_some_and(|sid| {
-                                PI_SESSIONS
-                                    .lock()
-                                    .unwrap()
-                                    .get_mut(&(pi_root(), sid.clone()))
-                                    .is_some_and(|one| one.take(&said, key))
+                            let pi = me.start.pi.as_ref().and_then(|sid| {
+                                PI_SESSIONS.lock().unwrap().get(&(pi_root(), sid.clone())).cloned()
                             });
+                            let kept = match pi {
+                                Some(pi) => spawn_blocking(move || {
+                                    let owned = pi.owner() == Some(key);
+                                    pi.file.lock().unwrap().take(&said, owned)
+                                })
+                                .await
+                                .unwrap_or(false),
+                                None => false,
+                            };
                             if !kept {
                                 me.say(say("agent_proxy.pi_not_kept", &[]), false);
                             }
@@ -851,11 +908,14 @@ async fn run(
                     }
                 }
             },
-            cmd = commands.recv(), if deadline.is_none_or(|(_, kill)| !kill) => match cmd {
+            // (taken till it's told to go: a kill in the grace after a stop sent on at once)
+            cmd = commands.recv(), if deadline.is_none_or(|(_, kill)| kill) => match cmd {
                 Some(Input::Message(v)) => me.to_mesh.push(json!({"op": "in", "line": py::dumps(&v)})),
                 Some(Input::Stop(true)) => {
-                    me.to_mesh.push(json!({"op": "close"}));
-                    deadline = Some((Instant::now() + Duration::from_secs(GRACE_S / 2), true));
+                    if deadline.is_none() {
+                        me.to_mesh.push(json!({"op": "close"}));
+                        deadline = Some((Instant::now() + Duration::from_secs(GRACE_S), true));
+                    }
                 }
                 _ => {
                     // (it runs on another host: told to go there, and gone 5 s on if it says nothing)
@@ -886,7 +946,7 @@ async fn end(me: &mut Run, code: Option<i32>, w: Option<tokio::net::unix::OwnedW
     if let Some(mut w) = w {
         let _ = w.shutdown().await;
     }
-    FINISHED.lock().unwrap().insert(me.key);
+    me.done.take();
     let _ = me
         .events
         .send(Event::Exit(me.start.sid.clone(), me.key, code));

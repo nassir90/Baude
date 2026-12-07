@@ -2110,14 +2110,17 @@ checksum = "e2931af7e13dc045d8e9d26afccc6fa115d64e115c9c84b1166288b46f6782c2"
 name = "daemon-core"
 version = "0.1.0"
 dependencies = [
- "backon",
  "base64 0.22.1",
  "baude-accounts",
  "baude-glossary",
  "baude-wire",
+ "bytes",
  "fancy-regex",
  "glob",
  "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jiff 0.2.46",
  "libc",
  "memchr",

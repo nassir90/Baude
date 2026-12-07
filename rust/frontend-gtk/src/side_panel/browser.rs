@@ -976,7 +976,12 @@ impl Inner {
 
     /// The glow and the Bot's pointer over the frame (Presence.do_snapshot), never taking a click.
     fn draw_presence(&self, area: &gtk::DrawingArea, cr: &cairo::Context) {
-        let accent = adw::StyleManager::default().accent_color_rgba();
+        // (the accent as @accent_bg_color has it: a theme's own, else the one picked: widgets.accent_rgba)
+        #[allow(deprecated)]
+        let accent = area
+            .style_context()
+            .lookup_color("accent_bg_color")
+            .unwrap_or_else(|| adw::StyleManager::default().accent_color_rgba());
         let rgb = (
             f64::from(accent.red()),
             f64::from(accent.green()),

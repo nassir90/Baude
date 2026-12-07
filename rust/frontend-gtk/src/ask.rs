@@ -1232,6 +1232,12 @@ pub struct AskCard {
 
 impl AskCard {
     pub fn new(shell: &Rc<Shell>, item: AskItem) -> Rc<Self> {
+        Self::build(shell, item, false)
+    }
+
+    /// in_chat: shown in the chat that asked (AskInChat): who it's from not said, a quiet ↩ Reply in its head that
+    /// answers it from the chat's own box.
+    fn build(shell: &Rc<Shell>, item: AskItem, in_chat: bool) -> Rc<Self> {
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(10)
@@ -1251,8 +1257,32 @@ impl AskCard {
             .valign(gtk::Align::Center)
             .build();
         head.append(&at);
+        if in_chat {
+            let go = gtk::Button::builder()
+                .css_classes(["flat", "ask-reply"])
+                .valign(gtk::Align::Center)
+                .tooltip_text(say("inbox.reply_tip", &[]))
+                .build();
+            let inner = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+            inner.append(&gtk::Image::from_icon_name("mail-reply-sender-symbolic"));
+            inner.append(&gtk::Label::new(Some(&say("inbox.reply", &[]))));
+            go.set_child(Some(&inner));
+            let weak = Rc::downgrade(shell);
+            let key = item.key();
+            go.connect_clicked(move |_| {
+                if let Some(shell) = weak.upgrade()
+                    && let Some(item) = shell.network.read(|app| inbox::find(app, &key))
+                {
+                    shell.reply_to_ask(item);
+                }
+            });
+            head.append(&go);
+        }
         root.append(&head);
         let view = AskView::new(shell, item.clone(), true);
+        if in_chat {
+            view.no_sender.set(true);
+        }
         root.append(&view.root);
         let summary = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -1410,6 +1440,170 @@ impl AskCard {
 /// An ask in a tab of its own (inboxview.AskPage): all of it, its earlier versions and what was written between them
 /// folded at its foot, and a box at the foot that writes to whoever asked. Answered elsewhere: it says so, its buttons
 /// off.
+/// Over a chat's box while what's written there answers one of its asks (an AskCard's Reply, inboxview.ReplyBar): the
+/// reply sign and the ask's subject, quiet; × and what's sent goes to the chat again.
+pub struct ReplyBar {
+    pub root: gtk::Box,
+    subject: gtk::Label,
+    pub ask: RefCell<Option<AskItem>>,
+}
+
+impl ReplyBar {
+    pub fn new() -> Rc<Self> {
+        let root = gtk::Box::builder().spacing(6).visible(false).css_classes(["reply-bar"]).build();
+        root.append(&gtk::Image::from_icon_name("mail-reply-sender-symbolic"));
+        let subject = gtk::Label::builder()
+            .xalign(0.)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["caption", "reply-subject"])
+            .build();
+        root.append(&subject);
+        let off = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .css_classes(["flat", "circular", "reply-off"])
+            .valign(gtk::Align::Center)
+            .tooltip_text(say("inbox.reply_off", &[]))
+            .build();
+        root.append(&off);
+        let bar = Rc::new(Self { root, subject, ask: RefCell::default() });
+        let weak = Rc::downgrade(&bar);
+        off.connect_clicked(move |_| {
+            if let Some(bar) = weak.upgrade() {
+                bar.clear();
+            }
+        });
+        bar
+    }
+
+    pub fn set_ask(&self, item: AskItem) {
+        self.subject.set_label(&item.tab_title());
+        self.ask.replace(Some(item));
+        self.root.set_visible(true);
+    }
+
+    pub fn clear(&self) {
+        self.ask.replace(None);
+        self.root.set_visible(false);
+    }
+}
+
+/// An ask a chat's agent made (its ask_user or revise_ask call), shown in the chat as the Inbox shows it
+/// (inboxview.AskInChat): the whole card cut CUT px down with Show more, its form and buttons, live; once it's
+/// answered, or gone from the Inbox, Answered in its place. The call's own card is shown while it's not.
+pub struct AskInChat {
+    pub root: gtk::Box,
+    key: HostItem,
+    card: RefCell<Option<Rc<AskCard>>>,
+    done: gtk::Label,
+    seen: Cell<bool>,
+    /// The call's own card: hidden while the ask's shown in its place.
+    call: gtk::Widget,
+    shell: Weak<Shell>,
+}
+
+impl AskInChat {
+    pub fn new(shell: &Rc<Shell>, key: HostItem, call: gtk::Widget) -> Rc<Self> {
+        let root = column(6);
+        root.add_css_class("ask-in-chat");
+        root.append(&call);
+        let done = gtk::Label::builder()
+            .xalign(0.)
+            .css_classes(["dim-label"])
+            .visible(false)
+            .label(say("inbox.answered_in_chat", &[]))
+            .build();
+        root.append(&done);
+        let this = Rc::new(Self {
+            root,
+            key,
+            card: RefCell::default(),
+            done,
+            seen: Cell::new(false),
+            call,
+            shell: Rc::downgrade(shell),
+        });
+        this.refresh();
+        this
+    }
+
+    pub fn key(&self) -> &HostItem {
+        &self.key
+    }
+
+    /// Looked at again as the network changes.
+    pub fn refresh(&self) {
+        let Some(shell) = self.shell.upgrade() else { return };
+        let ask = shell.network.read(|app| inbox::in_chat(app, &self.key));
+        match (ask, self.card.borrow().clone()) {
+            (Some(item), Some(card)) => {
+                self.seen.set(true);
+                card.update(item);
+            }
+            (Some(item), None) => {
+                self.seen.set(true);
+                let card = AskCard::build(&shell, item, true);
+                let show = gtk::Button::builder()
+                    .label(say("git.show_more", &[]))
+                    .css_classes(["flat"])
+                    .halign(gtk::Align::Start)
+                    .visible(false)
+                    .build();
+                // (the whole of it cut, its form and buttons too, but not where all it'd hide is those)
+                let view = Rc::downgrade(&card.view);
+                let text_end: Rc<dyn Fn(i32) -> i32> = Rc::new(move |width| {
+                    let Some(view) = view.upgrade() else { return 0 };
+                    if !view.previews.borrow().is_empty() {
+                        return 0;
+                    }
+                    let mut end = 0;
+                    for w in [view.top.upcast_ref::<gtk::Widget>(), view.body_box.upcast_ref(), view.comments_box.upcast_ref(), view.pictures_row.upcast_ref()] {
+                        if w.is_visible() {
+                            end += w.measure(gtk::Orientation::Vertical, width).1 + if end > 0 { 12 } else { 0 };
+                        }
+                    }
+                    end
+                });
+                let show_w = show.downgrade();
+                let open: Rc<Cell<bool>> = Rc::default();
+                let open_w = Rc::clone(&open);
+                card.root.remove(&card.view.root);
+                let clip = Rc::new(crate::pictures::Cut::new(
+                    &card.view.root,
+                    CUT as i32,
+                    move |cut| {
+                        if let Some(show) = show_w.upgrade() {
+                            show.set_visible(cut || open_w.get());
+                        }
+                    },
+                    Some(text_end),
+                ));
+                card.root.insert_child_after(&clip.root, card.root.first_child().as_ref());
+                card.root.insert_child_after(&show, Some(&clip.root));
+                let clip_c = Rc::clone(&clip);
+                show.connect_clicked(move |b| {
+                    open.set(!open.get());
+                    clip_c.set_open(open.get());
+                    b.set_label(&say(if open.get() { "inbox.show_less" } else { "git.show_more" }, &[]));
+                });
+                self.root.prepend(&card.root);
+                self.card.replace(Some(card));
+            }
+            (None, Some(card)) => {
+                self.root.remove(&card.root);
+                self.card.replace(None);
+                if shell.chat_reply_bar().ask.borrow().as_ref().is_some_and(|a| a.key() == self.key) {
+                    shell.chat_reply_bar().clear(); // (answered elsewhere while it was being replied to)
+                }
+            }
+            (None, None) => {}
+        }
+        let shown = self.card.borrow().is_some();
+        self.call.set_visible(!shown);
+        self.done.set_visible(!shown && self.seen.get());
+    }
+}
+
 pub struct AskPage {
     pub root: gtk::Box,
     pub key: HostItem,

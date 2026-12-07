@@ -660,6 +660,25 @@ pub fn find(app: &AppState, key: &HostItem) -> Option<AskItem> {
         .find(|a| a.host == key.host && a.ask.id == key.id)
 }
 
+/// The calls that ask the person something, whose asks are shown in the chat as the Inbox shows them.
+pub const ASKS_PERSON: [&str; 2] = ["mcp__chat__ask_user", "mcp__chat__revise_ask"];
+
+/// The ask an ask_user or revise_ask call made or put anew (its result's ask id: toolcards.ask_made), or None.
+pub fn ask_made(output: &str) -> Option<String> {
+    let mut got: Value = serde_json::from_str(output).ok()?;
+    if let Some(content) = got["content"].as_array() {
+        let text: String = content.iter().filter_map(|c| c["text"].as_str()).collect();
+        got = serde_json::from_str(&text).ok()?;
+    }
+    got["ask"].as_str().filter(|a| !a.is_empty()).map(str::to_owned)
+}
+
+/// A chat's ask (the chat's host's, by id) while it waits on the person, or stopped (AskInChat.find): None once it's
+/// answered or dismissed.
+pub fn in_chat(app: &AppState, key: &HostItem) -> Option<AskItem> {
+    find(app, key).filter(|a| matches!(a.status(), InboxAskStatus::Waiting | InboxAskStatus::Stopped))
+}
+
 /// What a host's called where the Inbox names it.
 pub fn host_label(remote: &Remote) -> String {
     remote
@@ -1319,6 +1338,13 @@ mod tests {
             "pictures": [{"name": "a.png", "mime": "image/png", "size": 1}],
             "buttons": [{"label": "A", "picture": "a.png"}, {"label": "B"}], "form": []}))
         .unwrap()
+    }
+
+    #[test]
+    fn asks_made() {
+        assert_eq!(ask_made(r#"{"ask": "a1", "status": "waiting"}"#).as_deref(), Some("a1"));
+        assert_eq!(ask_made(r#"{"content": [{"type": "text", "text": "{\"ask\": \"a2\"}"}]}"#).as_deref(), Some("a2"));
+        assert_eq!(ask_made("not json"), None);
     }
 
     #[test]

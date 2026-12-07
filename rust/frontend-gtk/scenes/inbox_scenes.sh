@@ -38,7 +38,7 @@ export BAUDE_LAUNCHERS=$sandbox/Applications BAUDE_BINS=$sandbox/bin
 export KUBECONFIG=$sandbox/no-kubeconfig DOCKER_HOST=unix://$sandbox/no-docker.sock
 export BAUDE_SSH=false BAUDE_CLAUDE=$root/tests/fake_claude.py FAKE_CLAUDE_LOG=$sandbox/fake.log
 export FAKE_CLAUDE_SESSION_IDS=1 FAKE_CLAUDE_TRANSCRIPTS=1
-export BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_GH= BAUDE_KEEP_FILING=0
+export BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_KEEP_FILING=0
 export GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1 GTK_A11Y=none
 export GSK_RENDERER=ngl LIBGL_ALWAYS_SOFTWARE=1
 export VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json}
@@ -48,6 +48,26 @@ mkdir -m 700 -p "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR"
 FAKE_ANSWERS=$(python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["answers"]))' \
     "$here/fixture.json")
 export FAKE_ANSWERS
+
+# Ongoing Feedback's GitHub: a fake gh (tests/fake_gh.py) with fixes_fixture's feedback in each state, and #12's
+# images before and after where the host keeps them (tests/scenes_panels.py's fixes_tab)
+printf '#!/bin/sh\nexec python3 "%s/tests/fake_gh.py" "$@"\n' "$root" >"$sandbox/fake-gh"
+chmod +x "$sandbox/fake-gh"
+python3 - "$root" "$sandbox/fake-gh.json" "$XDG_DATA_HOME/baude/fixes/shots/12/1" <<'PY'
+import json, os, sys
+sys.path[:0] = [sys.argv[1], os.path.join(sys.argv[1], "tests")]
+import fixes_fixture
+from PIL import Image, ImageDraw
+json.dump(fixes_fixture.state("ADMIN", False), open(sys.argv[2], "w"))
+os.makedirs(sys.argv[3], exist_ok=True)
+for name, ring in (("1-before.png", None), ("1-after.png", (53, 132, 228))):
+    im = Image.new("RGB", (600, 380), (250, 250, 250))
+    d = ImageDraw.Draw(im)
+    d.rectangle((0, 0, 150, 380), fill=(235, 235, 235))
+    d.rounded_rectangle((180, 310, 580, 350), 10, fill=(255, 255, 255), outline=ring or (225, 225, 225), width=3 if ring else 1)
+    im.save(os.path.join(sys.argv[3], name))
+PY
+export BAUDE_GH=$sandbox/fake-gh FAKE_GH_STATE=$sandbox/fake-gh.json FAKE_GH_SIGNED_IN=1
 
 display=:$((90 + RANDOM % 400))
 setsid Xvfb "$display" -screen 0 1700x1100x24 -nolisten tcp >/dev/null 2>&1 &
@@ -153,6 +173,11 @@ SCENE_LIST=(
     "chat-ask-replying|chat:{Speed up the tokenizer's hot loop}|replying"
     "inbox-chat-answered|chat:{Speed up the tokenizer's hot loop}|"
     "inbox-chat-stopped|ask:{chat}|"
+    "feedback-ready|feedback|"
+    "feedback-open|feedback|feedback:select:10"
+    "feedback-working|feedback|feedback:select:11"
+    "feedback-all|feedback|feedback:all feedback:select:7"
+    "feedback-merge|feedback|feedback:merge"
 )
 
 run_scenes() {  # theme

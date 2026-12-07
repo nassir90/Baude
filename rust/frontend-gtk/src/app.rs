@@ -17,6 +17,7 @@ use client_core::{
     copy::say,
     desktop,
     history::{ChatBlock, ChatHistory},
+    inbox::{self, AskItem},
     meshcard::{self, MeshCard},
     models::{ModelChoice, ModelChoices},
     network::{Network, NetworkOptions},
@@ -152,6 +153,8 @@ pub fn run() -> ExitCode {
 /// The chat's widgets: its conversation, its box and its status line (chatview.ChatView.build).
 pub struct ChatPane {
     pub root: gtk::Box,
+    /// Over the box while what's written answers one of the chat's asks.
+    pub reply_bar: Rc<crate::ask::ReplyBar>,
     pub transcript: gtk::Box,
     pub scroller: gtk::ScrolledWindow,
     pub input: gtk::TextView,
@@ -233,6 +236,8 @@ pub struct Shell {
     pub shared: SharedPage,
     pub feedback: FeedbackPage,
     pub notifier: Notifier,
+    /// The chat's asks drawn in its transcript, followed as the network changes.
+    asks_in_chat: RefCell<Vec<Rc<crate::ask::AskInChat>>>,
     pub panel: SidePanel,
     panel_btn: gtk::ToggleButton,
 }
@@ -469,6 +474,7 @@ impl Shell {
             shared,
             feedback,
             notifier: Notifier::default(),
+            asks_in_chat: RefCell::default(),
             panel,
             panel_btn: panel_btn.clone(),
         });
@@ -659,6 +665,22 @@ impl Shell {
             crate::feedback::FeedbackPage::act(self, what);
             return;
         }
+        if what == "reply" || what == "replying" {
+            // (the chat's ask's ↩ Reply, pressed, words written to it; scrolled to the chat's end)
+            if what == "replying"
+                && let Some(ask) = self.asks_in_chat.borrow().first().cloned()
+                && let Some(item) = self.network.read(|app| inbox::in_chat(app, ask.key()))
+            {
+                self.reply_to_ask(item);
+                self.chat
+                    .input
+                    .buffer()
+                    .set_text("Keep it, but call the branch tokenizer-flat and skip the full benchmark");
+            }
+            let adjustment = self.chat.scroller.vadjustment();
+            adjustment.set_value(adjustment.upper());
+            return;
+        }
         if what == "dump" {
             // (the widget tree, each with whether it's shown and its size: why a scene's drawn as it is)
             fn walk(w: &gtk::Widget, depth: usize) {
@@ -770,6 +792,40 @@ impl Shell {
         self.shared.refresh(self);
         self.feedback.refresh(self);
         self.notifier.refresh(self);
+        // (those no longer drawn let go of)
+        self.asks_in_chat.borrow_mut().retain(|a| a.root.parent().is_some());
+        let asks: Vec<_> = self.asks_in_chat.borrow().clone();
+        for ask in asks {
+            ask.refresh();
+        }
+    }
+
+    /// The chat's box's reply bar.
+    pub fn chat_reply_bar(&self) -> &Rc<crate::ask::ReplyBar> {
+        &self.chat.reply_bar
+    }
+
+    /// An ask of this chat's answered in words from its box (its card's Reply): the box says so over it, and what's
+    /// sent next goes to the ask (inbox_say), not the chat.
+    pub fn reply_to_ask(self: &Rc<Self>, item: AskItem) {
+        self.chat.reply_bar.set_ask(item);
+        self.chat.input.grab_focus();
+    }
+
+    /// What's written sent to the ask being replied to; put back, and said, if its host won't take it.
+    fn send_reply(self: &Rc<Self>, ask: AskItem, typed: String) {
+        self.chat.input.buffer().set_text("");
+        self.chat.reply_bar.clear();
+        let request = inbox::Request::Say { ask: ask.ask.id.clone(), text: typed.clone(), attachments: vec![] };
+        self.request(&ask.host, request.to_value(), move |shell, reply| {
+            if let Some(why) = inbox::reply_error(&reply) {
+                let buffer = shell.chat.input.buffer();
+                if buffer.char_count() == 0 {
+                    buffer.set_text(&typed);
+                }
+                shell.toast(&why);
+            }
+        });
     }
 
     /// The chat asked for at launch, opened once its host lists it.
@@ -1212,7 +1268,22 @@ impl Shell {
             }
         });
         for (part, mesh) in transcript.blocks.iter().zip(&meshes).skip(keep) {
-            self.chat.transcript.append(&chat::render(part, mesh.as_ref(), &open));
+            let widget = chat::render(part, mesh.as_ref(), &open);
+            let asked = match part {
+                ChatBlock::Tool(tool) if inbox::ASKS_PERSON.contains(&tool.name.as_str()) && !tool.failed => {
+                    tool.output.as_deref().and_then(inbox::ask_made)
+                }
+                _ => None,
+            };
+            match (asked, item.as_ref()) {
+                (Some(id), Some(chat)) => {
+                    let key = HostItem { host: chat.host.clone(), id };
+                    let ask = crate::ask::AskInChat::new(self, key, widget);
+                    self.chat.transcript.append(&ask.root);
+                    self.asks_in_chat.borrow_mut().push(ask);
+                }
+                _ => self.chat.transcript.append(&widget),
+            }
         }
         *shown = transcript.blocks.into_iter().zip(meshes).collect();
         if follow {
@@ -1514,6 +1585,11 @@ impl Shell {
         if text.trim().is_empty() || self.pending.get() {
             return;
         }
+        let replying = self.chat.reply_bar.ask.borrow().clone();
+        if let Some(ask) = replying.filter(|_| !text.trim_start().starts_with('/')) {
+            self.send_reply(ask, text);
+            return;
+        }
         let source = self.view.borrow().selected_chat.clone();
         let Some(host) = self.selection_host() else {
             return;
@@ -1790,6 +1866,8 @@ fn set_send_button(send: &gtk::Button, busy: bool) {
 /// A box to write in (composerview.Composer): its text, its + and its send at its foot's end, on a card.
 pub struct Composer {
     pub root: gtk::Overlay,
+    /// Over its text: what's written's about (the reply bar).
+    pub head: gtk::Box,
     pub input: gtk::TextView,
     pub attach: gtk::Button,
     pub send: gtk::Button,
@@ -1849,6 +1927,7 @@ pub fn composer() -> Composer {
     composer.add_overlay(&actions);
     Composer {
         root: composer,
+        head,
         input,
         attach,
         send,
@@ -1915,10 +1994,13 @@ fn chat_pane() -> ChatPane {
     // the box (composerview.Composer)
     let Composer {
         root: composer,
+        head: composer_head,
         input,
         attach: _,
         send,
     } = composer();
+    let reply_bar = crate::ask::ReplyBar::new();
+    composer_head.append(&reply_bar.root);
     let composer_column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
@@ -1998,6 +2080,7 @@ fn chat_pane() -> ChatPane {
     root.append(&statusbar);
     ChatPane {
         root,
+        reply_bar,
         transcript,
         scroller,
         input,

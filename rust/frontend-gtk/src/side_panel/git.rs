@@ -165,6 +165,36 @@ fn markup(line: &[Piece], scale: f64) -> (String, Vec<(usize, usize, Patch)>) {
     (out, patches)
 }
 
+thread_local! {
+    /// Labels coloured @accent_color and @accent_bg_color (the theme's, as its CSS has them): what chips are drawn in.
+    static ACCENT: RefCell<Option<(gtk::Label, gtk::Label)>> = const { RefCell::new(None) };
+}
+
+const CSS: &str =
+    ".git-accent { color: @accent_color; } .git-accent-bg { color: @accent_bg_color; }";
+
+/// The theme's accent: (its text's colour, its fill's).
+fn accent() -> (gdk::RGBA, gdk::RGBA) {
+    ACCENT.with(|a| {
+        a.borrow()
+            .as_ref()
+            .map(|(text, bg)| (text.color(), bg.color()))
+            .unwrap_or_else(|| {
+                let c = adw::StyleManager::default().accent_color_rgba();
+                (c, c)
+            })
+    })
+}
+
+fn hex_of(c: gdk::RGBA) -> String {
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (c.red() * 255.).round() as u8,
+        (c.green() * 255.).round() as u8,
+        (c.blue() * 255.).round() as u8
+    )
+}
+
 /// A chip's name's colour (refkinds.chip_colors), as Pango takes it.
 fn chip_text(kind: ChipKind) -> String {
     let dark = adw::StyleManager::default().is_dark();
@@ -178,35 +208,27 @@ fn chip_text(kind: ChipKind) -> String {
                 "#000000a0".into()
             }
         }
-        ChipKind::Local | ChipKind::Head => {
-            let c = adw::StyleManager::default().accent_color_rgba();
-            format!(
-                "#{:02x}{:02x}{:02x}",
-                (c.red() * 255.) as u8,
-                (c.green() * 255.) as u8,
-                (c.blue() * 255.) as u8
-            )
-        }
+        ChipKind::Local | ChipKind::Head => hex_of(accent().0),
     }
 }
 
 /// A label with chips and pills in its text: their patches drawn behind it, a pill's merge logo at its start
-/// (refkinds.LinkLabel). The label's the grid's; the patches are drawn under it, in the same cell.
+/// (refkinds.LinkLabel). The overlay's measured by the label; the patches are its child, drawn first.
 struct ChipLabel {
-    root: gtk::Grid,
+    root: gtk::Overlay,
     label: gtk::Label,
     patches: Rc<RefCell<Vec<(usize, usize, Patch)>>>,
 }
 
 impl ChipLabel {
     fn new(label: gtk::Label) -> Self {
-        let root = gtk::Grid::builder().hexpand(true).build();
         let area = gtk::DrawingArea::builder().can_target(false).build();
+        let root = gtk::Overlay::builder().hexpand(true).child(&area).build();
+        root.add_overlay(&label);
+        root.set_measure_overlay(&label, true);
         let patches: Rc<RefCell<Vec<(usize, usize, Patch)>>> = Rc::default();
         let (l, p) = (label.clone(), Rc::clone(&patches));
         area.set_draw_func(move |area, cr, _, _| draw_patches(area, cr, &l, &p.borrow()));
-        root.attach(&area, 0, 0, 1, 1);
-        root.attach(&label, 0, 0, 1, 1);
         let a = area.clone();
         label.connect_notify_local(Some("label"), move |_, _| a.queue_draw());
         Self {
@@ -238,7 +260,7 @@ fn draw_patches(
         return;
     };
     let fg = label.color();
-    let accent = adw::StyleManager::default().accent_color_rgba();
+    let accent = accent().1;
     for (start, end, patch) in patches {
         let a = layout.index_to_pos(*start as i32);
         let b = layout.index_to_pos(*end as i32);
@@ -585,6 +607,28 @@ impl View {
             .css_classes(["flat"])
             .build();
         head.append(&refresh);
+        let (accent_text, accent_bg) = (
+            gtk::Label::builder()
+                .visible(false)
+                .css_classes(["git-accent"])
+                .build(),
+            gtk::Label::builder()
+                .visible(false)
+                .css_classes(["git-accent-bg"])
+                .build(),
+        );
+        head.append(&accent_text);
+        head.append(&accent_bg);
+        ACCENT.with(|a| *a.borrow_mut() = Some((accent_text, accent_bg)));
+        if let Some(display) = gdk::Display::default() {
+            let css = gtk::CssProvider::new();
+            css.load_from_string(CSS);
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &css,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
         top.append(&head);
         // the branches shown: a list chosen from as files are (a click picks one, Shift or Ctrl (⌘) and a click adds
         // one or takes it out), shown once it's closed. The button's name cut in the middle: never widening the panel

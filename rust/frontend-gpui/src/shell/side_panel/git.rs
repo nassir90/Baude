@@ -310,7 +310,7 @@ fn chip_color(kind: ChipKind, theme: &Theme) -> Hsla {
         ChipKind::Tag => hex("#c88800"),
         ChipKind::Chat => hex("#7f77dd"),
         ChipKind::Remote => theme.foreground.opacity(0.7),
-        ChipKind::Local | ChipKind::Head => theme.primary,
+        ChipKind::Local | ChipKind::Head => theme.link,
     }
 }
 
@@ -531,14 +531,18 @@ fn lane(lane: &LaneRow, cols: usize, chat: bool, dim: bool, mid: f32) -> AnyElem
 /// Someone's picture set into the page (shaded_picture): their initials on Adw.Avatar's colour, a shade over it
 /// darker to its rim, clipped round.
 fn avatar(name: &str, size_px: f32) -> AnyElement {
-    let (bg, ink) = text::avatar_colors(name);
+    let (top, bottom, ink) = text::avatar_colors(name);
     div()
         .relative()
         .size(px(size_px))
         .flex_none()
         .rounded_full()
         .overflow_hidden()
-        .bg(hex(bg))
+        .bg(gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(hex(top), 0.),
+            gpui::linear_color_stop(hex(bottom), 1.),
+        ))
         .flex()
         .items_center()
         .justify_center()

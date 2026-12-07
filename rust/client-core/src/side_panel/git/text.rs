@@ -403,24 +403,24 @@ pub fn initials(name: &str) -> String {
     }
 }
 
-/// The colour Adw.Avatar puts initials on (its 14 colours, picked by the name's hash): (background, text).
-pub fn avatar_colors(name: &str) -> (&'static str, &'static str) {
-    // (libadwaita's avatar colours 1–14: adw-avatar.c's color classes, the gradient's middle and its text)
-    const COLORS: [(&str, &str); 14] = [
-        ("#83b6ec", "#cfe1f5"),
-        ("#7ad9f1", "#caeaf2"),
-        ("#8de6b1", "#cef8d8"),
-        ("#b5e98a", "#e6f9d7"),
-        ("#f8e359", "#f9f4e1"),
-        ("#ffcb62", "#ffead1"),
-        ("#ffa95a", "#ffe5c5"),
-        ("#f78773", "#f8d2ce"),
-        ("#e973ab", "#fac7de"),
-        ("#cb78d4", "#e7c2e8"),
-        ("#9e91e8", "#d5d2f5"),
-        ("#e3cf9c", "#f2eade"),
-        ("#be916d", "#e5d6ca"),
-        ("#c0bfbc", "#d8d7d3"),
+/// The colours Adw.Avatar puts initials on (its 14, picked by the name's g_str_hash): its gradient's top and bottom,
+/// and the initials' (libadwaita's _avatar.scss).
+pub fn avatar_colors(name: &str) -> (&'static str, &'static str, &'static str) {
+    const COLORS: [(&str, &str, &str); 14] = [
+        ("#83b6ec", "#337fdc", "#cfe1f5"),
+        ("#7ad9f1", "#0f9ac8", "#caeaf2"),
+        ("#8de6b1", "#29ae74", "#cef8d8"),
+        ("#b5e98a", "#6ab85b", "#e6f9d7"),
+        ("#f8e359", "#d29d09", "#f9f4e1"),
+        ("#ffcb62", "#d68400", "#ffead1"),
+        ("#ffa95a", "#ed5b00", "#ffe5c5"),
+        ("#f78773", "#e62d42", "#f8d2ce"),
+        ("#e973ab", "#e33b6a", "#fac7de"),
+        ("#cb78d4", "#9945b5", "#e7c2e8"),
+        ("#9e91e8", "#7a59ca", "#d5d2f5"),
+        ("#e3cf9c", "#b08952", "#f2eade"),
+        ("#be916d", "#785336", "#e5d6ca"),
+        ("#c0bfbc", "#6e6d71", "#d8d7d3"),
     ];
     // (g_str_hash: djb2, as GLib has it)
     let mut h: u32 = 5381;

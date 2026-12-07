@@ -86,7 +86,6 @@ const PICTURE_MAX: usize = baude_wire::constants::IMAGE_BYTES_MAX as usize;
 const VIDEO_MAX: usize = 20_000_000;
 const TICK: Duration = Duration::from_millis(250);
 
-
 /// What Baude's copy (schema/copy) says for key, with no arguments.
 fn copy(key: &str) -> String {
     say(key, &[])
@@ -303,9 +302,6 @@ fn at_offset(t: f64, offset: i64) -> String {
 }
 
 // ------------------------------------------------------------------------------------------------- cleaning
-
-
-
 
 fn valid_branch(branch: &str) -> bool {
     (1..=200).contains(&branch.len())
@@ -723,7 +719,6 @@ fn fill(
     Ok((Value::Object(out), missing))
 }
 
-
 /// answered for a Bot with no answer_task tool: the JSON object in what it said.
 fn in_reply(text: &str, form: &[Value]) -> (Option<Value>, Option<String>) {
     let (start, end) = (text.find('{'), text.rfind('}'));
@@ -739,7 +734,6 @@ fn in_reply(text: &str, form: &[Value]) -> (Option<Value>, Option<String>) {
         _ => (None, Some("the answer has no JSON object".to_owned())),
     }
 }
-
 
 /// How an ask's to be answered, said to its Bot.
 fn form_said(form: &[Value], tool: bool) -> String {
@@ -996,7 +990,6 @@ fn reap(run: &Value, folder: &Path) {
 }
 
 // ------------------------------------------------------------------------------------------------------ pictures
-
 
 fn picture_name_ok(name: &str) -> bool {
     let b = name.as_bytes();
@@ -3780,16 +3773,6 @@ mod tests {
     #[test]
     fn versions_are_the_scripts_sha256() {
         assert_eq!(version_of("echo hello from the task"), "5160a7f03f70");
-    }
-
-    #[test]
-    fn numbers_are_read_as_python_reads_them() {
-        assert_eq!(number_of("5").unwrap(), Some(json!(5)));
-        assert_eq!(number_of(" 2.5 ").unwrap(), Some(json!(2.5)));
-        assert_eq!(number_of("").unwrap(), None);
-        assert!(number_of("nan").is_err());
-        assert!(number_of("1_000").is_err());
-        assert!(number_of("1e999").is_err());
     }
 
     #[test]

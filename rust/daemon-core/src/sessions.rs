@@ -50,48 +50,11 @@ fn failure(msg: &Value, issue: Failure) -> Value {
 /// answered "no session None" there. in/close/kill/mcp/mcp_close/mcp_line are an agent run's or a relay's only on
 /// their connections; on any other they come here too.
 const SESSION_PATH: &[&str] = &[
-    "always_allow",
-    "answer_task",
-    "archive",
-    "attach",
-    "bot",
-    "bot_docs",
-    "bot_picture",
-    "chat_size",
-    "close",
-    "delete",
-    "detach",
-    "held",
-    "in",
-    "input",
-    "kill",
-    "mcp",
-    "mcp_close",
-    "mcp_line",
-    "memory",
-    "nest",
-    "peek",
-    "persist",
-    "queue",
-    "rename",
-    "resume_cancel",
-    "rotate",
-    "run_task",
-    "seen",
-    "senders",
-    "set_cwd",
-    "stop",
-    "subagents",
-    "task",
-    "task_bind",
-    "task_choices",
-    "task_run",
-    "task_stop",
-    "tasks",
-    "transcript",
-    "trust_folder",
-    "unarchive",
-    "waits_on",
+    "always_allow", "answer_task", "archive", "attach", "bot", "bot_docs", "bot_picture", "chat_size", "close",
+    "delete", "detach", "held", "in", "input", "kill", "mcp", "mcp_close", "mcp_line", "memory", "nest", "peek",
+    "persist", "queue", "rename", "resume_cancel", "rotate", "run_task", "seen", "senders", "set_cwd", "stop",
+    "subagents", "task", "task_bind", "task_choices", "task_run", "task_stop", "tasks", "transcript",
+    "trust_folder", "unarchive", "waits_on",
 ];
 
 pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
@@ -198,7 +161,7 @@ fn failure_said(issue: Failure) -> String {
 }
 
 /// What the host itself gives a chat (Python's take_input with no connection): value, from sender.
-#[allow(dead_code)] // (till the Inbox port uses it)
+#[allow(dead_code)] // (till the Inbox and tasks ports use it)
 pub(crate) fn take_input(server: &mut Server, sid: &str, value: Value, sender: Value) -> Result<(), String> {
     let Some(mut session) = server.sessions.remove(sid) else {
         return Err(format!("no session {sid}"));
@@ -210,7 +173,7 @@ pub(crate) fn take_input(server: &mut Server, sid: &str, value: Value, sender: V
 }
 
 /// A session the host starts itself (an Inbox ask's model's): Err with what Python's thread would say of its failure.
-#[allow(dead_code)] // (till the Inbox port uses it)
+#[allow(dead_code)] // (till the Inbox and tasks ports use it)
 pub(crate) fn start_from_host(server: &mut Server, msg: &Value) -> Result<Value, String> {
     start(server, 0, msg).map_err(|issue| match failure(msg, issue) {
         answer => answer["error"].as_str().unwrap_or_default().to_owned(),

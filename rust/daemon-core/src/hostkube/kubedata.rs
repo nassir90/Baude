@@ -351,7 +351,7 @@ pub(crate) fn kube_delete(
                 out
             })
         }
-        Err(e) if e.kind == "KubeError" => Ok(say(
+        Err(e) if e.is_kube => Ok(say(
             "kube.delete_failed",
             &[("name", shown), ("why", json!(e.last))],
         )),
@@ -1593,7 +1593,7 @@ fn cell_text(v: &Value) -> String {
             if x.fract() == 0.0 && x.is_finite() {
                 format!("{}", x as i128)
             } else {
-                py::float_repr(x)
+                x.to_string()
             }
         }
         Value::Array(a) if a.iter().all(|x| !x.is_object() && !x.is_array()) => a
@@ -1602,7 +1602,7 @@ fn cell_text(v: &Value) -> String {
             .map(cell_text)
             .collect::<Vec<_>>()
             .join(", "),
-        Value::Array(_) | Value::Object(_) => py::dumps(v, None, true),
+        Value::Array(_) | Value::Object(_) => serde_json::to_string(v).unwrap_or_default(),
         Value::Null => String::new(),
         _ => py::str_of(v),
     }

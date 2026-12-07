@@ -1,11 +1,13 @@
 //! The daemon served on a socket in a private folder of its own, as a head talks to it.
 
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::time::Duration;
 use std::{
     io::{BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
     path::Path,
     process::{Child, Command, Stdio},
-    time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -23,8 +25,8 @@ impl Drop for Daemon {
 }
 
 fn serve(home: tempfile::TempDir, socket: &Path) -> Daemon {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_baude-daemon"))
-        .args(["serve", "--name", "test", "--group", "test", "--state"])
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_baude-daemon"));
+    cmd.args(["serve", "--name", "test", "--group", "test", "--state"])
         .arg(home.path().join("state"))
         .arg("--socket")
         .arg(socket)
@@ -33,11 +35,11 @@ fn serve(home: tempfile::TempDir, socket: &Path) -> Daemon {
         .env("XDG_STATE_HOME", home.path().join("state-home"))
         .env("BAUDE_RUNTIME_DIR", home.path().join("run"))
         .env("BAUDE_SSH", "false")
-        .env("PATH", "/usr/bin:/bin")
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    cmd.env("PATH", "/usr/bin:/bin");
+    let mut child = cmd.spawn().unwrap();
     let mut banner = String::new();
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut banner)
@@ -47,6 +49,7 @@ fn serve(home: tempfile::TempDir, socket: &Path) -> Daemon {
     Daemon { child, _home: home }
 }
 
+#[cfg(unix)]
 fn ask(stream: &mut UnixStream, reader: &mut impl BufRead, line: &str) -> Value {
     stream.write_all(line.as_bytes()).unwrap();
     stream.write_all(b"\n").unwrap();
@@ -60,6 +63,7 @@ fn ask(stream: &mut UnixStream, reader: &mut impl BufRead, line: &str) -> Value 
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_head_is_answered_as_the_python_daemon_answers_it() {
     let home = tempfile::tempdir().unwrap();
@@ -84,7 +88,7 @@ fn a_head_is_answered_as_the_python_daemon_answers_it() {
     let unknown = ask(&mut stream, &mut reader, r#"{"op":"nope","req":2}"#);
     assert_eq!(
         unknown,
-        json!({"op":"error","req":2,"error":"unsupported operation","code":"unsupported_operation","detail":"no op 'nope' here"})
+        json!({"op":"error","req":2,"error":"unsupported operation","code":"unsupported_operation","detail":"no op \"nope\" here"})
     );
 
     // A request number wider than i64 comes back as it was sent.
@@ -100,6 +104,41 @@ fn a_head_is_answered_as_the_python_daemon_answers_it() {
     assert_eq!(missing["detail"], "stop.session: missing");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_head_is_answered_over_a_named_pipe_on_windows() {
+    use std::path::PathBuf;
+    let home = tempfile::tempdir().unwrap();
+    let pipe = PathBuf::from(format!(r"\\.\pipe\baude-test-{}", std::process::id()));
+    let _daemon = serve(home, &pipe);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        use tokio::net::windows::named_pipe::ClientOptions;
+        let client = ClientOptions::new().open(&pipe).unwrap();
+        let (r, mut w) = tokio::io::split(client);
+        let mut lines = tokio::io::BufReader::new(r).lines();
+        w.write_all(b"{\"op\":\"hello\",\"client\":\"test\",\"req\":1}\n")
+            .await
+            .unwrap();
+        w.flush().await.unwrap();
+        let hello: Value = loop {
+            let line = lines.next_line().await.unwrap().unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["op"] != "ping" && v.get("req").is_some() {
+                break v;
+            }
+        };
+        assert_eq!(hello["op"], "hello");
+        assert_eq!(hello["server"]["name"], "test");
+        assert_eq!(hello["server"]["version"], json!(baude_wire_version()));
+    });
+}
+
+#[cfg(unix)]
 #[test]
 fn a_socket_in_a_shared_folder_is_refused() {
     let home = tempfile::tempdir().unwrap();

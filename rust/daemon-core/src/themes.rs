@@ -8,7 +8,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Seek, SeekFrom},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
     time::Duration,
@@ -41,7 +40,7 @@ static ALPHA: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^alpha\(\{([\w.-]+)\}, ([\d.]+)\)$").unwrap());
 static HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#[0-9a-fA-F]{6}$").unwrap());
 /// path: (mtime ns, size, sha256), so a package is hashed once while it's unchanged.
-static SHAS: Mutex<BTreeMap<PathBuf, (i64, u64, String)>> = Mutex::new(BTreeMap::new());
+static SHAS: Mutex<BTreeMap<PathBuf, (i128, u64, String)>> = Mutex::new(BTreeMap::new());
 /// When the site was last looked at (0: not yet).
 static SITE_AT: Mutex<f64> = Mutex::new(0.0);
 /// Baude's own token trees, light and dark, as schema/tokens' resolver merges them.
@@ -149,7 +148,7 @@ fn package_path(name: &str) -> PathBuf {
 fn package(name: &str) -> Option<Value> {
     let path = package_path(name);
     let st = fs::metadata(&path).ok()?;
-    let stamp = st.mtime() * 1_000_000_000 + st.mtime_nsec();
+    let stamp = crate::platform::mtime_ns(&st);
     let sha = {
         let mut shas = SHAS.lock().unwrap();
         match shas.get(&path) {
@@ -510,8 +509,7 @@ fn sources(doc: &Value, context: &str) -> Result<Vec<Value>> {
         let parts: Vec<&str> = r.split('/').collect();
         if parts.len() != 3 || parts[0] != "#" || !["sets", "modifiers"].contains(&parts[1]) {
             return Err(format!(
-                "tokens.json: {} isn't a set or a modifier of its own (#/sets/<name>).",
-                py_repr(r)
+                "tokens.json: {r:?} isn't a set or a modifier of its own (#/sets/<name>)."
             ));
         }
         let part = doc
@@ -545,11 +543,6 @@ fn sources(doc: &Value, context: &str) -> Result<Vec<Value>> {
 
 fn truthy(v: &Value) -> bool {
     crate::state::truthy(v)
-}
-
-/// A string as Python's repr says it.
-fn py_repr(s: &str) -> String {
-    baude_wire::request::repr(&json!(s))
 }
 
 fn rgba(value: &Value, where_: &str) -> Result<[f64; 4]> {
@@ -655,7 +648,7 @@ fn colour(flat: &Flat, path: &str, set: &BTreeSet<String>) -> Result<[f64; 4]> {
             let [r, g, b, a] = resolve(flat, &m[1], &mut vec![])?;
             let n: f64 = m[2]
                 .parse()
-                .map_err(|_| format!("could not convert string to float: {}", py_repr(&m[2])))?;
+                .map_err(|_| format!("invalid float: {:?}", &m[2]))?;
             return Ok([r, g, b, a * n]);
         }
     }

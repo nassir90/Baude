@@ -328,7 +328,7 @@ impl Ref {
             if d[k].is_null() {
                 "0".to_owned()
             } else {
-                baude_wire::py::py_str(&d[k])
+                crate::text::str_of(&d[k])
             }
         };
         match self.kind.as_str() {
@@ -344,20 +344,17 @@ impl Ref {
             "branch" => return format!("{} ({})", s("subject"), ref_date(&d["date"])),
             "pr" => {
                 let state = if crate::state::truthy(&d["state"]) {
-                    baude_wire::py::py_str(&d["state"])
+                    crate::text::str_of(&d["state"])
                 } else {
                     say("lookup.on_github", &[])
                 };
                 let title = if crate::state::truthy(&d["title"]) {
-                    baude_wire::py::py_str(&d["title"])
+                    crate::text::str_of(&d["title"])
                 } else {
                     String::new()
                 };
-                return format!(
-                    "#{} {title} ({state})",
-                    baude_wire::py::py_str(&d["number"])
-                )
-                .replace("  ", " ");
+                return format!("#{} {title} ({state})", crate::text::str_of(&d["number"]))
+                    .replace("  ", " ");
             }
             "env" => {
                 return say(
@@ -368,7 +365,7 @@ impl Ref {
             "tool" => {
                 let inputs = d["input"].as_array().map_or(0, Vec::len);
                 let name = if crate::state::truthy(&d["tool"]) {
-                    baude_wire::py::py_str(&d["tool"])
+                    crate::text::str_of(&d["tool"])
                 } else {
                     self.canonical.clone()
                 };
@@ -420,7 +417,7 @@ impl Ref {
                 let line = loc
                     .get("line")
                     .filter(|l| crate::state::truthy(l))
-                    .map_or(String::new(), |l| format!(":{}", baude_wire::py::py_str(l)));
+                    .map_or(String::new(), |l| format!(":{}", crate::text::str_of(l)));
                 format!(" ({path}{line})")
             });
             let head = if has_note {
@@ -438,12 +435,12 @@ impl Ref {
             let get = |k: &str| loc.get(k).cloned().unwrap_or(Value::Null);
             let mut where_ = get("path").as_str().unwrap_or("").to_owned();
             if crate::state::truthy(&get("line")) {
-                where_ += &format!(":{}", baude_wire::py::py_str(&get("line")));
+                where_ += &format!(":{}", crate::text::str_of(&get("line")));
             }
             if crate::state::truthy(&get("note")) {
-                where_ += &format!(" ({})", baude_wire::py::py_str(&get("note")));
+                where_ += &format!(" ({})", crate::text::str_of(&get("note")));
             }
-            let role = baude_wire::py::capitalize(get("role").as_str().unwrap_or(""));
+            let role = crate::text::capitalize(get("role").as_str().unwrap_or(""));
             if crate::state::truthy(&get("rev")) {
                 return say(
                     "lookup.located_on",
@@ -717,12 +714,11 @@ impl Names {
             }
         }
         status.sort();
-        use std::os::unix::fs::MetadataExt;
         let mtimes: String = status
             .iter()
             .take(5000)
             .map(|p| match std::fs::metadata(tp.join(p)) {
-                Ok(m) => (m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128).to_string(),
+                Ok(m) => crate::platform::mtime_ns(&m).to_string(),
                 Err(_) => "-".into(),
             })
             .collect();
@@ -1007,7 +1003,7 @@ impl Names {
             fp,
         ) {
             let file = self.text(&path);
-            let lines = baude_wire::py::splitlines(&file);
+            let lines = crate::text::splitlines(&file);
             let Some(at) = text.find("helm ") else {
                 continue;
             };
@@ -1015,7 +1011,7 @@ impl Names {
             let mut j = n;
             while cmd.trim_end().ends_with('\\') && j < lines.len().min(n + 12) {
                 let t = cmd.trim_end();
-                cmd = format!("{} {}", &t[..t.len() - 1], baude_wire::py::strip(lines[j]));
+                cmd = format!("{} {}", &t[..t.len() - 1], str::trim(lines[j]));
                 j += 1;
             }
             let first = re(r"\s(?:&&|\|\||\||#)\s|[;`]")

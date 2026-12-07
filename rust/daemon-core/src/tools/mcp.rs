@@ -13,7 +13,6 @@ use std::{
     },
 };
 
-use baude_wire::py;
 use serde_json::{Value, json};
 
 use super::Error;
@@ -37,14 +36,7 @@ pub(crate) fn image(data: &Value, mime: &str) -> Value {
 }
 
 fn key(id: &Value) -> String {
-    py::write(
-        id,
-        py::Style {
-            ascii: true,
-            sort_keys: true,
-            ..Default::default()
-        },
-    )
+    serde_json::to_string(&crate::text::sort_keys(id)).unwrap_or_default()
 }
 
 /// Serves name's tools till stdin ends: list (tools/list's), call (tools/call's).
@@ -58,7 +50,7 @@ pub(crate) fn serve(name: &str, title: &str, list: Value, call: Arc<Call>) {
             if let Value::Object(m) = msg {
                 full.extend(m);
             }
-            let line = py::dumps(&Value::Object(full)) + "\n";
+            let line = serde_json::to_string(&Value::Object(full)).unwrap_or_default() + "\n";
             let mut out = out.lock().unwrap();
             let _ = out.write_all(line.as_bytes()).and_then(|_| out.flush());
         }

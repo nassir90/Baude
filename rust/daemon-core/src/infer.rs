@@ -36,7 +36,7 @@ fn run(tx: &Sender, me: &str, msg: &Value) {
         _ => json!("/"),
     };
     let method = if crate::models::truthy(&msg["method"]) {
-        baude_wire::py::py_str(&msg["method"])
+        crate::text::str_of(&msg["method"])
     } else {
         "POST".into()
     }
@@ -44,7 +44,7 @@ fn run(tx: &Sender, me: &str, msg: &Value) {
     let Some(p) = p else {
         let said = msg
             .get("provider")
-            .map_or("None".to_owned(), baude_wire::py::repr);
+            .map_or("None".to_owned(), crate::text::json_str);
         return send(error(msg, format!("no provider {said} on {me}")));
     };
     let ok_path = path.as_str().is_some_and(|s| {
@@ -59,7 +59,7 @@ fn run(tx: &Sender, me: &str, msg: &Value) {
         .into_iter()
         .flatten()
         .filter(|(k, _)| matches!(k.to_lowercase().as_str(), "content-type" | "accept"))
-        .map(|(k, v)| (k.clone(), baude_wire::py::py_str(v)))
+        .map(|(k, v)| (k.clone(), crate::text::str_of(v)))
         .collect();
     let pid = p["id"].as_str().unwrap_or("");
     if let Some(key) = p["api_key"]
@@ -71,21 +71,14 @@ fn run(tx: &Sender, me: &str, msg: &Value) {
         headers.push(("Authorization".into(), format!("Bearer {key}")));
     }
     let body = if method == "POST" {
-        // (as Python's b64decode reads it: what isn't of base64's alphabet left out, its padding still needed)
-        let raw: String = msg["body"]
-            .as_str()
-            .unwrap_or("")
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
-            .collect();
-        match base64::engine::general_purpose::STANDARD.decode(raw) {
+        match crate::text::b64_decode(msg["body"].as_str().unwrap_or("")) {
             Ok(b) => Some(b),
             Err(_) => return send(error(msg, "its body isn't base64")),
         }
     } else {
         None
     };
-    let name = baude_wire::py::py_str(&p["name"]);
+    let name = crate::text::str_of(&p["name"]);
     let mut user = None;
     if p["kind"] == "mlx" && method == "POST" {
         // (its one server, started for a request to it if no chat here has; a look, GET, doesn't start it)
@@ -110,7 +103,7 @@ fn run(tx: &Sender, me: &str, msg: &Value) {
                 msg,
                 format!(
                     "{name} on {me} has no model {}",
-                    baude_wire::py::repr(&want)
+                    crate::text::json_str(&want)
                 ),
             ));
         }

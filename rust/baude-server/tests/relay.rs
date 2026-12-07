@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! Reaches every state of a server with one host: signed out, signed in, a host paired and dialled in, a
 //! connection through to it carrying lines both ways, refusals from another site, for another account's host or
 //! a host that isn't dialled in, and unpairing cutting the connection and the host's token.

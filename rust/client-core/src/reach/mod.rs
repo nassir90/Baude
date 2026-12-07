@@ -55,8 +55,14 @@ pub async fn open(endpoint: &Endpoint) -> Result<Opened, Error> {
 
 /// This machine's socket is there. Never in the browser, which has no host process of its own.
 pub fn here_socket_exists() -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(unix)]
     return socket_path().is_ok_and(|path| path.exists());
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(windows)]
+    return socket_path().is_ok_and(|path| match std::fs::metadata(&path) {
+        Ok(_) => true,
+        // ERROR_PIPE_BUSY (231) or ERROR_SHARING_VIOLATION (32) means the named pipe exists.
+        Err(e) => matches!(e.raw_os_error(), Some(231 | 32)),
+    });
+    #[cfg(not(any(unix, windows)))]
     return false;
 }

@@ -64,7 +64,7 @@ fn forget(name: &str, server: &str) {
 }
 
 fn kube_failure(e: KErr) -> Failure {
-    Failure::Typed(e.kind, e.last)
+    Failure(e.last)
 }
 
 fn text<'a>(msg: &'a Value, k: &str) -> Option<&'a str> {
@@ -87,7 +87,7 @@ fn page(msg: &Value) -> Result<Arc<Page>, KErr> {
         return Ok(p);
     }
     let Some(name) = truthy_str(msg, "crd").or(key.filter(|k| !k.is_empty())) else {
-        return Err(KErr::of("ValueError", "a kind's page, or a definition"));
+        return Err(KErr::expected("a kind's page, or a definition"));
     };
     let context = text(msg, "context").map(str::to_owned);
     let ck = (context.clone(), name.to_string());
@@ -104,12 +104,8 @@ fn page(msg: &Value) -> Result<Arc<Page>, KErr> {
         ],
         30.0,
     );
-    // (a context of None: Python's argv holds None, a TypeError)
     let text = if context.is_none() {
-        return Err(KErr::of(
-            "TypeError",
-            "expected str, bytes or os.PathLike object, not NoneType",
-        ));
+        return Err(KErr::uncaught("missing kube context"));
     } else {
         got?
     };
@@ -257,7 +253,7 @@ fn failed(e: &KErr, context: &str) -> Map<String, Value> {
 fn connect(context: &str) -> Map<String, Value> {
     let resources = match kd::kube_api_resources(context) {
         Ok(r) => r,
-        Err(e) if e.kind == "KubeError" => return failed(&e, context),
+        Err(e) if e.is_kube => return failed(&e, context),
         Err(e) => return failed(&e, context),
     };
     let spaces: Vec<String> = (|| {
@@ -678,7 +674,10 @@ fn yaml(msg: &Value, context: &str) -> Result<Map<String, Value>, KErr> {
             );
             m.insert("file".into(), json!("secret.yaml"));
         } else {
-            m.insert("text".into(), json!(py::dumps(&item, Some(2), false)));
+            m.insert(
+                "text".into(),
+                json!(serde_json::to_string_pretty(&item).unwrap_or_default()),
+            );
             m.insert("file".into(), json!("release.json"));
         }
         m.insert("refs".into(), json!([]));
@@ -700,7 +699,7 @@ fn yaml(msg: &Value, context: &str) -> Result<Map<String, Value>, KErr> {
             m.insert("file".into(), json!("object.yaml"));
             m.insert("refs".into(), Value::Array(refs));
         }
-        Err(e) if e.kind == "KubeError" => {
+        Err(e) if e.is_kube => {
             if e.removed {
                 m.insert("removed".into(), json!(true));
                 return Ok(m);
@@ -753,10 +752,7 @@ fn owner(msg: &Value, context: &str) -> Result<Map<String, Value>, KErr> {
     let resource = match kind.as_str() {
         Some(k) => kd::kube_climb(k).map_or_else(|| kd::kube_resource(k), str::to_owned),
         None => {
-            return Err(KErr::of(
-                "AttributeError",
-                format!("'{}' object has no attribute 'lower'", py_type(&kind)),
-            ));
+            return Err(KErr::uncaught("missing resource kind"));
         }
     };
     let mut m = Map::new();
@@ -764,18 +760,6 @@ fn owner(msg: &Value, context: &str) -> Result<Map<String, Value>, KErr> {
     m.insert("name".into(), name);
     m.insert("resource".into(), json!(resource));
     Ok(m)
-}
-
-fn py_type(v: &Value) -> &'static str {
-    match v {
-        Value::Null => "NoneType",
-        Value::Bool(_) => "bool",
-        Value::Number(n) if n.is_i64() || n.is_u64() => "int",
-        Value::Number(_) => "float",
-        Value::String(_) => "str",
-        Value::Array(_) => "list",
-        Value::Object(_) => "dict",
-    }
 }
 
 /// The context a request is for: its name, with the server the head knows it by when it says one.
@@ -790,7 +774,7 @@ fn server_of(msg: &Value) -> Option<&str> {
 fn applied(msg: &Value, context: &str) -> Result<Map<String, Value>, KErr> {
     let manifest = text(msg, "manifest").filter(|m| !py::strip(m).is_empty());
     let Some(manifest) = manifest else {
-        return Err(KErr::of("ValueError", "kube's apply needs a manifest"));
+        return Err(KErr::expected("kube's apply needs a manifest"));
     };
     let mut args = lk::kube_target(context, server_of(msg));
     args.extend(["apply", "-f", "-"].map(String::from));
@@ -807,8 +791,7 @@ fn log(msg: &Value, context: &str) -> Result<Map<String, Value>, KErr> {
     let namespace = truthy_str(msg, "namespace").unwrap_or("");
     let name = truthy_str(msg, "name");
     let (Some(name), false) = (name, namespace.is_empty()) else {
-        return Err(KErr::of(
-            "ValueError",
+        return Err(KErr::expected(
             "kube's logs needs a pod's namespace and name",
         ));
     };
@@ -848,8 +831,7 @@ fn run_command(argv: &[String], timeout: Option<&Value>) -> Map<String, Value> {
 fn exec(msg: &Value, context: &str) -> Result<Map<String, Value>, KErr> {
     let namespace = truthy_str(msg, "namespace").unwrap_or("");
     let (Some(name), false) = (truthy_str(msg, "name"), namespace.is_empty()) else {
-        return Err(KErr::of(
-            "ValueError",
+        return Err(KErr::expected(
             "kube's exec needs a pod's namespace and name",
         ));
     };
@@ -859,10 +841,7 @@ fn exec(msg: &Value, context: &str) -> Result<Map<String, Value>, KErr> {
         .filter(|a| !a.is_empty())
         .and_then(|a| a.iter().map(|c| c.as_str().map(str::to_owned)).collect());
     let Some(command) = command else {
-        return Err(KErr::of(
-            "ValueError",
-            "kube's exec needs a command: its argv",
-        ));
+        return Err(KErr::expected("kube's exec needs a command: its argv"));
     };
     let mut argv = vec![lk::kube_tool("kubectl")];
     argv.extend(lk::kube_target(context, server_of(msg)));
@@ -984,8 +963,7 @@ struct Proc(Arc<Mutex<Option<u32>>>);
 impl Proc {
     fn terminate(&self) {
         if let Some(pid) = *self.0.lock().unwrap() {
-            // SAFETY: kill(2) on a child of ours not yet waited for (the pid is cleared before it's reaped).
-            unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+            crate::platform::terminate_pid(pid);
         }
     }
     /// Stopped as Python's stop(conn) does: terminated, killed if it lingers 3 s.
@@ -995,13 +973,11 @@ impl Proc {
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(3));
             if let Some(pid) = *me.0.lock().unwrap() {
-                // SAFETY: as in terminate.
-                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+                crate::platform::kill_pid(pid);
             }
         });
     }
     fn wait(&self, child: &mut Child) -> i64 {
-        use std::os::unix::process::ExitStatusExt;
         let status = loop {
             if let Ok(Some(s)) = child.try_wait() {
                 break s;
@@ -1010,9 +986,7 @@ impl Proc {
         };
         // (try_wait reaped it: the pid cleared at once after)
         *self.0.lock().unwrap() = None;
-        status
-            .code()
-            .map_or_else(|| -(status.signal().unwrap_or(0) as i64), i64::from)
+        i64::from(crate::platform::exit_code(status).unwrap_or(0))
     }
 }
 
@@ -1063,7 +1037,7 @@ fn end(req: &Value, code: i64, extra: Option<(&str, Value)>) -> Value {
 }
 
 fn key_error(k: &str) -> KErr {
-    KErr::of("KeyError", format!("'{k}'"))
+    KErr::uncaught(format!("missing field {k:?}"))
 }
 
 fn need<'a>(msg: &'a Value, k: &str) -> Result<&'a str, KErr> {
@@ -1529,9 +1503,8 @@ pub(crate) fn follow(_host: &Host, msg: &Value, tx: &Sender) {
         }
     };
     if let Err(e) = got {
-        if matches!(e.kind, "TypeError" | "AttributeError") {
-            // (not one Python's follow catches: the thread dies with it, nothing more sent)
-            eprintln!("kube-follow: {}: {}", e.kind, e.last);
+        if !e.caught() {
+            eprintln!("kube-follow: {}", e.last);
             return;
         }
         let _ = tx.send(end(&req, 1, Some(("said", json!(e.last)))));

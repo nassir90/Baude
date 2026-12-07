@@ -43,7 +43,10 @@ struct Terminal {
     /// What's typed, carried to the program by the terminal's own writer thread (never under the host's lock: a
     /// program that isn't reading would hold it).
     input: Option<mpsc::Sender<Vec<u8>>>,
+    #[cfg(unix)]
     _child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+    #[cfg(not(unix))]
+    killer: Option<std::sync::Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>>,
 }
 
 impl Terminal {
@@ -62,9 +65,20 @@ impl Terminal {
 
     fn hang_up(&self) {
         if self.status.is_none() {
-            let group = unsafe { libc::getpgid(self.pid) };
-            if group < 0 || unsafe { libc::killpg(group, libc::SIGHUP) } != 0 {
-                unsafe { libc::kill(self.pid, libc::SIGHUP) };
+            #[cfg(unix)]
+            {
+                let group = unsafe { libc::getpgid(self.pid) };
+                if group < 0 || unsafe { libc::killpg(group, libc::SIGHUP) } != 0 {
+                    unsafe { libc::kill(self.pid, libc::SIGHUP) };
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                if let Some(killer) = self.killer.as_ref()
+                    && let Ok(mut k) = killer.lock()
+                {
+                    let _ = k.kill();
+                }
             }
         }
     }
@@ -264,14 +278,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<String
     };
     match op {
         "terminal_in" => {
-            // (as Python's b64decode: what isn't base64's alphabet left out, its padding checked)
-            let given: String = msg["data"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
-                .collect();
-            let Ok(data) = STANDARD.decode(given.as_bytes()) else {
+            let Ok(data) = crate::text::b64_decode(msg["data"].as_str().unwrap_or_default()) else {
                 return Some("terminal_in's data is base64".to_owned());
             };
             if term.status.is_none()
@@ -281,14 +288,13 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<String
             }
         }
         "terminal_resize" => {
-            // (Python's int(msg["columns"]): one left out a KeyError, said as its handler says one)
             let (Some(c), Some(r)) = (msg["columns"].as_i64(), msg["rows"].as_i64()) else {
                 let missing = if msg["columns"].is_null() {
                     "columns"
                 } else {
                     "rows"
                 };
-                return Some(format!("KeyError: '{missing}'"));
+                return Some(format!("missing {missing}"));
             };
             term.resize(c, r);
         }
@@ -411,6 +417,8 @@ fn open(
         })
         .map_err(|e| e.to_string())?;
     let tid = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
+    #[cfg(not(unix))]
+    let killer = Some(std::sync::Mutex::new(child.clone_killer()));
     server.terminals.terms.push(Terminal {
         id: tid.clone(),
         argv,
@@ -425,13 +433,22 @@ fn open(
         pid,
         master: pair.master,
         input: Some(input),
+        #[cfg(unix)]
         _child: Some(child),
+        #[cfg(not(unix))]
+        killer,
     });
     if let Some(host) = crate::tasks::host_of(server) {
         let tid = tid.clone();
+        #[cfg(unix)]
         std::thread::Builder::new()
             .name("terminal".into())
             .spawn(move || pump(host, tid, reader, pid))
+            .map_err(|e| e.to_string())?;
+        #[cfg(not(unix))]
+        std::thread::Builder::new()
+            .name("terminal".into())
+            .spawn(move || pump(host, tid, reader, child))
             .map_err(|e| e.to_string())?;
     }
     Ok(tid)
@@ -465,13 +482,46 @@ fn open_failed(
         pid: 0,
         master: pair.master,
         input: None,
+        #[cfg(unix)]
         _child: None,
+        #[cfg(not(unix))]
+        killer: None,
     });
     Ok(tid)
 }
 
 /// What a terminal's program writes, carried to its viewers till it ends; then its status, and its end said.
+#[cfg(unix)]
 fn pump(host: Host, tid: String, mut reader: Box<dyn Read + Send>, pid: i32) {
+    pump_body(&host, &tid, &mut reader);
+    let mut status = 0;
+    let code = if pid > 0 && unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
+        if libc::WIFEXITED(status) {
+            libc::WEXITSTATUS(status)
+        } else if libc::WIFSIGNALED(status) {
+            -libc::WTERMSIG(status)
+        } else {
+            -1
+        }
+    } else {
+        -1
+    };
+    pump_end(host, tid, code);
+}
+
+#[cfg(not(unix))]
+fn pump(
+    host: Host,
+    tid: String,
+    mut reader: Box<dyn Read + Send>,
+    mut child: Box<dyn portable_pty::Child + Send + Sync>,
+) {
+    pump_body(&host, &tid, &mut reader);
+    let code = child.wait().ok().map_or(-1, |s| s.exit_code() as i32);
+    pump_end(host, tid, code);
+}
+
+fn pump_body(host: &Host, tid: &str, reader: &mut Box<dyn Read + Send>) {
     let mut buf = vec![0u8; 65536];
     loop {
         let n = match reader.read(&mut buf) {
@@ -480,7 +530,7 @@ fn pump(host: Host, tid: String, mut reader: Box<dyn Read + Send>, pid: i32) {
         };
         let data = &buf[..n];
         let mut server = host.lock().unwrap();
-        let Some(term) = server.terminals.get(&tid) else {
+        let Some(term) = server.terminals.get(tid) else {
             break;
         };
         term.kept.extend_from_slice(data);
@@ -498,18 +548,9 @@ fn pump(host: Host, tid: String, mut reader: Box<dyn Read + Send>, pid: i32) {
             );
         }
     }
-    let mut status = 0;
-    let code = if pid > 0 && unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
-        if libc::WIFEXITED(status) {
-            libc::WEXITSTATUS(status)
-        } else if libc::WIFSIGNALED(status) {
-            -libc::WTERMSIG(status)
-        } else {
-            -1
-        }
-    } else {
-        -1
-    };
+}
+
+fn pump_end(host: Host, tid: String, code: i32) {
     let mut server = host.lock().unwrap();
     let Some(term) = server.terminals.get(&tid) else {
         return;

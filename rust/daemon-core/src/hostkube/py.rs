@@ -1,17 +1,23 @@
-//! What the kube port needs of Python's own behaviour beyond baude_wire::py (re-exported here): numbers kept int or
-//! float as Python's arithmetic keeps them, comparisons as Python's, json.dumps as hostkube calls it, and
-//! lookup.full_time.
+//! Value/number helpers used by the kube data module.
 
-pub(crate) use baude_wire::py::{
-    Decoder as Utf8Stream, float, float_repr, is_space as space, py_str as str_of, repr,
-    splitlines, strip,
-};
-use baude_wire::py::{Style, write};
+pub(crate) use crate::text::{Decoder as Utf8Stream, splitlines, str_of};
 use serde_json::{Value, json};
 
 pub(crate) use crate::state::truthy;
 
-/// Is it a JSON number Python reads as an int?
+pub(crate) fn float(f: f64) -> Value {
+    Value::from(f)
+}
+
+pub(crate) fn strip(s: &str) -> &str {
+    s.trim()
+}
+
+pub(crate) fn repr(value: &Value) -> String {
+    value.to_string()
+}
+
+/// Is it a JSON number stored as an int?
 pub(crate) fn is_int(v: &Value) -> bool {
     match v {
         Value::Number(n) => n.is_i64() || n.is_u64(),
@@ -19,7 +25,7 @@ pub(crate) fn is_int(v: &Value) -> bool {
     }
 }
 
-/// Is it a number to Python (bools too: they're ints)?
+/// Is it a number (or bool coerced to 0/1)?
 pub(crate) fn is_num(v: &Value) -> bool {
     matches!(v, Value::Number(_) | Value::Bool(_))
 }
@@ -32,7 +38,7 @@ pub(crate) fn f(v: &Value) -> f64 {
     }
 }
 
-/// a + b as Python adds them: an int while both are.
+/// a + b, keeping integer precision when both operands are ints.
 pub(crate) fn add(a: &Value, b: &Value) -> Value {
     if (is_int(a) || a.is_boolean()) && (is_int(b) || b.is_boolean()) {
         let i = |v: &Value| v.as_i64().unwrap_or_else(|| f(v) as i64);
@@ -42,17 +48,14 @@ pub(crate) fn add(a: &Value, b: &Value) -> Value {
     }
 }
 
-/// sum(values) as Python's (from int 0).
 pub(crate) fn sum<'a>(values: impl IntoIterator<Item = &'a Value>) -> Value {
     values.into_iter().fold(json!(0), |acc, v| add(&acc, v))
 }
 
-/// max(a, b) as Python's: a unless b is greater.
 pub(crate) fn max(a: Value, b: Value) -> Value {
     if f(&b) > f(&a) { b } else { a }
 }
 
-/// x or 0, for a float that may be None or 0.0 (then int 0, as Python's `or` gives).
 pub(crate) fn or0(x: Option<f64>) -> Value {
     match x {
         Some(x) if x != 0.0 => float(x),
@@ -60,25 +63,22 @@ pub(crate) fn or0(x: Option<f64>) -> Value {
     }
 }
 
-/// v or 0, for a number that may be None.
 pub(crate) fn or0v(v: &Value) -> Value {
     if truthy(v) { v.clone() } else { json!(0) }
 }
 
 pub(crate) fn lstrip(s: &str) -> &str {
-    s.trim_start_matches(space)
+    s.trim_start()
 }
 
 pub(crate) fn rstrip(s: &str) -> &str {
-    s.trim_end_matches(space)
+    s.trim_end()
 }
 
-/// Python's str.lower() (near enough: Unicode's lowercase).
 pub(crate) fn lower(s: &str) -> String {
     s.to_lowercase()
 }
 
-/// Python's a == b for JSON values (1 == 1.0 == True).
 pub(crate) fn eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (x, y) if is_num(x) && is_num(y) => f(x) == f(y),
@@ -92,7 +92,6 @@ pub(crate) fn eq(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// Python's a < b etc. for JSON values: None when they can't be ordered (TypeError).
 pub(crate) fn order(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     match (a, b) {
         (x, y) if is_num(x) && is_num(y) => f(x).partial_cmp(&f(y)),
@@ -109,27 +108,12 @@ pub(crate) fn order(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     }
 }
 
-/// Python's round(x) (half to even), as an int.
 pub(crate) fn round(x: f64) -> i64 {
     x.round_ties_even() as i64
 }
 
-/// lookup.full_time: a time in full, local: 00:00 Mon 4th May 2020.
 pub(crate) fn full_time(at: f64) -> String {
     crate::lookup::full_time(at.floor())
-}
-
-/// json.dumps(v) (ensure_ascii): compact (separators "," ":"), or indented by indent.
-pub(crate) fn dumps(v: &Value, indent: Option<usize>, compact: bool) -> String {
-    write(
-        v,
-        Style {
-            indent,
-            ascii: true,
-            compact,
-            sort_keys: false,
-        },
-    )
 }
 
 #[cfg(test)]
@@ -137,14 +121,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn python_numbers() {
+    fn numbers_and_helpers() {
         assert_eq!(add(&json!(1), &json!(2)), json!(3));
         assert!(add(&json!(1), &float(0.5)).is_f64());
         assert_eq!(or0(Some(0.0)), json!(0));
         assert_eq!(round(2.5), 2);
-        assert_eq!(
-            dumps(&json!({"a": [1, "\u{e9}"]}), None, true),
-            "{\"a\":[1,\"\\u00e9\"]}"
-        );
     }
 }

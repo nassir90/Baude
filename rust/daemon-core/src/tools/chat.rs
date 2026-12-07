@@ -3,10 +3,11 @@
 //! the Shared docs. Each call is a request of the chat's host process, which does the work; an ask's pictures given as
 //! files are read here, on the chat's host, as its agent would. Each is called as mcp__chat__<tool>.
 
-use std::{io::Read, os::unix::fs::OpenOptionsExt, path::PathBuf};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+use std::{io::Read, path::PathBuf};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use baude_wire::py;
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -79,7 +80,7 @@ impl Chat {
             });
             let Ok((listed, home)) = home else { continue };
             let home_text = if truthy(&home["text"]) {
-                py::py_str(&home["text"])
+                crate::text::str_of(&home["text"])
             } else {
                 String::new()
             };
@@ -126,7 +127,7 @@ impl Chat {
                 .as_i64()
                 .or_else(|| n.as_f64().map(|f| f.trunc() as i64))
                 .unwrap_or(0),
-            Value::String(s) => py::int(s).unwrap_or(0),
+            Value::String(s) => crate::text::parse_int(s).unwrap_or(0),
             Value::Bool(b) => *b as i64,
             _ => 0,
         }
@@ -257,12 +258,12 @@ fn picture(p: &Value, base: &mut dyn FnMut() -> String) -> R<Value> {
         return Err(Error::value("a picture is {name, path} or {name, data}"));
     }
     let path_text = if truthy(&p["path"]) {
-        py::py_str(&p["path"])
+        crate::text::str_of(&p["path"])
     } else {
         String::new()
     };
     let name = if truthy(&p["name"]) {
-        py::py_str(&p["name"])
+        crate::text::str_of(&p["name"])
     } else {
         path_text.rsplit('/').next().unwrap_or_default().to_owned()
     };
@@ -285,10 +286,11 @@ fn picture(p: &Value, base: &mut dyn FnMut() -> String) -> R<Value> {
         PathBuf::from(base()).join(path)
     };
     let read = || -> std::io::Result<Result<Vec<u8>, String>> {
-        let mut f = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&path)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        opts.custom_flags(libc::O_NONBLOCK);
+        let mut f = opts.open(&path)?;
         if !f.metadata()?.is_file() {
             return Ok(Err(format!("{name}: not a regular file")));
         }

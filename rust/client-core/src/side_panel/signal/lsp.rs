@@ -582,9 +582,22 @@ trait CloneHack {
 impl CloneHack for ChildStdin {
     /// A second handle on the server's stdin, for the reader thread's answers to its requests.
     fn try_clone_hack(&self) -> Option<std::fs::File> {
-        use std::os::fd::{AsFd, OwnedFd};
-        let fd: OwnedFd = self.as_fd().try_clone_to_owned().ok()?;
-        Some(std::fs::File::from(fd))
+        #[cfg(unix)]
+        {
+            use std::os::fd::{AsFd, OwnedFd};
+            let fd: OwnedFd = self.as_fd().try_clone_to_owned().ok()?;
+            Some(std::fs::File::from(fd))
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::{AsHandle, OwnedHandle};
+            let handle: OwnedHandle = self.as_handle().try_clone_to_owned().ok()?;
+            Some(std::fs::File::from(handle))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            None
+        }
     }
 }
 

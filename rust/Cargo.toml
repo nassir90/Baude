@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "accounts",
+    "pipe",
     "baude-daemon",
     "baude-server",
     "baude-wire",
@@ -34,6 +35,7 @@ publish = false
 [workspace.dependencies]
 baude-accounts = { path = "accounts" }
 baude-wire = { path = "baude-wire" }
+baude-pipe = { path = "pipe" }
 baude-tokens = { path = "baude-tokens" }
 client-core = { path = "client-core" }
 daemon-core = { path = "daemon-core" }

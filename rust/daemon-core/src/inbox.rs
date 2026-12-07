@@ -152,8 +152,8 @@ pub(crate) fn title_of(version: &Value) -> String {
     if let Some(t) = text(&version["title"]) {
         return t.to_owned();
     }
-    for line in baude_wire::py::splitlines(s(&version["body"])) {
-        let line = baude_wire::py::strip(baude_wire::py::strip(line).trim_start_matches('#'));
+    for line in crate::text::splitlines(s(&version["body"])) {
+        let line = str::trim(str::trim(line).trim_start_matches('#'));
         if !line.is_empty() && !line.starts_with("![") && !line.starts_with('|') {
             return line.chars().take(TITLE_MAX).collect();
         }
@@ -216,19 +216,19 @@ fn answer_said(ask: &Value, whole: bool) -> String {
         "ask=\"{}\" title=\"{}\" version=\"{}\"",
         x(s(&ask["id"])),
         x(&title_of(v)),
-        baude_wire::py::py_str(&version_n(ask))
+        crate::text::str_of(&version_n(ask))
     );
     if !is_chats(ask) {
         attrs += &format!(" task=\"{}\"", x(s(&ask["task_name"])));
     }
     if truthy(&a["by"]) {
-        attrs += &format!(" by=\"{}\"", x(&baude_wire::py::py_str(&a["by"])));
+        attrs += &format!(" by=\"{}\"", x(&crate::text::str_of(&a["by"])));
     }
     let mut lines = vec![format!("<baude-inbox {attrs}>")];
     if a["button"].as_i64().unwrap_or(0) >= 0 && truthy(&a["label"]) {
         lines.push(format!(
             "<pressed index=\"{}\">{}</pressed>",
-            baude_wire::py::py_str(&a["button"]),
+            crate::text::str_of(&a["button"]),
             x(s(&a["label"]))
         ));
     }
@@ -246,7 +246,7 @@ fn answer_said(ask: &Value, whole: bool) -> String {
             .unwrap_or_default();
         let said = match val {
             Value::String(t) => t.clone(),
-            other => baude_wire::py::dumps(other),
+            other => crate::text::json_str(other),
         };
         lines.push(format!(
             "<field name=\"{}\"{label}>{}</field>",
@@ -276,7 +276,7 @@ fn said(ask: &Value, version: Option<&Value>) -> String {
     let mut lines = vec![
         format!("## {}", title_of(v)),
         String::new(),
-        baude_wire::py::strip(s(&v["body"])).to_owned(),
+        str::trim(s(&v["body"])).to_owned(),
         String::new(),
         say("inbox.buttons_said", &[]),
     ];
@@ -301,7 +301,7 @@ fn options(q: &Value) -> Vec<Value> {
             if o.is_object() {
                 o.clone()
             } else {
-                json!({"label": baude_wire::py::py_str(o)})
+                json!({"label": crate::text::str_of(o)})
             }
         })
         .collect()
@@ -315,18 +315,15 @@ fn questions(inp: &Value) -> Vec<&Value> {
         .filter(|q| {
             q["question"]
                 .as_str()
-                .is_some_and(|t| !baude_wire::py::strip(t).is_empty())
+                .is_some_and(|t| !str::trim(t).is_empty())
         })
         .collect()
 }
 
 fn option_line(o: &Value) -> String {
-    let label = o
-        .get("label")
-        .map(baude_wire::py::py_str)
-        .unwrap_or_default();
+    let label = o.get("label").map(crate::text::str_of).unwrap_or_default();
     match o.get("description").filter(|d| truthy(d)) {
-        Some(d) => format!("- **{label}**: {}", baude_wire::py::py_str(d)),
+        Some(d) => format!("- **{label}**: {}", crate::text::str_of(d)),
         None => format!("- **{label}**"),
     }
 }
@@ -337,15 +334,11 @@ fn question_version(inp: &Value) -> Option<Value> {
     if qs.is_empty() {
         return None;
     }
-    let label_of = |o: &Value| {
-        o.get("label")
-            .map(baude_wire::py::py_str)
-            .unwrap_or_default()
-    };
+    let label_of = |o: &Value| o.get("label").map(crate::text::str_of).unwrap_or_default();
     if qs.len() == 1 && !truthy(&qs[0]["multiSelect"]) {
         let opts: Vec<Value> = options(qs[0])
             .into_iter()
-            .filter(|o| !baude_wire::py::strip(&label_of(o)).is_empty())
+            .filter(|o| !str::trim(&label_of(o)).is_empty())
             .collect();
         if opts.is_empty() || opts.len() > 30 {
             return None;
@@ -373,7 +366,7 @@ fn question_version(inp: &Value) -> Option<Value> {
             opts.iter().map(option_line).collect::<Vec<_>>().join("\n")
         ));
         let label = if truthy(&q["header"]) {
-            baude_wire::py::py_str(&q["header"])
+            crate::text::str_of(&q["header"])
         } else {
             s(&q["question"]).to_owned()
         };
@@ -418,7 +411,7 @@ fn question_answers(
         let opts = qs.first().map(|q| options(q)).unwrap_or_default();
         return Some(match opts.get(button) {
             Some(o) => {
-                json!({s(&qs[0]["question"]): o.get("label").map(baude_wire::py::py_str).unwrap_or_default()})
+                json!({s(&qs[0]["question"]): o.get("label").map(crate::text::str_of).unwrap_or_default()})
             }
             None => json!({}),
         });
@@ -430,18 +423,14 @@ fn question_answers(
     for (i, q) in qs.iter().enumerate() {
         let other = values
             .get(&format!("q{i}_other"))
-            .map(|v| baude_wire::py::strip(&baude_wire::py::py_str(v)).to_owned())
+            .map(|v| str::trim(&crate::text::str_of(v)).to_owned())
             .unwrap_or_default();
         let said = if truthy(&q["multiSelect"]) {
             let mut picked: Vec<String> = options(q)
                 .iter()
                 .enumerate()
                 .filter(|(j, _)| values.get(&format!("q{i}_{j}")).is_some_and(truthy))
-                .map(|(_, o)| {
-                    o.get("label")
-                        .map(baude_wire::py::py_str)
-                        .unwrap_or_default()
-                })
+                .map(|(_, o)| o.get("label").map(crate::text::str_of).unwrap_or_default())
                 .collect();
             if !other.is_empty() {
                 picked.push(other);
@@ -452,7 +441,7 @@ fn question_answers(
         } else {
             values
                 .get(&format!("q{i}"))
-                .map(baude_wire::py::py_str)
+                .map(crate::text::str_of)
                 .unwrap_or_default()
         };
         if !said.is_empty() {
@@ -572,11 +561,7 @@ impl Inbox {
         self.fresh.insert(sha.clone(), Instant::now());
         if !path.exists() {
             let folder = self.folder.join("pictures");
-            let _ = std::os::unix::fs::DirBuilderExt::mode(
-                fs::DirBuilder::new().recursive(true),
-                0o700,
-            )
-            .create(&folder);
+            let _ = crate::platform::mkdir_mode(&folder, true, 0o700);
             crate::state::write_strict(&path, data, None).map_err(|e| e.to_string())?;
         }
         Ok(sha)
@@ -587,7 +572,7 @@ impl Inbox {
         let Some(name) = name else {
             return Err(say(
                 "inbox.bad_name",
-                &[("name", json!(baude_wire::py::py_str(&p["name"])))],
+                &[("name", json!(crate::text::str_of(&p["name"])))],
             ));
         };
         let bad = || say("inbox.bad_picture", &[("name", json!(name))]);
@@ -623,10 +608,7 @@ impl Inbox {
         } else {
             &msg["body"]
         };
-        let Some(body) = body
-            .as_str()
-            .filter(|b| !baude_wire::py::strip(b).is_empty())
-        else {
+        let Some(body) = body.as_str().filter(|b| !str::trim(b).is_empty()) else {
             return Err("an ask needs a body".into());
         };
         let title = if msg.get("title").is_some_and(|t| !t.is_null()) {
@@ -668,13 +650,10 @@ impl Inbox {
             } else {
                 b.clone()
             };
-            let Some(label) = b["label"]
-                .as_str()
-                .filter(|l| !baude_wire::py::strip(l).is_empty())
-            else {
+            let Some(label) = b["label"].as_str().filter(|l| !str::trim(l).is_empty()) else {
                 return Err("a button needs a label".into());
             };
-            let label: String = baude_wire::py::split(label)
+            let label: String = crate::text::words(label)
                 .join(" ")
                 .chars()
                 .take(LABEL_MAX)
@@ -688,7 +667,7 @@ impl Inbox {
                 if !b["picture"].as_str().is_some_and(|p| names.contains(&p)) {
                     return Err(format!(
                         "{label}: no picture named {}",
-                        baude_wire::py::py_str(&b["picture"])
+                        crate::text::str_of(&b["picture"])
                     ));
                 }
                 out["picture"] = b["picture"].clone();
@@ -712,10 +691,10 @@ impl Inbox {
         };
         let title = title
             .as_str()
-            .filter(|t| !baude_wire::py::strip(t).is_empty())
+            .filter(|t| !str::trim(t).is_empty())
             .map_or(Value::Null, |t| {
                 json!(
-                    baude_wire::py::split(t)
+                    crate::text::words(t)
                         .join(" ")
                         .chars()
                         .take(TITLE_MAX)
@@ -851,7 +830,7 @@ fn own(server: &Server, conn: u64, sid: Option<&str>) -> Result<String> {
 fn no_ask(msg: &Value) -> String {
     say(
         "inbox.no_ask",
-        &[("ask", json!(baude_wire::py::py_str(&msg["ask"])))],
+        &[("ask", json!(crate::text::str_of(&msg["ask"])))],
     )
 }
 
@@ -913,7 +892,7 @@ fn run_ask(server: &Server, msg: &Value) -> Result<(String, String)> {
     let Some(ask) = server.inbox.get(aid) else {
         return Err(say(
             "inbox.no_ask",
-            &[("ask", json!(baude_wire::py::py_str(&msg["ask"])))],
+            &[("ask", json!(crate::text::str_of(&msg["ask"])))],
         ));
     };
     if ask["run"] != msg["run"] {
@@ -1114,7 +1093,7 @@ fn picked(ask: &Value, msg: &Value) -> Result<(Value, usize, Map<String, Value>)
     else {
         return Err(say(
             "inbox.no_button",
-            &[("n", json!(baude_wire::py::py_str(&msg["button"])))],
+            &[("n", json!(crate::text::str_of(&msg["button"])))],
         ));
     };
     let mut values = Map::new();
@@ -1248,7 +1227,7 @@ fn press(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
         let said = if values.is_empty() {
             label
         } else {
-            format!("{label} {}", baude_wire::py::dumps(&json!(values)))
+            format!("{label} {}", crate::text::json_str(&json!(values)))
         };
         let values = if values.is_empty() {
             Value::Null
@@ -1322,7 +1301,7 @@ fn thread_reply(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
     let aid = find(server, conn, msg, true)?;
     let ask = server.inbox.get(&aid).cloned().unwrap();
     let reply_text = msg["text"].as_str().unwrap_or_default();
-    if baude_wire::py::strip(reply_text).is_empty() {
+    if str::trim(reply_text).is_empty() {
         return Err("nothing to reply".into());
     }
     if truthy(&ask["question"])
@@ -1422,7 +1401,7 @@ fn say_op(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
     let ask = server.inbox.get(&aid).cloned().unwrap();
     let written = msg["text"].as_str().unwrap_or_default();
     if truthy(&ask["question"]) {
-        if baude_wire::py::strip(written).is_empty() {
+        if str::trim(written).is_empty() {
             return Err("nothing to send".into());
         }
         if ask["status"] != "waiting" {
@@ -1467,7 +1446,7 @@ fn say_op(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
         .iter()
         .map(|b| attachment(server, b))
         .collect::<Result<_>>()?;
-    if baude_wire::py::strip(written).is_empty() && kept.is_empty() {
+    if str::trim(written).is_empty() && kept.is_empty() {
         return Err("nothing to send".into());
     }
     let n = last(&ask).get("n").cloned().unwrap_or(Value::Null);
@@ -1625,11 +1604,7 @@ fn sent_text(server: &Server, ask: &Value, note: &Value, host: bool) -> String {
         );
     }
     let mut parts = Vec::new();
-    if let Some(note) = note
-        .as_str()
-        .map(baude_wire::py::strip)
-        .filter(|n| !n.is_empty())
-    {
+    if let Some(note) = note.as_str().map(str::trim).filter(|n| !n.is_empty()) {
         parts.push(say("inbox.forward_note", &[("note", json!(note))]));
     }
     parts.push(head);
@@ -1785,10 +1760,7 @@ fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Opt
         .filter(|b| (0..buttons.len() as i64).contains(b))
     {
         None => {
-            let fallback = baude_wire::py::strip(said_text)
-                .chars()
-                .take(500)
-                .collect::<String>();
+            let fallback = str::trim(said_text).chars().take(500).collect::<String>();
             let why = failed.unwrap_or(if fallback.is_empty() {
                 "no answer".into()
             } else {
@@ -1817,10 +1789,7 @@ fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Opt
                     fit
                 })
             };
-            let why = got["why"]
-                .as_str()
-                .map(baude_wire::py::strip)
-                .unwrap_or_default();
+            let why = got["why"].as_str().map(str::trim).unwrap_or_default();
             let why: String = why.chars().take(1000).collect();
             set(
                 p,
@@ -1900,7 +1869,7 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool) -> Result<bool> {
     let seed = format!(
         "{} {} {}",
         s(&ask["id"]),
-        baude_wire::py::py_str(&ask["answer"]["at"]),
+        crate::text::str_of(&ask["answer"]["at"]),
         text(&ask["_comment"]).unwrap_or_default()
     );
     let said_id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, seed.as_bytes()).to_string();
@@ -2021,7 +1990,7 @@ pub(crate) fn chat_gone(server: &mut Server, sid: &str, deleted: bool) {
             );
             changed.push(aid);
         } else if matches!(status.as_str(), "answered" | "withdrawn")
-            && (deleted || baude_wire::py::strip(s(&a["_draft"]["text"])).is_empty())
+            && (deleted || str::trim(s(&a["_draft"]["text"])).is_empty())
         {
             dropped.push(server.inbox.asks.shift_remove(&aid).unwrap());
         }
@@ -2154,7 +2123,7 @@ pub(crate) fn turn_over(server: &mut Server, session: &crate::state::Session, ms
         server.inbox.woken = true;
     }
     let Some(aid) = aid else { return false };
-    let result = baude_wire::py::py_str(&msg["result"]);
+    let result = crate::text::str_of(&msg["result"]);
     let failed = truthy(&msg["is_error"]).then(|| {
         if truthy(&msg["result"]) {
             result.clone()
@@ -2215,7 +2184,7 @@ fn picture_op(server: &Server, conn: u64, msg: &Value) -> Result<Value> {
     let Some(n) = n else {
         return Err(format!(
             "no version {}",
-            baude_wire::py::py_str(&msg["version"])
+            crate::text::str_of(&msg["version"])
         ));
     };
     let Some(p) = versions[n as usize - 1]["pictures"]
@@ -2224,10 +2193,7 @@ fn picture_op(server: &Server, conn: u64, msg: &Value) -> Result<Value> {
         .flatten()
         .find(|p| p["name"] == msg["name"])
     else {
-        return Err(format!(
-            "no picture {}",
-            baude_wire::py::py_str(&msg["name"])
-        ));
+        return Err(format!("no picture {}", crate::text::str_of(&msg["name"])));
     };
     let data = fs::read(server.inbox.folder.join("pictures").join(s(&p["sha"])))
         .map_err(|e| e.to_string())?;
@@ -2363,7 +2329,7 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Op
         Err(issue) => error(
             msg,
             if issue.is_empty() {
-                "ValueError".to_owned()
+                "invalid request".to_owned()
             } else {
                 issue
             },

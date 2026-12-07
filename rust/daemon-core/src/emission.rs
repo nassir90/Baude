@@ -3,10 +3,10 @@
 //! starts emission.py, if none has), ☰ → Browser's window (browser_open), and a Browser pane elsewhere watching one
 //! (emission_watch). Emission itself stays Python: this only talks to its sockets and starts it.
 
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::{
-    ffi::CString,
     fs, io,
-    os::unix::{fs::OpenOptionsExt, net::UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Mutex,
@@ -139,15 +139,11 @@ struct Changing(#[allow(dead_code)] fs::File);
 impl Changing {
     fn take() -> io::Result<Self> {
         fs::create_dir_all(data_home())?;
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(data_home().join("profiles.lock"))?;
-        use std::os::fd::AsRawFd;
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        let mut opts = fs::OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        crate::platform::open_mode(&mut opts, 0o600);
+        let file = opts.open(data_home().join("profiles.lock"))?;
+        file.lock()?;
         Ok(Self(file))
     }
 }
@@ -321,24 +317,31 @@ pub(crate) fn profile_socket(pid: &str) -> Result<PathBuf, String> {
 
 /// msg to the Emission that has pid's profile: its answer.
 fn call(pid: &str, msg: &Value, timeout: Duration) -> Result<Value, Failed> {
-    let path = profile_socket(pid).map_err(Failed::Os)?;
-    line_call(
-        &path,
-        msg,
-        timeout,
-        "lost the connection to the browser before it answered",
-        "Emission's answer wasn't one",
-    )
+    #[cfg(not(unix))]
+    {
+        let _ = (pid, msg, timeout);
+        return Err(Failed::Os(
+            "Emission browser control isn't on Windows yet".into(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        let path = profile_socket(pid).map_err(Failed::Os)?;
+        line_call(
+            &path,
+            msg,
+            timeout,
+            "lost the connection to the browser before it answered",
+            "Emission's answer wasn't one",
+        )
+    }
 }
 
+#[cfg(target_os = "macos")]
 fn usable_display() -> bool {
+    use std::ffi::CString;
     if std::env::var_os("EMISSION_VIRTUAL_DISPLAY").is_some_and(|v| !v.is_empty()) {
         return false;
-    }
-    if !cfg!(target_os = "macos") {
-        return ["DISPLAY", "WAYLAND_DISPLAY"]
-            .iter()
-            .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
     }
     // (a session at its screen: CoreGraphics' CGSessionCopyCurrentDictionary, as Python asks it)
     unsafe {
@@ -375,6 +378,16 @@ fn usable_display() -> bool {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+fn usable_display() -> bool {
+    if std::env::var_os("EMISSION_VIRTUAL_DISPLAY").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()))
+}
+
 /// When browser_open last started an Emission: another not started while that one opens.
 static STARTED: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -399,12 +412,17 @@ impl Launch {
         if let Some(dir) = std::env::var_os("BAUDE_RUNTIME_DIR").filter(|d| !d.is_empty()) {
             command.env("BAUDE_RUNTIME_DIR", crate::state::real(Path::new(&dir)));
         }
+        #[cfg(unix)]
         unsafe {
             use std::os::unix::process::CommandExt;
             command.pre_exec(|| {
                 libc::setsid();
                 Ok(())
             });
+        }
+        #[cfg(not(unix))]
+        {
+            crate::platform::detach_std(&mut command);
         }
         command.spawn()
     }
@@ -413,32 +431,40 @@ impl Launch {
 /// Emission's window here on its Default profile (☰ → Browser): brought to the front, else one started. Its
 /// answer's fields: started, whether it was.
 fn open_window(launch: &Launch, show: bool) -> Result<Value, String> {
-    let pid = profile_id(DEFAULT).unwrap();
-    if let Ok(info) = call(&pid, &json!({"op": "info"}), Duration::from_secs(5)) {
-        if truthy(&info["hosted"]) || truthy(&info["agent"]) {
-            return Err(say("host_errors.browser_default_bots", &[]));
-        }
-        if show {
-            match call(&pid, &json!({"op": "show"}), Duration::from_secs(5)) {
-                Err(Failed::Value(e)) => return Err(e),
-                Err(e) => return Err(e.said()),
-                Ok(_) => {}
+    #[cfg(not(unix))]
+    {
+        let _ = (launch, show);
+        return Err("Emission browser control isn't on Windows yet".into());
+    }
+    #[cfg(unix)]
+    {
+        let pid = profile_id(DEFAULT).unwrap();
+        if let Ok(info) = call(&pid, &json!({"op": "info"}), Duration::from_secs(5)) {
+            if truthy(&info["hosted"]) || truthy(&info["agent"]) {
+                return Err(say("host_errors.browser_default_bots", &[]));
             }
+            if show {
+                match call(&pid, &json!({"op": "show"}), Duration::from_secs(5)) {
+                    Err(Failed::Value(e)) => return Err(e),
+                    Err(e) => return Err(e.said()),
+                    Ok(_) => {}
+                }
+            }
+            return Ok(json!({"started": false}));
         }
-        return Ok(json!({"started": false}));
+        if !usable_display() {
+            return Err(say("host_errors.browser_no_display", &[]));
+        }
+        let mut started = STARTED.lock().unwrap();
+        if started.is_some_and(|at| at.elapsed() < WINDOW_START) {
+            return Ok(json!({"started": true}));
+        }
+        *started = Some(Instant::now());
+        launch
+            .start(&[], &data_home().join("window.log"))
+            .map_err(|e| os_said(&e))?;
+        Ok(json!({"started": true}))
     }
-    if !usable_display() {
-        return Err(say("host_errors.browser_no_display", &[]));
-    }
-    let mut started = STARTED.lock().unwrap();
-    if started.is_some_and(|at| at.elapsed() < WINDOW_START) {
-        return Ok(json!({"started": true}));
-    }
-    *started = Some(Instant::now());
-    launch
-        .start(&[], &data_home().join("window.log"))
-        .map_err(|e| os_said(&e))?;
-    Ok(json!({"started": true}))
 }
 
 /// The socket of Emission's window here on its Default profile, for it to be watched from elsewhere.
@@ -471,6 +497,7 @@ fn default_window(launch: &Launch, wait: Duration) -> Result<PathBuf, String> {
 /// Would a Bot's browser here only be a blank page if it were started now?
 fn idle_browser(bot: &str) -> bool {
     let pid = bot_profile_id(bot);
+    #[cfg(unix)]
     if profile_socket(&pid).is_ok_and(|p| UnixStream::connect(p).is_ok()) {
         return false;
     }
@@ -684,7 +711,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<Value>
                     msg,
                     format!(
                         "emission takes the tools' requests, not {}",
-                        baude_wire::request::repr(call_op)
+                        crate::text::json_str(call_op)
                     ),
                 ));
             }
@@ -843,64 +870,78 @@ async fn watch(host: Host, conn: u64, msg: Value, bot: Option<Value>, launch: La
             send(json!({"op": "error", "req": req, "error": e}));
             return;
         }
-        Ok(path) => match tokio::net::UnixStream::connect(&path).await {
-            Ok(s) => s,
-            Err(e) => {
-                send(json!({"op": "error", "req": req, "error": os_said(&e)}));
+        Ok(path) => {
+            #[cfg(unix)]
+            match tokio::net::UnixStream::connect(&path).await {
+                Ok(s) => s,
+                Err(e) => {
+                    send(json!({"op": "error", "req": req, "error": os_said(&e)}));
+                    return;
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = path;
+                send(
+                    json!({"op": "error", "req": req, "error": "Emission browser control isn't on Windows yet"}),
+                );
                 return;
             }
-        },
-    };
-    let (read, mut write) = stream.into_split();
-    let mut line = crate::atomic::dumps(&first, None);
-    line.push(b'\n');
-    if let Err(e) = write.write_all(&line).await {
-        send(json!({"op": "error", "req": req, "error": os_said(&e)}));
-        return;
-    }
-    let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    {
-        let mut server = host.lock().unwrap();
-        if !server.connections.contains_key(&conn) {
-            return; // (its pane went while Emission was started)
         }
-        server.emission.lines.insert(conn, tx);
-        server.send(conn, json!({"op": "emission_watching", "req": req}));
-    }
-    let mut lines = BufReader::new(read);
-    let mut buf = Vec::new();
-    loop {
-        tokio::select! {
-            got = lines.read_until(b'\n', &mut buf) => {
-                match got {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-                if let Ok(said) = serde_json::from_slice::<Value>(&buf) && let Some(said) = said.as_object() {
-                    let mut frame = json!({"op": "emission_frame", "req": req});
-                    for (k, v) in said.iter().filter(|(k, _)| FRAME_KEYS.contains(&k.as_str())) {
-                        frame[k] = v.clone();
+    };
+    #[cfg(unix)]
+    {
+        let (read, mut write) = stream.into_split();
+        let mut line = crate::atomic::dumps(&first, None);
+        line.push(b'\n');
+        if let Err(e) = write.write_all(&line).await {
+            send(json!({"op": "error", "req": req, "error": os_said(&e)}));
+            return;
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        {
+            let mut server = host.lock().unwrap();
+            if !server.connections.contains_key(&conn) {
+                return; // (its pane went while Emission was started)
+            }
+            server.emission.lines.insert(conn, tx);
+            server.send(conn, json!({"op": "emission_watching", "req": req}));
+        }
+        let mut lines = BufReader::new(read);
+        let mut buf = Vec::new();
+        loop {
+            tokio::select! {
+                    got = lines.read_until(b'\n', &mut buf) => {
+                    match got {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
                     }
-                    let server = host.lock().unwrap();
-                    if !server.connections.contains_key(&conn) {
+                    if let Ok(said) = serde_json::from_slice::<Value>(&buf) && let Some(said) = said.as_object() {
+                        let mut frame = json!({"op": "emission_frame", "req": req});
+                        for (k, v) in said.iter().filter(|(k, _)| FRAME_KEYS.contains(&k.as_str())) {
+                            frame[k] = v.clone();
+                        }
+                        let server = host.lock().unwrap();
+                        if !server.connections.contains_key(&conn) {
+                            break;
+                        }
+                        server.send(conn, frame);
+                    }
+                    buf.clear();
+                }
+                said = rx.recv() => {
+                    let Some(said) = said else { break };
+                    if write.write_all(&said).await.is_err() {
                         break;
                     }
-                    server.send(conn, frame);
-                }
-                buf.clear();
-            }
-            said = rx.recv() => {
-                let Some(said) = said else { break };
-                if write.write_all(&said).await.is_err() {
-                    break;
                 }
             }
         }
+        let _ = write.shutdown().await;
+        let mut server = host.lock().unwrap();
+        server.emission.lines.remove(&conn);
+        server.send(conn, json!({"op": "emission_watch_end", "req": req}));
     }
-    let _ = write.shutdown().await;
-    let mut server = host.lock().unwrap();
-    server.emission.lines.remove(&conn);
-    server.send(conn, json!({"op": "emission_watch_end", "req": req}));
 }
 
 /// A connection gone: its pane's watch let go of (Emission told, as its socket closes).

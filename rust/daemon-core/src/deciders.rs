@@ -95,7 +95,7 @@ fn slug(name: &str) -> String {
 
 /// A decider's base URL as given, its /v1/systemone or a trailing / taken off; None if it isn't one.
 fn clean_url(url: &Value) -> Option<String> {
-    let url = baude_wire::py::strip(url.as_str()?).trim_end_matches('/');
+    let url = str::trim(url.as_str()?).trim_end_matches('/');
     let url = url
         .strip_suffix("/v1/systemone")
         .or_else(|| url.strip_suffix("/v1"))
@@ -167,7 +167,7 @@ fn fetch(url: &str, body: Option<&Value>, timeout: Duration) -> Result<Value, Fa
         Some(body) => agent
             .post(url)
             .header("Content-Type", "application/json")
-            .send(baude_wire::py::dumps(body).as_bytes()),
+            .send(crate::text::json_str(body).as_bytes()),
     };
     let mut answer = match answer {
         Ok(answer) => answer,
@@ -189,7 +189,7 @@ fn fetch(url: &str, body: Option<&Value>, timeout: Duration) -> Result<Value, Fa
         let reason = status.canonical_reason().unwrap_or_default();
         let text = match &said {
             Value::String(s) => s.clone(),
-            v if truthy(v) => baude_wire::py::dumps(v),
+            v if truthy(v) => crate::text::json_str(v),
             _ => reason.to_owned(),
         };
         let code = status.as_u16();
@@ -224,7 +224,7 @@ fn look(entry: &Entry, timeout: Duration) -> Value {
     } else {
         &health["checkpoint"]
     };
-    let model = truthy(model).then(|| cut(&baude_wire::py::py_str(model), 200));
+    let model = truthy(model).then(|| cut(&crate::text::str_of(model), 200));
     let vision = if health["vision"].is_boolean() {
         health["vision"].clone()
     } else {
@@ -266,7 +266,7 @@ impl Deciders {
             };
             if let (Some(url), Some(id)) = (url, e["id"].as_str().filter(|id| id_ok(id))) {
                 let name = if truthy(&e["name"]) {
-                    baude_wire::py::py_str(&e["name"])
+                    crate::text::str_of(&e["name"])
                 } else {
                     id.to_owned()
                 };
@@ -307,14 +307,14 @@ impl Deciders {
 
     /// One of this host's, by its id or its name (any case).
     fn find(&self, name: &str) -> Option<Entry> {
-        let low = baude_wire::py::strip(name).to_lowercase();
+        let low = str::trim(name).to_lowercase();
         self.entries()
             .into_iter()
             .find(|e| e.id == low || e.name.to_lowercase() == low)
     }
 
     fn add(&self, name: &Value, url: &Value) -> Result<Value, String> {
-        let name = cut(baude_wire::py::strip(name.as_str().unwrap_or_default()), 64);
+        let name = cut(str::trim(name.as_str().unwrap_or_default()), 64);
         let base = clean_url(url);
         if name.is_empty() {
             return Err(say("deciders.named", &[]));
@@ -513,13 +513,13 @@ impl Deciders {
             inner.status.insert(entry.id.clone(), (now, Instant::now()));
         }
         let latency = match &got["latency_ms"] {
-            Value::Number(n) => baude_wire::py::float(n.as_f64().unwrap_or(0.0)),
-            _ => baude_wire::py::float(
+            Value::Number(n) => serde_json::Value::from(n.as_f64().unwrap_or(0.0)),
+            _ => serde_json::Value::from(
                 (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
             ),
         };
         let model = if truthy(&got["model"]) {
-            baude_wire::py::py_str(&got["model"])
+            crate::text::str_of(&got["model"])
         } else {
             String::new()
         };
@@ -537,7 +537,7 @@ pub(crate) fn from_record(raw: &Value) -> Vec<Value> {
         .take(MAX)
         .filter_map(|d| {
             let id = d["id"].as_str().filter(|id| id_ok(id))?;
-            let name = if truthy(&d["name"]) { baude_wire::py::py_str(&d["name"]) } else { id.to_owned() };
+            let name = if truthy(&d["name"]) { crate::text::str_of(&d["name"]) } else { id.to_owned() };
             let mut one = json!({"id": id, "name": cut(&name, 64), "reachable": d["reachable"] == json!(true)});
             if let Some(model) = d["model"].as_str() {
                 one["model"] = json!(cut(model, 200));
@@ -574,7 +574,7 @@ pub(crate) fn published(server: &Server) -> Value {
 
 fn deciders_run(host: &Host, deciders: &Arc<Deciders>, msg: &Value) -> Value {
     let what = if truthy(&msg["what"]) {
-        baude_wire::py::py_str(&msg["what"])
+        crate::text::str_of(&msg["what"])
     } else {
         "list".to_owned()
     };
@@ -609,7 +609,7 @@ fn deciders_run(host: &Host, deciders: &Arc<Deciders>, msg: &Value) -> Value {
         .collect();
     for (member, name, decs) in server.mesh.member_deciders(server.id(), &here) {
         for mut d in decs {
-            d["value"] = json!(format!("{name}/{}", baude_wire::py::py_str(&d["id"])));
+            d["value"] = json!(format!("{name}/{}", crate::text::str_of(&d["id"])));
             d["host"] = json!(member);
             d["host_name"] = json!(name);
             d["url"] = Value::Null;
@@ -642,7 +642,7 @@ fn said(got: &Value) -> String {
     [&got["error"], &got["detail"]]
         .into_iter()
         .filter(|x| truthy(x))
-        .map(baude_wire::py::py_str)
+        .map(crate::text::str_of)
         .collect::<Vec<_>>()
         .join(": ")
 }
@@ -660,7 +660,7 @@ pub(crate) fn decide(host: &Host, conn: u64, msg: &Value) {
 async fn decide_run(host: &Host, msg: &Value) -> Value {
     let name = msg["decider"]
         .as_str()
-        .filter(|n| !baude_wire::py::strip(n).is_empty())
+        .filter(|n| !str::trim(n).is_empty())
         .unwrap_or_default()
         .to_owned();
     let (here, me, deciders) = {

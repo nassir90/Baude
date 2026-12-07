@@ -49,15 +49,15 @@ static PLAIN_LOG: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn lstrip(s: &str) -> &str {
-    s.trim_start_matches(baude_wire::py::is_space)
+    s.trim_start_matches(char::is_whitespace)
 }
 
 fn rstrip(s: &str) -> &str {
-    s.trim_end_matches(baude_wire::py::is_space)
+    s.trim_end_matches(char::is_whitespace)
 }
 
 fn strip(s: &str) -> &str {
-    baude_wire::py::strip(s)
+    str::trim(s)
 }
 
 fn truthy(v: &Value) -> bool {
@@ -66,7 +66,7 @@ fn truthy(v: &Value) -> bool {
 
 /// A value as Python's str() says it, for a str its text.
 fn said(v: &Value) -> String {
-    baude_wire::py::py_str(v)
+    crate::text::str_of(v)
 }
 
 fn now() -> f64 {
@@ -206,7 +206,7 @@ pub(crate) fn plain(message: &str, limit: usize) -> String {
             message = format!("{head}: {inner}");
         }
     }
-    let message = baude_wire::py::split(&message).join(" ");
+    let message = crate::text::words(&message).join(" ");
     if message.chars().count() <= limit {
         return message;
     }
@@ -293,7 +293,7 @@ fn python_str(v: &Value) -> String {
     if v.is_string() {
         said(v)
     } else {
-        baude_wire::py::repr(v)
+        crate::text::json_str(v)
     }
 }
 
@@ -378,7 +378,7 @@ fn unwrap_shell(command: &str) -> String {
     {
         text = strip(&parts[2]).to_owned();
     }
-    let lines = baude_wire::py::splitlines(&text);
+    let lines = crate::text::splitlines(&text);
     for line in &lines {
         let line = strip(line);
         if !line.is_empty() && !line.starts_with('#') {
@@ -396,7 +396,7 @@ fn text_of<'a>(v: &'a Value, key: &str) -> &'a str {
 pub(crate) fn command_summary(item: &Value) -> String {
     let reason = strip(text_of(item, "reason"));
     if !reason.is_empty() {
-        return strip(baude_wire::py::splitlines(reason)[0]).to_owned();
+        return strip(crate::text::splitlines(reason)[0]).to_owned();
     }
     let mut parts: Vec<String> = vec![];
     for act in item["commandActions"].as_array().into_iter().flatten() {
@@ -490,13 +490,7 @@ fn tool(item: &Value) -> Option<(String, Value, Value)> {
 }
 
 fn dumps(v: &Value) -> String {
-    baude_wire::py::write(
-        v,
-        baude_wire::py::Style {
-            ascii: false,
-            ..Default::default()
-        },
-    )
+    serde_json::to_string(v).unwrap_or_default()
 }
 
 /// An MCP tool call's result as its tool_result's content, as Claude Code's is: its text and pictures as blocks of
@@ -793,7 +787,7 @@ impl OneOff {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        crate::platform::detach_std(&mut cmd);
         if let Some(env) = environment(&Default::default(), profile)? {
             cmd.env_clear().envs(env);
         }
@@ -868,11 +862,7 @@ impl OneOff {
                         .unwrap_or(json!({})));
                 }
                 Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    let code = self.child.wait().ok().and_then(|s| {
-                        s.code().or_else(|| {
-                            std::os::unix::process::ExitStatusExt::signal(&s).map(|n| -n)
-                        })
-                    });
+                    let code = self.child.wait().ok().and_then(crate::platform::exit_code);
                     return Err(Fail::Exited(code));
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err(Fail::Timeout),
@@ -894,8 +884,8 @@ impl OneOff {
 impl Drop for OneOff {
     fn drop(&mut self) {
         self.stdin = None;
-        let pid = self.child.id() as i32;
-        unsafe { libc::kill(-pid, libc::SIGTERM) };
+        let pid = self.child.id();
+        crate::platform::terminate_group(pid);
         let until = Instant::now() + Duration::from_secs(2);
         while Instant::now() < until {
             if let Ok(Some(_)) = self.child.try_wait() {
@@ -903,7 +893,8 @@ impl Drop for OneOff {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        crate::platform::kill_group(pid);
+        let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
@@ -1328,7 +1319,7 @@ fn emit(io: &mut Io, kind: &str, fields: Value) {
 
 /// A key a Python dict would raise KeyError for, said as it says it.
 fn need<'a>(v: &'a Value, key: &str) -> Result<&'a Value, String> {
-    v.get(key).ok_or_else(|| format!("'{key}'"))
+    v.get(key).ok_or_else(|| format!("missing field {key:?}"))
 }
 
 impl CodexWire {

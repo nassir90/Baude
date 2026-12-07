@@ -12,7 +12,6 @@ use std::{
     time::Duration,
 };
 
-use baude_wire::py;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
@@ -59,7 +58,7 @@ pub(crate) fn git_exe() -> String {
                 Some(Duration::from_secs(10)),
             )
             .ok()
-            .map(|o| py::strip(&String::from_utf8_lossy(&o.stdout)).to_owned())
+            .map(|o| str::trim(&String::from_utf8_lossy(&o.stdout)).to_owned())
             .unwrap_or_default();
             if !found.is_empty() && crate::deps::which(&found).is_some() {
                 path = found;
@@ -116,11 +115,11 @@ fn text_of(value: Option<String>) -> String {
 }
 
 fn stripped(value: Option<String>) -> String {
-    py::strip(&value.unwrap_or_default()).to_owned()
+    str::trim(&value.unwrap_or_default()).to_owned()
 }
 
 fn int_of(text: &str) -> i64 {
-    py::int(text).unwrap_or(0)
+    crate::text::parse_int(text).unwrap_or(0)
 }
 
 /// A `gh` call's JSON answer, or None if gh is missing, offline or says no.
@@ -163,20 +162,14 @@ pub(crate) fn github_repo(top: &str) -> Option<String> {
 
 /// Every remote fetched, true if it went: never a password asked, given up on after a minute.
 pub(crate) fn git_fetch(top: &str) -> bool {
-    procs::run(
-        Command::new(git_exe())
-            .args(["-C", top, "fetch", "--all", "--quiet"])
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("SSH_ASKPASS_REQUIRE", "never")
-            .env("GCM_INTERACTIVE", "never")
-            .process_group(0),
-        None,
-        Some(Duration::from_secs(60)),
-    )
-    .is_ok_and(|o| o.returncode() == 0)
+    let mut cmd = Command::new(git_exe());
+    cmd.args(["-C", top, "fetch", "--all", "--quiet"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("GCM_INTERACTIVE", "never");
+    crate::platform::detach_std(&mut cmd);
+    procs::run(&mut cmd, None, Some(Duration::from_secs(60))).is_ok_and(|o| o.returncode() == 0)
 }
-
-use std::os::unix::process::CommandExt;
 
 /// What the log and a card call a commit: its subject, but a GitHub merge of a pull request by #n and its name.
 pub(crate) fn git_title(subject: &str, body: &str) -> String {
@@ -185,9 +178,9 @@ pub(crate) fn git_title(subject: &str, body: &str) -> String {
     else {
         return subject.to_owned();
     };
-    let name = py::splitlines(body)
+    let name = crate::text::splitlines(body)
         .into_iter()
-        .map(py::strip)
+        .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("");
     let trailer = regex!(
@@ -228,7 +221,7 @@ fn records(out: &str) -> Vec<&str> {
 fn refs_of(field: &str) -> Vec<Value> {
     field
         .split(',')
-        .map(py::strip)
+        .map(str::trim)
         .filter(|r| !r.is_empty())
         .map(|r| json!(r))
         .collect()
@@ -353,7 +346,7 @@ pub(crate) fn git_find(
 }
 
 fn basename(path: &str) -> String {
-    path.rsplit('/').next().unwrap_or(path).to_owned()
+    path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned()
 }
 
 fn realpath(path: &str) -> String {
@@ -365,7 +358,7 @@ pub(crate) fn git_checkouts(top: &str) -> Vec<Value> {
     let mut trees: Vec<Map<String, Value>> = Vec::new();
     let mut cur = Map::new();
     let listing = text_of(git(top, &["worktree", "list", "--porcelain"], 20, None));
-    let mut lines = py::splitlines(&listing);
+    let mut lines = crate::text::splitlines(&listing);
     lines.push("");
     for line in lines {
         if let Some(path) = line.strip_prefix("worktree ") {
@@ -384,7 +377,7 @@ pub(crate) fn git_checkouts(top: &str) -> Vec<Value> {
     }
     let fmt = "--format=%(refname:short)%00%(objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(worktreepath)";
     let mut branches: Vec<Value> = Vec::new();
-    for line in py::splitlines(&text_of(git(
+    for line in crate::text::splitlines(&text_of(git(
         top,
         &["for-each-ref", "--sort=-committerdate", fmt, "refs/heads"],
         20,
@@ -490,7 +483,7 @@ pub(crate) fn git_parent_branch(top: &str, branch: &str, upstream: Option<&str>)
         20,
         None,
     ));
-    let refs: Vec<&str> = py::splitlines(&listed)
+    let refs: Vec<&str> = crate::text::splitlines(&listed)
         .into_iter()
         .filter(|r| !r.is_empty() && !skip.contains(&Some((*r).to_owned())) && *r != "origin")
         .collect();
@@ -547,7 +540,7 @@ pub(crate) fn git_remote_branches(top: &str) -> Vec<Value> {
         None,
     ));
     let mut out = Vec::new();
-    for line in py::splitlines(&listed) {
+    for line in crate::text::splitlines(&listed) {
         let mut parts: Vec<&str> = line.split('\0').collect();
         parts.resize(parts.len().max(3), "");
         let (name, sha, symref) = (parts[0], parts[1], parts[2]);
@@ -729,7 +722,7 @@ pub(crate) fn git_commit_card(top: &str, sha: &str) -> Option<Value> {
     let message = f[7..].join("\0");
     Some(
         json!({"sha": f[0], "parents": f[1].split_whitespace().collect::<Vec<_>>(), "author": f[2], "email": f[3],
-        "at": int_of(f[4]), "committer": f[5], "ct": int_of(f[6]), "message": py::strip(&message),
+        "at": int_of(f[4]), "committer": f[5], "ct": int_of(f[6]), "message": str::trim(&message),
         "files": git_numstat(top, f[0]), "branches": null, "remotes": [], "login": github_login(f[3]), "read": now()}),
     )
 }
@@ -761,7 +754,7 @@ pub(crate) fn git_numstat(top: &str, sha: &str) -> Vec<Value> {
     .unwrap_or_default();
     let digits =
         |s: &str| (!s.is_empty() && s.chars().all(|c| c.is_ascii_digit())).then(|| int_of(s));
-    py::splitlines(&out)
+    crate::text::splitlines(&out)
         .into_iter()
         .filter_map(|line| {
             let mut parts = line.splitn(3, '\t');
@@ -873,7 +866,7 @@ fn ref_epoch(iso: &Value) -> Value {
         .parse::<jiff::Timestamp>()
         .ok()
         .map_or(Value::Null, |t| {
-            py::float(t.as_millisecond() as f64 / 1000.0)
+            serde_json::Value::from(t.as_millisecond() as f64 / 1000.0)
         })
 }
 
@@ -904,7 +897,7 @@ pub(crate) fn chat_git_events(path: &Path) -> Value {
                     continue;
                 }
                 if b["type"] == "tool_use" && b["name"] == "Bash" {
-                    let cmd = py::py_str(&b["input"]["command"]);
+                    let cmd = crate::text::str_of(&b["input"]["command"]);
                     let cmd = if b["input"]["command"].is_null() || cmd.is_empty() {
                         String::new()
                     } else {
@@ -1089,7 +1082,7 @@ pub(crate) fn chat_pr_links(path: &Path) -> Vec<(Option<String>, i64)> {
             }
             for b in rec["message"]["content"].as_array().into_iter().flatten() {
                 if b["type"] == "text" {
-                    let said = py::py_str(&b["text"]);
+                    let said = crate::text::str_of(&b["text"]);
                     let said = if b["text"].is_null() {
                         String::new()
                     } else {
@@ -1208,7 +1201,7 @@ fn pull_info(p: &Value) -> Option<Value> {
         "open".into()
     };
     let title = p["title"].as_str().unwrap_or_default();
-    let title: String = py::strip(&regex!(r"\s+").replace_all(title, " "))
+    let title: String = str::trim(&regex!(r"\s+").replace_all(title, " "))
         .chars()
         .take(300)
         .collect();
@@ -1222,7 +1215,7 @@ fn pull_info(p: &Value) -> Option<Value> {
     };
     let number = p["number"]
         .as_i64()
-        .or_else(|| p["number"].as_str().and_then(py::int))?;
+        .or_else(|| p["number"].as_str().and_then(crate::text::parse_int))?;
     Some(
         json!({"number": number, "title": title, "state": state, "url": p["url"].as_str().unwrap_or_default(), "head": head}),
     )
@@ -1282,13 +1275,13 @@ pub(crate) fn pulls_read(repo: &str, fresh: bool) -> Option<Vec<Value>> {
             (r.prs, r.at, r.paused, r.out) = (Some(prs.clone()), t, 0.0, false);
             let _ = write_json(
                 &pulls_path(repo),
-                &json!({"at": py::float(t), "prs": prs, "out": false}),
+                &json!({"at": serde_json::Value::from(t), "prs": prs, "out": false}),
             );
         } else if code == Some(4) || err.contains("gh auth login") {
             (r.out, r.at, r.paused) = (true, t, t + GITHUB_OUT_S);
             let _ = write_json(
                 &pulls_path(repo),
-                &json!({"at": py::float(t), "prs": [], "out": true}),
+                &json!({"at": serde_json::Value::from(t), "prs": [], "out": true}),
             );
         } else {
             r.paused = t + if err.contains("Could not resolve") {

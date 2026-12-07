@@ -47,8 +47,7 @@ pub(crate) fn git_exe() -> &'static str {
 }
 
 fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    crate::platform::is_executable(path)
 }
 
 /// A program's (exit code, stdout, stderr), killed after timeout seconds (None then, or if it couldn't start).
@@ -303,7 +302,7 @@ fn github_listing(repo: &str, kept: &Value) -> Value {
     let entry = json!({"kind": kind, "hint": null, "sources": [[what, repo]], "github": github});
     json!({"surface": surface, "canonical": surface, "faint": false, "icon": github_icon(!pr, state), "what": what,
            "summary": format!("{} · {repo}", kept["title"].as_str().unwrap_or("")), "kind": kind, "path": null,
-           "line": null, "entry": entry, "label": baude_wire::py::py_str(number)})
+           "line": null, "entry": entry, "label": crate::text::str_of(number)})
 }
 
 struct Repo {

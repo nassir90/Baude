@@ -14,7 +14,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use baude_wire::{constants, py};
+use baude_wire::constants;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
@@ -116,7 +116,7 @@ fn asked_tool(msgs: &Value) -> Option<String> {
         };
         (r["subtype"] == "can_use_tool").then(|| {
             if truthy(&r["tool_name"]) {
-                py::py_str(&r["tool_name"])
+                crate::text::str_of(&r["tool_name"])
             } else {
                 String::new()
             }
@@ -176,7 +176,7 @@ fn epoch(iso: &Value) -> f64 {
 fn int_arg(v: &Value) -> Option<i64> {
     match v {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f.trunc() as i64)),
-        Value::String(s) => py::int(s),
+        Value::String(s) => crate::text::parse_int(s),
         Value::Bool(b) => Some(*b as i64),
         _ => None,
     }
@@ -187,12 +187,9 @@ fn int_or(v: &Value, default: f64) -> R<f64> {
     if !truthy(v) {
         return Ok(default);
     }
-    int_arg(v).map(|n| n as f64).ok_or_else(|| {
-        Error::value(format!(
-            "invalid literal for int() with base 10: {}",
-            py::repr(v)
-        ))
-    })
+    int_arg(v)
+        .map(|n| n as f64)
+        .ok_or_else(|| Error::value(format!("invalid integer: {v}")))
 }
 
 impl Mesh {
@@ -268,7 +265,7 @@ impl Mesh {
             .map(|entry| {
                 let (entry, mesh) = (entry.clone(), self.clone());
                 std::thread::spawn(move || {
-                    let id = py::py_str(&entry.lock().unwrap()["id"]);
+                    let id = crate::text::str_of(&entry.lock().unwrap()["id"]);
                     match mesh.channel(&mesh.mesh(&id)) {
                         Ok((ch, info)) => {
                             ch.close();
@@ -356,7 +353,7 @@ impl Mesh {
                 out.push((
                     h["id"].clone(),
                     h["name"].clone(),
-                    self.mesh(&py::py_str(&h["id"])),
+                    self.mesh(&crate::text::str_of(&h["id"])),
                 ));
             }
         }
@@ -382,12 +379,11 @@ impl Mesh {
                 && truthy(&m["id"])
                 && !inactive.contains(&m["id"])
             {
-                return Ok(self.mesh(&py::py_str(&m["id"])));
+                return Ok(self.mesh(&crate::text::str_of(&m["id"])));
             }
         }
         Err(Error::value(format!(
-            "no host {} in the mesh: hosts lists them",
-            crate::procs::py_repr(host)
+            "no host {host:?} in the mesh: hosts lists them"
         )))
     }
 
@@ -425,7 +421,7 @@ impl Mesh {
 
     pub fn call_op(&self, a: &Value) -> R<Value> {
         let op = text(&a["op"])
-            .map(py::strip)
+            .map(str::trim)
             .filter(|o| !o.is_empty())
             .ok_or_else(|| Error::value("call_op needs an op"))?;
         let mut msg = json!({"op": op});
@@ -790,7 +786,7 @@ impl Mesh {
                     if m["type"] == "assistant" {
                         for b in m["message"]["content"].as_array().into_iter().flatten() {
                             if b.is_object() && b["type"] == "text" && truthy(&b["text"]) {
-                                said.push(py::py_str(&b["text"]));
+                                said.push(crate::text::str_of(&b["text"]));
                             }
                         }
                     } else if m["type"] == "result" && skip > 0 {
@@ -904,7 +900,7 @@ impl Mesh {
         if let Some(skip) = skip {
             on["skip"] = json!(skip);
         }
-        on["until"] = py::float(until);
+        on["until"] = serde_json::Value::from(until);
         self.request(
             &self.local,
             json!({"op": "waits_on", "session": me, "done": done, "on": on}),
@@ -914,11 +910,15 @@ impl Mesh {
     }
 
     pub fn start_session(&self, a: &Value) -> R<Value> {
-        let prompt = py::py_str(&field(a, "prompt")?);
+        let prompt = crate::text::str_of(&field(a, "prompt")?);
         let title = if truthy(&a["title"]) {
-            py::py_str(&a["title"])
+            crate::text::str_of(&a["title"])
         } else {
-            py::split(&prompt).join(" ").chars().take(60).collect()
+            crate::text::words(&prompt)
+                .join(" ")
+                .chars()
+                .take(60)
+                .collect()
         };
         let mut params = json!({"op": "start", "prompt": prompt, "title": title,
             "mode": if truthy(&a["mode"]) { a["mode"].clone() } else { json!("auto") },
@@ -1011,7 +1011,7 @@ impl Mesh {
             if let Some(r) = r.as_ref().filter(|r| r["op"] != "error") {
                 let ch = Arc::new(ch);
                 ch.keep_alive();
-                let sid = py::py_str(&r["session"]["id"]);
+                let sid = crate::text::str_of(&r["session"]["id"]);
                 let got = self.answer(
                     Some(ch),
                     &place,
@@ -1054,7 +1054,7 @@ impl Mesh {
             .ok()?
             .into_iter()
             .find(|s| s["start_key"] == *key)
-            .map(|s| py::py_str(&s["id"]))
+            .map(|s| crate::text::str_of(&s["id"]))
     }
 
     /// (where, session id) of the Bot a tool's for.
@@ -1065,7 +1065,7 @@ impl Mesh {
         {
             return Ok((
                 self.where_(text(&lineage["host"]))?,
-                py::py_str(&lineage["id"]),
+                crate::text::str_of(&lineage["id"]),
             ));
         }
         if sid.is_none() || sid == self.me() {
@@ -1076,7 +1076,7 @@ impl Mesh {
             return Ok((self.local.clone(), me.to_owned()));
         }
         let (place, found) = self.find(sid.unwrap(), text(&a["host"]), true)?;
-        Ok((place, py::py_str(&found["id"])))
+        Ok((place, crate::text::str_of(&found["id"])))
     }
 
     fn bot_docs(&self, a: &Value) -> R<Value> {
@@ -1174,10 +1174,7 @@ impl Mesh {
             .flatten()
             .find(|t| t["id"] == saved)
             .cloned()
-            .ok_or_else(|| Error {
-                kind: "StopIteration",
-                text: String::new(),
-            })
+            .ok_or_else(|| Error::value("saved task not found in reply"))
     }
 
     fn run_task(&self, a: &Value, once: Option<Value>) -> R<Value> {
@@ -1287,8 +1284,7 @@ impl Mesh {
             .collect();
         if found.is_empty() {
             return Ok(json!(format!(
-                "No section of the SDK's reference is about {}. Its sections:\n\n{heads}\n",
-                crate::procs::py_repr(&topic)
+                "No section of the SDK's reference is about {topic:?}. Its sections:\n\n{heads}\n"
             )));
         }
         Ok(json!(found))
@@ -1351,7 +1347,7 @@ impl Mesh {
     }
 
     fn read_chat(&self, a: &Value) -> R<Value> {
-        let session = py::py_str(&field(a, "session")?);
+        let session = crate::text::str_of(&field(a, "session")?);
         let (place, _) = self.find(&session, text(&a["host"]), false)?;
         let offset = a["offset"]
             .as_i64()
@@ -1390,7 +1386,7 @@ impl Mesh {
             .as_f64()
             .filter(|d| *d > 0.0 && !a["days"].is_boolean())
         {
-            msg["since"] = py::float(now() - days * 86400.0);
+            msg["since"] = serde_json::Value::from(now() - days * 86400.0);
         }
         let hits: Arc<Mutex<Vec<Value>>> = Arc::default();
         let missed: Arc<Mutex<Vec<Value>>> = Arc::default();
@@ -1471,7 +1467,7 @@ impl Mesh {
             at = next;
         }
         let text = String::from_utf8_lossy(&data);
-        Ok(py::splitlines(&text)
+        Ok(crate::text::splitlines(&text)
             .into_iter()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .filter_map(|rec| said_of(&rec).map(|(w, t, tool, _)| (w, t, tool)))
@@ -1488,7 +1484,7 @@ impl Mesh {
             if who == "user"
                 && !tool
                 && !said.trim().is_empty()
-                && text.is_none_or(|t| py::strip(unsaid(said)) == py::strip(t))
+                && text.is_none_or(|t| str::trim(unsaid(said)) == str::trim(t))
             {
                 at = Some(i);
                 if text.is_some() {
@@ -1523,7 +1519,7 @@ impl Mesh {
     }
 
     fn message_chat(&self, a: &Value) -> R<Value> {
-        let session = py::py_str(&field(a, "session")?);
+        let session = crate::text::str_of(&field(a, "session")?);
         if Some(session.as_str()) == self.me() {
             return Err(Error::value("that's this chat"));
         }
@@ -1545,8 +1541,8 @@ impl Mesh {
         };
         let got = self.ask(
             &place,
-            &py::py_str(&s["id"]),
-            &py::py_str(&field(a, "text")?),
+            &crate::text::str_of(&s["id"]),
+            &crate::text::str_of(&field(a, "text")?),
             wait,
             timeout,
             title,
@@ -1590,13 +1586,7 @@ impl Mesh {
             "answer_ask" => self.answer_ask(a),
             "revise_ask" => self.revise_ask(a),
             "call_op" => self.call_op(a),
-            _ => Err(Error {
-                kind: "AttributeError",
-                text: format!(
-                    "'Mesh' object has no attribute {}",
-                    crate::procs::py_repr(name)
-                ),
-            }),
+            _ => Err(Error::value(format!("unknown mesh tool {name:?}"))),
         }
     }
 }
@@ -1648,7 +1638,7 @@ fn cut_owned(parts: &[String]) -> String {
 
 fn or_empty(v: &Value) -> String {
     if truthy(v) {
-        py::py_str(v)
+        crate::text::str_of(v)
     } else {
         String::new()
     }
@@ -1675,7 +1665,7 @@ fn merged(got: Value, named: &Value) -> Value {
 /// A host's subscriptions (its hello's info; got: its accounts list's answer), each with the models it runs.
 fn subscriptions_of(info: &Value, got: &Value) -> R<Value> {
     if truthy(&got["error"]) {
-        return Err(Error::value(py::py_str(&got["error"])));
+        return Err(Error::value(crate::text::str_of(&got["error"])));
     }
     let providers = ["claude", "codex", "antigravity"];
     let other: Vec<Value> = info["providers"]
@@ -1815,7 +1805,7 @@ pub(crate) fn content(got: Value) -> Value {
     let images = got.as_object_mut().and_then(|m| m.shift_remove(IMAGES));
     let text = match &got {
         Value::String(s) => s.clone(),
-        other => py::dumps_indented(other),
+        other => crate::text::json_pretty(other),
     };
     let mut content = vec![json!({"type": "text", "text": text})];
     for p in images
@@ -1825,7 +1815,7 @@ pub(crate) fn content(got: Value) -> Value {
         .flatten()
     {
         let mime = if truthy(&p["mime"]) {
-            py::py_str(&p["mime"])
+            crate::text::str_of(&p["mime"])
         } else {
             "image/png".into()
         };

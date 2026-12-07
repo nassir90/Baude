@@ -2264,9 +2264,7 @@ impl Telemetry {
                 got.2 = got.2.max(seconds);
             }
             // (at most COUNTS_MAX names a minute: op names come from the peer)
-            None if room => {
-                counts.counts.push((key, (1, seconds, seconds)))
-            }
+            None if room => counts.counts.push((key, (1, seconds, seconds))),
             None => {}
         }
     }
@@ -2562,8 +2560,7 @@ impl Telemetry {
             }
             if let Err(e) = self.write("metrics", vec![self.sample(with_procs)]) {
                 eprintln!(
-                    "baude-server: telemetry: {}: {}",
-                    crate::state::os_error_name(&e),
+                    "baude-server: telemetry: {}",
                     crate::state::os_text(&e, None)
                 );
             }
@@ -2723,27 +2720,13 @@ impl Telemetry {
     }
 }
 
-/// json.dumps(value, separators=(",", ":")) as bytes.
 fn compact(value: &Value) -> Vec<u8> {
-    baude_wire::py::write(
-        value,
-        baude_wire::py::Style {
-            compact: true,
-            ascii: true,
-            ..Default::default()
-        },
-    )
-    .into_bytes()
+    serde_json::to_vec(value).unwrap_or_default()
 }
 
 /// os.makedirs(path, mode=0o700, exist_ok=True)
 fn mkdirs(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .map_err(|e| crate::state::os_error(e, path))
+    crate::platform::mkdir_mode(path, true, 0o700).map_err(|e| crate::state::os_error(e, path))
 }
 
 #[cfg(test)]

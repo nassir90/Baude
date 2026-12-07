@@ -6,9 +6,12 @@
 
 use std::{
     fs,
-    io::{Read, Write},
-    os::unix::{fs::MetadataExt, net::UnixStream},
     path::{Path, PathBuf},
+};
+#[cfg(unix)]
+use std::{
+    io::{Read, Write},
+    os::unix::net::UnixStream,
     time::Duration,
 };
 
@@ -94,7 +97,7 @@ fn shared(notebook: &Value) -> Value {
         .as_object()
         .into_iter()
         .flatten()
-        .map(|(k, v)| (k.clone(), json!(baude_wire::py::py_str(v))))
+        .map(|(k, v)| (k.clone(), json!(crate::text::str_of(v))))
         .collect();
     let name = if truthy(&notebook["name"]) {
         notebook["name"].clone()
@@ -106,13 +109,7 @@ fn shared(notebook: &Value) -> Value {
 
 /// A notebook as shared, in a few characters.
 pub(crate) fn digest(book: &Value) -> String {
-    let text = baude_wire::py::write(
-        book,
-        baude_wire::py::Style {
-            sort_keys: true,
-            ..Default::default()
-        },
-    );
+    let text = crate::text::json_spaced_sorted(book); // (as Python Record hashes it: digests are compared)
     let mut sha = sha1_smol::Sha1::new();
     sha.update(text.as_bytes());
     sha.digest().to_string()[..16].to_owned()
@@ -146,13 +143,7 @@ fn books(saved: &Value) -> Vec<Value> {
 /// records.json as written last (when, how big); "" with none.
 fn file_key() -> String {
     fs::metadata(records_dir().join("records.json"))
-        .map(|st| {
-            format!(
-                "{}:{}",
-                st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128,
-                st.len()
-            )
-        })
+        .map(|st| format!("{}:{}", crate::platform::mtime_ns(&st), st.len()))
         .unwrap_or_default()
 }
 
@@ -170,13 +161,7 @@ fn stamp() -> String {
 /// edits.json as written last, in a word.
 fn edits_stamp() -> String {
     fs::metadata(records_dir().join("edits.json"))
-        .map(|st| {
-            format!(
-                "{}:{}",
-                st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128,
-                st.len()
-            )
-        })
+        .map(|st| format!("{}:{}", crate::platform::mtime_ns(&st), st.len()))
         .unwrap_or_default()
 }
 
@@ -230,7 +215,7 @@ fn listing(have: &Value) -> Value {
         .filter(|b| have.get(s(&b["id"])) != Some(&json!(digest(b))))
         .cloned()
         .collect();
-    if baude_wire::py::dumps(&json!(sent)).len() > LIMIT {
+    if serde_json::to_string(&sent).unwrap_or_default().len() > LIMIT {
         return json!({"notebooks": [], "error": say("host_errors.notebooks_too_big", &[])});
     }
     let ids: Vec<Value> = books.iter().map(|b| b["id"].clone()).collect();
@@ -279,10 +264,35 @@ pub(crate) fn merge3(base: &str, mine: &str, theirs: &str) -> String {
 type Hunk = (usize, usize, Vec<String>, u8);
 
 fn hunks(a: &[String], b: &[String], side: u8) -> Vec<Hunk> {
-    crate::difflib::opcodes(a, b)
+    similar::capture_diff_slices(similar::Algorithm::Myers, a, b)
         .into_iter()
-        .filter(|op| op.0 != "equal")
-        .map(|(_, i1, i2, j1, j2)| (i1, i2, b[j1..j2].to_vec(), side))
+        .filter_map(|op| match op {
+            similar::DiffOp::Equal { .. } => None,
+            similar::DiffOp::Delete {
+                old_index, old_len, ..
+            } => Some((old_index, old_index + old_len, Vec::new(), side)),
+            similar::DiffOp::Insert {
+                old_index,
+                new_index,
+                new_len,
+            } => Some((
+                old_index,
+                old_index,
+                b[new_index..new_index + new_len].to_vec(),
+                side,
+            )),
+            similar::DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } => Some((
+                old_index,
+                old_index + old_len,
+                b[new_index..new_index + new_len].to_vec(),
+                side,
+            )),
+        })
         .collect()
 }
 
@@ -433,7 +443,7 @@ fn apply(notebooks: &mut Vec<Value>, changes: &[Value]) -> Vec<Value> {
                 };
                 notebooks.insert(
                     0,
-                    json!({"id": c["id"], "name": name, "created": baude_wire::py::float(now()),
+                    json!({"id": c["id"], "name": name, "created": serde_json::Value::from(now()),
                                            "pages": {}, "folders": [], "messages": []}),
                 );
                 0
@@ -475,15 +485,28 @@ fn apply(notebooks: &mut Vec<Value>, changes: &[Value]) -> Vec<Value> {
 }
 
 /// The changes handed to the Record running here: Some(whether it took them), None if none's running.
+#[cfg(unix)]
 fn hand_over(changes: &Value) -> Option<bool> {
     let mut c = UnixStream::connect(data_dir().join("record.sock")).ok()?;
     let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = c.set_write_timeout(Some(Duration::from_secs(5)));
-    c.write_all(format!("{}\n", baude_wire::py::dumps(&json!({"notes": changes}))).as_bytes())
-        .ok()?;
+    c.write_all(
+        format!(
+            "{}\n",
+            serde_json::to_string(&json!({"notes": changes})).unwrap_or_default()
+        )
+        .as_bytes(),
+    )
+    .ok()?;
     let mut said = [0u8; 64];
     let n = c.read(&mut said).ok()?;
-    Some(baude_wire::py::strip(&String::from_utf8_lossy(&said[..n])) == "notes")
+    Some(str::trim(&String::from_utf8_lossy(&said[..n])) == "notes")
+}
+
+#[cfg(not(unix))]
+fn hand_over(_changes: &Value) -> Option<bool> {
+    // Record's live handover socket (record.sock) isn't on Windows yet: write records.json directly.
+    None
 }
 
 /// records.json copied to backups/records-<time>.json first, as Record's Store does.
@@ -522,17 +545,15 @@ fn backup(path: &Path) {
 
 /// time.strftime("%Y%m%d-%H%M%S"), in local time.
 fn local_time() -> String {
-    let now = now() as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&now, &mut tm) };
+    let z = crate::platform::local_zoned(now() as i64);
     format!(
         "{:04}{:02}{:02}-{:02}{:02}{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec
+        z.year(),
+        z.month(),
+        z.day(),
+        z.hour(),
+        z.minute(),
+        z.second()
     )
 }
 
@@ -605,7 +626,7 @@ fn edits_read(saved: &Value) -> Result<Vec<Value>, String> {
 }
 
 fn edits_write(edits: &[Value]) -> std::io::Result<()> {
-    let text = baude_wire::py::dumps_with(&json!({"edits": edits}), false, Some(1));
+    let text = serde_json::to_string_pretty(&json!({"edits": edits})).unwrap_or_default();
     crate::atomic::write(
         &edits_path(),
         text.as_bytes(),

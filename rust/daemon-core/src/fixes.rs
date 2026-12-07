@@ -169,10 +169,7 @@ fn gh(args: &[&str], body: Option<&str>, timeout: u64, feature: &str) -> (bool, 
     } else {
         &out.stderr
     };
-    (
-        ok,
-        baude_wire::py::strip(&String::from_utf8_lossy(said)).to_owned(),
-    )
+    (ok, str::trim(&String::from_utf8_lossy(said)).to_owned())
 }
 
 /// The child's output, or the error Python's subprocess.run gives once its timeout's past (the child killed).
@@ -308,7 +305,7 @@ fn key_of(repo: &str, number: &Value, code: &str) -> Value {
         json!(format!(
             "{}-{}",
             repo.split_once('/').map_or(repo, |(_, n)| n),
-            baude_wire::py::py_str(number)
+            crate::text::str_of(number)
         ))
     }
 }
@@ -326,7 +323,7 @@ fn is_key(text: &str) -> bool {
 }
 
 fn parse_key(value: &Value) -> Result<Value, String> {
-    let text = baude_wire::py::py_str(value);
+    let text = crate::text::str_of(value);
     if !is_key(&text) {
         return Err(format!("not a fix: {text}"));
     }
@@ -344,7 +341,7 @@ fn fix_key(item: &Value) -> Value {
 }
 
 fn fix_dir(key: &Value) -> PathBuf {
-    fixes_home().join(baude_wire::py::py_str(key))
+    fixes_home().join(crate::text::str_of(key))
 }
 
 fn machine() -> String {
@@ -416,7 +413,7 @@ fn parse_mark(body: &str) -> Option<Value> {
                 }
             };
             let label = if truthy(&s["label"]) {
-                baude_wire::py::py_str(&s["label"])
+                crate::text::str_of(&s["label"])
             } else {
                 String::new()
             };
@@ -445,27 +442,27 @@ fn shot_path_ok(path: &Value) -> bool {
 
 fn comment_text(body: &str) -> String {
     let Some(start) = body.find("<!-- baude-fix {") else {
-        return baude_wire::py::strip(body).to_owned();
+        return str::trim(body).to_owned();
     };
     let end = body[start..]
         .find(" -->")
         .map_or(body.len(), |e| start + e + 4);
     let rest = format!("{}{}", &body[..start], &body[end..]);
     let rest = rest.split(TEXT_END).next().unwrap_or_default();
-    let rest = baude_wire::py::strip(rest);
+    let rest = str::trim(rest);
     let rest = if rest.starts_with("### ") {
         rest.split_once('\n').map_or("", |(_, r)| r)
     } else {
         rest
     };
-    baude_wire::py::strip(rest).to_owned()
+    str::trim(rest).to_owned()
 }
 
 fn round_body(repo: &str, state: &str, round: i64, machine: &str) -> String {
     let mark = json!({"state": state, "round": round, "machine": machine});
     let line = format!(
         "<!-- baude-fix {} -->",
-        baude_wire::py::dumps_unicode(&mark).replace("--", "-\\u002d")
+        crate::text::json_str(&mark).replace("--", "-\\u002d")
     );
     let heading = HEADINGS
         .iter()
@@ -474,7 +471,7 @@ fn round_body(repo: &str, state: &str, round: i64, machine: &str) -> String {
     let _ = repo;
     format!(
         "{line}\n### {}\n\n\n\n{TEXT_END}",
-        baude_wire::py::capitalize(heading)
+        crate::text::capitalize(heading)
     )
     .trim()
     .to_owned()
@@ -482,7 +479,7 @@ fn round_body(repo: &str, state: &str, round: i64, machine: &str) -> String {
 }
 
 fn pr_of(key: &Value, prs: &[Value]) -> Option<Value> {
-    let branch = format!("fix/{}", baude_wire::py::py_str(key));
+    let branch = format!("fix/{}", crate::text::str_of(key));
     let rank = |p: &Value| match p["state"].as_str() {
         Some("OPEN") => 2,
         Some("MERGED") => 1,
@@ -547,7 +544,7 @@ fn item_of(issue: &Value, prs: &[Value], key: Value, location: &str) -> Value {
             .as_str()
             .is_some_and(|a| TRUSTED.contains(&a));
         let body = c["body"].as_str().unwrap_or_default();
-        thread.push(json!({"author": text(&c["author"]["login"]).unwrap_or_default(), "at": baude_wire::py::float(epoch(&c["createdAt"])),
+        thread.push(json!({"author": text(&c["author"]["login"]).unwrap_or_default(), "at": serde_json::Value::from(epoch(&c["createdAt"])),
                            "text": comment_text(body), "mark": if trusted { parse_mark(body) } else { None },
                            "trusted": trusted}));
     }
@@ -576,7 +573,7 @@ fn item_of(issue: &Value, prs: &[Value], key: Value, location: &str) -> Value {
     let working = if let Some(last) = going.last() {
         json!({"machine": text(&last.0).unwrap_or_default(), "round": last.1, "at": last.2["at"]})
     } else if here {
-        json!({"machine": me, "round": rounds + 1, "at": baude_wire::py::float(at_now)})
+        json!({"machine": me, "round": rounds + 1, "at": serde_json::Value::from(at_now)})
     } else {
         Value::Null
     };
@@ -585,9 +582,9 @@ fn item_of(issue: &Value, prs: &[Value], key: Value, location: &str) -> Value {
     let error_now = read_state(&key)["error"].clone();
     json!({"number": issue["number"], "key": key, "issue_location": location,
            "title": text(&issue["title"]).unwrap_or_default(),
-           "body": baude_wire::py::strip(issue["body"].as_str().unwrap_or_default()),
+           "body": str::trim(issue["body"].as_str().unwrap_or_default()),
            "author": text(&issue["author"]["login"]).unwrap_or_default(), "url": text(&issue["url"]).unwrap_or_default(),
-           "created": baude_wire::py::float(epoch(&issue["createdAt"])), "updated": baude_wire::py::float(epoch(&issue["updatedAt"])),
+           "created": serde_json::Value::from(epoch(&issue["createdAt"])), "updated": serde_json::Value::from(epoch(&issue["updatedAt"])),
            "status": status, "thread": thread, "rounds": rounds, "working": working, "here": here, "error": error_now,
            "pr": pr.map(|p| json!({"number": p["number"], "url": text(&p["url"]).unwrap_or_default(),
                                    "state": text(&p["state"]).unwrap_or_default(), "head": text(&p["headRefName"]).unwrap_or_default(),
@@ -687,7 +684,7 @@ fn load(w: &Where, target: &str) -> Result<Value, String> {
 fn save_list(repo: &str, data: &Value) {
     let mut kept = data.clone();
     kept["repo"] = json!(repo);
-    kept["read"] = baude_wire::py::float(now());
+    kept["read"] = serde_json::Value::from(now());
     let _ = fs::create_dir_all(fixes_home());
     let _ = crate::atomic::write_json(
         &fixes_home().join("issues.json"),
@@ -725,7 +722,7 @@ fn start_fix(w: &Where, key: &Value, reply_text: Option<&str>) -> Result<(), Str
     command
         .arg(w.here.join("fixes.py"))
         .arg("fix")
-        .arg(baude_wire::py::py_str(key))
+        .arg(crate::text::str_of(key))
         .current_dir(&w.here)
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
@@ -733,7 +730,7 @@ fn start_fix(w: &Where, key: &Value, reply_text: Option<&str>) -> Result<(), Str
     if let Some(text) = reply_text {
         command.arg(format!("--reply={text}"));
     }
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    crate::platform::detach_std(&mut command);
     let child = command.spawn().map_err(|e| e.to_string())?;
     write_state(key, json!({"pid": child.id(), "error": null}))?;
     std::thread::spawn(move || {
@@ -747,7 +744,7 @@ fn stop(key: &Value) {
     if let Some(pid) = read_state(key)["pid"].as_i64().filter(|p| *p != 0)
         && running_here(key)
     {
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        crate::platform::terminate_pid(pid as u32);
     }
 }
 
@@ -833,7 +830,7 @@ fn fixes_do(w: &Where, what: &str, msg: &Value) -> Result<Value, String> {
     ) {
         return Err(format!(
             "fixes doesn't take {}",
-            baude_wire::py::repr(&msg["what"])
+            crate::text::json_str(&msg["what"])
         ));
     }
     let item = &msg["item"];
@@ -850,12 +847,12 @@ fn fixes_do(w: &Where, what: &str, msg: &Value) -> Result<Value, String> {
     item["key"] = parse_key(&fix_key(&item))?;
     let key = fix_key(&item);
     let code = code_repo(&w.root).unwrap_or_else(|| found.clone());
-    let number = baude_wire::py::py_str(&item["number"]);
+    let number = crate::text::str_of(&item["number"]);
     let location = location_of(&item, &found);
     match what {
         "merge" => {
             let pr = &item["pr"];
-            let pr_n = baude_wire::py::py_str(&pr["number"]);
+            let pr_n = crate::text::str_of(&pr["number"]);
             let mut args = vec![
                 "pr",
                 "merge",
@@ -890,7 +887,7 @@ fn fixes_do(w: &Where, what: &str, msg: &Value) -> Result<Value, String> {
             }
         }
         "discard" => {
-            let pr_n = baude_wire::py::py_str(&item["pr"]["number"]);
+            let pr_n = crate::text::str_of(&item["pr"]["number"]);
             must_gh(
                 &[
                     "pr",
@@ -928,7 +925,7 @@ fn fixes_do(w: &Where, what: &str, msg: &Value) -> Result<Value, String> {
         "reply" => {
             let Some(said) = msg["text"]
                 .as_str()
-                .map(baude_wire::py::strip)
+                .map(str::trim)
                 .filter(|t| !t.is_empty())
             else {
                 return Err("reply needs its text".into());
@@ -1063,14 +1060,14 @@ fn feedback_run(w: &Where, dir: &Path, me_name: &str, msg: &Value) -> (&'static 
     let (Some(said), Some(note)) = (
         msg["text"]
             .as_str()
-            .filter(|t| !baude_wire::py::strip(t).is_empty() || !caps.is_empty()),
+            .filter(|t| !str::trim(t).is_empty() || !caps.is_empty()),
         note,
     ) else {
         return fail("feedback needs its text and its note's id".into());
     };
-    let first = baude_wire::py::splitlines(said)
+    let first = crate::text::splitlines(said)
         .into_iter()
-        .map(|l| baude_wire::py::strip(baude_wire::py::strip(l).trim_start_matches('#')).to_owned())
+        .map(|l| str::trim(str::trim(l).trim_start_matches('#')).to_owned())
         .find(|t| !t.is_empty())
         .unwrap_or_else(|| "Feedback".into());
     let title = if first.chars().count() <= 90 {
@@ -1154,7 +1151,7 @@ fn file(
     let mut lines = vec![
         format!("# Feedback {}", local_time("%Y-%m-%d %H:%M")),
         String::new(),
-        baude_wire::py::strip(said).to_owned(),
+        str::trim(said).to_owned(),
         String::new(),
     ];
     let context_lines: Vec<String> = context
@@ -1202,7 +1199,7 @@ fn file(
         upload_note_pictures(&w.root, &folder, repo, &format!("baude-note-{note}"))
     };
     let mut body: String = {
-        let t = baude_wire::py::strip(said);
+        let t = str::trim(said);
         if t.is_empty() {
             "(no text)".to_owned()
         } else {
@@ -1321,7 +1318,7 @@ fn file(
     );
     eprintln!(
         "feedback {note} filed on {repo}: {}",
-        baude_wire::py::py_str(&entry["url"])
+        crate::text::str_of(&entry["url"])
     );
     (
         "feedback_filed",
@@ -1373,7 +1370,7 @@ fn upload_note_pictures(
     }
     for (n, name, data) in pics {
         let path = format!("{mark}/{name}");
-        let body = baude_wire::py::dumps(&json!({"message": format!("{mark}: {name}"),
+        let body = crate::text::json_str(&json!({"message": format!("{mark}: {name}"),
             "content": base64::engine::general_purpose::STANDARD.encode(data), "branch": NOTE_PICTURES_BRANCH}));
         let (ok, out) = gh(
             &[
@@ -1419,7 +1416,7 @@ fn note_pictures_branch(repo: &str) -> bool {
         let readme = base64::engine::general_purpose::STANDARD.encode(
             b"Pictures of notes filed by Baude's Send Feedback, on the feedback-shots branch.\n",
         );
-        let body = baude_wire::py::dumps(
+        let body = crate::text::json_str(
             &json!({"message": "Pictures of Send Feedback's notes", "content": readme}),
         );
         gh(
@@ -1460,15 +1457,13 @@ fn note_pictures_branch(repo: &str) -> bool {
 
 /// time.strftime(format) in local time, for the two formats used here.
 fn local_time(format: &str) -> String {
-    let t = now() as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
+    let z = crate::platform::local_zoned(now() as i64);
     format
-        .replace("%Y", &format!("{:04}", tm.tm_year + 1900))
-        .replace("%m", &format!("{:02}", tm.tm_mon + 1))
-        .replace("%d", &format!("{:02}", tm.tm_mday))
-        .replace("%H", &format!("{:02}", tm.tm_hour))
-        .replace("%M", &format!("{:02}", tm.tm_min))
+        .replace("%Y", &format!("{:04}", z.year()))
+        .replace("%m", &format!("{:02}", z.month()))
+        .replace("%d", &format!("{:02}", z.day()))
+        .replace("%H", &format!("{:02}", z.hour()))
+        .replace("%M", &format!("{:02}", z.minute()))
 }
 
 /// feedback: a head's note filed by this host's gh, on a thread of its own.

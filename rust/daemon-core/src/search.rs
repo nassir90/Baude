@@ -64,7 +64,7 @@ fn search(path: &PathBuf, pattern: &regex::Regex, limit: usize, since: Option<f6
                 else {
                     continue;
                 };
-                if baude_wire::py::strip(&text).is_empty() {
+                if str::trim(&text).is_empty() {
                     continue;
                 }
                 if since

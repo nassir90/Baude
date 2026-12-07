@@ -7,7 +7,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use baude_wire::py;
 use serde_json::{Value, json};
 
 use super::{
@@ -41,13 +40,13 @@ fn content(result: Value) -> Vec<Value> {
         .as_object_mut()
         .and_then(|m| m.shift_remove("screen"));
     let mut out = vec![
-        json!({"type": "text", "text": py::write(&result, py::Style { indent: Some(1), ..Default::default() })}),
+        json!({"type": "text", "text": serde_json::to_string_pretty(&result).unwrap_or_default()}),
     ];
     if let Some(screen) = screen {
         let s = if screen.is_null() {
             "None".to_owned()
         } else {
-            py::py_str(&screen)
+            crate::text::str_of(&screen)
         };
         out.push(
             json!({"type": "text", "text": if s.chars().count() > 60000 { cut(&[&s]) } else { s }}),
@@ -103,7 +102,7 @@ pub(crate) fn serve(me: Option<String>, socket: Option<PathBuf>) {
                     } else {
                         json!("Bot")
                     };
-                    *kept = Some(py::py_str(&n));
+                    *kept = Some(crate::text::str_of(&n));
                 }
                 kept.clone().unwrap_or_else(|| "Bot".into())
             };

@@ -6,7 +6,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
@@ -56,45 +55,10 @@ fn text_at(path: &Path) -> Result<Option<String>, Said> {
     match fs::read(path) {
         Ok(bytes) => String::from_utf8(bytes)
             .map(Some)
-            .map_err(|e| undecoded(&e)),
+            .map_err(|e| e.to_string()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(os(&e, path)),
     }
-}
-
-/// What Python's generic handler answers for one of these raised (memory on a chat lets them through to it, as
-/// `{type}: {text}`): its OSError subclass by errno, UnicodeDecodeError, ValueError for the docs' own refusals, and
-/// OSError for git's failures (version_docs raises its stderr as one).
-pub(crate) fn raised(said: &str) -> String {
-    const VALUE_ERRORS: &[&str] = &[
-        "Bot docs cannot be a link",
-        "invalid Bot doc path",
-        "Bot doc path leaves docs",
-        "Bot doc cannot be a link",
-        "Bot doc text must be at most 1 MiB",
-    ];
-    let kind = if let Some(code) = said
-        .strip_prefix("[Errno ")
-        .and_then(|r| r.split(']').next()?.parse::<i32>().ok())
-    {
-        crate::state::os_error_name(&io::Error::from_raw_os_error(code))
-    } else if said.starts_with("'utf-8' codec can't decode") {
-        "UnicodeDecodeError"
-    } else if VALUE_ERRORS.contains(&said)
-        || said == crate::wording::say("host_errors.not_a_bot", &[])
-    {
-        "ValueError"
-    } else {
-        "OSError"
-    };
-    format!("{kind}: {said}")
-}
-
-/// What Python's UnicodeDecodeError says of a page that isn't UTF-8.
-fn undecoded(e: &std::string::FromUtf8Error) -> Said {
-    let at = e.utf8_error().valid_up_to();
-    let byte = e.as_bytes().get(at).copied().unwrap_or_default();
-    format!("'utf-8' codec can't decode byte 0x{byte:02x} in position {at}: invalid start byte")
 }
 
 fn is_link(path: &Path) -> bool {
@@ -151,7 +115,7 @@ fn fold_memory(old: &Path, home: &Path) -> Result<bool, Said> {
     }
     let text = text_at(old)?.unwrap_or_default();
     let kept = text_at(home)?.unwrap_or_default();
-    let (t, k) = (baude_wire::py::strip(&text), baude_wire::py::strip(&kept));
+    let (t, k) = (str::trim(&text), str::trim(&kept));
     if !k.is_empty() && !t.is_empty() && k != t {
         write(
             home,
@@ -181,7 +145,7 @@ fn fold_memory(old: &Path, home: &Path) -> Result<bool, Said> {
 }
 
 fn save_seen(snapshot: &Path, seen: &Map<String, Value>) -> Result<(), Said> {
-    let text = baude_wire::py::dumps_unicode(&Value::Object(seen.clone()));
+    let text = crate::text::json_str(&Value::Object(seen.clone()));
     write(snapshot, &text, Some(0o600))
 }
 
@@ -217,7 +181,7 @@ fn stamp(folder: &Path) -> Option<Vec<String>> {
             "{}\0\0{}\0{}",
             root.display(),
             st.len(),
-            st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128
+            crate::platform::mtime_ns(&st)
         ));
         let mut dirs = Vec::new();
         let mut files = Vec::new();
@@ -236,7 +200,7 @@ fn stamp(folder: &Path) -> Option<Vec<String>> {
                 "{}\0{}\0{}",
                 f.display(),
                 st.len(),
-                st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128
+                crate::platform::mtime_ns(&st)
             ));
         }
         dirs.sort();
@@ -449,7 +413,7 @@ impl Review {
         for (name, text) in &review.seen {
             if !review.current.contains_key(name) && !review.skipped.contains(name) {
                 old_paths
-                    .entry(baude_wire::py::py_str(text))
+                    .entry(crate::text::str_of(text))
                     .or_default()
                     .push(name.clone());
             }
@@ -479,7 +443,7 @@ impl Review {
     }
 
     fn seen_of(&self, name: &str) -> Option<String> {
-        self.seen.get(name).map(baude_wire::py::py_str)
+        self.seen.get(name).map(crate::text::str_of)
     }
 
     fn changes(&self) -> Result<Value, Said> {
@@ -534,7 +498,7 @@ impl Review {
         } else {
             Value::Null
         };
-        let encoded = baude_wire::py::dumps(&json!([
+        let encoded = crate::text::json_str(&json!([
             name,
             text,
             seen,
@@ -652,16 +616,16 @@ pub(crate) fn bot_docs(dir: &Path, meta: &Value, msg: &Value) -> Result<Value, S
     }
     version(&folder)?;
     let text = match fs::read(&path) {
-        Ok(bytes) => String::from_utf8(bytes).map_err(|e| undecoded(&e))?,
+        Ok(bytes) => String::from_utf8(bytes).map_err(|e| e.to_string())?,
         Err(e) => return Err(os(&e, &path)),
     };
     Ok(json!({"path": name, "text": text}))
 }
 
 fn mtime(path: &Path) -> Value {
-    fs::metadata(path).ok().map_or(Value::Null, |st| {
-        json!(st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128)
-    })
+    fs::metadata(path)
+        .ok()
+        .map_or(Value::Null, |st| json!(crate::platform::mtime_ns(&st)))
 }
 
 /// A Bot's memory as it is: {text, seen, mtime, path}; seen made as the memory is if there's none.
@@ -697,9 +661,9 @@ pub(crate) fn memory(dir: &Path, meta: &Value, msg: &Value) -> Result<(Value, Op
                 Some(say("host_errors.memory_changed", &[])),
             ));
         }
-        write(&path, &baude_wire::py::py_str(&msg["text"]), None)?;
+        write(&path, &crate::text::str_of(&msg["text"]), None)?;
         if !msg["seen"].is_null() {
-            write(&seen_path, &baude_wire::py::py_str(&msg["seen"]), None)?;
+            write(&seen_path, &crate::text::str_of(&msg["seen"]), None)?;
         }
     }
     version(&folder)?;

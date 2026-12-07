@@ -7,7 +7,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use baude_wire::{constants, request::repr};
+use baude_wire::constants;
 use serde_json::{Value, json};
 
 use crate::{
@@ -48,11 +48,8 @@ fn invalid(message: impl Into<String>) -> Failure {
 
 fn failure(msg: &Value, issue: Failure) -> Value {
     match issue {
-        Failure::Value(detail) => error(msg, format!("ValueError: {detail}")),
-        Failure::Io(issue) => error(
-            msg,
-            format!("{}: {}", os_error_name(&issue), os_text(&issue, None)),
-        ),
+        Failure::Value(detail) => error(msg, detail),
+        Failure::Io(issue) => error(msg, os_text(&issue, None)),
         Failure::Reply(value) => value,
         Failure::Gone(gone) => crate::worktree::refused(msg, &gone),
     }
@@ -120,7 +117,7 @@ pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Valu
             msg,
             "unsupported_operation",
             "unsupported operation",
-            format!("no op {} here", repr(&msg["op"])),
+            format!("no op {} here", crate::text::json_str(&msg["op"])),
         ));
     }
     let Some(sid) = id(&msg["session"]) else {
@@ -155,7 +152,7 @@ fn display(value: &Value) -> String {
     value
         .as_str()
         .map(str::to_owned)
-        .unwrap_or_else(|| repr(value))
+        .unwrap_or_else(|| crate::text::json_str(value))
 }
 
 /// The program a model runs on, as Python's models.model_program has it (without its MLX folder scan).
@@ -308,7 +305,7 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
         let Some(sid) = id(&msg["adopt"]) else {
             return Err(invalid(format!(
                 "not a session's id: {}",
-                repr(&msg["adopt"])
+                crate::text::json_str(&msg["adopt"])
             )));
         };
         if let Some(session) = server.sessions.get(sid)
@@ -596,10 +593,8 @@ pub(crate) fn keyed_session(sid: &str, fields: Value) -> Value {
     Value::Object(out)
 }
 
-/// memory's answer for a Bot (or the Shared notebook: meta its owner's): its memory, or why it was refused. raised: a
-/// failure said as Python's generic handler says what a chat's memory raised ({type}: {text}); else as the Shared
-/// notebook's catches it (its text).
-pub(crate) fn memory_reply(dir: &Path, msg: &Value, meta: &Value, raised: bool) -> Value {
+/// memory's answer for a Bot (or the Shared notebook: meta its owner's): its memory, or why it was refused.
+pub(crate) fn memory_reply(dir: &Path, msg: &Value, meta: &Value) -> Value {
     let sid = meta["id"].as_str().unwrap_or_default();
     match crate::docs::memory(dir, meta, msg) {
         Ok((fields, None)) => reply(msg, "memory", keyed_session(sid, fields)),
@@ -610,7 +605,6 @@ pub(crate) fn memory_reply(dir: &Path, msg: &Value, meta: &Value, raised: bool) 
             out.extend(fields.as_object().cloned().unwrap_or_default());
             reply(msg, "error", Value::Object(out))
         }
-        Err(issue) if raised => error(msg, crate::docs::raised(&issue)),
         Err(issue) => error(msg, issue),
     }
 }
@@ -1070,7 +1064,7 @@ fn session_request(
                 return Ok(docs_off_lock(
                     server,
                     conn,
-                    move || memory_reply(&dir, &request, &meta, true),
+                    move || memory_reply(&dir, &request, &meta),
                     // Its docs changed: info's notes key with them.
                     move |server, _| server.info_dirty |= written,
                 ));
@@ -1173,7 +1167,7 @@ fn session_request(
             msg,
             "unsupported_operation",
             "unsupported operation",
-            format!("no op {} here", repr(&msg["op"])),
+            format!("no op {} here", crate::text::json_str(&msg["op"])),
         ),
     };
     if changed {
@@ -1342,7 +1336,13 @@ fn read_file(server: &Server, conn: u64, msg: &Value) -> Option<Value> {
         }
         let read = || -> io::Result<Value> {
             if resolved.is_dir() {
+                #[cfg(unix)]
                 return Err(io::Error::from_raw_os_error(libc::EISDIR));
+                #[cfg(not(unix))]
+                return Err(io::Error::new(
+                    io::ErrorKind::IsADirectory,
+                    "Is a directory",
+                ));
             }
             let mut file = File::open(&resolved)?;
             let size = file.metadata()?.len();
@@ -2582,11 +2582,11 @@ fn peek(peeks: &BTreeMap<String, Value>, browser: &Value, checkout: &Path, pytho
         )
     {
         let text = screen["screen"].as_str().unwrap_or_default();
-        let lines: Vec<String> = baude_wire::py::splitlines(text)
+        let lines: Vec<String> = crate::text::splitlines(text)
             .into_iter()
-            .filter(|l| !baude_wire::py::strip(l).is_empty())
+            .filter(|l| !str::trim(l).is_empty())
             .map(|l| {
-                l.trim_end_matches(baude_wire::py::is_space)
+                l.trim_end_matches(char::is_whitespace)
                     .chars()
                     .take(PEEK_COLS)
                     .collect()
@@ -2598,6 +2598,7 @@ fn peek(peeks: &BTreeMap<String, Value>, browser: &Value, checkout: &Path, pytho
 }
 
 /// The first frame an Emission sends a watcher ({jpeg, w, h}), waited for PEEK_WAIT at most.
+#[cfg(unix)]
 fn watch_frame(path: &Path) -> Option<Value> {
     use std::io::{BufRead, BufReader, Write};
     let end = Instant::now() + PEEK_WAIT;
@@ -2631,6 +2632,11 @@ fn watch_frame(path: &Path) -> Option<Value> {
             return Some(frame);
         }
     }
+    None
+}
+
+#[cfg(not(unix))]
+fn watch_frame(_path: &Path) -> Option<Value> {
     None
 }
 

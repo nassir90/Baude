@@ -7,7 +7,6 @@
 use std::{
     collections::HashMap,
     env, fs,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Condvar, LazyLock, Mutex},
@@ -21,11 +20,11 @@ use serde_json::Value;
 use super::py;
 use crate::{deps, procs, state::os_text};
 
-/// A failure as Python raises it: its type's name (KubeError for kubectl's, a RuntimeError; ValueError, TypeError…),
-/// str(e) (last), all kubectl wrote (said) and whether the context it ran in has gone from the kubeconfig (removed).
+/// A failure running or parsing kubectl/helm operations.
 #[derive(Clone, Debug)]
 pub(crate) struct KErr {
-    pub kind: &'static str,
+    pub caught: bool,
+    pub is_kube: bool,
     pub last: String,
     pub said: String,
     pub removed: bool,
@@ -35,49 +34,41 @@ impl KErr {
     pub(crate) fn kube(last: String, said: String, removed: bool) -> Self {
         let said = if said.is_empty() { last.clone() } else { said };
         KErr {
-            kind: "KubeError",
+            caught: true,
+            is_kube: true,
             last,
             said,
             removed,
         }
     }
-    pub(crate) fn of(kind: &'static str, text: impl Into<String>) -> Self {
+    pub(crate) fn expected(text: impl Into<String>) -> Self {
         let text = text.into();
         KErr {
-            kind,
+            caught: true,
+            is_kube: false,
             said: text.clone(),
             last: text,
             removed: false,
         }
     }
-    /// One that hostkube's `except (RuntimeError, ValueError, OSError)` catches.
+    pub(crate) fn uncaught(text: impl Into<String>) -> Self {
+        let text = text.into();
+        KErr {
+            caught: false,
+            is_kube: false,
+            said: text.clone(),
+            last: text,
+            removed: false,
+        }
+    }
+    /// Whether callers treat this as an expected runtime/input error.
     pub(crate) fn caught(&self) -> bool {
-        matches!(
-            self.kind,
-            "KubeError"
-                | "RuntimeError"
-                | "ValueError"
-                | "JSONDecodeError"
-                | "UnicodeDecodeError"
-                | "OSError"
-                | "FileNotFoundError"
-        )
+        self.caught
     }
 }
 
-/// json.loads(text), its failure a ValueError (JSONDecodeError) worded as Python's, near enough.
 pub(crate) fn loads(text: &str) -> Result<Value, KErr> {
-    serde_json::from_str(text).map_err(|e| {
-        KErr::of(
-            "JSONDecodeError",
-            format!(
-                "Expecting value: line {} column {} (char {})",
-                e.line(),
-                e.column(),
-                e.column().saturating_sub(1)
-            ),
-        )
-    })
+    serde_json::from_str(text).map_err(|e| KErr::expected(e.to_string()))
 }
 
 /// A kubeconfig context (kube_contexts' entry); a cluster no context names is one too (cluster_only).
@@ -147,9 +138,9 @@ fn stamp() -> Stamp {
         .map(|p| {
             let st = fs::metadata(&p).ok().map(|m| {
                 (
-                    m.ino(),
-                    m.size(),
-                    m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128,
+                    crate::platform::file_dev_ino(&m).1,
+                    m.len(),
+                    crate::platform::mtime_ns(&m),
                 )
             });
             (p, st)
@@ -761,7 +752,7 @@ pub(crate) fn kube_fault(tool: &str) -> Option<String> {
         "refused" => "The connection to the server 127.0.0.1:6443 was refused - did you specify the right host or port?".into(),
         "unreachable" => "Unable to connect to the server: dial tcp: lookup ABCDEF12.gr7.eu-west-1.eks.amazonaws.com: no such host".into(),
         "timeout" => "Unable to connect to the server: dial tcp 10.0.12.4:443: i/o timeout".into(),
-        other => format!("error: unknown BAUDE_KUBE_FAULT {}", procs::py_repr(other)),
+        other => format!("error: unknown BAUDE_KUBE_FAULT {other:?}"),
     })
 }
 
@@ -773,16 +764,11 @@ fn last_line(text: &str) -> String {
         .to_string()
 }
 
-/// An argv as Python's subprocess takes it: None in it is a TypeError.
 pub(crate) fn argv(args: &[Option<&str>]) -> Result<Vec<String>, KErr> {
     args.iter()
         .map(|a| {
-            a.map(str::to_owned).ok_or_else(|| {
-                KErr::of(
-                    "TypeError",
-                    "expected str, bytes or os.PathLike object, not NoneType",
-                )
-            })
+            a.map(str::to_owned)
+                .ok_or_else(|| KErr::uncaught("missing command argument"))
         })
         .collect()
 }
@@ -840,9 +826,7 @@ pub(crate) fn kube_run_opt(
             }
         };
         let code = p.returncode();
-        // (text=True: strict UTF-8, universal newlines; bytes that aren't UTF-8 a UnicodeDecodeError, a ValueError)
-        let decode =
-            |b: &[u8]| baude_wire::py::text(b).map_err(|e| KErr::of("UnicodeDecodeError", e));
+        let decode = |b: &[u8]| crate::text::decode_text(b).map_err(KErr::expected);
         let (out, err) = (decode(&p.stdout)?, decode(&p.stderr)?);
         let said = if code != 0 {
             py::strip(if err.is_empty() { &out } else { &err }).to_string()

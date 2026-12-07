@@ -91,15 +91,10 @@ fn schema(name: &str) -> Value {
            "inputSchema": {"type": "object", "properties": properties, "required": required}})
 }
 
-/// An OSError as Python says it: FileNotFoundError: [Errno 2] No such file or directory: '/x'.
 fn os(e: io::Error, path: Option<&Path>) -> Error {
-    Error {
-        kind: crate::state::os_error_name(&e),
-        text: crate::state::os_text(&e, path),
-    }
+    Error::os(crate::state::os_text(&e, path))
 }
 
-/// int(v or default), as Python takes a number or its digits.
 fn int_or(v: &Value, default: i64) -> Result<i64, Error> {
     if !crate::state::truthy(v) {
         return Ok(default);
@@ -110,16 +105,11 @@ fn int_or(v: &Value, default: i64) -> Result<i64, Error> {
             .or_else(|| n.as_f64().map(|f| f.trunc() as i64))
             .ok_or_else(|| Error::value("int too large")),
         Value::Bool(b) => Ok(*b as i64),
-        Value::String(s) => s.trim().parse().map_err(|_| {
-            Error::value(format!(
-                "invalid literal for int() with base 10: {}",
-                crate::procs::py_repr(s)
-            ))
-        }),
-        _ => Err(Error {
-            kind: "TypeError",
-            text: "int() argument must be a string, a bytes-like object or a real number".into(),
-        }),
+        Value::String(s) => s
+            .trim()
+            .parse()
+            .map_err(|_| Error::value(format!("invalid integer: {s:?}"))),
+        other => Err(Error::value(format!("expected an integer, got {other}"))),
     }
 }
 
@@ -182,53 +172,19 @@ fn expanduser(p: &str) -> String {
     p.to_owned()
 }
 
-/// fnmatch.translate's regex: * anything, ? one character, [seq] and [!seq], the rest as it is, the whole name.
-fn fnmatch(name: &str, pattern: &str) -> bool {
-    let chars: Vec<char> = pattern.chars().collect();
-    let (mut re, mut i) = (String::from("(?s)^"), 0);
-    while i < chars.len() {
-        let c = chars[i];
-        i += 1;
-        match c {
-            '*' => {
-                while i < chars.len() && chars[i] == '*' {
-                    i += 1;
-                }
-                re.push_str(".*");
-            }
-            '?' => re.push('.'),
-            '[' => {
-                let mut j = i;
-                if j < chars.len() && chars[j] == '!' {
-                    j += 1;
-                }
-                if j < chars.len() && chars[j] == ']' {
-                    j += 1;
-                }
-                while j < chars.len() && chars[j] != ']' {
-                    j += 1;
-                }
-                if j >= chars.len() {
-                    re.push_str("\\[");
-                } else {
-                    let mut stuff: String = chars[i..j].iter().collect();
-                    stuff = stuff.replace('\\', "\\\\");
-                    i = j + 1;
-                    if let Some(rest) = stuff.strip_prefix('!') {
-                        stuff = format!("^{rest}");
-                    } else if stuff.starts_with('^') {
-                        stuff = format!("\\{stuff}");
-                    }
-                    re.push('[');
-                    re.push_str(&stuff);
-                    re.push(']');
-                }
-            }
-            c => re.push_str(&regex::escape(&c.to_string())),
-        }
+/// Glob match on a name (*, ?, [seq], [!seq]); a pattern glob can't parse matches only literally.
+fn matches_glob(name: &str, pattern: &str) -> bool {
+    let options = glob::MatchOptions {
+        case_sensitive: true,
+        require_literal_separator: false,
+        require_literal_leading_dot: false,
+    };
+    // (fnmatch's: `*` matches anything, `/` too, so `**` is `*`; glob's crate only takes `**` as a whole part)
+    let mut pattern = pattern.to_owned();
+    while pattern.contains("**") {
+        pattern = pattern.replace("**", "*");
     }
-    re.push('$');
-    regex::Regex::new(&re).is_ok_and(|r| r.is_match(name))
+    glob::Pattern::new(&pattern).map_or(name == pattern, |p| p.matches_with(name, options))
 }
 
 /// Files under where (where itself if it's a file), as os.walk finds them: hidden folders, node_modules and
@@ -260,7 +216,7 @@ fn files(where_: &Path, glob: Option<&str>) -> Vec<PathBuf> {
             }
         }
         for n in names {
-            if glob.is_none_or(|g| fnmatch(&n, g)) {
+            if glob.is_none_or(|g| matches_glob(&n, g)) {
                 out.push(root.join(n));
             }
         }
@@ -336,10 +292,7 @@ impl Tools {
             str_or_empty(&a["new_string"]),
         );
         let bytes = fs::read(&path).map_err(|e| os(e, Some(&path)))?;
-        let text = String::from_utf8(bytes).map_err(|_| Error {
-            kind: "UnicodeDecodeError",
-            text: "'utf-8' codec can't decode the file".into(),
-        })?;
+        let text = String::from_utf8(bytes).map_err(|e| Error::value(e.to_string()))?;
         let text = universal(&text);
         let found = if old.is_empty() {
             0
@@ -424,10 +377,7 @@ impl Tools {
             }
             said.push_str(&err);
         }
-        use std::os::unix::process::ExitStatusExt;
-        let code = status
-            .code()
-            .unwrap_or_else(|| -status.signal().unwrap_or(0));
+        let code = crate::platform::exit_code(status).unwrap_or(0);
         Ok(cut(&said)
             + &if code != 0 {
                 format!("\n(exit status {code})")
@@ -471,10 +421,7 @@ impl Tools {
                 err
             });
         }
-        let re = regex::Regex::new(&pattern).map_err(|e| Error {
-            kind: "re.error",
-            text: e.to_string(),
-        })?;
+        let re = regex::Regex::new(&pattern).map_err(|e| Error::value(e.to_string()))?;
         let (mut out, mut size) = (Vec::new(), 0usize);
         for path in files(&where_, glob) {
             let Ok(bytes) = fs::read(&path) else { continue };
@@ -527,7 +474,7 @@ impl Tools {
             .into_iter()
             .filter(|p| {
                 let rel = pathdiff(p, &where_);
-                tops.iter().any(|t| fnmatch(&rel, t))
+                tops.iter().any(|t| matches_glob(&rel, t))
             })
             .map(|p| (mtime(&p), p))
             .collect();
@@ -573,4 +520,15 @@ pub(crate) fn serve(cwd: &str, only: Option<Vec<String>>) {
                 .map(|text| Some(json!({"content": [{"type": "text", "text": text}]})))
         }),
     );
+}
+
+#[cfg(test)]
+mod glob_tests {
+    #[test]
+    fn globs_match_as_fnmatch_does() {
+        assert!(super::matches_glob("src/main.rs", "**.rs"));
+        assert!(super::matches_glob("a/x/b", "a**b"));
+        assert!(super::matches_glob("src/lib.rs", "*.rs"));
+        assert!(!super::matches_glob("src/lib.py", "*.rs"));
+    }
 }

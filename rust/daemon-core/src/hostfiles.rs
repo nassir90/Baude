@@ -13,7 +13,6 @@ use std::{
     time::Duration,
 };
 
-use baude_wire::py;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
@@ -42,7 +41,7 @@ fn say(key: &str) -> String {
 /// Python's `str(x or "")`.
 fn or_empty(v: &Value) -> String {
     if truthy(v) {
-        py::py_str(v)
+        crate::text::str_of(v)
     } else {
         String::new()
     }
@@ -60,12 +59,11 @@ fn host_git(cwd: &str, args: &[&str], timeout: u64, limit: usize) -> Result<Stri
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| crate::state::os_text(&e, Some(Path::new("git"))))?;
-    let pid = child.id() as i32;
+    let pid = child.id();
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         if done_rx.recv_timeout(Duration::from_secs(timeout)).is_err() {
-            // SAFETY: kill(2) of our own child, not yet reaped (the waiter tells this thread first).
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+            crate::platform::kill_pid(pid);
         }
     });
     let mut stdout = child.stdout.take().expect("piped");
@@ -94,11 +92,11 @@ fn host_git(cwd: &str, args: &[&str], timeout: u64, limit: usize) -> Result<Stri
     let text = String::from_utf8_lossy(&out).into_owned();
     if code != Some(0) && !cut {
         let said = String::from_utf8_lossy(&err);
-        let said = py::strip(&said);
+        let said = str::trim(&said);
         return Err(if !said.is_empty() {
             said.to_owned()
-        } else if !py::strip(&text).is_empty() {
-            py::strip(&text).to_owned()
+        } else if !str::trim(&text).is_empty() {
+            str::trim(&text).to_owned()
         } else {
             say("host_errors.git_failed")
         });
@@ -152,7 +150,7 @@ pub(crate) fn list_dir(_host: &Host, msg: &Value) -> Answer {
             return Ok(json!({"path": path, "entries": [], "error": said}));
         }
     };
-    entries.sort_by_cached_key(|(name, p)| (!p.is_dir(), py::casefold(name)));
+    entries.sort_by_cached_key(|(name, p)| (!p.is_dir(), str::to_lowercase(name)));
     entries.truncate(DIR_LIMIT);
     let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
     let ignored: Vec<String> = crate::procs::run(
@@ -184,14 +182,14 @@ pub(crate) fn list_dir(_host: &Host, msg: &Value) -> Answer {
 }
 
 fn commits(text: &str) -> Vec<Value> {
-    py::splitlines(text)
+    crate::text::splitlines(text)
         .into_iter()
         .filter_map(|line| {
             let p: Vec<&str> = line.split('\x1f').collect();
             (p.len() == 7).then(|| {
-                json!({"sha": p[0], "parents": py::split(p[1]), "author": p[2], "email": p[3],
-                    "at": py::int(p[4]).unwrap_or(0),
-                    "refs": p[5].split(',').map(py::strip).filter(|r| !r.is_empty()).collect::<Vec<_>>(),
+                json!({"sha": p[0], "parents": crate::text::words(p[1]), "author": p[2], "email": p[3],
+                    "at": crate::text::parse_int(p[4]).unwrap_or(0),
+                    "refs": p[5].split(',').map(str::trim).filter(|r| !r.is_empty()).collect::<Vec<_>>(),
                     "subject": p[6]})
             })
         })
@@ -203,11 +201,14 @@ fn ahead(cwd: &str, a: &str, b: &str) -> Option<(i64, i64)> {
         cwd,
         &["rev-list", "--left-right", "--count", &format!("{a}...{b}")],
     )?;
-    let parts = py::split(&out);
+    let parts = crate::text::words(&out);
     if parts.len() != 2 {
         return None;
     }
-    Some((py::int(parts[0])?, py::int(parts[1])?))
+    Some((
+        crate::text::parse_int(parts[0])?,
+        crate::text::parse_int(parts[1])?,
+    ))
 }
 
 fn repo_re() -> &'static Regex {
@@ -232,7 +233,7 @@ fn pulls(host: &Host, msg: &Value) -> Answer {
     if repo.is_none() {
         repo = git_text(&cwd, &["rev-parse", "--show-toplevel"])
             .filter(|t| !t.is_empty())
-            .and_then(|top| gitread::github_repo(py::strip(&top)));
+            .and_then(|top| gitread::github_repo(str::trim(&top)));
     }
     let Some(repo) = repo else {
         return Ok(json!({"what": "pulls", "repo": null, "prs": null, "gh": false}));
@@ -267,7 +268,7 @@ fn pulls(host: &Host, msg: &Value) -> Answer {
                 .filter(|p| p.is_object())
                 && let Some(number) = p["number"]
                     .as_i64()
-                    .or_else(|| p["number"].as_str().and_then(py::int))
+                    .or_else(|| p["number"].as_str().and_then(crate::text::parse_int))
             {
                 reply["pr"] = json!({"number": number, "title": or_empty(&p["title"]),
                     "state": or_empty(&p["state"]).to_lowercase(), "url": or_empty(&p["url"]), "head": null});
@@ -332,7 +333,7 @@ fn page(host: &Host, msg: &Value, cwd: &str) -> Answer {
             && repo
                 .as_ref()
                 .is_some_and(|r| m[1].to_lowercase() == r.to_lowercase())
-            && let Some(n) = py::int(&m[2])
+            && let Some(n) = crate::text::parse_int(&m[2])
             && !opened.contains(&n)
         {
             opened.push(n);
@@ -436,7 +437,7 @@ fn card(top: &str, sha: &str) -> Answer {
         20_000,
     )
     .unwrap_or_default();
-    let refs = py::split(&refs);
+    let refs = crate::text::words(&refs);
     let remotes: Vec<&str> = refs
         .iter()
         .filter(|r| r.starts_with("refs/remotes/") && !r.ends_with("/HEAD"))
@@ -467,16 +468,9 @@ fn int_field(value: &Value, default: i64) -> Result<i64, Failure> {
             .or_else(|| n.as_f64().map(|f| f.trunc() as i64))
             .ok_or_else(|| Failure::value("number")),
         Value::Bool(b) => Ok(*b as i64),
-        Value::String(s) => py::int(s).ok_or_else(|| {
-            Failure::value(format!(
-                "invalid literal for int() with base 10: {}",
-                crate::procs::py_repr(s)
-            ))
-        }),
-        _ => Err(Failure::Typed(
-            "TypeError",
-            "int() argument must be a string, a bytes-like object or a real number".into(),
-        )),
+        Value::String(s) => crate::text::parse_int(s)
+            .ok_or_else(|| Failure::value(format!("invalid integer: {s:?}"))),
+        other => Err(Failure::value(format!("expected an integer, got {other}"))),
     }
 }
 
@@ -501,7 +495,7 @@ pub(crate) fn git(host: &Host, msg: &Value) -> Answer {
     let Ok(top) = host_git(&cwd, &["rev-parse", "--show-toplevel"], 20, OUT_LIMIT) else {
         return Ok(json!({"what": what, "error": say("host_errors.not_a_repo")}));
     };
-    let top = py::strip(&top).to_owned();
+    let top = str::trim(&top).to_owned();
     if what == "log" {
         let limit = int_field(&msg["limit"], 50)?.clamp(1, LOG_LIMIT);
         let skip = int_field(&msg["skip"], 0)?.max(0);
@@ -548,9 +542,9 @@ pub(crate) fn git(host: &Host, msg: &Value) -> Answer {
             Err(err) => return Ok(json!({"what": what, "error": err})),
         };
         let name =
-            py::strip(&git_text(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default())
+            str::trim(&git_text(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default())
                 .to_owned();
-        let upstream = py::strip(
+        let upstream = str::trim(
             &git_text(&cwd, &["rev-parse", "--abbrev-ref", "@{upstream}"]).unwrap_or_default(),
         )
         .to_owned();
@@ -620,7 +614,7 @@ fn signal_place(folder: &str) -> Place {
     if let Some(place) = places.lock().unwrap().get(&folder) {
         return place.clone();
     }
-    let top = py::strip(
+    let top = str::trim(
         &quiet_git(&folder, &["rev-parse", "--show-toplevel"], 20, None).unwrap_or_default(),
     )
     .to_owned();
@@ -635,7 +629,7 @@ fn signal_place(folder: &str) -> Place {
         let top = real(Path::new(&top)).to_string_lossy().into_owned();
         let common = quiet_git(&folder, &["rev-parse", "--git-common-dir"], 20, None)
             .unwrap_or_else(|| ".git".into());
-        let common = real(&Path::new(&folder).join(py::strip(&common)))
+        let common = real(&Path::new(&folder).join(str::trim(&common)))
             .to_string_lossy()
             .into_owned();
         let main = if Path::new(&common).file_name().is_some_and(|n| n == ".git") {
@@ -715,7 +709,7 @@ fn ref_date(iso: &Value) -> String {
 }
 
 fn get_str(d: &Value, key: &str, default: &str) -> String {
-    d.get(key).map_or(default.to_owned(), py::py_str)
+    d.get(key).map_or(default.to_owned(), crate::text::str_of)
 }
 
 /// One line on what a name is (lookup.Ref.summary).
@@ -762,7 +756,7 @@ fn summary(
         if truthy(&d["description"]) {
             format!(
                 " · {}",
-                py::py_str(&d["description"])
+                crate::text::str_of(&d["description"])
                     .chars()
                     .take(90)
                     .collect::<String>()
@@ -784,7 +778,7 @@ fn summary(
         "branch" => return format!("{} ({})", get_str(d, "subject", ""), ref_date(&d["date"])),
         "pr" => {
             let state = if truthy(&d["state"]) {
-                py::py_str(&d["state"])
+                crate::text::str_of(&d["state"])
             } else {
                 say("lookup.on_github")
             };
@@ -798,7 +792,7 @@ fn summary(
         "env" => {
             let mut counts: Vec<(String, usize)> = Vec::new();
             for loc in locations {
-                let role = py::py_str(&loc["role"]);
+                let role = crate::text::str_of(&loc["role"]);
                 match counts.iter_mut().find(|(r, _)| *r == role) {
                     Some(c) => c.1 += 1,
                     None => counts.push((role, 1)),
@@ -823,7 +817,7 @@ fn summary(
         "tool" => {
             let n = d["input"].as_array().map_or(0, Vec::len);
             let name = if truthy(&d["tool"]) {
-                py::py_str(&d["tool"])
+                crate::text::str_of(&d["tool"])
             } else {
                 canonical.to_owned()
             };
@@ -846,21 +840,24 @@ fn summary(
         || truthy(&d["note"]) && locations.is_empty()
     {
         let where_ = locations.first().map_or(String::new(), |loc| {
-            let path = py::py_str(&loc["path"]);
+            let path = crate::text::str_of(&loc["path"]);
             let path = if path.starts_with('/') {
-                path.rsplit('/').next().unwrap_or_default().to_owned()
+                path.rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
             } else {
                 path
             };
             let line = if truthy(&loc["line"]) {
-                format!(":{}", py::py_str(&loc["line"]))
+                format!(":{}", crate::text::str_of(&loc["line"]))
             } else {
                 String::new()
             };
             format!(" ({path}{line})")
         });
         let head = if truthy(&d["note"]) {
-            py::py_str(&d["note"])
+            crate::text::str_of(&d["note"])
         } else {
             kind_name(kind)
         };
@@ -869,14 +866,14 @@ fn summary(
     if matches!(kind, "constant" | "route" | "symbol" | "config")
         && let Some(loc) = locations.first()
     {
-        let mut where_ = py::py_str(&loc["path"]);
+        let mut where_ = crate::text::str_of(&loc["path"]);
         if truthy(&loc["line"]) {
-            where_ += &format!(":{}", py::py_str(&loc["line"]));
+            where_ += &format!(":{}", crate::text::str_of(&loc["line"]));
         }
         if truthy(&loc["note"]) {
-            where_ += &format!(" ({})", py::py_str(&loc["note"]));
+            where_ += &format!(" ({})", crate::text::str_of(&loc["note"]));
         }
-        let role = py::capitalize(&py::py_str(&loc["role"]));
+        let role = crate::text::capitalize(&crate::text::str_of(&loc["role"]));
         if truthy(&loc["rev"]) {
             return wording::say(
                 "lookup.located_on",
@@ -900,7 +897,7 @@ fn sql_value(v: rusqlite::types::ValueRef) -> Value {
     match v {
         ValueRef::Null => Value::Null,
         ValueRef::Integer(i) => json!(i),
-        ValueRef::Real(f) => py::float(f),
+        ValueRef::Real(f) => serde_json::Value::from(f),
         ValueRef::Text(t) | ValueRef::Blob(t) => json!(String::from_utf8_lossy(t)),
     }
 }
@@ -975,9 +972,9 @@ pub(crate) fn signal_names(host: &Host, msg: &Value) -> Answer {
                 .map_err(|e| e.to_string())?
                 .collect::<Result<_, _>>()
                 .map_err(|e| e.to_string())?;
-            let (surface, kind) = (row[1].clone(), py::py_str(&row[2]));
+            let (surface, kind) = (row[1].clone(), crate::text::str_of(&row[2]));
             let status = if truthy(&row[4]) {
-                py::py_str(&row[4])
+                crate::text::str_of(&row[4])
             } else {
                 "pending".into()
             };
@@ -997,7 +994,7 @@ pub(crate) fn signal_names(host: &Host, msg: &Value) -> Answer {
             let said = summary(
                 &kind,
                 &status,
-                &py::py_str(&canonical),
+                &crate::text::str_of(&canonical),
                 &reason,
                 &data,
                 &locs,

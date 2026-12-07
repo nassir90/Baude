@@ -8,7 +8,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use baude_wire::{LineReader, constants, py, request, write_line};
+use baude_wire::{LineReader, constants, request, write_line};
 use ring::{
     rand::{SecureRandom, SystemRandom},
     signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey},
@@ -16,7 +16,6 @@ use ring::{
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader},
-    net::UnixStream,
     process::{Child, Command},
     sync::{Notify, mpsc, watch},
     time::{interval, timeout},
@@ -27,8 +26,8 @@ use crate::{
         Host, Origin, PING, Sender, Server, behind, error, mesh_commit, reply, send, serve_channel,
     },
     state::{
-        id, new_id, now, output, own_dir, own_socket, read_json, runtime_dir, shorten, text,
-        timestamp, uid, write_json, write_strict,
+        id, new_id, now, output, own_socket, read_json, shorten, text, timestamp, write_json,
+        write_strict,
     },
     wording::say,
 };
@@ -841,7 +840,7 @@ impl Mesh {
                                 })
                                 .collect();
                             json!({"id": crate::meshproxy::endpoint_id(member, provider),
-                                   "name": format!("{} on {}", py::py_str(&p["name"]), py::py_str(&m["name"])),
+                                   "name": format!("{} on {}", crate::text::str_of(&p["name"]), crate::text::str_of(&m["name"])),
                                    "provider": p["id"], "provider_name": p["name"], "host": m["id"],
                                    "host_name": m["name"],
                                    "url": format!("{}/{member}/{quoted}", proxy["url"].as_str().unwrap_or_default()),
@@ -896,8 +895,8 @@ impl Mesh {
                 return error(
                     msg,
                     format!(
-                        "ValueError: nowhere to link to: {}",
-                        request::repr(&msg["where"])
+                        "nowhere to link to: {}",
+                        crate::text::json_str(&msg["where"])
                     ),
                 );
             };
@@ -2201,10 +2200,10 @@ impl Transport {
     async fn open(place: &Value) -> Result<Self, String> {
         if let Some(path) = place["path"].as_str().filter(|_| place["via"] == "unix") {
             own_socket(Path::new(path)).map_err(|e| e.to_string())?;
-            let stream = UnixStream::connect(path)
+            let stream = crate::platform::connect_local(Path::new(path))
                 .await
                 .map_err(|e| crate::state::os_text(&e, None))?;
-            let (r, w) = stream.into_split();
+            let (r, w) = crate::platform::split_client(stream);
             return Ok(Self {
                 read: Box::new(r),
                 write: Box::new(w),
@@ -2273,7 +2272,9 @@ impl Transport {
     }
 }
 
+#[cfg(unix)]
 fn control_path(dest: &str) -> Option<PathBuf> {
+    use crate::state::{own_dir, runtime_dir, uid};
     let name = format!(
         "c-{}",
         &sha1_smol::Sha1::from(dest).digest().to_string()[..12]
@@ -2287,4 +2288,10 @@ fn control_path(dest: &str) -> Option<PathBuf> {
         let path = dir.join(&name);
         (path.as_os_str().len() + 17 < 104 && own_dir(&dir).is_ok()).then_some(path)
     })
+}
+
+#[cfg(not(unix))]
+fn control_path(_dest: &str) -> Option<PathBuf> {
+    // OpenSSH on Windows doesn't support ControlMaster Unix sockets.
+    None
 }

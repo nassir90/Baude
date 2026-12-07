@@ -36,9 +36,9 @@ fn base_name(text: &Value) -> String {
         Value::Null => String::new(),
         Value::String(t) => t.clone(),
         Value::Bool(false) => String::new(),
-        other => baude_wire::py::py_str(other),
+        other => crate::text::str_of(other),
     };
-    baude_wire::py::split(&text).join(" ")
+    crate::text::words(&text).join(" ")
 }
 
 fn full_name(notebook: &Value) -> String {
@@ -62,9 +62,9 @@ fn page_named(pages: &Map<String, Value>, name: &Value) -> Option<String> {
     let name = match name {
         Value::Null => String::new(),
         Value::String(t) => t.clone(),
-        other => baude_wire::py::py_str(other),
+        other => crate::text::str_of(other),
     };
-    let name = baude_wire::py::strip(&name);
+    let name = str::trim(&name);
     if pages.contains_key(name) {
         return Some(name.to_owned());
     }
@@ -182,7 +182,7 @@ fn place_change(
     if old.is_empty() {
         return Ok((text.len(), Chars::new()));
     }
-    let stripped = chars(baude_wire::py::strip(&string(old)));
+    let stripped = chars(str::trim(&string(old)));
     let mut wants = vec![old.to_vec()];
     if stripped != old {
         wants.push(stripped);
@@ -230,7 +230,7 @@ fn text_of(msg: &Value, key: &str) -> Option<String> {
     match &msg[key] {
         Value::Null => None,
         Value::String(t) => Some(t.clone()),
-        other => Some(baude_wire::py::py_str(other)),
+        other => Some(crate::text::str_of(other)),
     }
 }
 
@@ -238,13 +238,9 @@ fn who(by: &Value) -> Option<String> {
     let by = match by {
         Value::Null | Value::Bool(false) => String::new(),
         Value::String(t) => t.clone(),
-        other => baude_wire::py::py_str(other),
+        other => crate::text::str_of(other),
     };
-    let by: String = baude_wire::py::split(&by)
-        .join(" ")
-        .chars()
-        .take(80)
-        .collect();
+    let by: String = crate::text::words(&by).join(" ").chars().take(80).collect();
     (!by.is_empty()).then_some(by)
 }
 
@@ -270,7 +266,7 @@ impl<'a> Edits<'a> {
             .ok_or_else(|| {
                 format!(
                     "There's no notebook {}: list_notebooks lists them.",
-                    baude_wire::py::repr(&json!(name))
+                    crate::text::json_str(&json!(name))
                 )
             })
     }
@@ -285,7 +281,7 @@ impl<'a> Edits<'a> {
                 .collect();
             format!(
                 "There's no page {} in {}. Its pages: {}.",
-                baude_wire::py::repr(name),
+                crate::text::json_str(name),
                 full_name(nb),
                 listed.join(", ")
             )
@@ -334,7 +330,7 @@ impl<'a> Edits<'a> {
     fn waiting_named(&self, nb: &Value, msg: &Value) -> Result<usize, String> {
         let want = match &msg["id"] {
             Value::Null => String::new(),
-            other => baude_wire::py::py_str(other),
+            other => crate::text::str_of(other),
         };
         self.waiting(nb)
             .into_iter()
@@ -342,7 +338,7 @@ impl<'a> Edits<'a> {
             .ok_or_else(|| {
                 format!(
                     "No edit with the id {} is waiting in {}.",
-                    baude_wire::py::repr(&msg["id"]),
+                    crate::text::json_str(&msg["id"]),
                     full_name(nb)
                 )
             })
@@ -392,7 +388,7 @@ impl<'a> Edits<'a> {
         let (at, found) = match placed {
             Ok(p) => p,
             Err(found) => {
-                let stripped = chars(baude_wire::py::strip(&string(old)));
+                let stripped = chars(str::trim(&string(old)));
                 if [old.to_vec(), stripped]
                     .iter()
                     .any(|w| !w.is_empty() && !find_all(&view, w).is_empty())
@@ -472,7 +468,7 @@ impl<'a> Edits<'a> {
                 let id = uuid::Uuid::new_v4().simple().to_string()[..10].to_owned();
                 let mut e = json!({"id": id, "notebook": nb["id"], "page": page, "old": string(&old),
                                    "new": string(&new), "start": start, "status": "pending",
-                                   "t": baude_wire::py::float(now())});
+                                   "t": serde_json::Value::from(now())});
                 if let Some(by) = by {
                     e["by"] = json!(by);
                 }
@@ -585,11 +581,11 @@ impl<'a> Edits<'a> {
                 continue;
             }
             have.push(e["id"].clone());
-            out.push(json!({"id": baude_wire::py::py_str(&e["id"]), "notebook": e["notebook"], "page": e["page"],
+            out.push(json!({"id": crate::text::str_of(&e["id"]), "notebook": e["notebook"], "page": e["page"],
                             "old": text_of(e, "old").filter(|t| !t.is_empty()).unwrap_or_default(),
                             "new": text_of(e, "new").filter(|t| !t.is_empty()).unwrap_or_default(),
                             "start": e["start"].as_i64().unwrap_or(0), "status": "pending",
-                            "t": e["t"].as_f64().map_or_else(|| baude_wire::py::float(now()), baude_wire::py::float),
+                            "t": e["t"].as_f64().map_or_else(|| serde_json::Value::from(now()), serde_json::Value::from),
                             "by": who(&e["by"]).unwrap_or_else(|| "Meta".into())}));
         }
         if !out.is_empty() {
@@ -687,10 +683,10 @@ pub(crate) fn imported(saved: &Value) -> Vec<Value> {
                     continue;
                 }
                 seen.push(p["id"].clone());
-                out.push(json!({"id": baude_wire::py::py_str(&p["id"]), "notebook": book_id, "page": p["page"],
+                out.push(json!({"id": crate::text::str_of(&p["id"]), "notebook": book_id, "page": p["page"],
                                 "old": text_of(p, "old").unwrap_or_default(), "new": text_of(p, "new").unwrap_or_default(),
                                 "start": p["start"].as_i64().unwrap_or(0), "status": "pending",
-                                "t": baude_wire::py::float(p["t"].as_f64().unwrap_or_else(now)),
+                                "t": serde_json::Value::from(p["t"].as_f64().unwrap_or_else(now)),
                                 "by": who(&p["by"]).unwrap_or_else(|| "Meta".into())}));
             }
         }

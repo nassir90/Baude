@@ -11,7 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use baude_wire::py;
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -130,10 +129,10 @@ fn run(args: &[String], timeout: u64) -> Result<String, Fault> {
             said,
         }
     })?;
-    let stdout = py::text(&out.stdout).map_err(Fault::plain)?;
+    let stdout = crate::text::decode_text(&out.stdout).map_err(Fault::plain)?;
     if out.returncode() != 0 {
-        let stderr = py::text(&out.stderr).map_err(Fault::plain)?;
-        let said = py::strip(if !stderr.is_empty() { &stderr } else { &stdout }).to_owned();
+        let stderr = crate::text::decode_text(&out.stderr).map_err(Fault::plain)?;
+        let said = str::trim(if !stderr.is_empty() { &stderr } else { &stdout }).to_owned();
         let said = if said.is_empty() {
             wording::say("docker.exited", &[("code", json!(out.returncode()))])
         } else {
@@ -150,7 +149,7 @@ fn strs(args: &[&str]) -> Vec<String> {
 
 /// docker's --format json: an object a line (or one array of them).
 fn objects(text: &str) -> Result<Vec<Value>, Fault> {
-    let text = py::strip(text);
+    let text = str::trim(text);
     if text.starts_with('[') {
         let got: Value = serde_json::from_str(text).map_err(|e| Fault::plain(e.to_string()))?;
         return Ok(got
@@ -161,9 +160,9 @@ fn objects(text: &str) -> Result<Vec<Value>, Fault> {
             .cloned()
             .collect());
     }
-    Ok(py::splitlines(text)
+    Ok(crate::text::splitlines(text)
         .into_iter()
-        .map(py::strip)
+        .map(str::trim)
         .filter(|l| !l.is_empty())
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(Value::is_object)
@@ -178,7 +177,7 @@ fn quiet(program: &str, args: &[&str], timeout: u64) -> Option<String> {
         Some(Duration::from_secs(timeout)),
     )
     .ok()?;
-    py::text(&out.stdout).ok()
+    crate::text::decode_text(&out.stdout).ok()
 }
 
 /// Colima's running profiles' Docker sockets, as Colima names their contexts.
@@ -198,10 +197,12 @@ fn colima_sockets() -> Vec<(String, String)> {
     objects(&listed)
         .unwrap_or_default()
         .iter()
-        .filter(|p| py::py_str(&p["status"]).to_lowercase() == "running" && !p["status"].is_null())
+        .filter(|p| {
+            crate::text::str_of(&p["status"]).to_lowercase() == "running" && !p["status"].is_null()
+        })
         .map(|p| {
             let name = if truthy(&p["name"]) {
-                py::py_str(&p["name"])
+                crate::text::str_of(&p["name"])
             } else {
                 "default".into()
             };
@@ -219,7 +220,7 @@ fn colima_sockets() -> Vec<(String, String)> {
 fn podman_socket() -> Option<String> {
     deps::which("podman")?;
     let path = if cfg!(target_os = "macos") {
-        py::strip(&quiet(
+        str::trim(&quiet(
             "podman",
             &[
                 "machine",
@@ -237,7 +238,7 @@ fn podman_socket() -> Option<String> {
             .unwrap_or_else(|| format!("/run/user/{}", crate::state::uid()));
         format!("{run}/podman/podman.sock")
     };
-    let first = py::splitlines(&path)
+    let first = crate::text::splitlines(&path)
         .first()
         .map(|s| (*s).to_owned())
         .unwrap_or_default();
@@ -259,9 +260,9 @@ fn read_contexts() -> Vec<Context> {
         .iter()
         .filter(|c| truthy(&c["Name"]))
         .map(|c| {
-            let name = py::py_str(&c["Name"]);
+            let name = crate::text::str_of(&c["Name"]);
             let endpoint = if truthy(&c["DockerEndpoint"]) {
-                py::py_str(&c["DockerEndpoint"])
+                crate::text::str_of(&c["DockerEndpoint"])
             } else {
                 String::new()
             };
@@ -336,9 +337,9 @@ fn args_of(name: &str) -> Result<Vec<String>, String> {
 /// Why Docker can't be reached, from what docker said: {title, why, fix, said}.
 fn diagnose(said: &str, context: &str) -> Value {
     let low = said.to_lowercase();
-    let lines: Vec<&str> = py::splitlines(said)
+    let lines: Vec<&str> = crate::text::splitlines(said)
         .into_iter()
-        .map(py::strip)
+        .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect();
     let why = lines
@@ -426,7 +427,7 @@ fn bytes_of(text: &str) -> Value {
     let unit = m.get(2).map_or('B', |u| {
         u.as_str().chars().next().unwrap().to_ascii_uppercase()
     });
-    py::float(n * 1000f64.powi("BKMGTP".find(unit).unwrap_or(0) as i32))
+    serde_json::Value::from(n * 1000f64.powi("BKMGTP".find(unit).unwrap_or(0) as i32))
 }
 
 fn labels(value: &Value) -> Value {
@@ -437,7 +438,7 @@ fn labels(value: &Value) -> Value {
     for part in value.as_str().unwrap_or_default().split(',') {
         let (k, v) = part.split_once('=').unwrap_or((part, ""));
         if !k.is_empty() {
-            out.insert(py::strip(k).to_owned(), json!(v));
+            out.insert(str::trim(k).to_owned(), json!(v));
         }
     }
     Value::Object(out)
@@ -464,7 +465,7 @@ fn tone(state: &str, status: &str) -> &'static str {
 }
 
 fn state_text(state: &str, status: &str) -> String {
-    let text = py::capitalize(state);
+    let text = crate::text::capitalize(state);
     let status = status.to_lowercase();
     if state == "exited" {
         return match regex!(r"exited \((\d+)\)").captures(&status) {
@@ -483,7 +484,7 @@ fn age(at: Option<i64>, t: f64) -> (Value, Value, Value) {
     match at {
         Some(at) => (
             json!(fmt_age(t - at as f64)),
-            py::float(t - at as f64),
+            serde_json::Value::from(t - at as f64),
             json!(full_time(at as f64)),
         ),
         None => (json!(""), Value::Null, json!("")),
@@ -518,7 +519,7 @@ fn plain(text: &str) -> Cell {
 
 fn field(o: &Value, key: &str) -> String {
     if truthy(&o[key]) {
-        py::py_str(&o[key])
+        crate::text::str_of(&o[key])
     } else {
         String::new()
     }
@@ -554,7 +555,7 @@ fn containers(args: &[String], everything: bool, t: f64) -> Listed {
             field(&c, "Status"),
         );
         let names = if truthy(&c["Names"]) {
-            py::py_str(&c["Names"])
+            crate::text::str_of(&c["Names"])
         } else {
             cid.chars().take(12).collect()
         };
@@ -562,7 +563,7 @@ fn containers(args: &[String], everything: bool, t: f64) -> Listed {
         let (age, key, tip) = age(when(&c["CreatedAt"]), t);
         let ports = field(&c, "Ports")
             .split(',')
-            .map(py::strip)
+            .map(str::trim)
             .filter(|p| !p.is_empty())
             .collect::<Vec<_>>()
             .join(", ");
@@ -596,7 +597,7 @@ fn containers(args: &[String], everything: bool, t: f64) -> Listed {
         let filters = vec![
             String::new(),
             String::new(),
-            py::capitalize(&state),
+            crate::text::capitalize(&state),
             String::new(),
             String::new(),
             String::new(),
@@ -637,7 +638,7 @@ fn images(args: &[String], t: f64) -> Listed {
     )?)? {
         let or_none = |k: &str| {
             if truthy(&i[k]) {
-                py::py_str(&i[k])
+                crate::text::str_of(&i[k])
             } else {
                 "<none>".into()
             }
@@ -785,7 +786,7 @@ fn compose(args: &[String]) -> Listed {
         };
         let files = field(&p, "ConfigFiles")
             .split(',')
-            .map(py::strip)
+            .map(str::trim)
             .filter(|f| !f.is_empty())
             .map(tilde)
             .collect::<Vec<_>>()
@@ -831,9 +832,9 @@ fn scalar(v: &Value) -> String {
     match v {
         Value::Null => "null".into(),
         Value::Bool(b) => if *b { "true" } else { "false" }.into(),
-        Value::Number(_) => py::dumps(v),
+        Value::Number(_) => v.to_string(),
         _ => {
-            let s = py::py_str(v);
+            let s = crate::text::str_of(v);
             let plain = regex!(r"^[A-Za-z0-9_./@][A-Za-z0-9_./@:+ -]*$").is_match(&s)
                 && !s.ends_with(' ')
                 && !["true", "false", "null", "yes", "no", "on", "off", "~"]
@@ -843,7 +844,7 @@ fn scalar(v: &Value) -> String {
             if plain {
                 s
             } else {
-                py::dumps_unicode(&json!(s))
+                serde_json::to_string(&s).unwrap_or_default()
             }
         }
     }
@@ -925,9 +926,10 @@ fn inspect(args: &[String], page: &str, oid: &str, format: &str) -> Result<Value
     if format == "yaml" {
         return Ok(json!({"text": yaml(&got, 0), "file": "inspect.yaml"}));
     }
-    Ok(
-        json!({"text": py::write(&got, py::Style { indent: Some(2), ..Default::default() }) + "\n", "file": "inspect.json"}),
-    )
+    Ok(json!({
+        "text": serde_json::to_string_pretty(&got).unwrap_or_default() + "\n",
+        "file": "inspect.json",
+    }))
 }
 
 fn log_argv(args: &[String], page: &str, oid: &str, follow: bool, tail: u64) -> Vec<String> {
@@ -968,9 +970,9 @@ fn log(args: &[String], page: &str, oid: &str, tail: &Value) -> Result<String, S
             procs::timed_out(&argv, Duration::from_secs(TIMEOUT_S))
         ));
     }
-    let text = py::text(&out.output)?;
+    let text = crate::text::decode_text(&out.output)?;
     if out.returncode() != 0 {
-        let said = py::strip(&text);
+        let said = str::trim(&text);
         return Err(if said.is_empty() {
             wording::say("docker.exited", &[("code", json!(out.returncode()))])
         } else {
@@ -1022,7 +1024,7 @@ fn act(args: &[String], page: &str, what: &str, oid: &str) -> Result<String, Str
     } else {
         return Err(wording::say("docker.cant_do", &[("what", json!(what))]));
     };
-    let said = py::strip(&out);
+    let said = str::trim(&out);
     if !said.is_empty() {
         return Ok(said.to_owned());
     }
@@ -1089,12 +1091,15 @@ pub(crate) fn answer(_host: &Host, msg: &Value) -> Answer {
         });
     }
     let Some(oid) = text(&msg["id"]).filter(|i| !i.is_empty()) else {
-        return fail(format!("docker's {} needs an id", py::py_str(&what)));
+        return fail(format!(
+            "docker's {} needs an id",
+            crate::text::str_of(&what)
+        ));
     };
     let result = match what.as_str().unwrap_or_default() {
         "inspect" => {
             let format = if truthy(&msg["format"]) {
-                py::py_str(&msg["format"])
+                crate::text::str_of(&msg["format"])
             } else {
                 "json".into()
             };
@@ -1189,7 +1194,7 @@ pub(crate) fn follow(_host: &Host, msg: &Value, tx: &Sender) {
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let kept = pending.clone();
     std::thread::spawn(move || {
-        let mut decoder = py::Decoder::default();
+        let mut decoder = crate::text::Decoder::default();
         let mut buf = vec![0; 65536];
         while let Ok(n) = reader.read(&mut buf) {
             if n == 0 {
@@ -1215,21 +1220,22 @@ pub(crate) fn follow(_host: &Host, msg: &Value, tx: &Sender) {
         }
         if tx.is_closed() {
             match stopping {
-                // SAFETY: signals to our own child, which hasn't been waited for yet.
                 None => {
-                    unsafe { libc::kill(pid, libc::SIGTERM) };
+                    crate::platform::terminate_pid(pid as u32);
                     stopping = Some(Instant::now());
                 }
-                Some(at) if at.elapsed() > Duration::from_secs(3) => unsafe {
-                    libc::kill(pid, libc::SIGKILL);
-                },
+                Some(at) if at.elapsed() > Duration::from_secs(3) => {
+                    crate::platform::kill_pid(pid as u32);
+                    let _ = child.kill();
+                }
                 _ => {}
             }
         }
     }
-    let code = child.wait().ok().map_or(-1, |s| {
-        use std::os::unix::process::ExitStatusExt;
-        s.code().unwrap_or_else(|| -s.signal().unwrap_or(0))
-    });
+    let code = child
+        .wait()
+        .ok()
+        .and_then(crate::platform::exit_code)
+        .unwrap_or(-1);
     send("docker_end", json!({"code": code}));
 }

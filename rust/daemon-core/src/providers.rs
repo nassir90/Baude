@@ -120,7 +120,7 @@ pub(crate) fn endpoints(st: &Value) -> Vec<Value> {
                 && e["url"].as_str().is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"))
         })
         .map(|e| {
-            let name = if models::truthy(&e["name"]) { baude_wire::py::py_str(&e["name"]) } else { e["id"].as_str().unwrap().to_owned() };
+            let name = if models::truthy(&e["name"]) { crate::text::str_of(&e["name"]) } else { e["id"].as_str().unwrap().to_owned() };
             json!({"id": e["id"], "name": name, "url": e["url"].as_str().unwrap().trim_end_matches('/'),
                    "key": if e["key"].is_string() { e["key"].clone() } else { Value::Null },
                    "window": if e["window"].as_i64().is_some_and(|w| w > 0) && !e["window"].is_boolean() { e["window"].clone() } else { Value::Null }})
@@ -219,7 +219,12 @@ pub(crate) fn reason(e: &ureq::Error) -> String {
         ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut => "timed out".into(),
         ureq::Error::Io(io) => crate::state::os_text(io, None),
         ureq::Error::ConnectionFailed => {
-            crate::state::os_text(&std::io::Error::from_raw_os_error(libc::ECONNREFUSED), None)
+            #[cfg(unix)]
+            let err = std::io::Error::from_raw_os_error(libc::ECONNREFUSED);
+            #[cfg(not(unix))]
+            let err =
+                std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "Connection refused");
+            crate::state::os_text(&err, None)
         }
         other => other.to_string(),
     }
@@ -275,7 +280,7 @@ pub(crate) fn fetch(
             said
         };
         let said = if models::truthy(&said) {
-            baude_wire::py::py_str(&said)
+            crate::text::str_of(&said)
         } else {
             status.canonical_reason().unwrap_or("").to_owned()
         };
@@ -355,7 +360,7 @@ fn ollama_loaded(url: &str, timeout: Duration) -> Map<String, Value> {
             } else {
                 &m["model"]
             };
-            (baude_wire::py::py_str(name), m["context_length"].clone())
+            (crate::text::str_of(name), m["context_length"].clone())
         })
         .collect()
 }
@@ -761,7 +766,7 @@ pub(crate) fn local_providers() -> Vec<Value> {
         let id = p["id"].as_str().unwrap_or("").to_owned();
         let kind = if id.starts_with("openai/") { "openai".to_owned() } else { id.clone() };
         let base = match kind.as_str() {
-            "ollama" => json!(format!("{}/v1", baude_wire::py::py_str(&p["url"]))),
+            "ollama" => json!(format!("{}/v1", crate::text::str_of(&p["url"]))),
             "openai" => p["url"].clone(),
             "mlx" => json!(crate::mlxserver::base_url()),
             _ => Value::Null,

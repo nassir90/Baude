@@ -12,6 +12,7 @@ runtime = []
 baude-accounts.workspace = true
 baude-glossary.workspace = true
 baude-wire.workspace = true
+baude-pipe.workspace = true
 tokio.workspace = true
 jiff.workspace = true
 portable-pty.workspace = true
@@ -24,7 +25,7 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 glob = "0.3"
 hex = "0.4"
-libc = "0.2"
+dirs = "5"
 memchr = "2"
 memmap2 = "0.9"
 regex = "1"
@@ -33,6 +34,7 @@ percent-encoding = "2"
 rusqlite.workspace = true
 ring = "0.17"
 sha1_smol = "1"
+similar = "3"
 uuid = { version = "1", features = ["v4", "v5"] }
 shlex = "1"
 url = "2"
@@ -43,6 +45,7 @@ backtrace = "0.3"
 
 [target.'cfg(unix)'.dependencies]
 pprof = "0.15"
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

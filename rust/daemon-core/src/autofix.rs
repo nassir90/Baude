@@ -193,7 +193,7 @@ fn find(cwd: &Path) -> Result<Value, GhFailed> {
     let owner = repo.split('/').next().unwrap_or_default().to_lowercase();
     let p = got.as_array().into_iter().flatten().find(|p| {
         p.is_object()
-            && baude_wire::py::py_str(&p["headRepositoryOwner"]["login"]).to_lowercase() == owner
+            && crate::text::str_of(&p["headRepositoryOwner"]["login"]).to_lowercase() == owner
             && truthy(&p["headRepositoryOwner"]["login"])
     });
     let Some(p) = p else {
@@ -203,7 +203,7 @@ fn find(cwd: &Path) -> Result<Value, GhFailed> {
         )));
     };
     let title: String = if truthy(&p["title"]) {
-        baude_wire::py::py_str(&p["title"])
+        crate::text::str_of(&p["title"])
     } else {
         String::new()
     }
@@ -212,7 +212,7 @@ fn find(cwd: &Path) -> Result<Value, GhFailed> {
     .collect();
     Ok(
         json!({"repo": repo, "number": p["number"].as_i64().unwrap_or(0),
-              "url": if truthy(&p["url"]) { baude_wire::py::py_str(&p["url"]) } else { String::new() },
+              "url": if truthy(&p["url"]) { crate::text::str_of(&p["url"]) } else { String::new() },
               "title": title, "branch": branch}),
     )
 }
@@ -249,7 +249,7 @@ fn mine(at: Option<f64>, turns: &[Value]) -> bool {
 
 fn upper(v: &Value) -> String {
     if truthy(v) {
-        baude_wire::py::py_str(v).to_uppercase()
+        crate::text::str_of(v).to_uppercase()
     } else {
         String::new()
     }
@@ -279,7 +279,7 @@ fn look(
         let name = [&c["name"], &c["context"]]
             .into_iter()
             .find(|v| truthy(v))
-            .map_or("?".into(), baude_wire::py::py_str);
+            .map_or("?".into(), crate::text::str_of);
         let failed = FAILED.contains(
             &upper(if truthy(&c["conclusion"]) {
                 &c["conclusion"]
@@ -291,9 +291,9 @@ fn look(
         let url = [&c["detailsUrl"], &c["targetUrl"]]
             .into_iter()
             .find(|v| truthy(v))
-            .map_or(String::new(), baude_wire::py::py_str);
+            .map_or(String::new(), crate::text::str_of);
         let head = if truthy(&view["headRefOid"]) {
-            baude_wire::py::py_str(&view["headRefOid"])
+            crate::text::str_of(&view["headRefOid"])
         } else {
             url.clone()
         };
@@ -339,7 +339,7 @@ fn look(
         if !c.is_object() || c["id"].is_null() {
             continue;
         }
-        let cid = format!("{kind}:{}", baude_wire::py::py_str(&c["id"]));
+        let cid = format!("{kind}:{}", crate::text::str_of(&c["id"]));
         let at = when(stamp);
         if seen.contains(&cid)
             || held.contains(&&json!(cid))
@@ -347,7 +347,7 @@ fn look(
         {
             continue;
         }
-        let body = baude_wire::py::strip(c["body"].as_str().unwrap_or_default()).to_owned();
+        let body = str::trim(c["body"].as_str().unwrap_or_default()).to_owned();
         let state = upper(&c["state"]);
         if kind == "review" && body.is_empty() && state != "CHANGES_REQUESTED" {
             continue;
@@ -358,7 +358,7 @@ fn look(
             &c["user"]
         };
         let who = if truthy(&author["login"]) {
-            baude_wire::py::py_str(&author["login"])
+            crate::text::str_of(&author["login"])
         } else {
             "?".into()
         };
@@ -367,7 +367,7 @@ fn look(
             said.push(json!(cid));
             continue;
         }
-        let mut item = json!({"kind": "comment", "id": cid, "who": who, "url": if truthy(url) { baude_wire::py::py_str(url) } else { String::new() }});
+        let mut item = json!({"kind": "comment", "id": cid, "who": who, "url": if truthy(url) { crate::text::str_of(url) } else { String::new() }});
         let association = upper(if truthy(&c["authorAssociation"]) {
             &c["authorAssociation"]
         } else {
@@ -396,7 +396,7 @@ fn look(
     let title = [&view["title"], &af["title"]]
         .into_iter()
         .find(|v| truthy(v))
-        .map_or(String::new(), baude_wire::py::py_str);
+        .map_or(String::new(), crate::text::str_of);
     kept["title"] = json!(title.chars().take(300).collect::<String>());
     kept["url"] = if truthy(&view["url"]) {
         view["url"].clone()
@@ -406,7 +406,7 @@ fn look(
     kept["error"] = Value::Null;
     kept["fails"] = json!(0);
     kept["signed_out"] = json!(0);
-    kept["next"] = baude_wire::py::float(at_now + every());
+    kept["next"] = serde_json::Value::from(at_now + every());
     if !found.is_empty() {
         let mut all = waiting;
         all.extend(found.iter().cloned());
@@ -466,13 +466,13 @@ fn told(af: &Value, found: &[Value]) -> String {
             say("autofix.comment", &[who])
         };
         let url = if truthy(&f["url"]) {
-            format!(" {}", baude_wire::py::py_str(&f["url"]))
+            format!(" {}", crate::text::str_of(&f["url"]))
         } else {
             String::new()
         };
         lines.extend([String::new(), head + &url]);
         lines.extend(
-            baude_wire::py::splitlines(f["body"].as_str().unwrap_or_default())
+            crate::text::splitlines(f["body"].as_str().unwrap_or_default())
                 .into_iter()
                 .map(|l| format!("> {l}")),
         );
@@ -506,8 +506,8 @@ pub(crate) fn turn_over(session: &mut Session, at_now: f64) {
     let skip = turns.len().saturating_sub(TURNS_KEPT - 1);
     turns.drain(..skip);
     turns.push(json!([
-        baude_wire::py::float(began),
-        baude_wire::py::float(at_now)
+        serde_json::Value::from(began),
+        serde_json::Value::from(at_now)
     ]));
     af["turns"] = json!(turns);
 }
@@ -571,7 +571,7 @@ fn send(server: &mut Server, sid: &str) {
     };
     if let Err(e) = sent {
         af["error"] = json!(e);
-        af["retry"] = baude_wire::py::float(now() + AGAIN);
+        af["retry"] = serde_json::Value::from(now() + AGAIN);
         eprintln!("baude-server: auto-fix of {sid} couldn't be sent: {e}");
         return;
     }
@@ -628,7 +628,7 @@ fn due(host: &Host, server: &mut Server) {
 
 /// A chat's pull request read, and what's new on it kept to send (sent at once, if the chat's between turns).
 fn read(host: &Host, sid: &str, af: &Value) {
-    let number = baude_wire::py::py_str(&af["number"]);
+    let number = crate::text::str_of(&af["number"]);
     let repo = text(&af["repo"]).unwrap_or_default().to_owned();
     let got = (|| {
         let me = login()?;
@@ -688,7 +688,7 @@ fn read(host: &Host, sid: &str, af: &Value) {
                 kept["error"] = json!(e.said());
                 kept["fails"] = json!(fails);
                 kept["signed_out"] = json!(signed_out);
-                kept["next"] = baude_wire::py::float(
+                kept["next"] = serde_json::Value::from(
                     at_now + (AGAIN * 2f64.powi(fails as i32 - 1)).min(AGAIN_MAX),
                 );
                 session.meta["autofix"] = kept;
@@ -710,7 +710,7 @@ fn read(host: &Host, sid: &str, af: &Value) {
                         .shift_remove("autofix");
                     eprintln!(
                         "baude-server: auto-fix of {sid}: #{number} is {}, off",
-                        baude_wire::py::py_str(&view["state"]).to_lowercase()
+                        crate::text::str_of(&view["state"]).to_lowercase()
                     );
                 }
                 Some(kept) => {
@@ -718,7 +718,7 @@ fn read(host: &Host, sid: &str, af: &Value) {
                     if !found.is_empty() {
                         let kinds: Vec<String> = found
                             .iter()
-                            .map(|f| baude_wire::py::py_str(&f["kind"]))
+                            .map(|f| crate::text::str_of(&f["kind"]))
                             .collect();
                         eprintln!(
                             "baude-server: auto-fix of {sid}: new on #{number}: {}",
@@ -810,7 +810,7 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option
                     if let Some(Ok(pr)) = pr {
                         if !(truthy(af) && af["repo"] == pr["repo"] && af["number"] == pr["number"])
                         {
-                            let at = baude_wire::py::float(now());
+                            let at = serde_json::Value::from(now());
                             let mut started = pr.clone();
                             for (k, v) in [
                                 ("since", at.clone()),

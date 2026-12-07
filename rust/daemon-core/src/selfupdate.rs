@@ -70,7 +70,7 @@ pub(crate) fn git(root: &Path, args: &[&str], timeout: u64) -> Option<String> {
         .env("SSH_ASKPASS_REQUIRE", "never")
         .env("GCM_INTERACTIVE", "never");
     let (code, out, _) = crate::lookupgit::output(&mut cmd, timeout)?;
-    (code == 0).then(|| baude_wire::py::strip(&String::from_utf8_lossy(&out)).to_owned())
+    (code == 0).then(|| str::trim(&String::from_utf8_lossy(&out)).to_owned())
 }
 
 /// Not turned off for this process (BAUDE_UPDATE=0, off, no, false).
@@ -211,7 +211,7 @@ fn builds(root: &Path) -> bool {
     }
     let built = target
         .join(if release { "release" } else { "debug" })
-        .join("baude-daemon");
+        .join(format!("baude-daemon{}", std::env::consts::EXE_SUFFIX));
     if built.is_file() {
         *RESTART_EXE.lock().unwrap() = Some(built);
     }
@@ -221,8 +221,9 @@ fn builds(root: &Path) -> bool {
 /// Whether cmd ran to a clean exit within timeout. Run in a process group of its own, so a build that hangs has every
 /// process it started (rustc, the linker, a BAUDE_BUILD script's) stopped with it.
 fn built_in(cmd: &mut Command, timeout: Duration) -> bool {
-    use std::os::unix::process::CommandExt;
-    let Ok(mut child) = cmd.stdin(Stdio::null()).process_group(0).spawn() else {
+    cmd.stdin(Stdio::null());
+    crate::platform::detach_std(cmd);
+    let Ok(mut child) = cmd.spawn() else {
         return false;
     };
     let deadline = Instant::now() + timeout;
@@ -232,8 +233,8 @@ fn built_in(cmd: &mut Command, timeout: Duration) -> bool {
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(200)),
             _ => {
                 log("update: its build took too long, stopped");
-                // SAFETY: the build's own process group, which this started.
-                unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+                crate::platform::kill_group(child.id());
+                let _ = child.kill();
                 let _ = child.wait();
                 return false;
             }

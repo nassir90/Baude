@@ -1,10 +1,8 @@
 //! Baude host daemon entry point.
 
-use std::{
-    env, io, os::unix::process::CommandExt, path::PathBuf, process::ExitCode, time::Duration,
-};
+use std::{env, io, path::PathBuf, process::ExitCode, time::Duration};
 
-use daemon_core::{Options, connect, runtime_dir, serve};
+use daemon_core::{Options, connect, default_socket, exec_replace, quit_local, serve};
 
 fn main() -> ExitCode {
     // (a chat's tool servers: chat-tools, mesh-tools, emission-tools, multiplex-tools; no runtime, no daemon)
@@ -40,12 +38,12 @@ async fn run() -> io::Result<()> {
     }
     match args.peek().map(String::as_str) {
         Some("socket") => {
-            println!("{}", runtime_dir().join("host.sock").display());
+            println!("{}", default_socket().display());
             return Ok(());
         }
         Some("connect") => {
             rolled_back(false)?;
-            return connect(&runtime_dir().join("host.sock"), auto_update).await;
+            return connect(&default_socket(), auto_update).await;
         }
         Some("--version") => {
             println!(
@@ -75,7 +73,7 @@ async fn run() -> io::Result<()> {
                 .collect::<Vec<_>>()
                 .as_slice()
             {
-                [] => runtime_dir().join("host.sock"),
+                [] => default_socket(),
                 ["--socket", path] => PathBuf::from(path),
                 [one] if one.starts_with("--socket=") => PathBuf::from(&one["--socket=".len()..]),
                 _ => {
@@ -85,7 +83,7 @@ async fn run() -> io::Result<()> {
                     ));
                 }
             };
-            return quit(&socket).await;
+            return quit_local(&socket).await;
         }
         Some("serve") => {
             args.next();
@@ -136,9 +134,7 @@ async fn run() -> io::Result<()> {
             Some(exe) => exe,
             None => env::current_exe()?,
         };
-        let failed = std::process::Command::new(&exe)
-            .args(env::args_os().skip(1))
-            .exec();
+        let failed = exec_replace(&exe, env::args_os().skip(1));
         // (a release that won't start after all: the one it replaced put back and started)
         if daemon_core::restart_exe().is_some()
             && daemon_core::install::follows_site()
@@ -148,9 +144,7 @@ async fn run() -> io::Result<()> {
                 "baude-daemon: couldn't start {} ({failed}): rolled back to the binary it replaced",
                 exe.display()
             );
-            return Err(std::process::Command::new(back)
-                .args(env::args_os().skip(1))
-                .exec());
+            return Err(exec_replace(&back, env::args_os().skip(1)));
         }
         return Err(failed);
     }
@@ -161,50 +155,9 @@ async fn run() -> io::Result<()> {
 /// started in this one's place, with these arguments. Otherwise nothing.
 fn rolled_back(serving: bool) -> io::Result<()> {
     match daemon_core::release::at_start(serving) {
-        Some(back) => Err(std::process::Command::new(back)
-            .args(env::args_os().skip(1))
-            .exec()),
+        Some(back) => Err(exec_replace(&back, env::args_os().skip(1))),
         None => Ok(()),
     }
-}
-
-/// `quit`: this machine's host process stopped (its sessions kept), as Python's baude-headless quit does.
-async fn quit(socket: &std::path::Path) -> io::Result<()> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let Ok(mut stream) = tokio::net::UnixStream::connect(socket).await else {
-        println!("no host process is running here");
-        return Ok(());
-    };
-    stream
-        .write_all(b"{\"op\": \"quit\", \"req\": 1}\n")
-        .await?;
-    // (its reply to req 1, or the connection closed as it stops; what it sends first, its hello, passed over)
-    let mut lines = BufReader::new(stream).lines();
-    let answer = tokio::time::timeout(Duration::from_secs(10), async {
-        while let Ok(Some(line)) = lines.next_line().await {
-            let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else {
-                continue;
-            };
-            if msg["req"] == 1 {
-                return Some(msg);
-            }
-        }
-        None
-    })
-    .await;
-    match answer {
-        Ok(Some(msg)) if msg["op"] == "error" || !msg["error"].is_null() => {
-            let said = msg["error"].as_str().unwrap_or("it refused");
-            eprintln!("the host process here didn't stop: {said}");
-            std::process::exit(1);
-        }
-        Ok(_) => println!("the host process here is stopping (its chats are kept)"),
-        Err(_) => {
-            eprintln!("asked the host process here to stop: it didn't answer in 10 s");
-            std::process::exit(1);
-        }
-    }
-    Ok(())
 }
 
 fn duration(value: &str, unit: f64) -> io::Result<Duration> {

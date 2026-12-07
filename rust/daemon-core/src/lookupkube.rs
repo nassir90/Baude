@@ -110,9 +110,7 @@ pub(crate) fn args(words: &[String]) -> (Vec<(String, String)>, Vec<String>) {
 
 /// A YAML value as written, without a trailing comment or the quotes around it.
 pub(crate) fn scalar(value: &str) -> String {
-    let value = re(r"\s+#.*$")
-        .replace(baude_wire::py::strip(value), "")
-        .into_owned();
+    let value = re(r"\s+#.*$").replace(str::trim(value), "").into_owned();
     let chars: Vec<char> = value.chars().collect();
     if chars.len() >= 2
         && chars[0] == chars[chars.len() - 1]
@@ -128,11 +126,11 @@ fn indent(s: &str) -> usize {
 }
 
 fn lstrip(s: &str) -> &str {
-    s.trim_start_matches(|c: char| baude_wire::py::is_space(c))
+    s.trim_start_matches(|c: char| char::is_whitespace(c))
 }
 
 fn rstrip(s: &str) -> &str {
-    s.trim_end_matches(|c: char| baude_wire::py::is_space(c))
+    s.trim_end_matches(|c: char| char::is_whitespace(c))
 }
 
 /// An object a manifest declares: kind, name, namespace, labels, line, ns_line.
@@ -166,7 +164,7 @@ pub(crate) fn manifest_objects(text: &str) -> Vec<Declared> {
     let mut out = Vec::new();
     let mut doc: Option<Doc> = None;
     let mut block = Block::None;
-    let lines: Vec<&str> = baude_wire::py::splitlines(text)
+    let lines: Vec<&str> = crate::text::splitlines(text)
         .into_iter()
         .chain(["---"])
         .collect();
@@ -194,7 +192,7 @@ pub(crate) fn manifest_objects(text: &str) -> Vec<Declared> {
         }
         let d = doc.get_or_insert_with(Doc::default);
         let s = rstrip(line);
-        let st = baude_wire::py::strip(s);
+        let st = str::trim(s);
         if st.is_empty() || st.starts_with('#') || st.starts_with("{{") {
             continue;
         }
@@ -281,16 +279,16 @@ pub(crate) fn kustomization(text: &str, path: &str) -> Kustomization {
         path: path.to_owned(),
     };
     let (mut section, mut item): (String, Option<Option<String>>) = (String::new(), None);
-    for (n, line) in baude_wire::py::splitlines(text).into_iter().enumerate() {
+    for (n, line) in crate::text::splitlines(text).into_iter().enumerate() {
         let n = n + 1;
-        let st = baude_wire::py::strip(line);
+        let st = str::trim(line);
         if st.is_empty() || lstrip(line).starts_with('#') {
             continue;
         }
         let first = line.chars().next().unwrap_or(' ');
         if !first.is_whitespace() && !line.starts_with('-') {
             let (key, value) = line.split_once(':').unwrap_or((line, ""));
-            section = baude_wire::py::strip(key).to_owned();
+            section = str::trim(key).to_owned();
             item = None;
             let value = scalar(value);
             if !value.is_empty() {
@@ -309,7 +307,7 @@ pub(crate) fn kustomization(text: &str, path: &str) -> Kustomization {
         } else if section == "configMapGenerator" || section == "secretGenerator" {
             if s.starts_with('-') {
                 item = Some(None);
-                s = baude_wire::py::strip(&s[1..]).to_owned();
+                s = str::trim(&s[1..]).to_owned();
             }
             if let Some(None) = item
                 && let Some(m) = re(r"^name\s*:\s*(\S+)").captures(&s)
@@ -343,10 +341,7 @@ fn yaml_path(lines: &[&str], i: usize) -> Vec<String> {
         let s = lines[j];
         let ind = indent(s);
         let st = lstrip(s);
-        if !baude_wire::py::strip(s).is_empty()
-            && !st.starts_with('#')
-            && !st.starts_with("{{")
-            && ind < ind_at
+        if !str::trim(s).is_empty() && !st.starts_with('#') && !st.starts_with("{{") && ind < ind_at
         {
             if let Some(k) = re(r"^\s*-?\s*([\w.-]+)\s*:").captures(s) {
                 path.insert(0, k[1].to_owned());
@@ -362,7 +357,7 @@ fn yaml_path(lines: &[&str], i: usize) -> Vec<String> {
 
 /// A values file's scalars by their dotted key path.
 pub(crate) fn yaml_scalars(text: &str) -> HashMap<String, String> {
-    let lines = baude_wire::py::splitlines(text);
+    let lines = crate::text::splitlines(text);
     let mut out = HashMap::new();
     for (i, s) in lines.iter().enumerate() {
         if let Some(m) = re(r"^\s*([\w.-]+)\s*:\s*(\S.*)$").captures(s)
@@ -428,7 +423,7 @@ fn fullname(chart: &Chart, release: &str) -> String {
 /// A Helm template's metadata.name as one release renders it, or None.
 pub(crate) fn render(raw: &str, chart: &Chart, release: &str) -> Option<String> {
     fn term(t: &str, chart: &Chart, release: &str) -> Option<String> {
-        let t = baude_wire::py::strip(t);
+        let t = str::trim(t);
         if t.starts_with('(') && t.ends_with(')') && t.len() >= 2 {
             return pipeline(&t[1..t.len() - 1], chart, release);
         }
@@ -486,7 +481,7 @@ pub(crate) fn render(raw: &str, chart: &Chart, release: &str) -> Option<String> 
         None
     }
     fn pipeline(expr: &str, chart: &Chart, release: &str) -> Option<String> {
-        let stages: Vec<&str> = expr.split('|').map(baude_wire::py::strip).collect();
+        let stages: Vec<&str> = expr.split('|').map(str::trim).collect();
         let mut v = term(stages[0], chart, release);
         for s in &stages[1..] {
             let cur = v?;
@@ -522,7 +517,7 @@ pub(crate) fn render(raw: &str, chart: &Chart, release: &str) -> Option<String> 
         at = whole.end();
     }
     out.push_str(&raw[at..]);
-    let name = baude_wire::py::strip(&out)
+    let name = str::trim(&out)
         .trim_matches(|c| c == '"' || c == '\'')
         .to_owned();
     is_kube_name(&name).then_some(name)
@@ -530,7 +525,7 @@ pub(crate) fn render(raw: &str, chart: &Chart, release: &str) -> Option<String> 
 
 /// A templated name as a pattern and how many characters of it are literal.
 pub(crate) fn name_pattern(raw: &str) -> (String, usize) {
-    let text = baude_wire::py::strip(raw)
+    let text = str::trim(raw)
         .trim_matches(|c| c == '"' || c == '\'')
         .to_owned();
     let (mut regex, mut literal, mut at) = (String::new(), 0, 0);
@@ -570,16 +565,15 @@ fn kubeconfig_paths() -> Vec<PathBuf> {
 }
 
 fn kubeconfig_stamp() -> String {
-    use std::os::unix::fs::MetadataExt;
     kubeconfig_named()
         .iter()
         .map(|p| match std::fs::metadata(p) {
             Ok(st) => format!(
                 "{}:{}:{}:{}",
                 p.display(),
-                st.ino(),
-                st.size(),
-                st.mtime_nsec() + st.mtime() * 1_000_000_000
+                crate::platform::file_dev_ino(&st).1,
+                st.len(),
+                crate::platform::mtime_ns(&st)
             ),
             Err(_) => format!("{}:-", p.display()),
         })
@@ -604,7 +598,7 @@ fn kubeconfig_entries(path: &Path) -> Entries {
     };
     let text = String::from_utf8_lossy(&bytes[..bytes.len().min(2 * 1024 * 1024)]).into_owned();
     let keep = ["cluster", "namespace", "user", "server"];
-    if baude_wire::py::strip(&text).is_empty() {
+    if str::trim(&text).is_empty() {
         out.partial = true;
     } else if !text.ends_with('\n') && !rstrip(&text).ends_with('}') {
         out.unended = true;
@@ -636,7 +630,7 @@ fn kubeconfig_entries(path: &Path) -> Entries {
         }
         out.current = doc["current-context"].as_str().map(str::to_owned);
     } else {
-        let lines = baude_wire::py::splitlines(&text);
+        let lines = crate::text::splitlines(&text);
         let (mut section, mut item_indent, mut block): (
             Option<&str>,
             Option<usize>,
@@ -645,7 +639,7 @@ fn kubeconfig_entries(path: &Path) -> Entries {
         let mut has_item = false;
         for (n0, line) in lines.iter().enumerate() {
             let n = n0 + 1;
-            if baude_wire::py::strip(line).is_empty() || lstrip(line).starts_with('#') {
+            if str::trim(line).is_empty() || lstrip(line).starts_with('#') {
                 continue;
             }
             let ind = indent(line);
@@ -657,7 +651,7 @@ fn kubeconfig_entries(path: &Path) -> Entries {
             block = None;
             if ind == 0 && !line.starts_with('-') {
                 let (key, value) = line.split_once(':').unwrap_or((line, ""));
-                let key = baude_wire::py::strip(key);
+                let key = str::trim(key);
                 section = ["contexts", "clusters", "users"]
                     .into_iter()
                     .find(|s| *s == key);
@@ -670,7 +664,7 @@ fn kubeconfig_entries(path: &Path) -> Entries {
                 continue;
             }
             let Some(sec) = section else { continue };
-            let (mut s, mut col) = (baude_wire::py::strip(line).to_owned(), ind);
+            let (mut s, mut col) = (str::trim(line).to_owned(), ind);
             if s.starts_with('-') && item_indent.is_none_or(|i| ind <= i) {
                 has_item = true;
                 item_indent = Some(ind);
@@ -681,7 +675,7 @@ fn kubeconfig_entries(path: &Path) -> Entries {
                     "clusters" => out.clusters.push(item),
                     _ => users_seen += 1,
                 }
-                s = baude_wire::py::strip(&s[1..]).to_owned();
+                s = str::trim(&s[1..]).to_owned();
                 col = ind + 2;
             }
             let Some(m) = re(r"^([\w-]+)\s*:\s*(.*)$").captures(&s) else {
@@ -699,8 +693,8 @@ fn kubeconfig_entries(path: &Path) -> Entries {
                 }
                 value = lines[n..]
                     .iter()
-                    .take_while(|x| baude_wire::py::strip(x).is_empty() || indent(x) > col)
-                    .map(|x| baude_wire::py::strip(x))
+                    .take_while(|x| str::trim(x).is_empty() || indent(x) > col)
+                    .map(|x| str::trim(x))
                     .filter(|x| !x.is_empty())
                     .collect::<Vec<_>>()
                     .join(" ");
@@ -761,13 +755,13 @@ pub(crate) fn docker(args: &[&str], timeout: u64) -> Result<String, String> {
         String::from_utf8_lossy(&err).into_owned(),
     );
     if code != 0 {
-        let said = if baude_wire::py::strip(&err).is_empty() {
+        let said = if str::trim(&err).is_empty() {
             &out
         } else {
             &err
         };
-        let said = baude_wire::py::strip(said);
-        return Err(baude_wire::py::splitlines(said)
+        let said = str::trim(said);
+        return Err(crate::text::splitlines(said)
             .last()
             .map_or_else(|| format!("docker exited with {code}"), |l| (*l).to_owned()));
     }
@@ -991,8 +985,8 @@ pub(crate) fn kube_get(context: &str, args: &[&str], timeout: u64) -> Result<Str
     };
     if code != 0 {
         let said = String::from_utf8_lossy(if err.is_empty() { &out } else { &err }).into_owned();
-        let said = baude_wire::py::strip(&said);
-        return Err(baude_wire::py::splitlines(said).last().map_or_else(
+        let said = str::trim(&said);
+        return Err(crate::text::splitlines(said).last().map_or_else(
             || format!("kubectl exited with {code}"),
             |l| (*l).to_owned(),
         ));
@@ -1415,8 +1409,8 @@ pub(crate) fn pg_query(server: &DbServer, database: &str, sql: &str) -> Result<S
         if code != 0 {
             let said =
                 String::from_utf8_lossy(if err.is_empty() { &out } else { &err }).into_owned();
-            let said = baude_wire::py::strip(&said);
-            return Err(baude_wire::py::splitlines(said).last().map_or_else(
+            let said = str::trim(&said);
+            return Err(crate::text::splitlines(said).last().map_or_else(
                 || say("kube.kubectl_exited", &[("code", json!(code))]),
                 |l| (*l).to_owned(),
             ));
@@ -1455,13 +1449,13 @@ fn arango_eval(server: &DbServer, js: &str) -> Result<Value, String> {
         return Err("arangosh: timed out".into());
     };
     let text = String::from_utf8_lossy(&out);
-    let text = baude_wire::py::strip(&text);
+    let text = str::trim(&text);
     let start = text.find(['[', '{']);
     if code != 0 || start.is_none() {
         let all = format!("{}\n{}", String::from_utf8_lossy(&err), text);
-        let lines: Vec<&str> = baude_wire::py::splitlines(baude_wire::py::strip(&all))
+        let lines: Vec<&str> = crate::text::splitlines(str::trim(&all))
             .into_iter()
-            .filter(|l| !baude_wire::py::strip(l).is_empty())
+            .filter(|l| !str::trim(l).is_empty())
             .collect();
         return Err(lines.last().map_or_else(
             || format!("arangosh exited with {code}"),

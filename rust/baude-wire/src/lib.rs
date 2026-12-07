@@ -48,7 +48,6 @@ include!(concat!(env!("OUT_DIR"), "/schema.rs"));
 pub use baude_tokens as tokens;
 
 mod framing;
-pub mod py;
 pub mod request;
 pub mod unnull;
 

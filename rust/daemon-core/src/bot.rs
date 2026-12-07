@@ -1,4 +1,4 @@
-use std::{fs, io, os::unix::fs::MetadataExt, path::Path};
+use std::{fs, io, path::Path};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use baude_wire::constants;
@@ -220,7 +220,7 @@ pub(crate) fn recover(dir: &Path, session: &mut Session) -> io::Result<()> {
 }
 
 pub(crate) fn not_a_bot(msg: &Value) -> Value {
-    error(msg, "ValueError: not a Bot")
+    error(msg, "not a Bot")
 }
 
 /// Each Bot's docs folder (docs_key's, listed under the lock).
@@ -246,8 +246,7 @@ pub(crate) fn docs_key(dirs: &[std::path::PathBuf]) -> String {
             if let Ok(stat) = fs::metadata(file.path())
                 && stat.is_file()
             {
-                let modified =
-                    i128::from(stat.mtime()) * 1_000_000_000 + i128::from(stat.mtime_nsec());
+                let modified = crate::platform::mtime_ns(&stat);
                 hash.update(
                     format!("{}:{modified}:{};", file.path().display(), stat.len()).as_bytes(),
                 );
@@ -276,10 +275,7 @@ static SETTLED: std::sync::Mutex<Option<std::collections::HashSet<std::path::Pat
     std::sync::Mutex::new(None);
 
 fn stat_key(st: &fs::Metadata) -> (i128, u64) {
-    (
-        i128::from(st.mtime()) * 1_000_000_000 + i128::from(st.mtime_nsec()),
-        st.len(),
-    )
+    (crate::platform::mtime_ns(st), st.len())
 }
 
 /// Each Bot's Home read again where it's changed (dirs: docs_dirs'), off the lock: what memory_of gives a chat's start.
@@ -330,7 +326,7 @@ pub(crate) fn clean_bot_of(bot: &Value, default_host: &str) -> Option<Value> {
     let name: String = (if falsy {
         "Bot".to_owned()
     } else {
-        baude_wire::py::py_str(given)
+        crate::text::str_of(given)
     })
     .split_whitespace()
     .collect::<Vec<_>>()
@@ -434,7 +430,7 @@ pub(crate) fn listing(server: &Server, session: &Session) -> Value {
 /// What a Bot's agent is told at each start, after its harness's own instructions: who it is, and its memory (its first
 /// MEMORY_TOLD bytes, cut at a line's end; the rest it's told is in the file): serverstate.bot_system.
 pub(crate) fn bot_system(name: &str, memory_path: &Path, memory: &str) -> String {
-    let mut told = baude_wire::py::strip(memory).to_owned();
+    let mut told = str::trim(memory).to_owned();
     let mut rest = String::new();
     if told.len() > MEMORY_TOLD {
         let mut end = MEMORY_TOLD;
@@ -530,7 +526,7 @@ pub(crate) fn child_told(server: &Server, bot: &Value, memory: Option<&str>) -> 
          ones relevant to your task before you work. Its tasks are yours to create and run (mcp__mesh__set_task, \
          run_task), and a script runs once with inline_task (task_sdk: what a script can call). If the owner must \
          decide something, raise it with mcp__chat__ask_user.",
-        baude_wire::py::py_str(&bot["name"])
+        crate::text::str_of(&bot["name"])
     );
     let fetched;
     let memory = match memory {
@@ -546,7 +542,7 @@ pub(crate) fn child_told(server: &Server, bot: &Value, memory: Option<&str>) -> 
             &fetched
         }
     };
-    let kept = baude_wire::py::strip(memory);
+    let kept = str::trim(memory);
     if !kept.is_empty() {
         told.push_str(&format!(
             "\n\nThe Bot's memory as this run starts:\n<memory>\n{kept}\n</memory>"

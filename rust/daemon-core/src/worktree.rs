@@ -12,7 +12,6 @@ use std::{
     time::Duration,
 };
 
-use baude_wire::py;
 use serde_json::{Value, json};
 
 use crate::{
@@ -63,6 +62,9 @@ fn say(key: &str, args: &[(&str, &str)]) -> String {
 
 /// (its repository's folder, its name) for a path in a .claude/worktrees/<name> worktree.
 pub(crate) fn split(path: &str) -> Option<(String, String)> {
+    // (Windows paths read with / between their parts, as MARK has them)
+    #[cfg(windows)]
+    let path = &path.replace('\\', "/");
     let (repo, rest) = path.split_once(MARK)?;
     let name = rest.split('/').next().unwrap_or_default();
     (!repo.is_empty() && !name.is_empty()).then(|| (repo.to_owned(), name.to_owned()))
@@ -89,23 +91,17 @@ pub(crate) fn missing(path: &str) -> Gone {
 
 /// git in root, as selfupdate.git runs it: what it printed, stripped, or None if it failed.
 fn git(root: &str, args: &[&str], timeout: u64) -> Option<String> {
-    let out = procs::run(
-        Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("SSH_ASKPASS_REQUIRE", "never")
-            .env("GCM_INTERACTIVE", "never")
-            .process_group(0),
-        None,
-        Some(Duration::from_secs(timeout)),
-    )
-    .ok()?;
-    (out.returncode() == 0).then(|| py::strip(&String::from_utf8_lossy(&out.stdout)).to_owned())
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(root)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("GCM_INTERACTIVE", "never");
+    crate::platform::detach_std(&mut cmd);
+    let out = procs::run(&mut cmd, None, Some(Duration::from_secs(timeout))).ok()?;
+    (out.returncode() == 0).then(|| str::trim(&String::from_utf8_lossy(&out.stdout)).to_owned())
 }
-
-use std::os::unix::process::CommandExt;
 
 /// The branch the chat was on in the worktree at top, as its transcript last says (Claude Code's gitBranch).
 fn transcript_branch(transcript: Option<&Path>, top: &str) -> Option<String> {
@@ -137,7 +133,7 @@ fn checkouts(repo: &str) -> BTreeMap<String, Option<String>> {
         .unwrap_or_default()
         .split("\n\n")
     {
-        let lines = py::splitlines(block);
+        let lines = crate::text::splitlines(block);
         if let Some(first) = lines.first().and_then(|l| l.strip_prefix("worktree ")) {
             let branch = lines
                 .iter()

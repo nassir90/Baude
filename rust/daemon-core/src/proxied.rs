@@ -17,11 +17,10 @@ use std::{
 };
 
 use base64::Engine;
-use baude_wire::{LineReader, constants, py, write_line};
+use baude_wire::{LineReader, constants, write_line};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::UnixStream,
     process::Command,
     sync::{mpsc, watch},
     task::spawn_blocking,
@@ -155,16 +154,8 @@ fn bare(msg: Value) -> Value {
 
 // ---- pi's session, kept here
 
-/// A pi session file's line for an entry (JSON.stringify's, but ASCII).
 fn line(entry: &Value) -> String {
-    py::write(
-        entry,
-        py::Style {
-            compact: true,
-            ascii: true,
-            ..Default::default()
-        },
-    )
+    serde_json::to_string(entry).unwrap_or_default()
 }
 
 /// A pi session file's first line, if it's a session's header.
@@ -633,17 +624,17 @@ pub(crate) async fn reach(
     member: &str,
 ) -> Result<
     (
-        LineReader<BufReader<tokio::net::unix::OwnedReadHalf>>,
-        tokio::net::unix::OwnedWriteHalf,
+        LineReader<BufReader<crate::platform::LocalClientRead>>,
+        crate::platform::LocalClientWrite,
         Value,
     ),
     String,
 > {
     crate::state::own_socket(socket).map_err(|e| e.to_string())?;
-    let stream = UnixStream::connect(socket)
+    let stream = crate::platform::connect_local(socket)
         .await
         .map_err(|e| crate::state::os_text(&e, None))?;
-    let (r, mut w) = stream.into_split();
+    let (r, mut w) = crate::platform::split_client(stream);
     let mut r = LineReader::new(BufReader::new(r));
     let said = |reply: &Value| crate::tools::client::said(reply);
     write_line(&mut w, &json!({"op": "relay", "to": member, "req": 0}))
@@ -761,7 +752,7 @@ async fn run(
             tokio::select! {
                 got = &mut reaching => break Some(got),
                 cmd = commands.recv() => match cmd {
-                    Some(Input::Message(v)) => waiting.push(json!({"op": "in", "line": py::dumps(&v)})),
+                    Some(Input::Message(v)) => waiting.push(json!({"op": "in", "line": crate::text::json_str(&v)})),
                     Some(Input::Stop(true)) => waiting.push(json!({"op": "close"})),
                     // (given up on, or killed, as it was being reached: gone, and what's started there stopped
                     // with the connection)
@@ -797,7 +788,7 @@ async fn run(
             tokio::select! {
                 got = &mut answer => break Some(got),
                 cmd = commands.recv() => match cmd {
-                    Some(Input::Message(v)) => waiting.push(json!({"op": "in", "line": py::dumps(&v)})),
+                    Some(Input::Message(v)) => waiting.push(json!({"op": "in", "line": crate::text::json_str(&v)})),
                     Some(Input::Stop(true)) => waiting.push(json!({"op": "close"})),
                     _ => break None,
                 },
@@ -861,7 +852,7 @@ async fn run(
                 };
                 match msg["op"].as_str() {
                     Some("out") => {
-                        let line = msg["line"].as_str().map_or_else(|| py::py_str(&msg["line"]), str::to_owned);
+                        let line = msg["line"].as_str().map_or_else(|| crate::text::str_of(&msg["line"]), str::to_owned);
                         let said: Value = serde_json::from_str(&line)
                             .unwrap_or_else(|_| json!({"type": "_stderr", "text": line}));
                         if said["type"] == "system" && said["subtype"] == "baude_pi_session" {
@@ -888,7 +879,7 @@ async fn run(
                         }
                     }
                     Some("err") => {
-                        let line = if crate::state::truthy(&msg["line"]) { py::py_str(&msg["line"]) } else { String::new() };
+                        let line = if crate::state::truthy(&msg["line"]) { crate::text::str_of(&msg["line"]) } else { String::new() };
                         me.say(line, false);
                     }
                     Some("mcp_open") => me.open(&msg["conn"], &msg["name"], &back),
@@ -921,7 +912,7 @@ async fn run(
             },
             // (taken till it's told to go: a kill in the grace after a stop sent on at once)
             cmd = commands.recv(), if deadline.is_none_or(|(_, kill)| kill) => match cmd {
-                Some(Input::Message(v)) => me.to_mesh.push(json!({"op": "in", "line": py::dumps(&v)})),
+                Some(Input::Message(v)) => me.to_mesh.push(json!({"op": "in", "line": crate::text::json_str(&v)})),
                 Some(Input::Stop(true)) => {
                     if deadline.is_none() {
                         me.to_mesh.push(json!({"op": "close"}));
@@ -950,7 +941,7 @@ async fn run(
 }
 
 /// Its end: its tool servers here closed, the channel closed, and the chat told it's gone (code).
-async fn end(me: &mut Run, code: Option<i32>, w: Option<tokio::net::unix::OwnedWriteHalf>) {
+async fn end(me: &mut Run, code: Option<i32>, w: Option<crate::platform::LocalClientWrite>) {
     for conn in me.relays.keys().copied().collect::<Vec<_>>() {
         me.close(conn);
     }

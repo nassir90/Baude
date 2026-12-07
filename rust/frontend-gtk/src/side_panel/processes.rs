@@ -430,6 +430,10 @@ fn read_outputs(shell: &Rc<Shell>, all: bool) {
             })
             .filter_map(|t| Some((t.task_id.clone(), t.output_file.clone()?)))
             .collect();
+        // (asked once: not again till it's answered, however often it's drawn meanwhile)
+        for (tid, _) in &asks {
+            chat.outputs.entry(tid.clone()).or_default();
+        }
         (asks, item.clone())
     }) else {
         return;

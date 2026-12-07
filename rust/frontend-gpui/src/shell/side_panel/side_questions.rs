@@ -440,8 +440,10 @@ pub fn render(
         && questions.iter().all(|q| q.session.is_some());
     if all_answered {
         let mut follow = None;
+        let mut changed = false;
         lists::with(shell, cx, |chat, _, _| {
             if lists::scene_ask(&scene, chat, "collapse") {
+                changed = true;
                 for q in chat.questions.list.iter_mut().skip(1) {
                     q.expanded = false;
                 }
@@ -451,6 +453,7 @@ pub fn render(
                 .and_then(|n| n.parse::<usize>().ok())
                 && lists::scene_ask(&scene, chat, &format!("full:{n}"))
             {
+                changed = true;
                 chat.questions.shown = chat.questions.list.get(n).map(|q| q.key);
             }
             if let Some(text) = lists::scene_values(&scene, "followup:").first()
@@ -464,7 +467,9 @@ pub fn render(
         if let Some(key) = follow {
             follow_up(shell, &item, key, window, cx);
         }
-        cx.notify();
+        if changed || follow.is_some() {
+            cx.notify();
+        }
     }
     for (q, said) in questions.iter().zip(&saids) {
         if let Some(session) = &q.session

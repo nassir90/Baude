@@ -63,7 +63,7 @@ impl ToolCall {
     pub fn mesh_toggle(&self) -> String {
         say(
             if self.mesh_starts() {
-                "mesh_cards.prompt"
+                "common.prompt"
             } else {
                 "mesh_cards.message"
             },
@@ -154,7 +154,7 @@ impl ToolCall {
                 .and_then(|l| l.title.clone())
                 .filter(|t| !t.is_empty())
                 .or_else(|| Some(self.mesh_task_title()).filter(|t| !t.is_empty()))
-                .unwrap_or_else(|| say("mesh_cards.session", &[]))
+                .unwrap_or_else(|| say("report.session", &[]))
         } else {
             let id: String = self.input["session"]
                 .as_str()
@@ -173,11 +173,11 @@ impl ToolCall {
         };
         let listed_state = listed.and_then(|l| l.state.as_deref());
         if self.state == ToolState::Interrupted || truthy(&r["interrupted"]) {
-            bits.push(say("mesh_cards.interrupted", &[]));
+            bits.push(say("meta.interrupted", &[]));
         } else if truthy(&r["expired"]) {
             bits.push(say("mesh_cards.expired", &[]));
         } else if self.decision == Some(super::tool::Decision::Denied) {
-            bits.push(say("mesh_cards.denied", &[]));
+            bits.push(say("tool_calls.denied", &[]));
         } else if listed_state == Some("waiting") {
             bits.push(say("mesh_cards.waiting", &[]));
         } else if truthy(&r["still_working"]) {

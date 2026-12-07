@@ -1,13 +1,9 @@
 {
   "description": "A mesh chat call's card in the chat (MeshCard: start_session, message_chat): its toggle, the dim line under its title saying how the call went, its pointer's tip, and what the chat said back. Lower case in the dim line, as the side panel's rows are.",
   "messages": {
-    "prompt": "Prompt",
     "message": "Message",
-    "session": "Session",
     "chat": "Chat {$id}",
-    "interrupted": "interrupted",
     "expired": "the wait ran out",
-    "denied": "denied",
     "waiting": "waiting for an answer",
     "stopped_waiting": "stopped waiting for it",
     "still_working": "still working",

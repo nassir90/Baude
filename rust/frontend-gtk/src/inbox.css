@@ -1,16 +1,5 @@
 /* The Inbox's own look (inboxview.css): an ask's buttons in the accent palette's colours, its pictures' corners, its
    cut's fade into the card, its thread. Put in over the app's stylesheet. */
-button.ask-blue { background-color: {accent.blue}; color: white; }
-button.ask-teal { background-color: {accent.teal}; color: white; }
-button.ask-green { background-color: {accent.green}; color: white; }
-button.ask-yellow { background-color: {accent.yellow}; color: rgba(0, 0, 0, 0.8); }
-button.ask-orange { background-color: {accent.orange}; color: white; }
-button.ask-red { background-color: {accent.red}; color: white; }
-button.ask-pink { background-color: {accent.pink}; color: white; }
-button.ask-purple { background-color: {accent.purple}; color: white; }
-button.ask-slate { background-color: {accent.slate}; color: white; }
-button.ask-blue:hover, button.ask-teal:hover, button.ask-green:hover, button.ask-yellow:hover, button.ask-orange:hover, button.ask-red:hover, button.ask-pink:hover, button.ask-purple:hover, button.ask-slate:hover { background-image: image(alpha(currentColor, 0.1)); }
-button.ask-blue:active, button.ask-teal:active, button.ask-green:active, button.ask-yellow:active, button.ask-orange:active, button.ask-red:active, button.ask-pink:active, button.ask-purple:active, button.ask-slate:active { background-image: image(alpha(black, 0.12)); }
 .ask-card { padding: 14px 16px 16px 16px; }
 .ask-in-chat > .ask-card { background: none; box-shadow: none; border: 1px solid @baude_rule;
     border-radius: {radius.card}; }
@@ -28,5 +17,5 @@ button.picture-press { padding: 8px 12px; font-weight: bold; }
 splitbutton.ask-dismiss > separator { opacity: 0; min-width: 0; }
 .ask-comment { padding: 10px 14px; border-radius: 14px; background-color: alpha(@accent_bg_color, 0.14); }
 button.ask-suggested { outline: 2px solid alpha(@accent_color, 0.8); outline-offset: 1px; }
-.ask-thread-item .diff-del { color: {diff.removed}; }
+.ask-thread-item .diff-del { color: @error_color; }
 .lightbox-shaded { background-color: rgba(0, 0, 0, 0.94); }

@@ -410,7 +410,8 @@ pub struct AskView {
     face_alive: Cell<Option<bool>>,
     from_line: gtk::Label,
     state: gtk::Label,
-    more: gtk::MenuButton,
+    pub more: gtk::MenuButton,
+    pub route: RefCell<Option<gtk::MenuButton>>,
     pub body_box: gtk::Box,
     pub comments_box: gtk::Box,
     form_box: gtk::Box,
@@ -497,6 +498,7 @@ impl AskView {
             from_line,
             state,
             more,
+            route: RefCell::default(),
             body_box,
             comments_box,
             form_box,
@@ -947,7 +949,8 @@ impl AskView {
         self.buttons_row.append(&dismiss);
         self.buttons_row.append(&route);
         controls.push(dismiss.upcast());
-        controls.push(route.upcast());
+        controls.push(route.clone().upcast());
+        self.route.replace(Some(route));
         self.controls.replace(controls);
     }
 
@@ -1411,11 +1414,13 @@ pub struct AskPage {
     pub root: gtk::Box,
     pub key: HostItem,
     pub view: Rc<AskView>,
+    pub scroll: gtk::ScrolledWindow,
     banner: adw::Banner,
     history: gtk::Expander,
     thread: gtk::Box,
     thread_mode: Cell<bool>,
-    composer: crate::app::Composer,
+    pub composer: crate::app::Composer,
+    pub tray: Rc<crate::attachtray::Tray>,
     shell: Weak<Shell>,
 }
 
@@ -1457,6 +1462,7 @@ impl AskPage {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
         root.append(&scroll);
+        let scroll = scroll.clone();
         let bot = if item.is_task() {
             flat(&item.ask.bot).cloned().unwrap_or_else(|| "Bot".into())
         } else {
@@ -1472,18 +1478,42 @@ impl AskPage {
             .margin_end(20)
             .margin_bottom(10)
             .build();
+        let toaster = Rc::downgrade(shell);
+        let tray = crate::attachtray::Tray::new(move |t| {
+            if let Some(shell) = toaster.upgrade() {
+                shell.toast(t);
+            }
+        });
+        tray.strip.set_margin_bottom(6);
+        foot.append(&tray.strip);
         foot.append(&composer.root);
         root.append(&foot);
         let page = Rc::new(Self {
             root,
             key,
             view,
+            scroll,
             banner,
             history,
             thread,
             thread_mode: Cell::new(false),
             composer,
+            tray,
             shell: Rc::downgrade(shell),
+        });
+        let weak = Rc::downgrade(&page);
+        page.composer.attach.connect_clicked(move |button| {
+            if let Some(page) = weak.upgrade() {
+                page.tray.pick(button.root().and_downcast::<gtk::Window>().as_ref());
+            }
+        });
+        let weak = Rc::downgrade(&page);
+        page.composer.input.connect_paste_clipboard(move |input| {
+            if let Some(page) = weak.upgrade()
+                && page.tray.paste(input)
+            {
+                input.stop_signal_emission_by_name("paste-clipboard");
+            }
         });
         page.draw_thread(&item);
         page.show_box(&item);
@@ -1540,20 +1570,22 @@ impl AskPage {
 
     fn send(self: &Rc<Self>) {
         let text = self.text().trim().to_owned();
-        if text.is_empty() || !self.view.item.borrow().writes_to() {
+        if text.is_empty() && self.tray.is_empty() || !self.view.item.borrow().writes_to() {
             return;
         }
+        let attachments = self.tray.blocks();
         let weak = Rc::downgrade(self);
         self.view.request(
             Request::Say {
                 ask: self.key.id.clone(),
                 text,
-                attachments: vec![],
+                attachments,
             }
             .to_value(),
             move |_, _| {
                 if let Some(page) = weak.upgrade() {
                     page.composer.input.buffer().set_text("");
+                    page.tray.clear();
                     page.conclude();
                 }
             },

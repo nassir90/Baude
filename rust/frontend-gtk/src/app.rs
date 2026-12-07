@@ -48,6 +48,9 @@ struct Launch {
     scroll: Option<f64>,
     /// The main area's page at launch (--page inbox|meta|shared|feedback; an ask's tab: --page ask:<id>).
     page: Option<String>,
+    /// What a scene does once the window's up and settled, in turn, before its shot (--do ACTION, as the scenes'
+    /// python_shot.py takes them).
+    dos: Vec<String>,
     /// Built, connected and listed, never shown: what it found said on stdout, then it quits.
     check: bool,
 }
@@ -83,6 +86,7 @@ impl Launch {
                     launch.scroll = value()?.to_str().and_then(|v| v.parse().ok());
                 }
                 Some("--page") => launch.page = Some(value()?.to_string_lossy().into_owned()),
+                Some("--do") => launch.dos.push(value()?.to_string_lossy().into_owned()),
                 Some("--panel") => launch.panel = true,
                 Some("--dark") => launch.dark = true,
                 Some("--check") => launch.check = true,
@@ -130,7 +134,7 @@ pub fn run() -> ExitCode {
                 }
                 shell.window.present();
                 if let Some(path) = launch.snapshot.clone() {
-                    shell.capture(app, path, launch.scroll, Rc::clone(&result));
+                    shell.capture(app, path, launch.scroll, launch.dos.clone(), Rc::clone(&result));
                 }
             }
             Err(error) => {
@@ -635,6 +639,15 @@ impl Shell {
 
     fn redraw(&self, part: &'static str) {
         self.drawn.borrow_mut().remove(part);
+    }
+
+    /// One of a scene's --do actions: the Inbox's, or its large view's step.
+    fn act(self: &Rc<Self>, what: &str) {
+        if what == "step" {
+            crate::lightbox::step(1);
+            return;
+        }
+        self.inbox.act(self, what);
     }
 
     /// Said for a moment over the window (widgets.toast).
@@ -1615,6 +1628,7 @@ impl Shell {
         app: &adw::Application,
         path: PathBuf,
         scroll: Option<f64>,
+        dos: Vec<String>,
         result: Rc<Cell<ExitCode>>,
     ) {
         let app = app.clone();
@@ -1622,6 +1636,7 @@ impl Shell {
         let start = std::time::Instant::now();
         let mut quiet_since = None::<std::time::Instant>;
         let mut last = 0u64;
+        let mut dos: std::collections::VecDeque<String> = dos.into();
         let mut scrolled = false;
         glib::timeout_add_local(Duration::from_millis(100), move || {
             let Some(shell) = weak.upgrade() else {
@@ -1637,6 +1652,11 @@ impl Shell {
             if start.elapsed() < Duration::from_secs(30)
                 && (!shell.window.is_mapped() || waiting_for_chat || !settled || revision == 0)
             {
+                return glib::ControlFlow::Continue;
+            }
+            if let Some(what) = dos.pop_front() {
+                shell.act(&what);
+                quiet_since = Some(std::time::Instant::now() - Duration::from_millis(500));
                 return glib::ControlFlow::Continue;
             }
             if let Some(fraction) = scroll.filter(|_| !scrolled) {

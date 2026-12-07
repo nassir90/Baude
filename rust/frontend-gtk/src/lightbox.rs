@@ -32,6 +32,13 @@ pub fn install(overlay: &gtk::Overlay) {
     SHOWN.with(|s| s.replace(Some(lightbox)));
 }
 
+/// The large view shown, stepped by (a scene's step).
+pub fn step(by: i32) {
+    if let Some(l) = SHOWN.with(|s| s.borrow().clone()) {
+        l.step(by);
+    }
+}
+
 /// widget's picture opened large, the others in what it's in to step through.
 pub fn open(widget: &gtk::Widget) {
     let Some(lightbox) = SHOWN.with(|s| s.borrow().clone()) else {

@@ -2363,7 +2363,7 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Op
         Err(issue) => error(
             msg,
             if issue.is_empty() {
-                "ValueError".to_owned()
+                "invalid request".to_owned()
             } else {
                 issue
             },

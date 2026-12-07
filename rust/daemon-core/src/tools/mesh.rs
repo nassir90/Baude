@@ -188,10 +188,7 @@ fn int_or(v: &Value, default: f64) -> R<f64> {
         return Ok(default);
     }
     int_arg(v).map(|n| n as f64).ok_or_else(|| {
-        Error::value(format!(
-            "invalid literal for int() with base 10: {}",
-            crate::text::json_str(v)
-        ))
+        Error::value(format!("invalid integer: {v}"))
     })
 }
 
@@ -386,8 +383,7 @@ impl Mesh {
             }
         }
         Err(Error::value(format!(
-            "no host {} in the mesh: hosts lists them",
-            crate::procs::py_repr(host)
+            "no host {host:?} in the mesh: hosts lists them"
         )))
     }
 
@@ -1174,10 +1170,7 @@ impl Mesh {
             .flatten()
             .find(|t| t["id"] == saved)
             .cloned()
-            .ok_or_else(|| Error {
-                kind: "StopIteration",
-                text: String::new(),
-            })
+            .ok_or_else(|| Error::value("saved task not found in reply"))
     }
 
     fn run_task(&self, a: &Value, once: Option<Value>) -> R<Value> {
@@ -1287,8 +1280,7 @@ impl Mesh {
             .collect();
         if found.is_empty() {
             return Ok(json!(format!(
-                "No section of the SDK's reference is about {}. Its sections:\n\n{heads}\n",
-                crate::procs::py_repr(&topic)
+                "No section of the SDK's reference is about {topic:?}. Its sections:\n\n{heads}\n"
             )));
         }
         Ok(json!(found))
@@ -1590,13 +1582,7 @@ impl Mesh {
             "answer_ask" => self.answer_ask(a),
             "revise_ask" => self.revise_ask(a),
             "call_op" => self.call_op(a),
-            _ => Err(Error {
-                kind: "AttributeError",
-                text: format!(
-                    "'Mesh' object has no attribute {}",
-                    crate::procs::py_repr(name)
-                ),
-            }),
+            _ => Err(Error::value(format!("unknown mesh tool {name:?}"))),
         }
     }
 }

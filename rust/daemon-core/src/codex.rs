@@ -1323,7 +1323,7 @@ fn emit(io: &mut Io, kind: &str, fields: Value) {
 
 /// A key a Python dict would raise KeyError for, said as it says it.
 fn need<'a>(v: &'a Value, key: &str) -> Result<&'a Value, String> {
-    v.get(key).ok_or_else(|| format!("'{key}'"))
+    v.get(key).ok_or_else(|| format!("missing field {key:?}"))
 }
 
 impl CodexWire {

@@ -151,13 +151,7 @@ pub(crate) fn handle(
             let host_id = server.id().to_owned();
             let chats = local_chats(server);
             later(tx, msg, move |msg| {
-                let failed = |e: std::io::Error| {
-                    format!(
-                        "{}: {}",
-                        crate::state::os_error_name(&e),
-                        crate::state::os_text(&e, None)
-                    )
-                };
+                let failed = |e: std::io::Error| crate::state::os_text(&e, None);
                 if msg["op"] == "telemetry_set" {
                     let state = telemetry.set(msg).map_err(failed)?;
                     Ok(reply(

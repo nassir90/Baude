@@ -274,14 +274,13 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<String
             }
         }
         "terminal_resize" => {
-            // (Python's int(msg["columns"]): one left out a KeyError, said as its handler says one)
             let (Some(c), Some(r)) = (msg["columns"].as_i64(), msg["rows"].as_i64()) else {
                 let missing = if msg["columns"].is_null() {
                     "columns"
                 } else {
                     "rows"
                 };
-                return Some(format!("KeyError: '{missing}'"));
+                return Some(format!("missing {missing}"));
             };
             term.resize(c, r);
         }

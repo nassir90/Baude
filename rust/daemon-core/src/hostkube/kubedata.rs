@@ -351,7 +351,7 @@ pub(crate) fn kube_delete(
                 out
             })
         }
-        Err(e) if e.kind == "KubeError" => Ok(say(
+        Err(e) if e.is_kube => Ok(say(
             "kube.delete_failed",
             &[("name", shown), ("why", json!(e.last))],
         )),

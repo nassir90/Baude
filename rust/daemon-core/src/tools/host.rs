@@ -91,15 +91,10 @@ fn schema(name: &str) -> Value {
            "inputSchema": {"type": "object", "properties": properties, "required": required}})
 }
 
-/// An OSError as Python says it: FileNotFoundError: [Errno 2] No such file or directory: '/x'.
 fn os(e: io::Error, path: Option<&Path>) -> Error {
-    Error {
-        kind: crate::state::os_error_name(&e),
-        text: crate::state::os_text(&e, path),
-    }
+    Error::os(crate::state::os_text(&e, path))
 }
 
-/// int(v or default), as Python takes a number or its digits.
 fn int_or(v: &Value, default: i64) -> Result<i64, Error> {
     if !crate::state::truthy(v) {
         return Ok(default);
@@ -110,16 +105,11 @@ fn int_or(v: &Value, default: i64) -> Result<i64, Error> {
             .or_else(|| n.as_f64().map(|f| f.trunc() as i64))
             .ok_or_else(|| Error::value("int too large")),
         Value::Bool(b) => Ok(*b as i64),
-        Value::String(s) => s.trim().parse().map_err(|_| {
-            Error::value(format!(
-                "invalid literal for int() with base 10: {}",
-                crate::procs::py_repr(s)
-            ))
-        }),
-        _ => Err(Error {
-            kind: "TypeError",
-            text: "int() argument must be a string, a bytes-like object or a real number".into(),
-        }),
+        Value::String(s) => s
+            .trim()
+            .parse()
+            .map_err(|_| Error::value(format!("invalid integer: {s:?}"))),
+        other => Err(Error::value(format!("expected an integer, got {other}"))),
     }
 }
 
@@ -297,10 +287,7 @@ impl Tools {
             str_or_empty(&a["new_string"]),
         );
         let bytes = fs::read(&path).map_err(|e| os(e, Some(&path)))?;
-        let text = String::from_utf8(bytes).map_err(|_| Error {
-            kind: "UnicodeDecodeError",
-            text: "'utf-8' codec can't decode the file".into(),
-        })?;
+        let text = String::from_utf8(bytes).map_err(|e| Error::value(e.to_string()))?;
         let text = universal(&text);
         let found = if old.is_empty() {
             0
@@ -432,10 +419,7 @@ impl Tools {
                 err
             });
         }
-        let re = regex::Regex::new(&pattern).map_err(|e| Error {
-            kind: "re.error",
-            text: e.to_string(),
-        })?;
+        let re = regex::Regex::new(&pattern).map_err(|e| Error::value(e.to_string()))?;
         let (mut out, mut size) = (Vec::new(), 0usize);
         for path in files(&where_, glob) {
             let Ok(bytes) = fs::read(&path) else { continue };

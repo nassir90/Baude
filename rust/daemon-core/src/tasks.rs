@@ -38,7 +38,7 @@ use crate::{
     server::{Host, Server, error, refused, reply},
     sessions,
     state::{
-        Session, bot_dir, expand, id, new_id, now, os_error_name, os_text, read_json, text, truthy,
+        Session, bot_dir, expand, id, new_id, now, os_text, read_json, text, truthy,
         write_json_indented,
     },
     taskvars,
@@ -115,11 +115,6 @@ pub(crate) fn text_of(value: &Value) -> String {
     py_str(value)
 }
 
-fn py_repr(value: &Value) -> String {
-    crate::text::json_str(value)
-}
-
-/// Python's int(value), or its error's text.
 fn py_int(value: &Value) -> Result<i64, String> {
     match value {
         Value::Bool(b) => Ok(i64::from(*b)),
@@ -130,24 +125,13 @@ fn py_int(value: &Value) -> Result<i64, String> {
                     .filter(|f| f.is_finite())
                     .map(|f| f.trunc() as i64)
             })
-            .ok_or_else(|| "cannot convert float infinity to integer".to_owned()),
+            .ok_or_else(|| "cannot convert non-finite float to integer".to_owned()),
         Value::String(s) => {
             let t = s.trim().replace('_', "");
             t.parse::<i64>()
-                .map_err(|_| format!("invalid literal for int() with base 10: {}", py_repr(value)))
+                .map_err(|_| format!("invalid integer: {s:?}"))
         }
-        Value::Null => Err(
-            "int() argument must be a string, a bytes-like object or a real number, not 'NoneType'"
-                .to_owned(),
-        ),
-        Value::Array(_) => Err(
-            "int() argument must be a string, a bytes-like object or a real number, not 'list'"
-                .to_owned(),
-        ),
-        Value::Object(_) => Err(
-            "int() argument must be a string, a bytes-like object or a real number, not 'dict'"
-                .to_owned(),
-        ),
+        other => Err(format!("expected an integer, got {other}")),
     }
 }
 
@@ -2205,7 +2189,7 @@ async fn go(host: Host, sid: String, task: Value, run: Value, token: String) {
         crate::inbox::run_over(&mut server, &rid);
         eprintln!(
             "baude-server: task {} of {sid}: {status}{}",
-            py_repr(&task["name"]),
+            crate::text::json_str(&task["name"]),
             error
                 .as_ref()
                 .map(|e| format!(" ({e})"))
@@ -2394,7 +2378,7 @@ async fn run_script(
             } else {
                 cwd.as_path()
             };
-            format!("{}: {}", os_error_name(&e), os_text(&e, Some(missing)))
+            os_text(&e, Some(missing))
         })?;
         let pid = child.id().unwrap_or(0);
         if let Some(h) = server.tasks.running.get_mut(&rid) {

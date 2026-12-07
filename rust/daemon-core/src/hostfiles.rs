@@ -466,16 +466,10 @@ fn int_field(value: &Value, default: i64) -> Result<i64, Failure> {
             .or_else(|| n.as_f64().map(|f| f.trunc() as i64))
             .ok_or_else(|| Failure::value("number")),
         Value::Bool(b) => Ok(*b as i64),
-        Value::String(s) => crate::text::parse_int(s).ok_or_else(|| {
-            Failure::value(format!(
-                "invalid literal for int() with base 10: {}",
-                crate::procs::py_repr(s)
-            ))
-        }),
-        _ => Err(Failure::Typed(
-            "TypeError",
-            "int() argument must be a string, a bytes-like object or a real number".into(),
-        )),
+        Value::String(s) => {
+            crate::text::parse_int(s).ok_or_else(|| Failure::value(format!("invalid integer: {s:?}")))
+        }
+        other => Err(Failure::value(format!("expected an integer, got {other}"))),
     }
 }
 

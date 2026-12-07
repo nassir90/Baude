@@ -2537,8 +2537,7 @@ impl Telemetry {
             }
             if let Err(e) = self.write("metrics", vec![self.sample(with_procs)]) {
                 eprintln!(
-                    "baude-server: telemetry: {}: {}",
-                    crate::state::os_error_name(&e),
+                    "baude-server: telemetry: {}",
                     crate::state::os_text(&e, None)
                 );
             }

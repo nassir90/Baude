@@ -24,9 +24,7 @@ impl Output {
     }
 }
 
-/// What subprocess.TimeoutExpired says: "Command '[…]' timed out after N seconds".
 pub(crate) fn timed_out(argv: &[String], timeout: Duration) -> io::Error {
-    let listed: Vec<String> = argv.iter().map(|a| py_repr(a)).collect();
     let secs = timeout.as_secs_f64();
     let secs = if secs.fract() == 0.0 {
         format!("{}", secs as u64)
@@ -35,16 +33,8 @@ pub(crate) fn timed_out(argv: &[String], timeout: Duration) -> io::Error {
     };
     io::Error::new(
         io::ErrorKind::TimedOut,
-        format!(
-            "Command '[{}]' timed out after {secs} seconds",
-            listed.join(", ")
-        ),
+        format!("command {argv:?} timed out after {secs} seconds"),
     )
-}
-
-/// Python's repr of a str.
-pub(crate) fn py_repr(text: &str) -> String {
-    crate::text::json_str(&serde_json::Value::String(text.to_owned()))
 }
 
 /// Runs command (its stdout and stderr captured; stdin given input, or none) to its end, or till timeout.

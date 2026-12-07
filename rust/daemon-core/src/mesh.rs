@@ -896,7 +896,7 @@ impl Mesh {
                 return error(
                     msg,
                     format!(
-                        "ValueError: nowhere to link to: {}",
+                        "nowhere to link to: {}",
                         crate::text::json_str(&msg["where"])
                     ),
                 );

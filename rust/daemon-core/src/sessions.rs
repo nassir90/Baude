@@ -48,11 +48,8 @@ fn invalid(message: impl Into<String>) -> Failure {
 
 fn failure(msg: &Value, issue: Failure) -> Value {
     match issue {
-        Failure::Value(detail) => error(msg, format!("ValueError: {detail}")),
-        Failure::Io(issue) => error(
-            msg,
-            format!("{}: {}", os_error_name(&issue), os_text(&issue, None)),
-        ),
+        Failure::Value(detail) => error(msg, detail),
+        Failure::Io(issue) => error(msg, os_text(&issue, None)),
         Failure::Reply(value) => value,
         Failure::Gone(gone) => crate::worktree::refused(msg, &gone),
     }
@@ -596,10 +593,8 @@ pub(crate) fn keyed_session(sid: &str, fields: Value) -> Value {
     Value::Object(out)
 }
 
-/// memory's answer for a Bot (or the Shared notebook: meta its owner's): its memory, or why it was refused. raised: a
-/// failure said as Python's generic handler says what a chat's memory raised ({type}: {text}); else as the Shared
-/// notebook's catches it (its text).
-pub(crate) fn memory_reply(dir: &Path, msg: &Value, meta: &Value, raised: bool) -> Value {
+/// memory's answer for a Bot (or the Shared notebook: meta its owner's): its memory, or why it was refused.
+pub(crate) fn memory_reply(dir: &Path, msg: &Value, meta: &Value) -> Value {
     let sid = meta["id"].as_str().unwrap_or_default();
     match crate::docs::memory(dir, meta, msg) {
         Ok((fields, None)) => reply(msg, "memory", keyed_session(sid, fields)),
@@ -610,7 +605,6 @@ pub(crate) fn memory_reply(dir: &Path, msg: &Value, meta: &Value, raised: bool) 
             out.extend(fields.as_object().cloned().unwrap_or_default());
             reply(msg, "error", Value::Object(out))
         }
-        Err(issue) if raised => error(msg, crate::docs::raised(&issue)),
         Err(issue) => error(msg, issue),
     }
 }
@@ -1070,7 +1064,7 @@ fn session_request(
                 return Ok(docs_off_lock(
                     server,
                     conn,
-                    move || memory_reply(&dir, &request, &meta, true),
+                    move || memory_reply(&dir, &request, &meta),
                     // Its docs changed: info's notes key with them.
                     move |server, _| server.info_dirty |= written,
                 ));

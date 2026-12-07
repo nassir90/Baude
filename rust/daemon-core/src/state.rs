@@ -69,42 +69,17 @@ pub(crate) fn own_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// An OS error as Python's str(OSError) says it: "[Errno 2] No such file or directory: 'path'".
+/// Format an OS error, optionally including the path it occurred on.
 pub(crate) fn os_text(error: &io::Error, path: Option<&Path>) -> String {
-    let Some(code) = error.raw_os_error() else {
-        return error.to_string();
-    };
-    let said = error.to_string();
-    let said = said
-        .strip_suffix(&format!(" (os error {code})"))
-        .unwrap_or(&said);
     match path {
-        Some(path) => format!("[Errno {code}] {said}: '{}'", path.display()),
-        None => format!("[Errno {code}] {said}"),
+        Some(path) => format!("{error}: {}", path.display()),
+        None => error.to_string(),
     }
 }
 
-/// The error with Python's wording, its kind kept.
+/// Attach a path to an io::Error, keeping its ErrorKind.
 pub(crate) fn os_error(error: io::Error, path: &Path) -> io::Error {
     io::Error::new(error.kind(), os_text(&error, Some(path)))
-}
-
-/// The name of the OSError subclass Python raises for an error.
-pub(crate) fn os_error_name(error: &io::Error) -> &'static str {
-    match error.raw_os_error() {
-        Some(libc::ENOENT) => "FileNotFoundError",
-        Some(libc::EEXIST) => "FileExistsError",
-        Some(libc::EACCES | libc::EPERM) => "PermissionError",
-        Some(libc::EISDIR) => "IsADirectoryError",
-        Some(libc::ENOTDIR) => "NotADirectoryError",
-        Some(libc::ECONNREFUSED) => "ConnectionRefusedError",
-        Some(libc::ECONNRESET) => "ConnectionResetError",
-        Some(libc::EPIPE) => "BrokenPipeError",
-        Some(libc::ETIMEDOUT) => "TimeoutError",
-        Some(libc::ECHILD) => "ChildProcessError",
-        Some(libc::EINTR) => "InterruptedError",
-        _ => "OSError",
-    }
 }
 
 pub(crate) fn own_socket(path: &Path) -> io::Result<()> {

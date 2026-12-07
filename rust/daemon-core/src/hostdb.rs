@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     deps,
     hostkube::kubeconfig::{kube_contexts, kube_get_t, kube_local, kube_tool, on_forget},
-    hostops::{Answer, Failure},
+    hostops::Answer,
     procs,
     server::Host,
     state::{text, truthy},
@@ -771,9 +771,6 @@ fn quote(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
-/// Why a rows request with no schema or table fails as Python's does: its quoting of None.
-const NO_NAME: &str = "\0'NoneType' object has no attribute 'replace'";
-
 /// A table's first rows, read-only (pg_rows, arango_rows).
 fn rows_of(server: &Value, database: &str, schema: &Value, table: &Value) -> R<Vec<Value>> {
     if server["engine"] == "arango" {
@@ -809,7 +806,7 @@ fn rows_of(server: &Value, database: &str, schema: &Value, table: &Value) -> R<V
         return Ok(mask(json!(rows)));
     }
     let (Some(schema), Some(table)) = (schema.as_str(), table.as_str()) else {
-        return Err(NO_NAME.into());
+        return Err("missing schema or table name".into());
     };
     let sql = format!(
         "select coalesce(json_agg(r), '[]') from (select * from {}.{} limit 50) r",
@@ -932,7 +929,6 @@ pub(crate) fn answer(_host: &Host, msg: &Value) -> Answer {
     };
     match result {
         Ok(v) => Ok(v),
-        Err(e) if e == NO_NAME => Err(Failure::Typed("AttributeError", e[1..].to_owned())),
         Err(e) => Ok(json!({"what": what, "error": e})),
     }
 }

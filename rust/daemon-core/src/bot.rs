@@ -220,7 +220,7 @@ pub(crate) fn recover(dir: &Path, session: &mut Session) -> io::Result<()> {
 }
 
 pub(crate) fn not_a_bot(msg: &Value) -> Value {
-    error(msg, "ValueError: not a Bot")
+    error(msg, "not a Bot")
 }
 
 /// Each Bot's docs folder (docs_key's, listed under the lock).

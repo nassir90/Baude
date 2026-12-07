@@ -609,7 +609,7 @@ pub(crate) fn op(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
     crate::sessions::docs_off_lock(
         server,
         conn,
-        move || crate::sessions::memory_reply(&dir, &request, &meta, false),
+        move || crate::sessions::memory_reply(&dir, &request, &meta),
         move |server, _| {
             if written {
                 server.shared.poke();

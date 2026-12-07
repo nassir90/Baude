@@ -345,11 +345,11 @@ impl Browser {
                     .filter(|n| !NOT_BATCHED.contains(n))
                     .collect();
                 let shown = match a.get("name") {
-                    Some(Value::String(s)) => crate::procs::py_repr(
-                        s.strip_prefix(&format!("mcp__{NAME}__")).unwrap_or(s),
-                    ),
+                    Some(Value::String(s)) => {
+                        format!("{:?}", s.strip_prefix(&format!("mcp__{NAME}__")).unwrap_or(s))
+                    }
                     Some(other) if a.is_object() => crate::text::json_str(other),
-                    _ => "None".into(),
+                    _ => "null".into(),
                 };
                 return Err(Error::value(format!(
                     "action {i}: no tool {shown} (the tools: {})",

@@ -121,11 +121,10 @@ impl Notebook {
         Ok(moved)
     }
 
-    /// A page and its sub-pages gone (links to them stay, and make them again when followed).
+    /// A page gone (links to it stay, and make it again when followed; its sub-pages stay, listed under its name).
     pub fn delete_page(&mut self, name: &str) {
         if name != HOME {
-            let prefix = format!("{name}:");
-            self.pages.retain(|n, _| n != name && !n.starts_with(&prefix));
+            self.pages.remove(name);
         }
     }
 }
@@ -427,7 +426,6 @@ mod tests {
         fn write_page_check(&mut self) {
             assert!(self.rename_page(HOME, "Other").is_err());
             self.pages.insert("Gone".into(), String::new());
-            self.pages.insert("Gone:Sub".into(), String::new());
             self.delete_page("Gone");
             assert_eq!(self.ordered_pages(), ["Home", "Plans:Ideas"]);
         }

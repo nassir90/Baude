@@ -8129,6 +8129,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "record"
+version = "0.1.0"
+dependencies = [
+ "baude-scene",
+ "baude-theme",
+ "client-core",
+ "frontend-gpui",
+ "frontend-gtk",
+ "gpui",
+ "gpui-component",
+ "gtk4",
+ "jiff 0.2.46",
+ "libadwaita",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"

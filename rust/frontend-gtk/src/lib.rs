@@ -2,6 +2,8 @@
 //! a theme package over it, its skin and its scene behind the window) and its small widget helpers.
 
 #[cfg(feature = "gtk")]
+pub mod chat;
+#[cfg(feature = "gtk")]
 pub mod scene;
 #[cfg(feature = "gtk")]
 pub mod skin;

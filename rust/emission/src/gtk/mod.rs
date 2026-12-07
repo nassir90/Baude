@@ -693,6 +693,7 @@ impl Window {
         let folder = web::folder(&pid);
         let weak = Rc::downgrade(self);
         let name = name.to_string();
+        let session = pid.clone();
         let wipe = move |why: Option<String>| {
             let Some(me) = weak.upgrade() else { return };
             let why = why.or_else(|| {
@@ -714,7 +715,7 @@ impl Window {
             let _ = std::fs::remove_file(data_home().join("profiles").join(format!("{pid}.lock")));
             me.give_back(&pid);
         };
-        match web::forget_session(&pid).and_then(|net| net.website_data_manager()) {
+        match web::forget_session(&session).and_then(|net| net.website_data_manager()) {
             Some(data) => {
                 let wipe = glib::thread_guard::ThreadGuard::new(wipe); // (called back on this thread: GLib's main loop)
                 data.clear(webkit6::WebsiteDataTypes::ALL, glib::TimeSpan(0), None::<&gio::Cancellable>, move |r| {

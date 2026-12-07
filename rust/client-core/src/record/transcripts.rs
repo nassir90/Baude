@@ -412,6 +412,8 @@ pub struct Recent {
     pub cwd: String,
     /// When it was last typed in (else its file's time).
     pub used: f64,
+    /// Its file's time: written in the last 3 minutes, it's live.
+    pub mtime: f64,
 }
 
 /// Every Claude Code transcript on this machine (*.jsonl in its projects' folders), but those the desktop app left
@@ -465,7 +467,7 @@ pub fn recent_sessions(limit: usize) -> Vec<Recent> {
         .take(limit)
         .map(|(m, path)| {
             let (title, cwd, said) = session_facts(&path);
-            Recent { path, title, cwd, used: said.unwrap_or(m) }
+            Recent { path, title, cwd, used: said.unwrap_or(m), mtime: m }
         })
         .filter(|r| !r.title.is_empty())
         .collect();

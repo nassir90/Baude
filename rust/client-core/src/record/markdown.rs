@@ -92,14 +92,14 @@ impl Markup {
 }
 
 /// How the text's laid out, in px: what a list item's margins come from.
-#[derive(Clone, Copy, Debug)]
-pub struct Metrics {
+#[derive(Clone, Copy)]
+pub struct Metrics<'a> {
     /// The page's text this far in.
     pub margin: u32,
     /// A list marker's column: two characters wide ("00" in the text's font).
     pub marker_col: u32,
     /// What a marker ("- ", "1. ", "[ ] ") is wide, as written.
-    pub width_of: fn(&str) -> u32,
+    pub width_of: &'a dyn Fn(&str) -> u32,
 }
 
 pub const MARGIN: u32 = 22;
@@ -180,7 +180,7 @@ pub fn fence_spans(lines: &[&str]) -> Vec<(usize, usize, bool)> {
 
 /// A page drawn: caret_lines, the lines the caret and selection are on (first, last); has_words(page name), whether
 /// the page a [[link]] goes to has anything on it; target(link), the page it goes to.
-pub fn draw(text: &str, caret_lines: (usize, usize), markup: Markup, metrics: &Metrics, has_words: &dyn Fn(&str) -> bool) -> Drawing {
+pub fn draw(text: &str, caret_lines: (usize, usize), markup: Markup, metrics: &Metrics<'_>, has_words: &dyn Fn(&str) -> bool) -> Drawing {
     let mut d = Drawing::default();
     // (byte offsets → characters, as both frontends' texts count them)
     let chars: Vec<usize> = {
@@ -360,8 +360,8 @@ pub fn draw(text: &str, caret_lines: (usize, usize), markup: Markup, metrics: &M
 mod tests {
     use super::*;
 
-    fn metrics() -> Metrics {
-        Metrics { margin: MARGIN, marker_col: 16, width_of: |s| s.chars().count() as u32 * 8 }
+    fn metrics() -> Metrics<'static> {
+        Metrics { margin: MARGIN, marker_col: 16, width_of: &|s: &str| s.chars().count() as u32 * 8 }
     }
 
     fn looks(d: &Drawing, look: Look) -> Vec<(usize, usize)> {

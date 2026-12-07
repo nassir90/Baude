@@ -86,3 +86,19 @@ pub fn app_icon(display: &gtk::gdk::Display, app_id: &str, svgs: &[(&str, &str)]
     gtk::IconTheme::for_display(display).add_search_path(&root);
     gtk::Window::set_default_icon_name(app_id);
 }
+
+/// Baude's own icons (baude-claude-symbolic, baude-meta-symbolic…) and the ones it carries (Adwaita's, Kubernetes',
+/// the models'), found by name: from icons/ beside the program, else the checkout's schema/icons.
+pub fn baude_icons(display: &gtk::gdk::Display) {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.canonicalize().ok())
+        .and_then(|exe| Some(exe.parent()?.join("icons")));
+    let icons = beside
+        .filter(|folder| folder.join("baude").is_dir())
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/icons"));
+    let theme = gtk::IconTheme::for_display(display);
+    for folder in ["baude", "kube", "adwaita", "models"] {
+        theme.add_search_path(icons.join(folder));
+    }
+}

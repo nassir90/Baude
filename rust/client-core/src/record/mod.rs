@@ -62,3 +62,37 @@ pub const BACKUP_EVERY_S: u64 = 600;
 pub const BACKUPS: usize = 50;
 /// How soon a change is written.
 pub const SAVE_MS: u64 = 250;
+
+/// How long ago a time (epoch seconds) was, in short: just now, 5m ago, 3h ago, 2d ago, 3w ago, 5mo ago, 2y ago.
+pub fn time_ago(at: f64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let secs = (now - at).max(0.0) as u64;
+    for (n, key) in [
+        (365 * 86400, "time.years_ago"),
+        (30 * 86400, "time.months_ago"),
+        (7 * 86400, "time.weeks_ago"),
+        (86400, "time.days_ago"),
+        (3600, "time.hours_ago"),
+        (60, "time.minutes_ago"),
+    ] {
+        if secs >= n {
+            return crate::copy::say(key, &[("n", (secs / n).into())]);
+        }
+    }
+    crate::copy::say("time.just_now", &[])
+}
+
+/// A chat's folder as Record lists it: ~ for home, the desktop app's scratch folders said so.
+pub fn short_dir(dir: &str) -> String {
+    if dir.is_empty() {
+        return String::new();
+    }
+    if dir.contains("scratch-workspaces") {
+        return crate::copy::say("chats.no_folder_desktop", &[]);
+    }
+    match std::path::Path::new(dir).strip_prefix(home()) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => dir.into(),
+    }
+}

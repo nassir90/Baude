@@ -12,7 +12,7 @@ use client_core::{
     history::{ChatBlock, ChatHistory},
     state::HostItem,
 };
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
 
 use crate::{app::shell, markdownview::Markdown, toolcards::ToolCard};
 
@@ -97,7 +97,7 @@ pub fn ChatPane() -> impl IntoView {
                         />
                     </div>
                 </div>
-                <Composer/>
+                <ChatComposer/>
             </Show>
         </section>
     }
@@ -194,16 +194,16 @@ fn draw_block(block: &ChatBlock) -> AnyView {
     }
 }
 
-/// The box to write the next message in: Ctrl+Enter (⌘Enter on a Mac) sends, Enter starts a new line, as on
-/// the desktop.
+/// The chat's box (composerview's Composer): what's sent goes to the chat, or, while an ask of the chat's is being
+/// replied to, to that ask in words, its line over the box saying so.
 #[component]
-fn Composer() -> impl IntoView {
+fn ChatComposer() -> impl IntoView {
     let shell = shell();
-    let text = RwSignal::new(String::new());
+    let replying = expect_context::<RwSignal<Option<client_core::inbox::AskRef>>>();
     let mac = web_sys::window()
         .and_then(|w| w.navigator().platform().ok())
         .is_some_and(|platform| platform.starts_with("Mac"));
-    let send_tip = say(
+    let tip = say(
         "composer.send",
         &[(
             "key",
@@ -218,76 +218,50 @@ fn Composer() -> impl IntoView {
             .into(),
         )],
     );
-    let replying = expect_context::<RwSignal<Option<client_core::inbox::AskRef>>>();
-    let note = RwSignal::new(None::<String>);
-    let send = {
+    let send: crate::composerview::OnSend = std::sync::Arc::new(move |words, files| {
         let shell = shell.clone();
-        move || {
-            let message = text.get_untracked();
-            if message.trim().is_empty() {
-                return;
-            }
+        Box::pin(async move {
             if let Some(ask) = replying.get_untracked() {
-                let Some(client) = shell.network.client(&ask.host) else {
-                    return;
-                };
-                text.set(String::new());
+                let client = shell
+                    .network
+                    .client(&ask.host)
+                    .ok_or_else(|| say("server.host_offline", &[]))?;
                 replying.set(None);
-                note.set(None);
-                spawn_local(async move {
-                    if let Err(why) = client.inbox_say(&ask.ask.id, &message, &[]).await {
-                        if text.get_untracked().is_empty() {
-                            text.set(message);
-                        }
-                        note.set(Some(why.to_string()));
-                    }
-                });
-                return;
+                return client
+                    .inbox_say(&ask.ask.id, &words, &files)
+                    .await
+                    .map_err(|e| e.to_string());
             }
-            let Some(chat) = shell.view.with_untracked(|v| v.selected_chat.clone()) else {
-                return;
-            };
-            let Some(client) = shell.network.client(&chat.host) else {
-                return;
-            };
-            text.set(String::new());
-            spawn_local(async move {
-                let _ = client.send_chat(&chat.id, &message).await;
-            });
-        }
-    };
-    let on_key = {
-        let send = send.clone();
-        move |event: leptos::ev::KeyboardEvent| {
-            let modifier = if mac {
-                event.meta_key()
-            } else {
-                event.ctrl_key()
-            };
-            if event.key() == "Enter" && modifier && !event.is_composing() {
-                event.prevent_default();
-                send();
-            }
-        }
-    };
+            let chat = shell
+                .view
+                .with_untracked(|v| v.selected_chat.clone())
+                .ok_or_default()?;
+            let client = shell
+                .network
+                .client(&chat.host)
+                .ok_or_else(|| say("server.host_offline", &[]))?;
+            client
+                .send_chat_with(&chat.id, &words, &files)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    });
     view! {
         <div class="reply-bar" hidden=move || replying.with(Option::is_none)>
             <crate::widgets::Icon name="mail-reply-sender-symbolic"/>
             <span class="row-title dim-label">{move || replying.get().map(|a| a.tab_title())}</span>
             <crate::widgets::IconButton icon="window-close-symbolic" tip=say("inbox.reply_off", &[]) on_click=move || replying.set(None)/>
         </div>
-        <p class="error composer-note" role="alert" hidden=move || note.with(Option::is_none)>{move || note.get()}</p>
-        <form class="composer" on:submit=move |e| { e.prevent_default(); send(); }>
-            <textarea
-                rows="1"
-                aria-label=say("composer.label", &[])
-                prop:value=text
-                on:input=move |e| text.set(event_target_value(&e))
-                on:keydown=on_key
-            ></textarea>
-            <button type="submit" class="send" title=send_tip.clone() aria-label=send_tip>
-                <crate::widgets::Icon name="baude-return-symbolic"/>
-            </button>
-        </form>
+        <crate::composerview::Composer label=say("composer.label", &[]) send_tip=tip send=send/>
+    }
+}
+
+trait OkOrDefault<T> {
+    fn ok_or_default(self) -> Result<T, String>;
+}
+
+impl<T> OkOrDefault<T> for Option<T> {
+    fn ok_or_default(self) -> Result<T, String> {
+        self.ok_or_else(String::new)
     }
 }

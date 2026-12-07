@@ -434,56 +434,25 @@ pub fn AskPage(ask: AskRef) -> impl IntoView {
     }
 }
 
-/// The box at an ask's foot: what's written goes to whoever asked (inbox_say); Ctrl+Enter (⌘Enter) sends.
+/// The box at an ask's foot (composerview's Composer): what's written goes to whoever asked (inbox_say), with
+/// what's attached; its send button's tooltip says to whom.
 #[component]
 fn AskBox(ask: AskRef, to: String) -> impl IntoView {
-    let text = RwSignal::new(String::new());
-    let error = RwSignal::new(None::<String>);
     let tip = say("inbox.send_to", &[("bot", to.into())]);
-    let mac = web_sys::window()
-        .and_then(|w| w.navigator().platform().ok())
-        .is_some_and(|platform| platform.starts_with("Mac"));
-    let send = move || {
-        let words = text.get_untracked();
-        if words.trim().is_empty() {
-            return;
-        }
-        let Some(client) = shell().network.client(&ask.host) else {
-            return;
-        };
-        let id = ask.ask.id.clone();
-        text.set(String::new());
-        spawn_local(async move {
-            if let Err(why) = client.inbox_say(&id, &words, &[]).await {
-                text.set(words);
-                error.set(Some(why.to_string()));
-            }
-        });
-    };
-    let on_key = {
-        let send = send.clone();
-        move |event: leptos::ev::KeyboardEvent| {
-            let modifier = if mac {
-                event.meta_key()
-            } else {
-                event.ctrl_key()
-            };
-            if event.key() == "Enter" && modifier && !event.is_composing() {
-                event.prevent_default();
-                send();
-            }
-        }
-    };
-    view! {
-        <form class="composer" on:submit=move |e| { e.prevent_default(); send(); }>
-            <textarea rows="1" aria-label=tip.clone() prop:value=text
-                on:input=move |e| text.set(event_target_value(&e)) on:keydown=on_key></textarea>
-            <button type="submit" class="send" title=tip.clone() aria-label=tip>
-                <Icon name="baude-return-symbolic"/>
-            </button>
-        </form>
-        <p class="error ask-box-error" role="alert" hidden=move || error.get().is_none()>{move || error.get()}</p>
-    }
+    let send: crate::composerview::OnSend = std::sync::Arc::new(move |words, files| {
+        let (host, id) = (ask.host.clone(), ask.ask.id.clone());
+        Box::pin(async move {
+            let client = shell()
+                .network
+                .client(&host)
+                .ok_or_else(|| say("server.host_offline", &[]))?;
+            client
+                .inbox_say(&id, &words, &files)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    });
+    view! { <crate::composerview::Composer label=tip.clone() send_tip=tip send=send/> }
 }
 
 /// Forward… (inboxview.forward_popover): every Bot in the mesh, narrowed by a search over their names and hosts

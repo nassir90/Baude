@@ -355,3 +355,9 @@ mark.find-match { background: var(--find-match); color: #1e1e1e; border-radius: 
 .bot-row .row-button { min-height: var(--rows-bot); padding-left: var(--rows-bot-start); gap: var(--gap-avatar-gap); }
 .filter-menu li.ruled { border-top: 1px solid var(--baude-rule); margin-top: 4px; padding-top: 4px; }
 .filter-menu .row-button { gap: 8px; }
+/* what's attached, over the box: a chip each, its kind's icon, its name, × */
+.attachment-tray { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 12px 6px; }
+.attachment-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; padding: 2px 4px 2px 8px;
+    border-radius: 8px; background: var(--baude-raised); }
+.attachment-chip .image-button { min-width: 22px; min-height: 22px; padding: 3px; }
+.composer .attach { min-width: 34px; min-height: 34px; }

@@ -462,6 +462,19 @@ async fn main() -> ExitCode {
             {
                 walk.shot("chat").await;
                 walk.check("chat").await;
+                // The box's list keys: Enter goes on with a list, Tab moves its item in a level.
+                let keys = chrome
+                    .eval("(() => { const t = document.querySelector('.composer textarea'); t.focus(); t.value = '- one';
+                        t.dispatchEvent(new Event('input', {bubbles: true})); t.setSelectionRange(5, 5);
+                        t.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+                        t.dispatchEvent(new KeyboardEvent('keydown', {key: 'Tab', bubbles: true, cancelable: true}));
+                        const v = t.value; t.value = ''; t.dispatchEvent(new Event('input', {bubbles: true})); return v; })()")
+                    .await
+                    .unwrap_or_default();
+                if keys != json!("- one\n  - ") {
+                    walk.failures
+                        .push(format!("composer {}: the list keys made {keys}", walk.name));
+                }
                 let _ = chrome
                     .eval("document.querySelector('.tool-toggle')?.click()")
                     .await;

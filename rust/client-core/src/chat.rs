@@ -178,6 +178,28 @@ impl Client {
         Ok(())
     }
 
+    /// What's typed, sent to the chat with what's attached (images and PDFs, as content blocks after its text).
+    pub async fn send_chat_with(
+        &self,
+        session: &str,
+        content: &str,
+        attachments: &[crate::inboxask::Attachment],
+    ) -> Result<(), Error> {
+        if attachments.is_empty() {
+            return self.send_chat(session, content).await;
+        }
+        let mut blocks = vec![json!({"type": "text", "text": content})];
+        blocks.extend(attachments.iter().map(crate::inboxask::Attachment::block));
+        self.chat_input(
+            session,
+            json!({
+                "type": "user", "uuid": Uuid::new_v4().to_string(),
+                "message": {"role": "user", "content": blocks}
+            }),
+        )
+        .await
+    }
+
     /// What's typed, sent to the chat.
     pub async fn send_chat(&self, session: &str, content: &str) -> Result<(), Error> {
         self.chat_input(

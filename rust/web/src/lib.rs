@@ -6,6 +6,7 @@
 
 mod app;
 mod chatview;
+mod composerview;
 mod hostfilter;
 mod imageviews;
 mod inboxask;

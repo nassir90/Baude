@@ -4,6 +4,7 @@
 pub mod botmemory;
 pub mod boxdraft;
 pub mod chat;
+pub mod composer;
 pub mod connection;
 pub mod copy;
 pub mod desktop;

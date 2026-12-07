@@ -5,15 +5,20 @@ mod agent;
 mod atomic;
 mod bot;
 mod drafts;
-#[allow(dead_code)] // (till the Inbox and tasks ports use them)
+mod emission;
 mod forms;
 mod health;
-#[allow(dead_code)] // (till the Inbox and tasks ports use them)
 mod imagehead;
 mod mesh;
+mod multiplex;
+mod phones;
+mod reports;
 mod server;
 mod sessions;
 mod state;
+mod tasks;
+mod taskvars;
+mod terminal;
 mod toolnames;
 mod track;
 #[allow(dead_code)] // (till a port says its copy)

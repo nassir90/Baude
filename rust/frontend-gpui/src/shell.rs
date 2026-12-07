@@ -669,6 +669,20 @@ impl Shell {
         self.new_host.clone().or_else(|| self.frame.local.clone())
     }
 
+    /// The chat scrolled to the tool call id (the Git page's "Made by this chat: show the command"); false if it isn't
+    /// among what's drawn.
+    fn jump_to_tool(&mut self, id: &str) -> bool {
+        let at = self
+            .history
+            .blocks
+            .iter()
+            .position(|b| matches!(b, client_core::history::ChatBlock::Tool(t) if t.id == id));
+        if let Some(at) = at {
+            self.list.scroll_to_reveal_item(at);
+        }
+        at.is_some()
+    }
+
     fn current(&self) -> Option<&Session> {
         self.frame.current.as_ref()
     }

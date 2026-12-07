@@ -826,6 +826,22 @@ def autofix(n, text):
     result("fixed")
 
 
+def git_said(n, text):
+    """"GIT SAID {json}": a Bash call of command whose output was output (a commit's "[branch sha] subject", a push's
+    lines), then reply: what a chat whose commands made commits has in its transcript, for the Git page. Nothing's
+    run."""
+    said = json.loads(text.split("GIT SAID", 1)[1])
+    tid = f"toolu_git{n}"
+    out({"type": "assistant", "parent_tool_use_id": None, "session_id": SESSION, "message": {
+        "id": f"msg{n}t", "model": "fake", "role": "assistant", "content": [
+            {"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": said["command"],
+                                                                       "description": said.get("description", "")}}]}})
+    out({"type": "user", "parent_tool_use_id": None, "session_id": SESSION, "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": tid, "content": said["output"]}]}})
+    say(said.get("reply", "Done."), f"msg{n}b")
+    result("git said")
+
+
 def reader(text):
     """Signal's reader: what it was given (logged), the tools it calls, the decisions it makes."""
     READER["n"] += 1
@@ -1156,6 +1172,8 @@ def main():
             elif '<baude-sender name="Inbox"' in text:  # (an ask's answer, from the Inbox: taken up, no tools)
                 say("On it: going with that.", f"inbox{turns}")
                 result("inbox answer")
+            elif "GIT SAID" in text:
+                git_said(turns, text)
             elif "AUTOFIX" in text or "needs fixing" in text:
                 autofix(turns, text)
             elif "EXPIRED" in text:

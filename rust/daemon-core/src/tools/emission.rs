@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex, atomic::Ordering},
 };
 
-use baude_wire::{constants, py};
+use baude_wire::constants;
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -142,16 +142,16 @@ fn content(tool: &str, result: Value) -> Vec<Value> {
     let mut result = result;
     let map = result.as_object_mut();
     let Some(map) = map else {
-        return vec![json!({"type": "text", "text": py::dumps_unicode(&result)})];
+        return vec![json!({"type": "text", "text": crate::text::json_str(&result)})];
     };
     if matches!(tool, "screenshot" | "zoom") && map.get("image").is_some_and(truthy) {
         let image = map.shift_remove("image").unwrap();
         let mime = map
             .shift_remove("mime")
-            .map_or("image/jpeg".to_owned(), |m| py::py_str(&m));
+            .map_or("image/jpeg".to_owned(), |m| crate::text::str_of(&m));
         return vec![
             mcp::image(&image, &mime),
-            json!({"type": "text", "text": py::dumps_unicode(&Value::Object(map.clone()))}),
+            json!({"type": "text", "text": crate::text::json_str(&Value::Object(map.clone()))}),
         ];
     }
     let mut text = None;
@@ -168,9 +168,9 @@ fn content(tool: &str, result: Value) -> Vec<Value> {
         text = map.shift_remove("changed");
     }
     let mut out =
-        vec![json!({"type": "text", "text": py::dumps_unicode(&Value::Object(map.clone()))})];
+        vec![json!({"type": "text", "text": crate::text::json_str(&Value::Object(map.clone()))})];
     if let Some(text) = text {
-        let t = py::py_str(&text);
+        let t = crate::text::str_of(&text);
         let t = if text.is_null() { "None".to_owned() } else { t };
         out.push(
             json!({"type": "text", "text": if t.chars().count() > 60000 { cut(&[&t]) } else { t }}),
@@ -203,7 +203,7 @@ impl Browser {
                     } else {
                         &json!("Bot")
                     };
-                    *name = Some(py::py_str(n));
+                    *name = Some(crate::text::str_of(n));
                     break;
                 }
             }
@@ -239,12 +239,12 @@ impl Browser {
         };
         let no_tab = format!(
             "no tab {}",
-            mine.as_ref().map(py::py_str).unwrap_or_default()
+            mine.as_ref().map(crate::text::str_of).unwrap_or_default()
         );
         let (mut got, gone) = match ask(&args) {
             Ok(got) => {
                 let gone = injected
-                    && py::py_str(&got["result"]["error"]).contains(&no_tab)
+                    && crate::text::str_of(&got["result"]["error"]).contains(&no_tab)
                     && truthy(&got["result"]["error"]);
                 (Some(got), gone)
             }
@@ -345,11 +345,14 @@ impl Browser {
                     .filter(|n| !NOT_BATCHED.contains(n))
                     .collect();
                 let shown = match a.get("name") {
-                    Some(Value::String(s)) => crate::procs::py_repr(
-                        s.strip_prefix(&format!("mcp__{NAME}__")).unwrap_or(s),
-                    ),
-                    Some(other) if a.is_object() => py::repr(other),
-                    _ => "None".into(),
+                    Some(Value::String(s)) => {
+                        format!(
+                            "{:?}",
+                            s.strip_prefix(&format!("mcp__{NAME}__")).unwrap_or(s)
+                        )
+                    }
+                    Some(other) if a.is_object() => crate::text::json_str(other),
+                    _ => "null".into(),
                 };
                 return Err(Error::value(format!(
                     "action {i}: no tool {shown} (the tools: {})",

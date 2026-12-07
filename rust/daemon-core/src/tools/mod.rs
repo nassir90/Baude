@@ -24,38 +24,30 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-/// Why a call failed, as Python's tools say it to the model: "ValueError: …", "OSError: …", "KeyError: 'x'".
+/// Why a tool call failed.
 #[derive(Debug, Clone)]
 pub(crate) struct Error {
-    pub kind: &'static str,
     pub text: String,
 }
 
 impl Error {
     pub fn value(text: impl Into<String>) -> Self {
-        Error {
-            kind: "ValueError",
-            text: text.into(),
-        }
+        Error { text: text.into() }
     }
     pub fn os(text: impl Into<String>) -> Self {
-        Error {
-            kind: "OSError",
-            text: text.into(),
-        }
+        Error { text: text.into() }
     }
     pub fn key(key: &str) -> Self {
         Error {
-            kind: "KeyError",
-            text: crate::procs::py_repr(key),
+            text: format!("missing field {key:?}"),
         }
     }
     pub fn said(&self) -> String {
-        format!("{}: {}", self.kind, self.text)
+        self.text.clone()
     }
 }
 
-/// d[key], or KeyError: Python's subscript of a reply.
+/// Read a required field from a reply object.
 pub(crate) fn field(d: &Value, key: &str) -> Result<Value, Error> {
     d.get(key).cloned().ok_or_else(|| Error::key(key))
 }

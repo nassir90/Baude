@@ -221,7 +221,7 @@ pub(crate) fn number(value: &Value) -> String {
 
 /// Python's `str(v)`: a string as it is, a number as Python prints it.
 pub(crate) fn plain(value: &Value) -> String {
-    baude_wire::py::py_str(value)
+    crate::text::str_of(value)
 }
 
 fn rank(function: Option<&str>, key: &str, value: &Value) -> Option<u8> {

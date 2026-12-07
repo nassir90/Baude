@@ -110,12 +110,7 @@ fn retarget(data: &[u8], cwd: &str) -> Vec<u8> {
         return data.to_vec();
     }
     head["cwd"] = json!(cwd);
-    let style = baude_wire::py::Style {
-        compact: true,
-        ascii: false,
-        ..Default::default()
-    };
-    let mut out = baude_wire::py::write(&head, style).into_bytes();
+    let mut out = serde_json::to_vec(&head).unwrap_or_default();
     out.extend_from_slice(rest);
     out
 }
@@ -154,26 +149,20 @@ pub(crate) fn start(
         return error(msg, "this connection runs an agent already");
     }
     let model_v = msg.get("model").cloned().unwrap_or(Value::Null);
-    let model = baude_wire::py::py_str(&model_v);
+    let model = crate::text::str_of(&model_v);
     let program = models::model_program(&model_v);
     if split(&model_v).is_some() || program == "claude" {
-        return error(
-            msg,
-            format!("ValueError: not a model run as an agent here: {model}"),
-        );
+        return error(msg, format!("not a model run as an agent here: {model}"));
     }
     if !model_v.is_string() || !can_run_here(&model) {
         let said = crate::wording::say(
             "host_errors.cant_run",
             &[("host", json!(server.name())), ("model", model_v.clone())],
         );
-        return error(msg, format!("ValueError: {said}"));
+        return error(msg, said);
     }
     let Some(exe) = exe(program) else {
-        return error(
-            msg,
-            "TypeError: expected str, bytes or os.PathLike object, not NoneType",
-        );
+        return error(msg, format!("agent executable not found: {program}"));
     };
     let effort = (program == "pi")
         .then(|| {
@@ -194,16 +183,7 @@ pub(crate) fn start(
     let (id, token) = (hex_token(8), hex_token(16));
     let folder = match tempfile_dir() {
         Ok(f) => f,
-        Err(e) => {
-            return error(
-                msg,
-                format!(
-                    "{}: {}",
-                    crate::state::os_error_name(&e),
-                    crate::state::os_text(&e, None)
-                ),
-            );
-        }
+        Err(e) => return error(msg, crate::state::os_text(&e, None)),
     };
     let ids: Vec<String> = match &resume {
         Some(r) if msg["persist"] != false && program == "pi" => vec![r.clone()],
@@ -214,13 +194,7 @@ pub(crate) fn start(
     let real = std::fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
     if !ids.is_empty() && !unpack(&sessions, &msg["sessions"], &ids, &real.to_string_lossy()) {
         let _ = std::fs::remove_dir_all(&folder);
-        return error(
-            msg,
-            format!(
-                "ValueError: {}",
-                crate::wording::say("agent_proxy.pi_not_written", &[])
-            ),
-        );
+        return error(msg, crate::wording::say("agent_proxy.pi_not_written", &[]));
     }
     let python =
         crate::agent::executable(Path::new("python3")).unwrap_or_else(|| PathBuf::from("python3"));
@@ -263,7 +237,7 @@ pub(crate) fn start(
         "--tools".into(),
         String::new(),
         "--mcp-config".into(),
-        baude_wire::py::dumps(&cfg),
+        crate::text::json_str(&cfg),
     ]);
     if let Some(s) = msg["system_prompt"].as_str() {
         args.extend(["--system-prompt".into(), s.to_owned()]);
@@ -297,14 +271,7 @@ pub(crate) fn start(
         Ok(c) => c,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&folder);
-            return error(
-                msg,
-                format!(
-                    "{}: {}",
-                    crate::state::os_error_name(&e),
-                    crate::state::os_text(&e, Some(&exe))
-                ),
-            );
+            return error(msg, crate::state::os_text(&e, Some(&exe)));
         }
     };
     let tx = server.connections[&conn].tx.clone();
@@ -390,7 +357,7 @@ fn read(stream: impl std::io::Read, op: &str, tx: &Sender) {
     let mut buf = Vec::new();
     while reader.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
         let line = String::from_utf8_lossy(&buf).into_owned();
-        if !baude_wire::py::strip(&line).is_empty() {
+        if !str::trim(&line).is_empty() {
             let _ = tx.send(json!({"op": op, "line": line.strip_suffix('\n').unwrap_or(&line)}));
         }
         buf.clear();

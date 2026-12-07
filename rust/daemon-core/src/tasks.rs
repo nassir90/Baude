@@ -30,8 +30,6 @@ use tokio::{
     time::sleep,
 };
 
-use baude_wire::py;
-
 use crate::forms::{answered, clean_field, coerce, field_said};
 use crate::imagehead;
 
@@ -39,7 +37,7 @@ use crate::{
     server::{Host, Server, error, refused, reply},
     sessions,
     state::{
-        Session, bot_dir, expand, id, new_id, now, os_error_name, os_text, read_json, text, truthy,
+        Session, bot_dir, expand, id, new_id, now, os_text, read_json, text, truthy,
         write_json_indented,
     },
     taskvars,
@@ -107,7 +105,7 @@ fn py_str(value: &Value) -> String {
         Value::Null => "None".to_owned(),
         Value::Bool(true) => "True".to_owned(),
         Value::Bool(false) => "False".to_owned(),
-        other => py::py_str(other),
+        other => crate::text::str_of(other),
     }
 }
 
@@ -116,11 +114,6 @@ pub(crate) fn text_of(value: &Value) -> String {
     py_str(value)
 }
 
-fn py_repr(value: &Value) -> String {
-    py::repr(value)
-}
-
-/// Python's int(value), or its error's text.
 fn py_int(value: &Value) -> Result<i64, String> {
     match value {
         Value::Bool(b) => Ok(i64::from(*b)),
@@ -131,24 +124,13 @@ fn py_int(value: &Value) -> Result<i64, String> {
                     .filter(|f| f.is_finite())
                     .map(|f| f.trunc() as i64)
             })
-            .ok_or_else(|| "cannot convert float infinity to integer".to_owned()),
+            .ok_or_else(|| "cannot convert non-finite float to integer".to_owned()),
         Value::String(s) => {
             let t = s.trim().replace('_', "");
             t.parse::<i64>()
-                .map_err(|_| format!("invalid literal for int() with base 10: {}", py_repr(value)))
+                .map_err(|_| format!("invalid integer: {s:?}"))
         }
-        Value::Null => Err(
-            "int() argument must be a string, a bytes-like object or a real number, not 'NoneType'"
-                .to_owned(),
-        ),
-        Value::Array(_) => Err(
-            "int() argument must be a string, a bytes-like object or a real number, not 'list'"
-                .to_owned(),
-        ),
-        Value::Object(_) => Err(
-            "int() argument must be a string, a bytes-like object or a real number, not 'dict'"
-                .to_owned(),
-        ),
+        other => Err(format!("expected an integer, got {other}")),
     }
 }
 
@@ -190,7 +172,7 @@ pub(crate) fn version_of(script: &str) -> String {
 }
 
 fn dumps(value: &Value) -> String {
-    py::dumps(value)
+    crate::text::json_str(value)
 }
 
 // ------------------------------------------------------------------------------------------------- time of day
@@ -752,7 +734,7 @@ fn from_routine(r: &Value) -> (Value, String) {
     let tid = match id(&r["id"]) {
         Some(tid) => tid.to_owned(),
         None => {
-            let sorted = sort_keys(r);
+            let sorted = crate::text::sort_keys(r);
             hex::encode(digest::digest(&digest::SHA256, dumps(&sorted).as_bytes()).as_ref())[..12]
                 .to_owned()
         }
@@ -787,22 +769,6 @@ fn from_routine(r: &Value) -> (Value, String) {
             "notify_failure": false, "notify_exit": false, "timeout_s": TIMEOUT_S, "paused": truthy(&r["paused"])}),
         prompt,
     )
-}
-
-fn sort_keys(v: &Value) -> Value {
-    match v {
-        Value::Object(map) => {
-            let mut keys: Vec<_> = map.keys().collect();
-            keys.sort();
-            Value::Object(
-                keys.into_iter()
-                    .map(|k| (k.clone(), sort_keys(&map[k])))
-                    .collect(),
-            )
-        }
-        Value::Array(items) => Value::Array(items.iter().map(sort_keys).collect()),
-        other => other.clone(),
-    }
 }
 
 fn git(repo: &str, args: &[&str]) -> Result<String, String> {
@@ -930,7 +896,10 @@ fn asked_head(name: &str, tid: &str, run: &Value, error: &str) -> String {
             seconds.map_or(Value::Null, |s| {
                 json!(say(
                     "tasks.asked_seconds",
-                    &[("seconds", py::float((s * 10.0).round() / 10.0))]
+                    &[(
+                        "seconds",
+                        serde_json::Value::from((s * 10.0).round() / 10.0)
+                    )]
                 ))
             }),
         ),
@@ -1400,7 +1369,7 @@ impl Store {
             .mode(0o666)
             .open(&path)
         {
-            let _ = f.write_all(format!("{}\n", py::dumps_unicode(&line)).as_bytes());
+            let _ = f.write_all(format!("{}\n", crate::text::json_str(&line)).as_bytes());
         }
     }
 
@@ -2222,7 +2191,7 @@ async fn go(host: Host, sid: String, task: Value, run: Value, token: String) {
         crate::inbox::run_over(&mut server, &rid);
         eprintln!(
             "baude-server: task {} of {sid}: {status}{}",
-            py_repr(&task["name"]),
+            crate::text::json_str(&task["name"]),
             error
                 .as_ref()
                 .map(|e| format!(" ({e})"))
@@ -2411,7 +2380,7 @@ async fn run_script(
             } else {
                 cwd.as_path()
             };
-            format!("{}: {}", os_error_name(&e), os_text(&e, Some(missing)))
+            os_text(&e, Some(missing))
         })?;
         let pid = child.id().unwrap_or(0);
         if let Some(h) = server.tasks.running.get_mut(&rid) {

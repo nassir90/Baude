@@ -219,7 +219,7 @@ const NOT_WEB_SEARCH: &[&str] = &[
 const TITLE_MOST: usize = 40; // (a title that names a call nothing else names: at most this long)
 
 fn strip(s: &str) -> &str {
-    baude_wire::py::strip(s)
+    str::trim(s)
 }
 
 /// Undo JSON or Go %q double-quoting around a string.
@@ -269,13 +269,13 @@ fn cut_title(title: &str) -> String {
     let first = if strip(title).is_empty() {
         ""
     } else {
-        strip(baude_wire::py::splitlines(strip(title))[0])
+        strip(crate::text::splitlines(strip(title))[0])
     };
     if first.chars().count() <= TITLE_MOST {
         return first.to_owned();
     }
     let cut: String = first.chars().take(TITLE_MOST - 1).collect();
-    format!("{}…", cut.trim_end_matches(baude_wire::py::is_space))
+    format!("{}…", cut.trim_end_matches(char::is_whitespace))
 }
 
 fn step_status(s: &str) -> &'static str {
@@ -297,7 +297,7 @@ fn steps_todos(steps: &Value) -> Option<Value> {
             .iter()
             .map(|s| {
                 let status = if crate::state::truthy(&s["status"]) {
-                    baude_wire::py::py_str(&s["status"])
+                    crate::text::str_of(&s["status"])
                 } else {
                     String::new()
                 };
@@ -520,7 +520,7 @@ fn label(name: &str) -> String {
 /// str(v or ""), as Python says a value it was given.
 fn said_or_empty(v: Option<&Value>) -> String {
     v.filter(|v| crate::state::truthy(v))
-        .map(baude_wire::py::py_str)
+        .map(crate::text::str_of)
         .unwrap_or_default()
 }
 
@@ -540,7 +540,7 @@ fn call_summary(name: &str, inp: &Map<String, Value>) -> String {
         "Grep" | "Glob" => said_or_empty(inp.get("pattern")),
         "Bash" | "PowerShell" => {
             let text = said_or_empty(inp.get("command"));
-            baude_wire::py::splitlines(&text)
+            crate::text::splitlines(&text)
                 .into_iter()
                 .find(|l| !strip(l).is_empty())
                 .unwrap_or_default()
@@ -560,10 +560,10 @@ fn call_summary(name: &str, inp: &Map<String, Value>) -> String {
                 .map(|v| match v.as_array() {
                     Some(items) => items
                         .iter()
-                        .map(baude_wire::py::py_str)
+                        .map(crate::text::str_of)
                         .collect::<Vec<_>>()
                         .join(", "),
-                    None => baude_wire::py::py_str(v),
+                    None => crate::text::str_of(v),
                 })
                 .collect();
             parts.join(" · ").chars().take(200).collect()

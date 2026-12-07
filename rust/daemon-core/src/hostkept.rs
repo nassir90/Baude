@@ -37,14 +37,7 @@ pub(crate) fn keep(
         "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S.000Z").to_string(),
         "sessionId": session.session_id(), "cwd": session.meta.get("cwd").cloned().unwrap_or(Value::Null),
         "entrypoint": "baude-server", "message": message});
-    let line = baude_wire::py::write(
-        &rec,
-        baude_wire::py::Style {
-            compact: true,
-            ascii: false,
-            ..Default::default()
-        },
-    );
+    let line = serde_json::to_string(&rec).unwrap_or_default();
     let _ = std::fs::create_dir_all(path.parent().unwrap());
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)

@@ -2562,8 +2562,7 @@ impl Telemetry {
             }
             if let Err(e) = self.write("metrics", vec![self.sample(with_procs)]) {
                 eprintln!(
-                    "baude-server: telemetry: {}: {}",
-                    crate::state::os_error_name(&e),
+                    "baude-server: telemetry: {}",
                     crate::state::os_text(&e, None)
                 );
             }
@@ -2723,17 +2722,8 @@ impl Telemetry {
     }
 }
 
-/// json.dumps(value, separators=(",", ":")) as bytes.
 fn compact(value: &Value) -> Vec<u8> {
-    baude_wire::py::write(
-        value,
-        baude_wire::py::Style {
-            compact: true,
-            ascii: true,
-            ..Default::default()
-        },
-    )
-    .into_bytes()
+    serde_json::to_vec(value).unwrap_or_default()
 }
 
 /// os.makedirs(path, mode=0o700, exist_ok=True)

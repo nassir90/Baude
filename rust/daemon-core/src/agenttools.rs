@@ -7,7 +7,6 @@ use std::{
     sync::OnceLock,
 };
 
-use baude_wire::py;
 use serde_json::{Value, json};
 
 use crate::{
@@ -47,8 +46,8 @@ fn names(list: &str) -> Vec<String> {
 /// A BotOf ({id, name, host?}) cleaned, its host this one's where it says none (serverstate.clean_bot_of).
 fn clean_bot_of(bot: &Value, host: &str) -> Option<Value> {
     let bid = id(&bot["id"])?;
-    let name: String = py::split(&if truthy(&bot["name"]) {
-        py::py_str(&bot["name"])
+    let name: String = crate::text::words(&if truthy(&bot["name"]) {
+        crate::text::str_of(&bot["name"])
     } else {
         "Bot".into()
     })
@@ -113,7 +112,11 @@ fn browser_as(server: &Server, session: &Session) -> Value {
         .as_str()
         .filter(|n| !n.trim().is_empty())
     {
-        let named: String = py::split(named).join(" ").chars().take(60).collect();
+        let named: String = crate::text::words(named)
+            .join(" ")
+            .chars()
+            .take(60)
+            .collect();
         return json!({"id": format!("profile:{named}"), "name": named});
     }
     match bot_of(server, session) {
@@ -146,9 +149,9 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
         .collect();
     let bot = bot_of(server, session);
     let server_of = |cmd: &str| {
-        let mut env = json!({"BAUDE_SESSION": sid, "BAUDE_BROWSER_AS": py::dumps(&browser_as(server, session))});
+        let mut env = json!({"BAUDE_SESSION": sid, "BAUDE_BROWSER_AS": crate::text::json_str(&browser_as(server, session))});
         if let Some(bot) = &bot {
-            env["BAUDE_BOT_OF"] = json!(py::dumps(bot));
+            env["BAUDE_BOT_OF"] = json!(crate::text::json_str(bot));
         }
         json!({"command": exe, "args": [cmd, "--socket", socket], "env": env})
     };

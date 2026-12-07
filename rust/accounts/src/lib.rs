@@ -612,10 +612,11 @@ pub fn add_codex_key(name: Option<&str>, key: Option<&str>) -> Result<String> {
             .and_then(|mut f| {
                 std::io::Write::write_all(&mut f, b"cli_auth_credentials_store = \"file\"\n")
             })?;
-        let auth = format!(
-            "{{\n  \"auth_mode\": \"apikey\",\n  \"OPENAI_API_KEY\": {}\n}}",
-            py_json_string(&key)
-        );
+        let auth = serde_json::to_string_pretty(&json!({
+            "auth_mode": "apikey",
+            "OPENAI_API_KEY": key,
+        }))
+        .unwrap_or_default();
         fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -628,31 +629,6 @@ pub fn add_codex_key(name: Option<&str>, key: Option<&str>) -> Result<String> {
         let _ = fs::remove_dir_all(&home);
     }
     made
-}
-
-/// A string as Python's json.dumps writes it (ASCII, escapes).
-fn py_json_string(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
-                let mut buf = [0u16; 2];
-                for unit in c.encode_utf16(&mut buf) {
-                    out.push_str(&format!("\\u{unit:04x}"));
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 pub fn rename(profile: &str, name: Option<&str>) -> Result<()> {
@@ -835,7 +811,7 @@ pub fn own_settings(folder: &Path) {
         .get("mcpServers")
         .filter(|s| s.as_object().is_some_and(|o| !o.is_empty()))
     {
-        let text = indent2(&json!({"mcpServers": servers}));
+        let text = serde_json::to_string_pretty(&json!({"mcpServers": servers})).unwrap_or_default();
         let _ = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -843,45 +819,6 @@ pub fn own_settings(folder: &Path) {
             .open(&config)
             .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()));
     }
-}
-
-/// JSON as Python's json.dumps(value, indent=2) writes it (ASCII escapes).
-fn indent2(v: &Value) -> String {
-    fn go(v: &Value, depth: usize, out: &mut String) {
-        let pad = |d: usize| "  ".repeat(d);
-        match v {
-            Value::Object(o) if !o.is_empty() => {
-                out.push_str("{\n");
-                for (i, (k, x)) in o.iter().enumerate() {
-                    out.push_str(&pad(depth + 1));
-                    out.push_str(&py_json_string(k));
-                    out.push_str(": ");
-                    go(x, depth + 1, out);
-                    out.push_str(if i + 1 < o.len() { ",\n" } else { "\n" });
-                }
-                out.push_str(&pad(depth));
-                out.push('}');
-            }
-            Value::Array(a) if !a.is_empty() => {
-                out.push_str("[\n");
-                for (i, x) in a.iter().enumerate() {
-                    out.push_str(&pad(depth + 1));
-                    go(x, depth + 1, out);
-                    out.push_str(if i + 1 < a.len() { ",\n" } else { "\n" });
-                }
-                out.push_str(&pad(depth));
-                out.push(']');
-            }
-            Value::String(s) => out.push_str(&py_json_string(s)),
-            Value::Bool(true) => out.push_str("true"),
-            Value::Bool(false) => out.push_str("false"),
-            Value::Null => out.push_str("null"),
-            other => out.push_str(&other.to_string()),
-        }
-    }
-    let mut out = String::new();
-    go(v, 0, &mut out);
-    out
 }
 
 /// A folder account's folder given links to what it shares with the host's own Claude folder.

@@ -8,7 +8,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use baude_wire::{LineReader, constants, py, request, write_line};
+use baude_wire::{LineReader, constants, request, write_line};
 use ring::{
     rand::{SecureRandom, SystemRandom},
     signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey},
@@ -841,7 +841,7 @@ impl Mesh {
                                 })
                                 .collect();
                             json!({"id": crate::meshproxy::endpoint_id(member, provider),
-                                   "name": format!("{} on {}", py::py_str(&p["name"]), py::py_str(&m["name"])),
+                                   "name": format!("{} on {}", crate::text::str_of(&p["name"]), crate::text::str_of(&m["name"])),
                                    "provider": p["id"], "provider_name": p["name"], "host": m["id"],
                                    "host_name": m["name"],
                                    "url": format!("{}/{member}/{quoted}", proxy["url"].as_str().unwrap_or_default()),
@@ -896,8 +896,8 @@ impl Mesh {
                 return error(
                     msg,
                     format!(
-                        "ValueError: nowhere to link to: {}",
-                        request::repr(&msg["where"])
+                        "nowhere to link to: {}",
+                        crate::text::json_str(&msg["where"])
                     ),
                 );
             };

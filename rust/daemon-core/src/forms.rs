@@ -20,11 +20,7 @@ fn field_name(name: &str) -> bool {
 
 /// Python's `" ".join(s.split())[:n]`.
 fn tidy(text: &str, n: usize) -> String {
-    baude_wire::py::split(text)
-        .join(" ")
-        .chars()
-        .take(n)
-        .collect()
+    crate::text::words(text).join(" ").chars().take(n).collect()
 }
 
 /// A form field as an ask takes it, or what's wrong.
@@ -37,10 +33,7 @@ pub(crate) fn clean_field(f: &Value) -> Result<Value, String> {
         .filter(|t| TYPES.contains(t))
         .unwrap_or("text");
     let mut out = json!({"name": name, "type": kind});
-    if let Some(label) = f["label"]
-        .as_str()
-        .filter(|l| !baude_wire::py::strip(l).is_empty())
-    {
+    if let Some(label) = f["label"].as_str().filter(|l| !str::trim(l).is_empty()) {
         out["label"] = json!(tidy(label, 80));
     }
     if kind == "choice" {
@@ -52,7 +45,7 @@ pub(crate) fn clean_field(f: &Value) -> Result<Value, String> {
             .filter(|c| c.is_string() || c.is_number() || c.is_boolean())
             .map(|c| match c {
                 Value::Bool(b) => if *b { "True" } else { "False" }.chars().take(80).collect(),
-                other => baude_wire::py::py_str(other).chars().take(80).collect(),
+                other => crate::text::str_of(other).chars().take(80).collect(),
             })
             .take(50)
             .collect();
@@ -72,7 +65,7 @@ pub(crate) fn clean_field(f: &Value) -> Result<Value, String> {
 
 /// text as a number (an int when it's whole), None when it's empty, Err when it isn't plain finite digits.
 fn number_of(text: &str) -> Result<Option<Value>, ()> {
-    let text = baude_wire::py::strip(text);
+    let text = str::trim(text);
     if text.is_empty() {
         return Ok(None);
     }
@@ -117,7 +110,7 @@ fn number_of(text: &str) -> Result<Option<Value>, ()> {
         if n.fract() == 0.0 && n.abs() < 9.007_199_254_740_992e15 {
             json!(n as i64)
         } else {
-            baude_wire::py::float(n)
+            serde_json::Value::from(n)
         },
     ))
 }
@@ -132,7 +125,7 @@ pub(crate) fn coerce(field: &Value, value: &Value) -> Result<Value, String> {
             }
             let text = match value {
                 Value::String(s) => s.clone(),
-                other => baude_wire::py::repr(other),
+                other => crate::text::json_str(other),
             };
             match number_of(&text) {
                 Ok(Some(n)) => Ok(n),
@@ -143,7 +136,7 @@ pub(crate) fn coerce(field: &Value, value: &Value) -> Result<Value, String> {
             if let Value::Bool(b) = value {
                 return Ok(json!(b));
             }
-            let said = baude_wire::py::py_str(value).to_lowercase();
+            let said = crate::text::str_of(value).to_lowercase();
             match said.as_str() {
                 "true" | "yes" | "1" | "on" => Ok(json!(true)),
                 "false" | "no" | "0" | "off" | "" => Ok(json!(false)),
@@ -154,8 +147,8 @@ pub(crate) fn coerce(field: &Value, value: &Value) -> Result<Value, String> {
             let text = match value {
                 Value::Null => String::new(),
                 Value::String(s) => s.clone(),
-                Value::Object(_) | Value::Array(_) => baude_wire::py::dumps(value),
-                other => baude_wire::py::py_str(other),
+                Value::Object(_) | Value::Array(_) => crate::text::json_str(value),
+                other => crate::text::str_of(other),
             };
             if kind == "choice"
                 && !field["choices"]
@@ -231,7 +224,7 @@ pub(crate) fn field_said(f: &Value) -> String {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(baude_wire::py::dumps)
+                .map(crate::text::json_str)
                 .collect();
             format!("one of {}", choices.join(", "))
         }

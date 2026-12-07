@@ -11,14 +11,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use baude_wire::{constants, py};
+use baude_wire::constants;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::{
     deps,
     hostkube::kubeconfig::{kube_contexts, kube_get_t, kube_local, kube_tool, on_forget},
-    hostops::{Answer, Failure},
+    hostops::Answer,
     procs,
     server::Host,
     state::{text, truthy},
@@ -80,7 +80,7 @@ fn ran_said(e: &std::io::Error, program: &str) -> String {
 }
 
 fn last_line(said: &str) -> Option<String> {
-    py::splitlines(py::strip(said))
+    crate::text::splitlines(str::trim(said))
         .last()
         .map(|l| (*l).to_owned())
 }
@@ -101,9 +101,9 @@ fn docker(args: &[&str], timeout: u64) -> R<String> {
         Some(Duration::from_secs(timeout)),
     )
     .map_err(|e| format!("docker: {}", ran_said(&e, &exe)))?;
-    let stdout = py::text(&out.stdout)?;
+    let stdout = crate::text::decode_text(&out.stdout)?;
     if out.returncode() != 0 {
-        let stderr = py::text(&out.stderr)?;
+        let stderr = crate::text::decode_text(&out.stderr)?;
         let said = if stderr.is_empty() { &stdout } else { &stderr };
         return Err(
             last_line(said).unwrap_or_else(|| format!("docker exited with {}", out.returncode()))
@@ -122,7 +122,7 @@ fn image_parts(image: &str) -> (String, String) {
 /// The database servers in running containers (pg_docker_servers).
 fn docker_servers() -> R<Vec<Value>> {
     let ids = docker(&["ps", "-q"], 30)?;
-    let ids = py::split(&ids);
+    let ids = crate::text::words(&ids);
     if ids.is_empty() {
         return Ok(vec![]);
     }
@@ -133,7 +133,7 @@ fn docker_servers() -> R<Vec<Value>> {
     ];
     args.extend(ids);
     let mut servers = Vec::new();
-    for line in py::splitlines(&docker(&args, 30)?) {
+    for line in crate::text::splitlines(&docker(&args, 30)?) {
         let mut parts = line.splitn(3, ' ');
         let (Some(name), Some(image), Some(env)) = (parts.next(), parts.next(), parts.next())
         else {
@@ -364,9 +364,9 @@ fn pg_query(server: &Value, database: &str, sql: &str) -> R<String> {
                 &[("error", json!(ran_said(&e, &argv[0])))],
             )
         })?;
-        let stdout = py::text(&out.stdout)?;
+        let stdout = crate::text::decode_text(&out.stdout)?;
         if out.returncode() != 0 {
-            let stderr = py::text(&out.stderr)?;
+            let stderr = crate::text::decode_text(&out.stderr)?;
             let said = if stderr.is_empty() { &stdout } else { &stderr };
             return Err(last_line(said).unwrap_or_else(|| {
                 wording::say("kube.kubectl_exited", &[("code", json!(out.returncode()))])
@@ -413,15 +413,15 @@ fn arango_eval(server: &Value, js: &str) -> R<Value> {
         Some(Duration::from_secs(90)),
     )
     .map_err(|e| format!("arangosh: {}", ran_said(&e, &argv[0])))?;
-    let stdout = py::text(&out.stdout)?;
-    let stderr = py::text(&out.stderr)?;
-    let text = py::strip(&stdout);
+    let stdout = crate::text::decode_text(&out.stdout)?;
+    let stderr = crate::text::decode_text(&out.stderr)?;
+    let text = str::trim(&stdout);
     let start = text.find(['[', '{']);
     if out.returncode() != 0 || start.is_none() {
         let both = format!("{stderr}\n{stdout}");
-        let lines: Vec<&str> = py::splitlines(py::strip(&both))
+        let lines: Vec<&str> = crate::text::splitlines(str::trim(&both))
             .into_iter()
-            .filter(|l| !py::strip(l).is_empty())
+            .filter(|l| !str::trim(l).is_empty())
             .collect();
         return Err(match lines.last() {
             Some(last) => regex!(r"^\S+ \[\d+\] \w+ \[\w+\] \{\w+\} ")
@@ -445,7 +445,7 @@ fn databases(server: &Value) -> R<Value> {
         server["user"].as_str().unwrap_or_default(),
     ] {
         if let Ok(out) = pg_query(server, db, sql) {
-            return Ok(json!(py::split(&out)));
+            return Ok(json!(crate::text::words(&out)));
         }
     }
     Ok(json!([]))
@@ -477,8 +477,11 @@ fn servers_answer() -> Value {
             .collect();
         let mut dbs = Map::new();
         for s in &servers {
-            let key = format!("databases\0{}", py::py_str(&s["container"]));
-            dbs.insert(py::py_str(&s["container"]), kept(&key, || databases(s))?);
+            let key = format!("databases\0{}", crate::text::str_of(&s["container"]));
+            dbs.insert(
+                crate::text::str_of(&s["container"]),
+                kept(&key, || databases(s))?,
+            );
         }
         Ok(json!({"servers": listed, "databases": dbs}))
     };
@@ -501,7 +504,7 @@ fn position(tables: &Tables, key: &(String, String)) -> Option<usize> {
 fn pg_normalize(raw: &Value) -> Schema {
     let mut tables: Tables = Vec::new();
     for t in raw["tables"].as_array().into_iter().flatten() {
-        let key = (py::py_str(&t["s"]), py::py_str(&t["t"]));
+        let key = (crate::text::str_of(&t["s"]), crate::text::str_of(&t["t"]));
         let rows = if truthy(&t["rows"]) {
             t["rows"].clone()
         } else {
@@ -516,7 +519,10 @@ fn pg_normalize(raw: &Value) -> Schema {
         }
     }
     for c in raw["columns"].as_array().into_iter().flatten() {
-        if let Some(i) = position(&tables, &(py::py_str(&c["s"]), py::py_str(&c["t"]))) {
+        if let Some(i) = position(
+            &tables,
+            &(crate::text::str_of(&c["s"]), crate::text::str_of(&c["t"])),
+        ) {
             let ty = if truthy(&c["type"]) {
                 c["type"].clone()
             } else {
@@ -541,7 +547,7 @@ fn pg_normalize(raw: &Value) -> Schema {
     for k in raw["pks"].as_array().into_iter().flatten() {
         if let Some((i, j)) = column(
             &tables,
-            &(py::py_str(&k["s"]), py::py_str(&k["t"])),
+            &(crate::text::str_of(&k["s"]), crate::text::str_of(&k["t"])),
             &k["c"],
         ) {
             tables[i].1["columns"][j]["pk"] = json!(true);
@@ -549,15 +555,15 @@ fn pg_normalize(raw: &Value) -> Schema {
     }
     let mut links = Vec::new();
     for k in raw["fks"].as_array().into_iter().flatten() {
-        let src = (py::py_str(&k["s"]), py::py_str(&k["t"]));
-        let dst = (py::py_str(&k["rs"]), py::py_str(&k["rt"]));
+        let src = (crate::text::str_of(&k["s"]), crate::text::str_of(&k["t"]));
+        let dst = (crate::text::str_of(&k["rs"]), crate::text::str_of(&k["rt"]));
         if position(&tables, &dst).is_some()
             && let Some((i, j)) = column(&tables, &src, &k["c"])
         {
             let fk = if k["rs"] != k["s"] {
-                format!("{}.{}.{}", dst.0, dst.1, py::py_str(&k["rc"]))
+                format!("{}.{}.{}", dst.0, dst.1, crate::text::str_of(&k["rc"]))
             } else {
-                format!("{}.{}", dst.1, py::py_str(&k["rc"]))
+                format!("{}.{}", dst.1, crate::text::str_of(&k["rc"]))
             };
             tables[i].1["columns"][j]["fk"] = json!(fk);
             links.push(
@@ -618,7 +624,7 @@ fn arango_normalize(raw: &Value) -> Schema {
         ];
         let mut seen: Vec<(String, Vec<&Value>)> = Vec::new();
         for a in t["attrs"].as_array().into_iter().flatten() {
-            let name = py::py_str(&a["name"]);
+            let name = crate::text::str_of(&a["name"]);
             match seen.iter_mut().find(|(n, _)| *n == name) {
                 Some(entry) => entry.1.push(a),
                 None => seen.push((name, vec![a])),
@@ -632,7 +638,7 @@ fn arango_normalize(raw: &Value) -> Schema {
             }
             let mut types: Vec<String> = attrs
                 .iter()
-                .map(|a| py::py_str(&a["type"]))
+                .map(|a| crate::text::str_of(&a["type"]))
                 .filter(|t| t != "null")
                 .collect();
             types.sort();
@@ -648,7 +654,7 @@ fn arango_normalize(raw: &Value) -> Schema {
             cols.push(json!({"name": name, "type": types.join("|"), "null": present < sampled, "default": null,
                 "pk": false, "fk": null}));
         }
-        let name = py::py_str(&t["name"]);
+        let name = crate::text::str_of(&t["name"]);
         let rows = if truthy(&t["count"]) {
             t["count"].clone()
         } else {
@@ -666,12 +672,15 @@ fn arango_normalize(raw: &Value) -> Schema {
     let names: Vec<String> = tables.iter().map(|((_, n), _)| n.clone()).collect();
     let mut links = Vec::new();
     for l in raw["links"].as_array().into_iter().flatten() {
-        let rel = py::py_str(&l["rel"]);
+        let rel = crate::text::str_of(&l["rel"]);
         let Some(ri) = position(&tables, &(ns.clone(), rel.clone())) else {
             continue;
         };
         let ends = if truthy(&l["from"]) && truthy(&l["to"]) {
-            (Some(py::py_str(&l["from"])), Some(py::py_str(&l["to"])))
+            (
+                Some(crate::text::str_of(&l["from"])),
+                Some(crate::text::str_of(&l["to"])),
+            )
         } else {
             guess_ends(&rel, &names)
         };
@@ -680,7 +689,7 @@ fn arango_normalize(raw: &Value) -> Schema {
             let Some(ti) = position(&tables, &(ns.clone(), target.clone())) else {
                 continue;
             };
-            let attr = py::py_str(attr);
+            let attr = crate::text::str_of(attr);
             let has_id = tables[ti].1["columns"]
                 .as_array()
                 .unwrap()
@@ -714,7 +723,10 @@ fn schema(server: &Value, database: &str) -> R<Arc<Schema>> {
     static KEPT: OnceLock<Mutex<HashMap<(String, String), (Instant, Arc<Schema>)>>> =
         OnceLock::new();
     let kept = KEPT.get_or_init(Default::default);
-    let key = (py::py_str(&server["container"]), database.to_owned());
+    let key = (
+        crate::text::str_of(&server["container"]),
+        database.to_owned(),
+    );
     if let Some((at, schema)) = kept.lock().unwrap().get(&key)
         && at.elapsed().as_secs_f64() < SCHEMA_S
     {
@@ -723,7 +735,7 @@ fn schema(server: &Value, database: &str) -> R<Arc<Schema>> {
     let got = if server["engine"] == "arango" {
         let js = format!(
             "var DATABASE = {};{ARANGO_SCHEMA_JS}",
-            py::dumps(&json!(database))
+            crate::text::json_str(&json!(database))
         );
         arango_normalize(&arango_eval(server, &js)?)
     } else {
@@ -771,16 +783,13 @@ fn quote(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
-/// Why a rows request with no schema or table fails as Python's does: its quoting of None.
-const NO_NAME: &str = "\0'NoneType' object has no attribute 'replace'";
-
 /// A table's first rows, read-only (pg_rows, arango_rows).
 fn rows_of(server: &Value, database: &str, schema: &Value, table: &Value) -> R<Vec<Value>> {
     if server["engine"] == "arango" {
         let js = format!(
             "db._useDatabase({}); print(JSON.stringify(db._query(\"FOR d IN @@c LIMIT 50 RETURN UNSET(d, '_id', '_rev')\", {{\"@c\": {}}}).toArray()));",
-            py::dumps(&json!(database)),
-            py::dumps(table)
+            crate::text::json_str(&json!(database)),
+            crate::text::json_str(table)
         );
         let rows = arango_eval(server, &js)?;
         let rows: Vec<Value> = rows
@@ -796,7 +805,7 @@ fn rows_of(server: &Value, database: &str, schema: &Value, table: &Value) -> R<V
                             (
                                 k.clone(),
                                 if v.is_object() || v.is_array() {
-                                    json!(py::dumps(v))
+                                    json!(crate::text::json_str(v))
                                 } else {
                                     v.clone()
                                 },
@@ -809,7 +818,7 @@ fn rows_of(server: &Value, database: &str, schema: &Value, table: &Value) -> R<V
         return Ok(mask(json!(rows)));
     }
     let (Some(schema), Some(table)) = (schema.as_str(), table.as_str()) else {
-        return Err(NO_NAME.into());
+        return Err("missing schema or table name".into());
     };
     let sql = format!(
         "select coalesce(json_agg(r), '[]') from (select * from {}.{} limit 50) r",
@@ -829,11 +838,11 @@ fn select(server: &Value, database: &str, sql: &Value, limit: i64) -> R<Vec<Valu
         return Err(say("databases.query_postgres"));
     }
     let sql = if truthy(sql) {
-        py::py_str(sql)
+        crate::text::str_of(sql)
     } else {
         String::new()
     };
-    let sql = py::strip(py::strip(&sql).trim_end_matches(';'));
+    let sql = str::trim(str::trim(&sql).trim_end_matches(';'));
     if sql.is_empty() {
         return Err(say("databases.query_empty"));
     }
@@ -868,8 +877,8 @@ fn shown(row: &Value) -> Value {
             .map(|(k, v)| {
                 let v = match v {
                     Value::Null => Value::Null,
-                    Value::Object(_) | Value::Array(_) => json!(py::dumps(v)),
-                    other => json!(py::py_str(other)),
+                    Value::Object(_) | Value::Array(_) => json!(crate::text::json_str(v)),
+                    other => json!(crate::text::str_of(other)),
                 };
                 (k.clone(), v)
             })
@@ -908,7 +917,7 @@ pub(crate) fn answer(_host: &Host, msg: &Value) -> Answer {
                 })
                 .collect();
             Ok(
-                json!({"what": what, "took": py::float(started.elapsed().as_secs_f64()), "tables": tables, "links": got.1}),
+                json!({"what": what, "took": serde_json::Value::from(started.elapsed().as_secs_f64()), "tables": tables, "links": got.1}),
             )
         })(),
         Some("query") => server_of(&msg["container"]).and_then(|server| {
@@ -932,7 +941,6 @@ pub(crate) fn answer(_host: &Host, msg: &Value) -> Answer {
     };
     match result {
         Ok(v) => Ok(v),
-        Err(e) if e == NO_NAME => Err(Failure::Typed("AttributeError", e[1..].to_owned())),
         Err(e) => Ok(json!({"what": what, "error": e})),
     }
 }
@@ -952,17 +960,11 @@ mod tests {
 
     /// The schema and the masked rows as Python's schemadata makes them of the same answers (written by Python).
     #[test]
-    fn normalized_as_python() {
+    fn normalized_as_expected() {
         let fixture: Value = serde_json::from_str(include_str!("hostdb_fixture.json")).unwrap();
-        assert_eq!(
-            py::dumps(&out(pg_normalize(&fixture["raw"]))),
-            py::dumps(&fixture["pg"])
-        );
-        assert_eq!(
-            py::dumps(&out(arango_normalize(&fixture["araw"]))),
-            py::dumps(&fixture["arango"])
-        );
+        assert_eq!(out(pg_normalize(&fixture["raw"])), fixture["pg"]);
+        assert_eq!(out(arango_normalize(&fixture["araw"])), fixture["arango"]);
         let masked: Vec<Value> = mask(fixture["rows"].clone()).iter().map(shown).collect();
-        assert_eq!(py::dumps(&json!(masked)), py::dumps(&fixture["masked"]));
+        assert_eq!(json!(masked), fixture["masked"]);
     }
 }

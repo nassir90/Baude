@@ -12,7 +12,9 @@
 //!   in place with the one it replaces kept, restarted onto (release.rs).
 //!
 //! Subcommands only Python's baude-headless has (list, models, link, mesh, tools, mcp-relay…) go on to a checkout's
-//! baude_headless.py from the launcher, when there's one.
+//! baude_headless.py from the launcher, when there's one. If the binary's gone (a `cargo clean`, a removed worktree,
+//! a failed build), the launcher runs Python's baude-headless instead (the one install kept, else the checkout's
+//! baude_headless.py), so `baude-headless connect` over ssh and the app's start of its host still work.
 
 use std::{
     env, fs,
@@ -120,21 +122,36 @@ fn named_python(text: &str) -> Option<String> {
     Some(first)
 }
 
+/// Where install keeps Python's launcher (for uninstall to put back, and for the launcher to fall back on).
+fn kept_python() -> PathBuf {
+    folder().join("baude-headless.python")
+}
+
+/// Where `install --force` keeps the baude-headless it wrote over (not Baude's), for uninstall to put back.
+fn kept_replaced() -> PathBuf {
+    folder().join("baude-headless.replaced")
+}
+
 fn launcher(exe: &Path, checkout: Option<&Path>, python: &str) -> String {
-    let mut out = format!(
+    let python = shlex::try_quote(python).map_or_else(|_| "python3".into(), |q| q.into_owned());
+    format!(
         "{MARK} this machine's host process is the Rust daemon; `baude-daemon uninstall` puts Python's back.\n\
-         exe={}\ncheckout={}\n",
-        quote(exe),
-        checkout.map_or_else(|| "''".to_owned(), quote)
-    );
-    out += &format!(
-        "case \"${{1:-}}\" in\n  {})\n    if [ -n \"$checkout\" ]; then exec {} \"$checkout/baude_headless.py\" \"$@\"; fi\n    \
+         exe={exe}\ncheckout={checkout}\nkept={kept}\n\
+         if [ ! -x \"$exe\" ]; then\n  \
+           echo \"baude-headless: $exe is missing: running Python's baude-headless instead\" >&2\n  \
+           if [ -x \"$kept\" ]; then exec \"$kept\" \"$@\"; fi\n  \
+           if [ -n \"$checkout\" ] && [ -f \"$checkout/baude_headless.py\" ]; then exec {python} \"$checkout/baude_headless.py\" \"$@\"; fi\n  \
+           echo \"baude-headless: no Python baude-headless here either: build the Rust daemon again, or run baude_headless.py install\" >&2\n  \
+           exit 127\n\
+         fi\n\
+         case \"${{1:-}}\" in\n  {only})\n    if [ -n \"$checkout\" ]; then exec {python} \"$checkout/baude_headless.py\" \"$@\"; fi\n    \
          echo \"baude-headless: $1 needs a Baude checkout (baude-daemon install --checkout DIR)\" >&2\n    exit 2 ;;\nesac\n\
          exec \"$exe\" \"$@\"\n",
-        PYTHON_ONLY.join("|"),
-        shlex::try_quote(python).map_or_else(|_| "python3".into(), |q| q.into_owned()),
-    );
-    out
+        exe = quote(exe),
+        checkout = checkout.map_or_else(|| "''".to_owned(), quote),
+        kept = quote(&kept_python()),
+        only = PYTHON_ONLY.join("|"),
+    )
 }
 
 fn write_atomic(path: &Path, text: &[u8], mode: u32) -> io::Result<()> {
@@ -220,11 +237,15 @@ pub fn install(args: &[String]) -> io::Result<String> {
     }
     let mut said = vec![];
     let dir = folder();
+    // (the release installed: this binary's when it's the one copied in, else the one install.json says is there)
+    let mut release = RELEASE.map(str::to_owned);
     let exe = if follow == "release" {
         let to = dir.join("baude-daemon");
         if exe != to {
             put(&exe, &to)?;
             said.push(format!("copied {} to {}", exe.display(), to.display()));
+        } else if let Some(r) = installed().and_then(|i| i["release"].as_str().map(str::to_owned)) {
+            release = Some(r);
         }
         to
     } else {
@@ -238,11 +259,11 @@ pub fn install(args: &[String]) -> io::Result<String> {
         }
         Some(t) if t.starts_with("#!/bin/sh\nroot=") => {
             // (Python's: kept, for uninstall to put back)
-            write_atomic(&dir.join("baude-headless.python"), t.as_bytes(), 0o755)?;
+            write_atomic(&kept_python(), t.as_bytes(), 0o755)?;
             said.push(format!(
                 "kept Python's {} as {}",
                 path.display(),
-                dir.join("baude-headless.python").display()
+                kept_python().display()
             ));
             named_python(t)
         }
@@ -251,6 +272,16 @@ pub fn install(args: &[String]) -> io::Result<String> {
                 "left {}: Baude didn't write it (--force writes over it)",
                 path.display()
             )));
+        }
+        Some(t) => {
+            // (written over: kept, for uninstall to put back)
+            write_atomic(&kept_replaced(), t.as_bytes(), 0o755)?;
+            said.push(format!(
+                "kept the {} it wrote over as {}",
+                path.display(),
+                kept_replaced().display()
+            ));
+            None
         }
         _ => None,
     }
@@ -267,7 +298,7 @@ pub fn install(args: &[String]) -> io::Result<String> {
     ));
     let info = json!({
         "follows": follow, "exe": exe, "checkout": checkout, "python": python,
-        "release": installed().and_then(|i| i["release"].as_str().map(str::to_owned)).or(RELEASE.map(str::to_owned)),
+        "release": release,
         "target": TARGET,
     });
     write_info(&info)?;
@@ -301,12 +332,18 @@ pub fn uninstall() -> io::Result<String> {
         Err(e) => return Err(e),
     }
     let dir = folder();
-    let kept = dir.join("baude-headless.python");
     let checkout = checkout();
-    if let Ok(t) = fs::read_to_string(&kept) {
+    if let Ok(t) = fs::read_to_string(kept_python()) {
         write_atomic(&path, t.as_bytes(), 0o755)?;
-        fs::remove_file(&kept)?;
+        fs::remove_file(kept_python())?;
         said.push(format!("put Python's {} back", path.display()));
+    } else if let Ok(t) = fs::read_to_string(kept_replaced()) {
+        write_atomic(&path, t.as_bytes(), 0o755)?;
+        fs::remove_file(kept_replaced())?;
+        said.push(format!(
+            "put back the {} install --force wrote over",
+            path.display()
+        ));
     } else if let Some(c) = &checkout {
         let _ = fs::remove_file(&path);
         let python = installed()

@@ -182,53 +182,14 @@ fn expanduser(p: &str) -> String {
     p.to_owned()
 }
 
-/// fnmatch.translate's regex: * anything, ? one character, [seq] and [!seq], the rest as it is, the whole name.
-fn fnmatch(name: &str, pattern: &str) -> bool {
-    let chars: Vec<char> = pattern.chars().collect();
-    let (mut re, mut i) = (String::from("(?s)^"), 0);
-    while i < chars.len() {
-        let c = chars[i];
-        i += 1;
-        match c {
-            '*' => {
-                while i < chars.len() && chars[i] == '*' {
-                    i += 1;
-                }
-                re.push_str(".*");
-            }
-            '?' => re.push('.'),
-            '[' => {
-                let mut j = i;
-                if j < chars.len() && chars[j] == '!' {
-                    j += 1;
-                }
-                if j < chars.len() && chars[j] == ']' {
-                    j += 1;
-                }
-                while j < chars.len() && chars[j] != ']' {
-                    j += 1;
-                }
-                if j >= chars.len() {
-                    re.push_str("\\[");
-                } else {
-                    let mut stuff: String = chars[i..j].iter().collect();
-                    stuff = stuff.replace('\\', "\\\\");
-                    i = j + 1;
-                    if let Some(rest) = stuff.strip_prefix('!') {
-                        stuff = format!("^{rest}");
-                    } else if stuff.starts_with('^') {
-                        stuff = format!("\\{stuff}");
-                    }
-                    re.push('[');
-                    re.push_str(&stuff);
-                    re.push(']');
-                }
-            }
-            c => re.push_str(&regex::escape(&c.to_string())),
-        }
-    }
-    re.push('$');
-    regex::Regex::new(&re).is_ok_and(|r| r.is_match(name))
+/// Glob match on a name (*, ?, [seq], [!seq]); a pattern glob can't parse matches only literally.
+fn matches_glob(name: &str, pattern: &str) -> bool {
+    let options = glob::MatchOptions {
+        case_sensitive: true,
+        require_literal_separator: false,
+        require_literal_leading_dot: false,
+    };
+    glob::Pattern::new(pattern).map_or(name == pattern, |p| p.matches_with(name, options))
 }
 
 /// Files under where (where itself if it's a file), as os.walk finds them: hidden folders, node_modules and
@@ -260,7 +221,7 @@ fn files(where_: &Path, glob: Option<&str>) -> Vec<PathBuf> {
             }
         }
         for n in names {
-            if glob.is_none_or(|g| fnmatch(&n, g)) {
+            if glob.is_none_or(|g| matches_glob(&n, g)) {
                 out.push(root.join(n));
             }
         }
@@ -527,7 +488,7 @@ impl Tools {
             .into_iter()
             .filter(|p| {
                 let rel = pathdiff(p, &where_);
-                tops.iter().any(|t| fnmatch(&rel, t))
+                tops.iter().any(|t| matches_glob(&rel, t))
             })
             .map(|p| (mtime(&p), p))
             .collect();

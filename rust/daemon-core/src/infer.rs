@@ -71,14 +71,9 @@ fn run(tx: &Sender, me: &str, msg: &Value) {
         headers.push(("Authorization".into(), format!("Bearer {key}")));
     }
     let body = if method == "POST" {
-        // (as Python's b64decode reads it: what isn't of base64's alphabet left out, its padding still needed)
-        let raw: String = msg["body"]
-            .as_str()
-            .unwrap_or("")
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
-            .collect();
-        match base64::engine::general_purpose::STANDARD.decode(raw) {
+        match base64::engine::general_purpose::STANDARD
+            .decode(msg["body"].as_str().unwrap_or(""))
+        {
             Ok(b) => Some(b),
             Err(_) => return send(error(msg, "its body isn't base64")),
         }

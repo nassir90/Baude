@@ -264,14 +264,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<String
     };
     match op {
         "terminal_in" => {
-            // (as Python's b64decode: what isn't base64's alphabet left out, its padding checked)
-            let given: String = msg["data"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
-                .collect();
-            let Ok(data) = STANDARD.decode(given.as_bytes()) else {
+            let Ok(data) = STANDARD.decode(msg["data"].as_str().unwrap_or_default()) else {
                 return Some("terminal_in's data is base64".to_owned());
             };
             if term.status.is_none()

@@ -279,10 +279,35 @@ pub(crate) fn merge3(base: &str, mine: &str, theirs: &str) -> String {
 type Hunk = (usize, usize, Vec<String>, u8);
 
 fn hunks(a: &[String], b: &[String], side: u8) -> Vec<Hunk> {
-    crate::difflib::opcodes(a, b)
+    similar::capture_diff_slices(similar::Algorithm::Myers, a, b)
         .into_iter()
-        .filter(|op| op.0 != "equal")
-        .map(|(_, i1, i2, j1, j2)| (i1, i2, b[j1..j2].to_vec(), side))
+        .filter_map(|op| match op {
+            similar::DiffOp::Equal { .. } => None,
+            similar::DiffOp::Delete {
+                old_index, old_len, ..
+            } => Some((old_index, old_index + old_len, Vec::new(), side)),
+            similar::DiffOp::Insert {
+                old_index,
+                new_index,
+                new_len,
+            } => Some((
+                old_index,
+                old_index,
+                b[new_index..new_index + new_len].to_vec(),
+                side,
+            )),
+            similar::DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } => Some((
+                old_index,
+                old_index + old_len,
+                b[new_index..new_index + new_len].to_vec(),
+                side,
+            )),
+        })
         .collect()
 }
 

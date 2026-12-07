@@ -2156,6 +2156,7 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "shlex 1.3.0",
+ "similar",
  "tempfile",
  "tokio",
  "ureq",

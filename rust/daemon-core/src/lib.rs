@@ -17,7 +17,6 @@ mod codex;
 mod deciders;
 mod deps;
 mod desktopchats;
-mod difflib;
 mod docs;
 mod drafts;
 mod edits;

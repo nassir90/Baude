@@ -10,8 +10,9 @@ started in a process group of its own, stopped as the script ends (or is stopped
 Python host process's own objects (hosts._HERE, serverstate.Session's methods) have nothing to reach here.
 
 It's for sandboxes only: HOME is made a folder of the run's own if it's the real one, and a daemon's never started
-(nor a socket used) unless its socket folder is a temp folder of the run's own (not /tmp itself, nor this machine's
-host's) and its state folder isn't under the real HOME. A socket that already answers, from a daemon this script
+(nor a socket used) unless its socket folder, and each of BAUDE_RUNTIME_DIR, XDG_RUNTIME_DIR and XDG_*_HOME that's
+set, is a temp folder of the run's own (not /tmp itself, nor this machine's host's), and its state folder isn't
+under the real HOME. A socket that already answers, from a daemon this script
 didn't start, is refused: it could be a real host's."""
 import atexit
 import os
@@ -42,19 +43,36 @@ def _inside(path, folder):
     return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
+# Where the daemon keeps things besides HOME: each, if set, must be a temp folder of the run's own
+FOLDERS = ("BAUDE_RUNTIME_DIR", "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME",
+           "XDG_CACHE_HOME")
+
+
+def _not_own_temp(folder):
+    """Why folder isn't a temp folder of the run's own ("" if it is)."""
+    folder = os.path.realpath(folder)
+    temps = {os.path.realpath(d) for d in ("/tmp", tempfile.gettempdir())}
+    if folder in temps:
+        return f"{folder} itself, not a folder of the run's own"
+    if not any(_inside(folder, t) for t in temps):
+        return f"{folder}, not a temp folder"
+    if _inside(folder, os.path.realpath(f"/tmp/baude-{os.getuid()}")):
+        return f"{folder}, this machine's host's"
+    return ""
+
+
 def unsandboxed(path):
     """Why a daemon mustn't be started (or reached) on socket path with this environment; "" if it's a sandbox's."""
     home = os.path.realpath(os.path.expanduser("~"))
-    folder = os.path.realpath(os.path.dirname(path))
-    temps = {os.path.realpath(d) for d in ("/tmp", tempfile.gettempdir())}
     if _inside(home, REAL_HOME):
         return f"HOME is the real one ({home})"
-    if folder in temps:
-        return f"the socket folder is {folder} itself, not a folder of the run's own"
-    if not any(_inside(folder, t) for t in temps):
-        return f"the socket folder {folder} isn't a temp folder"
-    if folder == os.path.realpath(f"/tmp/baude-{os.getuid()}"):
-        return f"the socket folder {folder} is this machine's host's"
+    why = _not_own_temp(os.path.dirname(path))
+    if why:
+        return f"the socket folder is {why}"
+    for name in FOLDERS:
+        why = os.environ.get(name) and _not_own_temp(os.environ[name])
+        if why:
+            return f"{name} is {why}"
     if _inside(serverstate.state_home(), REAL_HOME):
         return f"the state folder {serverstate.state_home()} is under the real HOME"
     return ""

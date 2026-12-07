@@ -99,6 +99,9 @@ pub(super) struct Chrome {
     toasts: Vec<Toast>,
     next_toast: u64,
     zoom_toast: Option<u64>,
+    /// The zoom settings last said (another window's change taken in once, never this one's own put back before it's
+    /// saved).
+    zoom_said: Option<f64>,
     restart: RestartToasts,
     pub find: Find,
     pub find_open: bool,
@@ -162,6 +165,7 @@ impl Chrome {
             toasts: Vec::new(),
             next_toast: 0,
             zoom_toast: None,
+            zoom_said: None,
             restart: RestartToasts::default(),
             find: Find::default(),
             find_open: false,
@@ -395,10 +399,14 @@ impl Shell {
         let settings = self.chrome.settings();
         self.view.chat_groups = groups::chat_groups(&settings);
         self.chrome.grouped_by = GroupBy::from_settings(&settings);
-        if let Some(zoom) = settings.0.get("zoom").and_then(Value::as_f64)
-            && (zoom - self.chrome.zoom.zoom).abs() > 0.001
-        {
-            self.chrome.zoom.set(zoom);
+        let said = settings.0.get("zoom").and_then(Value::as_f64);
+        if said != self.chrome.zoom_said {
+            self.chrome.zoom_said = said;
+            if let Some(zoom) = said
+                && (zoom - self.chrome.zoom.zoom).abs() > 0.001
+            {
+                self.chrome.zoom.set(zoom);
+            }
         }
         // the host state note: the host a new chat goes to, when it isn't reached
         let host = self.host_for_new();
@@ -846,6 +854,7 @@ impl Shell {
 
     fn zoom_changed(&mut self) {
         let _ = self.chrome.save(self.chrome.zoom.saved());
+        self.chrome.zoom_said = Some(self.chrome.zoom.zoom);
         let title = shortcuts::zoom_toast(self.chrome.zoom.zoom);
         if let Some(id) = self.chrome.zoom_toast
             && let Some(toast) = self.chrome.toasts.iter_mut().find(|t| t.id == id)

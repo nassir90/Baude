@@ -1273,6 +1273,7 @@ impl Shell {
     pub(super) fn transcript_ctx(&self, code_max: f32, cx: &mut Context<Self>) -> super::transcript::Ctx {
         // (a frame of the chat: its paragraphs' places for a selection across them taken again)
         super::transcript::begin_selection_frame(&self.list);
+        self.hold_reading_place();
         let theme = cx.theme().clone();
         let history = Rc::clone(&self.history);
         let entity = cx.entity().downgrade();

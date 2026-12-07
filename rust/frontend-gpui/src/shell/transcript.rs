@@ -2941,6 +2941,36 @@ impl super::Shell {
 
     /// The boxes the chat's asks' cards need, made before the rows are drawn (they need the window), a model's answer
     /// put in them, and the Bots there are.
+    /// The chat kept at its reading place as its width changes (P823, windowview.note_view_anchor): the row at its top
+    /// held, as far into it as it was (a fraction of its height, so a row that's grown or shrunk as it rewraps still
+    /// starts where it was read from). Called a frame: once the list's laid out at a new width, put back.
+    pub(super) fn hold_reading_place(&self) {
+        thread_local! {
+            /// The list's width, the row at its top and how far into it the top was, as last laid out.
+            static LAST: std::cell::Cell<Option<(f32, usize, f32)>> = const { std::cell::Cell::new(None) };
+        }
+        let width = f32::from(self.list.viewport_bounds().size.width);
+        let top = self.list.logical_scroll_top();
+        let Some(height) = self.list.bounds_for_item(top.item_ix).map(|b| f32::from(b.size.height)).filter(|h| *h > 0.)
+        else {
+            return;
+        };
+        if let Some((was, row, fraction)) = LAST.get()
+            && (was - width).abs() > 0.5
+            && was > 0.
+            && row == top.item_ix
+            && row + 1 < self.list.item_count()
+        {
+            let offset = px((fraction * height).round());
+            if (offset - top.offset_in_item).abs() > px(0.5) {
+                self.list.scroll_to(gpui::ListOffset { item_ix: row, offset_in_item: offset });
+            }
+            LAST.set(Some((width, row, fraction)));
+            return;
+        }
+        LAST.set(Some((width, top.item_ix, f32::from(top.offset_in_item) / height)));
+    }
+
     /// An open compaction summary's heading pinned over the chat while it's read (chatparts.SummaryPin): shown while
     /// the row at the chat's top is an open summary scrolled past its heading; a click folds it, its mark at the top.
     pub(super) fn summary_pin(&self, cx: &mut gpui::Context<Self>) -> Option<AnyElement> {

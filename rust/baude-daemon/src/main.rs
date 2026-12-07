@@ -144,12 +144,32 @@ async fn quit() -> io::Result<()> {
     stream
         .write_all(b"{\"op\": \"quit\", \"req\": 1}\n")
         .await?;
-    let mut line = String::new();
-    let _ = tokio::time::timeout(
-        Duration::from_secs(10),
-        BufReader::new(stream).read_line(&mut line),
-    )
+    // (its reply to req 1, or the connection closed as it stops; what it sends first, its hello, passed over)
+    let mut lines = BufReader::new(stream).lines();
+    let answer = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if msg["req"] == 1 {
+                return Some(msg);
+            }
+        }
+        None
+    })
     .await;
+    match answer {
+        Ok(Some(msg)) if msg["op"] == "error" || !msg["error"].is_null() => {
+            let said = msg["error"].as_str().unwrap_or("it refused");
+            eprintln!("the host process here didn't stop: {said}");
+            std::process::exit(1);
+        }
+        Ok(_) => println!("the host process here is stopping (its chats are kept)"),
+        Err(_) => {
+            eprintln!("asked the host process here to stop: it didn't answer in 10 s");
+            std::process::exit(1);
+        }
+    }
     Ok(())
 }
 

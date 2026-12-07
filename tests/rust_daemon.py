@@ -63,14 +63,21 @@ def unsandboxed(path):
 def stop():
     """Every daemon started here stopped (their process groups: their agents too)."""
     for p in STARTED:
+        # (its group signalled only while its leader's unreaped: once reaped, the group's number can be another's)
+        if p.poll() is not None:
+            continue
         try:
             os.killpg(p.pid, signal.SIGTERM)
+        except OSError:
+            continue
+        try:
             p.wait(10)
-        except (OSError, subprocess.TimeoutExpired):
+        except subprocess.TimeoutExpired:
             try:
                 os.killpg(p.pid, signal.SIGKILL)
             except OSError:
                 pass
+            p.wait()
 
 
 def listening(path):

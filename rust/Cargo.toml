@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "accounts",
+    "testkit",
     "baude-daemon",
     "baude-server",
     "baude-wire",

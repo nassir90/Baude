@@ -1,0 +1,631 @@
+//! A stand-in for `claude -p --input-format stream-json --output-format stream-json …`, for the scene renders and
+//! the web fuzz rig (BAUDE_CLAUDE). It speaks enough of stream-json: it answers `initialize` and the other control
+//! requests, and plays one scripted turn per user message:
+//! - FAKE_ANSWERS ({words in the message: the answer}) answers as a scene wants;
+//! - "STEPS" runs FAKE_STEPS Bash calls, each FAKE_STEP_S apart, taking in messages sent meanwhile;
+//! - "QUESTION" asks AskUserQuestion;
+//! - anything else gets thinking, streamed markdown, a Bash call that asks permission, its result and a closing line.
+//!
+//! Every line it receives goes to FAKE_CLAUDE_LOG, after a START line. FAKE_CLAUDE_SESSION_IDS takes the id it's
+//! given (--session-id, --resume; a fork gets its own); FAKE_CLAUDE_TRANSCRIPTS keeps transcripts in
+//! $CLAUDE_CONFIG_DIR/projects as claude does.
+
+use std::{
+    env,
+    fs::{self, OpenOptions},
+    io::{BufRead, Write},
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+
+const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+fn arg(flag: &str) -> Option<String> {
+    let args: Vec<String> = env::args().collect();
+    args.iter()
+        .position(|a| a == flag)
+        .and_then(|i| args.get(i + 1).cloned())
+}
+
+fn has(flag: &str) -> bool {
+    env::args().any(|a| a == flag)
+}
+
+fn now_stamp() -> String {
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
+struct Fake {
+    session: String,
+    model: String,
+    effort: Option<String>,
+    mode: String,
+    messages: u64,
+    said_text: String,
+    said_thinking: String,
+    log: Option<fs::File>,
+    inbox: Receiver<String>,
+}
+
+impl Fake {
+    fn record(&mut self, line: &str) {
+        if let Some(log) = &mut self.log {
+            let _ = writeln!(log, "{}", line.trim_end_matches('\n'));
+        }
+    }
+
+    /// Where transcripts are kept (FAKE_CLAUDE_TRANSCRIPTS, only in $CLAUDE_CONFIG_DIR), if they are.
+    fn kept_in() -> Option<PathBuf> {
+        env::var_os("FAKE_CLAUDE_TRANSCRIPTS")?;
+        let root = env::var_os("CLAUDE_CONFIG_DIR")?;
+        let cwd = env::current_dir().ok()?.display().to_string();
+        let name: String = cwd
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        Some(PathBuf::from(root).join("projects").join(name))
+    }
+
+    fn keep(&mut self, kind: &str, message: &Value, extra: &[(&str, Value)]) {
+        let Some(folder) = Self::kept_in() else {
+            return;
+        };
+        let mut message = message.clone();
+        if kind == "assistant" {
+            // (what was streamed is the chat's own: kept with the message that follows it)
+            let mut content = message["content"].as_array().cloned().unwrap_or_default();
+            if !self.said_text.is_empty() && !content.iter().any(|c| c["type"] == "text") {
+                content.insert(0, json!({"type": "text", "text": self.said_text}));
+            }
+            if !self.said_thinking.is_empty() && !content.iter().any(|c| c["type"] == "thinking") {
+                content.insert(
+                    0,
+                    json!({"type": "thinking", "thinking": self.said_thinking, "signature": ""}),
+                );
+            }
+            message["content"] = json!(content);
+            self.said_text.clear();
+            self.said_thinking.clear();
+        }
+        let _ = fs::create_dir_all(&folder);
+        let mut rec = json!({"parentUuid": null, "isSidechain": false, "type": kind,
+            "uuid": uuid::Uuid::new_v4().to_string(), "timestamp": now_stamp(), "sessionId": self.session,
+            "cwd": env::current_dir().map(|d| d.display().to_string()).unwrap_or_default(),
+            "entrypoint": "sdk-cli", "message": message});
+        for (k, v) in extra {
+            rec[*k] = v.clone();
+        }
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(folder.join(format!("{}.jsonl", self.session)))
+        {
+            let _ = writeln!(f, "{rec}");
+        }
+    }
+
+    fn out(&mut self, obj: Value) {
+        let mut stdout = std::io::stdout().lock();
+        if obj["type"] == "result" {
+            let _ = writeln!(stdout, "{}", self.rate_limit_event());
+        }
+        let _ = writeln!(stdout, "{obj}");
+        let _ = stdout.flush();
+        drop(stdout);
+        match obj["type"].as_str() {
+            Some("stream_event") if obj["event"]["type"] == "content_block_delta" => {
+                let d = &obj["event"]["delta"];
+                self.said_text
+                    .push_str(d["text"].as_str().unwrap_or_default());
+                self.said_thinking
+                    .push_str(d["thinking"].as_str().unwrap_or_default());
+            }
+            Some(kind @ ("assistant" | "user")) => {
+                let kind = kind.to_owned();
+                self.keep(&kind, &obj["message"], &[]);
+            }
+            Some("result") if !self.said_text.is_empty() => {
+                self.keep(
+                    "assistant",
+                    &json!({"role": "assistant", "model": "fake", "content": []}),
+                    &[],
+                );
+            }
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    fn rate_limit_event(&self) -> Value {
+        let now = jiff::Timestamp::now().as_second();
+        let used: f64 = env::var("FAKE_CLAUDE_FIVE_HOUR")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.42);
+        json!({"type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed", "resetsAt": now + 3 * 3600, "rateLimitType": "five_hour", "utilization": used,
+            "unifiedWindows": {"five_hour": {"utilization": used, "resetsAt": now + 3 * 3600, "status": "allowed"},
+                               "seven_day": {"utilization": 0.17, "resetsAt": now + 4 * 86400, "status": "allowed"}},
+            "overageStatus": if used >= 1.0 { "allowed" } else { "rejected" }, "isUsingOverage": used >= 1.0},
+            "uuid": uuid::Uuid::new_v4().to_string(), "session_id": self.session})
+    }
+
+    fn stream(&mut self, ev: Value) {
+        let s = self.session.clone();
+        self.out(json!({"type": "stream_event", "event": ev, "parent_tool_use_id": null, "session_id": s}));
+    }
+
+    fn say(&mut self, text: &str, mid: &str) {
+        self.stream(json!({"type": "message_start", "message": {"id": mid}}));
+        self.stream(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}));
+        self.stream(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}));
+        let s = self.session.clone();
+        self.out(json!({"type": "assistant", "parent_tool_use_id": null, "session_id": s,
+            "message": {"id": mid, "model": "fake", "role": "assistant", "content": [{"type": "text", "text": text}]}}));
+    }
+
+    fn result(&mut self, text: &str) {
+        let s = self.session.clone();
+        self.out(json!({"type": "result", "subtype": "success", "is_error": false, "session_id": s, "result": text,
+            "total_cost_usd": 0.001, "num_turns": 1, "duration_ms": 300, "usage": {"input_tokens": 10, "output_tokens": 5}}));
+    }
+
+    /// stdin's next line ("" once it's closed); None if none came within timeout.
+    fn next_line(&self, timeout: Option<Duration>) -> Option<String> {
+        match timeout {
+            None => Some(self.inbox.recv().unwrap_or_default()),
+            Some(t) => match self.inbox.recv_timeout(t) {
+                Ok(l) => Some(l),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => Some(String::new()),
+            },
+        }
+    }
+
+    /// The answer to the control request with this id (anything else before it, recorded and passed over).
+    fn wait_answer(&mut self, request_id: &str) -> Value {
+        loop {
+            let line = self.next_line(None).unwrap_or_default();
+            if line.is_empty() {
+                std::process::exit(0);
+            }
+            self.record(&line);
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if msg["type"] == "control_response" && msg["response"]["request_id"] == request_id {
+                return msg["response"]["response"].clone();
+            }
+        }
+    }
+
+    fn context_usage(&self) -> Value {
+        let used = 24000 + 1500 * self.messages;
+        json!({"categories": [{"name": "System prompt", "tokens": 3000, "kind": "used"},
+                              {"name": "System tools", "tokens": 17000, "kind": "used"},
+                              {"name": "Messages", "tokens": used - 20000, "kind": "used"},
+                              {"name": "Free space", "tokens": 200000 - used, "kind": "free"}],
+               "totalTokens": used, "maxTokens": 200000, "percentage": (100 * used / 200000)})
+    }
+
+    fn control(&mut self, msg: &Value) {
+        let req = &msg["request"];
+        let sub = req["subtype"].as_str().unwrap_or_default();
+        let rid = msg["request_id"].clone();
+        if sub == "set_permission_mode" && req["mode"] == "bypassPermissions" && !self.can_bypass()
+        {
+            self.out(json!({"type": "control_response", "response": {"subtype": "error", "request_id": rid,
+                "error": "Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions"}}));
+            return;
+        }
+        let resp = match sub {
+            "initialize" => {
+                json!({"commands": commands(), "models": models(), "current_permission_mode": self.mode})
+            }
+            "set_model" => {
+                self.model = req["model"].as_str().unwrap_or("opus").to_owned();
+                if self.model == "claude-haiku-4-5" {
+                    self.effort = None;
+                }
+                json!({})
+            }
+            "apply_flag_settings" if req["settings"].get("effortLevel").is_some() => {
+                self.effort = req["settings"]["effortLevel"].as_str().map(str::to_owned);
+                json!({})
+            }
+            "get_settings" => json!({"applied": {"model": self.model, "effort": self.effort}}),
+            "get_context_usage" => self.context_usage(),
+            "rename_session" => {
+                if let Some(folder) = Self::kept_in()
+                    && let Ok(mut f) = OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(folder.join(format!("{}.jsonl", self.session)))
+                {
+                    let _ = writeln!(
+                        f,
+                        "{}",
+                        json!({"type": "custom-title", "customTitle": req["title"], "sessionId": self.session})
+                    );
+                }
+                json!({})
+            }
+            _ => json!({}),
+        };
+        self.out(json!({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": resp}}));
+        let s = self.session.clone();
+        match sub {
+            "set_permission_mode" => {
+                self.mode = req["mode"].as_str().unwrap_or("default").to_owned();
+                self.out(json!({"type": "system", "subtype": "status", "status": null, "permissionMode": req["mode"], "session_id": s}));
+            }
+            "rename_session" => self.out(json!({"type": "system", "subtype": "session_title_changed", "session_id": s, "title": req["title"]})),
+            "initialize" => {
+                let cwd = env::current_dir().map(|d| d.display().to_string()).unwrap_or_default();
+                self.out(json!({"type": "system", "subtype": "init", "session_id": s, "cwd": cwd, "model": "fake-model", "tools": ["Bash", "Read"]}));
+            }
+            _ => {}
+        }
+    }
+
+    fn can_bypass(&self) -> bool {
+        arg("--permission-mode").as_deref() == Some("bypassPermissions")
+            || has("--dangerously-skip-permissions")
+            || has("--allow-dangerously-skip-permissions")
+    }
+
+    /// The default turn: thinking, streamed markdown, a Bash call that asks permission, its result, a closing line.
+    fn turn(&mut self, n: u64) {
+        let mid = format!("msg{n}a");
+        self.stream(json!({"type": "message_start", "message": {"id": mid}}));
+        self.stream(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}));
+        self.stream(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "The user wants a file listing."}}));
+        self.stream(json!({"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}));
+        for chunk in [
+            "## Plan\n",
+            "I'll **list** the files ",
+            "with `ls`:\n",
+            "```bash\nls -la\n```\n",
+        ] {
+            self.stream(json!({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": chunk}}));
+        }
+        let tid = format!("tool{n}");
+        self.stream(json!({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": tid, "name": "Bash", "input": {}}}));
+        for c in ["{\"comm", "and\": \"ls -la\"}"] {
+            self.stream(json!({"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": c}}));
+        }
+        let s = self.session.clone();
+        self.out(json!({"type": "assistant", "parent_tool_use_id": null, "session_id": s,
+            "message": {"id": mid, "model": "fake", "role": "assistant",
+                        "content": [{"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": "ls -la"}}]}}));
+        let rid = format!("perm{n}");
+        self.out(json!({"type": "control_request", "request_id": rid,
+            "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls -la"}, "tool_use_id": tid}}));
+        let answer = self.wait_answer(&rid);
+        let allowed = answer["behavior"] == "allow";
+        self.out(json!({"type": "user", "session_id": s, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "is_error": !allowed,
+             "content": if allowed { "total 8\nbaude.py" } else { "Permission denied by user" }}]}}));
+        let done = if allowed {
+            "Done, one file."
+        } else {
+            "OK, skipped it."
+        };
+        self.stream(json!({"type": "message_start", "message": {"id": format!("msg{n}b")}}));
+        self.stream(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}));
+        self.stream(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": done}}));
+        self.out(json!({"type": "result", "subtype": "success", "is_error": false, "session_id": s, "result": done,
+            "total_cost_usd": 0.0125, "num_turns": 2, "duration_ms": 1500, "usage": {"input_tokens": 1000, "output_tokens": 50}}));
+    }
+
+    /// "QUESTION": AskUserQuestion, asked as a permission; its answers said back.
+    fn ask_question(&mut self, n: u64) {
+        let (tid, rid) = (format!("ask{n}"), format!("perm{n}"));
+        let questions = json!([
+            {"question": "Where should each app's category be stored?", "header": "Store", "multiSelect": false, "options": [
+                {"label": "Org setting (Recommended)", "description": "Next to the org's default dock; admins assign them."},
+                {"label": "Client only", "description": "A constant for built-in apps; everything else under Other."},
+                {"label": "Inferred at install", "description": "A model call picks one from the name and description."}]},
+            {"question": "Which sections should fold?", "header": "Folding", "multiSelect": true, "options": [
+                {"label": "Docked", "description": "The apps pinned to the dock."},
+                {"label": "Uncategorised", "description": "Apps with no category."}]}]);
+        let s = self.session.clone();
+        self.out(json!({"type": "assistant", "parent_tool_use_id": null, "session_id": s, "message": {"id": format!("msg{n}"),
+            "model": "fake", "role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "AskUserQuestion", "input": {"questions": questions}}]}}));
+        self.out(json!({"type": "control_request", "request_id": rid, "request": {"subtype": "can_use_tool",
+            "tool_name": "AskUserQuestion", "input": {"questions": questions}, "tool_use_id": tid}}));
+        let r = self.wait_answer(&rid);
+        let answers: Vec<(String, String)> =
+            r["updatedInput"]["answers"]
+                .as_object()
+                .map_or_else(Vec::new, |a| {
+                    a.iter()
+                        .map(|(q, v)| (q.clone(), v.as_str().unwrap_or_default().to_owned()))
+                        .collect()
+                });
+        let allowed = r["behavior"] == "allow";
+        let said = if allowed {
+            let pairs: Vec<String> = answers
+                .iter()
+                .map(|(q, a)| format!("\"{q}\"=\"{a}\""))
+                .collect();
+            format!(
+                "User has answered your questions: {}. You can now continue with the user's answers in mind.",
+                pairs.join(", ")
+            )
+        } else {
+            r["message"].as_str().unwrap_or_default().to_owned()
+        };
+        self.out(
+            json!({"type": "user", "session_id": s, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "is_error": !allowed, "content": said}]}}),
+        );
+        let text = if answers.is_empty() {
+            "Carrying on without answers.".to_owned()
+        } else {
+            format!(
+                "Going with {}.",
+                answers
+                    .iter()
+                    .map(|(_, a)| a.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        };
+        self.say(&text, &format!("msg{n}b"));
+        self.result("asked");
+    }
+
+    /// "STEPS": FAKE_STEPS Bash calls, FAKE_STEP_S apart, taking in what's sent meanwhile; an interrupt stops it.
+    fn steps(&mut self, n: u64) {
+        let count: u64 = env::var("FAKE_STEPS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4);
+        let step_s: f64 = env::var("FAKE_STEP_S")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2.0);
+        let mut took: Vec<String> = Vec::new();
+        let mut fresh = false;
+        let s = self.session.clone();
+        for i in 1..=count {
+            let tid = format!("step{n}_{i}");
+            let also = match took.last() {
+                Some(t) if i > 1 && fresh => format!(" Also doing what you sent: {t}"),
+                _ => String::new(),
+            };
+            fresh = false;
+            self.say(
+                &format!("Step {i} of {count}.{also}"),
+                &format!("steps{n}_{i}"),
+            );
+            self.out(json!({"type": "assistant", "parent_tool_use_id": null, "session_id": s, "message": {"id": format!("steps{n}_{i}t"),
+                "model": "fake", "role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": "Bash",
+                "input": {"command": format!("./build.sh --part {i}"), "description": format!("Build part {i}")}}]}}));
+            let end = Instant::now() + Duration::from_secs_f64(step_s);
+            while let Some(left) = end
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())
+            {
+                let Some(line) = self.next_line(Some(left)) else {
+                    break;
+                };
+                if line.is_empty() {
+                    std::process::exit(0);
+                }
+                self.record(&line);
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if msg["type"] == "user" {
+                    self.keep_queued(&msg);
+                    took.push(text_of(&msg["message"]["content"], false));
+                    fresh = true;
+                } else if msg["type"] == "control_request"
+                    && msg["request"]["subtype"] == "interrupt"
+                {
+                    self.control(&msg);
+                    self.out(json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "session_id": s,
+                        "total_cost_usd": 0.001, "num_turns": i, "duration_ms": 300, "usage": {"input_tokens": 10, "output_tokens": 5}}));
+                    return;
+                } else if msg["type"] == "control_request" {
+                    self.control(&msg);
+                }
+            }
+            self.out(json!({"type": "user", "session_id": s, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "is_error": false, "content": format!("part {i} built")}]}}));
+        }
+        let done = if took.is_empty() {
+            format!("All {count} steps done.")
+        } else {
+            format!(
+                "All {count} steps done, and {} message(s) you sent taken in.",
+                took.len()
+            )
+        };
+        self.say(&done, &format!("steps{n}_end"));
+        self.result(&done);
+    }
+
+    /// A message sent while a turn runs, kept as claude keeps one it takes into the turn (a queued_command).
+    fn keep_queued(&self, msg: &Value) {
+        let Some(folder) = Self::kept_in() else {
+            return;
+        };
+        let rec = json!({"parentUuid": null, "isSidechain": false, "type": "attachment", "uuid": uuid::Uuid::new_v4().to_string(),
+            "timestamp": now_stamp(), "sessionId": self.session,
+            "cwd": env::current_dir().map(|d| d.display().to_string()).unwrap_or_default(),
+            "attachment": {"type": "queued_command", "prompt": msg["message"]["content"], "commandMode": "prompt",
+                           "source_uuid": msg["uuid"], "timestamp": now_stamp()}});
+        let _ = fs::create_dir_all(&folder);
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(folder.join(format!("{}.jsonl", self.session)))
+        {
+            let _ = writeln!(f, "{rec}");
+        }
+    }
+}
+
+/// A message's words (blocks: their text joined; only text blocks if text_only).
+fn text_of(content: &Value, text_only: bool) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|b| !text_only || b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    }
+}
+
+fn commands() -> Value {
+    json!([
+        {"name": "debug", "description": "Enable debug logging", "argumentHint": "[issue]", "builtin": true},
+        {"name": "deep-research", "description": "Fan-out web research", "argumentHint": "", "builtin": true},
+        {"name": "design", "description": "Make a new Design artifact", "argumentHint": "[what]", "builtin": true},
+        {"name": "clear", "description": "Clear conversation", "argumentHint": "", "builtin": true},
+        {"name": "compact", "description": "Compact conversation", "argumentHint": "", "builtin": true},
+        {"name": "code-review", "description": "Review the current diff", "argumentHint": "", "builtin": false},
+    ])
+}
+
+fn models() -> Value {
+    json!([
+        {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
+         "supportsEffort": true, "supportedEffortLevels": LEVELS, "supportsFastMode": true},
+        {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5",
+         "supportsEffort": true, "supportedEffortLevels": LEVELS, "supportsFastMode": true},
+        {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5",
+         "supportsEffort": true, "supportedEffortLevels": &LEVELS[..4]},
+        {"value": "claude-haiku-4-5", "resolvedModel": "claude-haiku-4-5", "displayName": "Haiku 4.5"},
+    ])
+}
+
+fn main() {
+    let mut session = "fake-session-0001".to_owned();
+    let mut forked_from = None;
+    if env::var_os("FAKE_CLAUDE_SESSION_IDS").is_some() {
+        session = arg("--session-id")
+            .or_else(|| arg("--resume"))
+            .unwrap_or(session);
+        if has("--fork-session") && arg("--resume").is_some() {
+            session = uuid::Uuid::new_v4().to_string();
+            forked_from = arg("--resume");
+        }
+    }
+    let (tx, inbox) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                return;
+            }
+        }
+        let _ = tx.send(String::new());
+    });
+    let log = env::var_os("FAKE_CLAUDE_LOG")
+        .and_then(|p| OpenOptions::new().create(true).append(true).open(p).ok());
+    let model = arg("--model").unwrap_or_else(|| "opus".into());
+    let mode = match arg("--permission-mode").as_deref() {
+        None | Some("manual") => "default".to_owned(),
+        Some(m) => m.to_owned(),
+    };
+    let mut fake = Fake {
+        session,
+        effort: arg("--effort").or_else(|| (model != "claude-haiku-4-5").then(|| "medium".into())),
+        model,
+        mode,
+        messages: 0,
+        said_text: String::new(),
+        said_thinking: String::new(),
+        log,
+        inbox,
+    };
+    let argv: Vec<String> = env::args().skip(1).collect();
+    let cwd = env::current_dir()
+        .map(|d| d.display().to_string())
+        .unwrap_or_default();
+    fake.record(&format!("START cwd={cwd} argv={}", json!(argv)));
+    // (a fork's transcript begins as a copy of the one it was forked from, as claude's does)
+    if let (Some(folder), Some(from)) = (Fake::kept_in(), forked_from) {
+        if let Ok(text) = fs::read(folder.join(format!("{from}.jsonl"))) {
+            let _ = fs::create_dir_all(&folder);
+            if let Ok(mut f) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(folder.join(format!("{}.jsonl", fake.session)))
+            {
+                let _ = f.write_all(&text);
+            }
+        }
+    }
+    let answers: Vec<(String, String)> = env::var("FAKE_ANSWERS")
+        .ok()
+        .and_then(|a| serde_json::from_str::<serde_json::Map<String, Value>>(&a).ok())
+        .map(|m| {
+            m.into_iter()
+                .map(|(k, v)| (k, v.as_str().unwrap_or_default().to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut turns = 0;
+    loop {
+        let line = fake.next_line(None).unwrap_or_default();
+        if line.is_empty() {
+            return;
+        }
+        fake.record(&line);
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if msg["type"] == "control_request" {
+            fake.control(&msg);
+            continue;
+        }
+        if msg["type"] != "user" {
+            continue;
+        }
+        let mut extra = Vec::new();
+        if msg.get("uuid").is_some_and(|u| !u.is_null()) {
+            extra.push(("uuid", msg["uuid"].clone()));
+        }
+        fake.keep("user", &msg["message"], &extra);
+        turns += 1;
+        fake.messages += 1;
+        let text = text_of(&msg["message"]["content"], true);
+        if has("--no-session-persistence") {
+            // (a side question: a short answer, no tools)
+            let question = text.rsplit("\n\n").next().unwrap_or_default().to_owned();
+            let from = match (has("--fork-session"), arg("--resume")) {
+                (true, Some(r)) => format!("forked from {r}"),
+                _ => "no context".to_owned(),
+            };
+            fake.say(
+                &format!("Side answer ({from}) to: {question}"),
+                &format!("btw{turns}"),
+            );
+            fake.result("side answer");
+        } else if let Some((_, a)) = answers.iter().find(|(k, _)| text.contains(k.as_str())) {
+            let a = a.clone();
+            fake.say(&a, &format!("answer{turns}"));
+            fake.result(&a);
+        } else if text.contains("QUESTION")
+            || msg["message"]["content"].to_string().contains("QUESTION")
+        {
+            fake.ask_question(turns);
+        } else if text.contains("STEPS") {
+            fake.steps(turns);
+        } else {
+            fake.turn(turns);
+        }
+    }
+}

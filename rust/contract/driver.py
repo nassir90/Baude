@@ -43,6 +43,10 @@ class Driver:
     def setup(self, names):
         for n in names:
             sandbox.SETUPS[n](self.sb)
+        if self.sb.checkout:  # (the daemon's checkout the sandbox's clone: its commit the daemon's)
+            commit = subprocess.run(["git", "-C", self.sb.checkout, "rev-parse", "HEAD"], capture_output=True,
+                                    text=True).stdout.strip()
+            self.names.paths[:0] = [(commit, "$COMMIT"), (commit[:12], "$COMMIT12")]
         if getattr(self.sb, "ollama_host", None):  # (its port: another each run)
             self.names.paths.insert(0, (self.sb.ollama_host, "$OLLAMA"))
 

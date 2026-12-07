@@ -1955,7 +1955,7 @@ pub(super) fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::The
 
 /// A short id for a piece of text (element ids for code boxes and their copy buttons).
 /// Text as Markdown, as the chat draws it (its code blocks with their language and a copy button).
-/// A list's items as lines of one paragraph, each with its marker (Python's: • at the top level, ◦ one in, alternating;
+/// A list's items as paragraphs of their own, each with its marker (Python's: • at the top level, ◦ one in, alternating;
 /// an ordered one's number), indented by depth: gpui-component's TextView draws a list of more than one item with its
 /// markers and none of their words. Fenced code left as it is.
 fn flat_lists(text: &str) -> String {
@@ -1985,10 +1985,9 @@ fn flat_lists(text: &str) -> String {
                 } else {
                     "◦".to_owned()
                 };
-                if in_list && let Some(last) = out.last_mut() {
-                    last.push('\\'); // (a hard break: the next item on a line of its own)
-                } else if !in_list && out.last().is_some_and(|l| !l.trim().is_empty()) {
-                    out.push(String::new()); // (its own paragraph, not the end of the one before)
+                // (each its own paragraph: TextView takes no hard break)
+                if out.last().is_some_and(|l| !l.trim().is_empty()) {
+                    out.push(String::new());
                 }
                 out.push(format!("{}{mark} {rest}", "\u{2003}".repeat(depth)));
                 in_list = true;
@@ -2109,7 +2108,7 @@ mod list_tests {
         let text = "Routes:\n- `/` new\n- `/cart` free\n  over £30\n  - inner\n1. one\n\nAfter\n```\n- kept\n```\n";
         assert_eq!(
             flat_lists(text),
-            "Routes:\n\n• `/` new\\\n• `/cart` free over £30\\\n\u{2003}◦ inner\\\n1\\. one\n\nAfter\n```\n- kept\n```\n"
+            "Routes:\n\n• `/` new\n\n• `/cart` free over £30\n\n\u{2003}◦ inner\n\n1\\. one\n\nAfter\n```\n- kept\n```\n"
         );
     }
 }

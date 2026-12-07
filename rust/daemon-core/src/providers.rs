@@ -219,7 +219,12 @@ pub(crate) fn reason(e: &ureq::Error) -> String {
         ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut => "timed out".into(),
         ureq::Error::Io(io) => crate::state::os_text(io, None),
         ureq::Error::ConnectionFailed => {
-            crate::state::os_text(&std::io::Error::from_raw_os_error(libc::ECONNREFUSED), None)
+            #[cfg(unix)]
+            let err = std::io::Error::from_raw_os_error(libc::ECONNREFUSED);
+            #[cfg(not(unix))]
+            let err =
+                std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "Connection refused");
+            crate::state::os_text(&err, None)
         }
         other => other.to_string(),
     }

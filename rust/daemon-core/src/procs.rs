@@ -72,18 +72,16 @@ pub(crate) fn run(
         Some(timeout) => match rx.recv_timeout(timeout) {
             Ok(got) => got,
             Err(_) => {
-                // SAFETY: kill(2) on the child's pid, which is still ours (its wait hasn't returned).
-                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+                crate::platform::kill_pid(pid);
                 let _ = rx.recv();
                 return Err(timed_out(&argv, timeout));
             }
         },
         None => rx.recv().map_err(io::Error::other)?,
     }?;
-    use std::os::unix::process::ExitStatusExt;
     Ok(Output {
         code: got.status.code(),
-        signal: got.status.signal(),
+        signal: crate::platform::exit_signal(got.status),
         stdout: got.stdout,
         stderr: got.stderr,
     })
@@ -98,9 +96,9 @@ pub(crate) struct Merged {
 impl Merged {
     /// Python's returncode: the exit code, or minus the signal that ended it.
     pub fn returncode(&self) -> i32 {
-        use std::os::unix::process::ExitStatusExt;
         self.status
-            .map_or(-9, |s| s.code().unwrap_or_else(|| -s.signal().unwrap_or(0)))
+            .and_then(crate::platform::exit_code)
+            .unwrap_or(-9)
     }
 }
 

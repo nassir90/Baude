@@ -162,20 +162,14 @@ pub(crate) fn github_repo(top: &str) -> Option<String> {
 
 /// Every remote fetched, true if it went: never a password asked, given up on after a minute.
 pub(crate) fn git_fetch(top: &str) -> bool {
-    procs::run(
-        Command::new(git_exe())
-            .args(["-C", top, "fetch", "--all", "--quiet"])
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("SSH_ASKPASS_REQUIRE", "never")
-            .env("GCM_INTERACTIVE", "never")
-            .process_group(0),
-        None,
-        Some(Duration::from_secs(60)),
-    )
-    .is_ok_and(|o| o.returncode() == 0)
+    let mut cmd = Command::new(git_exe());
+    cmd.args(["-C", top, "fetch", "--all", "--quiet"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("GCM_INTERACTIVE", "never");
+    crate::platform::detach_std(&mut cmd);
+    procs::run(&mut cmd, None, Some(Duration::from_secs(60))).is_ok_and(|o| o.returncode() == 0)
 }
-
-use std::os::unix::process::CommandExt;
 
 /// What the log and a card call a commit: its subject, but a GitHub merge of a pull request by #n and its name.
 pub(crate) fn git_title(subject: &str, body: &str) -> String {
@@ -352,7 +346,7 @@ pub(crate) fn git_find(
 }
 
 fn basename(path: &str) -> String {
-    path.rsplit('/').next().unwrap_or(path).to_owned()
+    path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned()
 }
 
 fn realpath(path: &str) -> String {

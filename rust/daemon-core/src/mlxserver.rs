@@ -4,8 +4,6 @@
 
 use std::{
     fs,
-    os::fd::AsRawFd,
-    os::unix::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -29,9 +27,7 @@ pub(crate) fn log_path() -> PathBuf {
 }
 
 pub(crate) fn pid_alive(pid: i32) -> bool {
-    // SAFETY: signal 0 only asks whether the process is there.
-    let there = unsafe { libc::kill(pid, 0) } == 0;
-    there || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    pid > 0 && crate::platform::pid_alive(pid as u32)
 }
 
 /// server.json: who keeps the server, on which port (the Python keeper's file too).
@@ -62,8 +58,8 @@ pub(crate) struct RunLock(fs::File);
 pub(crate) fn run_lock() -> std::io::Result<RunLock> {
     fs::create_dir_all(run_dir().join("users"))?;
     let lock = fs::File::create(run_dir().join("lock"))?;
-    // SAFETY: an exclusive lock on a file this holds, let go of as it's closed.
-    unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+    // (an exclusive lock on a file this holds, let go of as it's closed)
+    lock.lock()?;
     Ok(RunLock(lock))
 }
 
@@ -123,14 +119,14 @@ pub(crate) fn join(
             Some(p) => p,
             None => {
                 let exe = models::pi_exe();
-                let child = Command::new(exe)
+                let mut child = Command::new(exe);
+                child
                     .arg("--serve")
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .process_group(0)
-                    .spawn()
-                    .map_err(|e| crate::state::os_text(&e, None))?;
+                    .stderr(Stdio::null());
+                crate::platform::detach_std(&mut child);
+                let child = child.spawn().map_err(|e| crate::state::os_text(&e, None))?;
                 let pid = child.id() as i32;
                 std::thread::spawn(move || {
                     let mut child = child;

@@ -729,7 +729,7 @@ fn start_fix(w: &Where, key: &Value, reply_text: Option<&str>) -> Result<(), Str
     if let Some(text) = reply_text {
         command.arg(format!("--reply={text}"));
     }
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    crate::platform::detach_std(&mut command);
     let child = command.spawn().map_err(|e| e.to_string())?;
     write_state(key, json!({"pid": child.id(), "error": null}))?;
     std::thread::spawn(move || {
@@ -743,7 +743,7 @@ fn stop(key: &Value) {
     if let Some(pid) = read_state(key)["pid"].as_i64().filter(|p| *p != 0)
         && running_here(key)
     {
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        crate::platform::terminate_pid(pid as u32);
     }
 }
 
@@ -1456,15 +1456,13 @@ fn note_pictures_branch(repo: &str) -> bool {
 
 /// time.strftime(format) in local time, for the two formats used here.
 fn local_time(format: &str) -> String {
-    let t = now() as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
+    let z = crate::platform::local_zoned(now() as i64);
     format
-        .replace("%Y", &format!("{:04}", tm.tm_year + 1900))
-        .replace("%m", &format!("{:02}", tm.tm_mon + 1))
-        .replace("%d", &format!("{:02}", tm.tm_mday))
-        .replace("%H", &format!("{:02}", tm.tm_hour))
-        .replace("%M", &format!("{:02}", tm.tm_min))
+        .replace("%Y", &format!("{:04}", z.year()))
+        .replace("%m", &format!("{:02}", z.month()))
+        .replace("%d", &format!("{:02}", z.day()))
+        .replace("%H", &format!("{:02}", z.hour()))
+        .replace("%M", &format!("{:02}", z.minute()))
 }
 
 /// feedback: a head's note filed by this host's gh, on a thread of its own.

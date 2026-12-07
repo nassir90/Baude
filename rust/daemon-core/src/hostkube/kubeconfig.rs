@@ -7,7 +7,6 @@
 use std::{
     collections::HashMap,
     env, fs,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Condvar, LazyLock, Mutex},
@@ -139,9 +138,9 @@ fn stamp() -> Stamp {
         .map(|p| {
             let st = fs::metadata(&p).ok().map(|m| {
                 (
-                    m.ino(),
-                    m.size(),
-                    m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128,
+                    crate::platform::file_dev_ino(&m).1,
+                    m.len(),
+                    crate::platform::mtime_ns(&m),
                 )
             });
             (p, st)

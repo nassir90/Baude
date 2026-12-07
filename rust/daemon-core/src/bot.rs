@@ -1,4 +1,4 @@
-use std::{fs, io, os::unix::fs::MetadataExt, path::Path};
+use std::{fs, io, path::Path};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use baude_wire::constants;
@@ -246,8 +246,7 @@ pub(crate) fn docs_key(dirs: &[std::path::PathBuf]) -> String {
             if let Ok(stat) = fs::metadata(file.path())
                 && stat.is_file()
             {
-                let modified =
-                    i128::from(stat.mtime()) * 1_000_000_000 + i128::from(stat.mtime_nsec());
+                let modified = crate::platform::mtime_ns(&stat);
                 hash.update(
                     format!("{}:{modified}:{};", file.path().display(), stat.len()).as_bytes(),
                 );
@@ -276,10 +275,7 @@ static SETTLED: std::sync::Mutex<Option<std::collections::HashSet<std::path::Pat
     std::sync::Mutex::new(None);
 
 fn stat_key(st: &fs::Metadata) -> (i128, u64) {
-    (
-        i128::from(st.mtime()) * 1_000_000_000 + i128::from(st.mtime_nsec()),
-        st.len(),
-    )
+    (crate::platform::mtime_ns(st), st.len())
 }
 
 /// Each Bot's Home read again where it's changed (dirs: docs_dirs'), off the lock: what memory_of gives a chat's start.

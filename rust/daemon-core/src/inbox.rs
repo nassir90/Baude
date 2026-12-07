@@ -561,11 +561,7 @@ impl Inbox {
         self.fresh.insert(sha.clone(), Instant::now());
         if !path.exists() {
             let folder = self.folder.join("pictures");
-            let _ = std::os::unix::fs::DirBuilderExt::mode(
-                fs::DirBuilder::new().recursive(true),
-                0o700,
-            )
-            .create(&folder);
+            let _ = crate::platform::mkdir_mode(&folder, true, 0o700);
             crate::state::write_strict(&path, data, None).map_err(|e| e.to_string())?;
         }
         Ok(sha)

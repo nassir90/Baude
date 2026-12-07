@@ -6,7 +6,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
@@ -182,7 +181,7 @@ fn stamp(folder: &Path) -> Option<Vec<String>> {
             "{}\0\0{}\0{}",
             root.display(),
             st.len(),
-            st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128
+            crate::platform::mtime_ns(&st)
         ));
         let mut dirs = Vec::new();
         let mut files = Vec::new();
@@ -201,7 +200,7 @@ fn stamp(folder: &Path) -> Option<Vec<String>> {
                 "{}\0{}\0{}",
                 f.display(),
                 st.len(),
-                st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128
+                crate::platform::mtime_ns(&st)
             ));
         }
         dirs.sort();
@@ -624,9 +623,9 @@ pub(crate) fn bot_docs(dir: &Path, meta: &Value, msg: &Value) -> Result<Value, S
 }
 
 fn mtime(path: &Path) -> Value {
-    fs::metadata(path).ok().map_or(Value::Null, |st| {
-        json!(st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128)
-    })
+    fs::metadata(path)
+        .ok()
+        .map_or(Value::Null, |st| json!(crate::platform::mtime_ns(&st)))
 }
 
 /// A Bot's memory as it is: {text, seen, mtime, path}; seen made as the memory is if there's none.

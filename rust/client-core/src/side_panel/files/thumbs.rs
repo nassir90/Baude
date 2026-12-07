@@ -424,11 +424,18 @@ fn run_thumbnailer(exec: &str, path: &str, uri: &str, px: u32) -> Option<image::
 
 /// Into the cache as the spec has it: written aside, the owner's alone, then moved into place.
 fn save(image: &image::DynamicImage, folder: &Path, name: &str, uri: &str, mtime: u64) {
-    use std::os::unix::fs::DirBuilderExt;
-    let _ = std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(folder);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let _ = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::fs::create_dir_all(folder);
+    }
     let rgba = image.to_rgba8();
     let mut bytes = Vec::new();
     {
@@ -453,11 +460,15 @@ fn save(image: &image::DynamicImage, folder: &Path, name: &str, uri: &str, mtime
         .prefix(".baude-")
         .tempfile_in(folder)
     {
-        use std::{io::Write, os::unix::fs::PermissionsExt};
+        use std::io::Write;
         if tmp.write_all(&bytes).is_ok() {
-            let _ = tmp
-                .as_file()
-                .set_permissions(std::fs::Permissions::from_mode(0o600));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = tmp
+                    .as_file()
+                    .set_permissions(std::fs::Permissions::from_mode(0o600));
+            }
             let _ = tmp.persist(folder.join(name));
         }
     }

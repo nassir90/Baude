@@ -835,8 +835,8 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 name = "baude-accounts"
 version = "0.1.0"
 dependencies = [
+ "dirs 5.0.1",
  "jiff 0.2.46",
- "libc",
  "rusqlite",
  "serde_json",
  "tempfile",
@@ -886,6 +886,14 @@ name = "baude-mcp"
 version = "0.1.0"
 dependencies = [
  "rmcp",
+]
+
+[[package]]
+name = "baude-pipe"
+version = "0.1.0"
+dependencies = [
+ "sha1_smol",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1500,6 +1508,7 @@ version = "0.1.0"
 dependencies = [
  "backon",
  "base64 0.22.1",
+ "baude-pipe",
  "baude-tokens",
  "baude-wire",
  "etcetera",
@@ -2178,8 +2187,10 @@ dependencies = [
  "base64 0.22.1",
  "baude-accounts",
  "baude-glossary",
+ "baude-pipe",
  "baude-wire",
  "bytes",
+ "dirs 5.0.1",
  "fancy-regex 0.14.0",
  "glob",
  "hex",

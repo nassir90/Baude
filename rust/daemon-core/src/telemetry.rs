@@ -2726,12 +2726,7 @@ fn compact(value: &Value) -> Vec<u8> {
 
 /// os.makedirs(path, mode=0o700, exist_ok=True)
 fn mkdirs(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .map_err(|e| crate::state::os_error(e, path))
+    crate::platform::mkdir_mode(path, true, 0o700).map_err(|e| crate::state::os_error(e, path))
 }
 
 #[cfg(test)]

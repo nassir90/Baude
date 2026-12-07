@@ -14,7 +14,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Write as _},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Mutex, Weak},
@@ -183,36 +182,9 @@ pub(crate) fn clock() -> Value {
     json!({"zone": zone, "offset": offset})
 }
 
-fn local_tm(t: i64) -> libc::tm {
-    let t = t as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
-    tm
-}
-
 /// (the zone's name, its offset in seconds) at t.
 fn local(t: i64) -> (String, i64) {
-    let tm = local_tm(t);
-    let zone = if tm.tm_zone.is_null() {
-        String::new()
-    } else {
-        unsafe { std::ffi::CStr::from_ptr(tm.tm_zone) }
-            .to_string_lossy()
-            .into_owned()
-    };
-    (zone, tm.tm_gmtoff as i64)
-}
-
-/// A local time's seconds since the epoch (mktime's).
-fn local_time(year: i32, month: i32, day: i32, hour: i32, minute: i32) -> f64 {
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    tm.tm_year = year - 1900;
-    tm.tm_mon = month;
-    tm.tm_mday = day;
-    tm.tm_hour = hour;
-    tm.tm_min = minute;
-    tm.tm_isdst = -1;
-    unsafe { libc::mktime(&mut tm) as f64 }
+    crate::platform::local_zone_and_offset(t)
 }
 
 /// When a schedule t fires next after after: every's from after; at's the next time of day it's on (local).
@@ -222,23 +194,24 @@ fn next_run(t: &Value, after: f64) -> f64 {
     }
     let at = t["at"].as_str().unwrap_or("09:00");
     let (hour, minute) = at.split_once(':').unwrap_or(("9", "0"));
-    let (hour, minute): (i32, i32) = (hour.parse().unwrap_or(9), minute.parse().unwrap_or(0));
+    let (hour, minute): (i8, i8) = (hour.parse().unwrap_or(9), minute.parse().unwrap_or(0));
     let days: Vec<i64> = t["days"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_i64)
         .collect();
-    let day = local_tm(after.floor() as i64);
-    for ahead in 0..8 {
-        let when = local_time(
-            day.tm_year + 1900,
-            day.tm_mon,
-            day.tm_mday + ahead,
-            hour,
-            minute,
-        );
-        let weekday = (local_tm(when as i64).tm_wday as i64 + 6) % 7;
+    let tz = jiff::tz::TimeZone::system();
+    let base = crate::platform::local_zoned(after.floor() as i64).date();
+    for ahead in 0..8i64 {
+        let Ok(date) = base.checked_add(jiff::ToSpan::days(ahead)) else {
+            continue;
+        };
+        let Ok(zoned) = date.at(hour, minute, 0, 0).to_zoned(tz.clone()) else {
+            continue;
+        };
+        let when = zoned.timestamp().as_second() as f64;
+        let weekday = i64::from(zoned.weekday().to_monday_zero_offset());
         if days.contains(&weekday) && when > after {
             return when;
         }
@@ -248,14 +221,14 @@ fn next_run(t: &Value, after: f64) -> f64 {
 
 /// A local time as isoformat(timespec="minutes") says it.
 fn iso_minutes(t: f64) -> String {
-    let tm = local_tm(t.floor() as i64);
+    let z = crate::platform::local_zoned(t.floor() as i64);
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min
+        z.year(),
+        z.month(),
+        z.day(),
+        z.hour(),
+        z.minute()
     )
 }
 
@@ -959,7 +932,7 @@ fn reap(run: &Value, folder: &Path) {
     if listed.lines().any(|line| {
         line.split_whitespace().next() == Some(&pgid.to_string()) && line.contains(&mark)
     }) {
-        unsafe { libc::killpg(pgid as i32, libc::SIGKILL) };
+        crate::platform::kill_group(pgid as u32);
     }
 }
 
@@ -1097,10 +1070,7 @@ impl Store {
     fn put_script(&self, task: &Value, script: &str) -> io::Result<()> {
         let path = self.script_path(task);
         if !path.exists() {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(path.parent().unwrap())?;
+            crate::platform::mkdir_mode(path.parent().unwrap(), true, 0o700)?;
             crate::state::write_strict(&path, script.as_bytes(), None)?;
         }
         Ok(())
@@ -1206,10 +1176,7 @@ impl Store {
                 name = format!("{n}-{original}");
             }
             have.insert(name.clone());
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&folder)
+            crate::platform::mkdir_mode(&folder, true, 0o700)
                 .map_err(|e| os_text(&e, Some(&folder)))?;
             crate::state::write_strict(&folder.join(&name), &data, None)
                 .map_err(|e| os_text(&e, None))?;
@@ -1359,16 +1326,11 @@ impl Store {
                 };
             }
         }
-        let _ = fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(path.parent().unwrap());
-        if let Ok(mut f) = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o666)
-            .open(&path)
-        {
+        let _ = crate::platform::mkdir_mode(path.parent().unwrap(), true, 0o700);
+        let mut opts = fs::OpenOptions::new();
+        opts.append(true).create(true);
+        crate::platform::open_mode(&mut opts, 0o666);
+        if let Ok(mut f) = opts.open(&path) {
             let _ = f.write_all(format!("{}\n", crate::text::json_str(&line)).as_bytes());
         }
     }
@@ -2375,12 +2337,7 @@ async fn run_script(
             );
         }
         // (start_new_session: its own session and process group, killed as one)
-        unsafe {
-            command.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
+        crate::platform::detach_session_tokio(&mut command);
         let child = command.spawn().map_err(|e| {
             let missing = if cwd.is_dir() {
                 Path::new(&runner[0])
@@ -2463,10 +2420,7 @@ async fn run_script(
 }
 
 fn exit_code(status: std::process::ExitStatus) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
-    status
-        .code()
-        .unwrap_or_else(|| -status.signal().unwrap_or(0))
+    crate::platform::exit_code(status).unwrap_or(0)
 }
 
 /// A script's process group told to stop, then, GRACE on, killed (its script gone by then or not).
@@ -2474,16 +2428,18 @@ async fn kill(child: &mut tokio::process::Child, pid: i32) {
     if pid <= 0 {
         return;
     }
-    unsafe { libc::killpg(pid, libc::SIGTERM) };
+    let pid = pid as u32;
+    crate::platform::terminate_group(pid);
     let _ = tokio::time::timeout(GRACE, child.wait()).await;
     let end = Instant::now() + GRACE;
     while Instant::now() < end {
-        if unsafe { libc::killpg(pid, 0) } != 0 {
+        if !crate::platform::group_alive(pid) {
             return;
         }
         sleep(Duration::from_millis(100)).await;
     }
-    unsafe { libc::killpg(pid, libc::SIGKILL) };
+    crate::platform::kill_group(pid);
+    let _ = child.start_kill();
 }
 
 async fn read(
@@ -2575,7 +2531,7 @@ fn stop(server: &mut Server, rid: &str, why: &str) {
         }
     }
     if let Some(pid) = pid.filter(|p| *p > 0) {
-        unsafe { libc::killpg(pid as i32, libc::SIGTERM) };
+        crate::platform::terminate_group(pid);
     }
 }
 

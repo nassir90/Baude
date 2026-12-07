@@ -3,10 +3,13 @@
 //! through it (relay, then hello through the tunnel), pings while it's kept, lines in and out. Blocking: each tool call
 //! runs on a thread of its own, as Python's do.
 
+#[cfg(unix)]
 use std::{
     io::{BufRead, BufReader, Write},
     net::Shutdown,
     os::unix::net::UnixStream,
+};
+use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -50,12 +53,24 @@ pub(crate) struct From {
     pub agent: Option<String>,
 }
 
+#[cfg(unix)]
 pub(crate) struct Channel {
     /// Answers made here, read before what comes: a request the schema doesn't have, refused as it went.
     inbox: Mutex<std::collections::VecDeque<Value>>,
     reader: Mutex<BufReader<UnixStream>>,
     writer: Mutex<UnixStream>,
     stream: UnixStream,
+    closed: Arc<AtomicBool>,
+}
+
+#[cfg(windows)]
+pub(crate) struct Channel {
+    /// Answers made here, read before what comes: a request the schema doesn't have, refused as it went.
+    inbox: Mutex<std::collections::VecDeque<Value>>,
+    lines: Mutex<std::sync::mpsc::Receiver<Option<String>>>,
+    out: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
+    timeout: Mutex<Option<Duration>>,
+    shutdown: Arc<tokio::sync::Notify>,
     closed: Arc<AtomicBool>,
 }
 
@@ -80,6 +95,7 @@ pub(crate) fn said(reply: &Value) -> String {
         .join(": ")
 }
 
+#[cfg(unix)]
 impl Channel {
     fn over(stream: UnixStream) -> std::io::Result<Self> {
         Ok(Channel {
@@ -154,6 +170,147 @@ impl Channel {
         }
     }
 
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+
+    /// Its socket shut, from another thread (a call cancelled): its reader gets its end.
+    pub fn shutdown(&self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+#[cfg(windows)]
+impl Channel {
+    fn open_pipe(path: &Path, timeout: Duration) -> std::io::Result<Self> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+        let pipe = crate::platform::pipe_name_for(path);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let stream = rt.block_on(async {
+            tokio::time::timeout(timeout, crate::platform::connect_local(&pipe))
+                .await
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out"))?
+        })?;
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let (in_tx, in_rx) = std::sync::mpsc::channel::<Option<String>>();
+        let shutdown = Arc::new(tokio::sync::Notify::new());
+        let closed = Arc::new(AtomicBool::new(false));
+        let shutdown_bg = shutdown.clone();
+        let closed_bg = closed.clone();
+        std::thread::Builder::new()
+            .name("baude-tool-pipe".into())
+            .spawn(move || {
+                rt.block_on(async move {
+                    let (reader, mut writer) = tokio::io::split(stream);
+                    let mut lines = tokio::io::BufReader::new(reader).lines();
+                    loop {
+                        tokio::select! {
+                            _ = shutdown_bg.notified() => break,
+                            msg = out_rx.recv() => match msg {
+                                Some(bytes) => {
+                                    if writer.write_all(&bytes).await.is_err()
+                                        || writer.flush().await.is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                                None => break,
+                            },
+                            line = lines.next_line() => match line {
+                                Ok(Some(line)) => {
+                                    if in_tx.send(Some(line)).is_err() {
+                                        break;
+                                    }
+                                }
+                                Ok(None) | Err(_) => break,
+                            }
+                        }
+                    }
+                    closed_bg.store(true, Ordering::SeqCst);
+                    let _ = in_tx.send(None);
+                });
+            })?;
+        Ok(Channel {
+            inbox: Mutex::default(),
+            lines: Mutex::new(in_rx),
+            out: Mutex::new(Some(out_tx)),
+            timeout: Mutex::new(Some(timeout).filter(|t| !t.is_zero())),
+            shutdown,
+            closed,
+        })
+    }
+
+    pub fn set_timeout(&self, timeout: Option<Duration>) {
+        *self.timeout.lock().unwrap() = timeout.filter(|t| !t.is_zero());
+    }
+
+    /// false once the other end's gone. Fields given as null that can't be are left out.
+    pub fn send(&self, msg: &Value) -> bool {
+        let msg = unnulled(msg.clone());
+        if let Some(bad) = baude_wire::unnull::check(&msg) {
+            let op = msg["op"].as_str().unwrap_or_default();
+            if msg.get("req").is_some_and(|r| !r.is_null())
+                && (baude_wire::unnull::is_request(op) || !msg["op"].is_string() || !known(op))
+            {
+                self.inbox.lock().unwrap().push_back(
+                    json!({"op": "error", "req": msg["req"], "error": "invalid data type",
+                    "code": "invalid_data_type", "detail": bad}),
+                );
+                return !self.closed.load(Ordering::SeqCst);
+            }
+        }
+        let line = crate::text::json_str(&msg) + "\n";
+        let out = self.out.lock().unwrap();
+        if self.closed.load(Ordering::SeqCst) {
+            return false;
+        }
+        let Some(tx) = out.as_ref() else {
+            return false;
+        };
+        if tx.send(line.into_bytes()).is_err() {
+            self.closed.store(true, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
+    /// The next message, or None at the end (closed, timed out, or a line that isn't one).
+    pub fn read(&self) -> Option<Value> {
+        if let Some(msg) = self.inbox.lock().unwrap().pop_front() {
+            return Some(msg);
+        }
+        let rx = self.lines.lock().unwrap();
+        loop {
+            let timeout = *self.timeout.lock().unwrap();
+            let line = match timeout {
+                Some(t) => rx.recv_timeout(t).ok().flatten()?,
+                None => rx.recv().ok().flatten()?,
+            };
+            let text = line.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let msg: Value = serde_json::from_str(text).ok()?;
+            return msg.is_object().then_some(msg);
+        }
+    }
+
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.out.lock().unwrap().take();
+        self.shutdown.notify_waiters();
+    }
+
+    pub fn shutdown(&self) {
+        self.close();
+    }
+}
+
+impl Channel {
     /// The next message that isn't a ping, or None.
     pub fn reply(&self) -> Option<Value> {
         loop {
@@ -178,16 +335,6 @@ impl Channel {
             }
         });
     }
-
-    pub fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
-        let _ = self.stream.shutdown(Shutdown::Both);
-    }
-
-    /// Its socket shut, from another thread (a call cancelled): its reader gets its end.
-    pub fn shutdown(&self) {
-        let _ = self.stream.shutdown(Shutdown::Both);
-    }
 }
 
 impl Drop for Channel {
@@ -202,16 +349,22 @@ fn known(op: &str) -> bool {
 }
 
 fn socket_path(path: &Option<PathBuf>) -> PathBuf {
-    path.clone()
-        .unwrap_or_else(|| crate::state::runtime_dir().join("host.sock"))
+    path.clone().unwrap_or_else(crate::platform::default_socket)
 }
 
 fn connect(path: &Path, timeout: Duration) -> Result<Channel, Error> {
     crate::state::own_socket(path).map_err(|e| Error::os(e.to_string()))?;
-    let stream = UnixStream::connect(path).map_err(|e| Error::os(os_said(&e, None)))?;
-    let ch = Channel::over(stream).map_err(|e| Error::os(os_said(&e, None)))?;
-    ch.set_timeout(Some(timeout));
-    Ok(ch)
+    #[cfg(unix)]
+    {
+        let stream = UnixStream::connect(path).map_err(|e| Error::os(os_said(&e, None)))?;
+        let ch = Channel::over(stream).map_err(|e| Error::os(os_said(&e, None)))?;
+        ch.set_timeout(Some(timeout));
+        Ok(ch)
+    }
+    #[cfg(windows)]
+    {
+        Channel::open_pipe(path, timeout).map_err(|e| Error::os(os_said(&e, None)))
+    }
 }
 
 /// (channel, the server's info) past hello, or an OSError: what didn't answer.

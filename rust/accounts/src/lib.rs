@@ -4,10 +4,11 @@
 //! own (kind "folder") or a token (kind "token"); a Codex account a CODEX_HOME (kind "profile"); an Antigravity
 //! account an isolated Gemini folder. Errors that the apps show are copy keys (Error::Say), said by the caller.
 
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     env, fs,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -78,7 +79,11 @@ impl From<rusqlite::Error> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 fn home() -> PathBuf {
-    env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+    env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .unwrap_or_default()
 }
 
 fn expanduser(path: &str) -> PathBuf {
@@ -89,13 +94,50 @@ fn expanduser(path: &str) -> PathBuf {
     }
 }
 
-/// $XDG_CONFIG_HOME/baude/accounts (settings.json's folder's accounts).
+/// $XDG_CONFIG_HOME/baude/accounts (settings.json's folder's accounts; `%LOCALAPPDATA%\Baude\accounts` on Windows).
 pub fn root() -> PathBuf {
-    env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".config"))
-        .join("baude/accounts")
+    if let Some(dir) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir).join("baude/accounts");
+    }
+    #[cfg(windows)]
+    {
+        let base = env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(dirs::data_local_dir)
+            .unwrap_or_else(home);
+        return base.join("Baude").join("accounts");
+    }
+    #[cfg(not(windows))]
+    {
+        home().join(".config").join("baude/accounts")
+    }
+}
+
+fn mkdir_private(path: &Path, recursive: bool) -> std::io::Result<()> {
+    let mut b = fs::DirBuilder::new();
+    b.recursive(recursive);
+    #[cfg(unix)]
+    b.mode(0o700);
+    b.create(path)
+}
+
+fn open_private(opts: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
+    #[cfg(unix)]
+    opts.mode(0o600);
+    opts
+}
+
+fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+    }
+    Ok(())
 }
 
 fn path() -> PathBuf {
@@ -105,18 +147,11 @@ fn path() -> PathBuf {
 /// The database, made (owner-only) if it isn't there, its tables with it.
 fn database() -> Result<Connection> {
     let folder = root();
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&folder)?;
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
+    mkdir_private(&folder, true)?;
+    set_mode(&folder, 0o700)?;
     let p = path();
-    fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&p)?;
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o600))?;
+    open_private(fs::OpenOptions::new().create(true).append(true)).open(&p)?;
+    set_mode(&p, 0o600)?;
     let db = Connection::open(&p)?;
     db.execute_batch(
         "BEGIN;
@@ -147,11 +182,14 @@ struct Known {
 static KNOWN: std::sync::Mutex<Option<(i128, std::sync::Arc<Known>)>> = std::sync::Mutex::new(None);
 
 fn known() -> std::sync::Arc<Known> {
-    use std::os::unix::fs::MetadataExt;
     let Ok(st) = fs::metadata(path()) else {
         return Default::default();
     };
-    let stamp = st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128;
+    let stamp = st
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as i128);
     if let Some((at, k)) = KNOWN.lock().unwrap().as_ref()
         && *at == stamp
     {
@@ -580,14 +618,11 @@ pub fn add(
 
 /// A folder of root()'s, made owner-only with prefix and a random suffix (Python's tempfile.mkdtemp).
 pub fn make_folder(prefix: &str) -> Result<PathBuf> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(root())?;
+    mkdir_private(&root(), true)?;
     for _ in 0..100 {
         let suffix: String = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
         let dir = root().join(format!("{prefix}{suffix}"));
-        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        match mkdir_private(&dir, false) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.into()),
@@ -617,10 +652,7 @@ pub fn add_codex_key(name: Option<&str>, key: Option<&str>) -> Result<String> {
             "OPENAI_API_KEY": key,
         }))
         .unwrap_or_default();
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
+        open_private(fs::OpenOptions::new().write(true).create_new(true))
             .open(home.join("auth.json"))
             .and_then(|mut f| std::io::Write::write_all(&mut f, auth.as_bytes()))?;
         add("codex", Some(&name), &home.to_string_lossy(), None, None)
@@ -797,7 +829,7 @@ pub fn own_settings(folder: &Path) {
     }
     if fs::symlink_metadata(&mine).is_err() && theirs.is_file() && fs::copy(&theirs, &mine).is_ok()
     {
-        let _ = fs::set_permissions(&mine, fs::Permissions::from_mode(0o600));
+        let _ = set_mode(&mine, 0o600);
     }
     let config = folder.join(".claude.json");
     if fs::symlink_metadata(&config).is_ok() {
@@ -811,11 +843,9 @@ pub fn own_settings(folder: &Path) {
         .get("mcpServers")
         .filter(|s| s.as_object().is_some_and(|o| !o.is_empty()))
     {
-        let text = serde_json::to_string_pretty(&json!({"mcpServers": servers})).unwrap_or_default();
-        let _ = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
+        let text =
+            serde_json::to_string_pretty(&json!({"mcpServers": servers})).unwrap_or_default();
+        let _ = open_private(fs::OpenOptions::new().write(true).create_new(true))
             .open(&config)
             .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()));
     }
@@ -834,7 +864,14 @@ pub fn share(folder: &Path) {
         } else if fs::symlink_metadata(&theirs).is_err() {
             continue;
         }
+        #[cfg(unix)]
         let _ = std::os::unix::fs::symlink(&theirs, &mine);
+        #[cfg(windows)]
+        let _ = if theirs.is_dir() {
+            std::os::windows::fs::symlink_dir(&theirs, &mine)
+        } else {
+            std::os::windows::fs::symlink_file(&theirs, &mine)
+        };
     }
     if folder.parent() == Some(root().as_path())
         && fs::symlink_metadata(folder.join("settings.json"))
@@ -846,12 +883,9 @@ pub fn share(folder: &Path) {
 
 /// The folder a new folder account signs in to: made here, owner-only, set up as folder_env does.
 pub fn new_claude_folder(profile: &str) -> Result<PathBuf> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(root())?;
+    mkdir_private(&root(), true)?;
     let folder = root().join(format!("claude-{profile}"));
-    fs::DirBuilder::new().mode(0o700).create(&folder)?;
+    mkdir_private(&folder, false)?;
     share(&folder);
     own_settings(&folder);
     Ok(folder)

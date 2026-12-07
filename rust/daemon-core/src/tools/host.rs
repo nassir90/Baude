@@ -377,10 +377,7 @@ impl Tools {
             }
             said.push_str(&err);
         }
-        use std::os::unix::process::ExitStatusExt;
-        let code = status
-            .code()
-            .unwrap_or_else(|| -status.signal().unwrap_or(0));
+        let code = crate::platform::exit_code(status).unwrap_or(0);
         Ok(cut(&said)
             + &if code != 0 {
                 format!("\n(exit status {code})")

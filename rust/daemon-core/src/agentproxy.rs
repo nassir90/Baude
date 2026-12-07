@@ -6,7 +6,6 @@
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Write},
-    os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::{ChildStdin, Command, Stdio},
     sync::{
@@ -286,7 +285,10 @@ pub(crate) fn start(
         std::thread::spawn(move || {
             read(out, "out", &tx);
             let status = child.wait();
-            let code = status.map_or(-1, |s| s.code().unwrap_or_else(|| -s.signal().unwrap_or(0)));
+            let code = status
+                .ok()
+                .and_then(crate::platform::exit_code)
+                .unwrap_or(-1);
             let _ = tx.send(json!({"op": "exit", "code": code}));
             if let Some(host) = host.upgrade() {
                 end(&mut host.lock().unwrap(), &id);
@@ -323,8 +325,7 @@ fn tempfile_dir() -> std::io::Result<PathBuf> {
         let p = base.join(format!("baude-agent-{}", hex_token(4)));
         match std::fs::create_dir(&p) {
             Ok(()) => {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700))?;
+                crate::platform::set_mode(&p, 0o700)?;
                 return Ok(p);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -468,14 +469,13 @@ pub(crate) fn end(server: &mut Server, id: &str) {
     };
     server.setup.agents.by_conn.retain(|_, r| r != id);
     run.stdin = None;
-    // SAFETY: signals to the run's own program, which this host started.
-    unsafe { libc::kill(run.pid, libc::SIGTERM) };
-    let pid = run.pid;
+    crate::platform::terminate_pid(run.pid as u32);
+    let pid = run.pid as u32;
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(5));
         // (still there: killed; reaped by its reader)
-        if unsafe { libc::kill(pid, 0) } == 0 {
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+        if crate::platform::pid_alive(pid) {
+            crate::platform::kill_pid(pid);
         }
     });
     for relay in run.relays.values() {

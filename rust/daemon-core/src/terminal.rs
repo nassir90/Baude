@@ -46,6 +46,9 @@ struct Terminal {
     /// Notifies the clear-screen filter when the terminal is resized.
     resized: Option<watch::Sender<(usize, usize)>>,
     _child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+    /// (Windows: no process group to hang up, so its killer)
+    #[cfg(not(unix))]
+    killer: Option<std::sync::Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>>,
 }
 
 impl Terminal {
@@ -67,9 +70,18 @@ impl Terminal {
 
     fn hang_up(&self) {
         if self.status.is_none() {
-            let group = unsafe { libc::getpgid(self.pid) };
-            if group < 0 || unsafe { libc::killpg(group, libc::SIGHUP) } != 0 {
-                unsafe { libc::kill(self.pid, libc::SIGHUP) };
+            #[cfg(unix)]
+            {
+                let group = unsafe { libc::getpgid(self.pid) };
+                if group < 0 || unsafe { libc::killpg(group, libc::SIGHUP) } != 0 {
+                    unsafe { libc::kill(self.pid, libc::SIGHUP) };
+                }
+            }
+            #[cfg(not(unix))]
+            if let Some(killer) = self.killer.as_ref()
+                && let Ok(mut k) = killer.lock()
+            {
+                let _ = k.kill();
             }
         }
     }
@@ -373,6 +385,13 @@ fn open(
     };
     drop(pair.slave);
     let pid = child.process_id().unwrap_or(0) as i32;
+    #[cfg(not(unix))]
+    let killer = Some(std::sync::Mutex::new(child.clone_killer()));
+    // (Unix keeps the child and waits on its pid; Windows hands the child to the pump to wait on)
+    #[cfg(unix)]
+    let (kept_child, waited) = (Some(child), None);
+    #[cfg(not(unix))]
+    let (kept_child, waited) = (None, Some(child));
     let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     let (input, mut typed) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -404,7 +423,9 @@ fn open(
         master: pair.master,
         input: Some(input),
         resized: Some(resized_tx),
-        _child: Some(child),
+        _child: kept_child,
+        #[cfg(not(unix))]
+        killer,
     });
     if let Some(host) = crate::tasks::host_of(server) {
         let tid = tid.clone();
@@ -416,6 +437,7 @@ fn open(
             rows.max(1) as usize,
             columns.max(1) as usize,
             pid,
+            waited,
         ));
     }
     Ok(tid)
@@ -451,6 +473,8 @@ fn open_failed(
         input: None,
         resized: None,
         _child: None,
+        #[cfg(not(unix))]
+        killer: None,
     });
     Ok(tid)
 }
@@ -489,6 +513,8 @@ async fn pump(
     rows: usize,
     columns: usize,
     pid: i32,
+    // (Windows: the child itself, waited on as it ends; Unix waits on pid)
+    waited: Option<Box<dyn portable_pty::Child + Send + Sync>>,
 ) {
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(32);
     tokio::task::spawn_blocking(move || {
@@ -562,7 +588,18 @@ async fn pump(
         }
     }
     let code = tokio::task::spawn_blocking(move || {
+        #[cfg(not(unix))]
+        {
+            let _ = pid;
+            return waited
+                .and_then(|mut c| c.wait().ok())
+                .map_or(-1, |s| s.exit_code() as i32);
+        }
+        #[cfg(unix)]
+        let _ = waited;
+        #[cfg(unix)]
         let mut status = 0;
+        #[cfg(unix)]
         if pid > 0 && unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
             if libc::WIFEXITED(status) {
                 libc::WEXITSTATUS(status)

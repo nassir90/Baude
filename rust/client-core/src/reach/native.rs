@@ -1,12 +1,14 @@
 //! Native ways to a host: this machine's socket, another one, or ssh running the host command there.
 
 use std::{
-    env, fs, io,
+    env, io,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
 };
 
+#[cfg(unix)]
+use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 #[cfg(unix)]
@@ -148,11 +150,82 @@ async fn local(path: &Path) -> Result<Box<dyn Transport>, Error> {
     Ok(Box::new(socket))
 }
 
-#[cfg(not(unix))]
+/// Where the host process keeps runtime state on Windows: `BAUDE_RUNTIME_DIR`, else `%LOCALAPPDATA%\Baude\run`.
+#[cfg(windows)]
+pub fn runtime_dir() -> io::Result<PathBuf> {
+    if let Some(path) = env::var_os("BAUDE_RUNTIME_DIR").filter(|p| !p.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    let base = env::var_os("LOCALAPPDATA")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            use etcetera::BaseStrategy;
+            etcetera::choose_base_strategy().ok().map(|s| s.data_dir())
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "no Baude local data directory configured",
+            )
+        })?;
+    Ok(base.join("Baude").join("run"))
+}
+
+/// The per-user named pipe the native Windows daemon listens on (`baude-<SID>-host`): baude_pipe's.
+#[cfg(windows)]
+pub fn socket_path() -> io::Result<PathBuf> {
+    baude_pipe::default_pipe()
+}
+
+#[cfg(windows)]
+async fn local(path: &Path) -> Result<Box<dyn Transport>, Error> {
+    use std::time::Duration;
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let pipe = baude_pipe::pipe_name_for(path);
+    let client = rt::timeout(HELLO_TIMEOUT, async {
+        loop {
+            match ClientOptions::new().open(&pipe) {
+                Ok(client) => {
+                    // (a pipe another user made under this name first isn't our daemon: nothing's sent to it)
+                    if !baude_pipe::owned_by_me(&client)? {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            format!(
+                                "{} belongs to another user, not this machine's daemon",
+                                pipe.display()
+                            ),
+                        ));
+                    }
+                    return Ok(client);
+                }
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    })
+    .await
+    .map_err(|_| Error::Timeout)??;
+    Ok(Box::new(client))
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn runtime_dir() -> io::Result<PathBuf> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "local Baude runtime directory is not supported on this platform",
+    ))
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn socket_path() -> io::Result<PathBuf> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "local Baude connections require Unix sockets",
+        "local Baude connections are not supported on this platform",
     ))
 }
 
@@ -161,7 +234,7 @@ fn control_path(_destination: &str) -> Option<PathBuf> {
     None
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 async fn local(_path: &Path) -> Result<Box<dyn Transport>, Error> {
     Err(socket_path().unwrap_err().into())
 }

@@ -1,0 +1,13 @@
+[package]
+name = "baude-pipe"
+description = "Where this machine's daemon listens on Windows (a named pipe by the user's SID) and who may open it: one place for the daemon and the desktops."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+sha1_smol = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"] }

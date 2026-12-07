@@ -43,8 +43,7 @@ pub(crate) fn repo() -> PathBuf {
 }
 
 pub(crate) fn executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    crate::platform::is_executable(path)
 }
 
 /// apple-claude: BAUDE_APPLE_CLAUDE, else as `swift build -c release` leaves it; None if not built.

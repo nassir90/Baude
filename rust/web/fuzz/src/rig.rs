@@ -254,7 +254,7 @@ impl Rig {
             let log = std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
             return Err(format!("the host didn't start:\n{log}"));
         }
-        seed_inbox(&socket)
+        seed_inbox(&socket, &claude, &home)
             .await
             .map_err(|e| format!("the Inbox's fixtures: {e}"))?;
         // The host command the server's streams run: the same host, its connect.
@@ -439,12 +439,12 @@ async fn host_says(socket: &Path, chat: &str, messages: &[Value]) -> Result<Vec<
 
 /// The Inbox's fixtures: two asks a chat raised (one with a form, one long), one dismissed, and a chat left waiting
 /// on a permission.
-pub async fn seed_inbox(socket: &Path) -> Result<(), String> {
+pub async fn seed_inbox(socket: &Path, claude: &Path, home: &Path) -> Result<(), String> {
     let chat = "0b1c2d3e-0000-4000-8000-000000000002";
     let body = "The checkout total is off by the delivery fee on orders over €50.\n\n\
         I can fix it in `cart/total.py` and add a test for the threshold.\n\n| Order | Shown | Right |\n|---|---|---|\n\
         | €49 | €53.50 | €53.50 |\n| €51 | €55.50 | €51.00 |\n\nShall I go ahead?";
-    host_says(socket, chat, &[
+    let raised = host_says(socket, chat, &[
         json!({"op": "inbox_raise", "session": chat, "title": "Fix the delivery fee over €50?", "body": body,
                "buttons": [{"label": "Fix it", "style": "primary"}, {"label": "Not now"}],
                "form": [{"name": "branch", "label": "Branch", "type": "choice", "choices": ["main", "fix/total"], "default": "fix/total"},
@@ -453,6 +453,42 @@ pub async fn seed_inbox(socket: &Path) -> Result<(), String> {
                "body": "Stripe charges 1.4% here, the bank's terminal a flat 20c. Most orders are under €15.",
                "buttons": [{"label": "Stripe"}, {"label": "The bank's"}]}),
     ]).await?;
+    // The chat's own ask, as its model made it: its ask_user call and the result naming the ask, in its transcript.
+    let fee = raised
+        .get(1)
+        .and_then(|r| r["ask"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let cwd = home.join("projects/shop").to_string_lossy().into_owned();
+    let transcript = claude
+        .join("projects")
+        .join(cwd.replace(|c: char| !c.is_ascii_alphanumeric(), "-"))
+        .join(format!("{chat}.jsonl"));
+    let lines = [
+        record(
+            "assistant",
+            2,
+            chat,
+            &cwd,
+            json!({"id": "m-ask", "role": "assistant", "model": "claude-opus-5-5", "content": [
+            {"type": "text", "text": "I'll ask before changing the totals."},
+            {"type": "tool_use", "id": "ask-call", "name": "mcp__chat__ask_user", "input": {"title": "Fix the delivery fee over €50?"}}]}),
+        ),
+        record(
+            "user",
+            3,
+            chat,
+            &cwd,
+            json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "ask-call", "content": json!({"ask": fee, "status": "waiting"}).to_string()}]}),
+        ),
+    ];
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript)
+        .and_then(|mut f| f.write_all((lines.join("\n") + "\n").as_bytes()))
+        .map_err(|e| e.to_string())?;
     // Its history: what was written back to the payment ask, and the version it was revised to after.
     let payment = host_says(socket, chat, &[json!({"op": "inbox_raise", "session": chat, "title": "Which card terminal?",
         "body": "The bank's terminal costs a flat 20c.\nStripe charges 1.4%.\nMost orders are under €15.",

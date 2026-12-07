@@ -378,6 +378,37 @@ async fn main() -> ExitCode {
                     .eval("document.querySelector('.headerbar .start button')?.click()")
                     .await;
             }
+            // A chat's own ask under its call, with Reply; replying puts its line over the box.
+            let _ = chrome.eval(&click_text("Fix the checkout total")).await;
+            if walk
+                .step(
+                    "ask in chat",
+                    chrome
+                        .wait_for(
+                            "!!document.querySelector('.ask-in-chat')",
+                            "the chat's own ask",
+                        )
+                        .await,
+                )
+                .await
+            {
+                let _ = chrome
+                    .eval("document.querySelector('.ask-in-chat .ask-reply')?.click()")
+                    .await;
+                let _ = chrome
+                    .wait_for(
+                        "!document.querySelector('.reply-bar').hidden",
+                        "the reply line",
+                    )
+                    .await;
+                walk.shot("ask-in-chat").await;
+                walk.check("ask-in-chat").await;
+            }
+            if mobile {
+                let _ = chrome
+                    .eval("document.querySelector('.headerbar .start button')?.click()")
+                    .await;
+            }
             let _ = chrome.eval(&click_text("list the files")).await;
             if walk
                 .step(

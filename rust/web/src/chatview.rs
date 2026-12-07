@@ -44,6 +44,16 @@ struct Kept {
 #[component]
 pub fn ChatPane() -> impl IntoView {
     let shell = shell();
+    // (an ask of this chat's being replied to from its box: what's sent goes to it, not the chat)
+    let replying = RwSignal::new(None::<client_core::inbox::AskRef>);
+    provide_context(replying);
+    Effect::new(move |previous: Option<Option<HostItem>>| {
+        let chat = shell_view_chat();
+        if previous.is_some_and(|p| p != chat) {
+            replying.set(None);
+        }
+        chat
+    });
     let kept = StoredValue::new(Kept::default());
     let blocks = RwSignal::new(Vec::<Drawn>::new());
     {
@@ -108,6 +118,10 @@ fn Run(run: usize, blocks: RwSignal<Vec<Drawn>>) -> impl IntoView {
             <For each=move || part.get() key=|drawn| drawn.0 children=|drawn| draw_block(&drawn.1)/>
         </div>
     }
+}
+
+fn shell_view_chat() -> Option<HostItem> {
+    shell().view.with(|v| v.selected_chat.clone())
 }
 
 /// Takes in what came of the open chat's transcript since; true if what's drawn changed.
@@ -204,11 +218,30 @@ fn Composer() -> impl IntoView {
             .into(),
         )],
     );
+    let replying = expect_context::<RwSignal<Option<client_core::inbox::AskRef>>>();
+    let note = RwSignal::new(None::<String>);
     let send = {
         let shell = shell.clone();
         move || {
             let message = text.get_untracked();
             if message.trim().is_empty() {
+                return;
+            }
+            if let Some(ask) = replying.get_untracked() {
+                let Some(client) = shell.network.client(&ask.host) else {
+                    return;
+                };
+                text.set(String::new());
+                replying.set(None);
+                note.set(None);
+                spawn_local(async move {
+                    if let Err(why) = client.inbox_say(&ask.ask.id, &message, &[]).await {
+                        if text.get_untracked().is_empty() {
+                            text.set(message);
+                        }
+                        note.set(Some(why.to_string()));
+                    }
+                });
                 return;
             }
             let Some(chat) = shell.view.with_untracked(|v| v.selected_chat.clone()) else {
@@ -238,6 +271,12 @@ fn Composer() -> impl IntoView {
         }
     };
     view! {
+        <div class="reply-bar" hidden=move || replying.with(Option::is_none)>
+            <crate::widgets::Icon name="mail-reply-sender-symbolic"/>
+            <span class="row-title dim-label">{move || replying.get().map(|a| a.tab_title())}</span>
+            <crate::widgets::IconButton icon="window-close-symbolic" tip=say("inbox.reply_off", &[]) on_click=move || replying.set(None)/>
+        </div>
+        <p class="error composer-note" role="alert" hidden=move || note.with(Option::is_none)>{move || note.get()}</p>
         <form class="composer" on:submit=move |e| { e.prevent_default(); send(); }>
             <textarea
                 rows="1"

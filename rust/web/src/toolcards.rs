@@ -12,6 +12,65 @@ use crate::markdownview::code_block;
 
 #[component]
 pub fn ToolCard(tool: ToolCall) -> impl IntoView {
+    // (a call that asked the person: the ask in its place while it waits, as the Inbox shows it)
+    if client_core::inboxask::ASKS_PERSON.contains(&tool.name.as_str())
+        && let Some(id) = tool
+            .output
+            .as_deref()
+            .and_then(client_core::inboxask::ask_made)
+    {
+        return view! { <AskInChat id=id tool=tool.clone()/> }.into_any();
+    }
+    view! { <Call tool=tool/> }.into_any()
+}
+
+/// An ask a chat's model made, shown under its call as the Inbox shows it (inboxview.AskInChat): its title and a
+/// quiet Reply, then the ask cut a few lines down, live; once it's answered or gone, the call's own card and
+/// "Answered in the Inbox".
+#[component]
+fn AskInChat(id: String, tool: ToolCall) -> impl IntoView {
+    let shell = crate::app::shell();
+    let ask = {
+        let shell = shell.clone();
+        Memo::new(move |_| {
+            let host = shell
+                .view
+                .with(|v| v.selected_chat.as_ref().map(|c| c.host.clone()))?;
+            shell.read(|app| client_core::inboxask::live_ask(app, &host, &id))
+        })
+    };
+    let replying = use_context::<RwSignal<Option<client_core::inbox::AskRef>>>();
+    move || match ask.get() {
+        Some(a) => {
+            let title = a.title();
+            let reply = a.clone();
+            view! {
+                <article class="card ask-card ask-in-chat" aria-label=title.clone()>
+                    <header class="ask-head">
+                        <h2 class="heading ask-title">{title.clone()}</h2>
+                        {replying.map(|replying| view! {
+                            <button type="button" class="flat ask-reply" title=say("inbox.reply_tip", &[])
+                                on:click=move |_| replying.set(Some(reply.clone()))>
+                                <crate::widgets::Icon name="mail-reply-sender-symbolic"/>
+                                {say("inbox.reply", &[])}
+                            </button>
+                        })}
+                    </header>
+                    <crate::inboxask::AskView ask=a cut=true/>
+                </article>
+            }
+            .into_any()
+        }
+        None => view! {
+            <Call tool=tool.clone()/>
+            <p class="dim-label caption">{say("inbox.answered_in_chat", &[])}</p>
+        }
+        .into_any(),
+    }
+}
+
+#[component]
+fn Call(tool: ToolCall) -> impl IntoView {
     let input_open = RwSignal::new(false);
     let output_open = RwSignal::new(false);
     let language = if tool.is_shell() { "bash" } else { "json" };

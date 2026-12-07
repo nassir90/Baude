@@ -330,3 +330,35 @@ impl Client {
         self.ask_host(message).await.map(drop)
     }
 }
+
+/// The tools a chat's model asks the person with: their calls are shown in the chat as the Inbox shows the ask
+/// (toolcards.ASKS_PERSON).
+pub const ASKS_PERSON: [&str; 2] = ["mcp__chat__ask_user", "mcp__chat__revise_ask"];
+
+/// The ask an ask_user or revise_ask call made or put anew: its result's ask id (toolcards.ask_made).
+pub fn ask_made(output: &str) -> Option<String> {
+    let mut got: Value = serde_json::from_str(output).ok()?;
+    if let Some(content) = got.get("content").and_then(Value::as_array) {
+        let text: String = content.iter().filter_map(|c| c["text"].as_str()).collect();
+        got = serde_json::from_str(&text).ok()?;
+    }
+    got["ask"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+/// A host's ask while it waits on the person (waiting, or stopped), as the Inbox has it: what a chat shows under the
+/// call that made it (AskInChat.find).
+pub fn live_ask(app: &AppState, host: &str, id: &str) -> Option<AskRef> {
+    let none = Default::default();
+    let filters = crate::inbox::Filters {
+        query: "",
+        bots: &none,
+        hosts: &none,
+    };
+    crate::inbox::inbox(app, &filters, crate::rt::now())
+        .asks
+        .into_iter()
+        .find(|a| a.host == host && a.ask.id == id)
+}

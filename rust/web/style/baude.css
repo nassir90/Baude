@@ -336,3 +336,7 @@ input[role=switch]:checked::after { left: 20px; }
     .inbox-views button { flex: 1; }
 }
 mark.find-match { background: var(--find-match); color: #1e1e1e; border-radius: 3px; padding: 0 1px; }
+.ask-in-chat { margin: 4px 0; }
+.ask-reply { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 2px 8px; opacity: 0.85; }
+.reply-bar { display: flex; align-items: center; gap: 8px; margin: 0 12px -6px; padding: 0 6px; }
+.composer-note { margin: 0 14px; }

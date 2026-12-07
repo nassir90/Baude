@@ -742,6 +742,38 @@ def _(app):
     return win
 
 
+@scene("55v8-network-bot-memory-hold", "Side panel, Memory: Juniper's changes under review, Accept held halfway: its "
+                                       "fill over half the button, flush and clipped to its corners, the bar saying "
+                                       "what letting it fill does (P729, P757)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    bot_memory_docs(win, bot, pages=False)
+    mem = bot_memory_open(win, bot)
+    accept = mem.review.actions[0]  # (held, and stopped partway: reviewbar.HoldAction's fill and its tick's holding)
+    accept.fill = 0.5
+    accept.holding(0.5)
+    accept.progress.queue_draw()
+    T.pump(0.5)
+    return win
+
+
+@scene("55v9-network-bot-memory-offline", "Side panel, Memory: Juniper's host out of reach after its memory was read: "
+                                          "the line saying so above it, the page greyed as it was last read (P306)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    from baudelib.client import UNREACHED
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    bot_memory_docs(win, bot, now=MEMORY_SEEN, pages=False)
+    mem = bot_memory_open(win, bot)
+    mem.reached(False, UNREACHED[0])  # (a read's answer when its host wasn't reached: Remote.request's)
+    T.pump(0.5)
+    return win
+
+
 @scene("55x-network-chat-refs", "@ in a chat's box: its list of chats, a Bot's with its picture and \"Bot\", and the "
                                 "one picked lit where the left bar lists it (BaudeInternal#476)")
 def _(app):
@@ -1769,6 +1801,24 @@ def _(app):
     win.panel.tasks.open_run({"id": rid, "name": "Deploy site", "status": "done"})
     T.wait_for(lambda: win.panel.tasks.chats_drawn and len(win.panel.tasks.chats_drawn) == 3, "the run's chats")
     T.pump(3)
+    return win
+
+
+@scene("57a2-task-started-open", "That run's first Started row clicked: the chat it started opened",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot, rid, chats = task_agents(win)
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot and win.panel.tasks.sid == bot, "Juniper open")
+    win.show_panel(True, "tasks")
+    tasks = win.panel.tasks
+    tasks.open_run({"id": rid, "name": "Deploy site", "status": "done"})
+    T.wait_for(lambda: tasks.chats_drawn and len(tasks.chats_drawn) == 3, "the run's chats")
+    tasks.open_chat(tasks.chats_drawn[0][0])
+    T.wait_for(lambda: win.session_id == tasks.chats_drawn[0][0], "the chat it started, open")
+    T.pump(2)
     return win
 
 

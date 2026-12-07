@@ -41,6 +41,7 @@ fn css() {
 
 /// Accept or Reject: tapped, the change highlighted; held till its fill completes, every one on the page.
 struct HoldAction {
+    accept: bool,
     root: gtk::Overlay,
     hold: RefCell<Hold>,
     timer: RefCell<Option<glib::SourceId>>,
@@ -69,6 +70,7 @@ impl HoldAction {
             .build();
         root.add_overlay(&area);
         let this = Rc::new(Self {
+            accept,
             root: root.clone(),
             hold: RefCell::default(),
             timer: RefCell::default(),
@@ -244,6 +246,21 @@ impl ReviewBar {
         this
     }
 
+    /// Accept (or Reject) held still partway (at: 0 to 1): its fill shown, the bar saying what letting it fill
+    /// would do, nothing decided (the scenes' hold:accept:0.5).
+    pub fn freeze(&self, accept: bool, at: f32) {
+        for hold in self.holds.borrow().iter().filter(|h| h.accept == accept) {
+            *hold.hold.borrow_mut() = Hold::frozen(at);
+            hold.area.queue_draw();
+        }
+        let text = {
+            let mut bar = self.bar.borrow_mut();
+            bar.holding = Some((accept, at));
+            bar.text()
+        };
+        self.label.set_label(&text);
+    }
+
     /// The actions on a line of their own, under the count, while the list of pages is open (a narrow page).
     pub fn compact(&self, on: bool) {
         let target: gtk::Widget = if on {
@@ -264,6 +281,16 @@ impl ReviewBar {
     }
 
     pub fn update(&self, bar: Bar) {
+        // (a hold under way kept: the bar drawn again as it's held says what letting it fill would do)
+        let mut bar = bar;
+        if self
+            .holds
+            .borrow()
+            .iter()
+            .any(|h| h.hold.borrow().fill().is_some())
+        {
+            bar.holding = self.bar.borrow().holding;
+        }
         self.root.set_visible(bar.shown());
         self.root.set_sensitive(bar.enabled);
         let text = bar.text();

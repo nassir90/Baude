@@ -107,6 +107,8 @@ impl Bar {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Hold {
     started: Option<std::time::Instant>,
+    /// Held still at this far (the scenes' hold:accept:0.5: its fill shown partway).
+    frozen: Option<f32>,
 }
 
 impl Hold {
@@ -114,8 +116,19 @@ impl Hold {
         self.started = Some(std::time::Instant::now());
     }
 
+    /// A hold stopped partway (at: 0 to 1), its fill shown and nothing decided.
+    pub fn frozen(at: f32) -> Self {
+        Self {
+            started: None,
+            frozen: Some(at.clamp(0., 0.99)),
+        }
+    }
+
     /// How far the fill is (0 to 1), or None if it isn't pressed.
     pub fn fill(&self) -> Option<f32> {
+        if self.frozen.is_some() {
+            return self.frozen;
+        }
         self.started
             .map(|at| (at.elapsed().as_millis() as f32 / HOLD_MS as f32).min(1.))
     }
@@ -124,11 +137,13 @@ impl Hold {
     pub fn release(&mut self) -> bool {
         let was = self.fill().is_some_and(|f| f < 1.);
         self.started = None;
+        self.frozen = None;
         was
     }
 
     pub fn cancel(&mut self) {
         self.started = None;
+        self.frozen = None;
     }
 }
 

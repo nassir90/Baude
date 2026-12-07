@@ -328,6 +328,10 @@ impl DocsView {
         if self.target.is_none() {
             return Vec::new();
         }
+        if !self.alive {
+            // (its host out of reach: the read fails, the page kept as it was last read, greyed)
+            return vec![self.read_memory()];
+        }
         let mut asks = vec![self.list(true)];
         if self.dirty || self.save_due.is_some() || self.sending > 0 {
             self.again = true;

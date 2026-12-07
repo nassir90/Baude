@@ -341,11 +341,35 @@ impl DocsPane {
         self.send(asks);
     }
 
+    /// Its host put out of reach (the scenes' host:gone): deactivated through the network, so its link and client go,
+    /// and read again, which fails; the page kept as it was last read, greyed under the line saying so. Activated
+    /// again a moment later, so the sandbox's hosts file is left as it was (nothing re-reads it here till asked).
+    fn host_gone(self: &Rc<Self>) {
+        let Some(network) = self.network.borrow().clone() else {
+            return;
+        };
+        let Some(host) = self.core.borrow().target().map(|t| t.host.clone()) else {
+            return;
+        };
+        network.deactivate(&host, true);
+        self.core.borrow_mut().set_alive(false);
+        self.refresh();
+        glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+            network.deactivate(&host, false);
+        });
+    }
+
     /// What the scenes ask of it, done as its data comes in.
     pub fn set_scene(self: &Rc<Self>, asks: &[String]) {
         *self.scene.borrow_mut() = asks
             .iter()
-            .filter(|a| *a == "pages" || a.starts_with("pick:") || a.starts_with("crumb-menu:"))
+            .filter(|a| {
+                *a == "pages"
+                    || *a == "host:gone"
+                    || ["pick:", "crumb-menu:", "hold:"]
+                        .iter()
+                        .any(|p| a.starts_with(p))
+            })
             .cloned()
             .collect();
     }
@@ -359,6 +383,22 @@ impl DocsPane {
             return;
         }
         let ask = self.scene.borrow_mut().remove(0);
+        if let Some(rest) = ask.strip_prefix("hold:") {
+            // (hold:accept:0.5: Accept held halfway, once there are changes to decide)
+            let (which, at) = rest.split_once(':').unwrap_or((rest, "0.5"));
+            if self.core.borrow().bar().n == 0 {
+                self.scene.borrow_mut().insert(0, ask.clone());
+                return;
+            }
+            if let Some(review) = self.review.borrow().as_ref() {
+                review.freeze(which == "accept", at.parse().unwrap_or(0.5));
+            }
+            return;
+        }
+        if ask == "host:gone" {
+            self.host_gone();
+            return;
+        }
         if ask == "pages" {
             self.show_pages(true);
             let weak = Rc::downgrade(self);

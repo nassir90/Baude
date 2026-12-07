@@ -10,6 +10,9 @@ What the pages are asked (--scene):
   run:NAME         a task's latest run opened (its page)
   bind:VARIABLE    the Bind dialog of the open task's variable
   dialog:KIND      a task dialog: change, inputs, trigger, run, delete
+  hold:accept:F    the review bar's Accept (or reject) held, stopped at F of its fill
+  host:gone        the Memory page's host put out of reach (deactivated, read again), then back
+  open-started:N   the open run's Nth Started row clicked: the chat it started opened
 """
 import os
 import sys
@@ -71,6 +74,14 @@ def docs_menu(host):
     accept_docs(host, sid, P.DOC_PAGES)
     memory(host, sid, P.MEMORY_SEEN, P.MEMORY_SEEN)
     return {"session": sid, "scene": ["crumb-menu:0"]}
+
+
+def memory_hold(host):
+    return dict(memory_changes(host), scene=["hold:accept:0.5"])
+
+
+def memory_offline(host):
+    return dict(memory_shown(host), scene=["host:gone"])
 
 
 def memory_empty(host):
@@ -147,6 +158,8 @@ SCENES = [
     Scene("memory-docs", "memory", docs, python="55v5-network-bot-docs"),
     Scene("memory-docs-menu", "memory", docs_menu, python="55v6-network-bot-docs-menu"),
     Scene("memory-empty", "memory", memory_empty, python="55v7-network-bot-memory-empty"),
+    Scene("memory-hold", "memory", memory_hold, python="55v8-network-bot-memory-hold"),
+    Scene("memory-offline", "memory", memory_offline, python="55v9-network-bot-memory-offline"),
     Scene("tasks-empty", "tasks", tasks_scene(), python="57l-tasks-empty"),
     Scene("tasks-variables-list", "tasks", tasks_scene(VARIABLES), python="57f-task-variables-list"),
     Scene("tasks-variables", "tasks", tasks_scene(VARIABLES, ["task:Translate notes"]), python="57g-task-variables"),
@@ -172,4 +185,9 @@ SCENES = [
     Scene("tasks-delete", "tasks", tasks_scene(P.TASK_PAGE, ["task:Deploy site", "dialog:delete"]),
           python="57r-task-delete"),
     Scene("tasks-inline", "tasks", inline_runs, python="57e-tasks-inline"),
+    Scene("tasks-started", "tasks", tasks_scene({"name": "Deploy site", "runtime": "python"}, ["run:Deploy site"],
+                                                P.TASK_AGENTS), python="57a-task-started-chats", settle=4),
+    Scene("tasks-started-open", "tasks", tasks_scene({"name": "Deploy site", "runtime": "python"},
+                                                     ["run:Deploy site", "open-started:0"], P.TASK_AGENTS),
+          python="57a2-task-started-open", settle=4),
 ]

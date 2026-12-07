@@ -276,7 +276,7 @@ impl PanelPage for View {
             .scene
             .iter()
             .filter(|a| {
-                ["task:", "run:", "bind:", "dialog:"]
+                ["task:", "run:", "bind:", "dialog:", "open-started:"]
                     .iter()
                     .any(|p| a.starts_with(p))
             })
@@ -406,6 +406,29 @@ impl Inner {
         let Some(ask) = self.scene.borrow().first().cloned() else {
             return;
         };
+        if let Some(n) = ask.strip_prefix("open-started:") {
+            // (the run's Nth Started row clicked, once it lists the chats it started: that chat opened)
+            let run = self.view.borrow().run.clone();
+            let host = self.view.borrow().target().map(|t| t.0.clone());
+            let listed: Vec<String> = run
+                .and_then(|r| r.chats)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|c| self.chat_name(c).is_some())
+                .collect();
+            if let (Some(id), Some(host), Some(shell)) = (
+                listed.get(n.parse::<usize>().unwrap_or(0)).cloned(),
+                host,
+                self.shell(),
+            ) {
+                self.scene.borrow_mut().remove(0);
+                let shell = shell.clone();
+                glib::timeout_add_local_once(Duration::from_millis(800), move || {
+                    shell.open(client_core::state::HostItem { host, id });
+                });
+            }
+            return;
+        }
         let (ok, asks) = {
             let mut v = self.view.borrow_mut();
             if let Some(name) = ask.strip_prefix("task:") {

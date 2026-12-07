@@ -219,7 +219,7 @@ pub fn render(
                 .scene
                 .iter()
                 .filter(|a| {
-                    ["task:", "run:", "bind:", "dialog:"]
+                    ["task:", "run:", "bind:", "dialog:", "open-started:"]
                         .iter()
                         .any(|p| a.starts_with(p))
                 })
@@ -293,6 +293,27 @@ fn act_scene(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     else {
         return;
     };
+    if let Some(n) = ask.strip_prefix("open-started:") {
+        // (the run's Nth Started row clicked, once it lists the chats it started: that chat opened)
+        let listed: Vec<String> = shell
+            .side
+            .tasks
+            .view
+            .run
+            .clone()
+            .and_then(|r| r.chats)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| chat_of(shell, c).is_some())
+            .collect();
+        let host = shell.side.tasks.view.target().map(|t| t.0.clone());
+        if let (Some(id), Some(host)) = (listed.get(n.parse::<usize>().unwrap_or(0)).cloned(), host)
+        {
+            shell.side.tasks.scene.as_mut().unwrap().remove(0);
+            shell.open_chat(HostItem { host, id }, window, cx);
+        }
+        return;
+    }
     let v = &mut shell.side.tasks.view;
     let (ok, asks) = if let Some(name) = ask.strip_prefix("task:") {
         match v

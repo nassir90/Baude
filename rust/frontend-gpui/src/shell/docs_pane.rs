@@ -196,7 +196,13 @@ impl DocsPane {
     pub fn set_scene(&mut self, asks: &[String]) {
         self.scene = asks
             .iter()
-            .filter(|a| *a == "pages" || a.starts_with("pick:") || a.starts_with("crumb-menu:"))
+            .filter(|a| {
+                *a == "pages"
+                    || *a == "host:gone"
+                    || ["pick:", "crumb-menu:", "hold:"]
+                        .iter()
+                        .any(|p| a.starts_with(p))
+            })
             .cloned()
             .collect();
     }
@@ -276,7 +282,17 @@ impl DocsPane {
         self.arm(cx);
         if self.core.listed() && self.core.sensitive && !self.scene.is_empty() {
             let ask = self.scene.remove(0);
-            if ask == "pages" {
+            if let Some(rest) = ask.strip_prefix("hold:") {
+                // (hold:accept:0.5: Accept held halfway, once there are changes to decide)
+                if self.core.bar().n == 0 {
+                    self.scene.insert(0, ask);
+                } else {
+                    let (which, at) = rest.split_once(':').unwrap_or((rest, "0.5"));
+                    self.hold = Some((which == "accept", Hold::frozen(at.parse().unwrap_or(0.5))));
+                }
+            } else if ask == "host:gone" {
+                self.host_gone(cx);
+            } else if ask == "pages" {
                 self.show_pages(true, cx);
                 self.after(cx);
             } else if let Some(page) = ask.strip_prefix("pick:") {
@@ -293,6 +309,26 @@ impl DocsPane {
             }
         }
         cx.notify();
+    }
+
+    /// Its host put out of reach (the scenes' host:gone): deactivated through the network, so its link and client go,
+    /// and read again, which fails; the page kept as it was last read, greyed under the line saying so. Activated
+    /// again a moment later, so the sandbox's hosts file is left as it was (nothing re-reads it here till asked).
+    fn host_gone(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.core.target().map(|t| t.host.clone()) else {
+            return;
+        };
+        self.network.deactivate(&host, true);
+        self.core.set_alive(false);
+        self.refresh(cx);
+        let network = self.network.clone();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            network.deactivate(&host, false);
+        })
+        .detach();
     }
 
     fn arm(&mut self, cx: &mut Context<Self>) {

@@ -96,7 +96,7 @@ fn line_end_at(label: &gtk::Label, y: f64) -> usize {
     let mut it = layout.iter();
     loop {
         let (_, y1) = it.line_yrange();
-        let line = it.line_readonly();
+        let Some(line) = it.line_readonly() else { return chars(&text) };
         let end = ((line.start_index() + line.length()).max(0) as usize).min(text.len());
         if py < y1 || !it.next_line() {
             return chars(&text[..end]);
@@ -117,7 +117,7 @@ fn passage_rects(label: &gtk::Label, start: usize, end: usize, target: &gtk::Wid
     let mut rects = Vec::new();
     let mut it = layout.iter();
     loop {
-        let line = it.line_readonly();
+        let Some(line) = it.line_readonly() else { return rects };
         let (a, b) = (line.start_index(), line.start_index() + line.length());
         if a < eb && b > sb {
             let (s, e) = (sb.max(a), eb.min(b));
@@ -763,5 +763,5 @@ impl ChatSelection {
 
 /// The accent colour (a selection's shading: 0.3 of it).
 fn adw_accent() -> gdk::RGBA {
-    adw::StyleManager::default().accent_color_rgba()
+    libadwaita::StyleManager::default().accent_color_rgba()
 }

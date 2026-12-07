@@ -562,6 +562,7 @@ impl DocsPane {
         kind: LineKind,
         spans: &[(Range<usize>, Look)],
         (struck, green, current): (bool, bool, bool),
+        caret_line: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -574,10 +575,11 @@ impl DocsPane {
         // (markup off the caret's line, and what's never shown, left out; the rest styled)
         let mut shown = String::new();
         let mut map = Vec::with_capacity(text.len() + 1);
+        let caret = caret_line;
         let hide = |at: usize| {
-            spans
-                .iter()
-                .any(|(r, l)| r.contains(&at) && matches!(l, Look::Markup | Look::Hidden))
+            spans.iter().any(|(r, l)| {
+                r.contains(&at) && (matches!(l, Look::Hidden) || matches!(l, Look::Markup) && !caret)
+            })
         };
         for (i, ch) in text.char_indices() {
             map.push((i, shown.len()));
@@ -650,6 +652,10 @@ impl DocsPane {
                     color: Some(grey),
                     ..Default::default()
                 },
+                Look::Markup if caret_line => HighlightStyle {
+                    color: Some(grey),
+                    ..Default::default()
+                },
                 Look::Markup | Look::Hidden => continue,
             };
             highlights.push((r, style));
@@ -674,8 +680,6 @@ impl DocsPane {
                 },
             ));
         }
-        highlights.sort_by_key(|(r, _)| r.start);
-        let highlights = merge_highlights(highlights);
         let (mut size, mut weight, mut top, mut ink) = (body, FontWeight::NORMAL, 3., fg);
         if let LineKind::Heading(n) = kind {
             let (scale, w, above, _) = HEADINGS[n as usize - 1];
@@ -683,7 +687,24 @@ impl DocsPane {
             weight = w;
             top = above * body / 11.;
             ink = fg.opacity(HEADING_INK[n as usize - 1]);
+            // (the heading's weight under the rest: its markup grey, at the text's weight)
+            let past = map
+                .iter()
+                .find(|(i, _)| *i >= spans.first().filter(|(_, l)| *l == Look::Markup).map_or(0, |(r, _)| r.end))
+                .map_or(0, |(_, s)| *s);
+            highlights.insert(
+                0,
+                (
+                    past..shown.len(),
+                    HighlightStyle {
+                        font_weight: Some(w),
+                        ..Default::default()
+                    },
+                ),
+            );
         }
+        highlights.sort_by_key(|(r, _)| r.start);
+        let highlights = merge_highlights(highlights);
         let styled = StyledText::new(SharedString::from(shown.clone())).with_highlights(highlights);
         let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
         let link_to: Vec<LinkTo> = links.into_iter().map(|(_, t)| t).collect();
@@ -764,6 +785,8 @@ impl DocsPane {
         };
         let looks = page::line_looks(&kept_text, &written);
         let editing = self.editing.as_ref().map(|e| (e.line, e.input.clone()));
+        // (the caret's line, its markup shown: the one written in, else the first, where the caret starts)
+        let caret_at = editing.as_ref().map_or(0, |(l, _)| *l);
         let rows = self.rows();
         let mut lines = Vec::new();
         let mut after_heading: Option<f32> = None;
@@ -804,6 +827,7 @@ impl DocsPane {
                             look.kind,
                             &look.spans,
                             (struck, false, current),
+                            line == caret_at,
                             cx,
                         );
                         let len = self.lines[line].len();
@@ -829,7 +853,7 @@ impl DocsPane {
                     kind,
                     spans,
                 } => (
-                    self.render_line(i, &text, kind, &spans, (false, true, current), cx),
+                    self.render_line(i, &text, kind, &spans, (false, true, current), false, cx),
                     kind,
                 ),
             };
@@ -1013,10 +1037,8 @@ impl DocsPane {
 
 /// A diff colour as Record draws a change: the light theme's, at alpha.
 fn diff_bg(kind: &str, alpha: f32) -> Hsla {
-    let hex = baude_theme::css_template(&format!("{{diff.{kind}}}")).unwrap_or_default();
-    let hex = hex.trim().trim_start_matches('#');
-    let n = u32::from_str_radix(hex, 16).unwrap_or(0x808080);
-    let mut c: Hsla = rgba((n << 8) | 0xff).into();
+    let ([r, g, b], _) = diff_token(kind, None);
+    let mut c: Hsla = rgba(u32::from_be_bytes([r, g, b, 0xff])).into();
     c.a = alpha;
     c
 }
@@ -1419,4 +1441,21 @@ impl Render for DocsPane {
                     .child(inside),
             )
     }
+}
+
+/// A diff colour from the tokens (diff.added, diff.removed, …: the light theme's, as Record draws a change) and the
+/// alpha a token gives (diff.added-text-alpha), if it names one.
+pub fn diff_token(kind: &str, alpha: Option<&str>) -> ([u8; 3], f32) {
+    thread_local!(static TOKENS: Option<baude_theme::Theme> =
+        baude_theme::Theme::from_files("Default", None, None).ok());
+    TOKENS.with(|t| {
+        let t = t.as_ref();
+        let [r, g, b, _] = t
+            .and_then(|t| t.color(baude_theme::Mode::Light, &format!("diff.{kind}")))
+            .map_or([128, 128, 128, 255], |c| c.0);
+        let a = alpha
+            .and_then(|path| t?.number(baude_theme::Mode::Light, path))
+            .unwrap_or(1.);
+        ([r, g, b], a)
+    })
 }

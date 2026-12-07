@@ -57,16 +57,11 @@ pub struct DocsPane {
 }
 
 fn mark_attrs(kind: &str) -> pango::AttrList {
-    let hex = baude_theme::css_template(&format!("{{diff.{kind}}}")).unwrap_or_default();
-    let rgba = gdk::RGBA::parse(hex.trim()).unwrap_or(gdk::RGBA::new(0.5, 0.5, 0.5, 1.));
+    let ([r, g, b], a) = crate::page_editor::diff_token(kind, Some("diff.mark-alpha"));
     let attrs = pango::AttrList::new();
-    let c = |v: f32| (v * 65535.) as u16;
-    attrs.insert(pango::AttrColor::new_background(
-        c(rgba.red()),
-        c(rgba.green()),
-        c(rgba.blue()),
-    ));
-    attrs.insert(pango::AttrInt::new_background_alpha((0.28 * 65535.) as u16));
+    let c = |v: u8| v as u16 * 257;
+    attrs.insert(pango::AttrColor::new_background(c(r), c(g), c(b)));
+    attrs.insert(pango::AttrInt::new_background_alpha((a * 65535.) as u16));
     if kind == "removed" {
         attrs.insert(pango::AttrInt::new_strikethrough(true));
     }

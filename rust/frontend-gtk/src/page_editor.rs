@@ -144,14 +144,8 @@ fn css() {
 
 /// A diff colour as Record draws a change (diaryeditor.diff_bg): the light theme's, at its text alpha.
 fn diff_bg(kind: &str) -> gdk::RGBA {
-    let hex = baude_theme::css_template(&format!("{{diff.{kind}}}")).unwrap_or_default();
-    let alpha = baude_theme::css_template(&format!("{{diff.{kind}-text-alpha}}"))
-        .ok()
-        .and_then(|a| a.parse::<f32>().ok())
-        .unwrap_or(0.2);
-    let mut color = gdk::RGBA::parse(hex.trim()).unwrap_or(gdk::RGBA::new(0.5, 0.5, 0.5, 1.));
-    color.set_alpha(alpha);
-    color
+    let ([r, g, b], a) = diff_token(kind, Some(&format!("diff.{kind}-text-alpha")));
+    gdk::RGBA::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., a)
 }
 
 impl PageEditor {
@@ -264,7 +258,9 @@ impl PageEditor {
             let t = tag(&format!("item{level}"));
             let base = MARGIN + LIST_PAD + INDENT * level;
             t.set_left_margin(base + MARKER_COL + 6);
-            t.set_indent(-(MARKER_COL + 6));
+            add(t);
+            let t = tag(&format!("inum{level}"));
+            t.set_left_margin(base);
             add(t);
         }
         let clamp = adw::ClampScrollable::builder()
@@ -556,16 +552,19 @@ impl PageEditor {
                     whole(&format!("h{level}"));
                     below = Some(format!("after-h{level}"));
                 }
-                LineKind::Item { level, bullet } => {
+                LineKind::Item { level, bullet } if bullet => {
                     whole(&format!("item{level}"));
-                    if bullet {
-                        let at = line.len() - line.trim_start().len();
-                        marks.push((
-                            line_start + line[..at].chars().count() as i32,
-                            if level % 2 == 1 { "hollow" } else { "bullet" },
-                        ));
-                    }
+                    // (its marker and the space after it unseen; the bullet drawn just before its text)
+                    let lead = line.trim_start();
+                    let past = lead.get(1..).unwrap_or("");
+                    let at = line.len() - past.trim_start().len();
+                    tag_chars("hidden", line, 0, at, line_start);
+                    marks.push((
+                        line_start + line[..at].chars().count() as i32,
+                        if level % 2 == 1 { "hollow" } else { "bullet" },
+                    ));
                 }
+                LineKind::Item { level, .. } => whole(&format!("inum{level}")),
                 LineKind::ItemMore => whole("item0"),
                 LineKind::Quote => whole("quote"),
                 LineKind::Code { .. } => whole("pre"),
@@ -577,13 +576,6 @@ impl PageEditor {
                     Look::Markup if matches!(look.kind, LineKind::Rule) && !here => "drawn",
                     Look::Markup if here => "mark",
                     Look::Markup => "hidden",
-                    Look::Hidden
-                        if matches!(look.kind, LineKind::Item { bullet: true, .. })
-                            && line[range.clone()].trim().len() == 1
-                            && "-*+".contains(line[range.clone()].trim()) =>
-                    {
-                        "drawn"
-                    }
                     Look::Hidden => "hidden",
                     Look::Bold => "bold",
                     Look::Italic => "italic",
@@ -622,4 +614,21 @@ impl PageEditor {
         }
         self.view.queue_draw();
     }
+}
+
+/// A diff colour from the tokens (diff.added, diff.removed, …: the light theme's, as Record draws a change) and the
+/// alpha a token gives (diff.added-text-alpha), if it names one.
+pub fn diff_token(kind: &str, alpha: Option<&str>) -> ([u8; 3], f32) {
+    thread_local!(static TOKENS: Option<baude_theme::Theme> =
+        baude_theme::Theme::from_files("Default", None, None).ok());
+    TOKENS.with(|t| {
+        let t = t.as_ref();
+        let [r, g, b, _] = t
+            .and_then(|t| t.color(baude_theme::Mode::Light, &format!("diff.{kind}")))
+            .map_or([128, 128, 128, 255], |c| c.0);
+        let a = alpha
+            .and_then(|path| t?.number(baude_theme::Mode::Light, path))
+            .unwrap_or(1.);
+        ([r, g, b], a)
+    })
 }

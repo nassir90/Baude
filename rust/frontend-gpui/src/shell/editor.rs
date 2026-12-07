@@ -22,8 +22,8 @@ pub enum EditorEvent {
     Typed,
     /// The caret moved (the / and @ lists follow it).
     Moved,
-    /// A key the owner takes first (the lists' ↑↓ Tab Enter Esc, Ctrl/⌘+Enter); handled: it said so.
-    Key(gpui::Keystroke),
+    /// Text typed at a character offset, told before it goes in (a / or @ opening its list).
+    Inserted(String, usize),
     /// Pasted content that isn't text (an image): its bytes and type.
     PastedImage(Vec<u8>, String),
 }
@@ -106,6 +106,9 @@ pub struct Editor {
     paras: Vec<Para>,
     bounds: Option<Bounds<Pixels>>,
     selecting: bool,
+    caret_was: Option<usize>,
+    /// What * ` / just formatted (chars): Left or Right leaves its marks.
+    wrapped: Option<(usize, usize)>,
     undo: Vec<(String, Range<usize>)>,
     redo: Vec<(String, Range<usize>)>,
     pub look: Look,
@@ -139,6 +142,8 @@ impl Editor {
             paras: Vec::new(),
             bounds: None,
             selecting: false,
+            caret_was: None,
+            wrapped: None,
             undo: Vec::new(),
             redo: Vec::new(),
             look: Look::default(),
@@ -240,7 +245,12 @@ impl Editor {
             self.reversed = at < anchor;
             self.selected = at.min(anchor)..at.max(anchor);
         } else {
-            self.selected = at..at;
+            // (a quote's hidden "> ": the caret never in it)
+            let caret = text::char_at(&self.content, at);
+            let to = text::quote_caret(&self.content, caret, self.caret_was)
+                .map_or(at, |c| text::byte_at(&self.content, c));
+            self.caret_was = Some(text::char_at(&self.content, to));
+            self.selected = to..to;
             self.reversed = false;
         }
         cx.emit(EditorEvent::Moved);
@@ -320,6 +330,19 @@ impl Editor {
         let at = self.caret_byte();
         let select = m.shift;
         let word = if cfg!(target_os = "macos") { m.alt } else { m.control };
+        // (just formatted, and Left or Right: outside its marks)
+        if let Some((wa, wb)) = self.wrapped.take()
+            && matches!(key, "left" | "right")
+            && !select
+        {
+            let (a, b) = self.selection();
+            if (a.min(b), a.max(b)) == (wa, wb) {
+                let to = text::leave_wrapped(&self.content, wa, wb, key == "right");
+                self.select_chars(to, to);
+                cx.notify();
+                return true;
+            }
+        }
         match key {
             "left" => {
                 let to = if !select && !self.selected.is_empty() {
@@ -438,6 +461,7 @@ impl Editor {
                     let (a, b) = self.selection();
                     if let Some(change) = text::wrap_selection(&self.content, a.min(b), a.max(b), ch) {
                         self.apply(&change, cx);
+                        self.wrapped = change.select.map(|(x, y)| (x.min(y), x.max(y)));
                         return true;
                     }
                 }
@@ -711,6 +735,7 @@ impl EntityInputHandler for Editor {
             .map(|r| self.range_from_utf16(r))
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
+        cx.emit(EditorEvent::Inserted(new.to_owned(), text::char_at(&self.content, range.start)));
         self.replace(range, new, cx);
     }
 
@@ -763,7 +788,6 @@ impl Render for Editor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                cx.emit(EditorEvent::Key(event.keystroke.clone()));
                 if this.key_down(event, window, cx) {
                     cx.stop_propagation();
                 }

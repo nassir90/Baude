@@ -30,6 +30,8 @@ use client_core::copy::say;
 
 mod chat_chrome;
 mod composer;
+mod composer_view;
+mod editor;
 mod presents;
 mod scene;
 mod skin;
@@ -51,6 +53,7 @@ enum Panel {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
     Model,
+    Provider,
     Effort,
     Mode,
     Host,
@@ -212,8 +215,7 @@ struct Shell {
     failure: Option<String>,
     pending: bool,
     draft_options: ChatOptions,
-    drafts: BTreeMap<HostItem, SharedString>,
-    composer: Entity<InputState>,
+    composer: composer::Composer,
     search: Entity<InputState>,
     model_search: Entity<InputState>,
     package: Theme,
@@ -236,20 +238,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let composer = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10));
+        let composer = composer::Composer::new(window, cx);
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(client_core::copy::say("sidebar.search", &[]))
         });
         let model_search =
             cx.new(|cx| InputState::new(window, cx).placeholder(say("model_picker.search", &[])));
-        // Enter is a new line; Ctrl+Enter (⌘Enter) sends, as composer.send says
-        cx.subscribe_in(&composer, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { secondary: true }) {
-                this.send(window, cx);
-            }
-            cx.notify();
-        })
-        .detach();
         cx.subscribe_in(&search, window, |this, input, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 this.view.sidebar_query = input.read(cx).value().to_string();
@@ -329,7 +323,6 @@ impl Shell {
             failure: None,
             pending: false,
             draft_options: ChatOptions::default(),
-            drafts: BTreeMap::new(),
             composer,
             search,
             model_search,
@@ -551,8 +544,10 @@ impl Shell {
         {
             self.start_draft = false;
             self.new_host = Some(local);
-            self.start(self.cwd.clone(), None, cx);
+            self.start(self.cwd.clone(), String::new(), Vec::new(), cx);
         }
+        self.refresh_box(cx);
+        self.refresh_composer(cx);
         self.chrome_refresh(cx);
         self.maybe_ready(cx);
         cx.notify();
@@ -683,7 +678,11 @@ impl Shell {
             .runtime
             .spawn(async move { client.attach_chat(&id, false).await });
         cx.spawn(async move |weak, cx| {
-            if let Ok(Err(error)) = task.await {
+            match task.await {
+                Ok(Ok(())) => {
+                    let _ = weak.update(cx, |this, cx| this.ask_chat(chat, cx));
+                }
+                Ok(Err(error)) => {
                 let _ = weak.update(cx, |this, cx| {
                     // (said in the chat's banner too: #759)
                     this.chrome.watch.attach_failed(&error.to_string());
@@ -691,6 +690,8 @@ impl Shell {
                     this.attached = None;
                     cx.notify();
                 });
+                }
+                Err(_) => {}
             }
         })
         .detach();
@@ -738,13 +739,7 @@ impl Shell {
     fn open_chat(&mut self, chat: HostItem, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         if self.view.selected_chat.as_ref() != Some(&chat) {
-            let text = self.composer.read(cx).value();
-            if let Some(previous) = &self.view.selected_chat {
-                self.drafts.insert(previous.clone(), text);
-            }
-            let draft = self.drafts.get(&chat).cloned().unwrap_or_default();
-            self.composer
-                .update(cx, |input, cx| input.set_value(draft, window, cx));
+            self.save_draft(cx);
             self.chrome.watch.open(Some(chat.clone()));
             self.chrome.tabs.chat_swapped();
             self.view.open_chat(chat);
@@ -753,9 +748,22 @@ impl Shell {
             self.history = Rc::new(History::default());
             self.history_key = None;
             self.list.reset(0);
+            self.load_draft(cx);
             self.refresh(cx);
+            self.focus_box(window, cx);
         }
         cx.notify();
+    }
+
+    /// A chat just started here shown (its box the new chat's, moved to it).
+    fn show_chat(&mut self, chat: HostItem, cx: &mut Context<Self>) {
+        self.chrome.watch.open(Some(chat.clone()));
+        self.view.open_chat(chat);
+        self.history = Rc::new(History::default());
+        self.history_key = None;
+        self.list.reset(0);
+        self.load_draft(cx);
+        self.refresh(cx);
     }
 
     fn folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -770,117 +778,10 @@ impl Shell {
                 && let Some(path) = paths.first()
             {
                 let cwd = path.to_string_lossy().into_owned();
-                let _ = weak.update(cx, |this, cx| this.start(Some(cwd), None, cx));
+                let _ = weak.update(cx, |this, cx| this.start(Some(cwd), String::new(), Vec::new(), cx));
             }
         })
         .detach();
-    }
-
-    /// A new chat on the host picked beside New session, in cwd; prompt sent once it's there.
-    fn start(&mut self, cwd: Option<String>, prompt: Option<SharedString>, cx: &mut Context<Self>) {
-        if self.pending {
-            return;
-        }
-        let Some(host) = self.host_for_new() else {
-            return;
-        };
-        let Some(client) = self.network.client(&host) else {
-            return;
-        };
-        self.pending = true;
-        self.failure = None;
-        if let Some(cwd) = &cwd {
-            self.cwd = Some(cwd.clone());
-        }
-        let options = self.draft_options.clone();
-        let task = self
-            .runtime
-            .spawn(async move { client.start_chat(cwd.as_deref(), &options, "", None).await });
-        cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            let _ = weak.update(cx, |this, cx| {
-                this.pending = false;
-                match result {
-                    Ok(Ok(session)) => {
-                        let chat = HostItem {
-                            host,
-                            id: session.id,
-                        };
-                        this.view.open_chat(chat.clone());
-                        this.history = Rc::new(History::default());
-                        this.history_key = None;
-                        this.list.reset(0);
-                        this.refresh(cx);
-                        if let Some(prompt) = prompt {
-                            this.deliver(chat, prompt, cx);
-                        }
-                    }
-                    Ok(Err(error)) => this.failure = Some(error.to_string()),
-                    Err(error) => this.failure = Some(error.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
-    fn send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending {
-            return;
-        }
-        let text = self.composer.read(cx).value();
-        if text.trim().is_empty() {
-            return;
-        }
-        match self
-            .view
-            .selected_chat
-            .clone()
-            .filter(|chat| !chat.host.is_empty())
-        {
-            Some(chat) => self.deliver(chat, text, cx),
-            None => self.start(self.cwd.clone(), Some(text), cx),
-        }
-    }
-
-    /// text sent to chat; the composer emptied once it's taken (if it still holds that text), else the draft
-    /// kept for that chat dropped.
-    fn deliver(&mut self, chat: HostItem, text: SharedString, cx: &mut Context<Self>) {
-        let Some(client) = self.network.client(&chat.host) else {
-            return;
-        };
-        self.pending = true;
-        self.failure = None;
-        let sent = text.clone();
-        let id = chat.id.clone();
-        let task = self
-            .runtime
-            .spawn(async move { client.send_chat(&id, sent.trim()).await });
-        let window = self.window.clone();
-        cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            let _ = weak.update(cx, |this, cx| {
-                this.pending = false;
-                match result {
-                    Ok(Ok(())) => {
-                        if this.composer.read(cx).value() == text {
-                            let composer = this.composer.clone();
-                            let _ = window.update(cx, |_, window, cx| {
-                                composer.update(cx, |input, cx| input.set_value("", window, cx));
-                            });
-                        }
-                        this.drafts.remove(&chat);
-                    }
-                    Ok(Err(error)) => this.failure = Some(error.to_string()),
-                    Err(error) => this.failure = Some(error.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
     }
 
     fn setting(&mut self, setting: ChatSetting, cx: &mut Context<Self>) {

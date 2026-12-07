@@ -79,7 +79,7 @@ pub struct Watch {
 impl Watch {
     /// A watch of whose on the host at endpoint, frames asked for at size; lazy: not started if it'd be a blank page.
     /// tag is sent back with each Said so a stale watch's words can be told apart.
-    pub fn start<T: Clone + Send + 'static>(
+    pub fn start<T: Clone + Send + Sync + 'static>(
         runtime: &Handle,
         endpoint: Endpoint,
         whose: Whose,
@@ -112,7 +112,7 @@ impl Watch {
     }
 }
 
-async fn run<T: Clone>(
+async fn run<T: Clone + Send + Sync>(
     endpoint: Endpoint,
     whose: Whose,
     size: (u32, u32),

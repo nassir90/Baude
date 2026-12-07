@@ -64,6 +64,8 @@ shot() {  # scene theme mode [args for both apps]
     shift 3
     base="$out/$scene-$theme-$mode"
     local both=(--size "$size" --cwd "$proj" "$@")
+    # (a menu's popover is a surface of its own, not in a window's snapshot: the screen grabbed for it)
+    case "$scene" in menu*) export BAUDE_GRAB_SCREEN=1 ;; *) unset BAUDE_GRAB_SCREEN ;; esac
     [ "$mode" = dark ] && both+=(--dark)
     local rust=() python=()
     if [ "$theme" != default ]; then

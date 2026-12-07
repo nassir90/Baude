@@ -1503,6 +1503,22 @@ impl Shell {
                 return glib::ControlFlow::Continue;
             }
             let window = &shell.window;
+            if std::env::var_os("BAUDE_GRAB_SCREEN").is_some() {
+                // (a menu's popover is a surface of its own, not in the window's snapshot: the screen grabbed)
+                let size = format!("{}x{}", window.width(), window.height());
+                let grabbed = std::process::Command::new("python3")
+                    .args(["-c", "import sys; from PIL import ImageGrab; w, h = map(int, sys.argv[2].split('x')); ImageGrab.grab(bbox=(0, 0, w, h)).save(sys.argv[1])"])
+                    .arg(&path)
+                    .arg(size)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !grabbed {
+                    result.set(ExitCode::FAILURE);
+                }
+                window.close();
+                app.quit();
+                return glib::ControlFlow::Break;
+            }
             let shot = gtk::Snapshot::new();
             gtk::WidgetPaintable::new(Some(window)).snapshot(
                 &shot,

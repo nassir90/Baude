@@ -113,6 +113,11 @@ def shoot():
         return True
     if args.scroll is not None and ticks["n"] < 95:
         return True
+    if os.environ.get("BAUDE_GRAB_SCREEN"):  # (a menu's popover is a surface of its own: the screen grabbed)
+        from PIL import ImageGrab
+        ImageGrab.grab(bbox=(0, 0, width, height)).save(args.out)
+        win.get_application().quit()
+        return False
     paintable = Gtk.WidgetPaintable.new(win)
     snap = Gtk.Snapshot()
     paintable.snapshot(snap, win.get_width(), win.get_height())

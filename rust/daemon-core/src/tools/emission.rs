@@ -20,7 +20,7 @@ use crate::state::truthy;
 
 const NAME: &str = "emission";
 const WAIT_S: f64 = 130.0;
-const TOOLS: &str = include_str!("../../tools/emission.json");
+const TOOLS: &str = super::lists::EMISSION;
 const NOT_BATCHED: [&str; 2] = ["browser_batch", "javascript_tool"];
 const SAID: [&str; 6] = ["tabId", "title", "url", "loading", "selected", "acted"];
 const NAMING_TABS: [&str; 2] = ["tabs", "prompts"];
@@ -145,9 +145,9 @@ fn content(tool: &str, result: Value) -> Vec<Value> {
         return vec![json!({"type": "text", "text": py::dumps_unicode(&result)})];
     };
     if matches!(tool, "screenshot" | "zoom") && map.get("image").is_some_and(truthy) {
-        let image = map.remove("image").unwrap();
+        let image = map.shift_remove("image").unwrap();
         let mime = map
-            .remove("mime")
+            .shift_remove("mime")
             .map_or("image/jpeg".to_owned(), |m| py::py_str(&m));
         return vec![
             mcp::image(&image, &mime),
@@ -156,16 +156,16 @@ fn content(tool: &str, result: Value) -> Vec<Value> {
     }
     let mut text = None;
     if matches!(tool, "read_page" | "get_page_text") {
-        let page = map.remove("page").filter(truthy);
+        let page = map.shift_remove("page").filter(truthy);
         text = match page {
             Some(page) => Some(page),
-            None => map.remove("text"),
+            None => map.shift_remove("text"),
         };
     }
     if tool == "scroll" {
-        text = map.remove("in_view");
+        text = map.shift_remove("in_view");
     } else if map.contains_key("changed") {
-        text = map.remove("changed");
+        text = map.shift_remove("changed");
     }
     let mut out =
         vec![json!({"type": "text", "text": py::dumps_unicode(&Value::Object(map.clone()))})];
@@ -218,7 +218,7 @@ impl Browser {
             ));
         }
         let mut args = args.as_object().cloned().unwrap_or_default();
-        let host = args.remove("host");
+        let host = args.shift_remove("host");
         let place = self.mesh.where_(host.as_ref().and_then(Value::as_str))?;
         let key = place.key();
         let mine = self.tabs.lock().unwrap().get(&key).cloned();
@@ -253,7 +253,7 @@ impl Browser {
         };
         if gone {
             self.tabs.lock().unwrap().remove(&key);
-            args.remove("tabId");
+            args.shift_remove("tabId");
             got = Some(ask(&args)?);
         }
         let got = got.unwrap();
@@ -307,7 +307,7 @@ impl Browser {
             .collect();
         for k in SAID {
             if map.get(k).is_some_and(|v| said.get(k) == Some(v)) {
-                map.remove(k);
+                map.shift_remove(k);
             }
         }
         said.extend(now);

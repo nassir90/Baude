@@ -51,6 +51,8 @@ pub(crate) struct From {
 }
 
 pub(crate) struct Channel {
+    /// Answers made here, read before what comes: a request the schema doesn't have, refused as it went.
+    inbox: Mutex<std::collections::VecDeque<Value>>,
     reader: Mutex<BufReader<UnixStream>>,
     writer: Mutex<UnixStream>,
     stream: UnixStream,
@@ -81,6 +83,7 @@ pub(crate) fn said(reply: &Value) -> String {
 impl Channel {
     fn over(stream: UnixStream) -> std::io::Result<Self> {
         Ok(Channel {
+            inbox: Mutex::default(),
             reader: Mutex::new(BufReader::new(stream.try_clone()?)),
             writer: Mutex::new(stream.try_clone()?),
             stream,
@@ -99,7 +102,21 @@ impl Channel {
 
     /// false once the other end's gone. Fields given as null that can't be are left out.
     pub fn send(&self, msg: &Value) -> bool {
-        let line = py::encode(&unnulled(msg.clone())) + "\n";
+        let msg = unnulled(msg.clone());
+        if let Some(bad) = baude_wire::unnull::check(&msg) {
+            // (one of this end's own requests the schema hasn't: answered here, as if the other end had)
+            let op = msg["op"].as_str().unwrap_or_default();
+            if msg.get("req").is_some_and(|r| !r.is_null())
+                && (baude_wire::unnull::is_request(op) || !msg["op"].is_string() || !known(op))
+            {
+                self.inbox.lock().unwrap().push_back(
+                    json!({"op": "error", "req": msg["req"], "error": "invalid data type",
+                    "code": "invalid_data_type", "detail": bad}),
+                );
+                return !self.closed.load(Ordering::SeqCst);
+            }
+        }
+        let line = py::encode(&msg) + "\n";
         let mut writer = self.writer.lock().unwrap();
         if self.closed.load(Ordering::SeqCst) {
             return false;
@@ -117,6 +134,9 @@ impl Channel {
 
     /// The next message, or None at the end (closed, timed out, or a line that isn't one).
     pub fn read(&self) -> Option<Value> {
+        if let Some(msg) = self.inbox.lock().unwrap().pop_front() {
+            return Some(msg);
+        }
         let mut reader = self.reader.lock().unwrap();
         loop {
             let mut line = Vec::new();
@@ -174,6 +194,11 @@ impl Drop for Channel {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// Is op one of the schema's (any message's)?
+fn known(op: &str) -> bool {
+    baude_wire::unnull::check(&json!({"op": op})).is_none_or(|bad| !bad.starts_with("no op "))
 }
 
 fn socket_path(path: &Option<PathBuf>) -> PathBuf {

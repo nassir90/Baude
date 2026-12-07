@@ -11,6 +11,14 @@ pub(crate) mod mcp;
 pub(crate) mod mesh;
 pub(crate) mod multiplex;
 
+/// Each server's tools/list, as Python's servers list them (tools/*.json, written by tools/generate.py).
+pub(crate) mod lists {
+    pub(crate) const CHAT: &str = include_str!("../../tools/chat.json");
+    pub(crate) const MESH: &str = include_str!("../../tools/mesh.json");
+    pub(crate) const EMISSION: &str = include_str!("../../tools/emission.json");
+    pub(crate) const MULTIPLEX: &str = include_str!("../../tools/multiplex.json");
+}
+
 use std::path::PathBuf;
 
 use serde_json::Value;

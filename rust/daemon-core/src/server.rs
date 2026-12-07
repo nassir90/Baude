@@ -841,6 +841,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         last_info: Value::Null,
     }));
     let (mut listener, mut inode) = bind(&options.socket)?;
+    crate::agenttools::set_socket(&options.socket);
     let socket_dir = options
         .socket
         .parent()

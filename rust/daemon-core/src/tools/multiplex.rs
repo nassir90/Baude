@@ -19,7 +19,7 @@ use crate::state::truthy;
 
 const NAME: &str = "multiplex";
 const WAIT_S: f64 = 160.0;
-const TOOLS: &str = include_str!("../../tools/multiplex.json");
+const TOOLS: &str = super::lists::MULTIPLEX;
 
 fn op_of(tool: &str) -> Option<&'static str> {
     Some(match tool {
@@ -37,7 +37,9 @@ fn op_of(tool: &str) -> Option<&'static str> {
 /// An MCP tool result's content: its screen as text of its own, the rest as JSON.
 fn content(result: Value) -> Vec<Value> {
     let mut result = result;
-    let screen = result.as_object_mut().and_then(|m| m.remove("screen"));
+    let screen = result
+        .as_object_mut()
+        .and_then(|m| m.shift_remove("screen"));
     let mut out = vec![
         json!({"type": "text", "text": py::write(&result, py::Style { indent: Some(1), ..Default::default() })}),
     ];

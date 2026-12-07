@@ -37,7 +37,7 @@ const SEARCH_LIMIT: i64 = 20;
 const SEARCH_MAX: i64 = 200;
 pub(crate) const IMAGES: &str = "_images";
 const OWN_FIELDS: [&str; 5] = ["op", "req", "as", "as_meta", "as_agent"];
-const TOOLS: &str = include_str!("../../tools/mesh.json");
+const TOOLS: &str = super::lists::MESH;
 const TASK_DOCS: &str = include_str!("../../../../site/docs/tasks.md");
 const RUN_HEAD: &str = "## The run: `baudetask`";
 
@@ -448,7 +448,7 @@ impl Mesh {
             }));
         }
         let mut out = got;
-        out.as_object_mut().unwrap().remove("req");
+        out.as_object_mut().unwrap().shift_remove("req");
         Ok(out)
     }
 
@@ -1812,7 +1812,7 @@ fn subscriptions_of(info: &Value, got: &Value) -> R<Value> {
 /// A tool's answer as MCP content: its JSON (indent 1, as Python writes it), or its text, then its pictures.
 pub(crate) fn content(got: Value) -> Value {
     let mut got = got;
-    let images = got.as_object_mut().and_then(|m| m.remove(IMAGES));
+    let images = got.as_object_mut().and_then(|m| m.shift_remove(IMAGES));
     let text = match &got {
         Value::String(s) => s.clone(),
         other => py::dumps_indented(other),

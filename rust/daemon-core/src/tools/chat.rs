@@ -18,7 +18,7 @@ use crate::state::{expand, text, truthy};
 const NAME: &str = "chat";
 const WAIT_MAX_S: i64 = 600;
 const PICTURE_MAX: usize = 20_000_000;
-const TOOLS: &str = include_str!("../../tools/chat.json");
+const TOOLS: &str = super::lists::CHAT;
 const SHARED: &str = "shared";
 
 type R<T> = Result<T, Error>;

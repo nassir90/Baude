@@ -2,6 +2,7 @@
 
 mod access;
 mod agent;
+mod agenttools;
 mod atomic;
 mod bot;
 mod deps;

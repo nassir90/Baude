@@ -1116,7 +1116,8 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
         server.dirty = true;
     }
     let resumed = session.transcript(&server.dir).is_some();
-    session.process = Some(Agent::spawn(session, resumed, server.agents.clone())?);
+    let tools = crate::agenttools::agent_tools(server, session);
+    session.process = Some(Agent::spawn(session, resumed, server.agents.clone(), tools)?);
     server
         .updated
         .insert(session.session_id().to_owned(), Instant::now());

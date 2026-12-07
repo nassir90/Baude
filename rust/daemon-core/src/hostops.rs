@@ -141,7 +141,7 @@ pub(crate) fn handle(
         && member
         && let Some(map) = msg.as_object_mut()
     {
-        map.remove("repo"); // (a member's git: the repository its folder's, not one named)
+        map.shift_remove("repo"); // (a member's git: the repository its folder's, not one named)
     }
     tokio::task::spawn_blocking(move || {
         let op = op.as_str();

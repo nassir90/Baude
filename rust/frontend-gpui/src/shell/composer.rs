@@ -59,11 +59,8 @@ pub(super) struct Composer {
 
 impl Composer {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::new(cx);
-            editor.placeholder = say("composer.placeholder", &[]).into();
-            editor
-        });
+        // (no placeholder: Python's box has none)
+        let editor = cx.new(Editor::new);
         cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
             this.on_editor(event, window, cx);
         })

@@ -644,7 +644,7 @@ impl Composer {
     fn drop_button(self: &Rc<Self>, i: usize) -> gtk::Button {
         let close = gtk::Button::builder()
             .icon_name("window-close-symbolic")
-            .tooltip_text(say("attachments.remove", &[]))
+            .tooltip_text(say("common.remove", &[]))
             .css_classes(["flat", "circular", "attach-remove"])
             .build();
         let weak = Rc::downgrade(self);

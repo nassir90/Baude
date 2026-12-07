@@ -65,7 +65,7 @@ impl Shell {
                     let close = Button::new(("attach-remove", i))
                         .ghost()
                         .xsmall()
-                        .tooltip(say("attachments.remove", &[]))
+                        .tooltip(say("common.remove", &[]))
                         .child(tinted("adwaita/window-close-symbolic.svg", theme.foreground))
                         .on_click(cx.listener(move |this, _, _, cx| this.drop_attachment(i, cx)));
                     match composer::thumbnail(att) {

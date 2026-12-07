@@ -218,8 +218,8 @@ pub struct Space {
     pub busy: bool,
 }
 
-/// (chats first with nothing typed, faint, another host's, then the match's own rank).
-type Key = (u8, bool, bool, (u8, u8, u8, u8, usize, i64, usize));
+/// (faint, another host's, then the match's own rank).
+type Key = (bool, bool, (u8, u8, u8, u8, usize, i64, usize));
 
 impl Space {
     pub fn new(items: Vec<RefItem>, host: Option<String>, busy: bool) -> Self {
@@ -247,7 +247,7 @@ impl Space {
     }
 
     /// The items matching q, best first, at most limit, and how many matched (SearchSpace.search with MetaNames'
-    /// later): nothing typed, the latest touched first, chats before other names (P283); typed, every word must match
+    /// later): nothing typed, the latest touched first, chats and other names alike (P283); typed, every word must match
     /// and the worst decides, then all together, the whole name, the words in order, recency, the shorter name.
     pub fn search(&self, q: &str, limit: usize, now: f64) -> (Vec<&RefItem>, usize) {
         let q = q.trim().to_lowercase();
@@ -265,12 +265,7 @@ impl Space {
                 } else {
                     0
                 };
-                (
-                    u8::from(it.chat.is_none()),
-                    it.faint,
-                    later,
-                    (0, 0, 0, 0, step, when, chars(name)),
-                )
+                (it.faint, later, (0, 0, 0, 0, step, when, chars(name)))
             } else {
                 let Some(ranks) = words
                     .iter()
@@ -291,7 +286,7 @@ impl Space {
                     0,
                     chars(name),
                 );
-                (0, it.faint, later, rank)
+                (it.faint, later, rank)
             };
             ranked.push((key, surface, i));
         }
@@ -465,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_typed_lists_latest_first_chats_first() {
+    fn nothing_typed_lists_latest_first() {
         let now = 1_000_000.0;
         let space = Space::new(
             vec![
@@ -478,7 +473,7 @@ mod tests {
         );
         let (shown, n) = space.search("", 10, now);
         let names: Vec<&str> = shown.iter().map(|i| i.surface.as_str()).collect();
-        assert_eq!(names, ["A chat", "new.rs", "old.rs"]);
+        assert_eq!(names, ["new.rs", "A chat", "old.rs"]);
         assert_eq!(n, 3);
     }
 

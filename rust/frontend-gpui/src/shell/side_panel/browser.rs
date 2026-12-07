@@ -87,6 +87,9 @@ pub fn visible(shell: &mut Shell, on: bool, cx: &mut Context<Shell>) {
 
 type Fields = Vec<(&'static str, Entity<InputState>)>;
 
+/// A small flat icon button's width in the bar, its gap with it.
+const ICON_W: f32 = 26.;
+
 /// One Browser page: its Pane, drawn.
 pub struct BrowserPane {
     pane: Pane,
@@ -477,12 +480,22 @@ impl Render for BrowserPane {
         )
         .disabled(!drives)
         .on_click(cx.listener(|this, _, _, cx| this.act(Pane::reload, cx)));
-        // (a column: the field stretched across it, the bar's spare room, at least ADDRESS_PX)
+        // (the bar's spare room, at least ADDRESS_PX: the page's width, less the bar's buttons, each ICON_W, and its
+        // margins; flex alone leaves gpui-component's field as wide as its text)
+        let buttons = 4
+            + usize::from(self.pane.hosts.len() > 1)
+            + usize::from(!self.window_mode && has)
+            + usize::from(!self.window_mode);
+        let room = if self.window_mode {
+            None
+        } else {
+            let page_w = f32::from(self.picture.get().size.width);
+            (page_w > 0.).then(|| (page_w + 6. - 12. - buttons as f32 * ICON_W - 2.).max(core::ADDRESS_PX as f32))
+        };
         let address = div()
-            .flex()
-            .flex_col()
             .flex_1()
             .min_w(px(core::ADDRESS_PX as f32))
+            .when_some(room, |el, w| el.w(px(w)).flex_none())
             .child(Input::new(&self.address).small().disabled(!drives));
         let new = flat_icon("b-new", "adwaita/tab-new-symbolic.svg", say("browser.new_tab", &[]))
             .disabled(!drives)

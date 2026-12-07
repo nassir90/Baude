@@ -88,9 +88,16 @@ fn chat_events(blocks: &[client_core::history::ChatBlock]) -> Vec<core::reader::
             ChatBlock::User(t) => out.push(Event::You(t.clone())),
             ChatBlock::Reply(t) => out.push(Event::Reply(t.clone())),
             ChatBlock::Tool(call) => {
-                out.push(Event::Call { id: call.id.clone(), name: call.name.clone(), input: call.input.clone() });
+                out.push(Event::Call {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    input: call.input.clone(),
+                });
                 if let Some(o) = &call.output {
-                    out.push(Event::Result { id: call.id.clone(), text: o.clone() });
+                    out.push(Event::Result {
+                        id: call.id.clone(),
+                        text: o.clone(),
+                    });
                 }
             }
             ChatBlock::Thinking(_) => {}
@@ -132,7 +139,13 @@ pub fn window(shell: &mut Shell, cx: &mut Context<Shell>) {
         OPEN_KUBE.with(|f| {
             *f.borrow_mut() = Some(Box::new(move |r: core::resolve::Running, cx: &mut App| {
                 let _ = weak.update(cx, |this, _| {
-                    super::views::open_kubernetes(this, &r.context, Some(&r.namespace), Some(&r.kind), Some(&r.name));
+                    super::views::open_kubernetes(
+                        this,
+                        &r.context,
+                        Some(&r.namespace),
+                        Some(&r.kind),
+                        Some(&r.name),
+                    );
                 });
             }))
         });
@@ -299,7 +312,10 @@ pub fn set_signal(
     if let (Some(s), Some(chat)) = (&signal, &chat)
         && let Some(client) = shell.network.client(&chat.host)
     {
-        s.set_host(Some(core::live::Host { client, runtime: shell.runtime.handle().clone() }));
+        s.set_host(Some(core::live::Host {
+            client,
+            runtime: shell.runtime.handle().clone(),
+        }));
         with(|w| w.blocks_seen = usize::MAX);
     }
     let mut stopped = Vec::new();
@@ -985,14 +1001,30 @@ fn open_schema(shell: &mut Shell, surface: &str, at: Point<Pixels>, cx: &mut Con
         let s2 = signal.clone();
         let found = cx
             .background_executor()
-            .spawn(async move { target.and_then(|(t, c)| s2.locate_db(t.as_deref(), c.as_deref())) })
+            .spawn(
+                async move { target.and_then(|(t, c)| s2.locate_db(t.as_deref(), c.as_deref())) },
+            )
             .await;
         let _ = weak.update(cx, |this, cx| {
             let opened = found.is_some_and(|(t, c)| {
-                super::views::open_database(this, &t.container, &t.database, &t.schema, Some(&t.name), c.as_deref())
+                super::views::open_database(
+                    this,
+                    &t.container,
+                    &t.database,
+                    &t.schema,
+                    Some(&t.name),
+                    c.as_deref(),
+                )
             });
             if !opened {
-                with(|w| w.pop = Some(Pop { surface: name.clone(), lookup: false, at, explain: None }));
+                with(|w| {
+                    w.pop = Some(Pop {
+                        surface: name.clone(),
+                        lookup: false,
+                        at,
+                        explain: None,
+                    })
+                });
             }
             cx.notify();
         });
@@ -1157,24 +1189,30 @@ fn names_popover_of(
         );
     if let Some(context) = card.kube_context.clone() {
         head = head.child(
-            icon_btn("pop-kube", "links/k8s.svg", "Open this cluster in the Kubernetes view".into()).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    with(|w| w.pop = None);
-                    super::views::open_kubernetes(this, &context, None, None, None);
-                    cx.notify();
-                },
-            )),
+            icon_btn(
+                "pop-kube",
+                "links/k8s.svg",
+                "Open this cluster in the Kubernetes view".into(),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                with(|w| w.pop = None);
+                super::views::open_kubernetes(this, &context, None, None, None);
+                cx.notify();
+            })),
         );
     }
     if card.schema {
         let (name, at) = (surface.to_owned(), with(|w| w.pointer));
         head = head.child(
-            icon_btn("pop-db", "links/db.svg", "Show it in its database's schema diagram".into()).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    with(|w| w.pop = None);
-                    open_schema(this, &name, at, cx);
-                },
-            )),
+            icon_btn(
+                "pop-db",
+                "links/db.svg",
+                "Show it in its database's schema diagram".into(),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                with(|w| w.pop = None);
+                open_schema(this, &name, at, cx);
+            })),
         );
     }
     head = head
@@ -1901,7 +1939,11 @@ fn card_view(
         body = body.child(markup(fact, theme, mono));
     }
     if let Some(known) = &card.known {
-        body = body.child(div().text_color(theme.muted_foreground).child(known.clone()));
+        body = body.child(
+            div()
+                .text_color(theme.muted_foreground)
+                .child(known.clone()),
+        );
     }
     if let Some(fields) = &card.inputs {
         if fields.is_empty() {
@@ -1949,7 +1991,13 @@ fn card_view(
     }
     if let Some(output) = &card.output {
         body = body
-            .child(div().font_weight(FontWeight::BOLD).opacity(0.6).text_size(px(metrics.body * 0.85)).child(say("meta.output", &[])))
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .opacity(0.6)
+                    .text_size(px(metrics.body * 0.85))
+                    .child(say("meta.output", &[])),
+            )
             .child(
                 div()
                     .font_family(mono.clone())
@@ -1961,10 +2009,18 @@ fn card_view(
             );
     }
     if let Some((n, last)) = &card.called {
-        let more = if *n > 1 { say("signal_card.last_ones", &[]) } else { ":".into() };
+        let more = if *n > 1 {
+            say("signal_card.last_ones", &[])
+        } else {
+            ":".into()
+        };
         body = body.child(
             row()
-                .child(div().font_weight(FontWeight::BOLD).child(say("signal_card.called", &[("n", (*n).into())])))
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .child(say("signal_card.called", &[("n", (*n).into())])),
+                )
                 .child(more),
         );
         for input in last {

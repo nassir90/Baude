@@ -68,8 +68,15 @@ pub struct ReaderState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     You(String),
-    Call { id: String, name: String, input: Value },
-    Result { id: String, text: String },
+    Call {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    Result {
+        id: String,
+        text: String,
+    },
     Reply(String),
 }
 
@@ -81,7 +88,12 @@ fn trim(text: &str, limit: usize) -> String {
     }
     let head: String = text.chars().take(limit * 7 / 10).collect();
     let tail: String = text.chars().skip(n - limit * 3 / 10).collect();
-    format!("{} […{} more…] {}", head.trim_end(), n - limit, tail.trim_start())
+    format!(
+        "{} […{} more…] {}",
+        head.trim_end(),
+        n - limit,
+        tail.trim_start()
+    )
 }
 
 /// A tool call in one line: its name and what it's about (_ref_call_line).
@@ -89,20 +101,64 @@ fn call_line(name: &str, input: &Value) -> String {
     let s = |k: &str| input[k].as_str().unwrap_or("").to_owned();
     let what = match name {
         "Read" | "Edit" | "Write" | "NotebookEdit" | "MultiEdit" => {
-            let mut w = if s("file_path").is_empty() { s("notebook_path") } else { s("file_path") };
+            let mut w = if s("file_path").is_empty() {
+                s("notebook_path")
+            } else {
+                s("file_path")
+            };
             if input.get("offset").is_some() || input.get("limit").is_some() {
                 w += &format!(" (from line {}", input["offset"].as_i64().unwrap_or(1));
-                w += &input["limit"].as_i64().map(|l| format!(", {l} lines)")).unwrap_or_else(|| ")".into());
+                w += &input["limit"]
+                    .as_i64()
+                    .map(|l| format!(", {l} lines)"))
+                    .unwrap_or_else(|| ")".into());
             }
             w
         }
-        "Grep" => format!("{:?}{}{}", s("pattern"), if s("path").is_empty() { String::new() } else { format!(" in {}", s("path")) }, if s("glob").is_empty() { String::new() } else { format!(" ({})", s("glob")) }),
-        "Glob" => format!("{}{}", s("pattern"), if s("path").is_empty() { String::new() } else { format!(" in {}", s("path")) }),
+        "Grep" => format!(
+            "{:?}{}{}",
+            s("pattern"),
+            if s("path").is_empty() {
+                String::new()
+            } else {
+                format!(" in {}", s("path"))
+            },
+            if s("glob").is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", s("glob"))
+            }
+        ),
+        "Glob" => format!(
+            "{}{}",
+            s("pattern"),
+            if s("path").is_empty() {
+                String::new()
+            } else {
+                format!(" in {}", s("path"))
+            }
+        ),
         "Bash" => s("command"),
-        "Agent" | "Task" => format!("{} ({})", s("description"), if s("subagent_type").is_empty() { "general-purpose".into() } else { s("subagent_type") }),
+        "Agent" | "Task" => format!(
+            "{} ({})",
+            s("description"),
+            if s("subagent_type").is_empty() {
+                "general-purpose".into()
+            } else {
+                s("subagent_type")
+            }
+        ),
         _ => input.to_string(),
     };
-    format!("{name}: {}", what.lines().next().unwrap_or("").chars().take(220).collect::<String>())
+    format!(
+        "{name}: {}",
+        what.lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(220)
+            .collect::<String>()
+    )
 }
 
 /// A part's events as its text (signal_reader_render, in full): your messages, Claude's calls with the start of
@@ -119,8 +175,16 @@ fn render(part: &[(usize, Event)]) -> String {
                 lines.push(format!("[Claude → {}]", call_line(name, input)));
             }
             Event::Result { id, text } => {
-                let limit = if matches!(calls.get(id).map(String::as_str), Some("Agent" | "Task")) { 1200 } else { 900 };
-                let body: Vec<String> = trim(text, limit).lines().take(24).map(|l| format!("  | {l}")).collect();
+                let limit = if matches!(calls.get(id).map(String::as_str), Some("Agent" | "Task")) {
+                    1200
+                } else {
+                    900
+                };
+                let body: Vec<String> = trim(text, limit)
+                    .lines()
+                    .take(24)
+                    .map(|l| format!("  | {l}"))
+                    .collect();
                 if !body.is_empty() {
                     lines.push(body.join("\n"));
                 }
@@ -479,19 +543,45 @@ impl Signal {
                         None => format!("`{s}` (not looked up)"),
                         Some(r) if r.status == "pending" => format!("`{s}` (not looked up)"),
                         Some(r) if r.status == "not_found" => {
-                            format!("`{s}`: not found ({})", r.reason.lines().next().unwrap_or("").chars().take(60).collect::<String>())
+                            format!(
+                                "`{s}`: not found ({})",
+                                r.reason
+                                    .lines()
+                                    .next()
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(60)
+                                    .collect::<String>()
+                            )
                         }
                         Some(r) => {
-                            let at = r.locations.first().map(|l| format!("{}{}", l.path, l.line.map(|n| format!(":{n}")).unwrap_or_default())).unwrap_or_default();
-                            let many = if r.status == "ambiguous" { format!("{} matches, first ", r.locations.len()) } else { String::new() };
-                            format!("`{s}`: {many}{at}").trim_end_matches([':', ' ']).to_owned()
+                            let at = r
+                                .locations
+                                .first()
+                                .map(|l| {
+                                    format!(
+                                        "{}{}",
+                                        l.path,
+                                        l.line.map(|n| format!(":{n}")).unwrap_or_default()
+                                    )
+                                })
+                                .unwrap_or_default();
+                            let many = if r.status == "ambiguous" {
+                                format!("{} matches, first ", r.locations.len())
+                            } else {
+                                String::new()
+                            };
+                            format!("`{s}`: {many}{at}")
+                                .trim_end_matches([':', ' '])
+                                .to_owned()
                         }
                     })
                     .collect();
                 lines.push(format!("- reply {n}: {}", bits.join("; ")));
             }
             let names_block = if lines.is_empty() {
-                "Baude's rules found no backticked names here: the names are yours to find.\n".to_owned()
+                "Baude's rules found no backticked names here: the names are yours to find.\n"
+                    .to_owned()
             } else {
                 format!(
                     "The backticked names Baude's rules found (and the routes in code blocks), with their answers (decide what each means there; the names written in prose are yours to add):\n{}\n",
@@ -501,7 +591,9 @@ impl Signal {
             let r = &mut st.reader;
             r.parts += 1;
             let k = r.parts;
-            let text = format!("Part {k}: replies {a} to {b}.\n\n{body}\n\n{names_block}\nDecide every name in replies {a} to {b} with mcp__signal__decide.");
+            let text = format!(
+                "Part {k}: replies {a} to {b}.\n\n{body}\n\n{names_block}\nDecide every name in replies {a} to {b} with mcp__signal__decide."
+            );
             r.part = Some((k, a, b));
             r.started = now();
             let total = r.replies.len();

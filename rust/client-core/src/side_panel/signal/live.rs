@@ -38,7 +38,11 @@ pub struct Table {
 impl Table {
     /// "Postgres" or "ArangoDB".
     pub fn engine_name(&self) -> &'static str {
-        if self.engine == "arango" { "ArangoDB" } else { "Postgres" }
+        if self.engine == "arango" {
+            "ArangoDB"
+        } else {
+            "Postgres"
+        }
     }
 }
 
@@ -73,7 +77,10 @@ impl Signal {
             s.spawn(|| {
                 host.runtime.block_on(async move {
                     let mut replies = client.request(request).await.ok()?;
-                    tokio::time::timeout(Duration::from_secs(30), replies.recv()).await.ok()?.ok()
+                    tokio::time::timeout(Duration::from_secs(30), replies.recv())
+                        .await
+                        .ok()?
+                        .ok()
                 })
             })
             .join()
@@ -98,11 +105,24 @@ impl Signal {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|s| Some((s["container"].as_str()?.to_owned(), s["engine"].as_str().unwrap_or("postgres").to_owned())))
+                .filter_map(|s| {
+                    Some((
+                        s["container"].as_str()?.to_owned(),
+                        s["engine"].as_str().unwrap_or("postgres").to_owned(),
+                    ))
+                })
                 .collect();
             for (container, names) in servers["databases"].as_object().into_iter().flatten() {
-                let engine = engines.get(container).cloned().unwrap_or_else(|| "postgres".into());
-                for database in names.as_array().into_iter().flatten().filter_map(Value::as_str) {
+                let engine = engines
+                    .get(container)
+                    .cloned()
+                    .unwrap_or_else(|| "postgres".into());
+                for database in names
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
                     dbs.push((container.clone(), engine.clone(), database.to_owned()));
                     let Some(schema) =
                         self.ask(json!({"op": "databases", "what": "schema", "container": container, "database": database}))
@@ -135,25 +155,43 @@ impl Signal {
     /// an entity's e_<name>, a relation's r_<name>), else a database of that name: [(table, if it's one)], or none.
     pub fn db_named(&self, surface: &str) -> Vec<(Option<Table>, (String, String, String))> {
         let (tables, dbs) = self.databases();
-        for name in [surface.to_owned(), format!("e_{surface}"), format!("r_{surface}")] {
+        for name in [
+            surface.to_owned(),
+            format!("e_{surface}"),
+            format!("r_{surface}"),
+        ] {
             let hits: Vec<_> = tables
                 .iter()
                 .filter(|t| t.name == name)
-                .map(|t| (Some(t.clone()), (t.container.clone(), t.engine.clone(), t.database.clone())))
+                .map(|t| {
+                    (
+                        Some(t.clone()),
+                        (t.container.clone(), t.engine.clone(), t.database.clone()),
+                    )
+                })
                 .collect();
             if !hits.is_empty() {
                 return hits;
             }
         }
-        dbs.into_iter().filter(|d| d.2 == surface).map(|d| (None, d)).collect()
+        dbs.into_iter()
+            .filter(|d| d.2 == surface)
+            .map(|d| (None, d))
+            .collect()
     }
 
     /// The running database table a click on a table or column would open (db_locate): (table, the column if one's
     /// asked for). Looked up now (the hover's prefetch fills it ahead).
-    pub fn locate_db(&self, table: Option<&str>, column: Option<&str>) -> Option<(Table, Option<String>)> {
+    pub fn locate_db(
+        &self,
+        table: Option<&str>,
+        column: Option<&str>,
+    ) -> Option<(Table, Option<String>)> {
         let (tables, _) = self.databases();
         if let Some(t) = table
-            && let Some(hit) = tables.iter().find(|x| x.name == t || x.name == format!("e_{t}"))
+            && let Some(hit) = tables
+                .iter()
+                .find(|x| x.name == t || x.name == format!("e_{t}"))
         {
             return Some((hit.clone(), column.map(str::to_owned)));
         }
@@ -177,7 +215,11 @@ impl Signal {
     pub fn live_db_name(&self, surface: &str) -> Option<Ref> {
         let hits = self.db_named(surface);
         let (table, (container, engine, database)) = hits.first()?.clone();
-        let engine = if engine == "arango" { "ArangoDB" } else { "Postgres" };
+        let engine = if engine == "arango" {
+            "ArangoDB"
+        } else {
+            "Postgres"
+        };
         let more = if hits.len() > 1 {
             crate::copy::say("lookup.and_more", &[("n", (hits.len() - 1).into())])
         } else {
@@ -186,21 +228,38 @@ impl Signal {
         let what = match &table {
             Some(t) if engine == "ArangoDB" => crate::copy::say(
                 "lookup.collection_in",
-                &[("table", t.name.clone().into()), ("database", database.clone().into()), ("engine", engine.into()), ("container", container.clone().into())],
+                &[
+                    ("table", t.name.clone().into()),
+                    ("database", database.clone().into()),
+                    ("engine", engine.into()),
+                    ("container", container.clone().into()),
+                ],
             ),
             Some(t) => crate::copy::say(
                 "lookup.table_in",
-                &[("table", t.name.clone().into()), ("database", database.clone().into()), ("engine", engine.into()), ("container", container.clone().into())],
+                &[
+                    ("table", t.name.clone().into()),
+                    ("database", database.clone().into()),
+                    ("engine", engine.into()),
+                    ("container", container.clone().into()),
+                ],
             ),
             None => crate::copy::say(
                 "lookup.database_in",
-                &[("database", database.clone().into()), ("engine", engine.into()), ("container", container.clone().into())],
+                &[
+                    ("database", database.clone().into()),
+                    ("engine", engine.into()),
+                    ("container", container.clone().into()),
+                ],
             ),
         } + &more;
         let mut r = Ref::new(surface, "symbol", "resolved");
         r.canonical = table.as_ref().map_or(database.clone(), |t| t.name.clone());
         let mut db = Map::new();
-        db.insert("table".into(), json!(table.as_ref().map(|t| t.name.clone())));
+        db.insert(
+            "table".into(),
+            json!(table.as_ref().map(|t| t.name.clone())),
+        );
         db.insert("database".into(), json!(database));
         db.insert("container".into(), json!(container));
         db.insert("engine".into(), json!(engine));
@@ -220,7 +279,9 @@ impl Signal {
         let mut cat: BTreeMap<String, Entry> = BTreeMap::new();
         if let Some(reply) = self.ask(json!({"op": "catalogue", "cwd": self.folder})) {
             for it in reply["items"].as_array().into_iter().flatten() {
-                let Some(e) = it.get("entry").filter(|e| e.is_object()) else { continue };
+                let Some(e) = it.get("entry").filter(|e| e.is_object()) else {
+                    continue;
+                };
                 let surface = it["surface"].as_str().unwrap_or("").to_owned();
                 if surface.is_empty() {
                     continue;
@@ -229,7 +290,12 @@ impl Signal {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(|s| Some((s.get(0)?.as_str()?.to_owned(), s.get(1).and_then(Value::as_str).unwrap_or("").to_owned())))
+                    .filter_map(|s| {
+                        Some((
+                            s.get(0)?.as_str()?.to_owned(),
+                            s.get(1).and_then(Value::as_str).unwrap_or("").to_owned(),
+                        ))
+                    })
                     .collect();
                 cat.insert(
                     surface,
@@ -244,10 +310,19 @@ impl Signal {
             }
         }
         for t in self.databases().0 {
-            let entry = cat.entry(t.name.clone()).or_insert_with(|| Entry { kind: "symbol".into(), ..Entry::default() });
-            let what = if t.engine == "arango" { "Database collection" } else { "Database table" };
+            let entry = cat.entry(t.name.clone()).or_insert_with(|| Entry {
+                kind: "symbol".into(),
+                ..Entry::default()
+            });
+            let what = if t.engine == "arango" {
+                "Database collection"
+            } else {
+                "Database table"
+            };
             if !entry.sources.iter().any(|(w, _)| w == what) {
-                entry.sources.push((what.into(), format!("{}, {}", t.database, t.engine)));
+                entry
+                    .sources
+                    .push((what.into(), format!("{}, {}", t.database, t.engine)));
             }
         }
         self.live.lock().unwrap().catalogue = Some((Instant::now(), cat.clone()));
@@ -256,7 +331,13 @@ impl Signal {
 
     /// The catalogue as it was last read (nothing asked: the main loop's).
     pub fn catalogue_now(&self) -> BTreeMap<String, Entry> {
-        self.live.lock().unwrap().catalogue.as_ref().map(|c| c.1.clone()).unwrap_or_default()
+        self.live
+            .lock()
+            .unwrap()
+            .catalogue
+            .as_ref()
+            .map(|c| c.1.clone())
+            .unwrap_or_default()
     }
 
     /// Where the catalogue knows a name from, when that's more than one kind of source (ref_known_text): "Known as:
@@ -274,7 +355,13 @@ impl Signal {
                 + &entry
                     .sources
                     .iter()
-                    .map(|(what, where_)| if where_.is_empty() { what.clone() } else { format!("{what} ({where_})") })
+                    .map(|(what, where_)| {
+                        if where_.is_empty() {
+                            what.clone()
+                        } else {
+                            format!("{what} ({where_})")
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join(" · "),
         )
@@ -302,7 +389,12 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
             "note".into(),
             json!(crate::copy::say(
                 "lookup.table_in",
-                &[("table", t.name.clone().into()), ("database", t.database.clone().into()), ("engine", t.engine_name().into()), ("container", t.container.clone().into())],
+                &[
+                    ("table", t.name.clone().into()),
+                    ("database", t.database.clone().into()),
+                    ("engine", t.engine_name().into()),
+                    ("container", t.container.clone().into())
+                ],
             )),
         );
         return r;
@@ -313,25 +405,46 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
         "file" => "file",
         _ => "symbol",
     };
-    let (what, where_) = entry.sources.first().cloned().unwrap_or_else(|| (crate::copy::say("common.name", &[]), String::new()));
+    let (what, where_) = entry
+        .sources
+        .first()
+        .cloned()
+        .unwrap_or_else(|| (crate::copy::say("common.name", &[]), String::new()));
     let mut r = Ref::new(surface, kind, "resolved");
     r.data.insert("catalogue".into(), json!(true));
     let mut locs = Vec::new();
     for (w, at) in &entry.sources {
         if kind == "file" && !at.is_empty() && !at.ends_with(" files") {
             locs.push(super::refs::Loc::new("file", at, None));
-        } else if kind == "k8s" && [".yaml", ".yml", ".json", ".tpl"].iter().any(|e| at.ends_with(e)) {
+        } else if kind == "k8s"
+            && [".yaml", ".yml", ".json", ".tpl"]
+                .iter()
+                .any(|e| at.ends_with(e))
+        {
             locs.push(super::refs::Loc::new("definition", at, None).note(w));
         }
     }
-    if let Some((w, _)) = entry.sources.iter().find(|(w, _)| w.ends_with(" running")).filter(|_| kind == "k8s") {
-        r.data.insert("kind".into(), json!(w.trim_end_matches(" running")));
+    if let Some((w, _)) = entry
+        .sources
+        .iter()
+        .find(|(w, _)| w.ends_with(" running"))
+        .filter(|_| kind == "k8s")
+    {
+        r.data
+            .insert("kind".into(), json!(w.trim_end_matches(" running")));
         r.data.insert("name".into(), json!(surface));
     }
     if kind == "branch" {
         r.data.insert("ref".into(), json!(surface));
     }
-    let note = format!("{what}{}", if !where_.is_empty() && locs.is_empty() { format!(" ({where_})") } else { String::new() });
+    let note = format!(
+        "{what}{}",
+        if !where_.is_empty() && locs.is_empty() {
+            format!(" ({where_})")
+        } else {
+            String::new()
+        }
+    );
     r.data.insert("note".into(), json!(note));
     if locs.len() > 1 {
         r.status = "ambiguous".into();

@@ -604,12 +604,18 @@ impl Shell {
 
     /// The open chat's history as last read (Signal's reader reads it; its tool cards' calls).
     pub fn chat_blocks(&self) -> Vec<client_core::history::ChatBlock> {
-        self.history.try_borrow().map(|h| h.1.blocks.clone()).unwrap_or_default()
+        self.history
+            .try_borrow()
+            .map(|h| h.1.blocks.clone())
+            .unwrap_or_default()
     }
 
     /// How long the open chat's history is (what Signal follows changed or not).
     pub fn chat_len(&self) -> usize {
-        self.history.try_borrow().map(|h| h.1.blocks.len()).unwrap_or(0)
+        self.history
+            .try_borrow()
+            .map(|h| h.1.blocks.len())
+            .unwrap_or(0)
     }
 
     /// The replies drawn again (Signal's links changed: WindowSignal's relink).
@@ -1525,21 +1531,24 @@ impl Shell {
             let node = shot.to_node();
             // (a window snapshotted between a layout and its paint has no node yet, as when a scene has just moved the
             // panel's split: the next tick's, once it's drawn)
-            if (node.is_none() || window.renderer().is_none()) && start.elapsed() < Duration::from_secs(40) {
+            if (node.is_none() || window.renderer().is_none())
+                && start.elapsed() < Duration::from_secs(40)
+            {
                 return glib::ControlFlow::Continue;
             }
             let shot_node_some = node.is_some();
-            let saved = node
-                .zip(window.renderer())
-                .is_some_and(|(node, renderer)| {
-                    renderer
-                        .render_texture(&node, None)
-                        .save_to_png(&path)
-                        .is_ok()
-                });
+            let saved = node.zip(window.renderer()).is_some_and(|(node, renderer)| {
+                renderer
+                    .render_texture(&node, None)
+                    .save_to_png(&path)
+                    .is_ok()
+            });
             if !saved && start.elapsed() < Duration::from_secs(40) {
                 // (the renderer couldn't make it this frame: said, and tried again on the next)
-                eprintln!("baude: render of {} retried (node {shot_node_some})", path.display());
+                eprintln!(
+                    "baude: render of {} retried (node {shot_node_some})",
+                    path.display()
+                );
                 return glib::ControlFlow::Continue;
             }
             if !saved {

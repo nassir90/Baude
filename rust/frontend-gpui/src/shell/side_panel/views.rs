@@ -11,7 +11,13 @@ pub fn open_code(shell: &mut Shell, path: &str, _line: Option<i64>) {
 }
 
 /// The Kubernetes view on a context (and namespace, and an object in it: kind, name). False: it isn't in this app yet.
-pub fn open_kubernetes(_shell: &mut Shell, _context: &str, _namespace: Option<&str>, _kind: Option<&str>, _name: Option<&str>) -> bool {
+pub fn open_kubernetes(
+    _shell: &mut Shell,
+    _context: &str,
+    _namespace: Option<&str>,
+    _kind: Option<&str>,
+    _name: Option<&str>,
+) -> bool {
     false
 }
 

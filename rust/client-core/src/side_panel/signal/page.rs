@@ -195,11 +195,19 @@ pub fn card(signal: &Signal, surface: &str) -> Option<Card> {
     let mut card = card_of(&r, &signal.root);
     card.known = signal.known_as(surface);
     if r.kind == "tool" && r.status == "resolved" {
-        let name = if r.str("tool").is_empty() { r.canonical.clone() } else { r.str("tool").to_owned() };
+        let name = if r.str("tool").is_empty() {
+            r.canonical.clone()
+        } else {
+            r.str("tool").to_owned()
+        };
         let calls: Vec<&Value> = events
             .iter()
             .filter_map(|e| match e {
-                super::reader::Event::Call { name: n, input, .. } if *n == name && input.as_object().is_some_and(|o| !o.is_empty()) => Some(input),
+                super::reader::Event::Call { name: n, input, .. }
+                    if *n == name && input.as_object().is_some_and(|o| !o.is_empty()) =>
+                {
+                    Some(input)
+                }
                 _ => None,
             })
             .collect();
@@ -209,7 +217,13 @@ pub fn card(signal: &Signal, surface: &str) -> Option<Card> {
                 .rev()
                 .take(2)
                 .rev()
-                .map(|i| serde_json::to_string_pretty(i).unwrap_or_default().chars().take(1500).collect())
+                .map(|i| {
+                    serde_json::to_string_pretty(i)
+                        .unwrap_or_default()
+                        .chars()
+                        .take(1500)
+                        .collect()
+                })
                 .collect();
             card.called = Some((calls.len(), last));
         }
@@ -218,20 +232,39 @@ pub fn card(signal: &Signal, surface: &str) -> Option<Card> {
                 .agents
                 .agents
                 .iter()
-                .map(|(n, d)| format!("{n} ({})", if d.get("built_in").and_then(Value::as_bool) == Some(true) { "built in" } else { "defined here" }))
+                .map(|(n, d)| {
+                    format!(
+                        "{n} ({})",
+                        if d.get("built_in").and_then(Value::as_bool) == Some(true) {
+                            "built in"
+                        } else {
+                            "defined here"
+                        }
+                    )
+                })
                 .collect();
             card.kinds_line = Some(format!("Subagent types: {}", types.join(", ")));
         }
         if name == "Skill" && !signal.agents.skills.is_empty() {
-            card.kinds_line = Some(format!("Skills: {}", signal.agents.skill_names().join(", ")));
+            card.kinds_line = Some(format!(
+                "Skills: {}",
+                signal.agents.skill_names().join(", ")
+            ));
         }
     }
     Some(card)
 }
 
 /// The database a table's or column's link opens (windowsignal.db_target): (table, column), or None if it isn't one.
-pub fn db_target(signal: &Signal, surface: &str, message: Option<&str>) -> Option<(Option<String>, Option<String>)> {
-    let base = regex::Regex::new(r"\([^()]*\)$").unwrap().replace(surface, "").into_owned();
+pub fn db_target(
+    signal: &Signal,
+    surface: &str,
+    message: Option<&str>,
+) -> Option<(Option<String>, Option<String>)> {
+    let base = regex::Regex::new(r"\([^()]*\)$")
+        .unwrap()
+        .replace(surface, "")
+        .into_owned();
     let name = base.rsplit('.').next().unwrap_or(&base).to_owned();
     if let Some(d) = message.and_then(|m| signal.with(|s| s.reader.decision(m, surface).cloned())) {
         if d.verdict == "not_in_code" {
@@ -250,17 +283,27 @@ pub fn db_target(signal: &Signal, surface: &str, message: Option<&str>) -> Optio
         return None;
     }
     if let Some(live) = r.data.get("db").and_then(Value::as_object) {
-        return live.get("table").and_then(Value::as_str).map(|t| (Some(t.to_owned()), None));
+        return live
+            .get("table")
+            .and_then(Value::as_str)
+            .map(|t| (Some(t.to_owned()), None));
     }
     let defs: Vec<&refs::Loc> = r.locations.iter().filter(|l| l.role != "used").collect();
-    if !(r.kind == "symbol" && matches!(r.status.as_str(), "resolved" | "ambiguous") && !defs.is_empty() && names::span(surface).is_none()
+    if !(r.kind == "symbol"
+        && matches!(r.status.as_str(), "resolved" | "ambiguous")
+        && !defs.is_empty()
+        && names::span(surface).is_none()
         && defs.iter().all(|l| l.role == "table" || l.role == "column"))
     {
         return None;
     }
-    let first = r.locations.iter().find(|l| l.role == "table" || l.role == "column")?;
+    let first = r
+        .locations
+        .iter()
+        .find(|l| l.role == "table" || l.role == "column")?;
     if first.role == "column" {
-        let table = (r.surface.matches('.').count() == 1).then(|| r.surface.split('.').next().unwrap_or("").to_owned());
+        let table = (r.surface.matches('.').count() == 1)
+            .then(|| r.surface.split('.').next().unwrap_or("").to_owned());
         return Some((table, Some(name)));
     }
     Some((Some(name), None))
@@ -894,7 +937,9 @@ pub fn hover(signal: &Signal, surface: &str) -> Option<crate::side_panel::git::G
     }
     let repo = (!r.str("repo").is_empty()).then(|| r.str("repo").to_owned());
     match git_of(&r) {
-        Click::Git { rev: Some(name), .. } => Some(GitRef::Branch { name, repo }),
+        Click::Git {
+            rev: Some(name), ..
+        } => Some(GitRef::Branch { name, repo }),
         Click::Git { sha: Some(sha), .. } => Some(GitRef::Commit { sha, repo }),
         _ => None,
     }

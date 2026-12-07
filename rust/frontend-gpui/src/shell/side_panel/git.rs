@@ -1513,4 +1513,3 @@ fn missing_page(state: &mut State, theme: &Theme, cx: &mut Context<Shell>) -> An
         )
         .into_any_element()
 }
-

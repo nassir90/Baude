@@ -270,7 +270,10 @@ pub fn set_signal(shell: &Rc<Shell>, on: Option<bool>, links: Option<bool>, save
     let signal = keep.then(|| Signal::for_folder(&cwd, !on));
     // (what it asks the chat's host: the running databases, the name catalogue)
     if let (Some(s), Some(chat)) = (&signal, &chat)
-        && let (Some(client), Ok(runtime)) = (shell.network.client(&chat.host), tokio::runtime::Handle::try_current())
+        && let (Some(client), Ok(runtime)) = (
+            shell.network.client(&chat.host),
+            tokio::runtime::Handle::try_current(),
+        )
     {
         s.set_host(Some(core::live::Host { client, runtime }));
     }
@@ -474,9 +477,16 @@ pub fn chat_events(blocks: &[client_core::history::ChatBlock]) -> Vec<core::read
             ChatBlock::User(t) => out.push(Event::You(t.clone())),
             ChatBlock::Reply(t) => out.push(Event::Reply(t.clone())),
             ChatBlock::Tool(call) => {
-                out.push(Event::Call { id: call.id.clone(), name: call.name.clone(), input: call.input.clone() });
+                out.push(Event::Call {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    input: call.input.clone(),
+                });
                 if let Some(o) = &call.output {
-                    out.push(Event::Result { id: call.id.clone(), text: o.clone() });
+                    out.push(Event::Result {
+                        id: call.id.clone(),
+                        text: o.clone(),
+                    });
                 }
             }
             ChatBlock::Thinking(_) => {}
@@ -727,7 +737,12 @@ fn open_ref(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &gtk
 fn open_schema(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &gtk::Label) {
     let message = with(|w| w.message.clone());
     let target = page::db_target(signal, surface, message.as_deref());
-    let (s2, weak, name, anchor2) = (signal.clone(), Rc::downgrade(shell), surface.to_owned(), anchor.clone());
+    let (s2, weak, name, anchor2) = (
+        signal.clone(),
+        Rc::downgrade(shell),
+        surface.to_owned(),
+        anchor.clone(),
+    );
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let found = target.and_then(|(t, c)| s2.locate_db(t.as_deref(), c.as_deref()));
@@ -738,7 +753,14 @@ fn open_schema(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &
         let found = rx.await.ok().flatten();
         let Some(shell) = weak.upgrade() else { return };
         let opened = found.is_some_and(|(t, c)| {
-            super::views::open_database(&shell, &t.container, &t.database, &t.schema, Some(&t.name), c.as_deref())
+            super::views::open_database(
+                &shell,
+                &t.container,
+                &t.database,
+                &t.schema,
+                Some(&t.name),
+                c.as_deref(),
+            )
         });
         if !opened {
             names_popover(&shell, &signal, &name, &anchor2);
@@ -751,11 +773,7 @@ fn show_git(shell: &Rc<Shell>, rev: Option<String>, sha: Option<String>, folder:
     if let Some(frame) = shell.panel.frame.get() {
         frame.slide.set_shown(true);
     }
-    shell
-        .panel
-        .pages
-        .git
-        .focus(rev, sha, folder);
+    shell.panel.pages.git.focus(rev, sha, folder);
 }
 
 /// The Signal page at a name's card (show_ref).
@@ -899,11 +917,20 @@ fn names_popover_of(
     };
     let logo_button = |logo: &str, tip: &str| {
         let image = gtk::Image::builder().pixel_size(16).build();
-        let hex = if adw::StyleManager::default().is_dark() { "#ffffff" } else { "#2e3436" };
+        let hex = if adw::StyleManager::default().is_dark() {
+            "#ffffff"
+        } else {
+            "#2e3436"
+        };
         if let Some(tex) = logo_texture(logo, hex, 16 * anchor.scale_factor().max(1)) {
             image.set_paintable(Some(&tex));
         }
-        let b = gtk::Button::builder().child(&image).tooltip_text(tip).valign(gtk::Align::Start).css_classes(["flat"]).build();
+        let b = gtk::Button::builder()
+            .child(&image)
+            .tooltip_text(tip)
+            .valign(gtk::Align::Start)
+            .css_classes(["flat"])
+            .build();
         head.append(&b);
         b
     };
@@ -919,7 +946,13 @@ fn names_popover_of(
     }
     if card.schema {
         let b = logo_button("db", "Show it in its database's schema diagram");
-        let (weak, s2, n2, a2, pop2) = (Rc::downgrade(shell), signal.clone(), surface.to_owned(), anchor.clone(), pop.clone());
+        let (weak, s2, n2, a2, pop2) = (
+            Rc::downgrade(shell),
+            signal.clone(),
+            surface.to_owned(),
+            anchor.clone(),
+            pop.clone(),
+        );
         b.connect_clicked(move |_| {
             pop2.popdown();
             if let Some(shell) = weak.upgrade() {
@@ -1090,7 +1123,13 @@ fn running_rows(column: &gtk::Box, names: Vec<String>) {
             let shell = shell.clone();
             b.connect_clicked(move |_| {
                 if let Some(shell) = &shell {
-                    super::views::open_kubernetes(shell, &r.context, Some(&r.namespace), Some(&r.kind), Some(&r.name));
+                    super::views::open_kubernetes(
+                        shell,
+                        &r.context,
+                        Some(&r.namespace),
+                        Some(&r.kind),
+                        Some(&r.name),
+                    );
                 }
             });
             holder.append(&b);
@@ -1721,12 +1760,18 @@ impl View {
             }
         }
         if let Some(output) = &card.output {
-            let out = gtk::Expander::builder().label(say("meta.output", &[])).build();
+            let out = gtk::Expander::builder()
+                .label(say("meta.output", &[]))
+                .build();
             out.set_child(Some(&crate::chat::code_block("ts", output)));
             body.append(&out);
         }
         if let Some((n, last)) = &card.called {
-            let more = if *n > 1 { say("signal_card.last_ones", &[]) } else { ":".into() };
+            let more = if *n > 1 {
+                say("signal_card.last_ones", &[])
+            } else {
+                ":".into()
+            };
             body.append(&sel(&format!(
                 "<b>{}</b>{}",
                 say("signal_card.called", &[("n", (*n).into())]),
@@ -1737,7 +1782,10 @@ impl View {
             }
         }
         if let Some(line) = &card.kinds_line {
-            body.append(&sel(&format!("<span alpha=\"70%\">{}</span>", glib::markup_escape_text(line))));
+            body.append(&sel(&format!(
+                "<span alpha=\"70%\">{}</span>",
+                glib::markup_escape_text(line)
+            )));
         }
         if !card.places.is_empty() {
             body.append(

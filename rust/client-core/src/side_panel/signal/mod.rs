@@ -275,8 +275,16 @@ impl Signal {
                 st.shown_texts.drain(..cut);
             }
         });
-        if self.live.lock().unwrap().catalogue.as_ref().is_none_or(|c| c.0.elapsed() > live::TTL) {
-            self.live.lock().unwrap().catalogue = Some((std::time::Instant::now(), self.catalogue_now()));
+        if self
+            .live
+            .lock()
+            .unwrap()
+            .catalogue
+            .as_ref()
+            .is_none_or(|c| c.0.elapsed() > live::TTL)
+        {
+            self.live.lock().unwrap().catalogue =
+                Some((std::time::Instant::now(), self.catalogue_now()));
             self.post(Job::Catalogue);
         }
         if cands.is_empty() {
@@ -394,13 +402,20 @@ impl Signal {
             }
             st.reader.stopped = true;
             st.reader.part = None;
-            let servers = self.code.try_lock().map(|mut c| {
-                let n = c.running();
-                c.stop();
-                n
-            }).unwrap_or(0);
+            let servers = self
+                .code
+                .try_lock()
+                .map(|mut c| {
+                    let n = c.running();
+                    c.stop();
+                    n
+                })
+                .unwrap_or(0);
             if servers > 0 {
-                stopped.push(format!("{servers} language server{}", if servers == 1 { "" } else { "s" }));
+                stopped.push(format!(
+                    "{servers} language server{}",
+                    if servers == 1 { "" } else { "s" }
+                ));
             }
             st.waiting = 0;
             st.activity = None;
@@ -646,7 +661,8 @@ fn work(
                         if !st.refs.contains_key(&name)
                             && let Some(entry) = cat.get(&name)
                         {
-                            st.refs.insert(name.clone(), live::catalogue_ref(&name, entry, &tables));
+                            st.refs
+                                .insert(name.clone(), live::catalogue_ref(&name, entry, &tables));
                             st.strong.insert(name);
                         }
                     }
@@ -696,14 +712,17 @@ fn work(
                             if r.kind == "symbol"
                                 && options().lsp
                                 && (r.status != "resolved" || surface.contains('.'))
-                                && let Some(better) = signal.symbol_lsp(&mut repo, &surface, &touched)
+                                && let Some(better) =
+                                    signal.symbol_lsp(&mut repo, &surface, &touched)
                             {
                                 r = better;
                             }
                             // (a name no code defines that a running database has: built at run time)
                             if r.status == "not_found"
                                 && matches!(kind, "symbol" | "env")
-                                && regex::Regex::new(r"^[A-Za-z_]\w{2,}$").unwrap().is_match(&surface)
+                                && regex::Regex::new(r"^[A-Za-z_]\w{2,}$")
+                                    .unwrap()
+                                    .is_match(&surface)
                                 && let Some(db) = signal.live_db_name(&surface)
                             {
                                 r = db;

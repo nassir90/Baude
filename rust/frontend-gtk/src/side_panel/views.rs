@@ -15,7 +15,13 @@ pub fn open_code(widget: &impl gtk::prelude::IsA<gtk::Widget>, path: &str, _line
 }
 
 /// The Kubernetes view on a context (and namespace, and an object in it: kind, name). False: it isn't in this app yet.
-pub fn open_kubernetes(_shell: &Rc<Shell>, _context: &str, _namespace: Option<&str>, _kind: Option<&str>, _name: Option<&str>) -> bool {
+pub fn open_kubernetes(
+    _shell: &Rc<Shell>,
+    _context: &str,
+    _namespace: Option<&str>,
+    _kind: Option<&str>,
+    _name: Option<&str>,
+) -> bool {
     false
 }
 

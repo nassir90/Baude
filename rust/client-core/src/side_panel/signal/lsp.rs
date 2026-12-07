@@ -14,8 +14,9 @@ use std::{
 };
 
 use lsp_types::{
-    ClientCapabilities, DidOpenTextDocumentParams, GotoDefinitionParams, InitializeParams, Position,
-    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Uri, WorkspaceFolder,
+    ClientCapabilities, DidOpenTextDocumentParams, GotoDefinitionParams, InitializeParams,
+    Position, TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Uri,
+    WorkspaceFolder,
 };
 use serde_json::{Value, json};
 
@@ -26,35 +27,63 @@ use super::{
 };
 
 /// The servers Baude fetches, at these versions (REF_LSP_PACKAGES).
-pub const PACKAGES: &[(&str, &str)] =
-    &[("pyright", "1.1.414"), ("typescript-language-server", "5.3.0"), ("typescript", "5.9.3")];
+pub const PACKAGES: &[(&str, &str)] = &[
+    ("pyright", "1.1.414"),
+    ("typescript-language-server", "5.3.0"),
+    ("typescript", "5.9.3"),
+];
 
 /// Each server: its language, the variable that overrides it, its package, its script in there, its command on PATH.
 const SERVERS: &[(&str, &str, &str, &str, &str)] = &[
-    ("python", "BAUDE_LSP_PYTHON", "pyright", "langserver.index.js", "pyright-langserver"),
-    ("typescript", "BAUDE_LSP_TYPESCRIPT", "typescript-language-server", "lib/cli.mjs", "typescript-language-server"),
+    (
+        "python",
+        "BAUDE_LSP_PYTHON",
+        "pyright",
+        "langserver.index.js",
+        "pyright-langserver",
+    ),
+    (
+        "typescript",
+        "BAUDE_LSP_TYPESCRIPT",
+        "typescript-language-server",
+        "lib/cli.mjs",
+        "typescript-language-server",
+    ),
 ];
 
 /// Where Baude keeps the servers it fetched (an npm folder of its own: lsp_dir).
 pub fn lsp_dir() -> PathBuf {
-    resolve::tool_dir().parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf).join("lsp")
+    resolve::tool_dir()
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+        .join("lsp")
 }
 
 /// Node.js, which runs both: on PATH, else the newest nvm installed.
 pub fn node() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    if let Some(found) = std::env::split_paths(&path).map(|d| d.join("node")).find(|p| p.is_file()) {
+    if let Some(found) = std::env::split_paths(&path)
+        .map(|d| d.join("node"))
+        .find(|p| p.is_file())
+    {
         return Some(found);
     }
     let nvm = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".nvm/versions/node");
-    let mut found: Vec<PathBuf> = std::fs::read_dir(nvm).ok()?.flatten().map(|e| e.path().join("bin/node")).filter(|p| p.is_file()).collect();
+    let mut found: Vec<PathBuf> = std::fs::read_dir(nvm)
+        .ok()?
+        .flatten()
+        .map(|e| e.path().join("bin/node"))
+        .filter(|p| p.is_file())
+        .collect();
     found.sort();
     found.pop()
 }
 
 fn on_path(exe: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).map(|d| d.join(exe)).find(|p| p.is_file())
+    std::env::split_paths(&path)
+        .map(|d| d.join(exe))
+        .find(|p| p.is_file())
 }
 
 /// How to start each server that's there (lsp_commands): the variable's command, else Baude's own (at its pin), else
@@ -76,9 +105,19 @@ pub fn commands() -> BTreeMap<&'static str, Vec<String>> {
         } else if let (Some(node), Some(v)) = (node(), &version)
             && pins.get(package) == Some(&v.as_str())
         {
-            out.insert(*lang, vec![node.to_string_lossy().into_owned(), mine.join(script).to_string_lossy().into_owned(), "--stdio".into()]);
+            out.insert(
+                *lang,
+                vec![
+                    node.to_string_lossy().into_owned(),
+                    mine.join(script).to_string_lossy().into_owned(),
+                    "--stdio".into(),
+                ],
+            );
         } else if let Some(found) = on_path(exe).filter(|_| version.is_none()) {
-            out.insert(*lang, vec![found.to_string_lossy().into_owned(), "--stdio".into()]);
+            out.insert(
+                *lang,
+                vec![found.to_string_lossy().into_owned(), "--stdio".into()],
+            );
         }
     }
     out
@@ -95,11 +134,24 @@ pub fn fetch() -> Result<String, String> {
     let folder = lsp_dir();
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     if !folder.join("package.json").exists() {
-        let _ = std::fs::write(folder.join("package.json"), r#"{"private": true, "description": "Language servers for Baude's Signal"}"#);
+        let _ = std::fs::write(
+            folder.join("package.json"),
+            r#"{"private": true, "description": "Language servers for Baude's Signal"}"#,
+        );
     }
-    let path = format!("{}:{}", node.parent().unwrap_or(Path::new("/")).display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!(
+        "{}:{}",
+        node.parent().unwrap_or(Path::new("/")).display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
     let out = Command::new(&npm)
-        .args(["install", "--no-audit", "--no-fund", "--ignore-scripts", "--save-exact"])
+        .args([
+            "install",
+            "--no-audit",
+            "--no-fund",
+            "--ignore-scripts",
+            "--save-exact",
+        ])
         .args(PACKAGES.iter().map(|(n, v)| format!("{n}@{v}")))
         .current_dir(&folder)
         .env("PATH", path)
@@ -108,9 +160,24 @@ pub fn fetch() -> Result<String, String> {
         .map_err(|e| format!("npm failed ({e})"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("npm failed: {}", err.lines().last().unwrap_or("").chars().take(200).collect::<String>()));
+        return Err(format!(
+            "npm failed: {}",
+            err.lines()
+                .last()
+                .unwrap_or("")
+                .chars()
+                .take(200)
+                .collect::<String>()
+        ));
     }
-    Ok(format!("fetched {}", PACKAGES.iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(", ")))
+    Ok(format!(
+        "fetched {}",
+        PACKAGES
+            .iter()
+            .map(|(n, v)| format!("{n} {v}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
 }
 
 /// A file's language, as the servers name it (REF_LSP_LANG).
@@ -144,7 +211,10 @@ fn path_of(uri: &str) -> Option<String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() && let Ok(b) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(b) = u8::from_str_radix(&rest[i + 1..i + 3], 16)
+        {
             out.push(b);
             i += 3;
             continue;
@@ -197,7 +267,13 @@ impl Server {
         let stdin = child.stdin.take()?;
         let stdout = child.stdout.take()?;
         let inbox: Arc<(Mutex<Inbox>, Condvar)> = Arc::default();
-        let server = Server { child, stdin: Mutex::new(stdin), inbox: inbox.clone(), next: Mutex::new(1), opened: Mutex::default() };
+        let server = Server {
+            child,
+            stdin: Mutex::new(stdin),
+            inbox: inbox.clone(),
+            next: Mutex::new(1),
+            opened: Mutex::default(),
+        };
         // (what the server says, read as it comes: replies by id; its requests answered; its progress followed)
         let answers = server.stdin.lock().unwrap().try_clone_hack();
         std::thread::spawn(move || {
@@ -206,7 +282,12 @@ impl Server {
                 let mut size = None;
                 loop {
                     let mut line = String::new();
-                    if reader.read_line(&mut line).ok().filter(|n| *n > 0).is_none() {
+                    if reader
+                        .read_line(&mut line)
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .is_none()
+                    {
                         let (lock, ready) = &*inbox;
                         lock.lock().unwrap().closed = true;
                         ready.notify_all();
@@ -225,23 +306,36 @@ impl Server {
                 if reader.read_exact(&mut body).is_err() {
                     return;
                 }
-                let Ok(msg) = serde_json::from_slice::<Value>(&body) else { continue };
+                let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
+                    continue;
+                };
                 let (lock, ready) = &*inbox;
                 match (msg.get("id"), msg.get("method").and_then(Value::as_str)) {
                     (Some(id), Some(method)) => {
                         // (its requests: configuration as the Python's settings say nothing, progress tokens made)
                         let result = if method == "workspace/configuration" {
-                            json!(msg["params"]["items"].as_array().map(|i| vec![Value::Null; i.len()]).unwrap_or_default())
+                            json!(
+                                msg["params"]["items"]
+                                    .as_array()
+                                    .map(|i| vec![Value::Null; i.len()])
+                                    .unwrap_or_default()
+                            )
                         } else {
                             Value::Null
                         };
                         if let Some(w) = &answers {
-                            let _ = write_msg(&mut &*w, &json!({"jsonrpc": "2.0", "id": id, "result": result}));
+                            let _ = write_msg(
+                                &mut &*w,
+                                &json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                            );
                         }
                     }
                     (Some(id), None) => {
                         if let Some(n) = id.as_i64() {
-                            lock.lock().unwrap().replies.insert(n, msg.get("result").cloned().unwrap_or(Value::Null));
+                            lock.lock()
+                                .unwrap()
+                                .replies
+                                .insert(n, msg.get("result").cloned().unwrap_or(Value::Null));
                             ready.notify_all();
                         }
                     }
@@ -266,19 +360,32 @@ impl Server {
             process_id: Some(std::process::id()),
             root_uri: Some(root_uri.clone()),
             capabilities: ClientCapabilities {
-                window: Some(lsp_types::WindowClientCapabilities { work_done_progress: Some(true), ..Default::default() }),
+                window: Some(lsp_types::WindowClientCapabilities {
+                    work_done_progress: Some(true),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
-            workspace_folders: Some(vec![WorkspaceFolder { uri: root_uri, name: crate::side_panel::files::base(root) }]),
+            workspace_folders: Some(vec![WorkspaceFolder {
+                uri: root_uri,
+                name: crate::side_panel::files::base(root),
+            }]),
             ..Default::default()
         };
-        server.request("initialize", serde_json::to_value(init).ok()?, Duration::from_secs(30))?;
+        server.request(
+            "initialize",
+            serde_json::to_value(init).ok()?,
+            Duration::from_secs(30),
+        )?;
         server.notify("initialized", json!({}));
         Some(server)
     }
 
     pub fn notify(&self, method: &str, params: Value) {
-        let _ = write_msg(&mut *self.stdin.lock().unwrap(), &json!({"jsonrpc": "2.0", "method": method, "params": params}));
+        let _ = write_msg(
+            &mut *self.stdin.lock().unwrap(),
+            &json!({"jsonrpc": "2.0", "method": method, "params": params}),
+        );
     }
 
     pub fn request(&self, method: &str, params: Value, timeout: Duration) -> Option<Value> {
@@ -287,7 +394,11 @@ impl Server {
             *n += 1;
             *n
         };
-        write_msg(&mut *self.stdin.lock().unwrap(), &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).ok()?;
+        write_msg(
+            &mut *self.stdin.lock().unwrap(),
+            &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        )
+        .ok()?;
         let (lock, ready) = &*self.inbox;
         let end = Instant::now() + timeout;
         let mut inbox = lock.lock().unwrap();
@@ -310,7 +421,14 @@ impl Server {
         }
         let Some(uri) = uri(full) else { return };
         let text = std::fs::read_to_string(full).unwrap_or_default();
-        let params = DidOpenTextDocumentParams { text_document: TextDocumentItem { uri, language_id: lang.into(), version: 1, text } };
+        let params = DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri,
+                language_id: lang.into(),
+                version: 1,
+                text,
+            },
+        };
         if let Ok(v) = serde_json::to_value(params) {
             self.notify("textDocument/didOpen", v);
         }
@@ -329,15 +447,30 @@ impl Server {
     }
 
     /// Where the server says what's at (line, character) of a file is defined: [(absolute path, 1-based line)].
-    pub fn definitions(&self, full: &Path, line: u32, character: u32, lang: &str, method: &str) -> Vec<(String, i64)> {
+    pub fn definitions(
+        &self,
+        full: &Path,
+        line: u32,
+        character: u32,
+        lang: &str,
+        method: &str,
+    ) -> Vec<(String, i64)> {
         self.open(full, lang);
-        let Some(uri) = uri(full) else { return Vec::new() };
+        let Some(uri) = uri(full) else {
+            return Vec::new();
+        };
         let params = GotoDefinitionParams {
-            text_document_position_params: TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri }, position: Position { line, character } },
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position: Position { line, character },
+            },
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
         };
-        let Some(result) = serde_json::to_value(params).ok().and_then(|p| self.request(method, p, Duration::from_secs(20))) else {
+        let Some(result) = serde_json::to_value(params)
+            .ok()
+            .and_then(|p| self.request(method, p, Duration::from_secs(20)))
+        else {
             return Vec::new();
         };
         let items = match result {
@@ -348,7 +481,10 @@ impl Server {
         items
             .iter()
             .filter_map(|x| {
-                let range = x.get("targetSelectionRange").or(x.get("targetRange")).or(x.get("range"))?;
+                let range = x
+                    .get("targetSelectionRange")
+                    .or(x.get("targetRange"))
+                    .or(x.get("range"))?;
                 let path = path_of(x.get("targetUri").or(x.get("uri"))?.as_str()?)?;
                 Some((path, range["start"]["line"].as_i64()? + 1))
             })
@@ -398,7 +534,11 @@ impl Signal {
         }
         let argv = commands().get(lang)?.clone();
         let server = Arc::new(Server::start(&argv, &self.root)?);
-        self.code.lock().unwrap().servers.insert(key, server.clone());
+        self.code
+            .lock()
+            .unwrap()
+            .servers
+            .insert(key, server.clone());
         Some(server)
     }
 
@@ -413,19 +553,39 @@ impl Signal {
     /// A code name through the language servers (_symbol_lsp, _lsp_bare): the definition they give where the code
     /// uses it; one outside the repository (the standard library, a dependency) is external. None if they don't know.
     pub fn symbol_lsp(&self, repo: &mut Repo, surface: &str, touched: &[String]) -> Option<Ref> {
-        let name = regex::Regex::new(r"\([^()]*\)$").unwrap().replace(surface, "").into_owned();
+        let name = regex::Regex::new(r"\([^()]*\)$")
+            .unwrap()
+            .replace(surface, "")
+            .into_owned();
         let last = name.rsplit('.').next().unwrap_or(&name).to_owned();
-        let mut used = repo.grep(&["-F", "-e", &name], &["*.py", "*.pyi", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs"], 3000);
+        let mut used = repo.grep(
+            &["-F", "-e", &name],
+            &["*.py", "*.pyi", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs"],
+            3000,
+        );
         used.sort_by_key(|(p, _, _)| !touched.iter().any(|t| t.ends_with(&format!("/{p}"))));
-        let (mut found, mut outside) = (Vec::<(String, i64)>::new(), Vec::<(String, i64, String)>::new());
+        let (mut found, mut outside) = (
+            Vec::<(String, i64)>::new(),
+            Vec::<(String, i64, String)>::new(),
+        );
         for (path, n, text) in used.iter().take(4) {
-            let Some((lang, id)) = language(path) else { continue };
+            let Some((lang, id)) = language(path) else {
+                continue;
+            };
             let Some(i) = text.find(&name) else { continue };
-            let Some(server) = self.server(lang) else { continue };
-            self.update(|st| st.activity = Some(format!("Asking a language server about {name} ({path}:{n})…")));
+            let Some(server) = self.server(lang) else {
+                continue;
+            };
+            self.update(|st| {
+                st.activity = Some(format!(
+                    "Asking a language server about {name} ({path}:{n})…"
+                ))
+            });
             let full = Path::new(&self.root).join(path);
             let at = col(text, i + name.len() - last.len());
-            for (p, line) in server.definitions(&full, (*n - 1) as u32, at, id, "textDocument/definition") {
+            for (p, line) in
+                server.definitions(&full, (*n - 1) as u32, at, id, "textDocument/definition")
+            {
                 match self.lsp_place(&p) {
                     Ok(rel) => {
                         if !found.contains(&(rel.clone(), line)) {
@@ -446,25 +606,53 @@ impl Signal {
                 .iter()
                 .take(12)
                 .map(|(p, n)| {
-                    let text = std::fs::read_to_string(Path::new(&self.root).join(p)).unwrap_or_default();
+                    let text =
+                        std::fs::read_to_string(Path::new(&self.root).join(p)).unwrap_or_default();
                     let line = text.lines().nth((*n - 1) as usize).unwrap_or("");
-                    let role = resolve::def_role(p, line, &last).unwrap_or(if p.ends_with(".py") || p.ends_with(".pyi") {
-                        if line.starts_with([' ', '\t']) { "attribute" } else { "variable" }
-                    } else {
-                        "definition"
-                    });
+                    let role = resolve::def_role(p, line, &last).unwrap_or(
+                        if p.ends_with(".py") || p.ends_with(".pyi") {
+                            if line.starts_with([' ', '\t']) {
+                                "attribute"
+                            } else {
+                                "variable"
+                            }
+                        } else {
+                            "definition"
+                        },
+                    );
                     let mut l = Loc::new(role, p, Some(*n));
-                    l.resolver = Some(if p.ends_with(".py") || p.ends_with(".pyi") { "lsp:pyright".into() } else { "lsp:typescript".into() });
+                    l.resolver = Some(if p.ends_with(".py") || p.ends_with(".pyi") {
+                        "lsp:pyright".into()
+                    } else {
+                        "lsp:typescript".into()
+                    });
                     l
                 })
                 .collect();
-            locs.extend(used.iter().filter(|(p, n, _)| !found.contains(&(p.clone(), *n))).take(8).map(|(p, n, _)| {
-                let mut l = Loc::new("used", p, Some(*n));
-                l.resolver = Some("grep".into());
-                l
-            }));
-            let mut r = Ref::new(surface, "symbol", if found.len() == 1 { "resolved" } else { "ambiguous" });
-            r.canonical = if found.len() == 1 { format!("{}::{name}", found[0].0) } else { name.clone() };
+            locs.extend(
+                used.iter()
+                    .filter(|(p, n, _)| !found.contains(&(p.clone(), *n)))
+                    .take(8)
+                    .map(|(p, n, _)| {
+                        let mut l = Loc::new("used", p, Some(*n));
+                        l.resolver = Some("grep".into());
+                        l
+                    }),
+            );
+            let mut r = Ref::new(
+                surface,
+                "symbol",
+                if found.len() == 1 {
+                    "resolved"
+                } else {
+                    "ambiguous"
+                },
+            );
+            r.canonical = if found.len() == 1 {
+                format!("{}::{name}", found[0].0)
+            } else {
+                name.clone()
+            };
             if found.len() > 1 {
                 r.reason = format!("{} definitions, by a language server {how}", found.len());
             }
@@ -475,7 +663,8 @@ impl Signal {
         let (path, line, what) = outside.into_iter().next()?;
         let mut r = Ref::new(surface, "external", "resolved");
         r.canonical = name;
-        r.data.insert("note".into(), json!(format!("Defined {what}")));
+        r.data
+            .insert("note".into(), json!(format!("Defined {what}")));
         r.data.insert("lsp".into(), json!(how));
         r.locations.push(Loc::new("definition", &path, Some(line)));
         Some(r)
@@ -483,22 +672,39 @@ impl Signal {
 
     /// Where a definition a server gave is (_lsp_place): Ok(repository-relative path), or Err(what it is) outside.
     fn lsp_place(&self, path: &str) -> Result<String, String> {
-        let real = std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_owned());
-        let root = std::fs::canonicalize(&self.root).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| self.root.clone());
+        let real = std::fs::canonicalize(path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| path.to_owned());
+        let root = std::fs::canonicalize(&self.root)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| self.root.clone());
         if let Some(rel) = real.strip_prefix(&format!("{root}/"))
             && !rel.contains("site-packages/")
             && !rel.contains("node_modules/")
         {
             return Ok(rel.to_owned());
         }
-        if let Some(c) = regex::Regex::new(r"/site-packages/([^/.-]+)").unwrap().captures(&real) {
+        if let Some(c) = regex::Regex::new(r"/site-packages/([^/.-]+)")
+            .unwrap()
+            .captures(&real)
+        {
             return Err(format!("in the Python package {}", &c[1]));
         }
-        if regex::Regex::new(r"/typeshed[^/]*/stdlib/|/lib/python3[\d.]*/").unwrap().is_match(&real) {
+        if regex::Regex::new(r"/typeshed[^/]*/stdlib/|/lib/python3[\d.]*/")
+            .unwrap()
+            .is_match(&real)
+        {
             return Err("in the Python standard library".into());
         }
-        if let Some(c) = regex::Regex::new(r"/node_modules/((?:@[^/]+/)?[^/]+)/").unwrap().captures(&real) {
-            return Err(if &c[1] == "typescript" { "in TypeScript's own types".into() } else { format!("in the npm package {}", &c[1]) });
+        if let Some(c) = regex::Regex::new(r"/node_modules/((?:@[^/]+/)?[^/]+)/")
+            .unwrap()
+            .captures(&real)
+        {
+            return Err(if &c[1] == "typescript" {
+                "in TypeScript's own types".into()
+            } else {
+                format!("in the npm package {}", &c[1])
+            });
         }
         Err("outside the repository".into())
     }

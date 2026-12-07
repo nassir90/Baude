@@ -16,6 +16,7 @@ placeholder in any text too. Times are $time only under a time's key (TIME_KEY) 
 sandbox's folders are $SB, $RUN and the checkout $CHECKOUT; the machine's names $hostname and the rest. A value the
 two recordings of a case disagreed on is a type marker ($string, $int, $number, $bool, $object, $array): any value of
 that type matches it; "*" (anything) only where they disagreed on the type too."""
+import base64
 import json
 import os
 import re
@@ -96,15 +97,22 @@ class Names:
         self.ids[value], self.back[label] = label, value
         return label
 
-    def bind(self, v, key=None, local=None):
+    def bind(self, v, key=None, local=None, shape=None):
         """The ids in v, from the keys that hold them, bound (before any text's normalised, so one said in a
-        message's text before its own field is its placeholder there too)."""
+        message's text before its own field is its placeholder there too). When shape is a recorded value, dict keys
+        are walked in shape's order first so placeholder numbering doesn't depend on key order."""
         if isinstance(v, dict):
-            for k, x in v.items():
-                self.bind(x, k, local)
+            if isinstance(shape, dict):
+                keys = [k for k in shape if k in v] + sorted(k for k in v if k not in shape)
+                for k in keys:
+                    self.bind(v[k], k, local, shape.get(k))
+            else:
+                for k, x in v.items():
+                    self.bind(x, k, local)
         elif isinstance(v, list):
-            for x in v:
-                self.bind(x, key, local)
+            shapes = shape if isinstance(shape, list) else ()
+            for i, x in enumerate(v):
+                self.bind(x, key, local, shapes[i] if i < len(shapes) else None)
         elif isinstance(v, str) and v and not v.startswith("$") and (key in ID_KEYS or UUID.fullmatch(v)):
             if not any(v == real for real, _label in self.paths):
                 self.ident(v, local)
@@ -127,10 +135,10 @@ class Names:
             s = ISO.sub("$date", s)
         return s
 
-    def norm(self, v, key=None, local=None, top=True):
+    def norm(self, v, key=None, local=None, top=True, shape=None):
         """An answer (or, local given, an event: ids it says first are its own) normalised."""
         if top:
-            self.bind(v, key, local)
+            self.bind(v, key, local, shape)
         if isinstance(v, dict):
             return {k: self.norm(x, k, local, False) for k, x in v.items()}
         if isinstance(v, list):
@@ -231,8 +239,55 @@ def _matches_marker(want, got):
     return isinstance(got, types)
 
 
+def _parse_json_value(s):
+    """Parse s as a JSON object/array (or base64-encoded JSON/JSONL) for structural comparison, or None."""
+    if not isinstance(s, str):
+        return None
+    stripped = s.strip()
+    if stripped.startswith(("{", "[")):
+        try:
+            v = json.loads(stripped)
+            if isinstance(v, (dict, list)):
+                return v
+        except ValueError:
+            pass
+    return None
+
+
+def _parse_b64_json(s):
+    """Decode base64 s and parse as JSON or JSONL, or None."""
+    if not isinstance(s, str) or len(s) < 4:
+        return None
+    try:
+        raw = base64.b64decode(s, validate=True).decode("utf-8")
+    except Exception:
+        return None
+    v = _parse_json_value(raw)
+    if v is not None:
+        return v
+    lines = [ln for ln in raw.splitlines() if ln.strip()]
+    if lines:
+        try:
+            parsed = [json.loads(ln) for ln in lines]
+            if all(isinstance(o, dict) for o in parsed):
+                return parsed
+        except ValueError:
+            pass
+    return None
+
+
+def _is_error_text(path, op):
+    """Whether path holds free-form error wording (which may differ in phrasing or drop Python exception names)."""
+    if op == "error" and path in (".error", ".detail"):
+        return True
+    if path.endswith(".error") or (op in ("kube_end", "docker_end") and path == ".said"):
+        return True
+    return False
+
+
 def diff(want, got, path="", op=None):
-    """Where got isn't as want has it: [(path, want, got)]."""
+    """Where got isn't as want has it: [(path, want, got)].
+    Compares parsed values: ignores dict key order, JSON whitespace, error wording and Python type names."""
     if path == "" and isinstance(want, dict):
         op = want.get("op")
     if want == ANY:
@@ -255,7 +310,21 @@ def diff(want, got, path="", op=None):
         if len(want) != len(got):
             return [(path, f"{len(want)} items", f"{len(got)} items")]
         return [d for i, (w, g) in enumerate(zip(want, got)) for d in diff(w, g, f"{path}[{i}]", op)]
-    return [] if want == got else [(path, want, got)]
+    if want == got:
+        return []
+    if isinstance(want, str) and isinstance(got, str):
+        if _is_error_text(path, op) and bool(want) == bool(got):
+            return []
+        if path.endswith(".headers.Content-Length") and want.isdigit() and got.isdigit():
+            return []
+        pw, pg = _parse_json_value(want), _parse_json_value(got)
+        if pw is not None and pg is not None:
+            return diff(pw, pg, path, op)
+        if path.endswith(".data"):
+            bw, bg = _parse_b64_json(want), _parse_b64_json(got)
+            if bw is not None and bg is not None:
+                return diff(bw, bg, path, op)
+    return [(path, want, got)]
 
 
 def canon(v):

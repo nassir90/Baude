@@ -46,7 +46,7 @@ def replay(case, command, keep=False, checkout=None, beta=None):
             try:
                 d.step(step["send"], daemon=step["daemon"], conn=step["conn"], answers=wait["answers"],
                        until=wait.get("until"), quiet=wait.get("quiet", 0.6), normalised=True,
-                       timeout=wait.get("timeout", driver.TIMEOUT))
+                       timeout=wait.get("timeout", driver.TIMEOUT), want=step["answers"])
             except (OSError, RuntimeError) as e:
                 problems.append((i, step["send"].get("op"), [("", "a connection", f"{type(e).__name__}: {e}")]))
                 break

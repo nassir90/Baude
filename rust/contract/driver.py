@@ -94,7 +94,7 @@ class Driver:
         return got
 
     def step(self, send, daemon="alpha", conn="main", answers=None, until=None, quiet=0.6, timeout=TIMEOUT,
-             normalised=False, req=True):
+             normalised=False, req=True, want=None):
         """send (as this run's values, or normalised: a case's) on conn; its answers and the events meanwhile.
         answers: how many to wait for (None: at least one, then quiet seconds of nothing more); until: an event's
         signature to wait for too. The step is kept (normalised) in self.steps; its answers returned as they came."""
@@ -136,8 +136,10 @@ class Driver:
             elif not got and time.time() - start >= quiet * 4 and answers == 0:
                 break
         norm_send = send if normalised else self.names.norm_send(msg)
+        shapes = want or ()
         self.steps.append({"daemon": daemon, "conn": conn, "send": norm_send,
-                           "answers": [self.names.norm(m) for m in got],
+                           "answers": [self.names.norm(m, shape=shapes[i] if i < len(shapes) else None)
+                                       for i, m in enumerate(got)],
                            "events": [self.names.norm(m, local={}) for m in events],  # (as they came)
                            "wait": {"answers": len(got), "quiet": quiet, **({"until": until} if until else {}),
                                     **({"timeout": timeout} if timeout != TIMEOUT else {})}})

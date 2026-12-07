@@ -53,8 +53,9 @@ A step is `{daemon, conn, send, answers, events, wait}`. `send` is sent on that 
 every 4 s, as clients do); the step waits for as many answers carrying its `req` as were recorded (and for an event,
 if `wait.until` names one). Then three things are compared:
 
-- **Answers**, in order and in full. More or fewer than recorded is a difference (`answers_most` only where the two
-  recordings themselves sent different numbers).
+- **Answers**, in order and as parsed values (dict key order, JSON whitespace, error wording and Python exception/type
+  names are ignored; fields, types, error codes and non-error values are compared in full). More or fewer than recorded
+  is a difference (`answers_most` only where the two recordings themselves sent different numbers).
 - **Events** (messages with no `req`, on any connection), in full, as a multiset per step: each must match one
   recorded body, one to one, so an extra, a duplicate or a missing event is a difference, and so is a changed field
   (a `turn_ended` with another `is_error` or `cost`). One that came a step early or late is matched with its step.

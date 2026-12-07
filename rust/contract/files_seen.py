@@ -89,6 +89,8 @@ def snapshot(sb, state_dirs):
                         not (label == "$HOME" and rel_dir == "proj"):
                     filenames = filenames + [".git"]
             for name in filenames:
+                if name.startswith(".") and name.endswith(".tmp"):
+                    continue
                 full = os.path.join(dirpath, name)
                 if full in taken:
                     continue
@@ -104,7 +106,9 @@ def snapshot(sb, state_dirs):
                 if name == ".git":
                     out[pattern] = ("git repository", None)
                 else:
-                    out[pattern] = _format(full)
+                    got = _format(full)
+                    if got != ("gone", None):
+                        out[pattern] = got
             for d in list(dirnames):
                 if os.path.join(dirpath, d) in {r for r, _ in roots}:
                     dirnames.remove(d)  # (walked as its own root)

@@ -526,7 +526,10 @@ impl DocsPane {
             }
             let green = if p.adds() { p.green() } else { p.new.as_str() };
             let green = green.strip_suffix('\n').unwrap_or(green);
-            let looks = page::line_looks(green, &|_| true);
+            let looks = page::line_looks(green, &|name| {
+                let p = self.core.page_named(name);
+                self.core.has_file(&p)
+            });
             let slot = if placed.is_some() && !p.old.is_empty() {
                 (last + 1).min(self.lines.len())
             } else {
@@ -879,6 +882,8 @@ impl DocsPane {
             .id("docs-page")
             .flex_1()
             .min_h_0()
+            .min_w_0()
+            .w_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .child(
@@ -1370,6 +1375,7 @@ impl Render for DocsPane {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .min_w_0()
                     .flex()
                     .when(!sensitive, |el| el.opacity(0.5))
                     .child(page),

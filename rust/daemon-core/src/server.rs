@@ -373,6 +373,7 @@ impl Server {
             crate::inbox::question_closed(self, &sid, &rid, false);
         }
         sessions::rename_overdue(self);
+        sessions::send_ready(self);
         crate::notes::look(self);
         if self.inbox.woken || crate::inbox::due(self) {
             crate::inbox::deliver(self);
@@ -1195,6 +1196,8 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     crate::selfupdate::updater(&local, options.auto_update, options.follow_checkout);
     crate::shared::start(&local);
     crate::autofix::start(&local);
+    // (queues a restart cut short: sent as at a turn's end, hostqueue.send_left)
+    sessions::send_left(&mut local.lock().unwrap());
     crate::tasks::start(&local, &options.socket);
     tokio::spawn(watch_health(local.clone()));
     let mut connections = tokio::task::JoinSet::new();

@@ -101,12 +101,17 @@ pub(crate) fn set(server: &Server, session: &mut Session, msg: &Value) -> Result
                     .shift_remove("bot_moving");
             }
         }
+        let was_bot = session.meta["bot"].is_object();
         let since = session.meta["bot"]["since"].as_f64().unwrap_or_else(now);
         session.meta["bot"] = json!({"name":name,"since":since});
         for key in ["bot_child_done", "bot_child_archive_at"] {
             session.meta.as_object_mut().unwrap().shift_remove(key);
         }
-        crate::docs::docs_folder(&folder)?;
+        let docs = crate::docs::docs_folder(&folder)?;
+        if !was_bot {
+            // (a new Bot: its docs as they are now are what its changes are reviewed against, docs.seen.json)
+            crate::docs::reviewed_from_now(&docs)?;
+        }
         let seen = folder.join("memory.seen.md");
         if !seen.exists() {
             write_atomic(&seen, b"").map_err(|e| e.to_string())?;

@@ -363,6 +363,12 @@ pub(crate) fn local_read(docs: &Path, path: &str) -> Result<String, Said> {
 
 /// The current pages and their accepted copies (docsreview.Review). An unambiguous rename keeps its page as one
 /// change.
+/// A Bot's docs reviewed from as they are now (docsreview.Review(docs), as a chat's made a Bot: docs.seen.json made
+/// if there's none).
+pub(crate) fn reviewed_from_now(docs: &Path) -> Result<(), Said> {
+    Review::new(docs).map(|_| ())
+}
+
 struct Review {
     docs: PathBuf,
     snapshot: PathBuf,

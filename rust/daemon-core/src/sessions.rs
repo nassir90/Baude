@@ -1772,12 +1772,15 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     };
                     crate::tasks::chat_over(server, &mut session, &msg["result"], over);
                     let held = std::mem::take(&mut session.queue_held);
+                    session.queue_left = held && queued(&session);
                     if !held
+                        && !session.busy
                         && !server.stopped
                         && session.deleting.is_none()
                         && session.process.as_ref().is_some_and(|p| !p.stopping)
+                        && queued(&session)
                     {
-                        let _ = send_queue(server, &mut session);
+                        wait_or_send(server, &mut session);
                     }
                 }
             }
@@ -1793,6 +1796,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             };
             let stopping = proc.stopping;
             let restarting = proc.restarting;
+            let at_turn = session.busy;
             if session.busy && !server.stopped && !restarting {
                 // (a task's run's chat, stopped or gone before its turn's end: its Bot told)
                 let said = if stopping {
@@ -1850,6 +1854,14 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     msg["stopped"] = json!(true);
                 }
                 server.session_event(&session, msg, true, None);
+            }
+            if at_turn && !server.stopped && session.deleting.is_none() {
+                // (its turn over, stopped outright: what was queued at it sent now, hostqueue.exited)
+                let held = std::mem::take(&mut session.queue_held);
+                session.queue_left = held && queued(&session);
+                if !held && queued(&session) {
+                    wait_or_send(server, &mut session);
+                }
             }
         }
     }
@@ -2171,7 +2183,17 @@ fn queue_change(
     if was["turns"] != json!(turns) || was["upto"] != json!(upto) {
         put_queue(server, session, &turns, upto, Some(conn))?;
     }
-    if !session.busy && (added && !session.queue_held || msg["upto"].is_string()) {
+    let paused = !turns.is_empty() && queue_paused(&server.dir, session);
+    if paused {
+        // (what's queued waits for the subscription: send_ready, as it's back)
+        session.meta["queue_paused"] = json!(true);
+    }
+    if !session.busy
+        && (added && !session.queue_left && !paused
+            || msg["upto"].is_string() && !subscription_off(&session.meta))
+    {
+        // (none going: at once; its subscription out: once it's back, send_ready; a send-now goes while it's only
+        // exhausted, its limit's reset maybe not known yet)
         send_queue(server, session)?;
     }
     Ok(reply(
@@ -2207,6 +2229,81 @@ pub(crate) fn put_queue(
     Ok(())
 }
 
+/// Whether anything's queued in it.
+fn queued(session: &Session) -> bool {
+    session.meta["queue"]["turns"]
+        .as_array()
+        .is_some_and(|t| !t.is_empty())
+}
+
+/// Whether the subscription a chat runs on is disabled on this host (Session.subscription_off).
+pub(crate) fn subscription_off(meta: &Value) -> bool {
+    crate::accounts::subscription(meta).is_some_and(|key| baude_accounts::disabled(&key))
+}
+
+/// Whether a chat's subscription is out (disabled, or exhausted till it resets): its queue waits, sent once it's back
+/// (send_ready), every head's banner saying so (hostqueue.paused).
+fn queue_paused(dir: &Path, session: &Session) -> bool {
+    crate::accounts::subscription(&session.meta).is_some_and(|key| {
+        baude_accounts::disabled(&key)
+            || crate::hostresume::exhausted(dir, &key, &session.meta["model"]).is_some()
+    })
+}
+
+/// Its queue sent now, or kept for its subscription to be back (hostqueue.wait_or_send).
+fn wait_or_send(server: &mut Server, session: &mut Session) {
+    if queue_paused(&server.dir, session) {
+        session.meta["queue_paused"] = json!(true);
+        let _ = session.save(&server.dir);
+    } else {
+        let _ = send_queue(server, session);
+    }
+}
+
+/// Each chat's queue that waited for its subscription sent, now it's back (enabled again, or its window reset): as at
+/// a turn's end, where no turn's going (hostqueue.send_ready, each look).
+pub(crate) fn send_ready(server: &mut Server) {
+    let ids: Vec<String> = server
+        .sessions
+        .iter()
+        .filter(|(_, s)| {
+            s.meta["queue_paused"] == true
+                && queued(s)
+                && !s.busy
+                && s.deleting.is_none()
+                && !s.queue_left
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in ids {
+        let Some(mut s) = server.sessions.remove(&id) else {
+            continue;
+        };
+        if !queue_paused(&server.dir, &s) {
+            s.meta.as_object_mut().unwrap().shift_remove("queue_paused");
+            let _ = send_queue(server, &mut s);
+        }
+        server.sessions.insert(id, s);
+    }
+}
+
+/// Each chat's queue a restart cut short sent now, as at a turn's end, where no turn's going (hostqueue.send_left).
+pub(crate) fn send_left(server: &mut Server) {
+    let ids: Vec<String> = server
+        .sessions
+        .iter()
+        .filter(|(_, s)| queued(s) && !s.busy && s.deleting.is_none())
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in ids {
+        let Some(mut s) = server.sessions.remove(&id) else {
+            continue;
+        };
+        wait_or_send(server, &mut s);
+        server.sessions.insert(id, s);
+    }
+}
+
 pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Result<()> {
     let value = queue(session);
     let turns = value["turns"].as_array().unwrap();
@@ -2221,6 +2318,7 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
     let (going, rest) = turns.split_at(count);
     put_queue(server, session, rest, None, None)?;
     session.queue_held = false;
+    session.queue_left = false;
     let mut offset = 0;
     for run in going.chunk_by(|a, b| a["sender"] == b["sender"]) {
         let mut blocks = Vec::new();

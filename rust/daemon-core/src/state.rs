@@ -345,6 +345,8 @@ pub(crate) struct Session {
     pub deleting: Option<(u64, Value)>,
     pub track: crate::track::Track,
     pub queue_held: bool,
+    /// Its queue kept past a turn a revert stopped (hostqueue's queue_left): sent at the next turn's end or a send-now.
+    pub queue_left: bool,
     pub scan: TranscriptInfo,
     /// The request id of the host's own get_context_usage still unanswered.
     pub context_route: Option<String>,

@@ -34,6 +34,7 @@ mod models;
 mod modelfiles;
 mod procs;
 mod providers;
+mod selfupdate;
 mod server;
 mod sessions;
 mod state;
@@ -46,5 +47,6 @@ mod usagealerts;
 mod wording;
 
 pub use baude_wire as wire;
+pub use selfupdate::restart_exe;
 pub use server::{Options, connect, serve};
 pub use state::{runtime_dir, widened_path};

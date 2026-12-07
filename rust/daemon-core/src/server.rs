@@ -39,6 +39,10 @@ pub struct Options {
     pub group: Option<String>,
     pub idle: Duration,
     pub exit: Duration,
+    /// --auto-update: kept up to date from git (selfupdate.rs), as Baude's setting also asks.
+    pub auto_update: bool,
+    /// --follow-checkout: only the checkout's HEAD followed, as something else moves it (no fetch).
+    pub follow_checkout: bool,
 }
 
 impl Default for Options {
@@ -50,6 +54,8 @@ impl Default for Options {
             group: None,
             idle: Duration::from_secs(30 * 60),
             exit: Duration::from_secs(4 * 3600),
+            auto_update: false,
+            follow_checkout: false,
         }
     }
 }
@@ -228,7 +234,7 @@ impl Server {
             "version": constants::VERSION, "traces": true, "models": self.listed_models(), "host": self.host,
             "home": home(), "pid": std::process::id(), "checkout": self.checkout, "init": self.identity["init"],
             "commit": self.commit, "made": self.made, "heads": self.heads(),
-            "update": null, "restart": self.restart_state(), "providers": crate::hostsetup::providers_here(self), "mesh": mesh,
+            "update": crate::selfupdate::update_state(self), "restart": self.restart_state(), "providers": crate::hostsetup::providers_here(self), "mesh": mesh,
             "notes": format!(":{}", crate::bot::docs_key(&self.dir, &self.sessions)), "edits": "", "front": crate::hostsetup::info(self).1, "health": self.health.state(),
             "usage_alerts": crate::usagealerts::state(self),
             "telemetry": crate::hostsetup::info(self).0,
@@ -406,11 +412,30 @@ impl Server {
     }
 
     fn restart_state(&self) -> Value {
-        if self.restart_requested {
-            json!({"by":"head","paused":!self.restart_holds.is_empty(),"blockers":self.blockers()})
-        } else {
-            Value::Null
-        }
+        // (its owners and the commit an update's onto: selfupdate.rs)
+        crate::selfupdate::restart_state(self)
+    }
+
+    pub(crate) fn restart_requested(&self) -> bool {
+        self.restart_requested
+    }
+
+    pub(crate) fn request_restart(&mut self) {
+        self.restart_requested = true;
+    }
+
+    /// The restart let go of, the heads' pauses with it.
+    pub(crate) fn cancel_restart(&mut self) {
+        self.restart_requested = false;
+        self.restart_holds.clear();
+    }
+
+    pub(crate) fn restart_paused(&self) -> bool {
+        !self.restart_holds.is_empty()
+    }
+
+    pub(crate) fn restart_blockers(&self) -> Vec<Value> {
+        self.blockers()
     }
 
     fn blockers(&self) -> Vec<Value> {
@@ -892,6 +917,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     }
     Mesh::start(&local);
     crate::hostsetup::start(&local, &options.socket);
+    crate::selfupdate::updater(&local, options.auto_update, options.follow_checkout);
     tokio::spawn(watch_health(local.clone()));
     let mut connections = tokio::task::JoinSet::new();
     let mut watch = interval(Duration::from_millis(500));

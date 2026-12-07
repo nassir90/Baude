@@ -45,6 +45,7 @@ fn takes(op: &str) -> bool {
             | "agent"
             | "infer"
             | "usage_alert_dismiss"
+            | "update"
     )
 }
 
@@ -104,6 +105,11 @@ pub(crate) fn handle(
                 let got = crate::catalogue::answer(&msg["cwd"], crate::state::truthy(&msg["wait"]), &folders, kube, dbs);
                 Ok(reply(msg, "catalogue", Value::Object(got)))
             });
+            None
+        }
+        "update" => {
+            // (☰ → Mesh's Update: on a thread of its own, as it fetches and builds)
+            crate::selfupdate::update(host, server, tx, msg);
             None
         }
         "usage_alert_dismiss" => {
@@ -181,6 +187,11 @@ pub(crate) struct Setup {
     pub chat_logins: std::collections::BTreeMap<String, crate::accounts::ChatLogin>,
     /// Agents run here for chats on other hosts (agentproxy.rs).
     pub agents: crate::agentproxy::Runs,
+    /// Who's asked for the restart kept ("head", "update"), and the commit an update's onto (selfupdate.rs).
+    pub restart_owners: std::collections::BTreeSet<&'static str>,
+    pub restart_to: Option<String>,
+    /// info's update: what its updater waits to restart onto ({to, waiting}), or None.
+    pub update: Value,
     /// Its subscriptions near a limit (usagealerts.rs: Inbox's Warnings).
     pub usage_alerts: crate::usagealerts::UsageAlerts,
     /// The host's socket (what an agent's MCP relays connect to).

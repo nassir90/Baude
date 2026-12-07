@@ -227,7 +227,16 @@ pub fn render(
             700.,
         );
     }
-    let blocks = lists::transcript(shell, &transcript, 1_000_000, metrics, window, cx);
+    let blocks = lists::transcript(
+        shell,
+        &transcript,
+        1_000_000,
+        // (the panel's, less its sides, the inset's right gap and its edges)
+        shell.panel_width_now() - 16. - 6. - 2.,
+        metrics,
+        window,
+        cx,
+    );
     column()
         .size_full()
         .child(header)

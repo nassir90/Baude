@@ -495,10 +495,15 @@ pub fn render(
             if input.read(cx).value() != q.draft {
                 input.update(cx, |input, cx| input.set_value(q.draft.clone(), window, cx));
             }
+            // (the panel's, less its sides and the inset's edges; under its line, the page's, the card's and the inset's
+            // margins too)
+            let width =
+                shell.panel_width_now() - 16. - 6. - 2. - if full { 0. } else { 20. + 2. + 6. };
             let blocks = lists::transcript(
                 shell,
                 &said.thread,
                 2_000_000 + q.key as usize * 10_000,
+                width,
                 metrics,
                 window,
                 cx,

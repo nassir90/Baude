@@ -509,11 +509,12 @@ pub fn inside(skin: &Skin, theme: &Theme) -> gpui::Div {
 }
 
 /// A transcript's blocks drawn as the main chat draws them (view::transcript_item), from base on in its disclosure
-/// keys (so they're its own, not the main chat's).
+/// keys (so they're its own, not the main chat's), width wide.
 pub fn transcript(
     shell: &Shell,
     transcript: &Transcript,
     base: usize,
+    width: f32,
     metrics: Metrics,
     window: &mut Window,
     cx: &mut Context<Shell>,
@@ -526,16 +527,20 @@ pub fn transcript(
         .iter()
         .enumerate()
         .map(|(i, block): (usize, &ChatBlock)| {
-            super::super::view::transcript_item(
-                block,
-                base + i,
-                &shell.disclosed,
-                &entity,
-                metrics,
-                dark,
-                window,
-                cx,
-            )
+            // (each as wide as the box it's in, said outright: its text measured unbounded wouldn't wrap)
+            div()
+                .w(px(width.max(1.)))
+                .child(super::super::view::transcript_item(
+                    block,
+                    base + i,
+                    &shell.disclosed,
+                    &entity,
+                    metrics,
+                    dark,
+                    window,
+                    cx,
+                ))
+                .into_any_element()
         })
         .collect()
 }

@@ -9,6 +9,7 @@ use client_core::{
     copy::say,
     desktop::{self, Dot},
     history::{self, ChatBlock},
+    state::SidebarGroupBy,
     wire::types::SessionState,
 };
 use gpui::{
@@ -193,7 +194,7 @@ impl Render for Shell {
             .side_panel_open
             .then(|| self.side_panel(&skin, metrics, cx));
         // (a click outside an open menu closes it; the menu itself hangs from its button)
-        let over = self.views.open.map(|which| self.views_view(which, window, cx));
+        let over = self.views.open.filter(|_| self.views.out.is_none()).map(|which| self.views_view(which, window, cx));
         let dismiss = self.menu.map(|_| {
             div()
                 .id("dismiss-menu")
@@ -982,8 +983,9 @@ impl Shell {
         let words = desktop::query_words(&self.view.sidebar_query);
         let found = self.token_color("found.match", theme.mode.is_dark());
         for group in &self.frame.groups {
-            let folded = self.view.folded_groups.contains(&group.key);
+            let folded = self.view.folded_groups.contains(&group.key) && !group.bots;
             let key = group.key.clone();
+            let start_in = group.start_in.clone();
             let color = if group.current {
                 if dressed { skin.gold() } else { theme.link }
             } else {
@@ -1011,11 +1013,29 @@ impl Shell {
                         })
                         .child(group.title.clone()),
                 )
-                .when(group.start_in.is_some(), |el| {
+                // (folded: its arrow says so, as markdownview.group_header's)
+                .when(folded, |el| el.child(tinted("adwaita/pan-end-symbolic.svg", color)))
+                .child(div().flex_1())
+                .when_some(start_in, |el, (host, folder)| {
+                    // (its +: a blank chat in the folder, on its host, at once: P403)
+                    let tip = say("sidebar.new_session_in", &[("folder", group.tooltip.clone().into())]);
                     el.child(
-                        gpui_component::Icon::new(IconName::Plus)
-                            .size_4()
-                            .text_color(folder_ink.unwrap_or(theme.foreground)),
+                        div()
+                            .id(SharedString::from(format!("group-plus:{}", group.key)))
+                            .rounded(px(4.))
+                            .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                            })
+                            .child(
+                                gpui_component::Icon::new(IconName::Plus)
+                                    .size_4()
+                                    .text_color(folder_ink.unwrap_or(theme.foreground)),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.start_on(host.clone(), folder.clone(), cx);
+                            })),
                     )
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1024,38 +1044,96 @@ impl Shell {
                     }
                     cx.notify();
                 }));
-            rows = rows.child(heading);
+            // (sorted by folder, Bots come first with no heading: P310)
+            if !group.bots {
+                rows = rows.child(heading);
+            }
             if folded {
                 continue;
             }
-            for chat_row in &group.rows {
+            for (at, chat_row) in group.rows.iter().enumerate() {
+                let kids = group.rows[at + 1..]
+                    .iter()
+                    .take_while(|kid| kid.depth > chat_row.depth)
+                    .count();
                 let chat = &chat_row.item();
                 let active = self.view.selected_chat.as_ref() == Some(chat);
                 let title = desktop::chat_title(&chat_row.chat);
+                // (working, waiting for your answer, done: B-2)
                 let dot = match chat_row.dot {
                     Dot::Working => Some(dim),
                     Dot::Waiting => Some(theme.warning),
-                    Dot::Done | Dot::Inactive => None,
+                    Dot::Done => Some(theme.link),
+                    Dot::Inactive => None,
                 };
+                let bot = chat_row.is_bot;
                 let indent = px(14. * chat_row.depth as f32);
                 let item = chat.clone();
+                // (a Bot: its picture, its initials till it has one, in its avatar colour: P733)
+                let picture = bot.then(|| {
+                    let size = 32.;
+                    let got = desktop::bot_picture_key(&chat_row.chat)
+                        .and_then(|key| self.bot_pictures.get(&key).cloned().flatten());
+                    match got {
+                        Some(png) => img(png).size(px(size)).rounded_full().into_any_element(),
+                        None => {
+                            // (Adw.Avatar's: its colour's gradient, its initials' ink)
+                            let n = desktop::avatar_colour(&title);
+                            let dark = theme.mode.is_dark();
+                            let token = |part: &str| self.token_color(&format!("avatar.{n}.{part}"), dark);
+                            let bottom = token("bottom").unwrap_or(theme.accent);
+                            let top = token("top").unwrap_or(bottom);
+                            div()
+                                .size(px(size))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(gpui::linear_gradient(
+                                    180.,
+                                    gpui::linear_color_stop(top, 0.),
+                                    gpui::linear_color_stop(bottom, 1.),
+                                ))
+                                .text_color(token("initials").unwrap_or(gpui::white()))
+                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(size * 0.4))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(desktop::initials(&title))
+                                .into_any_element()
+                        }
+                    }
+                });
                 let content = row()
                     .id(SharedString::from(format!("{}:{}", chat.host, chat.id)))
                     .gap(px(8.))
                     .pl(indent)
+                    .children(picture)
                     // (a title too long for the row fades out where it's cut; what's searched for shaded: B-42, P780)
-                    .child(div().flex_1().min_w_0().child(super::fade::fade_text(
-                        title.to_string(),
-                        desktop::find_spans(&title, &words),
-                        found,
-                    )))
+                    .child(div().flex_1().min_w_0().when(bot, |el| el.font_weight(FontWeight::BOLD)).child(
+                        super::fade::fade_text(title.to_string(), desktop::find_spans(&title, &words), found),
+                    ))
+                    // (its host can't be reached: the crossed-out cloud, "No connection": P384)
+                    .when(chat_row.dead, |el| {
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("dead:{}", chat.id)))
+                                .tooltip(|window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(say("sidebar.no_connection", &[]))
+                                        .build(window, cx)
+                                })
+                                .child(tinted("baude/baude-no-connection-symbolic.svg", dim)),
+                        )
+                    })
                     .children(dot.map(|color| div().size(px(8.)).rounded_full().bg(color)))
+                    // (the open chat archived, and its archived agents: where they were, greyed: P698)
+                    .when(chat_row.archived_open, |el| el.opacity(0.55))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_chat(item.clone(), window, cx)
                     }));
                 rows = rows.child(if dressed {
-                    let kind = look.card_for(&chat.id, 0, group.bots);
+                    // (its family's look, searched or not: P802, P913)
+                    let kind = look.card_for(&chat.id, kids, bot);
                     skin.card(&kind, &chat.id, active, div().child(content))
                         .mx(px(12.))
                 } else {
@@ -1072,7 +1150,8 @@ impl Shell {
                     let row = div()
                         .mx(px(10.))
                         .px(px(4.))
-                        .h(px(29.))
+                        // (a Bot's twice a chat's height)
+                        .h(px(if bot { 48. } else { 29. }))
                         .flex()
                         .items_center()
                         .rounded(px(6.));
@@ -1233,11 +1312,7 @@ impl Shell {
             }
             Menu::Host | Menu::Hosts | Menu::Groups => {
                 let choices: Vec<(String, String)> = if menu == Menu::Groups {
-                    self.frame
-                        .all_groups
-                        .iter()
-                        .map(|g| (g.clone(), g.clone()))
-                        .collect()
+                    self.frame.all_groups.clone()
                 } else {
                     self.frame
                         .hosts
@@ -1277,6 +1352,42 @@ impl Shell {
                                     this.menu = None;
                                 }
                                 this.refresh(cx);
+                            }),
+                        ),
+                    );
+                }
+                if menu == Menu::Groups {
+                    // (its foot: Group by (Folder, Created, Updated), kept in settings.json, and New Group…: P870)
+                    entries = entries
+                        .child(div().h(px(1.)).my(px(4.)).bg(theme.border))
+                        .child(
+                            div()
+                                .px(px(8.))
+                                .pt(px(4.))
+                                .text_sm()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.muted_foreground)
+                                .child(say("sidebar.group_by", &[])),
+                        );
+                    let now = desktop::group_by(&self.area.settings);
+                    for (by, label) in [
+                        (SidebarGroupBy::Folder, "common.folder"),
+                        (SidebarGroupBy::Created, "sidebar.created"),
+                        (SidebarGroupBy::Updated, "sidebar.updated"),
+                    ] {
+                        entries = entries.child(
+                            menu_button(SharedString::from(format!("group-by-{label}")), say(label, &[]), by == now)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.save_setting("sidebar_group", desktop::group_by_value(by));
+                                    this.refresh(cx);
+                                })),
+                        );
+                    }
+                    entries = entries.child(
+                        menu_button("new-group", say("sidebar.new_group_ellipsis", &[]), false).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.menu = None;
+                                this.ask_new_group(window, cx);
                             }),
                         ),
                     );
@@ -1371,6 +1482,8 @@ impl Shell {
             .border_color(theme.border)
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
+            // (not the bold of the filters' row it hangs from)
+            .font_weight(FontWeight::NORMAL)
             .shadow_md()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {

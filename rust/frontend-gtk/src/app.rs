@@ -607,6 +607,8 @@ impl Shell {
             while settings.changed().await.is_ok() {
                 let Some(shell) = weak.upgrade() else { break };
                 shell.refresh_width();
+                // (Group by and the groups made are kept there too)
+                shell.sidebar.refresh(&shell);
             }
         });
         // (this machine's chats on disk, read again off the GTK thread every few seconds; the sidebar redrawn on a change)
@@ -661,7 +663,7 @@ impl Shell {
         self.drawn.borrow_mut().insert(part, hash) != Some(hash)
     }
 
-    fn redraw(&self, part: &'static str) {
+    pub fn redraw(&self, part: &'static str) {
         self.drawn.borrow_mut().remove(part);
     }
 
@@ -1399,18 +1401,49 @@ impl Shell {
 
     /// A view moved out to a window of its own (viewwindow.Out): its bar the window's, the main window shown again;
     /// that window closed, the view goes back over the main window, closed.
+    /// Move to Its Own Window: the view in a window of its own, its bar that window's header bar beside the window's
+    /// controls (its own Move Out and × hidden there); that window closed, the view's put back (viewwindow.Out, P478).
     pub fn move_out(&self, view: &gtk::Widget, title: &str) {
         let name = view.widget_name();
         self.views.remove(view);
         self.views.set_visible_child_name("window");
         let (w, h) = (self.window.width().max(900), self.window.height().max(600));
-        let out = adw::Window::builder().title(title).default_width(w).default_height(h).content(view).build();
-        let views = self.views.clone();
-        out.connect_close_request(move |out| {
-            if let Some(view) = out.content() {
-                out.set_content(None::<&gtk::Widget>);
-                views.add_named(&view, Some(name.as_str()));
+        // (the bar, out of its place at the view's top, and its Move Out and ×: the window has its own)
+        let handle = view.first_child().and_downcast::<gtk::WindowHandle>();
+        let bar = handle.as_ref().and_then(|h| h.child());
+        let own: Vec<gtk::Widget> = bar
+            .as_ref()
+            .and_then(|bar| bar.last_child())
+            .map(|close| [close.prev_sibling(), Some(close)].into_iter().flatten().collect())
+            .unwrap_or_default();
+        let head = adw::HeaderBar::new();
+        if let (Some(handle), Some(bar)) = (&handle, &bar) {
+            handle.set_child(None::<&gtk::Widget>);
+            handle.set_visible(false);
+            bar.set_hexpand(true);
+            head.set_title_widget(Some(bar));
+            for w in &own {
+                w.set_visible(false);
             }
+        }
+        let frame = adw::ToolbarView::builder().content(view).build();
+        frame.add_css_class("baude-frame");
+        frame.add_top_bar(&head);
+        let out = adw::Window::builder().title(title).default_width(w).default_height(h).content(&frame).build();
+        let views = self.views.clone();
+        let view = view.clone();
+        out.connect_close_request(move |out| {
+            out.set_content(None::<&gtk::Widget>);
+            head.set_title_widget(None::<&gtk::Widget>);
+            frame.set_content(None::<&gtk::Widget>);
+            if let (Some(handle), Some(bar)) = (&handle, &bar) {
+                handle.set_child(Some(bar));
+                handle.set_visible(true);
+                for w in &own {
+                    w.set_visible(true);
+                }
+            }
+            views.add_named(&view, Some(name.as_str()));
             glib::Propagation::Proceed
         });
         out.present();
@@ -1514,7 +1547,45 @@ impl Shell {
             if let (Some(shell), Ok(file)) = (weak.upgrade(), result)
                 && let Some(path) = file.path()
             {
-                shell.new_chat(path);
+                shell.open_folder(path);
+            }
+        });
+    }
+
+    /// Open folder…'s pick: the open chat carried on there, as /cd does, when it's had a message, is this machine's
+    /// and may be written in; else a new chat there (windowdrafts.pick_folder, P785).
+    fn open_folder(self: &Rc<Self>, path: PathBuf) {
+        let open = self.view.borrow().selected_chat.clone();
+        let settings = self.settings.current();
+        let carries_on = self
+            .network
+            .read(|app| desktop::carries_on_in_folder(app, open.as_ref(), &settings));
+        let (Some(item), true) = (open, carries_on) else {
+            self.new_chat(path);
+            return;
+        };
+        let Some(client) = self.network.client(&item.host) else {
+            self.new_chat(path);
+            return;
+        };
+        let msg = desktop::set_cwd_msg(&item.id, &path.to_string_lossy());
+        let task = tokio::spawn(async move { client.ask(msg, Duration::from_secs(10)).await });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let reply = match task.await {
+                Ok(Ok(reply)) => reply,
+                Ok(Err(error)) => serde_json::json!({"error": error.to_string()}),
+                Err(error) => serde_json::json!({"error": error.to_string()}),
+            };
+            let Some(shell) = weak.upgrade() else { return };
+            match desktop::cwd_set(&reply) {
+                Ok(cwd) => {
+                    *shell.cwd.borrow_mut() = PathBuf::from(&cwd);
+                    let folder = desktop::pretty_path(&cwd, std::env::var("HOME").ok().as_deref());
+                    shell.toast(&say("chat_notes.folder_kept", &[("folder", folder.into())]));
+                    shell.refresh();
+                }
+                Err(why) => shell.failed(why),
             }
         });
     }
@@ -1788,6 +1859,7 @@ impl Shell {
         match shot.popup.take().as_deref() {
             Some("health") => self.health.popup(),
             Some("provider") => self.controls.provider.popup(),
+            Some("groups") => self.sidebar.popup_groups(),
             Some("hostmenu") => {
                 let anchor = self.sidebar.new_host_widget();
                 self.host_menu(&anchor, f64::from(anchor.width()) / 2., f64::from(anchor.height()) / 2.);

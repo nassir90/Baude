@@ -103,6 +103,10 @@ pub(super) struct Views {
     /// A screenshot's scene (BAUDE_SHOT_*), till it's all there; and whether its view's been opened.
     shot: Option<Shot>,
     shot_opened: bool,
+    /// The open view moved out to a window of its own (Move to Its Own Window: P433, P478).
+    pub(super) out: Option<gpui::AnyWindowHandle>,
+    /// The main window's size when the view was last drawn in it (a moved-out window's, for a screenshot's scene).
+    size: gpui::Size<Pixels>,
 }
 
 fn measures(theme: &baude_theme::Theme) -> Measures {
@@ -186,6 +190,8 @@ impl Views {
             pending: 0,
             shot: Shot::from_env(),
             shot_opened: false,
+            out: None,
+            size: size(px(1200.), px(760.)),
         }
     }
 
@@ -227,6 +233,10 @@ impl Shell {
     /// the first time, or afresh when another's been picked since. ☰'s caret names the host (None: that one).
     pub(super) fn open_view_on(&mut self, which: Which, host: Option<String>, cx: &mut Context<Self>) {
         self.menu = None;
+        // (one moved out before: closed, and this one opened in the window)
+        if let Some(out) = self.views.out.take() {
+            let _ = out.update(cx, |_, window, _| window.remove_window());
+        }
         self.views.open = Some(which);
         self.views.popup = None;
         let host = host.or_else(|| self.host_for_new());
@@ -297,6 +307,7 @@ impl Shell {
                     Some("health") => Some(super::Menu::Health),
                     Some("provider") => Some(super::Menu::Provider),
                     Some("hostmenu") => Some(super::Menu::HostMenu),
+                    Some("groups") => Some(super::Menu::Groups),
                     _ => self.menu.take(),
                 };
             }
@@ -320,6 +331,7 @@ impl Shell {
         }
         match shot.popup.take().as_deref() {
             Some("namespaces") => self.views.popup = Some(Popup::Namespaces),
+            Some("out") => self.move_out_as(true, cx),
             Some(action @ ("delete" | "remove")) => {
                 if let Some(&row) = self.views.view(which).shown().first() {
                     self.view_act(which, row, action, cx);
@@ -333,6 +345,9 @@ impl Shell {
     pub(super) fn close_view(&mut self, cx: &mut Context<Self>) {
         self.views.open = None;
         self.views.popup = None;
+        if let Some(out) = self.views.out.take() {
+            let _ = out.update(cx, |_, window, _| window.remove_window());
+        }
         cx.notify();
     }
 
@@ -500,6 +515,9 @@ impl Shell {
     /// The view drawn over the window (opaque over a theme's scene: P866).
     pub(super) fn views_view(&mut self, which: Which, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        if self.views.out.is_none() {
+            self.views.size = window.viewport_size();
+        }
         let body = match which {
             Which::Databases => self.databases_view(window, cx),
             _ => self.resource_view(which, cx),
@@ -540,13 +558,87 @@ impl Shell {
             .child(div().text_color(theme.muted_foreground).max_w(px(200.)).overflow_hidden().child(host))
     }
 
-    fn close_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("view-close")
-            .ghost()
-            .small()
-            .icon(IconName::Close)
-            .tooltip(say("images.close", &[]))
-            .on_click(cx.listener(|this, _, _, cx| this.close_view(cx)))
+    /// The view's bar: in its own window, that window's header (P478).
+    fn view_header(&self, bar: Div) -> AnyElement {
+        if self.views.out.is_some() {
+            gpui_component::TitleBar::new().pl_0().child(bar.flex_1()).into_any_element()
+        } else {
+            bar.into_any_element()
+        }
+    }
+
+    /// The bar's end: Move to Its Own Window (in the window, not in one of its own already), and Close.
+    fn close_button(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .when(self.views.out.is_none(), |el| {
+                el.child(
+                    Button::new("view-move-out")
+                        .ghost()
+                        .small()
+                        .child(gpui::svg().path("adwaita/window-new-symbolic.svg").size(px(16.)).text_color(cx.theme().foreground))
+                        .tooltip(say("common.move_out", &[]))
+                        .on_click(cx.listener(|this, _, _, cx| this.move_out(cx))),
+                )
+            })
+            // (in its own window: that window's controls close it, as viewwindow hides its ×)
+            .when(self.views.out.is_none(), |el| {
+                el.child(
+                    Button::new("view-close")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Close)
+                        .tooltip(say("images.close", &[]))
+                        .on_click(cx.listener(|this, _, _, cx| this.close_view(cx))),
+                )
+            })
+    }
+
+    /// Move to Its Own Window: the open view in a window of its own, its bar in that window's header; closed, it's
+    /// closed (app.move_out).
+    fn move_out(&mut self, cx: &mut Context<Self>) {
+        self.move_out_as(false, cx);
+    }
+
+    fn move_out_as(&mut self, shooting: bool, cx: &mut Context<Self>) {
+        let Some(which) = self.views.open else { return };
+        let title = match which {
+            Which::Databases => Databases::title(),
+            _ => self.views.view(which).title(),
+        };
+        let shell = cx.entity();
+        // (a screenshot's: where the window was, its size, as the scene's grabbed from the screen's corner)
+        let bounds = if self.views.shot.is_some() || shooting {
+            gpui::Bounds { origin: point(px(0.), px(0.)), size: self.views.size }
+        } else {
+            gpui::Bounds::centered(None, size(px(1100.), px(700.)), cx)
+        };
+        let options = gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+            titlebar: Some(gpui_component::TitleBar::title_bar_options()),
+            window_decorations: Some(gpui::WindowDecorations::Client),
+            app_id: Some("baude".into()),
+            ..Default::default()
+        };
+        self.views.popup = None;
+        // (opened once this update's done: the new window's first frame is drawn by this Shell)
+        cx.spawn(async move |weak, cx| {
+            let opened = cx.open_window(options, move |window, cx| {
+                window.set_window_title(&title);
+                let out = cx.new(|cx| MovedOut::new(shell, which, window, cx));
+                cx.new(|cx| gpui_component::Root::new(out, window, cx))
+            });
+            if let Ok(handle) = opened {
+                let _ = weak.update(cx, |this, cx| {
+                    this.views.out = Some(handle.into());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     /// A popup menu hanging under its button: its entries.
@@ -595,7 +687,7 @@ impl Shell {
                 .enumerate()
                 .map(|(i, name)| {
                     let name = name.clone();
-                    entry(("ctx", i), name.clone(), current.as_deref() == Some(name.as_str()))
+                    entry(&theme, ("ctx", i), name.clone(), current.as_deref() == Some(name.as_str()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.views.popup = None;
                             let (ask, change) = this.views.view_mut(which).switch(&name);
@@ -633,7 +725,7 @@ impl Shell {
                 .enumerate()
                 .map(|(i, c)| {
                     let name = c.name.clone();
-                    entry(("ns", i), c.name, c.on && !all)
+                    entry(&theme, ("ns", i), c.name, c.on && !all)
                         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                             let m = event.modifiers();
                             let ask = this.views.kube.ns_pick(&name, m.shift || m.control || m.platform);
@@ -807,7 +899,7 @@ impl Shell {
                                 .into_iter()
                                 .enumerate()
                                 .map(|(k, label)| {
-                                    entry(("format", k), label, on == (k == 1))
+                                    entry(&theme, ("format", k), label, on == (k == 1))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.views.popup = None;
                                             let (change, ask) = this.views.docker.set_yaml(k == 1);
@@ -926,7 +1018,7 @@ impl Shell {
             .flex()
             .flex_col()
             .size_full()
-            .child(bar)
+            .child(self.view_header(bar))
             .child(
                 div()
                     .flex()
@@ -1043,7 +1135,7 @@ impl Shell {
                         .enumerate()
                         .map(|(k, ch)| {
                             let value = ch.value.clone();
-                            entry(("filter", k), ch.label, filtering && ch.on)
+                            entry(&theme, ("filter", k), ch.label, filtering && ch.on)
                                 .when(ch.dim, |b| b.opacity(0.55))
                                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                                     let m = event.modifiers();
@@ -1165,7 +1257,7 @@ impl Shell {
                     .enumerate()
                     .map(|(k, (action, label))| {
                         let action = action.clone();
-                        entry(("rowmenu", k), label.clone(), false)
+                        entry(&theme, ("rowmenu", k), label.clone(), false)
                             .on_click(cx.listener(move |this, _, _, cx| this.view_act(which, r, &action, cx)))
                             .into_any_element()
                     })
@@ -1453,7 +1545,7 @@ impl Shell {
                 .enumerate()
                 .map(|(i, name)| {
                     let name = name.clone();
-                    entry(("pick", k * 1000 + i), name.clone(), picked[k].as_deref() == Some(name.as_str()))
+                    entry(&theme, ("pick", k * 1000 + i), name.clone(), picked[k].as_deref() == Some(name.as_str()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.views.popup = None;
                             let ask = match k {
@@ -1686,7 +1778,7 @@ impl Shell {
             .flex()
             .flex_col()
             .size_full()
-            .child(bar)
+            .child(self.view_header(bar))
             .child(
                 div()
                     .flex()
@@ -1723,8 +1815,40 @@ fn centered(child: impl IntoElement) -> AnyElement {
     div().size_full().flex().items_center().justify_center().child(child).into_any_element()
 }
 
-fn entry(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, picked: bool) -> Button {
-    Button::new(id).ghost().small().label(label).w_full().justify_start().when(picked, |b| b.selected(true))
+/// A popup's entry: its label; the picked one drawn so on every theme (a skin's popover can paint over a button's
+/// own selected look, as Christmas does): shaded in the accent, bold, with a check.
+fn entry(
+    theme: &gpui_component::Theme,
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    picked: bool,
+) -> gpui::Stateful<Div> {
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_sm()
+        .hover(|s| s.bg(theme.foreground.opacity(0.06)))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .when(picked, |el| {
+            el.bg(theme.primary.opacity(0.22))
+                .font_weight(FontWeight::BOLD)
+                .child(
+                    gpui::svg()
+                        .path("adwaita/object-select-symbolic.svg")
+                        .size(px(14.))
+                        .flex_shrink_0()
+                        .text_color(theme.primary),
+                )
+        })
 }
 
 /// A section's or page's icon by its name (the host's, Freelens' set in schema/icons/kube; else Adwaita's).
@@ -1960,4 +2084,39 @@ fn paint_diagram(d: &Diagram, b: Bounds<Pixels>, col: &Colors, family: &SharedSt
             window.paint_quad(quad(frame, px(6.), gpui::transparent_black(), px(1.), col.border, Default::default()));
         }
     });
+}
+
+/// A view moved out to a window of its own: drawn by the main window's Shell, which keeps its state (app.move_out).
+pub(super) struct MovedOut {
+    shell: Entity<Shell>,
+    which: Which,
+    _watch: gpui::Subscription,
+}
+
+impl MovedOut {
+    fn new(shell: Entity<Shell>, which: Which, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let watch = cx.observe(&shell, |_, _, cx| cx.notify());
+        // (its window closed: the view's closed too)
+        let back = shell.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = back.update(cx, |shell, cx| {
+                shell.views.out = None;
+                shell.views.open = None;
+                shell.views.popup = None;
+                cx.notify();
+            });
+            true
+        });
+        Self { shell, which, _watch: watch }
+    }
+}
+
+impl gpui::Render for MovedOut {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let which = self.which;
+        let body = self.shell.update(cx, |shell, cx| {
+            (shell.views.open == Some(which) && shell.views.out.is_some()).then(|| shell.views_view(which, window, cx))
+        });
+        div().size_full().relative().children(body)
+    }
 }

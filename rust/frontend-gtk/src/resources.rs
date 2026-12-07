@@ -101,6 +101,8 @@ pub struct ResourcePage {
     missing: adw::StatusPage,
     empty: adw::StatusPage,
     home: gtk::Box,
+    /// Move to Its Own Window.
+    out: gtk::Button,
 }
 
 impl ResourcePage {
@@ -293,6 +295,7 @@ impl ResourcePage {
             missing,
             empty,
             home,
+            out: out.clone(),
         });
         page.connect(&refresh, &close, &hide);
         let weak = Rc::downgrade(&page);
@@ -1077,6 +1080,7 @@ impl ResourcePage {
                     button.popup();
                 }
             }
+            Some("out") => self.out.emit_clicked(),
             Some(action @ ("delete" | "remove")) => {
                 let first = self.model.borrow().view().shown().first().copied();
                 if let Some(row) = first {

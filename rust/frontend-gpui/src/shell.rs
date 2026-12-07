@@ -187,7 +187,7 @@ struct HostRow {
 struct Frame {
     groups: Vec<SidebarGroup>,
     hosts: Vec<HostRow>,
-    all_groups: Vec<String>,
+    all_groups: Vec<(String, String)>,
     local: Option<String>,
     current: Option<Session>,
     models: ModelChoices,
@@ -216,6 +216,9 @@ struct Shell {
     disk_stamp: Option<(std::time::SystemTime, u64)>,
     /// This machine's Claude Code chats on disk (disk::list), read again every few seconds.
     disk: Rc<Vec<Session>>,
+    /// Bots' pictures as their hosts sent them, by (session id, picture version); None while asked for
+    /// (sessionlist.BOT_PICTURES).
+    bot_pictures: BTreeMap<(String, String), Option<Arc<gpui::Image>>>,
     window: gpui::AnyWindowHandle,
     list: ListState,
     disclosed: BTreeSet<(usize, &'static str)>,
@@ -337,6 +340,8 @@ impl Shell {
         .detach();
         let mut view = ViewState {
             side_panel_open: launch.panel,
+            // (Archived folded at first, as settings' collapsed_folders is)
+            folded_groups: ["archived".to_owned()].into(),
             ..Default::default()
         };
         let start_draft = launch.chat.is_none();
@@ -361,6 +366,7 @@ impl Shell {
             history_key: None,
             disk_stamp: None,
             disk: Rc::new(disk::list()),
+            bot_pictures: BTreeMap::new(),
             window: window.window_handle(),
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             disclosed: BTreeSet::new(),
@@ -419,6 +425,7 @@ impl Shell {
     /// Reads what the window shows out of the network, attaches the open chat, and redraws.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let here = self.cwd.clone();
+        self.view.sidebar_group_by = desktop::group_by(&self.area.settings);
         let model_now = self.model_value();
         let (frame, taken, before) = self.network.read(|state| {
             let local = state
@@ -514,7 +521,7 @@ impl Shell {
             let frame = Frame {
                 groups: desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &self.disk),
                 hosts,
-                all_groups: state.hosts.groups(),
+                all_groups: desktop::group_names(state, &self.area.settings),
                 models: ModelChoices::offered(state, preferred),
                 providers: preferred
                     .map(|host| client_core::providers::choices(state, host, model_now.as_deref()))
@@ -547,6 +554,7 @@ impl Shell {
         });
         let (before, settled, rebuilds) = before;
         self.frame = frame;
+        self.ask_bot_pictures(cx);
         // one the host doesn't list: read from its file on disk, again when it changes
         let taken = taken.or_else(|| self.from_disk());
         if let Some((fresh, grew)) = taken {
@@ -792,6 +800,66 @@ impl Shell {
         cx.notify();
     }
 
+    /// Each listed Bot's picture asked of its host once (whoever wants it meanwhile waits on that); none, or one
+    /// that couldn't be got, asked again next time (sessionlist.bot_picture).
+    fn ask_bot_pictures(&mut self, cx: &mut Context<Self>) {
+        let wanted: Vec<(String, (String, String))> = self
+            .frame
+            .groups
+            .iter()
+            .flat_map(|group| group.rows.iter())
+            .filter(|row| row.is_bot)
+            .filter_map(|row| Some((row.host.clone(), desktop::bot_picture_key(&row.chat)?)))
+            .filter(|(_, key)| !self.bot_pictures.contains_key(key))
+            .collect();
+        for (host, key) in wanted {
+            self.bot_pictures.insert(key.clone(), None);
+            let msg = client_core::bot_settings::picture_msg(&key.0);
+            self.ask_host(&host, msg, cx, move |this, reply, _| {
+                match client_core::bot_settings::picture_of(&reply) {
+                    Some(png) => {
+                        this.bot_pictures.insert(
+                            key,
+                            Some(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png))),
+                        );
+                    }
+                    None => {
+                        this.bot_pictures.remove(&key);
+                    }
+                }
+            });
+        }
+    }
+
+    /// A folder heading's +: a blank chat in that folder, on its host, at once (sessionsidebar.header_row, P403).
+    fn start_on(&mut self, host: String, folder: String, cx: &mut Context<Self>) {
+        self.new_host = Some(host);
+        self.start(Some(folder), None, cx);
+    }
+
+    /// Open folder…'s pick: the open chat carried on there, as /cd does, when it's had a message, is this machine's
+    /// and may be written in; else a new chat there (windowdrafts.pick_folder, P785).
+    fn open_folder(&mut self, cwd: String, cx: &mut Context<Self>) {
+        let open = self.view.selected_chat.clone();
+        let settings = self.area.settings.clone();
+        let carries_on = self
+            .network
+            .read(|app| desktop::carries_on_in_folder(app, open.as_ref(), &settings));
+        let (Some(item), true) = (open, carries_on) else {
+            return self.start(Some(cwd), None, cx);
+        };
+        let msg = desktop::set_cwd_msg(&item.id, &cwd);
+        self.ask_host(&item.host, msg, cx, |this, reply, cx| match desktop::cwd_set(&reply) {
+            Ok(cwd) => {
+                let folder = desktop::pretty_path(&cwd, this.home.as_deref());
+                this.cwd = Some(cwd);
+                this.toast(say("chat_notes.folder_kept", &[("folder", folder.into())]), cx);
+                this.refresh(cx);
+            }
+            Err(why) => this.toast(why, cx),
+        });
+    }
+
     fn folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -804,7 +872,7 @@ impl Shell {
                 && let Some(path) = paths.first()
             {
                 let cwd = path.to_string_lossy().into_owned();
-                let _ = weak.update(cx, |this, cx| this.start(Some(cwd), None, cx));
+                let _ = weak.update(cx, |this, cx| this.open_folder(cwd, cx));
             }
         })
         .detach();

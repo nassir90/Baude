@@ -11,7 +11,7 @@ use std::{
 use client_core::{
     copy::say,
     desktop::{self, Dot, pick_filter},
-    state::HostItem,
+    state::{HostItem, SidebarGroupBy},
 };
 use gtk::{gdk, glib};
 use gtk4 as gtk;
@@ -42,6 +42,9 @@ pub struct Sidebar {
     /// Folded groups' keys (settings' collapsed_folders: Archived folded at first).
     folded: RefCell<BTreeSet<String>>,
     syncing: std::cell::Cell<bool>,
+    /// Bots' pictures as their hosts sent them, by (session id, picture version): None, none or not got yet; a
+    /// key there while it's asked for (sessionlist.BOT_PICTURES).
+    pictures: Rc<RefCell<BTreeMap<(String, String), Option<gdk::Texture>>>>,
 }
 
 /// A list's New … button: an icon and a word, flat (pickers.sidebar_action).
@@ -178,6 +181,7 @@ impl Sidebar {
             list,
             scroller,
             folded: RefCell::new(BTreeSet::from(["archived".to_owned()])),
+            pictures: Rc::default(),
             syncing: std::cell::Cell::new(false),
         }
     }
@@ -246,6 +250,11 @@ impl Sidebar {
     }
 
     /// New session's host picker (the host menu's anchor in screenshots' scenes).
+    /// The Groups filter's menu opened (a screenshot's scene).
+    pub fn popup_groups(&self) {
+        self.groups_menu.popup();
+    }
+
     pub fn new_host_widget(&self) -> gtk::Widget {
         self.new_host.clone().upcast()
     }
@@ -338,7 +347,7 @@ impl Sidebar {
                     (remote.key.clone(), name, remote.mine())
                 })
                 .collect();
-            (hosts, app.hosts.groups())
+            (hosts, desktop::group_names(app, &shell.settings.current()))
         });
         let view = shell.view.borrow();
         let label = |picked: &BTreeSet<String>, names: &BTreeMap<String, String>, all: &str| {
@@ -361,7 +370,7 @@ impl Sidebar {
             &host_names,
             &say("subscriptions.all_hosts", &[]),
         ));
-        let group_names: BTreeMap<_, _> = groups.iter().map(|g| (g.clone(), g.clone())).collect();
+        let group_names: BTreeMap<_, _> = groups.iter().cloned().collect();
         self.groups_menu.set_label(&label(
             &view.sidebar_groups,
             &group_names,
@@ -402,7 +411,7 @@ impl Sidebar {
         )));
         let group_items = groups
             .into_iter()
-            .map(|group| (group.clone(), group, "folder-symbolic"))
+            .map(|(key, name)| (key, name, "folder-symbolic"))
             .collect();
         self.groups_menu.set_popover(Some(&filter_popover(
             shell,
@@ -415,6 +424,8 @@ impl Sidebar {
     /// The chats, grouped: folder headings (the window's folder's in the accent), each chat a row with its dot.
     pub fn fill(&self, shell: &Rc<Shell>) {
         let here = shell.here_folder();
+        let settings = shell.settings.current();
+        shell.view.borrow_mut().sidebar_group_by = desktop::group_by(&settings);
         let view = shell.view.borrow();
         let folded = self.folded.borrow().clone();
         let searching = !view.sidebar_query.trim().is_empty();
@@ -440,11 +451,18 @@ impl Sidebar {
                     built.push(Built::Chat {
                         item: row.item(),
                         title: desktop::chat_title(&row.chat),
-                        bot: group.bots && row.depth == 0,
+                        bot: row.is_bot,
+                        picture: desktop::bot_picture_key(&row.chat).filter(|_| row.is_bot),
                         depth: row.depth,
                         dot: row.dot,
                         dead: row.dead,
-                        tooltip: row.chat.cwd.clone().flatten().unwrap_or_default(),
+                        greyed: row.archived_open,
+                        // (a Bot's says only its name: P387)
+                        tooltip: if row.is_bot {
+                            String::new()
+                        } else {
+                            row.chat.cwd.clone().flatten().unwrap_or_default()
+                        },
                     });
                 }
             }
@@ -528,16 +546,26 @@ impl Sidebar {
                     item,
                     title,
                     bot,
+                    picture,
                     depth,
                     dot,
                     dead,
+                    greyed,
                     tooltip,
                 } => {
                     let row = if bot {
-                        bot_row(&title, dot, &marks)
+                        let (row, avatar) = bot_row(&title, dot, dead, &marks);
+                        if let Some(key) = picture {
+                            self.show_picture(shell, &item.host, key, &avatar);
+                        }
+                        row
                     } else {
                         chat_row(&title, depth, dot, dead, &marks)
                     };
+                    if greyed {
+                        // (the open chat archived, and its archived agents: where they were, greyed: P698)
+                        row.add_css_class("dim-label");
+                    }
                     if !tooltip.is_empty() {
                         row.set_tooltip_text(Some(&format!("{title}\n{tooltip}")));
                     }
@@ -573,6 +601,52 @@ impl Sidebar {
     }
 }
 
+impl Sidebar {
+    /// A Bot's picture into its avatar: as kept, or asked of its host once (whoever wants it meanwhile waits on
+    /// that); one arriving after its row's gone is dropped (sessionlist.bot_picture, P733).
+    fn show_picture(&self, shell: &Rc<Shell>, host: &str, key: (String, String), avatar: &adw::Avatar) {
+        if let Some(got) = self.pictures.borrow().get(&key) {
+            if let Some(texture) = got {
+                avatar.set_custom_image(Some(texture));
+            }
+            if got.is_some() || self.asking(&key) {
+                return;
+            }
+        }
+        let Some(client) = shell.network.client(host) else { return };
+        self.pictures.borrow_mut().insert(key.clone(), None);
+        let session = key.0.clone();
+        let task = tokio::spawn(async move { client.bot_picture(&session).await });
+        let pictures = Rc::clone(&self.pictures);
+        let weak = Rc::downgrade(shell);
+        glib::spawn_future_local(async move {
+            let texture = match task.await {
+                Ok(Ok(Some(png))) => gdk::Texture::from_bytes(&glib::Bytes::from_owned(png)).ok(),
+                _ => None,
+            };
+            match texture {
+                Some(texture) => {
+                    pictures.borrow_mut().insert(key, Some(texture));
+                    // (drawn again, each row a Bot's asking: the kept picture set on those still there)
+                    if let Some(shell) = weak.upgrade() {
+                        shell.redraw("sidebar");
+                        shell.sidebar.fill(&shell);
+                    }
+                }
+                // (none, or it couldn't be got: asked again next time)
+                None => {
+                    pictures.borrow_mut().remove(&key);
+                }
+            }
+        });
+    }
+
+    /// Whether a picture's being asked for now (kept as None till it comes).
+    fn asking(&self, key: &(String, String)) -> bool {
+        self.pictures.borrow().get(key).is_some_and(Option::is_none)
+    }
+}
+
 #[derive(Hash)]
 enum Built {
     Header {
@@ -587,9 +661,11 @@ enum Built {
         item: HostItem,
         title: String,
         bot: bool,
+        picture: Option<(String, String)>,
         depth: usize,
         dot: Dot,
         dead: bool,
+        greyed: bool,
         tooltip: String,
     },
 }
@@ -698,10 +774,7 @@ fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool, marks: &Marks) -> g
     }
     line.append(&label);
     if dead {
-        let cloud = gtk::Image::from_icon_name("baude-no-connection-symbolic");
-        cloud.set_tooltip_text(Some(&say("sidebar.no_connection", &[])));
-        cloud.add_css_class("dim-label");
-        line.append(&cloud);
+        line.append(&no_connection());
     }
     line.append(&status_dot(dot));
     let row = gtk::ListBoxRow::builder()
@@ -715,7 +788,7 @@ fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool, marks: &Marks) -> g
 }
 
 /// A Bot: twice a chat's height, its picture (its initials till it has one) and its name (SessionSidebar.bot_row).
-fn bot_row(name: &str, dot: Dot, marks: &Marks) -> gtk::ListBoxRow {
+fn bot_row(name: &str, dot: Dot, dead: bool, marks: &Marks) -> (gtk::ListBoxRow, adw::Avatar) {
     let line = gtk::Box::builder()
         .spacing(px("gap.avatar-gap"))
         .margin_start(px("rows.bot-start"))
@@ -729,6 +802,7 @@ fn bot_row(name: &str, dot: Dot, marks: &Marks) -> gtk::ListBoxRow {
         .build();
     let frame = gtk::Overlay::builder()
         .child(&avatar)
+        .valign(gtk::Align::Center)
         .css_classes(["picture-frame"])
         .build();
     let shade = gtk::Box::builder()
@@ -741,11 +815,23 @@ fn bot_row(name: &str, dot: Dot, marks: &Marks) -> gtk::ListBoxRow {
     title.set_valign(gtk::Align::Center);
     title.label().add_css_class("bot-name");
     line.append(&title);
+    if dead {
+        line.append(&no_connection());
+    }
     line.append(&status_dot(dot));
-    gtk::ListBoxRow::builder()
+    let row = gtk::ListBoxRow::builder()
         .child(&line)
         .css_classes(["chat-row", "bot-row"])
-        .build()
+        .build();
+    (row, avatar)
+}
+
+/// A chat whose host can't be reached: the crossed-out cloud, "No connection" (P384).
+fn no_connection() -> gtk::Image {
+    let cloud = gtk::Image::from_icon_name("baude-no-connection-symbolic");
+    cloud.set_tooltip_text(Some(&say("sidebar.no_connection", &[])));
+    cloud.add_css_class("dim-label");
+    cloud
 }
 
 /// A filter's list: a search over it, each item its icon and name, lit while it's picked. A click picks it alone;
@@ -853,8 +939,101 @@ fn filter_popover(
         }
     });
     content.append(&list);
-    gtk::Popover::builder()
+    let popover = gtk::Popover::builder()
         .child(&content)
         .css_classes(["model-palette"])
-        .build()
+        .build();
+    if !hosts {
+        group_by_section(shell, &content, &popover);
+    }
+    popover
+}
+
+/// The Groups menu's foot: Group by (Folder, Created, Updated), kept in settings.json, and New Group… (P870).
+fn group_by_section(shell: &Rc<Shell>, content: &gtk::Box, popover: &gtk::Popover) {
+    content.append(&gtk::Separator::builder().margin_top(4).build());
+    content.append(
+        &gtk::Label::builder()
+            .label(say("sidebar.group_by", &[]))
+            .xalign(0.0)
+            .margin_top(4)
+            .css_classes(["heading", "dim-label"])
+            .build(),
+    );
+    let now = desktop::group_by(&shell.settings.current());
+    let mut first: Option<gtk::CheckButton> = None;
+    for (by, label) in [
+        (SidebarGroupBy::Folder, "common.folder"),
+        (SidebarGroupBy::Created, "sidebar.created"),
+        (SidebarGroupBy::Updated, "sidebar.updated"),
+    ] {
+        let choice = gtk::CheckButton::builder()
+            .label(say(label, &[]))
+            .active(by == now)
+            .build();
+        choice.set_group(first.as_ref());
+        first.get_or_insert_with(|| choice.clone());
+        let weak = Rc::downgrade(shell);
+        choice.connect_toggled(move |choice| {
+            if let (true, Some(shell)) = (choice.is_active(), weak.upgrade()) {
+                let changes = serde_json::Map::from_iter([(
+                    "sidebar_group".to_owned(),
+                    desktop::group_by_value(by),
+                )]);
+                if let Err(error) = shell.settings.update(changes) {
+                    shell.toast(&error.to_string());
+                }
+                shell.sidebar.fill(&shell);
+            }
+        });
+        content.append(&choice);
+    }
+    let new_group = gtk::Button::builder()
+        .label(say("sidebar.new_group_ellipsis", &[]))
+        .css_classes(["flat"])
+        .build();
+    if let Some(label) = new_group.child().and_downcast::<gtk::Label>() {
+        label.set_xalign(0.0);
+        label.add_css_class("body");
+    }
+    let weak = Rc::downgrade(shell);
+    let menu = popover.downgrade();
+    new_group.connect_clicked(move |_| {
+        if let Some(menu) = menu.upgrade() {
+            menu.popdown();
+        }
+        if let Some(shell) = weak.upgrade() {
+            ask_new_group(&shell);
+        }
+    });
+    content.append(&new_group);
+}
+
+/// New Group…: a name asked for; the group made, listed in the Groups menu, empty or not (SessionSidebar.ask_new_group).
+fn ask_new_group(shell: &Rc<Shell>) {
+    let entry = gtk::Entry::builder().activates_default(true).build();
+    let dialog = adw::AlertDialog::builder()
+        .heading(say("new_session.new_group", &[]))
+        .extra_child(&entry)
+        .default_response("ok")
+        .close_response("cancel")
+        .build();
+    dialog.add_response("cancel", &say("common.cancel", &[]));
+    dialog.add_response("ok", &say("common.create", &[]));
+    dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+    let weak = Rc::downgrade(shell);
+    dialog.connect_response(None, move |_, response| {
+        let Some(shell) = weak.upgrade() else { return };
+        if response != "ok" {
+            return;
+        }
+        if let Some((_, names)) = desktop::make_group(&shell.settings.current(), &entry.text()) {
+            let changes = serde_json::Map::from_iter([("group_names".to_owned(), names)]);
+            if let Err(error) = shell.settings.update(changes) {
+                shell.toast(&error.to_string());
+            }
+            shell.sidebar.refresh(&shell);
+        }
+    });
+    dialog.present(Some(&shell.window));
 }

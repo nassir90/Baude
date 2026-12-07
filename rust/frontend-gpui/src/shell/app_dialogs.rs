@@ -52,6 +52,7 @@ impl Shell {
                 Overlay::Alert { .. } => self.alert_view(i, look, cx),
                 Overlay::GroupEditor { .. } => self.group_view(i, look, cx),
                 Overlay::MeshRename { .. } => self.mesh_rename_view(i, look, cx),
+                Overlay::NewGroup { .. } => self.new_group_view(i, look, cx),
             };
             // (the dialog on top a tab group of its own, which Tab and Shift+Tab keep to: dialog_tab)
             let top = i + 1 == self.area.overlays.len();
@@ -500,6 +501,48 @@ impl Shell {
             "mesh-rename",
             say("mesh_versions.rename_heading", &[("host", label.into())]),
             Some(say("mesh_versions.rename_body", &[("name", own.into())]).into()),
+            Some(Input::new(&entry).into_any_element()),
+            responses,
+            400.,
+            look,
+        )
+        .into_any_element()
+    }
+
+    /// The sidebar's New Group…: a name asked for; the group made, listed in the Groups menu, empty or not
+    /// (SessionSidebar.ask_new_group).
+    pub(super) fn ask_new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entry = self.input("", "", window, cx);
+        entry.update(cx, |s, cx| s.focus(window, cx));
+        self.area.overlays.push(Overlay::NewGroup { entry });
+        cx.notify();
+    }
+
+    fn new_group_view(&mut self, i: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let Overlay::NewGroup { entry } = &self.area.overlays[i] else {
+            return div().into_any_element();
+        };
+        let entry = entry.clone();
+        let typed = entry.clone();
+        let responses = vec![
+            kit::response("new-group-cancel", say("common.cancel", &[]), Response::Plain)
+                .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
+                .into_any_element(),
+            kit::response("new-group-ok", say("common.create", &[]), Response::Suggested)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let text = typed.read(cx).value().to_string();
+                    if let Some((_, names)) = client_core::desktop::make_group(&this.area.settings, &text) {
+                        this.save_setting("group_names", names);
+                    }
+                    this.close_overlay(cx);
+                    this.refresh(cx);
+                }))
+                .into_any_element(),
+        ];
+        kit::alert(
+            "new-group",
+            say("new_session.new_group", &[]),
+            None,
             Some(Input::new(&entry).into_any_element()),
             responses,
             400.,

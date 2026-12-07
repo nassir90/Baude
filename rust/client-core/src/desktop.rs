@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     copy::say,
-    state::{AppState, HostItem, SidebarGroupBy, ViewState},
+    state::{AppState, HostItem, Settings, SidebarGroupBy, ViewState},
     when,
     wire::types::Session,
 };
@@ -251,9 +251,6 @@ fn started_elsewhere(every: &[(&str, &Session, bool)]) -> BTreeSet<(String, Stri
         .collect()
 }
 
-/// The sidebar's groups for every host listed. here: the window's folder (its host, the folder as its id), first
-/// among folders and its heading in the accent. disk: this machine's chats on disk (disk::list), listed under the
-/// local host where it doesn't list them itself.
 /// The open chat (if archived) and any archived ancestors up its spawned_by chain (sessionsidebar.open_archived, P698).
 fn open_archived(every: &[(&str, &Session, bool)], selected: Option<&HostItem>) -> BTreeSet<String> {
     let Some(selected) = selected else {
@@ -282,6 +279,9 @@ fn open_archived(every: &[(&str, &Session, bool)], selected: Option<&HostItem>) 
     }
 }
 
+/// The sidebar's groups for every host listed. here: the window's folder (its host, the folder as its id), first
+/// among folders and its heading in the accent. disk: this machine's chats on disk (disk::list), listed under the
+/// local host where it doesn't list them itself.
 pub fn sidebar_groups(
     app: &AppState,
     view: &ViewState,
@@ -365,13 +365,8 @@ pub fn sidebar_groups_at(
         for chat in chats.iter().copied().filter(|chat| {
             parent(chat).is_none() && !elsewhere.contains(&(key.clone(), chat.id.clone()))
         }) {
-            let group = chat
-                .group
-                .as_ref()
-                .and_then(Option::as_deref)
-                .or(host_group)
-                .unwrap_or("");
-            if !view.sidebar_groups.is_empty() && !view.sidebar_groups.contains(group) {
+            let group = chat_group(chat, host_group);
+            if !view.sidebar_groups.is_empty() && !view.sidebar_groups.contains(&group) {
                 continue;
             }
             let folder = chat.cwd.as_ref().and_then(Option::as_deref);
@@ -551,6 +546,130 @@ pub fn sidebar_groups_at(
     groups
 }
 
+/// How the sidebar groups chats, as settings.json keeps it (sessionsidebar.grouping: "sidebar_group", "date" from
+/// before being "updated").
+pub fn group_by(settings: &Settings) -> SidebarGroupBy {
+    match settings.0.get("sidebar_group").and_then(serde_json::Value::as_str) {
+        Some("created") => SidebarGroupBy::Created,
+        Some("updated" | "date") => SidebarGroupBy::Updated,
+        _ => SidebarGroupBy::Folder,
+    }
+}
+
+/// The settings.json value for a grouping (Group by's choices).
+pub fn group_by_value(by: SidebarGroupBy) -> serde_json::Value {
+    serde_json::to_value(by).unwrap_or_default()
+}
+
+/// The groups made with New Group…, empty or not (settings.json's group_names: sessionlist.made_groups).
+pub fn made_groups(settings: &Settings) -> Vec<String> {
+    settings
+        .0
+        .get("group_names")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A chat's group, "" for none (sessionlist.chat_group): Claude Desktop's are in Desktop; a host's session is in
+/// the one it was started in, unless that's only its host's own (host_group).
+pub fn chat_group(chat: &Session, host_group: Option<&str>) -> String {
+    if chat.desktop == Some(true) {
+        return say("sidebar.desktop_group", &[]);
+    }
+    chat.group
+        .as_ref()
+        .and_then(Option::as_deref)
+        .filter(|group| Some(*group) != host_group)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The Groups filter's groups, (key, name) (SessionSidebar.known_groups): Desktop first while there are Claude Desktop
+/// chats (P442), then each group by name (those made, and those chats are in), then No group ("").
+pub fn group_names(app: &AppState, settings: &Settings) -> Vec<(String, String)> {
+    let mut names: BTreeSet<String> = made_groups(settings).into_iter().collect();
+    for remote in app.hosts.remotes.values() {
+        let host_group = remote.info.as_ref().and_then(|info| info.group.as_deref());
+        names.extend(remote.chats.iter().map(|chat| chat_group(chat, host_group)));
+    }
+    let desktop = say("sidebar.desktop_group", &[]);
+    let mut out: Vec<(String, String)> = names
+        .iter()
+        .filter(|name| **name == desktop)
+        .map(|name| (name.clone(), name.clone()))
+        .collect();
+    let mut rest: Vec<&String> = names.iter().filter(|name| !name.is_empty() && **name != desktop).collect();
+    rest.sort_by_key(|name| name.to_lowercase());
+    out.extend(rest.into_iter().map(|name| (name.clone(), name.clone())));
+    out.push((String::new(), say("sidebar.no_group", &[])));
+    out
+}
+
+/// New Group…'s name as typed, its spaces tidied; None when blank or already made (SessionSidebar.make_group). The
+/// value is settings.json's new group_names.
+pub fn make_group(settings: &Settings, typed: &str) -> Option<(String, serde_json::Value)> {
+    let name = typed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut made = made_groups(settings);
+    if name.is_empty() || made.contains(&name) {
+        return None;
+    }
+    made.push(name.clone());
+    Some((name, serde_json::Value::from(made)))
+}
+
+/// Open folder…: whether the open chat carries on in the folder picked, as /cd does (windowdrafts.pick_folder): it's
+/// had a message (not a draft), its host is this machine's, it isn't archived or kept read-only. Else a new chat
+/// starts there (P785).
+pub fn carries_on_in_folder(app: &AppState, open: Option<&HostItem>, settings: &Settings) -> bool {
+    let Some(open) = open else { return false };
+    let Some(remote) = app.hosts.remotes.get(&open.host) else {
+        return false;
+    };
+    let Some(chat) = app.session(open) else {
+        return false;
+    };
+    remote.mine()
+        && chat.draft != Some(true)
+        && chat.archived != Some(true)
+        && !crate::main_menu::read_only(settings, &open.id)
+}
+
+/// The host asked to carry a chat on in another folder (op set_cwd), from its next message on.
+pub fn set_cwd_msg(session: &str, cwd: &str) -> serde_json::Value {
+    serde_json::json!({"op": "set_cwd", "session": session, "cwd": cwd})
+}
+
+/// set_cwd's answer: the folder the chat now works in, or why it didn't move (chat_notes.folder_not_changed).
+pub fn cwd_set(reply: &serde_json::Value) -> Result<String, String> {
+    match reply["op"].as_str() {
+        Some("cwd_set") => Ok(reply["cwd"].as_str().unwrap_or_default().to_owned()),
+        _ => Err(say(
+            "chat_notes.folder_not_changed",
+            &[(
+                "why",
+                reply["error"]
+                    .as_str()
+                    .or(reply["message"].as_str())
+                    .unwrap_or("?")
+                    .to_owned()
+                    .into(),
+            )],
+        )),
+    }
+}
+
+/// A Bot row's picture to ask its host for: (session id, the picture's version), None while it has none. The version
+/// changes when the picture does, so a cache keyed by it is asked again then (sessionlist.bot_picture).
+pub fn bot_picture_key(chat: &Session) -> Option<(String, String)> {
+    let version = chat.bot.as_ref()?.as_ref()?.picture.clone().flatten()?;
+    Some((chat.id.clone(), version.to_string()))
+}
+
 impl AppState {
     pub fn session(&self, item: &HostItem) -> Option<&Session> {
         let host = self.hosts.remotes.get(&item.host)?;
@@ -649,6 +768,33 @@ mod tests {
     }
 
     #[test]
+    fn grouping_and_made_groups_read_from_settings() {
+        let settings = Settings(
+            serde_json::json!({"sidebar_group": "date", "group_names": ["Work", "", 3]})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        assert_eq!(group_by(&settings), SidebarGroupBy::Updated);
+        assert_eq!(group_by(&Settings::default()), SidebarGroupBy::Folder);
+        assert_eq!(group_by_value(SidebarGroupBy::Created), "created");
+        assert_eq!(made_groups(&settings), ["Work"]);
+        assert_eq!(make_group(&settings, "  Work "), None);
+        assert_eq!(make_group(&settings, "   "), None);
+        let (name, value) = make_group(&settings, " Side   bets ").unwrap();
+        assert_eq!(name, "Side bets");
+        assert_eq!(value, serde_json::json!(["Work", "Side bets"]));
+        let names = group_names(&AppState::default(), &settings);
+        assert_eq!(
+            names,
+            [
+                ("Work".to_owned(), "Work".to_owned()),
+                (String::new(), say("sidebar.no_group", &[]))
+            ]
+        );
+    }
+
+    #[test]
     fn date_grouping_places_bots_by_time_and_keeps_open_archived_once() {
         let mut app = AppState::default();
         let now = 1_765_000_000.0;
@@ -662,7 +808,14 @@ mod tests {
         let mut remote = crate::hosts::Remote::new(
             1,
             "local".into(),
-            crate::hosts::Where::Local,
+            baude_wire::types::Where {
+                url: None,
+                via: baude_wire::types::WhereVia::Local,
+                dest: None,
+                host: None,
+                path: None,
+                strict: None,
+            },
             crate::hosts::FoundBy::Local,
         );
         remote.state.chats = chats;

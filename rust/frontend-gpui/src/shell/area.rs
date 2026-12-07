@@ -144,6 +144,10 @@ pub enum Overlay {
         key: String,
         entry: Entity<InputState>,
     },
+    /// The sidebar's Groups menu → New Group…: its name's entry.
+    NewGroup {
+        entry: Entity<InputState>,
+    },
 }
 
 pub struct AccountForm {

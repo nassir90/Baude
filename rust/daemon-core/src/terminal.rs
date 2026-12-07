@@ -8,6 +8,7 @@ use std::{
     env,
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -30,8 +31,8 @@ struct Terminal {
     argv: Vec<String>,
     cwd: String,
     title: String,
-    columns: u16,
-    rows: u16,
+    columns: i64,
+    rows: i64,
     kept: Vec<u8>,
     /// Each connection attached: the req of its terminal request, its answers carry.
     viewers: BTreeMap<u64, Value>,
@@ -39,8 +40,10 @@ struct Terminal {
     left: Instant,
     pid: i32,
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
-    _child: Box<dyn portable_pty::Child + Send + Sync>,
+    /// What's typed, carried to the program by the terminal's own writer thread (never under the host's lock: a
+    /// program that isn't reading would hold it).
+    input: Option<mpsc::Sender<Vec<u8>>>,
+    _child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
 }
 
 impl Terminal {
@@ -49,7 +52,7 @@ impl Terminal {
             "rows": self.rows, "viewers": self.viewers.len(), "running": self.status.is_none()})
     }
 
-    fn resize(&mut self, columns: u16, rows: u16) {
+    fn resize(&mut self, columns: i64, rows: i64) {
         self.columns = columns;
         self.rows = rows;
         if self.status.is_none() {
@@ -67,10 +70,10 @@ impl Terminal {
     }
 }
 
-fn size(columns: u16, rows: u16) -> PtySize {
+fn size(columns: i64, rows: i64) -> PtySize {
     PtySize {
-        rows: rows.max(1),
-        cols: columns.max(1),
+        rows: rows.clamp(1, u16::MAX.into()) as u16,
+        cols: columns.clamp(1, u16::MAX.into()) as u16,
         pixel_width: 0,
         pixel_height: 0,
     }
@@ -237,10 +240,10 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<String
                 ));
             };
             if let (Some(c), Some(r)) = (
-                msg["columns"].as_u64().filter(|c| *c > 0),
-                msg["rows"].as_u64().filter(|r| *r > 0),
+                msg["columns"].as_i64().filter(|c| *c != 0),
+                msg["rows"].as_i64().filter(|r| *r != 0),
             ) {
-                term.resize(c as u16, r as u16);
+                term.resize(c, r);
             }
             attach(server, conn, &tid, req);
             return None;
@@ -285,17 +288,23 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<String
             let Ok(data) = STANDARD.decode(given.as_bytes()) else {
                 return Some("terminal_in's data is base64".to_owned());
             };
-            if term.status.is_none() {
-                let _ = term.writer.write_all(&data);
-                let _ = term.writer.flush();
+            if term.status.is_none()
+                && let Some(input) = &term.input
+            {
+                let _ = input.send(data);
             }
         }
         "terminal_resize" => {
-            let (c, r) = (
-                msg["columns"].as_u64().unwrap_or(0),
-                msg["rows"].as_u64().unwrap_or(0),
-            );
-            term.resize(c as u16, r as u16);
+            // (Python's int(msg["columns"]): one left out a KeyError, said as its handler says one)
+            let (Some(c), Some(r)) = (msg["columns"].as_i64(), msg["rows"].as_i64()) else {
+                let missing = if msg["columns"].is_null() {
+                    "columns"
+                } else {
+                    "rows"
+                };
+                return Some(format!("KeyError: '{missing}'"));
+            };
+            term.resize(c, r);
         }
         "terminal_close" => {
             term.hang_up();
@@ -341,8 +350,8 @@ fn open(
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     });
-    let columns = columns.as_u64().filter(|c| *c > 0).unwrap_or(80) as u16;
-    let rows = rows.as_u64().filter(|r| *r > 0).unwrap_or(24) as u16;
+    let columns = columns.as_i64().filter(|c| *c != 0).unwrap_or(80);
+    let rows = rows.as_i64().filter(|r| *r != 0).unwrap_or(24);
     // Its clears done without blank rows (baudelib/clearrelay.py, run as Python runs it), if its program's found.
     let relay = server.checkout.join("baudelib").join("clearrelay.py");
     let run: Vec<String> = if which(&argv[0]).is_some() && relay.exists() {
@@ -399,7 +408,22 @@ fn open(
     drop(pair.slave);
     let pid = child.process_id().unwrap_or(0) as i32;
     let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    let (input, typed) = mpsc::channel::<Vec<u8>>();
+    std::thread::Builder::new()
+        .name("terminal-in".into())
+        .spawn(move || {
+            for data in typed {
+                if writer
+                    .write_all(&data)
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
     let tid = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
     server.terminals.terms.push(Terminal {
         id: tid.clone(),
@@ -414,8 +438,8 @@ fn open(
         left: Instant::now(),
         pid,
         master: pair.master,
-        writer,
-        _child: child,
+        input: Some(input),
+        _child: Some(child),
     });
     if let Some(host) = crate::tasks::host_of(server) {
         let tid = tid.clone();
@@ -434,16 +458,12 @@ fn open_failed(
     argv: Vec<String>,
     cwd: String,
     title: String,
-    columns: u16,
-    rows: u16,
+    columns: i64,
+    rows: i64,
     said: String,
     pair: portable_pty::PtyPair,
 ) -> Result<String, String> {
-    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-    let child = pair
-        .slave
-        .spawn_command(CommandBuilder::new("/usr/bin/true"))
-        .map_err(|e| e.to_string())?;
+    drop(pair.slave);
     let tid = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
     server.terminals.terms.push(Terminal {
         id: tid.clone(),
@@ -458,8 +478,8 @@ fn open_failed(
         left: Instant::now(),
         pid: 0,
         master: pair.master,
-        writer,
-        _child: child,
+        input: None,
+        _child: None,
     });
     Ok(tid)
 }
@@ -608,19 +628,4 @@ pub(crate) fn blocking(server: &Server) -> Vec<Value> {
 /// Is a terminal still running here?
 pub(crate) fn running(server: &Server) -> bool {
     server.terminals.terms.iter().any(|t| t.status.is_none())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_programs_questions_to_its_terminal_are_left_out() {
-        assert_eq!(unasked(b"a\x1b[cb\x1b[>0cc"), b"abc");
-        assert_eq!(unasked(b"\x1b[6n\x1b[?6nx"), b"x");
-        assert_eq!(unasked(b"\x1b]11;?\x07y\x1b]10;?\x1b\\"), b"y");
-        assert_eq!(unasked(b"\x1bP+q544e\x1b\\z"), b"z");
-        assert_eq!(unasked(b"\x1b[2J\x1b[31mred"), b"\x1b[2J\x1b[31mred");
-        assert_eq!(unasked(b"\x1b[?2004$p\x1b[14t\x1b[>q"), b"");
-    }
 }

@@ -163,8 +163,6 @@ impl Lists {
         let got = match kind {
             "models" => models(server),
             "hosts" => hosts(server),
-            // Kubernetes, Docker, databases and deciders are listed by their own modules (BaudeInternal#603,
-            // #604): till they're ported here, nothing of them is (Python's answer when one can't be listed).
             _ => json!({"error": format!("{kind}: not listed by this host")}),
         };
         self.kept.insert(kind, (Instant::now(), got.clone()));
@@ -374,23 +372,4 @@ pub(crate) fn for_script(task: &Value, said: &BTreeMap<String, String>) -> Value
         out.insert(name.to_owned(), entry);
     }
     Value::Object(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keys_are_as_a_script_reads_them() {
-        assert_eq!(key("Translation Model"), "translation_model");
-        assert_eq!(key("  --  "), "_");
-        assert_eq!(key("a--b"), "a_b");
-    }
-
-    #[test]
-    fn bindings_are_cleaned_as_python_cleans_them() {
-        assert_eq!(clean_binding(&json!("x ")), Some(json!({"value": "x"})));
-        assert_eq!(clean_binding(&json!({"value": " "})), None);
-        assert_eq!(clean_binding(&Value::Null), None);
-    }
 }

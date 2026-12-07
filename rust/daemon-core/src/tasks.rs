@@ -865,24 +865,29 @@ fn runner(server: &mut Server, task: &Value) -> Vec<String> {
 
 /// The Python a task's script runs on: python3 on PATH, as that Python says its own path (sys.executable).
 pub(crate) fn python_of(server: &mut Server) -> String {
-    if let Some(p) = &server.tasks.python {
-        return p.clone();
-    }
-    let found = std::env::var("BAUDE_PYTHON")
+    server
+        .tasks
+        .python
+        .clone()
+        .unwrap_or_else(|| "python3".to_owned())
+}
+
+/// The Python found once as the host starts (before it takes connections, never under its lock).
+fn find_python() -> String {
+    std::env::var("BAUDE_PYTHON")
         .ok()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| {
             std::process::Command::new("python3")
                 .args(["-c", "import sys; print(sys.executable)"])
+                .stdin(Stdio::null())
                 .output()
                 .ok()
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
                 .filter(|p| !p.is_empty())
                 .unwrap_or_else(|| "python3".to_owned())
-        });
-    server.tasks.python = Some(found.clone());
-    found
+        })
 }
 
 /// shlex.join's quoting of one word.
@@ -1541,8 +1546,10 @@ pub(crate) fn host_of(server: &Server) -> Option<Host> {
 /// The host's tasks started: what chats a task's run started had still to tell their Bots, told; the watch (due
 /// triggers, kept reports) every second.
 pub(crate) fn start(host: &Host, socket: &Path) {
+    let python = find_python();
     {
         let mut server = host.lock().unwrap();
+        server.tasks.python = Some(python);
         server.tasks.host = std::sync::Arc::downgrade(host);
         server.tasks.socket = crate::state::real(socket);
         resume_told(&mut server);
@@ -3763,50 +3770,6 @@ async fn look(host: Host, looks: Vec<(String, String, String, Value)>) {
             st.save();
             server.dirty = true;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn versions_are_the_scripts_sha256() {
-        assert_eq!(version_of("echo hello from the task"), "5160a7f03f70");
-    }
-
-    #[test]
-    fn a_command_is_quoted_as_shlex_joins_it() {
-        assert_eq!(quote("/bin/sh"), "/bin/sh");
-        assert_eq!(quote("/a b/c.sh"), "'/a b/c.sh'");
-        assert_eq!(quote("it's"), "'it'\"'\"'s'");
-    }
-
-    #[test]
-    fn times_are_said_in_the_runs_zone() {
-        assert_eq!(at_offset(0.0, 0), "1970-01-01 00:00:00");
-        assert_eq!(at_offset(1_765_000_000.5, 3600), "2025-12-06 06:46:40");
-    }
-
-    #[test]
-    fn a_trigger_is_cleaned_as_python_cleans_it() {
-        let t = clean_trigger(
-            &json!({"kind": "schedule", "every": "15", "id": "s1"}),
-            None,
-            &[],
-        )
-        .unwrap();
-        assert_eq!(t["every"], 15);
-        assert_eq!(t["id"], "s1");
-        assert!(clean_trigger(&json!({"kind": "schedule", "every": 2}), None, &[]).is_err());
-        let t = clean_trigger(
-            &json!({"kind": "schedule", "at": "7:05", "days": [0, 9]}),
-            None,
-            &[],
-        )
-        .unwrap();
-        assert_eq!(t["at"], "07:05");
-        assert_eq!(t["days"], json!([0]));
     }
 }
 

@@ -1024,6 +1024,17 @@ impl Shell {
                         let tip: SharedString = tab.tooltip.clone().into();
                         move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                     })
+                    .child({
+                        // Its themed icon, text-x-generic-symbolic where that isn't drawn (as GTK's names fall back).
+                        let dir = if tab.icon.starts_with("baude-") { "baude" } else { "adwaita" };
+                        let path = format!("{dir}/{}.svg", tab.icon);
+                        let path = if crate::assets::icon(&path).is_some() {
+                            path
+                        } else {
+                            "adwaita/text-x-generic-symbolic.svg".to_owned()
+                        };
+                        gpui::svg().path(path).size(px(16.)).flex_shrink_0().text_color(theme.foreground)
+                    })
                     .child(tab.title.clone())
                     .when(!tab.pinned, |el| {
                         let key = tab.key.clone();

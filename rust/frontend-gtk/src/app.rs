@@ -2529,6 +2529,19 @@ impl Actions for ShellActions {
             .unwrap_or_default()
     }
 
+    fn ask_picture(
+        &self,
+        host: &str,
+        ask: &str,
+        media: &client_core::ask_card::Media,
+        then: Box<dyn FnOnce(Option<std::sync::Arc<[u8]>>)>,
+    ) {
+        match self.0.upgrade() {
+            Some(shell) => crate::ask_media::fetch(&shell, host, ask, media, then),
+            None => then(None),
+        }
+    }
+
     fn open_chat(&self, item: &HostItem) {
         if let Some(shell) = self.0.upgrade() {
             shell.open(item.clone());

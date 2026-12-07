@@ -21,6 +21,8 @@ pub enum Tok {
     KeywordConstant,
     Operator,
     String,
+    /// A docstring (String.Doc).
+    Doc,
     Escape,
     Number,
     Function,
@@ -64,7 +66,7 @@ impl Tok {
                 Keyword | Operator => l(0xff7b72, self == Operator, false),
                 KeywordType => l(0xff7b72, false, false),
                 KeywordConstant => l(0x79c0ff, false, false),
-                String | Number => l(0xa5d6ff, false, false),
+                String | Doc | Number => l(0xa5d6ff, false, false),
                 Escape => l(0x79c0ff, false, false),
                 Function | Decorator => l(0xd2a8ff, true, false),
                 Class => l(0xf0883e, true, false),
@@ -89,6 +91,7 @@ impl Tok {
                 KeywordConstant => l(0x008000, true, false),
                 Operator | Number => l(0x666666, false, false),
                 String => l(0xba2121, false, false),
+                Doc => l(0xba2121, false, true),
                 Escape => l(0xaa5d1f, true, false),
                 Function => l(0x0000ff, false, false),
                 Class => l(0x0000ff, true, false),
@@ -131,7 +134,9 @@ fn namespace(stack: &[Scope]) -> Option<Tok> {
 fn tok_of(scope: Scope) -> Option<Tok> {
     let name = scope.build_string();
     let starts = |p: &str| name.starts_with(p);
-    Some(if starts("comment") {
+    Some(if starts("comment.block.documentation") || starts("string.quoted.docstring") {
+        Tok::Doc
+    } else if starts("comment") {
         Tok::Comment
     } else if starts("constant.character.escape") {
         Tok::Escape
@@ -451,4 +456,16 @@ mod tests {
                 && &"     1\tx = 1\n     2\t# hi\n"[r.clone()] == "# hi")
         );
     }
+    #[test]
+    fn a_docstring_is_a_doc_string() {
+        let code = "def f():\n    \"\"\"Says what it does.\"\"\"\n    # a comment\n    return 1\n";
+        let spans = spans(code, "", "x.py");
+        let at = |text: &str| {
+            let i = code.find(text).unwrap();
+            spans.iter().find(|(r, _)| r.contains(&i)).map(|(_, t)| *t)
+        };
+        assert_eq!(at("Says"), Some(Tok::Doc));
+        assert_eq!(at("a comment"), Some(Tok::Comment));
+    }
+
 }

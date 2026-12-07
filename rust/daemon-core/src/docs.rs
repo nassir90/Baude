@@ -24,6 +24,14 @@ const MAX_BYTES: usize = 1 << 20;
 /// An error as Python's str(e) of it says it: a ValueError's words, an OSError's errno line.
 pub(crate) type Said = String;
 
+/// Bots' docs worked on one at a time (their files and git), as Python's host lock had them; never the host's own.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn one_at_a_time<T>(work: impl FnOnce() -> T) -> T {
+    let _held = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    work()
+}
+
 fn os(e: &io::Error, path: &Path) -> Said {
     crate::state::os_text(e, Some(path))
 }

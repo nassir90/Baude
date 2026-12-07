@@ -882,7 +882,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             None
         }
         "bot_docs" | "memory" if msg["session"] == crate::shared::SESSION => {
-            Some(crate::shared::op(&mut server, conn, &msg))
+            crate::shared::op(&mut server, conn, &msg)
         }
         _ if crate::inbox::OPS.contains(&op) || op == "draft_save" && !msg["ask"].is_null() => {
             crate::inbox::op(host, &mut server, conn, &msg)

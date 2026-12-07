@@ -670,8 +670,15 @@ fn edit_op(msg: &Value) -> (&'static str, Value) {
 
 // ---- Bots' docs as notebooks
 
-/// Every Bot's docs here as notebooks are (and the Shared notebook, where it's this host's to show).
-fn bot_notebooks(server: &Server) -> Vec<Value> {
+/// Every Bot's docs here as notebooks are (and the Shared notebook, where it's this host's to show): what's to be read,
+/// taken under the host's lock (each Bot's notebook id, name and folder; the Shared notebook's folder, if it's
+/// here's), read off it (read_bot_notebooks).
+struct BotBooks {
+    bots: Vec<(String, String, std::path::PathBuf)>,
+    shared: Option<std::path::PathBuf>,
+}
+
+fn bot_books(server: &Server) -> BotBooks {
     let mut bots: Vec<&crate::state::Session> = server
         .sessions
         .values()
@@ -683,9 +690,25 @@ fn bot_notebooks(server: &Server) -> Vec<Value> {
             .unwrap_or(0.0)
             .total_cmp(&b.meta["created"].as_f64().unwrap_or(0.0))
     });
+    BotBooks {
+        bots: bots
+            .into_iter()
+            .map(|session| {
+                let name = crate::state::text(&session.meta["bot"]["name"]).unwrap_or("Bot");
+                (
+                    format!("{BOT_BOOK}{}", session.session_id()),
+                    format!("{name} (Bot)"),
+                    crate::state::bot_dir(&server.dir, &session.meta),
+                )
+            })
+            .collect(),
+        shared: crate::shared::here(server).then(|| server.dir.clone()),
+    }
+}
+
+fn read_bot_notebooks(books: BotBooks) -> Vec<Value> {
     let mut out = Vec::new();
-    for session in bots {
-        let folder = crate::state::bot_dir(&server.dir, &session.meta);
+    for (id, name, folder) in books.bots {
         let docs = folder.join("docs");
         if docs.is_dir() {
             let _ = crate::docs::docs_folder(&folder);
@@ -698,34 +721,26 @@ fn bot_notebooks(server: &Server) -> Vec<Value> {
                 pages.insert(page.replace('/', ":"), json!(text));
             }
         }
-        let name = crate::state::text(&session.meta["bot"]["name"]).unwrap_or("Bot");
-        out.push(json!({"id": format!("{BOT_BOOK}{}", session.session_id()), "name": format!("{name} (Bot)"),
-                        "pages": pages}));
+        out.push(json!({"id": id, "name": name, "pages": pages}));
     }
-    out.extend(crate::shared::notebook(server));
+    out.extend(books.shared.map(|dir| crate::shared::notebook_read(&dir)));
     out
 }
 
-/// Record's changes to Bots' docs (ids bot:<session>): each page written, or deleted (None). The ids done.
-fn write_bot_notebooks(server: &mut Server, changes: &[Value]) -> Result<Vec<Value>, String> {
+/// Record's changes to Bots' docs (ids bot:<session>): each page written, or deleted (None). The ids done; whether the
+/// Shared notebook's changed. Given each Bot's meta (taken under the host's lock); run off it, one at a time.
+fn write_bot_notebooks(dir: &std::path::Path, changes: &[(Value, Value)]) -> Result<(Vec<Value>, bool), String> {
     let mut done = Vec::new();
-    for c in changes {
+    let mut shared = false;
+    for (c, meta) in changes {
         let sid = &s(&c["id"])[BOT_BOOK.len()..];
-        let meta = if sid == crate::shared::SESSION {
-            crate::shared::owner()
-        } else {
-            match server.sessions.get(sid) {
-                Some(session) => session.meta.clone(),
-                None => continue,
-            }
-        };
         if !meta["bot"].is_object() {
             continue;
         }
         for (page, text) in c["pages"].as_object().into_iter().flatten() {
             let path = format!("{}.md", page.replace(':', "/"));
             if text.is_null() {
-                let folder = crate::state::bot_dir(&server.dir, &meta);
+                let folder = crate::state::bot_dir(dir, meta);
                 let docs = crate::docs::docs_folder(&folder)?;
                 let target = docs.join(&path);
                 if target.symlink_metadata().is_ok_and(|m| m.is_file()) && page != "Home" {
@@ -735,18 +750,16 @@ fn write_bot_notebooks(server: &mut Server, changes: &[Value]) -> Result<Vec<Val
                 }
             } else {
                 crate::docs::bot_docs(
-                    &server.dir,
-                    &meta,
+                    dir,
+                    meta,
                     &json!({"action": "write", "path": path, "text": text}),
                 )?;
             }
         }
-        if sid == crate::shared::SESSION {
-            server.shared.poke();
-        }
+        shared |= sid == crate::shared::SESSION;
         done.push(c["id"].clone());
     }
-    Ok(done)
+    Ok((done, shared))
 }
 
 /// One notes op, off the lock but for what's the host's (its Bots' docs): (its answer's op, its fields).
@@ -788,9 +801,31 @@ async fn run(host: &Host, msg: Value) -> (&'static str, Value) {
             .await
             .unwrap_or(Value::Null);
         if !bots.is_empty() && out.get("error").is_none() {
-            let mut server = host.lock().unwrap();
-            match write_bot_notebooks(&mut server, &bots) {
-                Ok(more) => {
+            // (each Bot's meta taken under the host's lock; its docs written, and kept in git, off it)
+            let (dir, metas) = {
+                let server = host.lock().unwrap();
+                let metas: Vec<(Value, Value)> = bots
+                    .iter()
+                    .filter_map(|c| {
+                        let sid = &s(&c["id"])[BOT_BOOK.len()..];
+                        let meta = if sid == crate::shared::SESSION {
+                            Some(crate::shared::owner())
+                        } else {
+                            server.sessions.get(sid).map(|session| session.meta.clone())
+                        };
+                        meta.map(|m| (c.clone(), m))
+                    })
+                    .collect();
+                (server.dir.clone(), metas)
+            };
+            let wrote = tokio::task::spawn_blocking(move || crate::docs::one_at_a_time(|| write_bot_notebooks(&dir, &metas)))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            match wrote {
+                Ok((more, shared)) => {
+                    if shared {
+                        host.lock().unwrap().shared.poke();
+                    }
                     let mut done = out["done"].as_array().cloned().unwrap_or_default();
                     done.extend(more);
                     out["done"] = json!(done);
@@ -810,7 +845,10 @@ async fn run(host: &Host, msg: Value) -> (&'static str, Value) {
         .await
         .unwrap_or(Value::Null);
     if out.get("error").is_none() {
-        let books = bot_notebooks(&host.lock().unwrap());
+        let wanted = bot_books(&host.lock().unwrap());
+        let books = tokio::task::spawn_blocking(move || crate::docs::one_at_a_time(|| read_bot_notebooks(wanted)))
+            .await
+            .unwrap_or_default();
         let mut sent = out["notebooks"].as_array().cloned().unwrap_or_default();
         sent.extend(
             books

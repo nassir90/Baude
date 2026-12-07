@@ -583,9 +583,9 @@ pub(crate) fn keyed_session(sid: &str, fields: Value) -> Value {
 /// memory's answer for a Bot (or the Shared notebook: meta its owner's): its memory, or why it was refused. raised: a
 /// failure said as Python's generic handler says what a chat's memory raised ({type}: {text}); else as the Shared
 /// notebook's catches it (its text).
-pub(crate) fn memory_reply(server: &Server, msg: &Value, meta: &Value, raised: bool) -> Value {
+pub(crate) fn memory_reply(dir: &Path, msg: &Value, meta: &Value, raised: bool) -> Value {
     let sid = meta["id"].as_str().unwrap_or_default();
-    match crate::docs::memory(&server.dir, meta, msg) {
+    match crate::docs::memory(dir, meta, msg) {
         Ok((fields, None)) => reply(msg, "memory", keyed_session(sid, fields)),
         Ok((fields, Some(refused))) => {
             let mut out = serde_json::Map::new();
@@ -597,6 +597,26 @@ pub(crate) fn memory_reply(server: &Server, msg: &Value, meta: &Value, raised: b
         Err(issue) if raised => error(msg, crate::docs::raised(&issue)),
         Err(issue) => error(msg, issue),
     }
+}
+
+/// Work on a Bot's docs (memory, bot_docs: files, and git keeping their history) off the host's lock: on a blocking
+/// thread, one at a time (docs::one_at_a_time), its answer sent on conn's channel once after's run with the host's
+/// lock held (info said anew, the Shared notebook looked at again). Its answer now where it can't be (no channel).
+pub(crate) fn docs_off_lock(
+    server: &Server,
+    conn: u64,
+    work: impl FnOnce() -> Value + Send + 'static,
+    after: impl FnOnce(&mut Server, &Value) + Send + 'static,
+) -> Option<Value> {
+    let (Some(tx), Some(host)) = (server.connections.get(&conn).map(|c| c.tx.clone()), crate::tasks::host_of(server)) else {
+        return Some(crate::docs::one_at_a_time(work));
+    };
+    tokio::task::spawn_blocking(move || {
+        let answer = crate::docs::one_at_a_time(work);
+        after(&mut host.lock().unwrap(), &answer);
+        let _ = tx.send(answer);
+    });
+    None
 }
 
 pub(crate) fn senders_path(dir: &Path, sid: &str) -> PathBuf {
@@ -1026,18 +1046,30 @@ fn session_request(
             if !session.meta["bot"].is_object() {
                 bot::not_a_bot(msg)
             } else {
-                // Its docs changed: info's notes key with them.
-                server.info_dirty |= !msg["text"].is_null();
-                memory_reply(server, msg, &session.meta, true)
+                let (dir, meta, request) = (server.dir.clone(), session.meta.clone(), msg.clone());
+                let written = !msg["text"].is_null();
+                return Ok(docs_off_lock(
+                    server,
+                    conn,
+                    move || memory_reply(&dir, &request, &meta, true),
+                    // Its docs changed: info's notes key with them.
+                    move |server, _| server.info_dirty |= written,
+                ));
             }
         }
-        "bot_docs" => match crate::docs::bot_docs(&server.dir, &session.meta, msg) {
-            Ok(fields) => {
-                server.info_dirty |= msg["action"] == "write" || msg["action"] == "review";
-                reply(msg, "bot_docs", keyed_session(&sid, fields))
-            }
-            Err(issue) => error(msg, issue),
-        },
+        "bot_docs" => {
+            let (dir, meta, request) = (server.dir.clone(), session.meta.clone(), msg.clone());
+            let changed = msg["action"] == "write" || msg["action"] == "review";
+            return Ok(docs_off_lock(
+                server,
+                conn,
+                move || match crate::docs::bot_docs(&dir, &meta, &request) {
+                    Ok(fields) => reply(&request, "bot_docs", keyed_session(&sid, fields)),
+                    Err(issue) => error(&request, issue),
+                },
+                move |server, answer| server.info_dirty |= changed && answer["op"] == "bot_docs",
+            ));
+        }
         "draft_save" => return save_draft(server, conn, msg, session).map(Some),
         "queue" => {
             let sending =

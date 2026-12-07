@@ -30,7 +30,7 @@ code, pre, .code-block { font-family: "Adwaita Mono", "JetBrains Mono", "SF Mono
 }
 
 /* buttons, as libadwaita's: flat ones show only on hover, pills and suggested actions are filled */
-button { cursor: pointer; border: none; border-radius: 6px; padding: 5px 10px; min-height: 30px;
+button { cursor: pointer; border: none; border-radius: 6px; padding: 5px 10px; min-height: 30px; font-weight: 700;
     background: color-mix(in srgb, currentColor 10%, transparent); }
 button:hover { background: color-mix(in srgb, currentColor 15%, transparent); }
 button:active { background: color-mix(in srgb, currentColor 25%, transparent); }
@@ -371,3 +371,18 @@ mark.find-match { background: var(--find-match); color: #1e1e1e; border-radius: 
 .ask-footer { display: flex; flex-direction: column; gap: 8px; }
 .ask-page .ask-footer { position: sticky; bottom: 0; background: var(--baude-inside); padding: 8px 0;
     border-top: 1px solid var(--baude-rule); z-index: 1; }
+/* (libadwaita's buttons are bold; rows, menu items, links and tabs aren't buttons there) */
+.row-button, .popover.menu button, .link-button, .tab-title, .sidebar-action, .filter-menu button,
+.forward-menu .row-button, .tool-toggle { font-weight: normal; }
+.tool-toggle { font-weight: 700; }
+.inbox-top { width: 100%; max-width: calc(var(--gap-chat-max) + 2 * var(--gap-chat-h)); margin: 0 auto;
+    padding-top: 16px; }
+.ask-buttons .split-button { margin-left: auto; }
+.ask-from { justify-content: flex-start; }
+.ask-from .ask-menu { margin-left: auto; }
+.md-table table { border-collapse: separate; border-spacing: 0; border: 1px solid var(--baude-rule); border-radius: var(--radius-card); overflow: hidden; }
+.md-table td { border: none; border-top: 1px solid var(--baude-rule); }
+.md-table thead td { border-top: none; }
+.md-table td + td { border-left: none; }
+.inbox-waiting { width: var(--gap-dot); height: var(--gap-dot); border-radius: 50%; background: var(--accent-yellow); }
+.ask-title .link-button { font-weight: 700; }

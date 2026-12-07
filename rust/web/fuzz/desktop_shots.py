@@ -19,6 +19,9 @@ FIXTURES, OUT = (os.path.abspath(p) for p in sys.argv[1:3])
 STEPS = 300  # (as the web walk's rig.rs STEPS)
 os.environ.update(FAKE_STEPS=str(STEPS), FAKE_STEP_S="0.01")
 
+import socket  # noqa: E402
+socket.gethostname = lambda: "fixture-host"  # (no real machine's name in a picture that may be published)
+
 import test_baude as T  # noqa: E402  (the throwaway env, before the fixture goes in it)
 
 shutil.copytree(os.path.join(FIXTURES, "claude-config", "projects"),
@@ -76,6 +79,45 @@ def measure(app):
                                          "worst": pick(0.999999)}}
 
 
+def raise_asks():
+    """The web walk's Inbox fixtures (rig.rs seed_inbox's main asks), raised on this window's host as its chat's own
+    tools raise them: on the host's socket, as the chat."""
+    import socket as sock
+    path = os.path.join(os.environ["BAUDE_RUNTIME_DIR"], "host.sock")
+    chat = "0b1c2d3e-0000-4000-8000-000000000002"
+    body = ("The checkout total is off by the delivery fee on orders over \u20ac50.\n\nI can fix it in `cart/total.py` and add a "
+            "test for the threshold.\n\n| Order | Shown | Right |\n|---|---|---|\n| \u20ac49 | \u20ac53.50 | \u20ac53.50 |\n"
+            "| \u20ac51 | \u20ac55.50 | \u20ac51.00 |\n\nShall I go ahead?")
+    asks = [
+        {"op": "inbox_raise", "session": chat, "title": "Fix the delivery fee over \u20ac50?", "body": body,
+         "buttons": [{"label": "Fix it", "style": "primary"}, {"label": "Not now"}],
+         "form": [{"name": "branch", "label": "Branch", "type": "choice", "choices": ["main", "fix/total"],
+                   "default": "fix/total"}, {"name": "test", "label": "Add a test", "type": "bool", "default": True}]},
+        {"op": "inbox_raise", "session": chat, "title": "Which payment provider?",
+         "body": "Stripe charges 1.4% here, the bank's terminal a flat 20c. Most orders are under \u20ac15.",
+         "buttons": [{"label": "Stripe"}, {"label": "The bank's"}]},
+    ]
+    with sock.socket(sock.AF_UNIX) as s:
+        s.connect(path)
+        f = s.makefile("rw")
+        from baudelib import wire
+        for n, msg in enumerate([{"op": "hello", "client": "baude", "version": wire.VERSION, "here": True, "as": chat},
+                                 *asks], 1):
+            f.write(json.dumps({**msg, "req": n}) + "\n")
+            f.flush()
+            while json.loads(f.readline()).get("req") != n:
+                pass
+
+
+def inbox_scene(app):
+    win = app.window(argparse.Namespace(cwd=os.path.join(FIXTURES, "home", "projects", "shop"), model=None, resume=None))
+    T.wait_for(lambda: session_row(win, CHATS["chat"]) is not None, "the fixture chats listed", 30)
+    raise_asks()
+    win.open_inbox()
+    T.pump(2)
+    return win
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     app = T.App()
@@ -85,6 +127,9 @@ def main():
             why = S.shoot(app, scene(sid), (1250, 760), os.path.join(OUT, f"{name}-desktop-{theme}-python.png"), scheme)
             print(f"{'ok  ' if why is None else 'FAIL'}  {name} {theme} {why or ''}")
             failed += why is not None
+    for theme, scheme in (("light", Adw.ColorScheme.FORCE_LIGHT), ("dark", Adw.ColorScheme.FORCE_DARK)):
+        why = S.shoot(app, inbox_scene, (1250, 760), os.path.join(OUT, f"inbox-desktop-{theme}-python.png"), scheme)
+        print(f"{'ok  ' if why is None else 'FAIL'}  inbox {theme} {why or ''}")
     try:
         measured = measure(app)
     except Exception as e:  # noqa: BLE001

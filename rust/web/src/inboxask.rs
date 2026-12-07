@@ -365,7 +365,6 @@ fn FieldRow(
 #[component]
 pub fn AskPage(ask: AskRef) -> impl IntoView {
     let version = RwSignal::new(None::<usize>);
-    let menu = RwSignal::new(false);
     let count = ask.ask.versions.len();
     let note = ask.stopped_reason().or_else(|| {
         ask.ask
@@ -373,29 +372,6 @@ pub fn AskPage(ask: AskRef) -> impl IntoView {
             .clone()
             .flatten()
             .map(|bot| say("inbox.sent_to", &[("bot", bot.into())]))
-    });
-    let history = ask
-        .ask
-        .versions
-        .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            let label = say(
-                "inbox.version_at",
-                &[("n", (i + 1).to_string().into()), ("when", inbox::clock_when(v.at.as_f64().unwrap_or(0.0), rt::now()).into())],
-            );
-            let ticked = move || version.get().unwrap_or(count - 1) == i;
-            view! {
-                <button type="button" role="menuitemradio" class="flat" aria-checked=move || ticked().to_string()
-                    on:click=move |_| { version.set(Some(i)); menu.set(false); }>
-                    {label}
-                </button>
-            }
-        })
-        .collect_view();
-    let remove = ask.stopped().then(|| {
-        let act = act(&ask, RwSignal::new(None), RwSignal::new(Map::new()), None);
-        view! { <button type="button" role="menuitem" class="flat" on:click=move |_| act(Action::Remove)>{say("common.remove", &[])}</button> }
     });
     let thread = view! { <Thread ask=ask.clone()/> };
     let writes = ask.writes_to();
@@ -419,14 +395,7 @@ pub fn AskPage(ask: AskRef) -> impl IntoView {
                                 move |_| crate::sidebar::open_chat(item.clone())
                             }>{ask.from_line()}</button>
                         {note.map(|note| view! { <span class="dim-label caption">{note}</span> })}
-                        <div class="menu-anchor" on:keydown=move |e| if e.key() == "Escape" { menu.set(false) }>
-                            <IconButton icon="view-more-symbolic" tip=say("inbox.more", &[]) on_click=move || menu.update(|m| *m = !*m)/>
-                            <div class="popover menu" role="menu" hidden=move || !menu.get()>
-                                <span class="menu-heading">{say("inbox.history", &[])}</span>
-                                {history}
-                                {remove}
-                            </div>
-                        </div>
+                        <AskMenu ask=ask.clone() version=version/>
                     </div>
                     <h2 class="heading ask-page-title">{ask.title()}</h2>
                     {move || view! { <AskView ask=page_ask.clone() cut=false version=version.get().unwrap_or(count.saturating_sub(1))/> }}
@@ -702,4 +671,45 @@ pub fn ask_face(ask: &AskRef) -> impl IntoView + use<> {
         }
     });
     view! { {face}{gone} }
+}
+
+/// An ask's ⋯ (AskView.menu): History, every version with when it came, the one shown ticked (picking one shows it;
+/// its buttons work only on the latest), and Remove on a stopped ask.
+#[component]
+pub fn AskMenu(ask: AskRef, version: RwSignal<Option<usize>>) -> impl IntoView {
+    let menu = RwSignal::new(false);
+    let count = ask.ask.versions.len();
+    let history = ask
+        .ask
+        .versions
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let label = say(
+                "inbox.version_at",
+                &[("n", (i + 1).to_string().into()), ("when", inbox::clock_when(v.at.as_f64().unwrap_or(0.0), rt::now()).into())],
+            );
+            let ticked = move || version.get().unwrap_or(count.saturating_sub(1)) == i;
+            view! {
+                <button type="button" role="menuitemradio" class="flat" aria-checked=move || ticked().to_string()
+                    on:click=move |_| { version.set(Some(i)); menu.set(false); }>
+                    {label}
+                </button>
+            }
+        })
+        .collect_view();
+    let remove = ask.stopped().then(|| {
+        let act = act(&ask, RwSignal::new(None), RwSignal::new(Map::new()), None);
+        view! { <button type="button" role="menuitem" class="flat" on:click=move |_| act(Action::Remove)>{say("common.remove", &[])}</button> }
+    });
+    view! {
+        <div class="menu-anchor ask-menu" on:keydown=move |e| if e.key() == "Escape" { menu.set(false) }>
+            <IconButton icon="view-more-symbolic" tip=say("inbox.more", &[]) on_click=move || menu.update(|m| *m = !*m)/>
+            <div class="popover menu" role="menu" hidden=move || !menu.get()>
+                <span class="menu-heading">{say("inbox.history", &[])}</span>
+                {history}
+                {remove}
+            </div>
+        </div>
+    }
 }

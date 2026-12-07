@@ -489,6 +489,7 @@ fn answer(
 #[component]
 fn AskCard(ask: AskRef) -> impl IntoView {
     let view = shell().view;
+    let version = RwSignal::new(None::<usize>);
     let stopped = ask.stopped();
     let title = ask.title();
     let when = ask
@@ -505,10 +506,16 @@ fn AskCard(ask: AskRef) -> impl IntoView {
                 </h2>
                 <span class="dim-label caption">{when}</span>
             </header>
-            <p class="dim-label caption ask-from">{crate::inboxask::ask_face(&ask)}{ask.from_line()}</p>
+            <div class="dim-label caption ask-from">
+                {crate::inboxask::ask_face(&ask)}<span>{ask.from_line()}</span>
+                <crate::inboxask::AskMenu ask=ask.clone() version=version/>
+            </div>
             {match ask.ask.status {
                 InboxAskStatus::Answered | InboxAskStatus::Withdrawn => view! { <Said ask=ask/> }.into_any(),
-                _ => view! { <AskView ask=ask cut=true/> }.into_any(),
+                _ => {
+                    let latest = ask.ask.versions.len().saturating_sub(1);
+                    view! { {move || view! { <AskView ask=ask.clone() cut=true version=version.get().unwrap_or(latest)/> }} }.into_any()
+                }
             }}
         </article>
     }

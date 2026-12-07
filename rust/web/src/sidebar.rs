@@ -213,6 +213,7 @@ fn InboxRow() -> impl IntoView {
             <Icon name="mail-unread-symbolic"/>
             <span class="row-title">{say("inbox.title", &[])}</span>
             <span class="dim-label" hidden=move || count.get() == 0>{move || count.get().to_string()}</span>
+            <span class="inbox-waiting" aria-hidden="true" hidden=move || count.get() == 0></span>
         </button>
     }
 }

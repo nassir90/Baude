@@ -6,6 +6,7 @@ use std::{
 use client_core::{
     copy::say,
     history::{ChatBlock, ToolCall, input_word, tool_label},
+    meshcard::{Mark, MeshCard},
 };
 use gtk::prelude::*;
 use gtk4 as gtk;
@@ -13,7 +14,13 @@ use gtk4 as gtk;
 use crate::widgets::*;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
-pub fn render(block: &ChatBlock) -> gtk::Widget {
+/// What opens a mesh card's chat (its card handed back: its chat, or that it isn't listed here yet, said).
+pub type OpenMesh = std::rc::Rc<dyn Fn(&MeshCard)>;
+
+pub fn render(block: &ChatBlock, mesh: Option<&MeshCard>, open: &OpenMesh) -> gtk::Widget {
+    if let (ChatBlock::Tool(tool), Some(card)) = (block, mesh) {
+        return mesh_card(tool, card, open).upcast();
+    }
     match block {
         ChatBlock::User(text) => {
             let bubble = markdown(text);
@@ -470,6 +477,123 @@ fn tool_card(tool: &ToolCall) -> gtk::Box {
         line.append(&spinner);
     }
     card
+}
+
+/// A call of the mesh's tools (windowremote.MeshCard): start_session's line as a subagent's row, [mark] its title over
+/// its host and model, ›, the whole line opening that chat; message_chat's a bubble "to" that chat, at the left. What
+/// the chat said back under it, in a bubble of its own.
+fn mesh_card(tool: &ToolCall, card: &MeshCard, open: &OpenMesh) -> gtk::Box {
+    let outer = column(0);
+    outer.add_css_class("mesh-card");
+    if card.mark == Mark::Error {
+        outer.add_css_class("error");
+    }
+    let frame = column(0);
+    let grid = gtk::Grid::builder().column_homogeneous(true).margin_start(10).margin_end(10).build();
+    let toggles = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let clickable = |widget: &gtk::Widget| {
+        let (open, card) = (open.clone(), card.clone());
+        let click = gtk::GestureClick::new();
+        click.connect_released(move |g, _, x, y| {
+            if g.widget().is_some_and(|w| w.contains(x, y)) {
+                open(&card);
+            }
+        });
+        widget.add_controller(click);
+    };
+    if card.starts {
+        frame.add_css_class("tool-card");
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        head.add_css_class("mesh-head");
+        let mark: gtk::Widget = match card.mark {
+            Mark::Running => gtk::Spinner::builder().spinning(true).width_request(16).height_request(16).build().upcast(),
+            Mark::Done => gtk::Image::from_icon_name("object-select-symbolic").upcast(),
+            Mark::Error => {
+                let i = gtk::Image::from_icon_name("window-close-symbolic");
+                i.add_css_class("error");
+                i.upcast()
+            }
+        };
+        mark.set_valign(gtk::Align::Center);
+        head.append(&mark);
+        let texts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).valign(gtk::Align::Center).build();
+        let title = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        title.set_markup(&format!("<b>{}</b>", gtk::glib::markup_escape_text(&card.title)));
+        let line = gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .label(card.line.as_str())
+            .css_classes(["dim-label", "caption"])
+            .build();
+        line.set_tooltip_text(card.model_id.as_deref());
+        texts.append(&title);
+        texts.append(&line);
+        head.append(&texts);
+        head.append(&toggles);
+        let chevron = gtk::Image::from_icon_name("go-next-symbolic");
+        chevron.add_css_class("soft-icon");
+        chevron.set_visible(card.openable);
+        head.append(&chevron);
+        if card.openable {
+            head.add_css_class("openable");
+            head.set_cursor_from_name(Some("pointer"));
+            head.set_tooltip_text(card.tip.as_deref());
+            clickable(head.upcast_ref());
+        }
+        frame.append(&head);
+        disclosure(&toggles, &grid, 1, "Prompt", markdown(tool.input["prompt"].as_str().unwrap_or("")).upcast());
+    } else {
+        // (a message to another chat: drawn as that chat draws one, "to" it at its top, at the left)
+        let bubble = column(6);
+        bubble.set_halign(gtk::Align::Start);
+        for class in ["user-bubble", "sender-bubble", "agent-bubble"] {
+            bubble.add_css_class(class);
+        }
+        let who = gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["sender-from"]).build();
+        let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
+        let to = escape(&card.to).replacen(
+            &escape(&card.title),
+            &format!("<a href=\"chat\">{}</a>", escape(&card.title)),
+            1,
+        );
+        who.set_markup(&to);
+        let (o, c) = (open.clone(), card.clone());
+        who.connect_activate_link(move |_, _| {
+            o(&c);
+            gtk::glib::Propagation::Stop
+        });
+        bubble.append(&who);
+        bubble.append(&markdown(&card.said));
+        frame.append(&bubble);
+        if let Some(why) = &card.failure {
+            let label = gtk::Label::builder()
+                .label(why.as_str())
+                .xalign(0.0)
+                .wrap(true)
+                .selectable(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .css_classes(["error", "caption"])
+                .margin_start(4)
+                .build();
+            frame.append(&label);
+        }
+    }
+    if card.starts && card.answer.is_none() && let Some(text) = tool.output.as_deref().filter(|_| card.mark == Mark::Error) {
+        let word = say("meta.output", &[]);
+        disclosure(&toggles, &grid, 2, &word, code_block("", text).upcast());
+    }
+    frame.append(&grid);
+    outer.append(&frame);
+    if let Some(said) = &card.answer {
+        let box_ = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).margin_top(6).build();
+        box_.add_css_class("mesh-answer");
+        if card.partial {
+            box_.append(&sel_label("<span alpha='60%'>What it had said so far</span>"));
+        }
+        box_.append(&markdown(said));
+        outer.append(&box_);
+    }
+    outer
 }
 
 /// A toggle button in a card's line (widgets.Disclosure, button=True) opening child in the grid's row under it.

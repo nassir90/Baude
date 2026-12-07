@@ -70,6 +70,8 @@ def open_page(win):
     elif page.startswith("ask:"):
         here = next(r for r in network().remotes() if getattr(r, "mine", False) or r.state == "alive")
         win.open_ask(here.key, page[4:])
+    elif page == "feedback":  # (Ongoing Feedback: the fixes tab)
+        win.open_fixes()
     elif page and hasattr(win, f"open_{page}"):
         getattr(win, f"open_{page}")()
     elif page and hasattr(win, "show_main"):
@@ -119,6 +121,16 @@ def act(win, what):
         pic = next((w for w in walk(ask.view) if getattr(w, "image_actions", None) is not None), None)
         if pic is not None:
             pic.image_actions.view()
+    elif name == "feedback" and (fixes_page := win.tabs.get(("fixes",))) is not None:
+        if value == "all":
+            fixes_page.all_btn.set_active(True)
+        elif value.startswith("select:"):
+            row = next((fixes_page.rows.get_row_at_index(n) for n in range(len(fixes_page.listed()))
+                        if str(fixes_page.rows.get_row_at_index(n).number) == value[7:]), None)
+            if row is not None:
+                fixes_page.rows.select_row(row)
+        elif value == "merge":
+            fixes_page.merge()
     elif name == "step":
         win.lightbox.step(1)
     elif name == "attach" and ask is not None and hasattr(ask, "tray"):

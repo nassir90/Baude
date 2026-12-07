@@ -9,6 +9,7 @@ use client_core::{
     copy::say,
     desktop::{self, Dot},
     history::{self, ChatBlock},
+    meshcard::{self, Mark, MeshCard},
     state::MainPage,
     wire::types::SessionState,
 };
@@ -1156,12 +1157,17 @@ impl Shell {
             metrics.chat_tighten,
         );
         let history = Rc::clone(&self.history);
+        let meshes: Rc<Vec<Option<MeshCard>>> = Rc::new(
+            self.network
+                .read(|app| meshcard::cards(&history.blocks, self.view.selected_chat.as_ref(), app)),
+        );
         let entity = cx.entity().downgrade();
         let disclosed = self.disclosed.clone();
         let dark = theme.mode.is_dark();
         let transcript = list(self.list.clone(), move |index, window, cx| {
             transcript_item(
                 &history.blocks[index],
+                meshes.get(index).and_then(Option::as_ref),
                 index,
                 &disclosed,
                 &entity,
@@ -1218,18 +1224,12 @@ impl Shell {
                 .child(tinted("baude/baude-return-symbolic.svg", theme.foreground))
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         };
-        let composer = row()
+        let line = row()
             .items_end()
             .gap(px(6.))
             .pl(px(10.))
             .pr(px(6.))
             .py(px(3.))
-            .rounded(px(metrics.composer))
-            .border_1()
-            .map(|el| match glass.filter(|_| home) {
-                Some(glass) => el.border_color(hsla(glass.edge)).bg(hsla(glass.fill)),
-                None => el.border_color(theme.input).bg(theme.list),
-            })
             .child(
                 div()
                     .flex_1()
@@ -1238,6 +1238,45 @@ impl Shell {
                     .child(Input::new(&self.composer).appearance(false)),
             )
             .child(send);
+        // (its reply bar over its text while what's written answers one of the chat's asks)
+        let replying = self.reply_ask.as_ref().and_then(|key| self.network.read(|app| client_core::inbox::in_chat(app, key)));
+        let composer = column()
+            .rounded(px(metrics.composer))
+            .border_1()
+            .map(|el| match glass.filter(|_| home) {
+                Some(glass) => el.border_color(hsla(glass.edge)).bg(hsla(glass.fill)),
+                None => el.border_color(theme.input).bg(theme.list),
+            })
+            .when_some(replying, |el, item| {
+                el.child(
+                    row()
+                        .gap(px(6.))
+                        .pl(px(8.))
+                        .pr(px(4.))
+                        .pt(px(3.))
+                        .text_size(px(metrics.caption))
+                        .child(icon("adwaita/mail-reply-sender-symbolic.svg").opacity(0.55))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .opacity(0.82)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(item.tab_title()),
+                        )
+                        .child(
+                            flat("reply-off")
+                                .tooltip(say("inbox.reply_off", &[]))
+                                .child(tinted("adwaita/window-close-symbolic.svg", theme.foreground.opacity(0.55)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.reply_ask = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+            .child(line);
         let chip = |text: String| {
             div()
                 .px(px(5.))
@@ -1616,6 +1655,7 @@ fn menu_button(
 #[allow(clippy::too_many_arguments)]
 fn transcript_item(
     item: &ChatBlock,
+    mesh: Option<&MeshCard>,
     index: usize,
     disclosed: &BTreeSet<(usize, &'static str)>,
     shell: &gpui::WeakEntity<Shell>,
@@ -1642,6 +1682,19 @@ fn transcript_item(
         ChatBlock::Thinking(text) => column()
             .opacity(0.62)
             .child(markdown("thinking", text, window, cx)),
+        ChatBlock::Tool(tool)
+            if client_core::inbox::ASKS_PERSON.contains(&tool.name.as_str())
+                && let Some(key) = asked_in(tool, shell, cx)
+                && let Some(card) = shell
+                    .update(cx, |this, cx| this.ask_in_chat(&key, metrics, window, cx))
+                    .ok()
+                    .flatten() =>
+        {
+            column().child(card)
+        }
+        ChatBlock::Tool(tool) if mesh.is_some() => {
+            mesh_item(tool, mesh.unwrap(), index, shell, metrics, &theme, &markdown, window, cx)
+        }
         ChatBlock::Tool(tool) => {
             let pill = |key: &'static str| {
                 let shell = shell.clone();
@@ -1706,7 +1759,18 @@ fn transcript_item(
             {
                 card = card.child(code_box(output, metrics, &theme));
             }
-            card
+            // (its ask, once seen here, answered: out of the Inbox)
+            let answered = client_core::inbox::ASKS_PERSON.contains(&tool.name.as_str())
+                && asked_in(tool, shell, cx)
+                    .is_some_and(|key| shell.upgrade().is_some_and(|s| s.read(cx).asks_seen.contains(&key)));
+            if answered {
+                column()
+                    .gap(px(6.))
+                    .child(card)
+                    .child(div().text_color(theme.muted_foreground).child(say("inbox.answered_in_chat", &[])))
+            } else {
+                card
+            }
         }
     };
     div()
@@ -1717,6 +1781,150 @@ fn transcript_item(
         .py(px(metrics.message / 2.))
         .child(div().w_full().max_w(px(metrics.chat_max)).child(item))
         .into_any_element()
+}
+
+/// The ask a chat's ask_user or revise_ask call made, on the open chat's host.
+fn asked_in(tool: &history::ToolCall, shell: &gpui::WeakEntity<Shell>, cx: &App) -> Option<client_core::state::HostItem> {
+    let id = tool.output.as_deref().filter(|_| !tool.failed).and_then(client_core::inbox::ask_made)?;
+    let host = shell.upgrade()?.read(cx).view.selected_chat.as_ref()?.host.clone();
+    Some(client_core::state::HostItem { host, id })
+}
+
+/// A call of the mesh's tools (windowremote.MeshCard): start_session's line as a subagent's row, [mark] its title over
+/// its host and model, ›, the whole line opening that chat; message_chat's a bubble "to" that chat, at the left. What
+/// the chat said back under it, in a bubble of its own.
+#[allow(clippy::too_many_arguments)]
+fn mesh_item(
+    tool: &history::ToolCall,
+    card: &MeshCard,
+    index: usize,
+    shell: &gpui::WeakEntity<Shell>,
+    metrics: Metrics,
+    theme: &gpui_component::Theme,
+    markdown: &dyn Fn(&'static str, &str, &mut Window, &mut App) -> TextView,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let open = {
+        let (shell, card) = (shell.clone(), card.clone());
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            let _ = shell.update(cx, |this, cx| match &card.chat {
+                Some(chat) => this.open_chat(chat.clone(), window, cx),
+                None => this.toast(&format!("{}: its chat isn't listed here yet", card.title), cx),
+            });
+        }
+    };
+    let border = match card.mark {
+        Mark::Error => theme.danger,
+        _ => theme.border,
+    };
+    let mut outer = column();
+    if card.starts {
+        let mark: AnyElement = match card.mark {
+            Mark::Running => gpui_component::spinner::Spinner::new().small().into_any_element(),
+            Mark::Done => icon("adwaita/object-select-symbolic.svg").into_any_element(),
+            Mark::Error => tinted("adwaita/window-close-symbolic.svg", theme.danger).into_any_element(),
+        };
+        let prompt_open = {
+            let shell = shell.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                let _ = shell.update(cx, |this, cx| {
+                    if !this.disclosed.remove(&(index, "mesh.prompt")) {
+                        this.disclosed.insert((index, "mesh.prompt"));
+                    }
+                    cx.notify();
+                });
+            }
+        };
+        let shown = card.openable;
+        let head = row()
+            .id(("mesh-head", index))
+            .gap(px(10.))
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(px(metrics.card - 1.))
+            .child(mark)
+            .child(
+                column()
+                    .flex_1()
+                    .child(div().truncate().font_weight(FontWeight::BOLD).child(card.title.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(metrics.body * 0.85))
+                            .text_color(theme.muted_foreground)
+                            .child(card.line.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .id(("mesh-prompt", index))
+                    .px(px(7.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .text_size(px(metrics.body * 0.85 * 0.9))
+                    .font_weight(FontWeight::BOLD)
+                    .cursor_pointer()
+                    .bg(theme.foreground.opacity(0.1))
+                    .child("Prompt")
+                    .on_click(move |e, w, cx| {
+                        cx.stop_propagation();
+                        prompt_open(e, w, cx)
+                    }),
+            )
+            .when(shown, |el| {
+                el.child(icon("adwaita/go-next-symbolic.svg").opacity(0.75))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.foreground.opacity(0.05)))
+                    .on_click(open.clone())
+            });
+        let mut frame = column().border_1().border_color(border).rounded(px(metrics.card)).child(head);
+        if shell.upgrade().is_some_and(|s| s.read(cx).disclosed.contains(&(index, "mesh.prompt"))) {
+            let prompt = tool.input["prompt"].as_str().unwrap_or("").to_owned();
+            frame = frame.child(div().px(px(10.)).pb(px(8.)).child(markdown("mesh-prompt", &prompt, window, cx)));
+        }
+        outer = outer.child(frame);
+    } else {
+        let who = row()
+            .id(("mesh-to", index))
+            .text_size(px(metrics.body * 0.85))
+            .text_color(theme.foreground.opacity(0.6))
+            .cursor_pointer()
+            .child(card.to.clone())
+            .on_click(open.clone());
+        outer = outer.child(
+            row().child(
+                column()
+                    .gap(px(6.))
+                    .max_w(relative(0.86))
+                    .rounded(px(metrics.bubble))
+                    .bg(theme.foreground.opacity(0.07))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .child(who)
+                    .child(markdown("mesh-said", &card.said, window, cx)),
+            ),
+        );
+        if let Some(why) = &card.failure {
+            outer = outer.child(
+                div().pl(px(4.)).text_size(px(metrics.body * 0.85)).text_color(theme.danger).child(why.clone()),
+            );
+        }
+    }
+    if let Some(said) = &card.answer {
+        outer = outer.child(
+            column()
+                .mt(px(6.))
+                .gap(px(4.))
+                .rounded(px(metrics.bubble))
+                .bg(theme.secondary)
+                .px(px(12.))
+                .py(px(8.))
+                .when(card.partial, |el| el.child(div().opacity(0.6).child("What it had said so far")))
+                .child(markdown("mesh-answer", said, window, cx)),
+        );
+    }
+    outer
 }
 
 pub(super) fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::Theme) -> impl IntoElement {

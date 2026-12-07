@@ -237,6 +237,10 @@ struct Shell {
     shared: shared::SharedState,
     feedback: feedback::FeedbackState,
     notify: notify::NotifyState,
+    /// The chat's ask being replied to from its box (its card's Reply): what's sent next goes to it.
+    reply_ask: Option<HostItem>,
+    /// The chat's asks seen waiting in it: Answered under their call's card once they're gone.
+    asks_seen: std::collections::HashSet<HostItem>,
     /// settings.json, shared with the Python app and gtk-rs (the Inbox's view, filters, folds), followed as it changes.
     settings: Option<client_core::state::SettingsFile>,
     /// Bots' and asks' pictures, fetched from their hosts once.
@@ -277,6 +281,8 @@ impl Shell {
             }
         })
         .detach();
+        cx.observe_window_activation(window, |this, window, cx| this.notify_activation(window, cx))
+            .detach();
         cx.subscribe_in(&model_search, window, |_, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -390,6 +396,8 @@ impl Shell {
             shared: shared::SharedState::new(window, cx),
             feedback: feedback::FeedbackState::new(window, cx),
             notify: notify::NotifyState::default(),
+            reply_ask: None,
+            asks_seen: Default::default(),
             settings,
             pictures,
             toast: None,
@@ -748,6 +756,20 @@ impl Shell {
     fn act(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(what) = what.strip_prefix("feedback:") {
             self.feedback_act(what, window, cx);
+        } else if what == "reply" || what == "replying" {
+            // (the chat's ask's ↩ Reply pressed, words written to it; the chat at its end)
+            if what == "replying"
+                && let Some(key) = self.asks_seen.iter().next().cloned()
+            {
+                self.reply_to_ask(key, window, cx);
+                self.composer.update(cx, |input, cx| {
+                    input.set_value("Keep it, but call the branch tokenizer-flat and skip the full benchmark", window, cx)
+                });
+            }
+            let n = self.history.blocks.len();
+            if n > 0 {
+                self.list.scroll_to_reveal_item(n - 1);
+            }
         } else if client_core::meta::scene_step(what) {
             self.meta_scene_do(what, window, cx);
         } else {
@@ -939,12 +961,16 @@ impl Shell {
     }
 
     /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
-    fn send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending {
             return;
         }
         let text = self.composer.read(cx).value();
         if text.trim().is_empty() {
+            return;
+        }
+        if let Some(ask) = self.reply_ask.clone().filter(|_| !text.trim_start().starts_with('/')) {
+            self.send_reply(ask, text.to_string(), window, cx);
             return;
         }
         match self

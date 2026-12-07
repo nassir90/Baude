@@ -705,7 +705,7 @@ async fn run(
                     owner: Mutex::new(None),
                     file: Mutex::new(PiSession {
                         root: pi_root(),
-                        sid,
+                        sid: sid.clone(),
                         cwd: me.start.cwd.clone(),
                         path: None,
                         lines: vec![],
@@ -740,8 +740,10 @@ async fn run(
             shipped.filter(|s| path.is_none() || !s.is_empty())
         })
         .await
-        .ok()
-        .flatten();
+        .unwrap_or_else(|e| {
+            eprintln!("proxied: pi's session {sid} couldn't be read: {e}");
+            None
+        });
         match shipped {
             Some(s) => me.start.ask_for["sessions"] = Value::Object(s),
             None => {
@@ -803,12 +805,15 @@ async fn run(
         }
     };
     let Some(reply) = reply else {
+        // (pi's session kept as this run's till it's stopped there, if it starts: a run after it waits for that)
+        let done = me.done.take();
         tokio::spawn(async move {
             let reply = next_frame(&mut r, until.saturating_duration_since(Instant::now())).await;
             if reply.is_some_and(|f| f["op"] == "agent_started") {
                 let _ = write_line(&mut w, &json!({"op": "kill"})).await;
             }
             let _ = w.shutdown().await;
+            drop(done);
         });
         return end(&mut me, Some(-1), None).await;
     };

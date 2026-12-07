@@ -24,11 +24,14 @@ use hyper::{
     server::conn::http1,
     service::service_fn,
 };
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
 use tokio::{io::AsyncWriteExt, sync::mpsc};
 
 use crate::proxied::next_frame;
+
+/// A request's body, at most (it's carried whole, base64, in one message).
+const BODY_MAX: usize = 256 << 20;
 
 type Reply = Response<BoxBody<Bytes, std::io::Error>>;
 
@@ -68,6 +71,8 @@ impl Proxy {
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
+                    // (out of descriptors, mostly: a moment, not a spin)
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     continue;
                 };
                 let shared = shared.clone();
@@ -77,6 +82,8 @@ impl Proxy {
                         async move { Ok::<_, Infallible>(carry(&shared, req).await) }
                     });
                     let _ = http1::Builder::new()
+                        .timer(TokioTimer::new())
+                        .header_read_timeout(std::time::Duration::from_secs(30))
                         .serve_connection(TokioIo::new(stream), service)
                         .await;
                 });
@@ -249,8 +256,17 @@ async fn carry(shared: &Shared, req: Request<Incoming>) -> Reply {
         "headers": headers(&req, &["Content-Type", "Accept"])});
     let head = method == Method::HEAD;
     let body = if method == Method::POST {
-        match req.into_body().collect().await {
+        match http_body_util::Limited::new(req.into_body(), BODY_MAX)
+            .collect()
+            .await
+        {
             Ok(b) => b.to_bytes(),
+            Err(e) if e.is::<http_body_util::LengthLimitError>() => {
+                return fail(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "the request's body is too big",
+                );
+            }
             Err(_) => return fail(StatusCode::BAD_REQUEST, "the request's body didn't come"),
         }
     } else {
@@ -323,7 +339,8 @@ async fn relay(
     };
     let status = msg["status"]
         .as_u64()
-        .and_then(|s| StatusCode::from_u16(s as u16).ok())
+        .and_then(|s| u16::try_from(s).ok())
+        .and_then(|s| StatusCode::from_u16(s).ok())
         .unwrap_or(StatusCode::BAD_GATEWAY);
     let mut res = Response::builder()
         .status(status)

@@ -1860,7 +1860,7 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
         let (bg, ink) = if suggested {
             (theme.primary, theme.primary_foreground)
         } else if destructive && id == "delete" {
-            (theme.foreground.opacity(0.08), theme.danger)
+            (theme.danger.opacity(0.15), theme.danger)
         } else {
             (theme.foreground.opacity(0.08), theme.foreground)
         };

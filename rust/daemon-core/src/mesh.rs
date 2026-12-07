@@ -358,8 +358,12 @@ impl Mesh {
 
     /// Is a link straight to member still wanted (Python's Mesh.wants): it's known (its record here, or it's been
     /// linked to straight within KEEP_FOUND_S), not deactivated or unlinked here, hasn't refused one, isn't this host,
-    /// and isn't linked to otherwise (a link of another's, or one made from here other than except).
+    /// and isn't linked to otherwise (by a link other than except's own, or another being made from here).
     fn wants(&self, local: &str, member: &str, except: Option<u64>) -> bool {
+        // (except's own link to it, if it's linked: not one of another's)
+        let mine = except
+            .and_then(|t| self.configured.get(&t))
+            .and_then(|out| out.link);
         member != local
             && (self.records.contains_key(member)
                 || self.found.iter().any(|r| {
@@ -369,7 +373,10 @@ impl Mesh {
             && !self.inactive.contains(member)
             && !self.unlinked.contains(member)
             && !self.refused.contains(member)
-            && !self.peers().contains_key(member)
+            && !self
+                .links
+                .iter()
+                .any(|(t, link)| Some(*t) != mine && link.peer["id"] == member)
             && !self
                 .configured
                 .iter()

@@ -13,7 +13,8 @@ use std::{
 use client_core::{
     copy::say,
     meta::{Conversation, MODEL, Start},
-    metaagent::{self, Head, Journal, Mark, Rpc, Tools},
+    metaagent::{self, Rpc},
+    metatools::{Head, Journal, Mark, Tools},
     network::Network,
     state::{HostItem, ViewState},
 };

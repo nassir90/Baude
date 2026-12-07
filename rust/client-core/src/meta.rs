@@ -6,10 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{
-    chat::context_count,
-    metaagent::{self, Called},
-};
+use crate::{chat::context_count, metaagent, metatools::Called};
 
 /// What was said before, at most, sent to a session started again (meta.EARLIER_LIMIT).
 pub const EARLIER_LIMIT: usize = 16_000;

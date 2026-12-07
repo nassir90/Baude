@@ -8,7 +8,8 @@ use client_core::{
     copy::say,
     history::{ToolCall, summarize_tool, tool_label},
     meta::{Call, Line},
-    metaagent::{self, Action},
+    metaagent,
+    metatools::Action,
 };
 use leptos::prelude::*;
 

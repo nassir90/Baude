@@ -65,7 +65,7 @@ impl ToolCall {
             if self.mesh_starts() {
                 "common.prompt"
             } else {
-                "mesh_cards.message"
+                "composer.label"
             },
             &[],
         )

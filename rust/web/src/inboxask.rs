@@ -29,10 +29,17 @@ enum Action {
 }
 
 /// The ask's host asked to do something, its refusal said under the buttons.
-fn act(ask: &AskRef, error: RwSignal<Option<String>>, values: RwSignal<Map<String, Value>>, n: Option<i64>) -> impl Fn(Action) + Clone + use<> {
+fn act(
+    ask: &AskRef,
+    error: RwSignal<Option<String>>,
+    values: RwSignal<Map<String, Value>>,
+    n: Option<i64>,
+) -> impl Fn(Action) + Clone + use<> {
     let (host, id) = (ask.host.clone(), ask.ask.id.clone());
     move |what| {
-        let Some(client) = shell().network.client(&host) else { return };
+        let Some(client) = shell().network.client(&host) else {
+            return;
+        };
         let (id, values) = (id.clone(), values.get_untracked());
         error.set(None);
         spawn_local(async move {
@@ -56,13 +63,22 @@ pub fn AskView(ask: AskRef, cut: bool, #[prop(optional)] version: Option<usize>)
     let error = RwSignal::new(None::<String>);
     let values = RwSignal::new(Map::<String, Value>::new());
     let latest = version.is_none_or(|v| v + 1 == ask.ask.versions.len());
-    let shown = version.and_then(|v| ask.ask.versions.get(v)).or(ask.latest()).cloned();
+    let shown = version
+        .and_then(|v| ask.ask.versions.get(v))
+        .or(ask.latest())
+        .cloned();
     let stopped = ask.stopped();
     let off = stopped || !latest;
     let body = shown.as_ref().map(inbox::under_title).unwrap_or_default();
     let fields = shown.as_ref().map(|v| v.form.clone()).unwrap_or_default();
-    let buttons = shown.as_ref().map(|v| v.buttons.clone()).unwrap_or_default();
-    let n = shown.as_ref().and_then(|v| v.n.as_ref()).and_then(|n| n.as_i64());
+    let buttons = shown
+        .as_ref()
+        .map(|v| v.buttons.clone())
+        .unwrap_or_default();
+    let n = shown
+        .as_ref()
+        .and_then(|v| v.n.as_ref())
+        .and_then(|n| n.as_i64());
     let act = act(&ask, error, values, n);
     let more = RwSignal::new(!cut);
     let long = RwSignal::new(false);
@@ -79,7 +95,12 @@ pub fn AskView(ask: AskRef, cut: bool, #[prop(optional)] version: Option<usize>)
     let proposed = proposal
         .as_ref()
         .filter(|p| p.status == InboxProposalStatus::Ready)
-        .and_then(|p| p.button.as_ref().and_then(Option::as_ref).and_then(|b| b.as_i64()))
+        .and_then(|p| {
+            p.button
+                .as_ref()
+                .and_then(Option::as_ref)
+                .and_then(|b| b.as_i64())
+        })
         .map(|b| b as usize);
     let proposal_view = proposal.map(|p| {
         let name = p.name.clone();
@@ -181,9 +202,17 @@ pub fn AskView(ask: AskRef, cut: bool, #[prop(optional)] version: Option<usize>)
 
 /// A form's field as a setting row (widgets.field_row): text, a number, a switch, or one of its choices.
 #[component]
-fn FieldRow(field: TaskField, values: RwSignal<Map<String, Value>>, disabled: bool) -> impl IntoView {
+fn FieldRow(
+    field: TaskField,
+    values: RwSignal<Map<String, Value>>,
+    disabled: bool,
+) -> impl IntoView {
     let name = field.name.clone();
-    let label = field.label.clone().flatten().unwrap_or_else(|| field.name.clone());
+    let label = field
+        .label
+        .clone()
+        .flatten()
+        .unwrap_or_else(|| field.name.clone());
     if let Some(default) = field.default.clone().filter(|d| !d.is_null()) {
         values.update(|v| {
             v.entry(name.clone()).or_insert(default);
@@ -292,7 +321,13 @@ pub fn AskPage(ask: AskRef) -> impl IntoView {
         })
         .collect_view();
     let writes = ask.writes_to();
-    let to = ask.ask.bot.clone().flatten().or(ask.ask.chat.clone().flatten()).unwrap_or_else(|| ask.asker.clone());
+    let to = ask
+        .ask
+        .bot
+        .clone()
+        .flatten()
+        .or(ask.ask.chat.clone().flatten())
+        .unwrap_or_else(|| ask.asker.clone());
     let page_ask = ask.clone();
     view! {
         <section class="ask-page" aria-label=ask.tab_title()>
@@ -334,7 +369,9 @@ fn AskBox(ask: AskRef, to: String) -> impl IntoView {
         if words.trim().is_empty() {
             return;
         }
-        let Some(client) = shell().network.client(&ask.host) else { return };
+        let Some(client) = shell().network.client(&ask.host) else {
+            return;
+        };
         let id = ask.ask.id.clone();
         text.set(String::new());
         spawn_local(async move {
@@ -347,7 +384,11 @@ fn AskBox(ask: AskRef, to: String) -> impl IntoView {
     let on_key = {
         let send = send.clone();
         move |event: leptos::ev::KeyboardEvent| {
-            let modifier = if mac { event.meta_key() } else { event.ctrl_key() };
+            let modifier = if mac {
+                event.meta_key()
+            } else {
+                event.ctrl_key()
+            };
             if event.key() == "Enter" && modifier && !event.is_composing() {
                 event.prevent_default();
                 send();

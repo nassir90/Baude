@@ -32,12 +32,29 @@ pub fn InboxPage() -> impl IntoView {
             }
             shell.read(|app| {
                 let none = Default::default();
-                let all = inbox::inbox(app, &Filters { query: "", bots: &none, hosts: &none }, rt::now());
-                let every: Vec<&AskRef> =
-                    all.asks.iter().chain(&all.replied).chain(all.dismissed.iter().flat_map(|d| &d.asks)).collect();
+                let all = inbox::inbox(
+                    app,
+                    &Filters {
+                        query: "",
+                        bots: &none,
+                        hosts: &none,
+                    },
+                    rt::now(),
+                );
+                let every: Vec<&AskRef> = all
+                    .asks
+                    .iter()
+                    .chain(&all.replied)
+                    .chain(all.dismissed.iter().flat_map(|d| &d.asks))
+                    .collect();
                 items
                     .into_iter()
-                    .filter_map(|item| every.iter().find(|a| a.item() == item).map(|a| (*a).clone()))
+                    .filter_map(|item| {
+                        every
+                            .iter()
+                            .find(|a| a.item() == item)
+                            .map(|a| (*a).clone())
+                    })
                     .collect::<Vec<AskRef>>()
             })
         })
@@ -48,8 +65,9 @@ pub fn InboxPage() -> impl IntoView {
     };
     view! {
         <div class="inbox-page">
-            <div class="tab-bar" role="tablist" aria-label=say("inbox.title", &[])>
-                <button type="button" role="tab" class="tab pinned" aria-selected=move || picked().is_none().to_string()
+            <nav class="tab-bar" aria-label=say("inbox.title", &[])>
+                <button type="button" class="tab pinned" class:selected=move || picked().is_none()
+                    aria-current=move || picked().is_none().then_some("page")
                     title=say("inbox.title", &[]) aria-label=say("inbox.title", &[])
                     on:click=move |_| view.update(|v| v.selected_ask = None)>
                     <Icon name="mail-unread-symbolic"/>
@@ -62,8 +80,8 @@ pub fn InboxPage() -> impl IntoView {
                         let (open, close) = (item.clone(), item.clone());
                         let lit = Signal::derive(move || view.with(|v| v.selected_ask.as_ref() == Some(&item)));
                         view! {
-                            <div class="tab" role="tab" aria-selected=move || lit.get().to_string() class:selected=lit>
-                                <button type="button" class="flat tab-title" on:click=move |_| view.update(|v| v.selected_ask = Some(open.clone()))>
+                            <div class="tab" class:selected=lit>
+                                <button type="button" class="flat tab-title" aria-current=move || lit.get().then_some("page") on:click=move |_| view.update(|v| v.selected_ask = Some(open.clone()))>
                                     <Icon name="alarm-symbolic"/>
                                     <span>{a.tab_title()}</span>
                                 </button>
@@ -76,7 +94,7 @@ pub fn InboxPage() -> impl IntoView {
                         }
                     }
                 />
-            </div>
+            </nav>
             {move || match picked() {
                 Some(ask) => view! { <AskPage ask=ask/> }.into_any(),
                 None => view! { <InboxList/> }.into_any(),
@@ -429,7 +447,9 @@ fn AskCard(ask: AskRef) -> impl IntoView {
     let view = shell().view;
     let stopped = ask.stopped();
     let title = ask.title();
-    let when = ask.stopped_reason().unwrap_or_else(|| inbox::clock_when(ask.ask.at.as_f64().unwrap_or(0.0), rt::now()));
+    let when = ask
+        .stopped_reason()
+        .unwrap_or_else(|| inbox::clock_when(ask.ask.at.as_f64().unwrap_or(0.0), rt::now()));
     let item = ask.item();
     view! {
         <article class="card ask-card" class:stopped=stopped aria-label=title.clone()>
@@ -447,4 +467,3 @@ fn AskCard(ask: AskRef) -> impl IntoView {
         </article>
     }
 }
-

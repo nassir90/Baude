@@ -263,7 +263,7 @@ input[role=switch]:checked::after { left: 20px; }
 .tab-bar { display: flex; gap: 4px; padding: 4px 6px; overflow-x: auto; border-bottom: 1px solid var(--baude-rule); }
 .tab { display: inline-flex; align-items: center; border-radius: 8px; min-height: 32px; max-width: 240px; }
 .tab.pinned { padding: 0 10px; background: none; }
-.tab[aria-selected=true] { background: color-mix(in srgb, currentColor 10%, transparent); }
+.tab[aria-selected=true], .tab.selected { background: color-mix(in srgb, currentColor 10%, transparent); }
 .tab-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-weight: normal; }
 .tab-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-close { min-width: 24px; min-height: 24px; padding: 4px; }

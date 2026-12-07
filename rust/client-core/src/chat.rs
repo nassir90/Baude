@@ -169,7 +169,7 @@ impl Client {
         }
     }
 
-    async fn chat_input(&self, session: &str, message: Value) -> Result<(), Error> {
+    pub(crate) async fn chat_input(&self, session: &str, message: Value) -> Result<(), Error> {
         let _: Accepted = self
             .call(&serde_json::from_value::<Input>(
                 json!({"op": "input", "session": session, "msg": message}),

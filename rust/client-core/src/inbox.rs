@@ -532,7 +532,7 @@ pub fn inbox_bots(app: &AppState) -> Vec<String> {
 /// What the Inbox asks of an ask's host, and of a chat waiting on the person.
 impl crate::connection::Client {
     /// One request, and its first answer; a refusal ("error") as the Err it says.
-    async fn ask_host(
+    pub(crate) async fn ask_host(
         &self,
         message: serde_json::Value,
     ) -> Result<serde_json::Value, crate::connection::Error> {
@@ -577,13 +577,6 @@ impl crate::connection::Client {
     /// A stopped ask taken out of every Inbox.
     pub async fn inbox_remove(&self, ask: &str) -> Result<(), crate::connection::Error> {
         self.ask_host(serde_json::json!({"op": "inbox_remove", "ask": ask}))
-            .await
-            .map(drop)
-    }
-
-    /// Words written to whoever asked.
-    pub async fn inbox_say(&self, ask: &str, text: &str) -> Result<(), crate::connection::Error> {
-        self.ask_host(serde_json::json!({"op": "inbox_say", "ask": ask, "text": text}))
             .await
             .map(drop)
     }
@@ -647,11 +640,4 @@ fn month(n: u8) -> &'static str {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     MONTHS[(n.clamp(1, 12) - 1) as usize]
-}
-
-impl crate::connection::Client {
-    /// A model's proposed answer put away, the ask sent to nobody (inbox_route with no Bot).
-    pub async fn inbox_route_off(&self, ask: &str) -> Result<(), crate::connection::Error> {
-        self.ask_host(serde_json::json!({"op": "inbox_route", "ask": ask})).await.map(drop)
-    }
 }

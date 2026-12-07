@@ -301,6 +301,13 @@ async fn main() -> ExitCode {
             {
                 walk.shot("inbox").await;
                 walk.check("inbox").await;
+                // An ask opened in its tab: its History, its box.
+                let _ = chrome.eval("document.querySelector('.ask-title .link-button')?.click()").await;
+                if walk.step("ask", chrome.wait_for("!!document.querySelector('.ask-page')", "the ask's tab").await).await {
+                    walk.shot("ask").await;
+                    walk.check("ask").await;
+                    let _ = chrome.eval("document.querySelector('.tab.pinned')?.click()").await;
+                }
             }
             if mobile {
                 let _ = chrome

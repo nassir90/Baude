@@ -648,3 +648,10 @@ fn month(n: u8) -> &'static str {
     ];
     MONTHS[(n.clamp(1, 12) - 1) as usize]
 }
+
+impl crate::connection::Client {
+    /// A model's proposed answer put away, the ask sent to nobody (inbox_route with no Bot).
+    pub async fn inbox_route_off(&self, ask: &str) -> Result<(), crate::connection::Error> {
+        self.ask_host(serde_json::json!({"op": "inbox_route", "ask": ask})).await.map(drop)
+    }
+}

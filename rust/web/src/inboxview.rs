@@ -7,21 +7,87 @@ use client_core::{
     copy::{Arg, say},
     inbox::{self, AskRef, ChatRef, Filters, Warning},
     rt,
-    wire::types::{InboxButtonStyle, TaskField, TaskFieldType},
 };
 use leptos::{prelude::*, task::spawn_local};
-use serde_json::{Map, Value};
 
 use crate::{
     app::shell,
     hostfilter::{HostFilter, Words},
-    markdownview::Markdown,
+    inboxask::{AskPage, AskView},
     sidebar::open_chat,
     widgets::{Icon, IconButton},
 };
 
+/// The Inbox in the main area: its tabs (its list first, pinned, then each ask opened), and the one picked.
 #[component]
 pub fn InboxPage() -> impl IntoView {
+    let shell = shell();
+    let view = shell.view;
+    let tabs = {
+        let shell = shell.clone();
+        Memo::new(move |_| {
+            let items = view.with(|v| v.inbox_tabs.clone());
+            if items.is_empty() {
+                return Vec::new();
+            }
+            shell.read(|app| {
+                let none = Default::default();
+                let all = inbox::inbox(app, &Filters { query: "", bots: &none, hosts: &none }, rt::now());
+                let every: Vec<&AskRef> =
+                    all.asks.iter().chain(&all.replied).chain(all.dismissed.iter().flat_map(|d| &d.asks)).collect();
+                items
+                    .into_iter()
+                    .filter_map(|item| every.iter().find(|a| a.item() == item).map(|a| (*a).clone()))
+                    .collect::<Vec<AskRef>>()
+            })
+        })
+    };
+    let picked = move || {
+        let item = view.with(|v| v.selected_ask.clone())?;
+        tabs.with(|tabs| tabs.iter().find(|a| a.item() == item).cloned())
+    };
+    view! {
+        <div class="inbox-page">
+            <div class="tab-bar" role="tablist" aria-label=say("inbox.title", &[])>
+                <button type="button" role="tab" class="tab pinned" aria-selected=move || picked().is_none().to_string()
+                    title=say("inbox.title", &[]) aria-label=say("inbox.title", &[])
+                    on:click=move |_| view.update(|v| v.selected_ask = None)>
+                    <Icon name="mail-unread-symbolic"/>
+                </button>
+                <For
+                    each=move || tabs.get()
+                    key=|a| a.item()
+                    children=move |a| {
+                        let item = a.item();
+                        let (open, close) = (item.clone(), item.clone());
+                        let lit = Signal::derive(move || view.with(|v| v.selected_ask.as_ref() == Some(&item)));
+                        view! {
+                            <div class="tab" role="tab" aria-selected=move || lit.get().to_string() class:selected=lit>
+                                <button type="button" class="flat tab-title" on:click=move |_| view.update(|v| v.selected_ask = Some(open.clone()))>
+                                    <Icon name="alarm-symbolic"/>
+                                    <span>{a.tab_title()}</span>
+                                </button>
+                                <IconButton icon="window-close-symbolic" tip=say("common.close", &[]) class="tab-close"
+                                    on_click=move || view.update(|v| {
+                                        v.inbox_tabs.retain(|t| t != &close);
+                                        if v.selected_ask.as_ref() == Some(&close) { v.selected_ask = None; }
+                                    })/>
+                            </div>
+                        }
+                    }
+                />
+            </div>
+            {move || match picked() {
+                Some(ask) => view! { <AskPage ask=ask/> }.into_any(),
+                None => view! { <InboxList/> }.into_any(),
+            }}
+        </div>
+    }
+}
+
+/// The Inbox's list: its search and filters, then every ask and group.
+#[component]
+fn InboxList() -> impl IntoView {
     let shell = shell();
     let view = shell.view;
     let inbox = {
@@ -356,209 +422,29 @@ fn answer(
     }
 }
 
-/// An ask in the list: its title, when (a stopped one: why it wasn't answered), who asked, then its body cut a few
-/// lines down, its form and its buttons, and Dismiss (or, stopped, Remove).
+/// An ask in the list: its title (which opens it in a tab of its own), when (a stopped one: why it wasn't
+/// answered) and its dot, then the ask itself, cut a few lines down.
 #[component]
 fn AskCard(ask: AskRef) -> impl IntoView {
-    let shell = shell();
-    let error = RwSignal::new(None::<String>);
-    let values = RwSignal::new(Map::<String, Value>::new());
-    let version = ask.latest().cloned();
+    let view = shell().view;
     let stopped = ask.stopped();
     let title = ask.title();
-    let when = ask
-        .stopped_reason()
-        .unwrap_or_else(|| inbox::clock_when(ask.ask.at.as_f64().unwrap_or(0.0), rt::now()));
-    let body = version.as_ref().map(inbox::under_title).unwrap_or_default();
-    let fields = version.as_ref().map(|v| v.form.clone()).unwrap_or_default();
-    let buttons = version
-        .as_ref()
-        .map(|v| v.buttons.clone())
-        .unwrap_or_default();
-    let n = version
-        .as_ref()
-        .and_then(|v| v.n.as_ref())
-        .and_then(|n| n.as_i64());
-    let (host, id) = (ask.host.clone(), ask.ask.id.clone());
-    let act = {
-        let (shell, host) = (shell.clone(), host.clone());
-        move |what: Action| {
-            let Some(client) = shell.network.client(&host) else {
-                return;
-            };
-            let (id, values) = (id.clone(), values.get_untracked());
-            error.set(None);
-            spawn_local(async move {
-                let done = match what {
-                    Action::Press(i) => client.inbox_press(&id, i, values, n).await,
-                    Action::Dismiss(quiet) => client.inbox_dismiss(&id, quiet).await,
-                    Action::Remove => client.inbox_remove(&id).await,
-                };
-                if let Err(why) = done {
-                    error.set(Some(why.to_string()));
-                }
-            });
-        }
-    };
-    let more = RwSignal::new(false);
-    // (cut only when it's taller than the cut: measured once it's drawn)
-    let long = RwSignal::new(false);
-    let body_ref = NodeRef::<leptos::html::Div>::new();
-    Effect::new(move |_| {
-        if let Some(body) = body_ref.get() {
-            request_animation_frame(move || long.set(body.scroll_height() > CUT));
-        }
-    });
-    let buttons_view = buttons
-        .into_iter()
-        .enumerate()
-        .map(|(i, b)| {
-            let class = match b.style {
-                Some(InboxButtonStyle::Primary) => "suggested-action".to_owned(),
-                Some(style) => format!("ask-{}", serde_json::to_value(style).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()),
-                None => String::new(),
-            };
-            let act = act.clone();
-            view! {
-                <button type="button" class=class disabled=stopped on:click=move |_| act(Action::Press(i))>{b.label.clone()}</button>
-            }
-        })
-        .collect_view();
-    let dismiss = {
-        let act = act.clone();
-        (!stopped).then(move || {
-            let (a, b) = (act.clone(), act.clone());
-            let menu = RwSignal::new(false);
-            // (a split button, as the desktop's: Dismiss, and beside it Dismiss Without Telling)
-            view! {
-                <div class="split-button menu-anchor" on:keydown=move |e| if e.key() == "Escape" { menu.set(false) }>
-                    <button type="button" class="flat" title=say("inbox.dismiss_tip", &[]) on:click=move |_| a(Action::Dismiss(false))>
-                        {say("code_apart.dismiss", &[])}
-                    </button>
-                    <IconButton icon="pan-down-symbolic" tip=say("inbox.dismiss_quietly", &[]) on_click=move || menu.update(|m| *m = !*m)/>
-                    <div class="popover menu" role="menu" hidden=move || !menu.get()>
-                        <button type="button" role="menuitem" class="flat" on:click=move |_| { menu.set(false); b(Action::Dismiss(true)) }>
-                            {say("inbox.dismiss_quietly", &[])}
-                        </button>
-                    </div>
-                </div>
-            }
-        })
-    };
-    let remove = stopped.then(|| {
-        let act = act.clone();
-        view! { <button type="button" class="flat" on:click=move |_| act(Action::Remove)>{say("common.remove", &[])}</button> }
-    });
+    let when = ask.stopped_reason().unwrap_or_else(|| inbox::clock_when(ask.ask.at.as_f64().unwrap_or(0.0), rt::now()));
+    let item = ask.item();
     view! {
         <article class="card ask-card" class:stopped=stopped aria-label=title.clone()>
             <header class="ask-head">
-                <h2 class="heading ask-title" class:struck=stopped>{title.clone()}</h2>
+                <h2 class="heading ask-title" class:struck=stopped>
+                    <button type="button" class="link-button" on:click=move |_| view.update(|v| v.open_ask(item.clone()))>
+                        {title.clone()}
+                    </button>
+                </h2>
                 <span class="dim-label caption">{when}</span>
                 {(!stopped && ask.needs_you()).then(|| view! { <span class="status-dot waiting" aria-hidden="true"></span> })}
             </header>
             <p class="dim-label caption ask-from">{ask.from_line()}</p>
-            <div class="ask-body" class:cut=move || long.get() && !more.get() node_ref=body_ref>
-                <Markdown source=body.clone()/>
-            </div>
-            <Show when=move || long.get()>
-                <button type="button" class="flat ask-more" aria-expanded=move || more.get().to_string() on:click=move |_| more.update(|m| *m = !*m)>
-                    {move || say(if more.get() { "inbox.show_less" } else { "inbox.more" }, &[])}
-                </button>
-            </Show>
-            {(!fields.is_empty()).then(|| view! {
-                <div class="boxed-list ask-form">
-                    {fields.into_iter().map(|f| view! { <FieldRow field=f values=values disabled=stopped/> }).collect_view()}
-                </div>
-            })}
-            <div class="ask-buttons">{buttons_view}{dismiss}{remove}</div>
-            <p class="error" role="alert" hidden=move || error.get().is_none()>{move || error.get()}</p>
+            <AskView ask=ask cut=true/>
         </article>
     }
 }
 
-/// How much of an ask's body the list shows before More (inboxview.CUT), in px.
-const CUT: i32 = 160;
-
-#[derive(Clone, Copy)]
-enum Action {
-    Press(usize),
-    Dismiss(bool),
-    Remove,
-}
-
-/// A form's field as a setting row (widgets.field_row): text, a number, a switch, or one of its choices.
-#[component]
-fn FieldRow(
-    field: TaskField,
-    values: RwSignal<Map<String, Value>>,
-    disabled: bool,
-) -> impl IntoView {
-    let name = field.name.clone();
-    let label = field
-        .label
-        .clone()
-        .flatten()
-        .unwrap_or_else(|| field.name.clone());
-    if let Some(default) = field.default.clone().filter(|d| !d.is_null()) {
-        values.update(|v| {
-            v.entry(name.clone()).or_insert(default);
-        });
-    }
-    let current = {
-        let name = name.clone();
-        move || values.with(|v| v.get(&name).cloned().unwrap_or(Value::Null))
-    };
-    let set = {
-        let name = name.clone();
-        move |value: Value| {
-            values.update(|v| {
-                v.insert(name.clone(), value);
-            })
-        }
-    };
-    let input = match field.r#type {
-        TaskFieldType::Bool => {
-            let (current, set) = (current.clone(), set.clone());
-            view! {
-                <input type="checkbox" role="switch" disabled=disabled prop:checked=move || current() == Value::Bool(true)
-                    on:change=move |e| set(Value::Bool(event_target_checked(&e)))/>
-            }
-            .into_any()
-        }
-        TaskFieldType::Choice => {
-            let choices = field.choices.clone().flatten().unwrap_or_default();
-            let (current, set) = (current.clone(), set.clone());
-            view! {
-                <select disabled=disabled on:change=move |e| set(Value::String(event_target_value(&e)))>
-                    {choices.into_iter().map(|c| {
-                        let (c2, value, current) = (c.clone(), c.clone(), current.clone());
-                        view! { <option value=value selected=move || current().as_str() == Some(c2.as_str())>{c}</option> }
-                    }).collect_view()}
-                </select>
-            }
-            .into_any()
-        }
-        TaskFieldType::Number => {
-            let (current, set) = (current.clone(), set.clone());
-            view! {
-                <input type="number" disabled=disabled prop:value=move || current().to_string().trim_matches('"').replace("null", "")
-                    on:input=move |e| set(event_target_value(&e).parse::<f64>().ok().and_then(serde_json::Number::from_f64).map_or(Value::Null, Value::Number))/>
-            }
-            .into_any()
-        }
-        TaskFieldType::Text => {
-            let (current, set) = (current.clone(), set.clone());
-            view! {
-                <input type="text" disabled=disabled prop:value=move || current().as_str().unwrap_or_default().to_owned()
-                    on:input=move |e| set(Value::String(event_target_value(&e)))/>
-            }
-            .into_any()
-        }
-    };
-    view! {
-        <label class="entry-row field-row">
-            <span>{label}</span>
-            {input}
-        </label>
-    }
-}

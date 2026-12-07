@@ -7,6 +7,7 @@
 mod app;
 mod chatview;
 mod hostfilter;
+mod inboxask;
 mod inboxview;
 mod mainmenu;
 mod markdownview;

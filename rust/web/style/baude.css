@@ -258,3 +258,25 @@ input[role=switch]::after { content: ""; position: absolute; top: 2px; left: 2px
     border-radius: 50%; background: white; box-shadow: 0 1px 2px rgb(0 0 0 / 0.3); transition: left 0.15s; }
 input[role=switch]:checked { background: var(--libadwaita-accent_bg_color); }
 input[role=switch]:checked::after { left: 20px; }
+/* the Inbox's tabs: its list first, pinned (✉), then each ask opened */
+.inbox-page { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.tab-bar { display: flex; gap: 4px; padding: 4px 6px; overflow-x: auto; border-bottom: 1px solid var(--baude-rule); }
+.tab { display: inline-flex; align-items: center; border-radius: 8px; min-height: 32px; max-width: 240px; }
+.tab.pinned { padding: 0 10px; background: none; }
+.tab[aria-selected=true] { background: color-mix(in srgb, currentColor 10%, transparent); }
+.tab-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-weight: normal; }
+.tab-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab-close { min-width: 24px; min-height: 24px; padding: 4px; }
+.link-button { all: unset; cursor: pointer; }
+.link-button:hover { text-decoration: underline; }
+.link-button:focus-visible { outline: 2px solid var(--libadwaita-accent_color); border-radius: 4px; }
+.ask-page { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.ask-scroll { flex: 1; overflow-y: auto; }
+.ask-scroll .chat-column { display: flex; flex-direction: column; gap: 10px; }
+.ask-from-line { display: flex; align-items: center; gap: 8px; }
+.ask-page-title { margin: 0; font-size: 1.15em; }
+.ask-proposal { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: var(--radius-card);
+    background: var(--baude-raised); }
+.ask-thread { display: flex; flex-direction: column; gap: var(--gap-message); }
+.menu-heading { padding: 4px 10px; font-size: var(--font-caption); opacity: 0.75; }
+.popover.menu [aria-checked=true]::before { content: "✓ "; }

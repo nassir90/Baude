@@ -322,6 +322,29 @@ async fn main() -> ExitCode {
             {
                 walk.shot("inbox").await;
                 walk.check("inbox").await;
+                let _ = chrome
+                    .eval("document.querySelector('.inbox-top .filter-button')?.click()")
+                    .await;
+                if walk
+                    .step(
+                        "bots filter",
+                        chrome
+                            .wait_for(
+                                "!!document.querySelector('.filter-menu:not([hidden]) li')",
+                                "the Bots filter's list",
+                            )
+                            .await,
+                    )
+                    .await
+                {
+                    let _ = chrome.eval("document.querySelector('.filter-menu:not([hidden]) li button')?.click()").await;
+                    walk.shot("inbox-filter").await;
+                    walk.check("inbox-filter").await;
+                    let _ = chrome.eval("document.querySelector('.filter-menu:not([hidden]) li button')?.click()").await;
+                    let _ = chrome
+                        .eval("document.querySelector('.inbox-top .filter-button')?.click()")
+                        .await;
+                }
                 let _ = chrome.eval("(() => { const l = document.querySelector('.inbox-list'); l.scrollTop = l.scrollHeight; return true; })()").await;
                 walk.shot("inbox-groups").await;
                 let _ = chrome.eval("(() => { document.querySelector('.inbox-list').scrollTop = 0; return true; })()").await;

@@ -353,3 +353,5 @@ mark.find-match { background: var(--find-match); color: #1e1e1e; border-radius: 
 .avatar img { width: 100%; height: 100%; object-fit: cover; }
 /* a Bot's row in the sidebar: twice a chat's height, its picture and its name (SessionSidebar.bot_row) */
 .bot-row .row-button { min-height: var(--rows-bot); padding-left: var(--rows-bot-start); gap: var(--gap-avatar-gap); }
+.filter-menu li.ruled { border-top: 1px solid var(--baude-rule); margin-top: 4px; padding-top: 4px; }
+.filter-menu .row-button { gap: 8px; }

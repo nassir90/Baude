@@ -7,7 +7,14 @@ use std::collections::BTreeSet;
 use client_core::desktop::pick_filter;
 use leptos::{ev::MouseEvent, prelude::*};
 
-use crate::widgets::Icon;
+use crate::widgets::{Avatar, Icon};
+
+/// What's drawn at an item's left: a host's icon, or a Bot's picture ((host, session, stamp) once it has one).
+#[derive(Clone, PartialEq)]
+pub enum Face {
+    Icon(&'static str),
+    Bot(Option<(String, String, String)>),
+}
 
 /// What a filter says of its things: its button's tooltip, "All …", "No …" (none to pick), its search's hint.
 #[derive(Clone)]
@@ -20,9 +27,9 @@ pub struct Words {
 
 #[component]
 pub fn HostFilter(
-    /// The things to pick: (key, name).
+    /// The things to pick: (key, name, face).
     #[prop(into)]
-    items: Signal<Vec<(String, String)>>,
+    items: Signal<Vec<(String, String, Face)>>,
     picked: Signal<BTreeSet<String>>,
     on_pick: impl Fn(BTreeSet<String>) + Clone + Send + Sync + 'static,
     words: Words,
@@ -39,8 +46,8 @@ pub fn HostFilter(
             let names: Vec<String> = items
                 .get()
                 .into_iter()
-                .filter(|(key, _)| picked.contains(key))
-                .map(|(_, name)| name)
+                .filter(|(key, _, _)| picked.contains(key))
+                .map(|(_, name, _)| name)
                 .collect();
             if names.is_empty() {
                 all.clone()
@@ -49,12 +56,31 @@ pub fn HostFilter(
             }
         }
     };
+    // (as the model picker lists them: those picked first, a rule, then the rest; each word searched for matched)
     let shown = move || {
-        let q = query.get().to_lowercase();
-        items
+        let words: Vec<String> = query
+            .get()
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let picks = picked.get();
+        let (mut first, rest): (Vec<_>, Vec<_>) = items
             .get()
             .into_iter()
-            .filter(|(_, name)| q.is_empty() || name.to_lowercase().contains(&q))
+            .filter(|(_, name, _)| {
+                words
+                    .iter()
+                    .all(|w| name.to_lowercase().contains(w.as_str()))
+            })
+            .partition(|(key, _, _)| picks.contains(key));
+        let ruled = !first.is_empty() && !rest.is_empty();
+        let count = first.len();
+        first.extend(rest);
+        first
+            .into_iter()
+            .enumerate()
+            .map(move |(i, item)| (item, ruled && i == count))
             .collect::<Vec<_>>()
     };
     let none = words.none.clone();
@@ -64,7 +90,7 @@ pub fn HostFilter(
                 type="button"
                 class="flat filter-button"
                 title=words.tip.clone()
-                aria-haspopup="listbox"
+                aria-haspopup="true"
                 aria-expanded=move || open.get().to_string()
                 on:click=move |_| open.update(|o| *o = !*o)
             >
@@ -82,13 +108,13 @@ pub fn HostFilter(
                         on:input=move |e| query.set(event_target_value(&e))
                     />
                 </label>
-                <ul role="listbox" aria-multiselectable="true" aria-label=words.tip.clone()>
+                <ul aria-label=words.tip.clone()>
                     <For
                         each=shown
-                        key=|(key, name)| (key.clone(), name.clone())
+                        key=|((key, name, _), rule)| (key.clone(), name.clone(), *rule)
                         children={
                             let on_pick = on_pick.clone();
-                            move |(key, name)| {
+                            move |((key, name, face), rule)| {
                                 let on_pick = on_pick.clone();
                                 let k = key.clone();
                                 let lit = Signal::derive(move || picked.with(|p| p.contains(&k)));
@@ -97,9 +123,15 @@ pub fn HostFilter(
                                     pick_filter(&mut picks, &key, e.shift_key() || e.ctrl_key() || e.meta_key());
                                     on_pick(picks);
                                 };
+                                let face = match face {
+                                    Face::Icon(icon) => view! { <Icon name=icon/> }.into_any(),
+                                    Face::Bot(Some(bot)) => view! { <Avatar name=name.clone() size=20 bot=bot/> }.into_any(),
+                                    Face::Bot(None) => view! { <Avatar name=name.clone() size=20/> }.into_any(),
+                                };
                                 view! {
-                                    <li role="option" aria-selected=move || lit.get().to_string()>
-                                        <button type="button" class="flat row-button" class:picked=lit on:click=pick>
+                                    <li class:ruled=rule>
+                                        <button type="button" class="flat row-button" class:picked=lit aria-pressed=move || lit.get().to_string() on:click=pick>
+                                            {face}
                                             <span class="row-title">{name}</span>
                                         </button>
                                     </li>

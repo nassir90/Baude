@@ -13,7 +13,7 @@ use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     app::shell,
-    hostfilter::{HostFilter, Words},
+    hostfilter::{Face, HostFilter, Words},
     inboxask::{AskPage, AskView},
     sidebar::open_chat,
     widgets::{Avatar, Icon, IconButton, Shaded},
@@ -56,10 +56,13 @@ pub fn InboxPage() -> impl IntoView {
             })
         })
     };
-    let picked = move || {
+    // (a memo: the page under the tabs is drawn again only when the tab shown, or its ask, changes, not on every
+    // change to the window's view, such as a letter typed in the search)
+    let picked = Memo::new(move |_| {
         let item = view.with(|v| v.selected_ask.clone())?;
         tabs.with(|tabs| tabs.iter().find(|a| a.item() == item).cloned())
-    };
+    });
+    let picked = move || picked.get();
     view! {
         <div class="inbox-page">
             <nav class="tab-bar" aria-label=say("inbox.title", &[])>
@@ -123,7 +126,20 @@ fn InboxList() -> impl IntoView {
             shell.read(|app| {
                 inbox::inbox_bots(app)
                     .into_iter()
-                    .map(|n| (n.clone(), n))
+                    .map(|name| {
+                        // (its picture, where a listed Bot of that name has one)
+                        let face = app.hosts.remotes.iter().find_map(|(key, remote)| {
+                            remote.chats.iter().find_map(|c| {
+                                let bot = c.bot.clone().flatten().filter(|b| b.name == name)?;
+                                Some((
+                                    key.clone(),
+                                    c.id.clone(),
+                                    bot.picture.flatten()?.to_string(),
+                                ))
+                            })
+                        });
+                        (name.clone(), name, Face::Bot(face))
+                    })
                     .collect::<Vec<_>>()
             })
         })
@@ -135,7 +151,18 @@ fn InboxList() -> impl IntoView {
                 app.hosts
                     .remotes
                     .iter()
-                    .map(|(key, remote)| (key.clone(), remote.label().unwrap_or(key).to_owned()))
+                    .map(|(key, remote)| {
+                        let icon = if remote.phone() {
+                            "phone-symbolic"
+                        } else {
+                            "network-server-symbolic"
+                        };
+                        (
+                            key.clone(),
+                            remote.label().unwrap_or(key).to_owned(),
+                            Face::Icon(icon),
+                        )
+                    })
                     .collect::<Vec<_>>()
             })
         })

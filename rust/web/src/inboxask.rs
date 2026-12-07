@@ -577,7 +577,7 @@ fn Forward(ask: AskRef, error: RwSignal<Option<String>>) -> impl IntoView {
                     <input type="search" placeholder=say("inbox.search_bots", &[]) aria-label=say("inbox.search_bots", &[])
                         prop:value=query on:input=move |e| { query.set(event_target_value(&e)); lit.set(0) }/>
                 </label>
-                <ul role="listbox" aria-label=say("inbox.forward_menu", &[])>
+                <ul aria-label=say("inbox.forward_menu", &[])>
                     <For
                         each=move || bots.get().into_iter().enumerate()
                         key=|(i, bot)| (*i, bot.host.clone(), bot.session.clone())
@@ -589,8 +589,8 @@ fn Forward(ask: AskRef, error: RwSignal<Option<String>>) -> impl IntoView {
                                 let label = bot.name.clone();
                                 let host = bot.host_label.clone();
                                 view! {
-                                    <li role="option" aria-selected=move || here.get().to_string()>
-                                        <button type="button" class="flat row-button" class:picked=here
+                                    <li>
+                                        <button type="button" class="flat row-button" class:picked=here aria-current=move || here.get().then_some("true")
                                             on:click=move |_| forward(bot.clone())>
                                             <span class="row-title">{label}</span>
                                             <span class="row-tag">{host}</span>

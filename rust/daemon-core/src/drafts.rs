@@ -30,10 +30,7 @@ pub(crate) fn save(was: &Value, msg: &Value) -> (&'static str, Value, Option<Val
         // (that send's own, made again: it's emptied it already)
         return ("draft_saved", json!({"draft": was}), None);
     }
-    let Some(asked) = msg["epoch"]
-        .as_i64()
-        .filter(|&asked| asked >= epoch)
-    else {
+    let Some(asked) = msg["epoch"].as_i64().filter(|&asked| asked >= epoch) else {
         return (
             "error",
             json!({"error": "written before the last send", "code": "stale_draft", "draft": was}),

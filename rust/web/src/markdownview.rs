@@ -6,7 +6,10 @@ use client_core::copy::say;
 use leptos::prelude::*;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-use crate::widgets::IconButton;
+use crate::{
+    imageviews::{AskPicture, PictureSource},
+    widgets::IconButton,
+};
 
 enum Node {
     Text(String),
@@ -27,6 +30,7 @@ enum Element {
     Strong,
     Strike,
     Link(String),
+    Image(String),
     Table,
     Head,
     Row,
@@ -47,6 +51,7 @@ fn element(tag: Tag) -> Element {
         Tag::Strong => Element::Strong,
         Tag::Strikethrough => Element::Strike,
         Tag::Link { dest_url, .. } => Element::Link(dest_url.to_string()),
+        Tag::Image { dest_url, .. } => Element::Image(dest_url.to_string()),
         Tag::Table(_) => Element::Table,
         Tag::TableHead => Element::Head,
         Tag::TableRow => Element::Row,
@@ -167,6 +172,16 @@ fn draw_one(node: Node, top: usize) -> AnyView {
             }
             .into_any(),
             Element::Link(_) => draw(children, top).into_any(),
+            // (an ask's picture, by the name its pictures list; anything else stays its words)
+            Element::Image(name) => {
+                let alt = text_of(&children);
+                match use_context::<PictureSource>().filter(|source| source.meta(&name).is_some()) {
+                    Some(source) => {
+                        view! { <AskPicture source=source name=name alt=alt/> }.into_any()
+                    }
+                    None => alt.into_any(),
+                }
+            }
             Element::Table => {
                 view! { <div class="md-table"><table>{draw(children, top)}</table></div> }
                     .into_any()

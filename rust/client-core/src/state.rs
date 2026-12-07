@@ -484,6 +484,13 @@ pub struct ViewState {
     pub sidebar_groups: BTreeSet<String>,
     pub sidebar_hosts: BTreeSet<String>,
     pub inbox_hosts: BTreeSet<String>,
+    /// The Inbox's search, and the Bots its filter picked (none: every one).
+    pub inbox_query: String,
+    pub inbox_bots: BTreeSet<String>,
+    /// The Inbox's sections folded: "warnings", "pending", "running".
+    pub inbox_folded: BTreeSet<String>,
+    /// The Inbox shows its pictures (Asks · Pictures), kept for next time.
+    pub inbox_pictures: bool,
     pub folded_groups: BTreeSet<String>,
     pub sidebar_query: String,
     pub side_panel_open: bool,
@@ -512,6 +519,8 @@ impl ViewState {
             });
         }
         self.selected_chat = Some(chat);
+        // (a chat picked shows the chat again; the Inbox's tabs are kept for next time)
+        self.inbox_open = false;
     }
 
     pub fn open_ask(&mut self, ask: HostItem) {

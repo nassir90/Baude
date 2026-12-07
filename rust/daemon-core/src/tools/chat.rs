@@ -16,7 +16,7 @@ use super::{
 use crate::state::{expand, text, truthy};
 
 const NAME: &str = "chat";
-const WAIT_MAX_S: i64 = 600;
+pub(crate) const WAIT_MAX_S: i64 = 600;
 const PICTURE_MAX: usize = 20_000_000;
 const TOOLS: &str = super::lists::CHAT;
 const SHARED: &str = "shared";

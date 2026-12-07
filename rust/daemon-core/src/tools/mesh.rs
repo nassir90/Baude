@@ -28,7 +28,7 @@ use crate::state::{now, text, truthy};
 
 pub(crate) const NAME: &str = "mesh";
 const WAIT_S: f64 = 600.0;
-const WAIT_MAX_S: f64 = 3600.0;
+pub(crate) const WAIT_MAX_S: f64 = 3600.0;
 const NOTIFY_S: f64 = 86400.0;
 const TEXT_MAX: usize = 20000;
 const BACK_S: f64 = 120.0;

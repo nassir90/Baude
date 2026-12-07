@@ -11,7 +11,7 @@ use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     app::shell,
-    widgets::{Icon, IconButton},
+    widgets::{Avatar, Icon, IconButton, Shaded},
 };
 
 #[component]
@@ -30,6 +30,7 @@ pub fn Sidebar() -> impl IntoView {
     view! {
         <nav class="session-sidebar baude-sidebar baude-frame" aria-label=say("sidebar.sessions", &[])>
             <div class="sidebar-top">
+                <InboxRow/>
                 <label class="search-entry">
                     <Icon name="system-search-symbolic"/>
                     <input
@@ -121,6 +122,7 @@ fn Group(group: SidebarGroup) -> impl IntoView {
 #[component]
 fn ChatRow(row: SidebarRow) -> impl IntoView {
     let shell = shell();
+    let view = shell.view;
     let item = row.item();
     let selected = {
         let item = item.clone();
@@ -131,8 +133,14 @@ fn ChatRow(row: SidebarRow) -> impl IntoView {
         move |_| open_chat(item.clone())
     };
     let title = desktop::chat_title(&row.chat);
+    let title_for_face = title.clone();
+    // (a Bot: its picture beside its name, the row twice a chat's height)
+    let bot = row.chat.bot.clone().flatten().map(|b| {
+        let stamp = b.picture.clone().flatten().map(|p| p.to_string());
+        stamp.map(|stamp| (row.host.clone(), row.chat.id.clone(), stamp))
+    });
     view! {
-        <li class="chat-row" class:sub-row={row.depth > 0} class:selected=selected>
+        <li class="chat-row" class:sub-row={row.depth > 0} class:selected=selected class:bot-row=bot.is_some()>
             <button
                 type="button"
                 class="row-button"
@@ -140,7 +148,13 @@ fn ChatRow(row: SidebarRow) -> impl IntoView {
                 style:padding-left=format!("calc(var(--rows-start) + {}px)", row.depth * 18)
                 on:click=open
             >
-                <span class="row-title" class:fork-title={row.depth > 0}>{title}</span>
+                {bot.clone().map(|key| match key {
+                    Some(key) => view! { <Avatar name=title_for_face.clone() size=32 bot=key/> }.into_any(),
+                    None => view! { <Avatar name=title_for_face.clone() size=32/> }.into_any(),
+                })}
+                <span class="row-title" class:fork-title={row.depth > 0}>
+                    <Shaded text=title query=Signal::derive(move || view.with(|v| v.sidebar_query.clone()))/>
+                </span>
                 {row.dead.then(|| view! {
                     <span class="dim-label" title=say("sidebar.no_connection", &[])>
                         <Icon name="baude-no-connection-symbolic"/>
@@ -177,5 +191,29 @@ pub fn open_chat(item: HostItem) {
         spawn_local(async move {
             let _ = client.attach_chat(&item.id, true).await;
         });
+    }
+}
+
+/// The Inbox's row over Search sessions (inboxview.InboxRow): its icon, its name, and how many things wait on you.
+#[component]
+fn InboxRow() -> impl IntoView {
+    let shell = shell();
+    let view = shell.view;
+    let count = Memo::new(move |_| shell.read(client_core::inbox::waiting_count));
+    let open = move || view.with(|v| v.inbox_open);
+    view! {
+        <button
+            type="button"
+            class="flat sidebar-action"
+            class:selected=open
+            title=say("inbox.tip", &[])
+            aria-current=move || open().then_some("page")
+            on:click=move |_| view.update(|v| v.inbox_open = true)
+        >
+            <Icon name="mail-unread-symbolic"/>
+            <span class="row-title">{say("inbox.title", &[])}</span>
+            <span class="dim-label" hidden=move || count.get() == 0>{move || count.get().to_string()}</span>
+            <span class="inbox-waiting" aria-hidden="true" hidden=move || count.get() == 0></span>
+        </button>
     }
 }

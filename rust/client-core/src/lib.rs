@@ -7,9 +7,12 @@ pub mod access_rules;
 pub mod app_list;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bot_settings;
+pub mod botmemory;
+pub mod boxdraft;
 pub mod chat;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod codex_relay;
+pub mod composer;
 pub mod connection;
 pub mod copy;
 pub mod databases;
@@ -30,6 +33,8 @@ pub mod history;
 pub mod host_ask;
 pub mod host_filter;
 pub mod hosts;
+pub mod inbox;
+pub mod inboxask;
 pub mod kube;
 pub mod kubehome;
 #[cfg(not(target_arch = "wasm32"))]
@@ -56,6 +61,7 @@ pub mod state;
 pub mod subscriptions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod telemetry_events;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod telemetry_page;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transcript_report;

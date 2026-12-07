@@ -1465,7 +1465,7 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
     }
     let program_name = program(&session.meta["model"]);
     if matches!(program_name, "claude" | "codex" | "antigravity")
-        && let Some(dep) = crate::deps::missing(program_name)
+        && let Some(dep) = crate::deps::missing_seen(program_name)
     {
         let feature = if program_name == "claude" {
             "report.claude".to_owned()

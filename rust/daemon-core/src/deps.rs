@@ -288,6 +288,50 @@ pub(crate) fn missing(key: &str) -> Option<Value> {
     (got["present"] != true).then_some(got)
 }
 
+/// How long a program found stays found for missing_seen without a look again.
+const SEEN_FRESH: Duration = Duration::from_secs(30);
+
+/// When each program was last looked for by missing_seen (and whether a look's under way), and what it found.
+static SEEN: Mutex<Option<HashMap<String, (Instant, bool, Option<Value>)>>> = Mutex::new(None);
+
+fn look_seen(key: &str) -> Option<Value> {
+    let got = missing(key);
+    SEEN.lock()
+        .unwrap()
+        .get_or_insert_default()
+        .insert(key.to_owned(), (Instant::now(), false, got.clone()));
+    got
+}
+
+/// missing, for callers under the server's lock (a chat's start): a program found before is taken as still there
+/// (its search, a walk of the places it's installed, done again on a thread once it's SEEN_FRESH old); one not found
+/// (or never looked for) is looked for now, so one just installed is found at once.
+pub(crate) fn missing_seen(key: &str) -> Option<Value> {
+    let mut seen = SEEN.lock().unwrap();
+    if let Some((at, looking, None)) = seen.get_or_insert_default().get_mut(key) {
+        if at.elapsed() >= SEEN_FRESH && !*looking {
+            *looking = true;
+            let key = key.to_owned();
+            std::thread::Builder::new()
+                .name("deps-seen".into())
+                .spawn(move || {
+                    look_seen(&key);
+                })
+                .ok();
+        }
+        return None;
+    }
+    drop(seen);
+    look_seen(key)
+}
+
+/// The programs a chat's start looks for, looked for now (off the server's lock: at its start).
+pub(crate) fn look_for_programs() {
+    for key in ["claude", "codex", "antigravity"] {
+        look_seen(key);
+    }
+}
+
 /// What a feature can't do without it, in a line (deps.say): what's missing and how it's installed.
 pub(crate) fn say(dep: &Value, feature: &str) -> String {
     let name = wording::say(feature, &[]);

@@ -1220,6 +1220,14 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let mut sig_bind = signal(SignalKind::user_defined1())?;
     let host = crate::state::hostname();
     let _lock = lock(&options.state, &host)?;
+    // (what a chat's start and can_run read under the server's lock, first looked for off it: deps.rs, providers.rs)
+    std::thread::Builder::new()
+        .name("first-look".into())
+        .spawn(|| {
+            crate::providers::runnable();
+            crate::deps::look_for_programs();
+        })
+        .ok();
     let me = options.state.join("server.json");
     let mut identity = read_json(&me)
         .filter(Value::is_object)

@@ -490,7 +490,9 @@ impl SceneRenderer {
             return;
         }
         let t = (held.point - o).dot(held.normal) / denom;
-        let Some(ph) = self.physics.as_mut() else { return };
+        let Some(ph) = self.physics.as_mut() else {
+            return;
+        };
         let ground = ph.ground;
         if let Some(pull) = ph.pull.as_mut() {
             let at = o + d * t;

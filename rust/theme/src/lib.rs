@@ -4,6 +4,7 @@ mod look;
 mod package;
 mod palette;
 mod presentation;
+pub mod stylesheet;
 
 use std::path::Path;
 

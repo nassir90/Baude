@@ -467,6 +467,7 @@ impl Shell {
                 }
             }
             Route::Send(message) => {
+                self.telemetry_turn_sent(cx);
                 let atts = std::mem::take(&mut self.composer.state.atts);
                 match source {
                     Some(item) => {

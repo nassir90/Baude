@@ -2623,7 +2623,7 @@ pub mod act {
                 },
             );
         }
-        Ok((reply.rev.unwrap_or(0), out))
+        Ok((reply.rev.as_ref().and_then(|n| n.as_i64()).unwrap_or(0), out))
     }
 
     /// A tool allowed in the chat whenever its agent asks for it, by its host (a head attached or not).

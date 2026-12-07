@@ -493,7 +493,7 @@ fn refresh_apart(shell: &Rc<Shell>) {
             .and_then(|r| {
                 let info = r.info.as_ref()?;
                 Some((
-                    info.pid,
+                    info.pid.as_ref().and_then(|n| n.as_i64()),
                     info.commit.clone().flatten(),
                     info.checkout.clone().flatten(),
                     info.update.as_ref().is_some_and(Option::is_some),
@@ -895,8 +895,8 @@ fn refresh_host_note(shell: &Rc<Shell>) {
                     .filter(|_| r.link != LinkState::Connected)
                     .map(|s| banners::Stop {
                         restart: s.restart == Some(true),
-                        left: s.left,
-                        procs: s.procs,
+                        left: s.left.as_ref().and_then(|n| n.as_i64()),
+                        procs: s.procs.as_ref().and_then(|n| n.as_i64()),
                     }),
             };
             banners::host_state_note(&said)

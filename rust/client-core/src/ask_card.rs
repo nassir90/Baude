@@ -468,8 +468,8 @@ impl Shown {
                 out.push((
                     name,
                     alt,
-                    opt(&p.width).unwrap_or(4),
-                    opt(&p.height).unwrap_or(3),
+                    opt(&p.width).and_then(|n| n.as_i64()).unwrap_or(4),
+                    opt(&p.height).and_then(|n| n.as_i64()).unwrap_or(3),
                 ));
             }
         }
@@ -513,7 +513,10 @@ impl Shown {
         let v = self.latest();
         let p = v.pictures.iter().find(|p| p.name == name)?;
         let video = p.mime == "video/mp4";
-        let (width, height) = match (opt(&p.width), opt(&p.height)) {
+        let (width, height) = match (
+            opt(&p.width).and_then(|n| n.as_i64()),
+            opt(&p.height).and_then(|n| n.as_i64()),
+        ) {
             (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
             // (a video whose host didn't say its size: 16:9 till its bytes do, inboxview.media)
             _ if video => (16, 9),
@@ -525,7 +528,7 @@ impl Shown {
             width,
             height,
             mime: p.mime.clone(),
-            version: v.n.unwrap_or(self.ask.versions.len() as i64),
+            version: v.n.as_ref().and_then(|n| n.as_i64()).unwrap_or(self.ask.versions.len() as i64),
         })
     }
 
@@ -566,7 +569,7 @@ impl Shown {
 
     /// Its latest version's number (inbox_press's version).
     pub fn version(&self) -> Option<i64> {
-        self.latest().n
+        self.latest().n.as_ref().and_then(|n| n.as_i64())
     }
 
     pub fn fields(&self) -> Vec<Field> {
@@ -664,6 +667,7 @@ impl Shown {
                     .map(|b| b.label.clone())
                     .collect();
                 let button = opt(&p.button)
+                    .and_then(|b| b.as_i64())
                     .and_then(|b| usize::try_from(b).ok())
                     .filter(|b| *b < labels.len());
                 Proposal::Ready {
@@ -757,7 +761,7 @@ impl Shown {
             .or_else(|| {
                 answer
                     .as_ref()
-                    .filter(|a| a.button >= 0)
+                    .filter(|a| a.button.as_i64().is_some_and(|b| b >= 0))
                     .map(|a| a.label.clone())
                     .filter(|l| !l.is_empty())
             });

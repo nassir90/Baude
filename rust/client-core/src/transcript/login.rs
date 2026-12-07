@@ -6,7 +6,13 @@
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use crate::connection::AbortOnDrop;
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 /// What a sign-in says as it goes.
 #[derive(Clone, Debug, PartialEq)]

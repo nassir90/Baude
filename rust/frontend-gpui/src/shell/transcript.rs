@@ -3091,7 +3091,11 @@ impl super::Shell {
         let Some(chat) = self.view.selected_chat.clone() else {
             return;
         };
-        let Some(listed) = self.current().and_then(|c| c.senders) else {
+        let Some(listed) = self
+            .current()
+            .and_then(|c| c.senders.as_ref())
+            .and_then(|n| n.as_i64())
+        else {
             return;
         };
         if listed <= 0 || self.history.senders_rev == Some(listed) {

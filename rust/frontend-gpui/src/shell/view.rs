@@ -15,7 +15,7 @@ use gpui::{
     svg,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, IconName, Selectable, Sizable, ThemeMode, TitleBar,
+    ActiveTheme, IconName, Selectable, Sizable, TitleBar,
     button::{Button, ButtonVariants},
     input::Input,
 };
@@ -24,6 +24,12 @@ use super::{
     Menu, Panel, Shell,
     skin::{Skin, hsla},
 };
+use baude_theme::stylesheet::Node;
+
+/// Baude's frame and the boxes in it, as the package's CSS names them (GTK's nodes and classes in the Python app).
+const FRAME: Node = Node::new("box", &["baude-frame"]);
+const SIDEBAR: Node = Node::new("box", &["baude-sidebar"]);
+const INSIDE: Node = Node::new("box", &["baude-inside"]);
 
 /// The side panel's pages: their copy key, icon (sidepanel.py's), and whether this slice has built them. Those it
 /// hasn't stay in the switcher, as in the Python app, but can't be picked.
@@ -152,8 +158,21 @@ pub(super) fn flat(id: impl Into<gpui::ElementId>) -> Button {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(path) = self.scene_path.take() {
+            self.area_ready(path, window, cx);
+        }
+        let overlays = self.area_overlays(window, cx);
+        let capture = self.capture_pending.then(|| {
+            let look = super::prefs_kit::Look::of(cx);
+            self.capture_bar(look, cx)
+        });
+        if self.menu == Some(Menu::Main) {
+            let entries = self.main_menu_entries(window, cx);
+            *self.main_entries.borrow_mut() = Some(entries);
+        }
         let theme = cx.theme().clone();
         let skin = self.skin.clone();
+        skin.set_dark(theme.mode.is_dark());
         let metrics = Metrics::of(&self.package);
         let scened = skin.scened();
         // (a theme's ui font; its label font is only for the presents' tags)
@@ -189,36 +208,63 @@ impl Render for Shell {
             .font_family(ui_font)
             .text_size(px(metrics.body))
             .children(match self.scene_frame.clone() {
+                // (the pointer over it, where nothing of the window's own is, picks its presents: Shell::scene_at)
                 Some(frame) => Some(
                     div()
+                        .id("scene")
                         .absolute()
                         .inset_0()
+                        .when(self.scene_hovered.is_some(), |el| el.cursor_pointer())
+                        .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, _| {
+                            this.scene_pointer(event.position)
+                        }))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                                this.scene_press(event.position)
+                            }),
+                        )
+                        .on_mouse_up(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _: &gpui::MouseUpEvent, _, _| this.scene_release()),
+                        )
+                        // (let go over the window's own: the string's dropped all the same)
+                        .on_mouse_up_out(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _: &gpui::MouseUpEvent, _, _| this.scene_release()),
+                        )
                         .child(img(frame).size_full().object_fit(gpui::ObjectFit::Fill)),
                 ),
-                None => skin.backdrop(),
+                None => skin.backdrop().map(|el| el.id("scene")),
             })
             .child(
-                column().absolute().inset_0().child(header).child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .children(sidebar)
-                        .child(
-                            column()
-                                .flex_1()
-                                .min_w_0()
-                                .pb(px(8.))
-                                .pr(px(if panel.is_some() { 0. } else { 8. }))
-                                .child(body),
-                        )
-                        .children(panel),
-                ),
+                column()
+                    .absolute()
+                    .inset_0()
+                    .child(header)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .children(sidebar)
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .pb(px(8.))
+                                    .pr(px(if panel.is_some() { 0. } else { 8. }))
+                                    .child(body),
+                            )
+                            .children(panel),
+                    )
+                    .children(capture),
             )
             .children(dismiss)
             .children(self.chrome_overlays(cx))
+            .children(overlays)
             .capture_key_down(
                 cx.listener(|this, event, window, cx| this.chrome_key(event, window, cx)),
             )
@@ -231,10 +277,28 @@ impl Render for Shell {
                     }),
                 )
             }))
-            .track_focus(&self.transcript_focus)
-            .on_key_down(
-                cx.listener(|this, event, window, cx| this.transcript_key(event, window, cx)),
+            .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_send_feedback))
+            .on_action(cx.listener(Self::on_maximise))
+            .key_context("BaudeShell")
+            .on_action(
+                cx.listener(|this, _: &super::main_menu::DialogTab, window, cx| {
+                    this.dialog_tab(true, window, cx)
+                }),
             )
+            .on_action(
+                cx.listener(|this, _: &super::main_menu::DialogTabBack, window, cx| {
+                    this.dialog_tab(false, window, cx)
+                }),
+            )
+            .track_focus(&self.transcript_focus)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && !this.area.overlays.is_empty() {
+                    this.close_overlay(cx);
+                } else {
+                    this.transcript_key(event, window, cx);
+                }
+            }))
     }
 }
 
@@ -252,7 +316,8 @@ pub(super) fn hang(trigger: impl IntoElement, menu: Option<AnyElement>, right: b
                         Corner::TopLeft
                     })
                     .snap_to_window_with_margin(px(8.))
-                    .child(menu),
+                    // (over the scene: what's under it isn't the scene's to pick: themescene._empty_at)
+                    .child(div().id("hung-menu").occlude().child(menu)),
             )
             .with_priority(1),
         )
@@ -298,14 +363,17 @@ impl Shell {
                 radius: 0.,
             });
         }
+        self.scene_open = None;
         if home {
             // (the composer and its status line, at the stage's foot)
             let composer = rect(
                 stage.x + 10.,
                 stage.y + stage.height - 74.,
                 stage.width - 20.,
-                46.,
+                74.,
             );
+            self.scene_open = Some((stage, composer));
+            let composer = rect(composer.x, composer.y, composer.width, 46.);
             frost.push(baude_scene::Pane {
                 rect: composer,
                 radius: metrics.composer,
@@ -358,6 +426,7 @@ impl Shell {
         cx.notify();
     }
 
+
     fn header(
         &self,
         skin: &Skin,
@@ -365,10 +434,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
+        let header_css = skin.css(&[FRAME, Node::new("headerbar", &[])]);
+        // (over a scene the skin's header ink, as themeskin's CSS is over the package's; else the package's)
         let ink = if skin.scened() {
-            skin.header_ink().unwrap_or(theme.foreground)
+            skin.header_ink()
+                .or(header_css.color.map(hsla))
+                .unwrap_or(theme.foreground)
         } else {
-            theme.foreground
+            header_css.color.map(hsla).unwrap_or(theme.foreground)
         };
         let title = self
             .current()
@@ -379,6 +452,7 @@ impl Shell {
         } else {
             title
         };
+
         let unhealthy = !self.frame.problems.is_empty();
         let health_tip = if unhealthy {
             say(
@@ -396,32 +470,101 @@ impl Shell {
                 .map(|(_, element)| element)
         };
         let pressed = theme.foreground.opacity(0.1);
+        // (the package's own CSS on the header's buttons, Aero's glossy pills: each as GTK's tree has it, its
+        // classes and states, worn by a box that paints it; the button inside paints nothing)
+        const HEADER: Node = Node::new("headerbar", &[]);
+        const HANDLE: Node = Node::new("windowhandle", &[]);
+        const START: Node = Node::new("box", &["start"]);
+        const END: Node = Node::new("box", &["end"]);
+        const TOGGLE: &[&str] = &["toggle", "image-button"];
+        const CHECKED: &[&str] = &["checked"];
+        let checked = |on: bool| -> &'static [&'static str] { if on { CHECKED } else { &[] } };
+        let image_toggle = |classes: &'static [&'static str], on: bool| {
+            Node::new("button", classes).with_states(checked(on))
+        };
+        let looks = |path: &[Node<'_>]| skin.look(path);
+        let sidebar_look = looks(&[FRAME, HEADER, HANDLE, START, image_toggle(TOGGLE, self.sidebar)]);
+        let health_look = looks(&[
+            FRAME,
+            HEADER,
+            HANDLE,
+            START,
+            Node::new("menubutton", &["flat"]),
+            image_toggle(TOGGLE, self.menu == Some(Menu::Health)),
+        ]);
+        let panel_look = looks(&[
+            FRAME,
+            HEADER,
+            HANDLE,
+            END,
+            image_toggle(TOGGLE, self.view.side_panel_open),
+        ]);
+        let menu_look = looks(&[
+            FRAME,
+            HEADER,
+            HANDLE,
+            END,
+            Node::new("menubutton", &[]),
+            image_toggle(TOGGLE, self.menu == Some(Menu::Main)),
+        ]);
+        let button_ink = sidebar_look.rest.color.map(hsla).unwrap_or(ink);
+        // (GTK's button: 24px tall inside 5px padding; an icon's square, a label's padded 10px)
+        let clear = gpui_component::button::ButtonCustomVariant::new(cx)
+            .color(gpui::transparent_black())
+            .hover(gpui::transparent_black())
+            .active(gpui::transparent_black())
+            .border(gpui::transparent_black())
+            .foreground(button_ink);
+        let icon_button = |id: &'static str| {
+            Button::new(id)
+                .custom(clear.clone())
+                .size(px(34.))
+        };
+        // (where the package paints none, GTK's flat header button: a shade while it's on)
+        let plain = |look: &super::skin::CssLook, on: bool| !look.rest.has_background() && on;
+        let wear = |id: &'static str, look: &super::skin::CssLook, on: bool, button: Button| {
+            skin.wear(id, look, button)
+                .rounded(theme.radius)
+                .when(plain(look, on), |el| el.bg(pressed))
+                .when(look.rest.radius.is_some(), |el| {
+                    let [tl, tr, br, bl] = look.rest.radius.unwrap_or_default();
+                    el.rounded_tl(px(tl)).rounded_tr(px(tr)).rounded_br(px(br)).rounded_bl(px(bl))
+                })
+        };
+        let ink_of = |look: &super::skin::CssLook| look.rest.color.map(hsla).unwrap_or(button_ink);
         let title_font = skin.font("title");
         let left = row()
             .gap(px(6.))
             .pl(px(8.))
-            .child(
-                flat("sidebar-toggle")
+            .child(wear(
+                "sidebar-toggle",
+                &sidebar_look,
+                self.sidebar,
+                icon_button("sidebar-toggle-button")
                     .tooltip(say("window.sidebar_tip", &[]))
-                    .when(self.sidebar, |b| b.bg(pressed))
-                    .child(gpui_component::Icon::new(IconName::PanelLeft).text_color(ink))
+                    .child(gpui_component::Icon::new(IconName::PanelLeft).text_color(ink_of(&sidebar_look)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sidebar = !this.sidebar;
                         cx.notify();
                     })),
-            )
+            ))
             .child(hang(
-                flat("health-light")
-                    .tooltip(health_tip)
-                    .child(tinted(
-                        if unhealthy {
-                            "adwaita/dialog-warning-symbolic.svg"
-                        } else {
-                            "adwaita/document-open-recent-symbolic.svg"
-                        },
-                        if unhealthy { theme.warning } else { ink },
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Health, cx))),
+                wear(
+                    "health-light",
+                    &health_look,
+                    false,
+                    icon_button("health-light-button")
+                        .tooltip(health_tip)
+                        .child(tinted(
+                            if unhealthy {
+                                "adwaita/dialog-warning-symbolic.svg"
+                            } else {
+                                "adwaita/document-open-recent-symbolic.svg"
+                            },
+                            if unhealthy { theme.warning } else { ink_of(&health_look) },
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Health, cx))),
+                ),
                 menu_for(Menu::Health),
                 false,
             ));
@@ -430,25 +573,34 @@ impl Shell {
             .gap(px(4.))
             .pr(px(4.))
             .child(pickers)
-            .child(
-                flat("panel-toggle")
+            .child(wear(
+                "panel-toggle",
+                &panel_look,
+                self.view.side_panel_open,
+                icon_button("panel-toggle-button")
                     .tooltip(say("side_panel.toggle_tip", &[]))
-                    .when(self.view.side_panel_open, |b| b.bg(pressed))
-                    .child(gpui_component::Icon::new(IconName::PanelRight).text_color(ink))
+                    .child(gpui_component::Icon::new(IconName::PanelRight).text_color(ink_of(&panel_look)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.view.side_panel_open = !this.view.side_panel_open;
                         cx.notify();
                     })),
-            )
+            ))
             .child(hang(
-                flat("main-menu")
-                    .tooltip(say("window.menu_tip", &[]))
-                    .child(gpui_component::Icon::new(IconName::Menu).text_color(ink))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Main, cx))),
+                wear(
+                    "main-menu",
+                    &menu_look,
+                    false,
+                    icon_button("main-menu-button")
+                        .tooltip(say("window.menu_tip", &[]))
+                        .child(gpui_component::Icon::new(IconName::Menu).text_color(ink_of(&menu_look)))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Main, cx))),
+                ),
                 menu_for(Menu::Main),
                 true,
             ));
-        TitleBar::new()
+        // (the package's own CSS on the bar, IceWM's title gradient: under it, the bar's clear)
+        let bar = skin.dress(div().w_full().h(px(metrics.bar)), &header_css);
+        bar.child(TitleBar::new()
             .h(px(metrics.bar))
             .bg(gpui::transparent_black())
             .border_0()
@@ -476,7 +628,7 @@ impl Shell {
                     )
                     .child(left)
                     .child(right),
-            )
+            ))
     }
 
     fn sidebar_view(
@@ -608,7 +760,12 @@ impl Shell {
                 ),
             )
             .child(filters);
-        let head = if dressed {
+        // (the package's own CSS for it first, Aero's white glass; else the skin's glass)
+        let top_css = skin.css(&[FRAME, SIDEBAR, Node::new("box", &["sidebar-top"])]);
+        let head = if !top_css.is_empty() {
+            skin.dress(div().mx(px(6.)).mt(px(6.)), &top_css)
+                .child(head)
+        } else if dressed {
             skin.glass(head).mx(px(6.)).mt(px(6.))
         } else {
             head
@@ -705,17 +862,36 @@ impl Shell {
                     skin.card(&kind, &chat.id, active, div().child(content))
                         .mx(px(12.))
                 } else {
-                    div()
+                    // (the package's own CSS on the row, GTK's list.navigation-sidebar > row.chat-row, where it
+                    // paints one: IceWM's navy selection; else the tokens' shade)
+                    const SELECTED: &[&str] = &["selected"];
+                    let css = skin.look(&[
+                        FRAME,
+                        SIDEBAR,
+                        Node::new("list", &["navigation-sidebar"]),
+                        Node::new("row", &["chat-row"]).with_states(if active { SELECTED } else { &[] }),
+                    ]);
+                    let painted = css.rest.has_background();
+                    let row = div()
                         .mx(px(10.))
                         .px(px(4.))
                         .h(px(29.))
                         .flex()
                         .items_center()
-                        .rounded(px(6.))
-                        .when(active, |el| el.bg(theme.foreground.opacity(0.1)))
-                        .when(lit, |el| el.bg(theme.primary.opacity(0.25)))
-                        .hover(|s| s.bg(theme.foreground.opacity(0.05)))
-                        .child(content.w_full().px(px(1.)))
+                        .rounded(px(6.));
+                    if painted {
+                        let hover = css.hover.clone();
+                        skin.dress(row, &css.rest)
+                            .when(lit, |el| el.bg(theme.primary.opacity(0.25)))
+                            .hover(move |s| super::skin::refine(s, &hover))
+                            .child(content.w_full().px(px(1.)))
+                    } else {
+                        row.when(active, |el| el.bg(theme.foreground.opacity(0.1)))
+                            .when(lit, |el| el.bg(theme.primary.opacity(0.25)))
+                            .when_some(css.rest.color, |el, color| el.text_color(hsla(color)))
+                            .hover(|s| s.bg(theme.foreground.opacity(0.05)))
+                            .child(content.w_full().px(px(1.)))
+                    }
                 });
             }
         }
@@ -734,7 +910,7 @@ impl Shell {
         let mut entries = column()
             .id("menu-entries")
             .gap_px()
-            .max_h(px(420.))
+            .max_h(px(if menu == Menu::Main { 1200. } else { 420. }))
             .overflow_y_scroll();
         match menu {
             Menu::Health => {
@@ -755,52 +931,9 @@ impl Shell {
                 }
             }
             Menu::Main => {
-                // (the chat's section first, as Python's ☰: Read-only session, checked as it is, greyed while it's
-                // forced or there's no chat: read_only)
-                let (checked, enabled) = self.current().map_or((false, false), |chat| {
-                    let settings = self.chrome.settings();
-                    (
-                        client_core::read_only::read_only(&settings, chat, self.writes()),
-                        !client_core::read_only::forced(chat, self.writes()),
-                    )
-                });
-                entries = entries.child(
-                    menu_button("read-only", say("window.read_only", &[]), checked)
-                        .disabled(!enabled)
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_read_only(!checked, cx))),
-                );
-                for (mode, key) in [
-                    (ThemeMode::Light, "phone_settings.light"),
-                    (ThemeMode::Dark, "phone_settings.dark"),
-                ] {
-                    entries = entries.child(
-                        menu_button(key, say(key, &[]), mode == theme.mode).on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                gpui_component::Theme::change(mode, Some(window), cx);
-                                this.menu = None;
-                                cx.notify();
-                            },
-                        )),
-                    );
+                for entry in self.main_entries.borrow_mut().take().unwrap_or_default() {
+                    entries = entries.child(entry);
                 }
-                entries = entries.child(
-                    menu_button("load-theme", say("theme_packages.install", &[]), false)
-                        .on_click(cx.listener(|this, _, window, cx| this.load_theme(window, cx))),
-                );
-                entries = entries.child(
-                    menu_button(
-                        "default-theme",
-                        say("meta_settings.effort_default", &[]),
-                        false,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Ok(theme) = baude_theme::Theme::from_files("Default", None, None) {
-                            this.set_theme(theme, window, cx);
-                        }
-                        this.menu = None;
-                        cx.notify();
-                    })),
-                );
             }
             Menu::Host | Menu::Hosts | Menu::Groups => {
                 let choices: Vec<(String, String)> = if menu == Menu::Groups {
@@ -871,7 +1004,7 @@ impl Shell {
         }
         let width = match menu {
             Menu::Health => 320.,
-            Menu::Main => 220.,
+            Menu::Main => Shell::main_menu_width(),
             Menu::Model => 320.,
             Menu::Provider => 240.,
             Menu::Effort => 200.,
@@ -1036,7 +1169,7 @@ impl Shell {
                     .w_full()
                     .px(px(10.))
                     .pt(px(4.))
-                    .when(!gates.composer_hidden, |el| el.child(composer))
+                    .when(!gates.composer_hidden && !self.read_only().0, |el| el.child(composer))
                     .child(status),
             );
         div().flex().flex_1().min_h_0().child(inside)
@@ -1193,7 +1326,17 @@ impl Shell {
             .when(
                 skin.look.surface("toolCard") == Some("blob") || skin.look.blob.is_some(),
                 |el| el.rounded(px(18.)),
-            );
+            )
+            .map(|el| {
+                skin.dress(
+                    el,
+                    &skin.css(&[
+                        FRAME,
+                        Node::new("box", &["side-panel"]),
+                        Node::new("box", &["card"]),
+                    ]),
+                )
+            });
         if commands.is_empty() {
             list_box = list_box.child(
                 div()

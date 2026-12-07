@@ -4,8 +4,10 @@
 
 use std::{collections::BTreeSet, sync::OnceLock};
 
-use regex::Regex;
-use serde_json::Value;
+use regex_lite::Regex;
+use serde_json::{Value, json};
+
+use crate::state::AppState;
 
 /// A model a chat can run on, as claude's initialize lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -95,6 +97,39 @@ impl ModelChoices {
         choices
     }
 
+    /// Every model offered across the connected hosts, preferred host first.
+    pub fn offered(app: &AppState, preferred: Option<&str>) -> Self {
+        let remotes = &app.hosts.remotes;
+        let hosts = preferred.and_then(|id| remotes.get(id)).into_iter().chain(
+            remotes
+                .iter()
+                .filter(|(id, _)| Some(id.as_str()) != preferred)
+                .map(|(_, host)| host),
+        );
+        let mut listed = Vec::new();
+        for info in hosts.filter_map(|host| host.info.as_ref()) {
+            listed.extend(
+                info.init
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .and_then(|init| init.get("models"))
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
+            );
+            listed.extend(info.models.iter().flatten().map(|model| json!(model)));
+            listed.extend(
+                info.providers
+                    .iter()
+                    .flatten()
+                    .flat_map(|p| p.models.iter().flatten())
+                    .map(|model| json!(model)),
+            );
+        }
+        Self::new(&listed)
+    }
+
     /// The choice a chat's model is: by value first, then by what it resolves to.
     pub fn find(&self, model: Option<&str>) -> Option<&ModelChoice> {
         let model = model?;
@@ -154,7 +189,19 @@ fn families() -> &'static Families {
 }
 
 /// The program a model runs on (model_menus.program: one reading for the header and the transcript).
+#[cfg(not(target_arch = "wasm32"))]
 pub use crate::model_menus::program;
+
+#[cfg(target_arch = "wasm32")]
+pub fn program(value: &str) -> &'static str {
+    if value.starts_with("codex/") {
+        "codex"
+    } else if value.starts_with("antigravity/") {
+        "antigravity"
+    } else {
+        "claude"
+    }
+}
 
 /// The family icon key of value (named label) (pickers.model_family): its program's, else the first family whose
 /// pattern finds a word of its name, else its value's last part; None: "Other", no icon.

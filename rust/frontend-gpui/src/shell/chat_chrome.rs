@@ -423,8 +423,8 @@ impl Shell {
                         .filter(|_| r.link != LinkState::Connected)
                         .map(|s| banners::Stop {
                             restart: s.restart == Some(true),
-                            left: s.left,
-                            procs: s.procs,
+                            left: s.left.as_ref().and_then(|n| n.as_i64()),
+                            procs: s.procs.as_ref().and_then(|n| n.as_i64()),
                         }),
                 })
             })
@@ -461,7 +461,7 @@ impl Shell {
                 .and_then(|r| {
                     let info = r.info.as_ref()?;
                     Some((
-                        info.pid,
+                        info.pid.as_ref().and_then(|n| n.as_i64()),
                         info.commit.clone().flatten(),
                         info.checkout.clone().flatten(),
                         info.update.as_ref().is_some_and(Option::is_some),
@@ -1787,11 +1787,11 @@ impl Shell {
         let Some(request) = session_menu::request(action, &item.id) else {
             return;
         };
-        self.ask_host(item, request, cx);
+        self.chrome_ask_host(item, request, cx);
     }
 
     /// A request to the chat's host; what it refuses said in a toast.
-    fn ask_host(&mut self, item: &HostItem, request: Value, cx: &mut Context<Self>) {
+    fn chrome_ask_host(&mut self, item: &HostItem, request: Value, cx: &mut Context<Self>) {
         let op = request["op"].as_str().unwrap_or("").to_owned();
         let Some(client) = self.network.client(&item.host) else {
             return;
@@ -2003,7 +2003,7 @@ impl Shell {
         match dialog.then {
             DialogFor::Rename { item, current, bot } => {
                 if let Some(name) = dialogs::renamed(response, &typed, &current) {
-                    self.ask_host(
+                    self.chrome_ask_host(
                         &item,
                         session_menu::rename_request(&item.id, &name, bot),
                         cx,

@@ -752,8 +752,8 @@ pub fn inputs_for(
         .filter(|_| !alive || remote.stopping.as_ref().is_some_and(|s| s.left.is_some()))
         .map(|s| Stop {
             restart: s.restart == Some(true),
-            left: s.left,
-            procs: s.procs,
+            left: s.left.as_ref().and_then(|n| n.as_i64()),
+            procs: s.procs.as_ref().and_then(|n| n.as_i64()),
         });
     inputs.host = Some(HostSaid {
         name: remote.label().unwrap_or(&remote.key).to_owned(),

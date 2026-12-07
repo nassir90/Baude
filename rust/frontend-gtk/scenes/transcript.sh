@@ -41,7 +41,7 @@ transcript_scenes() {
         for mode in light dark; do
             shot transcript-top "$theme" "$mode" --session "$(tid tourcards)" --scroll 0
             shot transcript-reply "$theme" "$mode" --session "$(tid tourcards)"
-            shot transcript-open "$theme" "$mode" --session "$(tid tourcards)" --scroll 0 --open
+            shot transcript-open "$theme" "$mode" --session "$(tid tourcards)" --scroll 0 --expand
             shot transcript-more "$theme" "$mode" --session "$(tid tourmore)" --scroll 0
             shot transcript-more-end "$theme" "$mode" --session "$(tid tourmore)"
             shot transcript-ask "$theme" "$mode" --session "$(tid askperm)"

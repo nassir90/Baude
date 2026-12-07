@@ -1,0 +1,437 @@
+//! Settings' General page as both desktop frontends draw it (baudewindow.SettingsDialog, theming's settings rows,
+//! update.settings_row / version_row): what each row shows, read from settings.json (shared with Record and the
+//! Python apps, followed live through `SettingsFile`), and what a change writes. Also the running version and its
+//! changelog (update.version / changelog), which ☰ → Changelog shows.
+
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    sync::OnceLock,
+};
+
+use serde_json::{Map, Value};
+
+use crate::{copy::say, state::Settings};
+
+/// libadwaita's accents in Settings' order (widgets.ACCENTS, schema/tokens accent.*), System first in the row.
+pub const ACCENTS: [&str; 9] = [
+    "blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate",
+];
+
+/// The code fonts Settings offers, bundled under the SIL Open Font License (fontsetup.CODE_FONTS), then macOS's own.
+pub const CODE_FONTS: [&str; 8] = [
+    "JetBrains Mono",
+    "IBM Plex Mono",
+    "Fira Code",
+    "Source Code Pro",
+    "Geist Mono",
+    "Cascadia Code",
+    "Inconsolata",
+    "CommitMono",
+];
+pub const MACOS_CODE_FONTS: [&str; 2] = ["SF Mono", "Menlo"];
+pub const DEFAULT_CODE_FONT: &str = "JetBrains Mono";
+
+/// Text and icon scale (widgets.SCALE_MIN/MAX) and the chat zoom Global Scale sets (ZOOM_MIN/MAX/STEP).
+pub const SCALE_MIN: f64 = 0.7;
+pub const SCALE_MAX: f64 = 2.0;
+pub const ZOOM_MIN: f64 = 0.6;
+pub const ZOOM_MAX: f64 = 2.5;
+pub const ZOOM_STEP: f64 = 0.1;
+
+/// The settings Baude and Record share and follow live (widgets.SHARED_SETTINGS).
+pub const SHARED: [&str; 12] = [
+    "accent",
+    "theme",
+    "text_scale",
+    "icon_scale",
+    "zoom_default",
+    "auto_update",
+    "code_font",
+    "meta_model",
+    "meta_effort",
+    "meta_code_mode",
+    "meta_commands",
+    "notify",
+];
+
+/// An accent's colour (schema/tokens accent.<name>), as sRGB 0–1.
+pub fn accent_rgb(name: &str) -> Option<[f32; 3]> {
+    let hex = token(&format!("accent.{name}"))?;
+    let hex = hex["$value"]["hex"].as_str()?.trim_start_matches('#');
+    let channel = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
+    Some([channel(0)?, channel(2)?, channel(4)?].map(|c| f32::from(c) / 255.0))
+}
+
+/// An accent's name as Settings lists it ("System", "Blue"…).
+pub fn accent_label(name: &str) -> String {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+        .unwrap_or_default()
+}
+
+/// A schema/tokens entry by its dotted path, from the base document.
+pub fn token(path: &str) -> Option<Value> {
+    static BASE: OnceLock<Value> = OnceLock::new();
+    let base = BASE.get_or_init(|| {
+        baude_tokens::DOCUMENTS
+            .iter()
+            .find(|(name, _)| name.starts_with("base"))
+            .and_then(|(_, text)| serde_json::from_str(text).ok())
+            .unwrap_or(Value::Null)
+    });
+    path.split('.')
+        .try_fold(base, |node, key| node.get(key))
+        .cloned()
+}
+
+/// A dimension token's pixels ("12px" → 12), 0 where there's none.
+pub fn token_px(path: &str) -> f64 {
+    token(path)
+        .and_then(|t| match &t["$value"] {
+            Value::Object(v) => v.get("value").and_then(Value::as_f64),
+            Value::String(s) => s.trim_end_matches("px").parse().ok(),
+            Value::Number(n) => n.as_f64(),
+            _ => None,
+        })
+        .unwrap_or(0.0)
+}
+
+/// A number token, 0 where there's none.
+pub fn token_number(path: &str) -> f64 {
+    token(path)
+        .and_then(|t| t["$value"].as_f64())
+        .unwrap_or(0.0)
+}
+
+/// What the General page's rows show, read from the settings now.
+pub trait GeneralSettings {
+    fn accent(&self) -> Option<&str>;
+    fn code_font(&self) -> String;
+    fn scale(&self, key: &str) -> f64;
+    fn zoom_default(&self) -> f64;
+    fn flag(&self, key: &str) -> bool;
+    fn notify(&self) -> bool;
+    fn auto_update(&self) -> bool;
+    fn theme(&self) -> Option<&str>;
+}
+
+impl GeneralSettings for Settings {
+    /// The accent picked, None for System (or one not libadwaita's).
+    fn accent(&self) -> Option<&str> {
+        self.0
+            .get("accent")
+            .and_then(Value::as_str)
+            .filter(|name| ACCENTS.contains(name))
+    }
+
+    /// Settings → Code Font (fontsetup.code_font): DEFAULT_CODE_FONT unless one's been picked.
+    fn code_font(&self) -> String {
+        self.0
+            .get("code_font")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(DEFAULT_CODE_FONT)
+            .to_owned()
+    }
+
+    /// "text_scale" or "icon_scale", 1.0 the usual (widgets.scale_setting).
+    fn scale(&self, key: &str) -> f64 {
+        let value = self
+            .0
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| *v != 0.0);
+        round2(value.unwrap_or(1.0).clamp(SCALE_MIN, SCALE_MAX))
+    }
+
+    /// Global Scale: the chat zoom Ctrl+0 goes back to.
+    fn zoom_default(&self) -> f64 {
+        let value = self
+            .0
+            .get("zoom_default")
+            .and_then(Value::as_f64)
+            .filter(|v| *v != 0.0);
+        round2(value.unwrap_or(1.0).clamp(ZOOM_MIN, ZOOM_MAX))
+    }
+
+    /// A plain on/off setting ("full_width", "code_wrap"), off unless set.
+    fn flag(&self, key: &str) -> bool {
+        self.0.get(key).and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    /// Notifications: on unless switched off (widgets.notifications_on).
+    fn notify(&self) -> bool {
+        self.0.get("notify") != Some(&Value::Bool(false))
+    }
+
+    /// Auto restart on update: off until turned on, and never with BAUDE_UPDATE=0 (update.enabled).
+    fn auto_update(&self) -> bool {
+        updates_allowed() && self.0.get("auto_update") == Some(&Value::Bool(true))
+    }
+
+    /// The theme picked (its name), None for Default.
+    fn theme(&self) -> Option<&str> {
+        self.0
+            .get("theme")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+    }
+}
+
+fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+/// A size row's range: Global Scale's ("zoom_default") the chat zoom's, Text and Icon Scale's widgets.SCALE_MIN/MAX.
+pub fn scale_range(key: &str) -> (f64, f64) {
+    if key == "zoom_default" {
+        (ZOOM_MIN, ZOOM_MAX)
+    } else {
+        (SCALE_MIN, SCALE_MAX)
+    }
+}
+
+/// A size as settings.json keeps it: in its row's range, to 2 decimals (theming.settings_size).
+pub fn scale_value(key: &str, value: f64) -> f64 {
+    let (low, high) = scale_range(key);
+    round2(value.clamp(low, high))
+}
+
+/// A size row's − (up false) or + pressed: one ZOOM_STEP from value, kept in range.
+pub fn step_scale(key: &str, value: f64, up: bool) -> f64 {
+    scale_value(
+        key,
+        if up {
+            value + ZOOM_STEP
+        } else {
+            value - ZOOM_STEP
+        },
+    )
+}
+
+/// One change to settings.json, as a row writes it.
+pub fn change(key: &str, value: Value) -> Map<String, Value> {
+    Map::from_iter([(key.to_owned(), value)])
+}
+
+/// The code fonts the row lists: the ones there are, then a hand-written one and the one running, if they aren't.
+pub fn code_fonts(picked: &str, running: &str) -> Vec<String> {
+    let mut out: Vec<String> = CODE_FONTS.iter().map(|f| (*f).to_owned()).collect();
+    if cfg!(target_os = "macos") {
+        out.extend(MACOS_CODE_FONTS.iter().map(|f| (*f).to_owned()));
+    }
+    for font in [picked, running] {
+        if !out.iter().any(|f| f == font) {
+            out.push(font.to_owned());
+        }
+    }
+    out
+}
+
+/// The Code Font row's subtitle: "<font> from Baude's next start" while the pick isn't the font running, else none.
+pub fn code_font_note(picked: &str, running: &str, app: &str) -> Option<String> {
+    (picked != running).then(|| {
+        say(
+            "shared_settings.code_font_next_start",
+            &[("font", picked.into()), ("app", app.into())],
+        )
+    })
+}
+
+/// BAUDE_UPDATE=0 turns updating off whatever the setting (selfupdate.allowed).
+pub fn updates_allowed() -> bool {
+    std::env::var("BAUDE_UPDATE").map_or(true, |v| v != "0")
+}
+
+/// The Baude checkout this app runs from: BAUDE_ROOT, else the first folder above the binary with schema/ and .git,
+/// else the one it was built in.
+pub fn checkout() -> PathBuf {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        if let Some(root) = std::env::var_os("BAUDE_ROOT") {
+            return root.into();
+        }
+        let is_checkout = |dir: &Path| dir.join("schema").is_dir() && dir.join("baude.py").exists();
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.ancestors().find(|dir| is_checkout(dir))
+        {
+            return dir.to_path_buf();
+        }
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    })
+    .clone()
+}
+
+fn git(root: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+/// The commit this process's code is, as it started (update.STARTED).
+pub fn started() -> Option<String> {
+    static STARTED: OnceLock<Option<String>> = OnceLock::new();
+    STARTED
+        .get_or_init(|| git(&checkout(), &["rev-parse", "HEAD"]))
+        .clone()
+}
+
+/// The branch the checkout follows ("origin/main"), None where it follows none (update.upstream).
+pub fn upstream() -> Option<String> {
+    git(
+        &checkout(),
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+    )
+}
+
+/// A commit's short hash and when it was made (seconds since 1970), None outside a checkout (update.version).
+pub fn version(commit: Option<&str>) -> Option<(String, i64)> {
+    let made = git(&checkout(), &["log", "-1", "--format=%h%x1f%ct", commit?])?;
+    let (short, stamp) = made.split_once('\x1f')?;
+    Some((short.to_owned(), stamp.parse().ok()?))
+}
+
+/// One commit of the changelog: its short hash, when made, its subject.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Commit {
+    pub short: String,
+    pub made: i64,
+    pub subject: String,
+}
+
+/// The commits a version has, newest first, merges left out (update.changelog).
+pub fn changelog(commit: Option<&str>) -> Vec<Commit> {
+    let Some(commit) = commit else { return vec![] };
+    let out = git(
+        &checkout(),
+        &["log", "--no-merges", "--format=%h%x1f%ct%x1f%s", commit],
+    )
+    .unwrap_or_default();
+    out.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\x1f');
+            let (short, stamp, subject) = (parts.next()?, parts.next()?, parts.next()?);
+            Some(Commit {
+                short: short.to_owned(),
+                made: stamp.parse().ok()?,
+                subject: subject.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// How the changelog and the Version row say when a commit was made: "5 December 2026, 14:03" (update.made_when).
+pub fn made_when(stamp: i64) -> String {
+    jiff::Timestamp::from_second(stamp)
+        .map(|t| {
+            t.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%-d %B %Y, %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// The Version row: (title, subtitle) (update.version_row).
+pub fn version_row() -> (String, String) {
+    match version(started().as_deref()) {
+        Some((short, made)) => (
+            say("updates.version", &[("commit", short.into())]),
+            made_when(made),
+        ),
+        None => (
+            say("updates.version_unknown", &[]),
+            say("updates.not_checkout", &[]),
+        ),
+    }
+}
+
+/// The Auto restart row: (subtitle, whether it can be switched): "From origin/main", or why not.
+pub fn auto_restart_row() -> (String, bool) {
+    match upstream() {
+        Some(up) => (
+            say("updates.auto_restart_from", &[("upstream", up.into())]),
+            true,
+        ),
+        None => (say("updates.no_upstream", &[]), false),
+    }
+}
+
+/// The Changelog dialog's subtitle: "Version <hash> · <date>", empty outside a checkout.
+pub fn changelog_subtitle() -> String {
+    version(started().as_deref())
+        .map(|(short, made)| {
+            say(
+                "changelog.version_made",
+                &[("commit", short.into()), ("made", made_when(made).into())],
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// Where this machine keeps installed themes, a folder each (baudelib.themes.folder).
+pub fn themes_folder() -> Option<PathBuf> {
+    let strategy = etcetera::choose_base_strategy().ok()?;
+    use etcetera::BaseStrategy;
+    Some(strategy.data_dir().join("baude/themes"))
+}
+
+/// Settings → Theme's entries: Default, the host's themes, then the one picked if the host lists it not.
+pub fn theme_names(host_themes: &Value, picked: Option<&str>) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for theme in host_themes["themes"].as_array().into_iter().flatten() {
+        if let Some(name) = theme["name"].as_str() {
+            out.push(name.to_owned());
+        }
+    }
+    if let Some(picked) = picked
+        && !out.iter().any(|n| n == picked)
+    {
+        out.push(picked.to_owned());
+    }
+    out
+}
+
+/// A theme entry's name as the row says it: Default for Baude's own look.
+pub fn theme_label(name: &str) -> String {
+    if name.is_empty() {
+        say("meta_settings.effort_default", &[])
+    } else {
+        name.to_owned()
+    }
+}
+
+/// How many changelog rows show before "Show N more".
+pub const CHANGELOG_FIRST: usize = 50;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accents_have_colours() {
+        for name in ACCENTS {
+            assert!(accent_rgb(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn settings_read_with_their_defaults() {
+        let settings = Settings::default();
+        assert_eq!(settings.code_font(), DEFAULT_CODE_FONT);
+        assert_eq!(settings.scale("text_scale"), 1.0);
+        assert!(settings.notify());
+        assert!(settings.accent().is_none());
+        let fonts = code_fonts("Hack", DEFAULT_CODE_FONT);
+        assert_eq!(fonts.last().map(String::as_str), Some("Hack"));
+    }
+}

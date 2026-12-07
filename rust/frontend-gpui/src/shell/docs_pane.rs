@@ -318,14 +318,19 @@ impl DocsPane {
         let Some(host) = self.core.target().map(|t| t.host.clone()) else {
             return;
         };
-        self.network.deactivate(&host, true);
+        // (in the network's runtime: activating a host starts its connection there, as the shell starts the network)
+        {
+            let _inside = self.runtime.enter();
+            self.network.deactivate(&host, true);
+        }
         self.core.set_alive(false);
         self.refresh(cx);
-        let network = self.network.clone();
+        let (network, runtime) = (self.network.clone(), self.runtime.clone());
         cx.spawn(async move |_, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(1500))
                 .await;
+            let _inside = runtime.enter();
             network.deactivate(&host, false);
         })
         .detach();

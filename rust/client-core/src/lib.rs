@@ -1,6 +1,8 @@
 //! Baude's protocol client and shared application and view state, for every frontend: the desktop ones
 //! natively, and the web one in WebAssembly.
 
+pub mod botmemory;
+pub mod boxdraft;
 pub mod chat;
 pub mod connection;
 pub mod copy;
@@ -13,8 +15,6 @@ pub mod history;
 pub mod hosts;
 pub mod inbox;
 pub mod inboxask;
-pub mod boxdraft;
-pub mod botmemory;
 pub mod models;
 pub mod network;
 pub mod reach;

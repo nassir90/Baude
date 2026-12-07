@@ -6,8 +6,8 @@
 
 use std::sync::LazyLock;
 
-use baude_wire::types::{InboxAskCommentsItem, InboxPicture, InboxVersion};
 use base64::Engine;
+use baude_wire::types::{InboxAskCommentsItem, InboxPicture, InboxVersion};
 use regex_lite::Regex;
 use serde_json::{Value, json};
 
@@ -19,7 +19,8 @@ use crate::{
 };
 
 /// A Markdown picture, ![alt](name), as a task's ask names one of its pictures (inboxview._ANY_IMAGE).
-static IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[([^\]]*)\]\(([^)\s]+)\)").expect("a regex"));
+static IMAGE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"!\[([^\]]*)\]\(([^)\s]+)\)").expect("a regex"));
 
 /// One of a version's pictures, as a cut ask previews it: its name, what it shows (its alt text, a picture
 /// button's label), and its size as listed.
@@ -111,10 +112,7 @@ pub fn body(ask: &AskRef, version: &InboxVersion, cut: bool) -> String {
 /// What the person wrote to its latest version (the rest's in its thread), with Send now on one its model has
 /// yet to take.
 pub fn comments_now(ask: &AskRef) -> Vec<InboxAskCommentsItem> {
-    let since = ask
-        .latest()
-        .and_then(|v| v.at.as_f64())
-        .unwrap_or(0.0);
+    let since = ask.latest().and_then(|v| v.at.as_f64()).unwrap_or(0.0);
     ask.ask
         .comments
         .iter()
@@ -136,9 +134,7 @@ pub enum ThreadItem {
 /// empty with no earlier version or comment.
 pub fn thread(ask: &AskRef) -> Vec<ThreadItem> {
     let versions = &ask.ask.versions;
-    let earlier = versions
-        .len()
-        .saturating_sub(1);
+    let earlier = versions.len().saturating_sub(1);
     let mut items: Vec<(f64, ThreadItem)> = versions[..earlier]
         .iter()
         .enumerate()
@@ -231,13 +227,21 @@ impl Attachment {
     /// Is it a kind an ask's box takes: an image, or a PDF?
     pub fn taken(media_type: &str) -> bool {
         media_type == "application/pdf"
-            || matches!(media_type, "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+            || matches!(
+                media_type,
+                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+            )
     }
 }
 
 impl Client {
     /// One of an ask's pictures (its version n, 1 the first), its bytes.
-    pub async fn inbox_picture(&self, ask: &str, version: usize, name: &str) -> Result<Vec<u8>, Error> {
+    pub async fn inbox_picture(
+        &self,
+        ask: &str,
+        version: usize,
+        name: &str,
+    ) -> Result<Vec<u8>, Error> {
         let reply = self
             .ask_host(json!({"op": "inbox_picture", "ask": ask, "version": version, "name": name}))
             .await?;
@@ -282,7 +286,9 @@ impl Client {
 
     /// A model's proposed answer put away, the ask sent to nobody (inbox_route with no Bot).
     pub async fn inbox_route_off(&self, ask: &str) -> Result<(), Error> {
-        self.ask_host(json!({"op": "inbox_route", "ask": ask})).await.map(drop)
+        self.ask_host(json!({"op": "inbox_route", "ask": ask}))
+            .await
+            .map(drop)
     }
 
     /// A comment its chat's model hasn't taken yet given to it now (BaudeInternal#509).
@@ -293,7 +299,12 @@ impl Client {
     }
 
     /// Words written to whoever asked, with what's attached.
-    pub async fn inbox_say(&self, ask: &str, text: &str, attachments: &[Attachment]) -> Result<(), Error> {
+    pub async fn inbox_say(
+        &self,
+        ask: &str,
+        text: &str,
+        attachments: &[Attachment],
+    ) -> Result<(), Error> {
         let mut message = json!({"op": "inbox_say", "ask": ask, "text": text});
         if !attachments.is_empty() {
             message["attachments"] = attachments.iter().map(Attachment::block).collect();

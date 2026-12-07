@@ -937,6 +937,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "gloo-net",
+ "js-sys",
  "leptos",
  "pulldown-cmark",
  "serde",

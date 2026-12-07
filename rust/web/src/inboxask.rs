@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     app::shell,
+    imageviews::{AskPicture, PictureSource},
     markdownview::Markdown,
     widgets::{Icon, IconButton},
 };
@@ -80,6 +81,16 @@ pub fn AskView(ask: AskRef, cut: bool, #[prop(optional)] version: Option<usize>)
         .and_then(|v| v.n.as_ref())
         .and_then(|n| n.as_i64());
     let act = act(&ask, error, values, n);
+    let source = PictureSource {
+        host: ask.host.clone(),
+        ask: ask.ask.id.clone(),
+        version: n.unwrap_or(ask.ask.versions.len() as i64),
+        pictures: shown
+            .as_ref()
+            .map(|v| v.pictures.clone())
+            .unwrap_or_default(),
+    };
+    provide_context(source.clone());
     let more = RwSignal::new(!cut);
     let long = RwSignal::new(false);
     let body_ref = NodeRef::<leptos::html::Div>::new();
@@ -140,10 +151,26 @@ pub fn AskView(ask: AskRef, cut: bool, #[prop(optional)] version: Option<usize>)
             }
         }
     });
+    // (picture buttons first, each its picture large enough to judge, over a button with its label)
+    let picture_buttons = buttons
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| {
+            let name = b.picture.clone().flatten().filter(|name| source.meta(name).is_some())?;
+            let (act, label, source) = (act.clone(), b.label.clone(), source.clone());
+            Some(view! {
+                <div class="picture-unit">
+                    <AskPicture source=source name=name alt=label.clone()/>
+                    <button type="button" disabled=off on:click=move |_| act(Action::Press(i))>{label.clone()}</button>
+                </div>
+            })
+        })
+        .collect::<Vec<_>>();
     let buttons_view = buttons
         .clone()
         .into_iter()
         .enumerate()
+        .filter(|(_, b)| b.picture.clone().flatten().is_none_or(|name| source.meta(&name).is_none()))
         .map(|(i, b)| {
             let class = match b.style {
                 Some(InboxButtonStyle::Primary) => "suggested-action".to_owned(),
@@ -195,6 +222,7 @@ pub fn AskView(ask: AskRef, cut: bool, #[prop(optional)] version: Option<usize>)
                 {fields.into_iter().map(|f| view! { <FieldRow field=f values=values disabled=off/> }).collect_view()}
             </div>
         })}
+        {(!picture_buttons.is_empty()).then(|| view! { <div class="picture-grid">{picture_buttons}</div> })}
         <div class="ask-buttons">{buttons_view}{dismiss}{remove}</div>
         <p class="error" role="alert" hidden=move || error.get().is_none()>{move || error.get()}</p>
     }
@@ -375,7 +403,7 @@ fn AskBox(ask: AskRef, to: String) -> impl IntoView {
         let id = ask.ask.id.clone();
         text.set(String::new());
         spawn_local(async move {
-            if let Err(why) = client.inbox_say(&id, &words).await {
+            if let Err(why) = client.inbox_say(&id, &words, &[]).await {
                 text.set(words);
                 error.set(Some(why.to_string()));
             }

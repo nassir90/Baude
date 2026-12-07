@@ -96,6 +96,18 @@ pub const TALLEST: f32 = 0.55;
 pub const TALLEST_LEAST: f32 = 280.0;
 /// A picture button's picture, at most this many times as tall as it's wide (PICTURE_TALL).
 pub const PICTURE_TALL: f32 = 1.25;
+/// Picture buttons in a grid over the buttons: as many to a row as fit PICTURE_BUTTON px wide at least, PICTURE_ROW
+/// at most, PICTURE_GAP apart, each as wide as the row shares out (PictureGrid).
+pub const PICTURE_BUTTON: f32 = 240.0;
+pub const PICTURE_ROW: usize = 3;
+pub const PICTURE_GAP: f32 = 12.0;
+
+/// A picture grid's columns at this width, and each one's width (PictureGrid.cells).
+pub fn grid_cells(width: f32, least: f32, most: usize, gap: f32) -> (usize, f32) {
+    let n = (((width + gap) / (least + gap)).floor() as usize).clamp(1, most.max(1));
+    (n, ((width - gap * (n as f32 - 1.)) / n as f32).floor().max(1.))
+}
+
 /// Pictures' bytes kept (PICTURES_KEPT).
 pub const PICTURES_KEPT: usize = 64;
 
@@ -1216,4 +1228,13 @@ mod tests {
         assert!(!Replying::takes("/clear", 0));
         assert!(!Replying::takes("  ", 0));
     }
+
+    #[test]
+    fn a_picture_grid_shares_its_width() {
+        // (as many 240 px buttons as fit, three at most, 12 apart)
+        assert_eq!(grid_cells(600., PICTURE_BUTTON, PICTURE_ROW, PICTURE_GAP), (2, 294.));
+        assert_eq!(grid_cells(200., PICTURE_BUTTON, PICTURE_ROW, PICTURE_GAP), (1, 200.));
+        assert_eq!(grid_cells(2000., PICTURE_BUTTON, PICTURE_ROW, PICTURE_GAP), (3, 658.));
+    }
+
 }

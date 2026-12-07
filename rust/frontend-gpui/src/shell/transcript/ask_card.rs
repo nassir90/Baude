@@ -281,7 +281,8 @@ fn view(shown: &Shown, ctx: &Ctx, in_chat: bool) -> AnyElement {
         Some(Proposal::Ready { button, .. }) => *button,
         _ => None,
     };
-    view.child(buttons_row(shown, ctx, suggested, live)).into_any_element()
+    let (pictures, buttons) = buttons_row(shown, ctx, suggested, live);
+    view.children(pictures).child(buttons).into_any_element()
 }
 
 /// Its body, cut CUT px down with Show more under it (Show less once opened), faded out as it's cut.
@@ -292,10 +293,23 @@ fn body(shown: &Shown, ctx: &Ctx) -> AnyElement {
     let cut = tall > CUT + 1.;
     let fade = ctx.look.bg;
     let measured = id.clone();
+    // (with pictures, cut it's its text and a taste of them; opened, the whole of it, its pictures where they are)
+    let previewed = !shown.previews().is_empty();
+    let tasting = previewed && !opened;
+    let mut content = column().gap(px(6.));
+    for (n, part) in shown.body_parts(!tasting).into_iter().enumerate() {
+        content = match part {
+            ask_card::Part::Text(text) => {
+                let key = if n == 0 { format!("ask/{id}/body") } else { format!("ask/{id}/body/{n}") };
+                content.child(markdown(&key, &text, ctx))
+            }
+            ask_card::Part::Picture(m) => content.child(super::ask_media::wide(shown, &m, ctx)),
+        };
+    }
     let inner = div()
         .relative()
         .when(shown.gone(), |el| el.opacity(0.55))
-        .child(markdown(&format!("ask/{id}/body"), &shown.body(), ctx))
+        .child(content)
         .child(
             canvas(
                 move |bounds, window, _| {
@@ -330,28 +344,22 @@ fn body(shown: &Shown, ctx: &Ctx) -> AnyElement {
         });
     let row = ctx.row;
     let key = id.clone();
-    column()
-        .gap(px(6.))
-        .child(clip)
-        .when(cut || opened, |el| {
-            el.child(
-                div().child(
-                    flat(
-                        format!("ask/{id}/more"),
-                        say(if opened { "inbox.show_less" } else { "git.show_more" }, &[]),
-                        ctx,
-                    )
-                    .on_click(ctx.on(move || {
-                        FORMS.with_borrow_mut(|f| {
-                            let on = !f.opened(&key);
-                            f.set_opened(&key, on);
-                        });
-                        Act::Toggle(String::new(), row)
-                    })),
-                ),
-            )
-        })
-        .into_any_element()
+    let more = div().flex_none().child(
+        flat(format!("ask/{id}/more"), say(if opened { "inbox.show_less" } else { "git.show_more" }, &[]), ctx).on_click(
+            ctx.on(move || {
+                FORMS.with_borrow_mut(|f| {
+                    let on = !f.opened(&key);
+                    f.set_opened(&key, on);
+                });
+                Act::Toggle(String::new(), row)
+            }),
+        ),
+    );
+    let col = column().gap(px(6.)).child(clip);
+    if tasting {
+        return col.child(super::ask_media::previews(shown, more.into_any_element(), ctx)).into_any_element();
+    }
+    col.when(cut || opened || previewed, |el| el.child(more)).into_any_element()
 }
 
 fn comment(shown: &Shown, n: usize, c: &Comment, ctx: &Ctx) -> AnyElement {
@@ -520,45 +528,73 @@ fn colour(look: &super::Look, c: &str) -> (Hsla, Hsla) {
 }
 
 /// Its buttons, then Dismiss (with Dismiss Without Telling under its arrow) and Forward….
-fn buttons_row(shown: &Shown, ctx: &Ctx, suggested: Option<usize>, live: bool) -> AnyElement {
+/// (its picture buttons' grid, if it has any, over the rest: tasting, a plain twin with its number in each one's place)
+fn buttons_row(shown: &Shown, ctx: &Ctx, suggested: Option<usize>, live: bool) -> (Option<AnyElement>, AnyElement) {
     let look = &ctx.look;
     let id = shown.ask.id.clone();
+    let tasting = !shown.previews().is_empty() && !FORMS.with_borrow(|f| f.opened(&id));
+    let numbers = shown.numbers();
     let mut wrap = row_box().flex_1().flex_wrap().gap(px(8.));
+    let mut units = Vec::new();
     for (i, b) in shown.buttons().iter().enumerate() {
-        let (host, ask) = (shown.host.clone(), id.clone());
-        let press = ctx.on(move || Act::AskPress(host.clone(), ask.clone(), i));
-        let btn: AnyElement = if let ButtonLook::Colour(c) = b.look {
-            // (in the accent palette's colour, as inboxview.css has them)
-            let (bg, fg) = colour(look, c);
-            div()
-                .id(SharedString::from(format!("ask/{id}/button/{i}")))
-                .px(px(12.))
-                .py(px(5.))
-                .rounded(px(6.))
-                .bg(bg)
-                .text_color(fg)
-                .font_weight(FontWeight::BOLD)
-                .when(live, |el| el.cursor_pointer().hover(|el| el.opacity(0.9)).on_click(press))
-                .when(!live, |el| el.opacity(0.5))
-                .child(b.label.clone())
+        let media = shown.button_media(b);
+        // (one of its buttons, in its look: `wide`, a picture button's, as wide as its picture, its label bold)
+        let make = |name: &str, badge: Option<usize>, wide: bool| -> AnyElement {
+            let (host, ask) = (shown.host.clone(), id.clone());
+            let press = ctx.on(move || Act::AskPress(host.clone(), ask.clone(), i));
+            let label = || {
+                row_box()
+                    .gap(px(8.))
+                    .when(wide, |el| el.w_full().justify_center().text_center().font_weight(FontWeight::BOLD))
+                    .when_some(badge, |el, n| el.child(super::ask_media::number_badge(n, ctx)))
+                    .child(div().when(!wide, |el| el.flex_none()).child(b.label.clone()))
+            };
+            let btn: AnyElement = if let ButtonLook::Colour(c) = b.look {
+                // (in the accent palette's colour, as inboxview.css has them)
+                let (bg, fg) = colour(look, c);
+                div()
+                    .id(SharedString::from(format!("ask/{id}/{name}/{i}")))
+                    .px(px(12.))
+                    .py(px(if wide { 8. } else { 5. }))
+                    .rounded(px(6.))
+                    .bg(bg)
+                    .text_color(fg)
+                    .font_weight(FontWeight::BOLD)
+                    .when(live, |el| el.cursor_pointer().hover(|el| el.opacity(0.9)).on_click(press))
+                    .when(!live, |el| el.opacity(0.5))
+                    .child(label())
+                    .into_any_element()
+            } else if badge.is_some() || wide {
+                use gpui_component::button::{Button, ButtonVariants};
+                let mut btn = Button::new(SharedString::from(format!("ask/{id}/{name}/{i}"))).small().child(label());
+                if matches!(b.look, ButtonLook::Primary) {
+                    btn = btn.primary();
+                }
+                btn.when(wide, |el| el.w_full().py(px(8.))).disabled(!live).on_click(press).into_any_element()
+            } else {
+                button(
+                    format!("ask/{id}/{name}/{i}"),
+                    b.label.clone(),
+                    matches!(b.look, ButtonLook::Primary).then_some("suggested"),
+                )
+                .disabled(!live)
+                .on_click(press)
                 .into_any_element()
-        } else {
-            button(
-                format!("ask/{id}/button/{i}"),
-                b.label.clone(),
-                matches!(b.look, ButtonLook::Primary).then_some("suggested"),
-            )
-            .disabled(!live)
-            .on_click(press)
-            .into_any_element()
-        };
-        wrap = wrap.child(
+            };
             div()
-                .when(suggested == Some(i), |el| {
-                    el.rounded(px(8.)).border_2().border_color(look.link.opacity(0.8))
-                })
-                .child(btn),
-        );
+                .when(suggested == Some(i), |el| el.rounded(px(8.)).border_2().border_color(look.link.opacity(0.8)))
+                .child(btn)
+                .into_any_element()
+        };
+        match media {
+            Some(m) => {
+                units.push(super::ask_media::picture_button(shown, &m, make("button", None, true), ctx));
+                if tasting {
+                    wrap = wrap.child(make("twin", numbers.get(&m.name).copied(), false));
+                }
+            }
+            None => wrap = wrap.child(make("button", None, false)),
+        }
     }
     let row = ctx.row;
     let dismiss_key = format!("askmenu:{id}:dismiss");
@@ -637,13 +673,9 @@ fn buttons_row(shown: &Shown, ctx: &Ctx, suggested: Option<usize>, live: bool) -
         .when(ctx.is_open(&forward_key), |el| {
             el.child(deferred(anchored().child(div().mt(px(34.)).child(forward_popover(shown, ctx, &forward_key)))).with_priority(2))
         });
-    row_box()
-        .items_start()
-        .gap(px(12.))
-        .child(wrap)
-        .child(dismiss)
-        .child(forward)
-        .into_any_element()
+    let pictures = (!units.is_empty() && !tasting).then(|| super::ask_media::grid(shown, units));
+    let rest = row_box().items_start().gap(px(12.)).child(wrap).child(dismiss).child(forward).into_any_element();
+    (pictures, rest)
 }
 
 /// Forward…'s popover: every Bot in the mesh, its host after it, narrowed as it's searched; a message; Forward.

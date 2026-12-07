@@ -19,6 +19,9 @@ print(next(i for i, l in enumerate(src.splitlines(), 1) if "def claim" in l))
 PY
 )
     export code_line
+    # (the pictures an ask in a chat shows: the Inbox scenes' fixture logos and app screens)
+    python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import inbox_fixture; inbox_fixture.make(sys.argv[2])' \
+        "$root/tests" "$HOME/projects/sessions-proj/art"
 }
 
 transcript_scenes() {
@@ -44,6 +47,7 @@ transcript_scenes() {
             shot transcript-ask "$theme" "$mode" --session "$(tid askperm)"
             shot transcript-question "$theme" "$mode" --session "$(tid askq)"
             shot transcript-askuser "$theme" "$mode" --session "$(tid askuser)"
+            shot transcript-askpics "$theme" "$mode" --session "$(tid askpics)"
             shot transcript-code "$theme" "$mode" --session "$(tid tourcards)" \
                 --code "$HOME/projects/sessions-proj/svc/queue.py:$code_line"
         done

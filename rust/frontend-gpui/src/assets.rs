@@ -33,6 +33,7 @@ fn baude(path: &str) -> Option<&'static [u8]> {
         adwaita/"pan-end-symbolic", adwaita/"view-refresh-symbolic", adwaita/"go-previous-symbolic",
         adwaita/"go-next-symbolic", links/"merge", adwaita/"object-select-symbolic", adwaita/"process-stop-symbolic",
         adwaita/"edit-find-symbolic", baude/"baude-wrap-symbolic", adwaita/"go-bottom-symbolic", adwaita/"go-up-symbolic",
+        adwaita/"media-playback-start-symbolic",
     )
 }
 

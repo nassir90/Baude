@@ -35,6 +35,7 @@ use gpui::{
 use gpui_component::{Disableable, Sizable};
 
 mod ask_card;
+mod ask_media;
 mod code_view;
 pub(crate) use code_view::closed as code_closed;
 #[allow(unused_imports)]
@@ -2975,6 +2976,7 @@ impl super::Shell {
             ask_card::prepare(s, window, cx);
             ask_card::fill(s, window, cx);
         }
+        self.fetch_ask_media(&shown, window, cx);
         if self.history.login().is_some() && LOGIN_INPUT.with_borrow(Option::is_none) {
             let input = gpui::AppContext::new(cx, |cx| {
                 gpui_component::input::InputState::new(window, cx).placeholder(say("sign_in.code_hint", &[]))

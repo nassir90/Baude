@@ -205,6 +205,13 @@ fn column() -> Div {
     div().flex().flex_col().min_w_0()
 }
 
+/// A bubble's column or row: as wide as its words (its min-width auto). A min-width of 0 has the bubble, sized to what's
+/// in it, take it as no width at all, its words a letter a line.
+fn by_words(mut el: Div) -> Div {
+    el.style().min_size.width = None;
+    el
+}
+
 /// At its column's start, not stretched across it (CSS align-self: flex-start).
 fn self_start(mut el: Div) -> Div {
     el.style().align_self = Some(gpui::AlignSelf::FlexStart);
@@ -1941,9 +1948,9 @@ fn bubble_body(id: &str, turn: &Turn, ctx: &Ctx) -> Div {
             _ => None,
         })
         .collect();
-    let mut col = column().gap(px(6.));
+    let mut col = by_words(column()).gap(px(6.));
     if !turn.attachments.is_empty() {
-        let mut row = row_box().gap(px(6.)).flex_wrap();
+        let mut row = by_words(row_box()).gap(px(6.)).flex_wrap();
         let mut i = 0;
         for (n, a) in turn.attachments.iter().enumerate() {
             match a {
@@ -1986,7 +1993,7 @@ fn bubble_body(id: &str, turn: &Turn, ctx: &Ctx) -> Div {
         col = col.child(row);
     }
     if !turn.text.trim().is_empty() {
-        col = col.child(markdown(&format!("{id}/md"), &turn.text, ctx));
+        col = col.child(by_words(markdown(&format!("{id}/md"), &turn.text, ctx)));
     }
     col
 }
@@ -2056,7 +2063,7 @@ fn sender_bubble(id: &str, turn: &Turn, ctx: &Ctx) -> Div {
     let look = &ctx.look;
     let key = format!("{id}:more");
     let open = ctx.is_open(&key);
-    let mut col = column().gap(px(6.));
+    let mut col = by_words(column()).gap(px(6.));
     if let Some(sender) = &turn.sender {
         let who = sender.who();
         let mut line = if turn.outgoing {
@@ -2068,7 +2075,7 @@ fn sender_bubble(id: &str, turn: &Turn, ctx: &Ctx) -> Div {
             line.push_str(&format!(" · {}", say("senders.not_sent", &[])));
         }
         col = col.child(
-            row_box()
+            by_words(row_box())
                 .gap(px(6.))
                 .when(!turn.outgoing, |el| el.justify_end())
                 .when(sender.has_picture(), |el| {

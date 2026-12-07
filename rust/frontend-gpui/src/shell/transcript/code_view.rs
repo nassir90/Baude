@@ -623,6 +623,9 @@ impl super::super::Shell {
                 .flex()
                 .flex_row()
                 .w_full()
+                // (on each row too: the list measures a row by itself, its height every row's)
+                .text_size(px(size))
+                .line_height(gpui::relative(1.2))
                 .when_some(bg, |el, bg| el.bg(bg))
                 .child(
                     div()

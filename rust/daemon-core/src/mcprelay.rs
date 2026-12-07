@@ -55,7 +55,7 @@ pub async fn relay_client(
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let to_io = |e: serde_json::Error| Error::new(ErrorKind::InvalidData, e);
-    let stream = tokio::net::UnixStream::connect(socket).await?;
+    let stream = crate::platform::connect_local(socket).await?;
     let (from_host, mut to_host) = tokio::io::split(stream);
     let mut from_host = BufReader::new(from_host).lines();
     let ask = McpRelay {

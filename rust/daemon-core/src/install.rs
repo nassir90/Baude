@@ -271,6 +271,7 @@ fn install_unix(args: &[String]) -> io::Result<String> {
             // which runs as pi-claude when started by that name, so updating the daemon updates it too)
             let pi = dir.join("pi-claude");
             let _ = fs::remove_file(&pi);
+            #[cfg(unix)]
             std::os::unix::fs::symlink("baude-daemon", &pi)?;
             said.push(format!("linked {} to baude-daemon", pi.display()));
         } else if let Some(i) = installed().filter(|_| code.is_none()) {

@@ -6,6 +6,7 @@ use daemon_core::{Options, connect, default_socket, exec_replace, quit_local, se
 
 fn main() -> ExitCode {
     // (started as pi-claude, a link to this binary: local models' chats; one binary, so an update updates both)
+    #[cfg(unix)]
     if env::args_os()
         .next()
         .and_then(|a| {

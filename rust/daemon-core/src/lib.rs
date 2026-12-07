@@ -56,6 +56,7 @@ mod notes;
 pub mod oneshot;
 mod ownwatch;
 mod phones;
+#[cfg(unix)]
 pub mod piclaude;
 mod platform;
 mod procs;

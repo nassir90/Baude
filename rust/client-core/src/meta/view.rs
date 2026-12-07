@@ -10,7 +10,7 @@ use super::{
     core::MetaCore,
     forms::{self, FormView},
     journal, settings,
-    text::{self, said_value, say},
+    text::{self, say},
     tools::{self, ButtonView, RowView},
 };
 use crate::state::HostItem;
@@ -217,15 +217,13 @@ fn setting_view(core: &MetaCore, spec: &Value, batch: Batch) -> Option<SettingVi
     let name = spec["name"].as_str()?;
     let s = settings::find(&st, &core.window, name)?;
     let value = settings::value(&st, name, &core.window).unwrap_or(Value::Null);
-    let (mut subtitle, mut tooltip) = (None, None);
-    if let Some(a) = batch.ids.first().and_then(|i| core.store.action(i)) {
-        tooltip = Some(say("meta_actions.by_meta", &[("action", a["label"].as_str().unwrap_or(""))]));
-        subtitle = Some(if journal::done(a) {
-            say("meta_actions.was", &[("value", &said_value(&a["undo"]["value"]))])
-        } else {
-            say("meta_actions.set_undone", &[("value", &said_value(&a["redo"]["value"]))])
-        });
-    }
+    // (its row as Settings has it: no "Was …" under it, as the Python app's card shows none; what Meta did, its tooltip)
+    let subtitle = None;
+    let tooltip = batch
+        .ids
+        .first()
+        .and_then(|i| core.store.action(i))
+        .map(|a| say("meta_actions.by_meta", &[("action", a["label"].as_str().unwrap_or(""))]));
     let hosts = match name.strip_prefix("access_") {
         Some(rule) => tools::access_rows(core, rule, spec["where"].as_str()),
         None => Vec::new(),

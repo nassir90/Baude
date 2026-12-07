@@ -573,8 +573,8 @@ impl MetaPage {
         let busy = c.busy() || self.busy.get() && c.turn.is_none() && c.agent.is_none();
         self.busy.set(busy);
         self.dots.set_visible(busy);
-        crate::app::send_button(&self.send, c.busy());
-        if !c.busy() {
+        crate::app::send_button(&self.send, busy);
+        if !busy {
             self.send.set_tooltip_text(Some(&c.send_tip()));
         }
         let (said, fraction, tip) = c.meter();
@@ -1011,9 +1011,10 @@ impl MetaPage {
                 (row.clone().upcast(), row.upcast())
             }
             Takes::Range(lo, hi) => {
-                let row = adw::SpinRow::with_range(*lo, *hi, 0.05);
+                // (theming.settings_size: the zoom's steps of 0.1, one digit)
+                let row = adw::SpinRow::with_range(*lo, *hi, 0.1);
                 row.set_title(&title);
-                row.set_digits(2);
+                row.set_digits(1);
                 row.set_value(s.value.as_f64().unwrap_or(1.0));
                 row.connect_value_notify(move |row| set(json!(row.value())));
                 (row.clone().upcast(), row.upcast())

@@ -485,7 +485,7 @@ impl Shell {
         let exhausted = c.exhausted();
         let (meter_said, fraction, meter_tip) = c.meter();
         let send_tip = c.send_tip();
-        let working = c.busy();
+        let working = c.busy() || self.meta.busy;
         drop(c);
         let changes = changes.map(|said| {
             row()
@@ -595,8 +595,12 @@ impl Shell {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let send = if working {
+            // (as Adwaita's destructive-action: filled red, the square in its foreground)
             flat("meta-stop")
-                .child(tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger))
+                .bg(theme.danger)
+                .hover(|s| s.bg(theme.danger_hover))
+                .tooltip(say("composer.stop", &[]))
+                .child(tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger_foreground))
                 .on_click(cx.listener(|this, _, w, cx| {
                     if let Some(c) = this.meta_core() {
                         c.borrow_mut().stop();
@@ -1134,12 +1138,13 @@ impl Shell {
             Takes::Range(lo, hi) => {
                 let value = s.value.as_f64().unwrap_or(1.0);
                 let (lo, hi) = (*lo, *hi);
+                // (theming.settings_size: the zoom's steps of 0.1, one digit)
                 let (less, more) = (set.clone(), set.clone());
                 row()
                     .gap(px(4.))
-                    .child(div().min_w(px(44.)).flex().justify_end().child(format!("{value:.2}")))
-                    .child(flat(("meta-less", key)).label("−").on_click(move |_, w, cx| less(json!(((value - 0.05).max(lo) * 100.).round() / 100.), w, cx)))
-                    .child(flat(("meta-more", key)).label("+").on_click(move |_, w, cx| more(json!(((value + 0.05).min(hi) * 100.).round() / 100.), w, cx)))
+                    .child(div().min_w(px(44.)).flex().justify_end().child(format!("{value:.1}")))
+                    .child(flat(("meta-less", key)).label("−").on_click(move |_, w, cx| less(json!(((value - 0.1).max(lo) * 100.).round() / 100.), w, cx)))
+                    .child(flat(("meta-more", key)).label("+").on_click(move |_, w, cx| more(json!(((value + 0.1).min(hi) * 100.).round() / 100.), w, cx)))
                     .into_any_element()
             }
             Takes::Bool => {

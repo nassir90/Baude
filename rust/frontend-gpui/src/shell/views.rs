@@ -10,7 +10,8 @@ use client_core::{
     docker::Docker,
     kube::{self, Kube},
     kubehome::{self, Card, HomeState, Shares},
-    resources::{Act, Ask, Confirm, ResourceView, Screen, SideRow, Step, Tone},
+    resources::{Act, Ask, Confirm, ResourceView, Screen, SideRow, Step, Tok, Tone},
+    shots::Shot,
 };
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, Corners, Div, Edges, Entity, FontWeight, Hsla, InteractiveElement,
@@ -62,6 +63,8 @@ enum Popup {
     Row(usize),
     Confirm(Confirm),
     Picker(usize),
+    /// Docker's inspect format.
+    Format,
 }
 
 struct Dock {
@@ -95,6 +98,11 @@ pub(super) struct Views {
     next_id: u64,
     drag: Option<Drag>,
     canvas: Rc<Cell<Bounds<Pixels>>>,
+    /// Requests sent and not answered yet (a screenshot's scene waits for them).
+    pending: usize,
+    /// A screenshot's scene (BAUDE_SHOT_*), till it's all there; and whether its view's been opened.
+    shot: Option<Shot>,
+    shot_opened: bool,
 }
 
 fn measures(theme: &baude_theme::Theme) -> Measures {
@@ -175,6 +183,9 @@ impl Views {
             next_id: 0,
             drag: None,
             canvas: Rc::new(Cell::new(Bounds::default())),
+            pending: 0,
+            shot: Shot::from_env(),
+            shot_opened: false,
         }
     }
 
@@ -248,6 +259,77 @@ impl Shell {
         cx.notify();
     }
 
+    /// A screenshot's scene driven a step (client_core::shots): its view opened, then its page, sort, selection and
+    /// popup as the answers come in. True once it's all there (or there's none); till then it's looked at again.
+    pub(super) fn shot_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(mut shot) = self.views.shot.take() else { return true };
+        let done = if self.views.shot_opened {
+            self.shot_step(&mut shot, cx)
+        } else {
+            self.views.shot_opened = true;
+            if let Some(which) = shot.view.as_deref().and_then(Which::from_action) {
+                self.open_view(which, cx);
+                if which == Which::Databases {
+                    let family = cx.theme().font_family.clone();
+                    let measure = measurer(cx, family, 14.);
+                    shot.sample(&mut self.views.dbs, &measure);
+                }
+            }
+            false
+        };
+        if !done {
+            self.views.shot = Some(shot);
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                let _ = weak.update(cx, |this, cx| this.maybe_ready(cx));
+            })
+            .detach();
+        }
+        cx.notify();
+        done
+    }
+
+    fn shot_step(&mut self, shot: &mut Shot, cx: &mut Context<Self>) -> bool {
+        let which = shot.view.as_deref().and_then(Which::from_action);
+        let Some(which @ (Which::Kube | Which::Docker)) = which else {
+            if which.is_none() {
+                self.menu = match shot.popup.take().as_deref() {
+                    Some("health") => Some(super::Menu::Health),
+                    Some("provider") => Some(super::Menu::Provider),
+                    Some("hostmenu") => Some(super::Menu::HostMenu),
+                    _ => self.menu.take(),
+                };
+            }
+            return true;
+        };
+        let pending = self.views.pending > 0;
+        let ready = !pending && matches!(self.views.view(which).screen(), Screen::Table | Screen::Home);
+        if ready && which == Which::Kube && let Some(names) = shot.namespaces.take() {
+            if let Some(ask) = self.views.kube.show_namespaces(Some(names)) {
+                self.view_send(which, ask, cx);
+            }
+            return false;
+        }
+        let (ask, there) = shot.drive(self.views.view_mut(which), pending);
+        if let Some(ask) = ask {
+            self.view_send(which, ask, cx);
+            return false;
+        }
+        if !there {
+            return false;
+        }
+        match shot.popup.take().as_deref() {
+            Some("namespaces") => self.views.popup = Some(Popup::Namespaces),
+            Some(action @ ("delete" | "remove")) => {
+                if let Some(&row) = self.views.view(which).shown().first() {
+                    self.view_act(which, row, action, cx);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
     pub(super) fn close_view(&mut self, cx: &mut Context<Self>) {
         self.views.open = None;
         self.views.popup = None;
@@ -272,7 +354,7 @@ impl Shell {
     }
 
     fn host_label(&self, key: &str) -> String {
-        self.frame.hosts.iter().find(|h| h.key == key).map_or_else(|| key.to_owned(), |h| h.label.clone())
+        self.network.read(|app| app.hosts.view_label(key))
     }
 
     fn view_client(&self, which: Which) -> Option<client_core::connection::Client> {
@@ -288,19 +370,24 @@ impl Shell {
     /// A request sent; its answer given to the model, the view drawn, the next request sent.
     fn view_send(&mut self, which: Which, ask: Ask, cx: &mut Context<Self>) {
         let Some(client) = self.view_client(which) else {
-            let reply = json!({"error": say("kube.no_host", &[])});
+            let reply = json!({"error": say("sidebar.no_connection", &[])});
             self.view_answer(which, &ask, &reply, cx);
             return;
         };
         let request = ask.request.clone();
         let task = self.runtime.spawn(async move { client.ask(request, WAIT).await });
+        self.views.pending += 1;
         cx.spawn(async move |weak, cx| {
             let reply = match task.await {
                 Ok(Ok(reply)) => reply,
                 Ok(Err(error)) => json!({"error": error.to_string()}),
                 Err(error) => json!({"error": error.to_string()}),
             };
-            let _ = weak.update(cx, |this, cx| this.view_answer(which, &ask, &reply, cx));
+            let _ = weak.update(cx, |this, cx| {
+                this.views.pending = this.views.pending.saturating_sub(1);
+                this.view_answer(which, &ask, &reply, cx);
+                this.maybe_ready(cx);
+            });
         })
         .detach();
     }
@@ -526,6 +613,7 @@ impl Shell {
                         Button::new("contexts")
                             .outline()
                             .small()
+                            .dropdown_caret(true)
                             .label(current.clone().unwrap_or_default())
                             .tooltip(v.context_tip())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -564,6 +652,7 @@ impl Shell {
                         Button::new("namespaces")
                             .outline()
                             .small()
+                            .dropdown_caret(true)
                             .label(k.ns_summary())
                             .tooltip(k.ns_tip())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -581,7 +670,7 @@ impl Shell {
                 Button::new("view-refresh")
                     .ghost()
                     .small()
-                    .child(super::view::icon_of("adwaita/view-refresh-symbolic.svg"))
+                    .child(super::view::icon_of("adwaita/view-refresh-symbolic.svg").text_color(theme.foreground))
                     .tooltip(say("common.read_again", &[]))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let ask = this.views.view_mut(which).reload();
@@ -615,10 +704,10 @@ impl Shell {
                     .text_size(px(12.))
                     .font_weight(FontWeight::BOLD)
                     .opacity(0.7)
-                    .children(icon_for(&icon))
+                    .children(icon_for(&icon).map(|i| i.text_color(theme.foreground)))
                     .child(div().flex_1().child(title.clone()))
                     .children(folded.map(|f| {
-                        super::view::icon_of(if f { "adwaita/pan-end-symbolic.svg" } else { "adwaita/pan-down-symbolic.svg" })
+                        super::view::icon_of(if f { "adwaita/pan-end-symbolic.svg" } else { "adwaita/pan-down-symbolic.svg" }).text_color(theme.muted_foreground)
                     }))
                     .when(folded.is_some(), |el| {
                         el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
@@ -639,9 +728,9 @@ impl Shell {
                     .px(px(6.))
                     .rounded_md()
                     .when(nested, |el| el.pl(px(32.)))
-                    .when(selected, |el| el.bg(theme.list_active))
+                    .when(selected, |el| el.bg(theme.foreground.opacity(0.1)))
                     .when(!enabled, |el| el.opacity(0.45))
-                    .children(icon.as_deref().and_then(icon_for))
+                    .children(icon.as_deref().and_then(icon_for).map(|i| i.text_color(theme.foreground)))
                     .child(title)
                     .when_some(tip.filter(|_| !enabled), |el, tip| el.tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)))
                     .when(enabled, |el| {
@@ -660,7 +749,7 @@ impl Shell {
         let main: AnyElement = match screen {
             Screen::Table => self.table_view(which, cx),
             Screen::Home => self.home_view(cx),
-            Screen::Reading => centered(div().text_color(theme.muted_foreground).child(say("common.loading", &[]))),
+            Screen::Reading => centered(gpui_component::spinner::Spinner::new().large()),
             Screen::Removed => centered(div().text_size(px(18.)).child(say("kube.removed", &[]))),
             Screen::Empty(said) => centered(div().text_size(px(18.)).child(said)),
             Screen::Missing(dep) => centered(
@@ -711,14 +800,34 @@ impl Shell {
                         .pt(px(6.))
                         .child(div().flex_1().font_weight(FontWeight::BOLD).overflow_hidden().child(d.title.clone()))
                         .children(yaml.map(|on| {
-                            Button::new("yaml").ghost().small().label("YAML").selected(on).on_click(cx.listener(move |this, _, _, cx| {
-                                let (change, ask) = this.views.docker.set_yaml(!on);
-                                this.view_save(change);
-                                if let Some(ask) = ask {
-                                    this.view_send(which, ask, cx);
-                                }
-                                cx.notify();
-                            }))
+                            // (JSON or YAML, picked: dockerview's format picker)
+                            let open = matches!(self.views.popup, Some(Popup::Format));
+                            let entries: Vec<AnyElement> = ["JSON", "YAML"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(k, label)| {
+                                    entry(("format", k), label, on == (k == 1))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.views.popup = None;
+                                            let (change, ask) = this.views.docker.set_yaml(k == 1);
+                                            this.view_save(change);
+                                            if let Some(ask) = ask {
+                                                this.view_send(which, ask, cx);
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .into_any_element()
+                                })
+                                .collect();
+                            div()
+                                .relative()
+                                .child(Button::new("format").outline().small().dropdown_caret(true).label(if on { "YAML" } else { "JSON" }).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.views.popup = Some(Popup::Format);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .children(open.then(|| self.popup_menu(entries, 120., cx)))
                         }))
                         .child(Button::new("hide").ghost().small().icon(IconName::Close).tooltip(say("kube.hide", &[])).on_click(
                             cx.listener(move |this, _, _, cx| {
@@ -737,7 +846,30 @@ impl Shell {
                         .font_family("monospace")
                         .text_size(px(12.5))
                         .when(d.text.is_none(), |el| el.opacity(0.5))
-                        .children(d.text.unwrap_or_default().lines().map(|l| div().whitespace_nowrap().child(l.to_owned())).collect::<Vec<_>>()),
+                        .children({
+                            // (numbered, keys, strings and true/false/null coloured as the source view has them)
+                            let text = d.text.unwrap_or_default();
+                            let (key, string, dim) = (theme.success, theme.danger, theme.muted_foreground);
+                            text.lines()
+                                .enumerate()
+                                .map(|(n, l)| {
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .whitespace_nowrap()
+                                        .child(div().w(px(26.)).pr(px(10.)).flex_shrink_0().text_right().text_color(dim).child((n + 1).to_string()))
+                                        .children(client_core::resources::inspect_spans(l).into_iter().map(|(tok, piece)| {
+                                            let el = div().child(piece);
+                                            match tok {
+                                                Tok::Key => el.text_color(key).font_weight(FontWeight::BOLD),
+                                                Tok::Str => el.text_color(string),
+                                                Tok::Lit => el.font_weight(FontWeight::BOLD),
+                                                _ => el,
+                                            }
+                                        }))
+                                })
+                                .collect::<Vec<_>>()
+                        }),
                 )
         });
         let dock = (!self.views.dock.is_empty()).then(|| {
@@ -838,7 +970,7 @@ impl Shell {
         self.package.number(baude_theme::Mode::Light, path).unwrap_or(fallback)
     }
 
-    fn token_color(&self, path: &str, dark: bool) -> Option<Hsla> {
+    pub(super) fn token_color(&self, path: &str, dark: bool) -> Option<Hsla> {
         self.package.color(if dark { baude_theme::Mode::Dark } else { baude_theme::Mode::Light }, path).map(hsla)
     }
 
@@ -862,6 +994,31 @@ impl Shell {
             Some(Popup::Filter(i)) => Some(i),
             _ => None,
         };
+        // (a column with no width of its own is as wide as its title or widest cell shown, as a GtkColumnView's)
+        let measure = measurer(cx, theme.font_family.clone(), 13.);
+        let natural: std::collections::HashMap<usize, f32> = cols
+            .iter()
+            .filter(|&&i| width(i).is_none() && !table.columns[i].expands())
+            .map(|&i| {
+                let c = &table.columns[i];
+                let funnel = if table.filterable(i) || table.filtering(i) { 22. } else { 0. };
+                let arrow = if table.sort.is_some_and(|(s, _)| s == i) { 14. } else { 0. };
+                let title = measure(&c.title, true) as f32 + 14. + funnel + arrow;
+                let cells = if c.kind.as_deref() == Some("containers") {
+                    let n = shown.iter().map(|&r| kube::squares(&table.rows[r]).0.len()).max().unwrap_or(1) as f32;
+                    n * (sq + gap)
+                } else {
+                    shown
+                        .iter()
+                        .map(|&r| {
+                            let text: String = table.rows[r].cell(i).chars().take(c.chars()).collect();
+                            measure(&text, false) as f32
+                        })
+                        .fold(0., f32::max)
+                };
+                (i, title.max(cells) + 16.)
+            })
+            .collect();
         let head = div()
             .flex()
             .flex_row()
@@ -895,13 +1052,16 @@ impl Shell {
                                 .into_any_element()
                         })
                         .collect();
+                    // (a funnel shows on the column's hover, or while it filters: ColumnFilters)
+                    let shown = filtering || filter_open == Some(i);
                     div()
                         .relative()
+                        .when(!shown, |d| d.invisible().group_hover(SharedString::from(format!("head-{i}")), |s| s.visible()))
                         .child(
                             Button::new(("funnel", i))
                                 .ghost()
                                 .xsmall()
-                                .child(super::view::icon_of("baude/baude-filter-symbolic.svg").size(px(14.)).when(filtering, |s| s.text_color(theme.primary)))
+                                .child(super::view::icon_of("baude/baude-filter-symbolic.svg").size(px(14.)).text_color(if filtering { theme.primary } else { theme.muted_foreground }))
                                 .tooltip(say("kube.filter_column", &[("column", c.title.as_str().into())]))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
@@ -913,6 +1073,7 @@ impl Shell {
                 });
                 div()
                     .id(("head", i))
+                    .group(SharedString::from(format!("head-{i}")))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -922,7 +1083,7 @@ impl Shell {
                     .map(|el| match width(i) {
                         Some(w) => el.w(px(w)).flex_shrink_0(),
                         None if c.expands() => el.flex_1().min_w(px(80.)),
-                        None => el.w(px(7.5 * c.chars().min(24) as f32 + 24.)).flex_shrink_0(),
+                        None => el.w(px(natural.get(&i).copied().unwrap_or(80.))).flex_shrink_0(),
                     })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -930,11 +1091,13 @@ impl Shell {
                         cx.notify();
                     }))
                     .child(div().overflow_hidden().whitespace_nowrap().child(c.title.clone()))
-                    .children(sorted.map(|r| super::view::icon_of(if r { "adwaita/pan-down-symbolic.svg" } else { "adwaita/go-down-symbolic.svg" }).size(px(10.))))
+                    .children(sorted.map(|r| super::view::icon_of(if r { "adwaita/pan-down-symbolic.svg" } else { "adwaita/go-down-symbolic.svg" }).size(px(10.)).text_color(theme.muted_foreground)))
                     .child(div().flex_1())
                     .children(funnel)
             }))
             .child(div().w(px(64.)).flex_shrink_0());
+        // (the row picked shaded in the accent, as a GtkColumnView's selection)
+        let picked = self.token_color("libadwaita.accent_bg_color", dark).map_or(theme.list_active, |c| c.opacity(0.2));
         let row_open = match self.views.popup {
             Some(Popup::Row(r)) => Some(r),
             _ => None,
@@ -947,7 +1110,7 @@ impl Shell {
                 let cell = div().px(px(8.)).overflow_hidden().whitespace_nowrap().map(|el| match width(i) {
                     Some(w) => el.w(px(w)).flex_shrink_0(),
                     None if c.expands() => el.flex_1().min_w(px(80.)),
-                    None => el.w(px(7.5 * c.chars().min(24) as f32 + 24.)).flex_shrink_0(),
+                    None => el.w(px(natural.get(&i).copied().unwrap_or(80.))).flex_shrink_0(),
                 });
                 if c.kind.as_deref() == Some("containers") {
                     let (looks, _tip) = kube::squares(row);
@@ -970,7 +1133,6 @@ impl Shell {
                         .child(
                             div()
                                 .id(("link", r * 1000 + i))
-                                .text_color(theme.link)
                                 .cursor_pointer()
                                 .hover(|s| s.underline())
                                 .child(text)
@@ -1006,7 +1168,7 @@ impl Shell {
                     .collect();
                 div()
                     .relative()
-                    .child(Button::new(("more", r)).ghost().xsmall().child(super::view::icon_of("adwaita/view-more-symbolic.svg")).tooltip(say("common.more", &[])).on_click(
+                    .child(Button::new(("more", r)).ghost().xsmall().child(super::view::icon_of("adwaita/view-more-symbolic.svg").text_color(theme.foreground)).when(which == Which::Kube, |b| b.tooltip(say("common.delete", &[]))).on_click(
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.views.popup = Some(Popup::Row(r));
@@ -1021,7 +1183,7 @@ impl Shell {
                 .flex_row()
                 .items_center()
                 .py(px(self.token("kube.row-pad", 3.)))
-                .when(selected == Some(r), |el| el.bg(theme.list_active))
+                .when(selected == Some(r), |el| el.bg(picked))
                 .hover(|s| s.bg(theme.list_hover))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1042,7 +1204,7 @@ impl Shell {
                         .gap(px(2.))
                         .pr(px(4.))
                         .when(buttons.logs, |el| {
-                            el.child(Button::new(("logs", r)).ghost().xsmall().child(super::view::icon_of("baude/baude-logs-symbolic.svg")).tooltip(say("kube.logs", &[])).on_click(
+                            el.child(Button::new(("logs", r)).ghost().xsmall().child(super::view::icon_of("baude/baude-logs-symbolic.svg").text_color(theme.foreground)).tooltip(say("kube.logs", &[])).on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.view_act(which, r, "logs", cx)
@@ -1142,7 +1304,17 @@ impl Shell {
     fn shares_view(&self, shares: &Shares, links: bool, which_table: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let n = shares.columns.len();
-        let cell_w = |i: usize| if i == 0 { 220. } else { 110. };
+        // (each column as wide as its title or widest value, and a gap: KubeShares' grid)
+        let head = measurer(cx, theme.font_family.clone(), 12.5);
+        let body = measurer(cx, theme.font_family.clone(), 14.);
+        let widths: Vec<f32> = (0..n)
+            .map(|i| {
+                let title = head(&shares.columns[i].title, true) + if shares.sort.is_some_and(|(s, _)| s == i) { 12. } else { 0. };
+                let cells = shares.rows.iter().filter_map(|r| r.cells.get(i)).map(|t| body(t, false)).fold(0., f64::max);
+                title.max(cells) as f32 + if i == 0 { 40. } else { 28. }
+            })
+            .collect();
+        let cell_w = |i: usize| widths.get(i).copied().unwrap_or(110.);
         div()
             .mt(px(18.))
             .flex()
@@ -1163,7 +1335,7 @@ impl Shell {
                     .cursor_pointer()
                     .child(c.title.clone())
                     .children(sort.filter(|(s, _)| *s == i).map(|(_, most)| {
-                        super::view::icon_of(if most { "adwaita/pan-down-symbolic.svg" } else { "adwaita/go-down-symbolic.svg" }).size(px(10.))
+                        super::view::icon_of(if most { "adwaita/pan-down-symbolic.svg" } else { "adwaita/go-down-symbolic.svg" }).size(px(10.)).text_color(theme.muted_foreground)
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let next = kubehome::sort_by(sort, i, &kind);
@@ -1183,7 +1355,6 @@ impl Shell {
                         el.child(
                             div()
                                 .id(("share-link", which_table * 1000 + r))
-                                .text_color(theme.link)
                                 .cursor_pointer()
                                 .hover(|s| s.underline())
                                 .child(text.clone())
@@ -1302,7 +1473,7 @@ impl Shell {
             bar = bar.child(
                 div()
                     .relative()
-                    .child(Button::new(("picker", k)).outline().small().label(picked[k].clone().unwrap_or_default()).tooltip(tips[k].clone()).on_click(
+                    .child(Button::new(("picker", k)).outline().small().dropdown_caret(true).label(picked[k].clone().unwrap_or_default()).tooltip(tips[k].clone()).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.views.popup = Some(Popup::Picker(k));
                             cx.notify();
@@ -1330,7 +1501,7 @@ impl Shell {
             ("adwaita/zoom-in-symbolic.svg", say("databases.zoom_in_tip", &[]), 1),
             ("adwaita/zoom-fit-best-symbolic.svg", say("databases.fit_tip", &[]), 0),
         ] {
-            bar = bar.child(Button::new(("zoom", (step + 1) as usize)).ghost().small().child(super::view::icon_of(icon)).tooltip(tip).on_click(cx.listener(
+            bar = bar.child(Button::new(("zoom", (step + 1) as usize)).ghost().small().child(super::view::icon_of(icon).text_color(theme.foreground)).tooltip(tip).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.views.dbs.diagram.zoom(step);
                     cx.notify();

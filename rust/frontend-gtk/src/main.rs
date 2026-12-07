@@ -7,6 +7,8 @@ mod chat;
 #[cfg(feature = "gtk")]
 mod databases;
 #[cfg(feature = "gtk")]
+mod fade;
+#[cfg(feature = "gtk")]
 mod resources;
 #[cfg(feature = "gtk")]
 mod sidebar;

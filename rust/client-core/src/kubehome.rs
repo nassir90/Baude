@@ -63,8 +63,10 @@ pub struct Spark {
 
 impl Spark {
     /// Nothing is drawn with fewer than two samples.
+    /// Nothing is drawn with fewer than two samples of either line (KubeSpark._lines).
     pub fn drawn(&self) -> bool {
-        !self.used.is_empty() || !self.requested.is_empty()
+        let points = |runs: &Vec<Vec<(f64, f64)>>| runs.iter().map(Vec::len).sum::<usize>();
+        points(&self.used) >= 2 || points(&self.requested) >= 2
     }
 
     /// The sample nearest x (0..1 across), unless that's in a gap; its tooltip (spark_values).

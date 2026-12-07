@@ -421,10 +421,14 @@ impl Table {
                     .collect()
             })
             .unwrap_or_default();
+        // (sorted by its name, A first, as a page is first shown: ResourceView.show_table's sort_by_column)
+        let sort = (!columns.is_empty())
+            .then(|| (columns.iter().position(|c| c.kind.as_deref() == Some("name")).unwrap_or(0), false));
         Self {
             columns,
             kind: kind.to_owned(),
             hidden,
+            sort,
             ..Self::default()
         }
     }
@@ -698,7 +702,7 @@ mod tests {
                    [("Pending", true), ("Running", false)]);
         let again = Table::new("pods", t.columns.clone(), &change, "kube_hidden");
         assert_eq!(again.hidden, t.hidden);
-        t.sort_by(0);
+        assert_eq!(t.sort, Some((0, false))); // (by name, A first, from the start)
         t.sort_by(0);
         t.pick(1, None, true, &Map::new(), "kube_hidden");
         assert_eq!(t.shown(|_| true), vec![2, 1, 0]);
@@ -710,5 +714,100 @@ mod tests {
         assert!(!filterable("", &["3", "3"], &[None, None], false));
         assert!(filterable("", &["tcp", "tcp", "udp"], &[None, None, None], false));
         assert!(!filterable("", &["tcp", "tcp"], &[Some(&json!(1)), None], false));
+    }
+}
+
+/// What a piece of an object's inspect (JSON or YAML) is, for colouring it as the Python app's source view does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tok {
+    Key,
+    Str,
+    Num,
+    /// true, false, null.
+    Lit,
+    Plain,
+}
+
+/// A line of an inspect split into its pieces: a key (a JSON string before ':', or a YAML key), strings, numbers and
+/// true/false/null; the rest plain.
+pub fn inspect_spans(line: &str) -> Vec<(Tok, String)> {
+    let mut out: Vec<(Tok, String)> = Vec::new();
+    let push = |out: &mut Vec<(Tok, String)>, tok: Tok, text: &str| match out.last_mut() {
+        Some((t, s)) if *t == tok => s.push_str(text),
+        _ if !text.is_empty() => out.push((tok, text.to_owned())),
+        _ => {}
+    };
+    let trimmed = line.trim_start();
+    let yaml_key = !trimmed.starts_with('"')
+        && !trimmed.starts_with('{')
+        && !trimmed.starts_with('[')
+        && trimmed.trim_start_matches("- ").split_once(": ").or_else(|| trimmed.trim_start_matches("- ").strip_suffix(':').map(|k| (k, "")))
+            .is_some_and(|(k, _)| !k.is_empty() && !k.contains(' ') && !k.contains('"'));
+    let mut rest = line;
+    if yaml_key {
+        let lead = line.len() - trimmed.len() + if trimmed.starts_with("- ") { 2 } else { 0 };
+        let colon = line[lead..].find(':').map_or(line.len(), |c| lead + c);
+        push(&mut out, Tok::Plain, &line[..lead]);
+        push(&mut out, Tok::Key, &line[lead..colon]);
+        rest = &line[colon..];
+    }
+    let chars: Vec<(usize, char)> = rest.char_indices().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let (at, c) = chars[i];
+        if c == '"' || (yaml_key && c == '\'') {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].1 != c {
+                j += if chars[j].1 == '\\' { 2 } else { 1 };
+            }
+            let end = chars.get(j + 1).map_or(rest.len(), |&(e, _)| e);
+            let after = rest[end..].trim_start();
+            push(&mut out, if !yaml_key && after.starts_with(':') { Tok::Key } else { Tok::Str }, &rest[at..end]);
+            i = j + 1;
+        } else if c.is_ascii_digit() || (c == '-' && chars.get(i + 1).is_some_and(|&(_, d)| d.is_ascii_digit())) {
+            let mut j = i + 1;
+            while j < chars.len() && (chars[j].1.is_ascii_alphanumeric() || matches!(chars[j].1, '.' | '-' | '+')) {
+                j += 1;
+            }
+            let end = chars.get(j).map_or(rest.len(), |&(e, _)| e);
+            let word = &rest[at..end];
+            push(&mut out, if word.parse::<f64>().is_ok() { Tok::Num } else { Tok::Plain }, word);
+            i = j;
+        } else if c.is_ascii_alphabetic() {
+            let mut j = i + 1;
+            while j < chars.len() && (chars[j].1.is_ascii_alphanumeric() || chars[j].1 == '_') {
+                j += 1;
+            }
+            let end = chars.get(j).map_or(rest.len(), |&(e, _)| e);
+            let word = &rest[at..end];
+            push(&mut out, if matches!(word, "true" | "false" | "null") { Tok::Lit } else { Tok::Plain }, word);
+            i = j;
+        } else {
+            let end = chars.get(i + 1).map_or(rest.len(), |&(e, _)| e);
+            push(&mut out, Tok::Plain, &rest[at..end]);
+            i += 1;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod inspect_tests {
+    use super::*;
+
+    #[test]
+    fn json_and_yaml_lines_split() {
+        use Tok::*;
+        assert_eq!(
+            inspect_spans(r#"    "Running": true, "ExitCode": 0,"#),
+            vec![(Plain, "    ".into()), (Key, r#""Running""#.into()), (Plain, ": ".into()), (Lit, "true".into()),
+                 (Plain, ", ".into()), (Key, r#""ExitCode""#.into()), (Plain, ": ".into()), (Num, "0".into()), (Plain, ",".into())]
+        );
+        assert_eq!(inspect_spans(r#"  "PORT=80","#), vec![(Plain, "  ".into()), (Str, r#""PORT=80""#.into()), (Plain, ",".into())]);
+        assert_eq!(
+            inspect_spans("  restartCount: 7"),
+            vec![(Plain, "  ".into()), (Key, "restartCount".into()), (Plain, ": ".into()), (Num, "7".into())]
+        );
+        assert_eq!(inspect_spans("- name: api"), vec![(Plain, "- ".into()), (Key, "name".into()), (Plain, ": api".into())]);
     }
 }

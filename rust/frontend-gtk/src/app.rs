@@ -19,6 +19,7 @@ use client_core::{
     hosts::{AddHost, HostAction, deactivated_note},
     providers,
     history::{ChatBlock, ChatHistory},
+    shots::Shot,
     models::{ModelChoice, ModelChoices},
     network::{Network, NetworkOptions},
     state::{HostItem, SettingsFile, ViewState},
@@ -88,6 +89,12 @@ impl Launch {
     }
 }
 
+/// What's done once the window's settled: drawn to a PNG and closed, or a ready file written (the screen's grabbed).
+enum Capture {
+    Png(PathBuf),
+    Ready(PathBuf),
+}
+
 pub fn run() -> ExitCode {
     let launch = match Launch::parse() {
         Ok(launch) => Rc::new(launch),
@@ -125,7 +132,10 @@ pub fn run() -> ExitCode {
                 }
                 shell.window.present();
                 if let Some(path) = launch.snapshot.clone() {
-                    shell.capture(app, path, launch.scroll, Rc::clone(&result));
+                    shell.capture(app, Capture::Png(path), launch.scroll, Rc::clone(&result));
+                } else if let Some(path) = std::env::var_os("BAUDE_READY_FILE").filter(|p| !p.is_empty()) {
+                    // (screenshots grabbing the screen, popovers and all: told once it's settled, as the GPUI one)
+                    shell.capture(app, Capture::Ready(path.into()), launch.scroll, Rc::clone(&result));
                 }
             }
             Err(error) => {
@@ -210,6 +220,9 @@ pub struct Shell {
     health: gtk::MenuButton,
     /// The notices shown lately, for the health light's Recent (widgets.TOAST_LOG).
     notices: RefCell<health::Notices>,
+    /// This machine's Claude Code chats on disk (disk::list), read again every few seconds: the sidebar lists those
+    /// its host doesn't (the terminal's, Claude Desktop's).
+    pub disk: RefCell<Rc<Vec<Session>>>,
     controls: Controls,
     pub sidebar: Sidebar,
     pub main_stack: gtk::Stack,
@@ -459,6 +472,7 @@ impl Shell {
             title,
             health,
             notices: RefCell::default(),
+            disk: RefCell::new(Rc::new(client_core::disk::list())),
             controls,
             sidebar,
             main_stack,
@@ -602,6 +616,20 @@ impl Shell {
             while settings.changed().await.is_ok() {
                 let Some(shell) = weak.upgrade() else { break };
                 shell.refresh_width();
+            }
+        });
+        // (this machine's chats on disk, read again off the GTK thread every few seconds; the sidebar redrawn on a change)
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            loop {
+                glib::timeout_future(Duration::from_secs(5)).await;
+                let Ok(found) = gio::spawn_blocking(client_core::disk::list).await else { continue };
+                let Some(shell) = weak.upgrade() else { break };
+                let key = |list: &[Session]| list.iter().map(|c| (c.id.clone(), c.title.clone(), c.said.clone())).collect::<Vec<_>>();
+                if key(&found) != key(&shell.disk.borrow()) {
+                    *shell.disk.borrow_mut() = Rc::new(found);
+                    shell.refresh();
+                }
             }
         });
         #[cfg(feature = "hotpatch")]
@@ -1749,11 +1777,39 @@ impl Shell {
         });
     }
 
+    /// A screenshot's scene begun: its view opened (the Databases view drawn from its sample).
+    fn shot_open(self: &Rc<Self>, shot: &mut Shot) {
+        let Some(view) = shot.view.clone() else { return };
+        self.open_view(&view);
+        if view == "dbschema" {
+            self.databases.shot_sample(shot);
+        }
+    }
+
+    /// A screenshot's scene driven a step: true once it's all there, its popup shown.
+    fn shot_step(self: &Rc<Self>, shot: &mut Shot) -> bool {
+        match shot.view.as_deref() {
+            Some("kube") => return self.kube.shot_step(shot),
+            Some("docker") => return self.docker.shot_step(shot),
+            _ => {}
+        }
+        match shot.popup.take().as_deref() {
+            Some("health") => self.health.popup(),
+            Some("provider") => self.controls.provider.popup(),
+            Some("hostmenu") => {
+                let anchor = self.sidebar.new_host_widget();
+                self.host_menu(&anchor, f64::from(anchor.width()) / 2., f64::from(anchor.height()) / 2.);
+            }
+            _ => {}
+        }
+        true
+    }
+
     /// The window drawn to a PNG once it has settled (what's asked for listed and drawn), then closed: the scenes'.
     fn capture(
         self: &Rc<Self>,
         app: &adw::Application,
-        path: PathBuf,
+        capture: Capture,
         scroll: Option<f64>,
         result: Rc<Cell<ExitCode>>,
     ) {
@@ -1763,6 +1819,8 @@ impl Shell {
         let mut quiet_since = None::<std::time::Instant>;
         let mut last = 0u64;
         let mut scrolled = false;
+        let mut shot = Shot::from_env();
+        let mut shot_opened = false;
         glib::timeout_add_local(Duration::from_millis(100), move || {
             let Some(shell) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -1779,6 +1837,20 @@ impl Shell {
             {
                 return glib::ControlFlow::Continue;
             }
+            // a scene (BAUDE_SHOT_*): its view opened and driven till it's all there, then a moment to draw
+            if let Some(s) = shot.as_mut() {
+                if !shot_opened {
+                    shot_opened = true;
+                    shell.shot_open(s);
+                    return glib::ControlFlow::Continue;
+                }
+                if start.elapsed() < Duration::from_secs(45) && !shell.shot_step(s) {
+                    return glib::ControlFlow::Continue;
+                }
+                shot = None;
+                quiet_since = Some(std::time::Instant::now());
+                return glib::ControlFlow::Continue;
+            }
             if let Some(fraction) = scroll.filter(|_| !scrolled) {
                 let adjustment = shell.chat.scroller.vadjustment();
                 adjustment.set_value((adjustment.upper() - adjustment.page_size()) * fraction);
@@ -1786,6 +1858,13 @@ impl Shell {
                 quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
                 return glib::ControlFlow::Continue;
             }
+            let path = match &capture {
+                Capture::Png(path) => path,
+                Capture::Ready(ready) => {
+                    let _ = std::fs::write(ready, b"ready\n");
+                    return glib::ControlFlow::Break;
+                }
+            };
             let window = &shell.window;
             let shot = gtk::Snapshot::new();
             gtk::WidgetPaintable::new(Some(window)).snapshot(

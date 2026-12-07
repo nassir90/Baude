@@ -38,6 +38,7 @@ mod presents;
 mod scene;
 mod skin;
 mod view;
+mod fade;
 mod views;
 
 /// The side panel's pages, in the Python app's order.
@@ -712,7 +713,7 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|chat| chat.draft == Some(true));
         let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
-        if (shown || empty_ready) && !self.frame.groups.is_empty() && scene_in {
+        if (shown || empty_ready) && !self.frame.groups.is_empty() && scene_in && self.shot_tick(cx) {
             self.ready_file = None;
             cx.spawn(async move |_, cx| {
                 cx.background_executor()

@@ -941,6 +941,8 @@ impl Shell {
             .pb(px(12.))
             .gap(px(if dressed { 8. } else { 0. }));
         let folder_ink = skin.header_ink().filter(|_| dressed);
+        let words = desktop::query_words(&self.view.sidebar_query);
+        let found = self.token_color("found.match", theme.mode.is_dark());
         for group in &self.frame.groups {
             let folded = self.view.folded_groups.contains(&group.key);
             let key = group.key.clone();
@@ -1003,7 +1005,12 @@ impl Shell {
                     .id(SharedString::from(format!("{}:{}", chat.host, chat.id)))
                     .gap(px(8.))
                     .pl(indent)
-                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    // (a title too long for the row fades out where it's cut; what's searched for shaded: B-42, P780)
+                    .child(div().flex_1().min_w_0().child(super::fade::fade_text(
+                        title.to_string(),
+                        desktop::find_spans(&title, &words),
+                        found,
+                    )))
                     .children(dot.map(|color| div().size(px(8.)).rounded_full().bg(color)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {

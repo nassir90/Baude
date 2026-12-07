@@ -96,6 +96,44 @@ fn unseen(chat: &Session) -> bool {
     ended.is_some() && ended != value(&chat.seen)
 }
 
+/// Where what was typed is in text (any case), as lookup.find_spans: [(start, end)] in characters, in order and merged.
+pub fn find_spans(text: &str, words: &[String]) -> Vec<(usize, usize)> {
+    let low: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+    if low.len() != text.chars().count() {
+        return Vec::new(); // (a letter whose lower case is longer: no marks rather than wrong ones)
+    }
+    let mut spans = Vec::new();
+    for word in words {
+        let w: Vec<char> = word.chars().flat_map(char::to_lowercase).collect();
+        if w.is_empty() || w.len() > low.len() {
+            continue;
+        }
+        let mut i = 0;
+        while i + w.len() <= low.len() {
+            if low[i..i + w.len()] == w[..] {
+                spans.push((i, i + w.len()));
+                i += w.len();
+            } else {
+                i += 1;
+            }
+        }
+    }
+    spans.sort();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in spans {
+        match merged.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    merged
+}
+
+/// The sidebar search's words (what find_spans marks).
+pub fn query_words(query: &str) -> Vec<String> {
+    query.split_whitespace().map(str::to_lowercase).collect()
+}
+
 /// When a chat was last used: the last thing said in it, else its transcript's time.
 pub fn last_used(chat: &Session) -> f64 {
     [&chat.said, &chat.updated, &chat.created]
@@ -173,11 +211,7 @@ pub fn sidebar_groups(
     here: Option<&HostItem>,
     disk: &[Session],
 ) -> Vec<SidebarGroup> {
-    let words: Vec<String> = view
-        .sidebar_query
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .collect();
+    let words = query_words(&view.sidebar_query);
     let mut groups: Vec<SidebarGroup> = Vec::new();
     let mut archived: Vec<SidebarRow> = Vec::new();
     let mut bots: Vec<Vec<SidebarRow>> = Vec::new();
@@ -384,6 +418,13 @@ pub fn pick_filter(picks: &mut BTreeSet<String>, key: &str, additive: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spans_merge_any_case() {
+        assert_eq!(find_spans("Fix the Login login", &query_words("log in")), vec![(8, 13), (14, 19)]);
+        assert_eq!(find_spans("abcabc", &query_words("bca abc")), vec![(0, 6)]);
+        assert!(find_spans("x", &[]).is_empty());
+    }
 
     #[test]
     fn folders_are_named_as_the_python_sidebar_names_them() {

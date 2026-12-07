@@ -807,6 +807,15 @@ pub enum HostAction {
 }
 
 impl HostBook {
+    /// A host as the views' bars name it (kubehost.Host's name): this machine's "local", another by its name.
+    pub fn view_label(&self, key: &str) -> String {
+        match self.remotes.get(key) {
+            Some(remote) if remote.is_local() => say("senders.local", &[]),
+            Some(remote) => remote.label().unwrap_or(&remote.key).to_owned(),
+            None => key.to_owned(),
+        }
+    }
+
     /// The host picker's right-click menu for the host picked (its key): Deactivate, or Activate for one that's
     /// deactivated, on another machine's; then Add Host…, always. Each with its label.
     pub fn host_menu(&self, picked: Option<&str>) -> Vec<Vec<(HostAction, String)>> {

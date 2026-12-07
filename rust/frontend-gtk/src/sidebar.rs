@@ -19,6 +19,7 @@ use libadwaita::{self as adw, prelude::*};
 
 use crate::{
     app::{Shell, clicked},
+    fade::FadeLabel,
     widgets::px,
 };
 
@@ -244,6 +245,11 @@ impl Sidebar {
         }
     }
 
+    /// New session's host picker (the host menu's anchor in screenshots' scenes).
+    pub fn new_host_widget(&self) -> gtk::Widget {
+        self.new_host.clone().upcast()
+    }
+
     pub fn new_host(&self) -> Option<String> {
         self.new_hosts
             .borrow()
@@ -412,9 +418,10 @@ impl Sidebar {
         let view = shell.view.borrow();
         let folded = self.folded.borrow().clone();
         let searching = !view.sidebar_query.trim().is_empty();
+        let disk = Rc::clone(&shell.disk.borrow());
         let rows: Vec<Built> = shell.network.read(|app| {
             let mut built = Vec::new();
-            for group in desktop::sidebar_groups(app, &view, here.as_ref(), &[]) {
+            for group in desktop::sidebar_groups(app, &view, here.as_ref(), &disk) {
                 let shut = folded.contains(&group.key) && !searching;
                 if !group.bots {
                     built.push(Built::Header {
@@ -444,8 +451,9 @@ impl Sidebar {
             built
         });
         let selected = view.selected_chat.clone();
+        let marks: Marks = (desktop::query_words(&view.sidebar_query), shell.token_color("found.match"));
         drop(view);
-        if !shell_changed(shell, "sidebar", (&rows, &selected)) {
+        if !shell_changed(shell, "sidebar", (&rows, &selected, &marks.0)) {
             return;
         }
         let adjustment = self.scroller.vadjustment();
@@ -526,9 +534,9 @@ impl Sidebar {
                     tooltip,
                 } => {
                     let row = if bot {
-                        bot_row(&title, dot)
+                        bot_row(&title, dot, &marks)
                     } else {
-                        chat_row(&title, depth, dot, dead)
+                        chat_row(&title, depth, dot, dead, &marks)
                     };
                     if !tooltip.is_empty() {
                         row.set_tooltip_text(Some(&format!("{title}\n{tooltip}")));
@@ -673,21 +681,20 @@ fn status_dot(dot: Dot) -> gtk::Image {
     image
 }
 
+/// The sidebar search's words, and the find highlight they're shaded with.
+type Marks = (Vec<String>, Option<gtk::gdk::RGBA>);
+
 /// Title ··· [dot], one line; a chat another started, nested under it (SessionSidebar.session_row).
-fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool) -> gtk::ListBoxRow {
+fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool, marks: &Marks) -> gtk::ListBoxRow {
     let line = gtk::Box::builder()
         .spacing(px("rows.gap"))
         .margin_start(px("rows.start") + depth as i32 * 18)
         .margin_end(px("rows.end"))
         .build();
-    let label = gtk::Label::builder()
-        .label(title)
-        .xalign(0.0)
-        .hexpand(true)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .build();
+    // (a title too long for the row fades out where it's cut; what's searched for shaded: B-42, P780)
+    let label = FadeLabel::new(title, &desktop::find_spans(title, &marks.0), marks.1);
     if depth > 0 {
-        label.add_css_class("fork-title");
+        label.label().add_css_class("fork-title");
     }
     line.append(&label);
     if dead {
@@ -708,7 +715,7 @@ fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool) -> gtk::ListBoxRow 
 }
 
 /// A Bot: twice a chat's height, its picture (its initials till it has one) and its name (SessionSidebar.bot_row).
-fn bot_row(name: &str, dot: Dot) -> gtk::ListBoxRow {
+fn bot_row(name: &str, dot: Dot, marks: &Marks) -> gtk::ListBoxRow {
     let line = gtk::Box::builder()
         .spacing(px("gap.avatar-gap"))
         .margin_start(px("rows.bot-start"))
@@ -730,16 +737,10 @@ fn bot_row(name: &str, dot: Dot) -> gtk::ListBoxRow {
         .build();
     frame.add_overlay(&shade);
     line.append(&frame);
-    line.append(
-        &gtk::Label::builder()
-            .label(name)
-            .xalign(0.0)
-            .hexpand(true)
-            .valign(gtk::Align::Center)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .css_classes(["bot-name"])
-            .build(),
-    );
+    let title = FadeLabel::new(name, &desktop::find_spans(name, &marks.0), marks.1);
+    title.set_valign(gtk::Align::Center);
+    title.label().add_css_class("bot-name");
+    line.append(&title);
     line.append(&status_dot(dot));
     gtk::ListBoxRow::builder()
         .child(&line)

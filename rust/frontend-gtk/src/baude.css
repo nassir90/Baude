@@ -364,7 +364,7 @@ columnview.kube-table { background: none; }
 columnview.kube-table > header { background: @baude_raised;
                                  box-shadow: inset 0 -1px @baude_rule; }
 columnview.kube-table > listview > row > cell { padding-top: {kube.row-pad}; padding-bottom: {kube.row-pad}; }
-.kube-row-btn, .kube-row-btn > button { padding: 0 4px; min-height: 0; min-width: 0; }
+.kube-row-btn, .kube-row-btn button { padding: 0 4px; min-height: 0; min-width: 0; }
 /* a column's filter (kubeview.ColumnFilters): at its heading's right end, seen while the heading's hovered, kept (in
    the accent) while it filters or its checks are open */
 .kube-col-filter > button { padding: 0 2px; min-height: 0; min-width: 0; margin: -2px 0; }
@@ -425,3 +425,8 @@ headerbar .title.baude-title { padding-left: 0; padding-right: 0; font-weight: i
 .composer-box.side-question-ask { background-color: alpha(currentColor, 0.1); }
 .side-question-ask textview, .side-question-ask textview > text, .side-question-ask .composer-head {
   background-color: transparent; }
+
+/* the inspect's line numbers (the source view's gutter), a line each beside the text's */
+.inspect-lines { padding: 0; }
+/* popover menus' items in the body's weight, as a PopoverMenu's are */
+popover.menu button.flat { font-weight: normal; }

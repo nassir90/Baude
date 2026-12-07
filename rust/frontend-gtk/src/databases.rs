@@ -9,6 +9,7 @@ use std::{
 };
 
 use client_core::{
+    shots::Shot,
     copy::say,
     databases::{Databases, Measures, type_text},
     resources::Ask,
@@ -451,11 +452,19 @@ impl DatabasesPage {
             }
             *self.model.borrow_mut() = Databases::new(measures());
         }
-        self.host_label.set_text(&host.as_deref().map(|h| shell.host_name(h)).unwrap_or_default());
+        self.host_label.set_text(&host.as_deref().map(|h| shell.network.read(|app| app.hosts.view_label(h))).unwrap_or_default());
         *self.host.borrow_mut() = host;
         let ask = self.model.borrow_mut().look();
         self.draw();
         self.send(ask);
+    }
+
+    /// A screenshot's scene: the diagram drawn from its sample file (client_core::shots), not the host's answers.
+    pub fn shot_sample(self: &Rc<Self>, shot: &Shot) -> bool {
+        let measure = self.measurer();
+        let drawn = shot.sample(&mut self.model.borrow_mut(), &measure);
+        self.draw();
+        drawn
     }
 
     fn load_rows(self: &Rc<Self>, card: usize) {
@@ -470,7 +479,7 @@ impl DatabasesPage {
         let client = self.shell().zip(self.host.borrow().clone()).and_then(|(s, h)| s.network.client(&h));
         let Some(client) = client else {
             let measure = self.measurer();
-            self.model.borrow_mut().answer(&ask, &json!({"error": say("kube.no_host", &[])}), &measure);
+            self.model.borrow_mut().answer(&ask, &json!({"error": say("sidebar.no_connection", &[])}), &measure);
             self.draw();
             return;
         };

@@ -10,6 +10,7 @@ use std::{
 
 use client_core::{
     copy::say,
+    shots::Shot,
     docker::Docker,
     kube::{self, Kube},
     kubehome::{self, Card, HomeState, Shares},
@@ -69,6 +70,8 @@ pub struct ResourcePage {
     host: RefCell<Option<String>>,
     started: Cell<bool>,
     syncing: Cell<bool>,
+    /// Requests sent and not answered yet (a screenshot's scene waits for them).
+    pending: Cell<usize>,
     watching: Cell<u64>,
     /// Bumped as the host changes: what was followed on the one before is let go.
     host_gen: Cell<u64>,
@@ -89,7 +92,10 @@ pub struct ResourcePage {
     details: gtk::Box,
     details_title: gtk::Label,
     details_text: gtk::TextView,
-    yaml: Option<gtk::ToggleButton>,
+    /// The inspect's line numbers, beside it (the source view's gutter).
+    details_lines: gtk::Label,
+    /// Docker's inspect as JSON or YAML (dockerview's format picker).
+    yaml: Option<gtk::DropDown>,
     dock: gtk::Notebook,
     fault: Fault,
     missing: adw::StatusPage,
@@ -129,8 +135,12 @@ impl ResourcePage {
         let namespaces = is_kube.then(|| {
             let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["navigation-sidebar"]).build();
             let face = gtk::Label::new(Some(&say("kube.all_namespaces", &[])));
+            // (its picked namespaces and a ▾, as a DropDown beside it has)
+            let inner = gtk::Box::builder().spacing(6).build();
+            inner.append(&face);
+            inner.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
             let button = gtk::MenuButton::builder()
-                .child(&face)
+                .child(&inner)
                 .popover(&gtk::Popover::builder().child(&scrolled_list(&list)).build())
                 .tooltip_text(say("kube.namespaces_tip", &[]))
                 .build();
@@ -166,7 +176,7 @@ impl ResourcePage {
         view.add_css_class("kube-table");
         let stack = gtk::Stack::builder().vexpand(true).hexpand(true).build();
         stack.add_named(&gtk::ScrolledWindow::builder().child(&view).vexpand(true).hexpand(true).build(), Some("table"));
-        let fault = fault_page();
+        let fault = fault_page(if is_kube { "kube.kubectl_output" } else { "docker.output" });
         stack.add_named(&fault.root, Some("error"));
         let missing = adw::StatusPage::builder().icon_name("dialog-information-symbolic").build();
         stack.add_named(&missing, Some("missing"));
@@ -187,14 +197,26 @@ impl ResourcePage {
         table_box.append(&stack);
         table_box.append(&status);
         let details_text = gtk::TextView::builder().editable(false).monospace(true).wrap_mode(gtk::WrapMode::None).build();
-        margins(&details_text, 10, 6);
+        margins(&details_text, 6, 6);
+        details_text.set_margin_start(8);
+        let details_lines = gtk::Label::builder().xalign(1.).yalign(0.).css_classes(["monospace", "dim-label", "inspect-lines"]).build();
+        details_lines.set_margin_start(8);
+        details_lines.set_margin_top(6);
+        let table = details_text.buffer().tag_table();
+        for (name, bold) in [("key", true), ("str", false), ("lit", true)] {
+            let tag = gtk::TextTag::new(Some(name));
+            if bold {
+                tag.set_weight(700);
+            }
+            table.add(&tag);
+        }
         let head = gtk::Box::builder().spacing(6).margin_start(10).margin_end(6).margin_top(6).build();
         let details_title = gtk::Label::builder().xalign(0.).hexpand(true).ellipsize(pango::EllipsizeMode::Middle).css_classes(["heading"]).build();
         head.append(&details_title);
         let yaml = (!is_kube).then(|| {
-            let toggle = gtk::ToggleButton::builder().label("YAML").css_classes(["flat"]).build();
-            head.append(&toggle);
-            toggle
+            let picker = gtk::DropDown::builder().model(&gtk::StringList::new(&["JSON", "YAML"])).build();
+            head.append(&picker);
+            picker
         });
         let hide = icon_button("window-close-symbolic", &say("kube.hide", &[]));
         head.append(&hide);
@@ -202,7 +224,11 @@ impl ResourcePage {
         details.set_visible(false);
         details.set_width_request(360);
         details.append(&head);
-        details.append(&gtk::ScrolledWindow::builder().child(&details_text).vexpand(true).build());
+        let gutter = gtk::Box::builder().build();
+        gutter.append(&details_lines);
+        details_text.set_hexpand(true);
+        gutter.append(&details_text);
+        details.append(&gtk::ScrolledWindow::builder().child(&gutter).vexpand(true).build());
         let right = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
             .start_child(&table_box)
@@ -240,6 +266,7 @@ impl ResourcePage {
             host: RefCell::default(),
             started: Cell::new(false),
             syncing: Cell::new(false),
+            pending: Cell::new(0),
             watching: Cell::new(0),
             host_gen: Cell::new(0),
             host_label,
@@ -259,6 +286,7 @@ impl ResourcePage {
             details,
             details_title,
             details_text,
+            details_lines,
             yaml,
             dock,
             fault,
@@ -365,13 +393,13 @@ impl ResourcePage {
         });
         if let Some(yaml) = &self.yaml {
             let weak = Rc::downgrade(self);
-            yaml.connect_toggled(move |t| {
+            yaml.connect_selected_notify(move |t| {
                 let Some(page) = weak.upgrade() else { return };
                 if page.syncing.get() {
                     return;
                 }
                 let (change, ask) = match &mut *page.model.borrow_mut() {
-                    Model::Docker(d) => d.set_yaml(t.is_active()),
+                    Model::Docker(d) => d.set_yaml(t.selected() == 1),
                     Model::Kube(_) => return,
                 };
                 page.save(change);
@@ -446,9 +474,9 @@ impl ResourcePage {
             self.host_gen.set(self.host_gen.get() + 1);
             *self.laid.borrow_mut() = Default::default();
         }
-        self.host_label.set_text(&host.as_deref().map(|h| shell.host_name(h)).unwrap_or_default());
+        self.host_label.set_text(&host.as_deref().map(|h| shell.network.read(|app| app.hosts.view_label(h))).unwrap_or_default());
         *self.host.borrow_mut() = host.clone();
-        let ask = self.model.borrow_mut().view_mut().read_contexts(&shell.host_name(host.as_deref().unwrap_or_default()));
+        let ask = self.model.borrow_mut().view_mut().read_contexts(&shell.network.read(|app| app.hosts.view_label(host.as_deref().unwrap_or_default())));
         self.draw();
         self.send(ask);
         if matches!(&*self.model.borrow(), Model::Kube(_)) {
@@ -486,7 +514,7 @@ impl ResourcePage {
     /// A request sent; its answer given to the model, the view drawn, and the next request sent.
     fn send(self: &Rc<Self>, ask: Ask) {
         let Some(client) = self.client() else {
-            let reply = json!({"error": say("kube.no_host", &[])});
+            let reply = json!({"error": say("sidebar.no_connection", &[])});
             let settings = self.settings();
             self.model.borrow_mut().view_mut().answer(&ask, &reply, &settings);
             self.draw();
@@ -495,6 +523,7 @@ impl ResourcePage {
         let request = ask.request.clone();
         let task = tokio::spawn(async move { client.ask(request, WAIT).await });
         let weak = Rc::downgrade(self);
+        self.pending.set(self.pending.get() + 1);
         glib::spawn_future_local(async move {
             let reply = match task.await {
                 Ok(Ok(reply)) => reply,
@@ -502,6 +531,7 @@ impl ResourcePage {
                 Err(error) => json!({"error": error.to_string()}),
             };
             let Some(page) = weak.upgrade() else { return };
+            page.pending.set(page.pending.get().saturating_sub(1));
             let settings = page.settings();
             let next = page.model.borrow_mut().view_mut().answer(&ask, &reply, &settings);
             if ask.step == Step::List {
@@ -721,7 +751,9 @@ impl ResourcePage {
                     if let Some(icon) = icon {
                         line.append(&gtk::Image::from_icon_name(icon));
                     }
-                    line.append(&label(title));
+                    let l = label(title);
+                    l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    line.append(&l);
                     if *nested {
                         line.set_margin_start(26);
                     }
@@ -759,6 +791,21 @@ impl ResourcePage {
             for i in 0..view.table().columns.len() {
                 if let Some(c) = columns.item(i as u32).and_downcast::<gtk::ColumnViewColumn>() {
                     c.set_visible(view.column_shown(i));
+                }
+            }
+            // (the header's arrow as the model's sorted, however it was sorted)
+            if let Some(sorter) = self.view.sorter().and_downcast::<gtk::ColumnViewSorter>() {
+                let want = view.table().sort.and_then(|(c, most)| {
+                    Some((columns.item(c as u32).and_downcast::<gtk::ColumnViewColumn>()?, most))
+                });
+                let has = sorter.primary_sort_column().map(|c| (c, sorter.primary_sort_order() == gtk::SortType::Descending));
+                if want != has {
+                    let syncing = self.syncing.replace(true);
+                    match want {
+                        Some((c, most)) => self.view.sort_by_column(Some(&c), if most { gtk::SortType::Descending } else { gtk::SortType::Ascending }),
+                        None => self.view.sort_by_column(None::<&gtk::ColumnViewColumn>, gtk::SortType::Ascending),
+                    }
+                    self.syncing.set(syncing);
                 }
             }
         }
@@ -990,11 +1037,55 @@ impl ResourcePage {
                 .icon_name("view-more-symbolic")
                 .popover(&popover)
                 .css_classes(["flat"])
-                .tooltip_text(say("common.more", &[]))
                 .build();
+            if matches!(&*self.model.borrow(), Model::Kube(_)) {
+                menu.set_tooltip_text(Some(&say("common.delete", &[]))); // (kubeview's: Docker's ⋮ has none)
+            }
             row_box.append(&menu);
         }
         cell.append(&row_box);
+    }
+
+    /// A screenshot's scene driven a step (client_core::shots): true once it's all there, its popup shown.
+    pub fn shot_step(self: &Rc<Self>, shot: &mut Shot) -> bool {
+        let ready = self.pending.get() == 0
+            && matches!(self.model.borrow().view().screen(), client_core::resources::Screen::Table | client_core::resources::Screen::Home);
+        if ready && let Some(names) = shot.namespaces.take() {
+            let ask = match &mut *self.model.borrow_mut() {
+                Model::Kube(k) => k.show_namespaces(Some(names)),
+                Model::Docker(_) => None,
+            };
+            self.draw();
+            if let Some(ask) = ask {
+                self.send(ask);
+            }
+            return false;
+        }
+        let (ask, there) = shot.drive(self.model.borrow_mut().view_mut(), self.pending.get() > 0);
+        if let Some(ask) = ask {
+            self.draw();
+            self.send(ask);
+            return false;
+        }
+        if !there {
+            return false;
+        }
+        self.draw();
+        match shot.popup.take().as_deref() {
+            Some("namespaces") => {
+                if let Some((button, ..)) = &self.namespaces {
+                    button.popup();
+                }
+            }
+            Some(action @ ("delete" | "remove")) => {
+                let first = self.model.borrow().view().shown().first().copied();
+                if let Some(row) = first {
+                    self.act(row, action);
+                }
+            }
+            _ => {}
+        }
+        true
     }
 
     fn act(self: &Rc<Self>, row: usize, action: &str) {
@@ -1144,12 +1235,38 @@ impl ResourcePage {
         self.details.set_visible(true);
         self.details_title.set_text(&d.title);
         let text = d.text.as_deref().unwrap_or_default();
-        if self.details_text.buffer().text(&self.details_text.buffer().start_iter(), &self.details_text.buffer().end_iter(), false) != text {
-            self.details_text.buffer().set_text(text);
+        let buffer = self.details_text.buffer();
+        if buffer.text(&buffer.start_iter(), &buffer.end_iter(), false) != text {
+            // (keys, strings and true/false/null coloured as the source view has them: client_core's inspect_spans)
+            let table = buffer.tag_table();
+            if let Some(shell) = self.shell() {
+                for (name, token) in [("key", "libadwaita.success_color"), ("str", "libadwaita.error_color")] {
+                    if let (Some(tag), Some(c)) = (table.lookup(name), shell.token_color(token)) {
+                        tag.set_foreground_rgba(Some(&c));
+                    }
+                }
+            }
+            buffer.set_text("");
+            let n = text.lines().count();
+            for (i, line) in text.lines().enumerate() {
+                for (tok, piece) in client_core::resources::inspect_spans(line) {
+                    let mut end = buffer.end_iter();
+                    match tok {
+                        client_core::resources::Tok::Key => buffer.insert_with_tags_by_name(&mut end, &piece, &["key"]),
+                        client_core::resources::Tok::Str => buffer.insert_with_tags_by_name(&mut end, &piece, &["str"]),
+                        client_core::resources::Tok::Lit => buffer.insert_with_tags_by_name(&mut end, &piece, &["lit"]),
+                        _ => buffer.insert(&mut end, &piece),
+                    }
+                }
+                if i + 1 < n {
+                    buffer.insert(&mut buffer.end_iter(), "\n");
+                }
+            }
+            self.details_lines.set_text(&(1..=n).map(|i| i.to_string()).collect::<Vec<_>>().join("\n"));
         }
         self.details_text.set_opacity(if d.text.is_some() { 1. } else { 0.5 });
         if let (Some(t), Model::Docker(docker)) = (&self.yaml, &*model) {
-            t.set_active(docker.yaml);
+            t.set_selected(u32::from(docker.yaml));
         }
     }
 
@@ -1353,7 +1470,7 @@ fn scrolled_list(list: &gtk::ListBox) -> gtk::ScrolledWindow {
 }
 
 /// What's shown when the page can't be read (build_error): what went wrong, the fix to copy, Try Again, all it said.
-fn fault_page() -> Fault {
+fn fault_page(output: &str) -> Fault {
     let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).valign(gtk::Align::Center).halign(gtk::Align::Center).build();
     root.add_css_class("kube-error");
     margins(&root, 24, 24);
@@ -1372,45 +1489,62 @@ fn fault_page() -> Fault {
     fix_row.append(&copy);
     root.append(&fix_row);
     let said = gtk::Label::builder().selectable(true).wrap(true).xalign(0.).css_classes(["mono"]).build();
-    let said_box = gtk::Expander::builder().label(say("kube.what_it_said", &[])).child(&said).build();
+    let said_box = gtk::Expander::builder().label(say(output, &[])).child(&said).build();
     root.append(&said_box);
     Fault { root, title, why, fix_row, fix, said, said_box }
 }
 
 /// A measure's bar (KubeBar): filled to allocatable in its colour, any part past it orange, a tick at allocatable.
+#[allow(deprecated)] // (StyleContext::lookup_color: the theme's named colours, as the CSS's @accent_bg_color)
 fn kube_bar(bar: &kubehome::Bar) -> gtk::Widget {
-    let track = gtk::Overlay::builder().hexpand(true).valign(gtk::Align::Center).build();
-    let base = gtk::Box::builder().css_classes(["kube-bar"]).hexpand(true).build();
-    track.set_child(Some(&base));
-    let fill = gtk::Box::builder().css_classes(["kube-fill", bar.tone]).halign(gtk::Align::Start).build();
-    let over = gtk::Box::builder().css_classes(["kube-fill", "kube-over"]).halign(gtk::Align::Start).build();
-    let tick = gtk::Box::builder().css_classes(["kube-tick"]).halign(gtk::Align::Start).width_request(2).build();
-    if bar.over > 0. {
-        fill.add_css_class("kube-joined");
-    }
-    for part in [&fill, &over, &tick] {
-        track.add_overlay(part);
-    }
-    fill.set_visible(bar.fill > 0.);
-    over.set_visible(bar.over > 0.);
-    tick.set_visible(bar.tick.is_some());
-    let (f, o, t) = (bar.fill, bar.over, bar.tick.unwrap_or(0.));
-    track.connect_get_child_position(move |track, child| {
-        let (w, h) = (track.width() as f64, track.height().max(10) as f64);
-        let rect = |x: f64, y: f64, width: f64, height: f64| {
-            Some(gdk::Rectangle::new(x.round() as i32, y as i32, width.round().max(1.) as i32, height as i32))
+    let area = gtk::DrawingArea::builder().hexpand(true).valign(gtk::Align::Center).content_height(16).build();
+    let (fill, over, tick, tone) = (bar.fill, bar.over, bar.tick, bar.tone);
+    area.set_draw_func(move |area, cr, w, h| {
+        let (w, h) = (w as f64, h as f64);
+        let (bh, y) = (10., ((h - 10.) / 2.).round());
+        let fg = area.color();
+        let named = |name: &str| area.style_context().lookup_color(name);
+        let paint = |c: gdk::RGBA, alpha: f32| cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, (c.alpha() * alpha) as f64);
+        paint(fg, 0.1);
+        rounded(cr, 0., y, w, bh, 5.);
+        let _ = cr.fill();
+        let colour = match tone {
+            "kube-requested" => named("accent_bg_color").map(|c| (c, 1.)),
+            "kube-used" => named("success_color").map(|c| (c, 1.)),
+            _ => Some((fg, 0.45)),
         };
-        if child == fill.upcast_ref::<gtk::Widget>() {
-            rect(0., 0., f * w, h)
-        } else if child == over.upcast_ref::<gtk::Widget>() {
-            rect(f * w, 0., o * w, h)
-        } else if child == tick.upcast_ref::<gtk::Widget>() {
-            rect(t * w - 1., -3., 2., h + 6.)
-        } else {
-            None
+        if fill > 0. && let Some((c, alpha)) = colour {
+            paint(c, alpha);
+            let fw = (fill * w).max(1.);
+            if over > 0. {
+                cr.save().ok();
+                cr.rectangle(0., y, fw, bh);
+                cr.clip();
+                rounded(cr, 0., y, fw + 5., bh, 5.);
+                let _ = cr.fill();
+                cr.restore().ok();
+            } else {
+                rounded(cr, 0., y, fw, bh, 5.0f64.min(fw / 2.));
+                let _ = cr.fill();
+            }
+        }
+        if over > 0. && let Some(c) = named("warning_color") {
+            paint(c, 1.);
+            let (x, ow) = (fill * w, (over * w).max(1.));
+            cr.save().ok();
+            cr.rectangle(x, y, ow, bh);
+            cr.clip();
+            rounded(cr, x - 5., y, ow + 5., bh, 5.);
+            let _ = cr.fill();
+            cr.restore().ok();
+        }
+        if let Some(t) = tick {
+            paint(fg, 0.8);
+            cr.rectangle((t * w - 1.).round(), y - 3., 2., bh + 6.);
+            let _ = cr.fill();
         }
     });
-    track.upcast()
+    area.upcast()
 }
 
 /// A rounded rectangle's path.

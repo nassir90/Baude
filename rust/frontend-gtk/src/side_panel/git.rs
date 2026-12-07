@@ -1170,8 +1170,10 @@ impl Inner {
                 _ => Vec::new(),
             };
             let waiting = !asks.is_empty();
+            trace(&format!("did {what} asks={} shown={:?}", asks.len(), self.view.borrow().shown));
             self.send(asks);
             self.draw();
+            trace("drawn");
             if waiting {
                 return;
             }

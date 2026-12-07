@@ -29,18 +29,6 @@ fn data_home() -> PathBuf {
         .unwrap_or_else(|| home().join(".local/share"))
 }
 
-/// Record's own data folder (notes.data_dir): RECORD_DATA, else the platform's.
-fn record_data() -> PathBuf {
-    if let Some(d) = std::env::var_os("RECORD_DATA") {
-        return d.into();
-    }
-    if cfg!(target_os = "macos") {
-        home().join("Library/Application Support/Record")
-    } else {
-        data_home().join("record")
-    }
-}
-
 /// What Record's opened on: nothing in particular, a chat's file, or a host's notebook (a Bot's docs: bot:<id>).
 #[derive(Clone, Copy, Debug)]
 pub enum Open<'a> {
@@ -80,7 +68,7 @@ impl Open<'_> {
 #[cfg(unix)]
 pub fn hand_over(what: Open) -> Option<u32> {
     let mut stream =
-        std::os::unix::net::UnixStream::connect(record_data().join("record.sock")).ok()?;
+        std::os::unix::net::UnixStream::connect(crate::record::listen::socket_path()).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let request = what.request();
     stream.write_all(format!("{request}\n").as_bytes()).ok()?;

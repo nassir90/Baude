@@ -18,7 +18,13 @@ pub struct GlowTokens {
 
 impl Default for GlowTokens {
     fn default() -> Self {
-        Self { fade_in: 0.35, fade_out: 0.8, hold: 0.5, reach: 40.0, strength: 0.72 }
+        Self {
+            fade_in: 0.35,
+            fade_out: 0.8,
+            hold: 0.5,
+            reach: 40.0,
+            strength: 0.72,
+        }
     }
 }
 
@@ -32,7 +38,12 @@ pub struct Glow {
 
 impl Glow {
     pub fn new(tokens: GlowTokens) -> Self {
-        Self { tokens, level: 0.0, until: None, last: None }
+        Self {
+            tokens,
+            level: 0.0,
+            until: None,
+            last: None,
+        }
     }
 
     /// Glowing for hold seconds more at least (each request holds it on again).
@@ -53,7 +64,9 @@ impl Glow {
     /// A frame on: its level moved toward on or off. False once it's off and settled (no more ticks needed).
     pub fn tick(&mut self) -> bool {
         let now = Instant::now();
-        let dt = self.last.map_or(0.0, |l| now.duration_since(l).as_secs_f64());
+        let dt = self
+            .last
+            .map_or(0.0, |l| now.duration_since(l).as_secs_f64());
         self.last = Some(now);
         let want = if self.glowing() { 1.0 } else { 0.0 };
         self.level = if want > self.level {
@@ -71,16 +84,33 @@ impl Glow {
 
 /// The glow's strength d points in from an edge: strong at it, nothing by reach in.
 pub fn glow_at(tokens: &GlowTokens, d: f64) -> f64 {
-    if d < tokens.reach { tokens.strength * (1.0 - d / tokens.reach).powf(2.4) } else { 0.0 }
+    if d < tokens.reach {
+        tokens.strength * (1.0 - d / tokens.reach).powf(2.4)
+    } else {
+        0.0
+    }
 }
 
 /// The glow for a page w × h pixels (scale pixels a point), RGBA premultiplied, row by row: each pixel as strong as
 /// its two nearest edges make it together, so its corners are as soft as its sides.
-pub fn glow_frame(tokens: &GlowTokens, w: usize, h: usize, rgb: (f64, f64, f64), scale: f64) -> Vec<u8> {
+pub fn glow_frame(
+    tokens: &GlowTokens,
+    w: usize,
+    h: usize,
+    rgb: (f64, f64, f64),
+    scale: f64,
+) -> Vec<u8> {
     let reach = ((tokens.reach * scale) as usize).min(w / 2).min(h / 2);
-    let edge: Vec<f64> = (0..reach).map(|i| glow_at(tokens, i as f64 / scale)).collect();
+    let edge: Vec<f64> = (0..reach)
+        .map(|i| glow_at(tokens, i as f64 / scale))
+        .collect();
     let pixel = |a: f64| -> [u8; 4] {
-        [(rgb.0 * 255.0 * a).round() as u8, (rgb.1 * 255.0 * a).round() as u8, (rgb.2 * 255.0 * a).round() as u8, (255.0 * a).round() as u8]
+        [
+            (rgb.0 * 255.0 * a).round() as u8,
+            (rgb.1 * 255.0 * a).round() as u8,
+            (rgb.2 * 255.0 * a).round() as u8,
+            (255.0 * a).round() as u8,
+        ]
     };
     let mut out = vec![0u8; w * h * 4];
     for y in 0..h {

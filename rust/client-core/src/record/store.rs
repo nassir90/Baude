@@ -31,7 +31,10 @@ pub struct Notebook {
 impl Notebook {
     pub fn new(name: &str) -> Self {
         let mut rest = Map::new();
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64();
         rest.insert("created".into(), json!(now));
         rest.insert("messages".into(), json!([]));
         Self {
@@ -46,16 +49,40 @@ impl Notebook {
 
     fn from_value(v: &Value) -> Option<Self> {
         let mut rest = v.as_object()?.clone();
-        let id = rest.remove("id").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-        let name = rest.remove("name").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-        let fresh = rest.remove("fresh").is_some_and(|v| v.as_bool() == Some(true));
-        let host = rest.remove("host").and_then(|v| v.as_str().map(String::from));
+        let id = rest
+            .remove("id")
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default();
+        let name = rest
+            .remove("name")
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default();
+        let fresh = rest
+            .remove("fresh")
+            .is_some_and(|v| v.as_bool() == Some(true));
+        let host = rest
+            .remove("host")
+            .and_then(|v| v.as_str().map(String::from));
         let pages = match rest.remove("pages") {
-            Some(Value::Object(p)) => p.into_iter().map(|(k, v)| (k, v.as_str().unwrap_or_default().to_string())).collect(),
+            Some(Value::Object(p)) => p
+                .into_iter()
+                .map(|(k, v)| (k, v.as_str().unwrap_or_default().to_string()))
+                .collect(),
             // (a glossary from before the diary: its terms, as Home's list)
-            _ => [(HOME.to_string(), glossary_page(rest.remove("glossary").as_ref()))].into(),
+            _ => [(
+                HOME.to_string(),
+                glossary_page(rest.remove("glossary").as_ref()),
+            )]
+            .into(),
         };
-        Some(Self { id, name, pages, fresh, host, rest })
+        Some(Self {
+            id,
+            name,
+            pages,
+            fresh,
+            host,
+            rest,
+        })
     }
 
     fn to_value(&self) -> Value {
@@ -75,14 +102,22 @@ impl Notebook {
     /// Its name as shown: Untitled when blank.
     pub fn full_name(&self) -> String {
         let name = base_name(&self.name);
-        if name.is_empty() { "Untitled".into() } else { name }
+        if name.is_empty() {
+            "Untitled".into()
+        } else {
+            name
+        }
     }
 
     /// Made with New and nothing done with it since: not named, nothing written or asked.
     pub fn is_blank(&self) -> bool {
         self.fresh
             && self.pages.values().all(|t| t.trim().is_empty())
-            && self.rest.get("messages").and_then(Value::as_array).is_none_or(|m| m.is_empty())
+            && self
+                .rest
+                .get("messages")
+                .and_then(Value::as_array)
+                .is_none_or(|m| m.is_empty())
     }
 
     pub fn page_names(&self) -> Vec<String> {
@@ -99,7 +134,11 @@ impl Notebook {
     }
 
     /// A page renamed (with its sub-pages) and every link to it following: the names moved ({old: new}), or why not.
-    pub fn rename_page(&mut self, old: &str, new: &str) -> Result<BTreeMap<String, String>, String> {
+    pub fn rename_page(
+        &mut self,
+        old: &str,
+        new: &str,
+    ) -> Result<BTreeMap<String, String>, String> {
         let new = new.trim().replace('/', ":");
         let new = new.trim_matches(':').to_string();
         if old == HOME {
@@ -115,7 +154,10 @@ impl Notebook {
             .filter(|n| *n == old || n.starts_with(&prefix))
             .map(|n| (n.clone(), format!("{new}{}", &n[old.len()..])))
             .collect();
-        if let Some(clash) = moved.values().find(|n| self.pages.contains_key(*n) && !moved.contains_key(*n)) {
+        if let Some(clash) = moved
+            .values()
+            .find(|n| self.pages.contains_key(*n) && !moved.contains_key(*n))
+        {
             return Err(format!("There's a page called “{clash}” already"));
         }
         self.pages = pages::relinked_pages(&self.pages, &moved);
@@ -152,13 +194,27 @@ pub fn glossary_page(entries: Option<&Value>) -> String {
         .into_iter()
         .flatten()
         .map(|g| {
-            let s = |k: &str| g.get(k).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+            let s = |k: &str| {
+                g.get(k)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
+            };
             (s("term"), s("meaning"))
         })
         .filter(|(t, _)| !t.is_empty())
         .collect();
-    let known: Vec<String> = entries.iter().filter(|(_, m)| !m.is_empty()).map(|(t, m)| format!("- **{t}**: {m}")).collect();
-    let vague: Vec<String> = entries.iter().filter(|(_, m)| m.is_empty()).map(|(t, _)| format!("- {t}")).collect();
+    let known: Vec<String> = entries
+        .iter()
+        .filter(|(_, m)| !m.is_empty())
+        .map(|(t, m)| format!("- **{t}**: {m}"))
+        .collect();
+    let vague: Vec<String> = entries
+        .iter()
+        .filter(|(_, m)| m.is_empty())
+        .map(|(t, _)| format!("- {t}"))
+        .collect();
     let mut text = known.join("\n");
     if !vague.is_empty() {
         if !text.is_empty() {
@@ -179,9 +235,18 @@ pub struct OpenChat {
 
 impl OpenChat {
     fn from_value(v: &Value) -> Option<Self> {
-        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+        let s = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
         let path = s("path");
-        (!path.is_empty()).then(|| Self { path, title: s("title"), cwd: s("cwd") })
+        (!path.is_empty()).then(|| Self {
+            path,
+            title: s("title"),
+            cwd: s("cwd"),
+        })
     }
     fn to_value(&self) -> Value {
         json!({"path": self.path, "title": self.title, "cwd": self.cwd})
@@ -224,15 +289,26 @@ impl Store {
     }
 
     pub fn at(path: PathBuf) -> Self {
-        let saved: Option<Map<String, Value>> =
-            fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).and_then(|v: Value| v.as_object().cloned());
+        let saved: Option<Map<String, Value>> = fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .and_then(|v: Value| v.as_object().cloned());
         let new = saved.is_none();
         let mut rest = saved.unwrap_or_default();
         let take = |rest: &mut Map<String, Value>, k: &str| rest.remove(k).unwrap_or(Value::Null);
-        let notebooks: Vec<Notebook> = take(&mut rest, "records").as_array().into_iter().flatten().filter_map(Notebook::from_value).collect();
+        let notebooks: Vec<Notebook> = take(&mut rest, "records")
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Notebook::from_value)
+            .collect();
         let reading = OpenChat::from_value(&take(&mut rest, "reading"));
-        let mut chats: Vec<OpenChat> =
-            take(&mut rest, "chats").as_array().into_iter().flatten().filter_map(OpenChat::from_value).collect();
+        let mut chats: Vec<OpenChat> = take(&mut rest, "chats")
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(OpenChat::from_value)
+            .collect();
         let mut reading = reading;
         // (notebooks from when each had a chat: the first one's the chat read, a tab of its own; a notebook has none)
         let mut notebooks: Vec<Notebook> = notebooks;
@@ -248,12 +324,28 @@ impl Store {
         {
             chats.push(r.clone());
         }
-        let markup = take(&mut rest, "markup").as_str().filter(|m| MARKUP_MODES.iter().any(|(k, _)| k == m)).unwrap_or("line").into();
-        let books_tab = take(&mut rest, "books_tab").as_str().filter(|t| *t == "bots").unwrap_or("notebooks").into();
-        let flag = |rest: &mut Map<String, Value>, k: &str| take(rest, k).as_bool().unwrap_or(false);
+        let markup = take(&mut rest, "markup")
+            .as_str()
+            .filter(|m| MARKUP_MODES.iter().any(|(k, _)| k == m))
+            .unwrap_or("line")
+            .into();
+        let books_tab = take(&mut rest, "books_tab")
+            .as_str()
+            .filter(|t| *t == "bots")
+            .unwrap_or("notebooks")
+            .into();
+        let flag =
+            |rest: &mut Map<String, Value>, k: &str| take(rest, k).as_bool().unwrap_or(false);
         Self {
-            full_width: if new { true } else { flag(&mut rest, "full_width") },
-            zoom: take(&mut rest, "zoom").as_f64().filter(|z| *z > 0.0).unwrap_or(1.0),
+            full_width: if new {
+                true
+            } else {
+                flag(&mut rest, "full_width")
+            },
+            zoom: take(&mut rest, "zoom")
+                .as_f64()
+                .filter(|z| *z > 0.0)
+                .unwrap_or(1.0),
             pages_folded: flag(&mut rest, "pages_folded"),
             books_folded: flag(&mut rest, "books_folded"),
             books_width: take(&mut rest, "books_width").as_f64(),
@@ -302,12 +394,23 @@ impl Store {
 
     fn to_value(&self) -> Value {
         let mut out = self.rest.clone();
-        out.insert("records".into(), Value::Array(self.notebooks.iter().map(Notebook::to_value).collect()));
+        out.insert(
+            "records".into(),
+            Value::Array(self.notebooks.iter().map(Notebook::to_value).collect()),
+        );
         out.insert("notes".into(), json!("markdown"));
         out.insert("full_width".into(), json!(self.full_width));
         out.insert("zoom".into(), json!(self.zoom));
-        out.insert("reading".into(), self.reading.as_ref().map_or(Value::Null, OpenChat::to_value));
-        out.insert("chats".into(), Value::Array(self.chats.iter().map(OpenChat::to_value).collect()));
+        out.insert(
+            "reading".into(),
+            self.reading
+                .as_ref()
+                .map_or(Value::Null, OpenChat::to_value),
+        );
+        out.insert(
+            "chats".into(),
+            Value::Array(self.chats.iter().map(OpenChat::to_value).collect()),
+        );
         out.insert("pages_folded".into(), json!(self.pages_folded));
         out.insert("books_folded".into(), json!(self.books_folded));
         out.insert("books_tab".into(), json!(self.books_tab));
@@ -321,6 +424,18 @@ impl Store {
 
     /// Written now, whole, in place of the file (the file as it was kept in backups/ first: backup); each page's file
     /// written too (mirror_pages).
+    /// Another host's changes to these notebooks taken in (baude_notesync's apply: a page changed both here and
+    /// there keeps both) and saved: whether they were.
+    pub fn take_changes(&mut self, changes: &Value) -> bool {
+        let Some(list) = changes.as_array() else {
+            return false;
+        };
+        let mut books: Vec<Value> = self.notebooks.iter().map(Notebook::to_value).collect();
+        baude_notesync::apply(&mut books, list);
+        self.notebooks = books.iter().filter_map(Notebook::from_value).collect();
+        self.save().is_ok()
+    }
+
     pub fn save(&mut self) -> std::io::Result<()> {
         self.backup(false);
         let text = serde_json::to_vec_pretty(&self.to_value())?;
@@ -348,7 +463,9 @@ impl Store {
         kept.sort();
         if !force
             && let Some(last) = kept.last()
-            && let Ok(age) = fs::metadata(folder.join(last)).and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_default())
+            && let Ok(age) = fs::metadata(folder.join(last))
+                .and_then(|m| m.modified())
+                .map(|t| t.elapsed().unwrap_or_default())
             && age < Duration::from_secs(BACKUP_EVERY_S)
         {
             return;
@@ -365,7 +482,8 @@ impl Store {
     /// Where a page's file is (written as the page is now), if it could be.
     pub fn page_file(&mut self, notebook: &str, page: &str) -> Option<PathBuf> {
         let _ = self.save();
-        let rel = pages::page_paths(&self.notebooks).remove(&(notebook.to_string(), page.to_string()))?;
+        let rel =
+            pages::page_paths(&self.notebooks).remove(&(notebook.to_string(), page.to_string()))?;
         let path = data_dir().join("pages").join(rel);
         let text = self.find(notebook)?.pages.get(page)?;
         (self.mirrored.get(&path) == Some(text)).then_some(path)
@@ -381,7 +499,12 @@ impl Store {
                 wanted.insert(root.join(rel), text.clone());
             }
         }
-        let gone: Vec<PathBuf> = self.mirrored.keys().filter(|p| !wanted.contains_key(*p)).cloned().collect();
+        let gone: Vec<PathBuf> = self
+            .mirrored
+            .keys()
+            .filter(|p| !wanted.contains_key(*p))
+            .cloned()
+            .collect();
         for path in &gone {
             match fs::remove_file(path) {
                 Ok(()) => {}
@@ -457,7 +580,10 @@ mod tests {
         fs::write(dir.path().join("old.json"), r#"{"records": [{"id": "a", "name": "S", "chat": {"path": "/c.jsonl", "title": "J", "cwd": "/r"},
             "glossary": [{"term": "function", "meaning": "a recipe"}, {"term": "JSON", "meaning": ""}]}]}"#).unwrap();
         let old = Store::at(dir.path().join("old.json"));
-        assert_eq!(old.notebooks[0].pages[HOME], "- **function**: a recipe\n\n## To learn\n- JSON");
+        assert_eq!(
+            old.notebooks[0].pages[HOME],
+            "- **function**: a recipe\n\n## To learn\n- JSON"
+        );
         assert_eq!(old.chats[0].path, "/c.jsonl");
         assert!(dir.path().join("backups").read_dir().unwrap().count() == 1);
     }

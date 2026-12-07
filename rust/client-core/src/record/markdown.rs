@@ -109,7 +109,14 @@ pub const MARKER_GAP: u32 = 6;
 /// A heading's space (above, below) at an 11px text: scaled with the text.
 pub const HEADING_SPACE: [(u32, u32); 6] = [(20, 6), (18, 6), (16, 4), (14, 4), (12, 4), (12, 4)];
 /// A heading's (weight, scale).
-pub const HEADING_LOOK: [(u16, f64); 6] = [(800, 1.4), (700, 1.22), (600, 1.1), (500, 1.0), (500, 0.9), (500, 0.85)];
+pub const HEADING_LOOK: [(u16, f64); 6] = [
+    (800, 1.4),
+    (700, 1.22),
+    (600, 1.1),
+    (500, 1.0),
+    (500, 0.9),
+    (500, 0.85),
+];
 /// The deeper headings grey: this much of the text's colour.
 pub fn heading_ink(level: u8) -> f64 {
     match level {
@@ -126,17 +133,35 @@ static INLINE: LazyLock<Vec<(Regex, Look, usize)>> = LazyLock::new(|| {
     // (Rust's regex has no look-around: the edges are checked by hand, inline_ok)
     vec![
         (Regex::new(r"`([^`\n]+)`").unwrap(), Look::Verbatim, 1),
-        (Regex::new(r"\*\*(\S(?:.*?\S)?)\*\*").unwrap(), Look::Bold, 2),
+        (
+            Regex::new(r"\*\*(\S(?:.*?\S)?)\*\*").unwrap(),
+            Look::Bold,
+            2,
+        ),
         (Regex::new(r"__(\S(?:.*?\S)?)__").unwrap(), Look::Bold, 2),
-        (Regex::new(r"\*([^\s*](?:.*?[^\s*])?)\*").unwrap(), Look::Italic, 1),
-        (Regex::new(r"_([^\s_](?:.*?[^\s_])?)_").unwrap(), Look::Italic, 1),
+        (
+            Regex::new(r"\*([^\s*](?:.*?[^\s*])?)\*").unwrap(),
+            Look::Italic,
+            1,
+        ),
+        (
+            Regex::new(r"_([^\s_](?:.*?[^\s_])?)_").unwrap(),
+            Look::Italic,
+            1,
+        ),
         (Regex::new(r"~~(\S(?:.*?\S)?)~~").unwrap(), Look::Strike, 2),
-        (Regex::new(r"==(\S(?:.*?\S)?)==").unwrap(), Look::Highlight, 2),
+        (
+            Regex::new(r"==(\S(?:.*?\S)?)==").unwrap(),
+            Look::Highlight,
+            2,
+        ),
     ]
 });
-static REF_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@(?:\{([^}\n]+)\}|([\w][\w.\-/]*[\w]|[\w]))").unwrap());
+static REF_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"@(?:\{([^}\n]+)\}|([\w][\w.\-/]*[\w]|[\w]))").unwrap());
 static QUOTE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:>\s?)+").unwrap());
-static RULE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(-{3,}|\*{3,}|_{3,})\s*$").unwrap());
+static RULE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*(-{3,}|\*{3,}|_{3,})\s*$").unwrap());
 static HEAD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(#{1,6})(\s+)").unwrap());
 
 /// The edges Python's look-arounds ask of an inline span: _x_ and __x__ not inside a word, *x* not next to a word
@@ -148,7 +173,9 @@ fn inline_ok(line: &str, look: Look, side: usize, from: usize, to: usize) -> boo
     let marker = line[from..].chars().next().unwrap_or(' ');
     match (look, side, marker) {
         (Look::Bold, 2, '_') => !wordy(before) && !wordy(after),
-        (Look::Italic, 1, '*') => !wordy(before) && before != Some('*') && !wordy(after) && after != Some('*'),
+        (Look::Italic, 1, '*') => {
+            !wordy(before) && before != Some('*') && !wordy(after) && after != Some('*')
+        }
         (Look::Italic, 1, '_') => !wordy(before) && !wordy(after),
         _ => true,
     }
@@ -164,7 +191,9 @@ pub fn fence_spans(lines: &[&str]) -> Vec<(usize, usize, bool)> {
         let len = t.chars().take_while(|x| *x == c).count();
         let is_fence = (c == '`' || c == '~') && len >= 3;
         match open {
-            Some((first, mark, need)) if is_fence && c == mark && len >= need && t[len..].trim().is_empty() => {
+            Some((first, mark, need))
+                if is_fence && c == mark && len >= need && t[len..].trim().is_empty() =>
+            {
                 out.push((first, n, true));
                 open = None;
             }
@@ -180,7 +209,13 @@ pub fn fence_spans(lines: &[&str]) -> Vec<(usize, usize, bool)> {
 
 /// A page drawn: caret_lines, the lines the caret and selection are on (first, last); has_words(page name), whether
 /// the page a [[link]] goes to has anything on it; target(link), the page it goes to.
-pub fn draw(text: &str, caret_lines: (usize, usize), markup: Markup, metrics: &Metrics<'_>, has_words: &dyn Fn(&str) -> bool) -> Drawing {
+pub fn draw(
+    text: &str,
+    caret_lines: (usize, usize),
+    markup: Markup,
+    metrics: &Metrics<'_>,
+    has_words: &dyn Fn(&str) -> bool,
+) -> Drawing {
     let mut d = Drawing::default();
     // (byte offsets → characters, as both frontends' texts count them)
     let chars: Vec<usize> = {
@@ -197,7 +232,9 @@ pub fn draw(text: &str, caret_lines: (usize, usize), markup: Markup, metrics: &M
     };
     let c = |b: usize| chars[b];
     let mut taken: Vec<(usize, usize)> = Vec::new();
-    let free = |taken: &Vec<(usize, usize)>, a: usize, b: usize| taken.iter().all(|(x, y)| b <= *x || a >= *y);
+    let free = |taken: &Vec<(usize, usize)>, a: usize, b: usize| {
+        taken.iter().all(|(x, y)| b <= *x || a >= *y)
+    };
     macro_rules! look {
         ($a:expr, $b:expr, $l:expr) => {{
             let (a, b) = ($a, $b);
@@ -208,7 +245,10 @@ pub fn draw(text: &str, caret_lines: (usize, usize), markup: Markup, metrics: &M
     }
     for m in LINK_RE.captures_iter(text) {
         let whole = m.get(0).unwrap();
-        let name = m.get(2).filter(|l| !l.as_str().trim().is_empty()).unwrap_or(m.get(1).unwrap());
+        let name = m
+            .get(2)
+            .filter(|l| !l.as_str().trim().is_empty())
+            .unwrap_or(m.get(1).unwrap());
         look!(whole.start(), name.start(), Look::Hidden);
         look!(name.end(), whole.end(), Look::Hidden);
         taken.push((whole.start(), whole.end()));
@@ -217,11 +257,21 @@ pub fn draw(text: &str, caret_lines: (usize, usize), markup: Markup, metrics: &M
             look!(name.start(), name.end(), Look::Ref);
             continue;
         }
-        look!(name.start(), name.end(), if has_words(target) { Look::Link } else { Look::NewLink });
+        look!(
+            name.start(),
+            name.end(),
+            if has_words(target) {
+                Look::Link
+            } else {
+                Look::NewLink
+            }
+        );
     }
     for m in REF_RE.find_iter(text) {
         let before = text[..m.start()].chars().next_back();
-        if before.is_some_and(|b| b.is_alphanumeric() || b == '@') || !free(&taken, m.start(), m.end()) {
+        if before.is_some_and(|b| b.is_alphanumeric() || b == '@')
+            || !free(&taken, m.start(), m.end())
+        {
             continue;
         }
         look!(m.start(), m.end(), Look::Ref);
@@ -231,7 +281,11 @@ pub fn draw(text: &str, caret_lines: (usize, usize), markup: Markup, metrics: &M
     let spans = fence_spans(&lines);
     d.blocks = spans.iter().map(|(a, b, _)| (*a, *b)).collect();
     let in_block = |n: usize| spans.iter().any(|(a, b, _)| (*a..=*b).contains(&n));
-    let is_fence = |n: usize| spans.iter().any(|(a, b, closed)| *a == n || (*closed && *b == n));
+    let is_fence = |n: usize| {
+        spans
+            .iter()
+            .any(|(a, b, closed)| *a == n || (*closed && *b == n))
+    };
     let (mut pos, mut item, mut below): (usize, Option<u32>, Option<u8>) = (0, None, None);
     for (n, line) in lines.iter().enumerate() {
         let (a, b) = (pos, pos + line.len());
@@ -248,7 +302,11 @@ pub fn draw(text: &str, caret_lines: (usize, usize), markup: Markup, metrics: &M
             Markup::None => false,
         };
         let hide = if here { Look::Mark } else { Look::Hidden };
-        let hide_link = if markup == Markup::All { Look::Hidden } else { hide };
+        let hide_link = if markup == Markup::All {
+            Look::Hidden
+        } else {
+            hide
+        };
         if in_block(n) {
             look!(a, (b + 1).min(text.len()), Look::Pre);
             if is_fence(n) {
@@ -277,21 +335,43 @@ pub fn draw(text: &str, caret_lines: (usize, usize), markup: Markup, metrics: &M
             let width = (metrics.width_of)(&line[mk.start()..sp.end()]);
             if col > width {
                 let last = sp.start() + 1 == line.len();
-                look!(a + sp.start(), a + sp.start() + 1, Look::Spaced((col - width) * if last { 2 } else { 1 }));
+                look!(
+                    a + sp.start(),
+                    a + sp.start() + 1,
+                    Look::Spaced((col - width) * if last { 2 } else { 1 })
+                );
             }
             let boxed = m.get(4);
-            let text_at = base + col.max(width) + boxed.map_or(0, |_| (metrics.width_of)(&line[sp.end()..m.get(0).unwrap().end()]));
+            let text_at = base
+                + col.max(width)
+                + boxed.map_or(0, |_| {
+                    (metrics.width_of)(&line[sp.end()..m.get(0).unwrap().end()])
+                });
             item = Some(text_at);
             look!(a, (b + 1).min(text.len()), Look::Hung(base, text_at));
             if "-*+".contains(mk.as_str()) {
                 look!(a + mk.start(), a + mk.end(), Look::Drawn);
-                d.marks.push((c(a + mk.start()), if level % 2 == 1 { Drawn::Hollow } else { Drawn::Bullet }));
+                d.marks.push((
+                    c(a + mk.start()),
+                    if level % 2 == 1 {
+                        Drawn::Hollow
+                    } else {
+                        Drawn::Bullet
+                    },
+                ));
             } else {
                 look!(a + mk.start(), a + mk.end(), Look::Number);
             }
             if let Some(bx) = boxed {
                 look!(a + bx.start() - 1, a + bx.end() + 1, Look::Drawn);
-                d.marks.push((c(a + bx.start() - 1), if bx.as_str() == " " { Drawn::Box } else { Drawn::Done }));
+                d.marks.push((
+                    c(a + bx.start() - 1),
+                    if bx.as_str() == " " {
+                        Drawn::Box
+                    } else {
+                        Drawn::Done
+                    },
+                ));
             }
             body = m.get(0).unwrap().end();
         } else if let (Some(at), Some(m)) = (item, Regex::new(r"^ +").unwrap().find(line)) {
@@ -361,11 +441,19 @@ mod tests {
     use super::*;
 
     fn metrics() -> Metrics<'static> {
-        Metrics { margin: MARGIN, marker_col: 16, width_of: &|s: &str| s.chars().count() as u32 * 8 }
+        Metrics {
+            margin: MARGIN,
+            marker_col: 16,
+            width_of: &|s: &str| s.chars().count() as u32 * 8,
+        }
     }
 
     fn looks(d: &Drawing, look: Look) -> Vec<(usize, usize)> {
-        d.looks.iter().filter(|(_, _, l)| *l == look).map(|(a, b, _)| (*a, *b)).collect()
+        d.looks
+            .iter()
+            .filter(|(_, _, l)| *l == look)
+            .map(|(a, b, _)| (*a, *b))
+            .collect()
     }
 
     #[test]
@@ -394,7 +482,13 @@ mod tests {
 
     #[test]
     fn italics_keep_to_words() {
-        let d = draw("snake_case_name and *it*", (9, 9), Markup::None, &metrics(), &|_| true);
+        let d = draw(
+            "snake_case_name and *it*",
+            (9, 9),
+            Markup::None,
+            &metrics(),
+            &|_| true,
+        );
         assert_eq!(looks(&d, Look::Italic), [(21, 23)]);
     }
 }

@@ -24,7 +24,12 @@ pub type Offset = (f64, f64, f64, f64);
 pub const NO_OFFSET: Offset = (0.0, 0.0, 1.0, 1.0);
 
 pub fn within(outer: Offset, inner: Offset) -> Offset {
-    (outer.0 + outer.2 * inner.0, outer.1 + outer.3 * inner.1, outer.2 * inner.2, outer.3 * inner.3)
+    (
+        outer.0 + outer.2 * inner.0,
+        outer.1 + outer.3 * inner.1,
+        outer.2 * inner.2,
+        outer.3 * inner.3,
+    )
 }
 
 /// The frames an op works in, outermost first, or None for the page itself: a ref's own (ref_5.3 is in ref_5's
@@ -39,9 +44,16 @@ pub fn frame_parts(ref_: Option<&str>, frame: Option<&str>) -> Result<Option<Vec
         ));
     }
     if !ref_.is_empty() {
-        return Ok(ref_.rsplit_once('.').map(|(frame, _)| vec![frame.to_string()]));
+        return Ok(ref_
+            .rsplit_once('.')
+            .map(|(frame, _)| vec![frame.to_string()]));
     }
-    let parts: Vec<String> = frame.split(">>").map(str::trim).filter(|p| !p.is_empty()).map(String::from).collect();
+    let parts: Vec<String> = frame
+        .split(">>")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(String::from)
+        .collect();
     Ok((!parts.is_empty()).then_some(parts))
 }
 
@@ -77,7 +89,9 @@ pub fn repl_bodies(text: &str) -> Vec<String> {
             continue;
         }
         if starts(i, "/*") {
-            i = (i + 2..n.saturating_sub(1)).find(|&k| b[k] == '*' && b[k + 1] == '/').map_or(n, |k| k + 2);
+            i = (i + 2..n.saturating_sub(1))
+                .find(|&k| b[k] == '*' && b[k + 1] == '/')
+                .map_or(n, |k| k + 2);
             continue;
         }
         match c {
@@ -91,7 +105,12 @@ pub fn repl_bodies(text: &str) -> Vec<String> {
             ';' if depth == 0 => splits.push(i + 1),
             '\n' if depth == 0 => {
                 let before = b[..i].iter().collect::<String>().trim_end().chars().last();
-                let after = b[i..].iter().collect::<String>().trim_start().chars().next();
+                let after = b[i..]
+                    .iter()
+                    .collect::<String>()
+                    .trim_start()
+                    .chars()
+                    .next();
                 if let (Some(before), Some(after)) = (before, after)
                     && !"+-*/%&|^.,?:=<>([{!~".contains(before)
                     && !"+-*/%&|^.,?:=<>)]}([`".contains(after)
@@ -121,7 +140,13 @@ pub fn repl_bodies(text: &str) -> Vec<String> {
 
 /// What a page that couldn't be opened shows (the same on every engine).
 pub fn failure_page(url: &str, why: &str) -> String {
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;");
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#x27;")
+    };
     format!(
         "<!doctype html><meta charset=utf-8><title>Couldn't open this page</title><style>body{{font:15px \
          system-ui,sans-serif;margin:3em auto;max-width:36em;color:#333}}@media(prefers-color-scheme:dark){{body{{\
@@ -165,7 +190,10 @@ mod tests {
         assert!(RIGHT_CLICK_JS.contains("contextmenu"));
         assert!(REPL_RUN.contains("\\u2063threw") && REPL_RUN.contains("BODY"));
         let core = include_str!("../../../../emissioncore.py");
-        assert!(core.contains(CONSOLE_JS.trim_start_matches('\n')), "emissioncore.py's CONSOLE_JS has changed");
+        assert!(
+            core.contains(CONSOLE_JS.trim_start_matches('\n')),
+            "emissioncore.py's CONSOLE_JS has changed"
+        );
         let python = include_str!("../../../../emissioncontrol.py");
         for line in [
             "EM_REF = \"id = 'ref_' + (++n)\"",
@@ -174,7 +202,10 @@ mod tests {
             "REPL_SPLITS = 6",
             "FRAME_LISTED = \"- iframe \"",
         ] {
-            assert!(python.contains(line), "emissioncontrol.py has changed: {line}");
+            assert!(
+                python.contains(line),
+                "emissioncontrol.py has changed: {line}"
+            );
         }
     }
 
@@ -188,8 +219,14 @@ mod tests {
 
     #[test]
     fn frames_by_ref_or_selector() {
-        assert_eq!(frame_parts(Some("ref_5.3"), None).unwrap(), Some(vec!["ref_5".into()]));
-        assert_eq!(frame_parts(None, Some("iframe#a >> ref_2")).unwrap(), Some(vec!["iframe#a".into(), "ref_2".into()]));
+        assert_eq!(
+            frame_parts(Some("ref_5.3"), None).unwrap(),
+            Some(vec!["ref_5".into()])
+        );
+        assert_eq!(
+            frame_parts(None, Some("iframe#a >> ref_2")).unwrap(),
+            Some(vec!["iframe#a".into(), "ref_2".into()])
+        );
         assert!(frame_parts(Some("ref_5"), Some("x")).is_err());
         assert_eq!(frame_parts(None, None).unwrap(), None);
     }

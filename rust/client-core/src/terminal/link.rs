@@ -8,7 +8,6 @@
 //! which each frontend's terminal (VTE's, alacritty_terminal's) gives.
 
 use std::{
-
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -63,7 +62,10 @@ fn own_dir(path: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let meta = std::fs::symlink_metadata(path)?;
         if !meta.is_dir() || meta.uid() != uid() {
-            return Err(std::io::Error::other(format!("{} isn't a folder of this user's own", path.display())));
+            return Err(std::io::Error::other(format!(
+                "{} isn't a folder of this user's own",
+                path.display()
+            )));
         }
         if meta.mode() & 0o077 != 0 {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
@@ -106,7 +108,12 @@ pub fn openers() -> Vec<PathBuf> {
     names
         .into_iter()
         .filter(|path| {
-            if path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u32>().ok()) == Some(std::process::id()) {
+            if path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.parse::<u32>().ok())
+                == Some(std::process::id())
+            {
                 return false;
             }
             match ask(path, &json!({"op": "info"}), Duration::from_secs(3)) {
@@ -126,7 +133,9 @@ pub fn openers() -> Vec<PathBuf> {
 #[cfg(unix)]
 pub fn hand_over(argv: Option<&[String]>, cwd: &Path, title: Option<&str>) -> bool {
     let msg = json!({"op": "open", "argv": argv, "cwd": cwd, "title": title, "show": true});
-    openers().iter().any(|path| ask(path, &msg, Duration::from_secs(10)).is_ok())
+    openers()
+        .iter()
+        .any(|path| ask(path, &msg, Duration::from_secs(10)).is_ok())
 }
 
 /// One request from a Bot's tools, to answer once.
@@ -153,15 +162,21 @@ pub struct Server {
 impl Server {
     pub fn listen(calls: UnboundedSender<Call>) -> std::io::Result<Self> {
         let (asked_tx, mut asked) = tokio::sync::mpsc::unbounded_channel::<crate::lines::Asked>();
-        let lines = crate::lines::Server::listen(socket_path(std::process::id())?, "multiplex-link", asked_tx)?;
-        std::thread::Builder::new().name("multiplex-calls".into()).spawn(move || {
-            while let Some(asked) = asked.blocking_recv() {
-                let request = Request::parse(&asked.msg);
-                if calls.send(Call { request, asked }).is_err() {
-                    return;
+        let lines = crate::lines::Server::listen(
+            socket_path(std::process::id())?,
+            "multiplex-link",
+            asked_tx,
+        )?;
+        std::thread::Builder::new()
+            .name("multiplex-calls".into())
+            .spawn(move || {
+                while let Some(asked) = asked.blocking_recv() {
+                    let request = Request::parse(&asked.msg);
+                    if calls.send(Call { request, asked }).is_err() {
+                        return;
+                    }
                 }
-            }
-        })?;
+            })?;
         Ok(Self { _lines: lines })
     }
 }
@@ -169,13 +184,37 @@ impl Server {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
     Info,
-    List { query: String },
-    Open { argv: Option<Vec<String>>, cwd: Option<PathBuf>, title: Option<String>, show: bool },
-    Read { terminal: String, above: i64 },
-    Type { terminal: String, text: String, enter: bool },
-    Key { terminal: String, bytes: String },
-    Wait { terminal: String, pattern: Option<String>, quiet: f64, timeout: f64 },
-    Close { terminal: String },
+    List {
+        query: String,
+    },
+    Open {
+        argv: Option<Vec<String>>,
+        cwd: Option<PathBuf>,
+        title: Option<String>,
+        show: bool,
+    },
+    Read {
+        terminal: String,
+        above: i64,
+    },
+    Type {
+        terminal: String,
+        text: String,
+        enter: bool,
+    },
+    Key {
+        terminal: String,
+        bytes: String,
+    },
+    Wait {
+        terminal: String,
+        pattern: Option<String>,
+        quiet: f64,
+        timeout: f64,
+    },
+    Close {
+        terminal: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -188,14 +227,22 @@ pub struct Request {
 impl Request {
     pub fn parse(msg: &Map<String, Value>) -> Result<Self, String> {
         let s = |k: &str| msg.get(k).and_then(Value::as_str).map(str::to_string);
-        let terminal = || s("terminal").ok_or_else(|| "no terminal given (list_terminals: the ones there are)".to_string());
+        let terminal = || {
+            s("terminal")
+                .ok_or_else(|| "no terminal given (list_terminals: the ones there are)".to_string())
+        };
         let op = match msg.get("op").and_then(Value::as_str).unwrap_or("") {
             "info" => Op::Info,
-            "list" => Op::List { query: s("query").unwrap_or_default().trim().to_string() },
+            "list" => Op::List {
+                query: s("query").unwrap_or_default().trim().to_string(),
+            },
             "open" => {
                 let argv = match msg.get("argv") {
                     None | Some(Value::Null) => s("command").map(|c| {
-                        let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or("/bin/sh".into());
+                        let shell = std::env::var("SHELL")
+                            .ok()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("/bin/sh".into());
                         vec![shell, "-lc".into(), c]
                     }),
                     Some(Value::Array(items)) => Some(
@@ -214,7 +261,12 @@ impl Request {
                 {
                     return Err(format!("no folder {}", cwd.display()));
                 }
-                Op::Open { argv, cwd, title: s("title"), show: msg.get("show").and_then(Value::as_bool).unwrap_or(false) }
+                Op::Open {
+                    argv,
+                    cwd,
+                    title: s("title"),
+                    show: msg.get("show").and_then(Value::as_bool).unwrap_or(false),
+                }
             }
             "read" => Op::Read {
                 terminal: terminal()?,
@@ -222,15 +274,24 @@ impl Request {
             },
             "type" => {
                 let text = s("text").ok_or("type needs text")?;
-                Op::Type { terminal: terminal()?, text, enter: msg.get("enter").and_then(Value::as_bool).unwrap_or(false) }
+                Op::Type {
+                    terminal: terminal()?,
+                    text,
+                    enter: msg.get("enter").and_then(Value::as_bool).unwrap_or(false),
+                }
             }
             "key" => {
-                let keys = s("keys").filter(|k| !k.trim().is_empty()).ok_or("key needs keys")?;
+                let keys = s("keys")
+                    .filter(|k| !k.trim().is_empty())
+                    .ok_or("key needs keys")?;
                 let mut bytes = String::new();
                 for k in keys.split_whitespace() {
                     bytes.push_str(&key_bytes(k)?);
                 }
-                Op::Key { terminal: terminal()?, bytes }
+                Op::Key {
+                    terminal: terminal()?,
+                    bytes,
+                }
             }
             "wait" => {
                 let pattern = s("pattern").filter(|p| !p.is_empty());
@@ -245,10 +306,15 @@ impl Request {
                     pattern,
                 }
             }
-            "close" => Op::Close { terminal: terminal()? },
+            "close" => Op::Close {
+                terminal: terminal()?,
+            },
             other => return Err(format!("no op {other:?}")),
         };
-        Ok(Self { op, bot: msg.get("bot").filter(|b| b.is_object()).cloned() })
+        Ok(Self {
+            op,
+            bot: msg.get("bot").filter(|b| b.is_object()).cloned(),
+        })
     }
 }
 
@@ -310,7 +376,11 @@ pub fn info(term: &dyn Screen, app: &str) -> Map<String, Value> {
 /// What's on its screen (above: that many lines before it too), and where the cursor is on it.
 pub fn screen(term: &dyn Screen, above: i64) -> Map<String, Value> {
     let (first, top, end) = term.rows();
-    let above = above.max(0).min(READ_MOST - (end - top)).min(top - first).max(0);
+    let above = above
+        .max(0)
+        .min(READ_MOST - (end - top))
+        .min(top - first)
+        .max(0);
     let (col, row) = term.cursor();
     let mut lines = term.lines(top - above, end);
     while lines.len() as i64 > above + 1
@@ -321,7 +391,10 @@ pub fn screen(term: &dyn Screen, above: i64) -> Map<String, Value> {
     }
     let mut out = Map::new();
     out.insert("screen".into(), json!(lines.join("\n")));
-    out.insert("cursor".into(), json!({"row": row - top + 1, "column": col + 1}));
+    out.insert(
+        "cursor".into(),
+        json!({"row": row - top + 1, "column": col + 1}),
+    );
     if above > 0 {
         out.insert("lines_above_screen".into(), json!(above));
     }
@@ -354,9 +427,20 @@ pub fn listed(term: &dyn Screen, app: &str, query: &str) -> Option<Map<String, V
     if query.is_empty() {
         return Some(out);
     }
-    let about = format!("{} {} {}", term.title(), term.cwd(), term.command().join(" ")).to_lowercase();
+    let about = format!(
+        "{} {} {}",
+        term.title(),
+        term.cwd(),
+        term.command().join(" ")
+    )
+    .to_lowercase();
     let lines = matching(term, query);
-    if lines.is_empty() && !query.to_lowercase().split_whitespace().all(|w| about.contains(w)) {
+    if lines.is_empty()
+        && !query
+            .to_lowercase()
+            .split_whitespace()
+            .all(|w| about.contains(w))
+    {
         return None;
     }
     if !lines.is_empty() {
@@ -380,7 +464,8 @@ pub fn answer_row(term: &dyn Screen, text: &str) -> Option<i64> {
 /// Its text from row on, a line each.
 pub fn written_since(term: &dyn Screen, row: i64) -> String {
     let (first, _top, end) = term.rows();
-    term.lines(first.max(row).max(end - READ_MOST), end).join("\n")
+    term.lines(first.max(row).max(end - READ_MOST), end)
+        .join("\n")
 }
 
 /// The text a Bot's type sends: newlines as Enter.
@@ -395,7 +480,12 @@ pub fn typed_bytes(text: &str, enter: bool) -> Vec<u8> {
 /// What a request is waiting for, checked on the frontend's timer (every 50–100 ms) till it answers.
 pub enum Pending {
     /// Answer once the output has been quiet SETTLE, or SETTLE_MOST on. start: an open's (waits for its program).
-    Settle { began: Instant, start: bool, with_info: bool, app: String },
+    Settle {
+        began: Instant,
+        start: bool,
+        with_info: bool,
+        app: String,
+    },
     Wait {
         began: Instant,
         pattern: Option<Regex>,
@@ -409,14 +499,29 @@ pub enum Pending {
 
 impl Pending {
     pub fn settle(start: bool, with_info: bool, app: &str) -> Self {
-        Self::Settle { began: Instant::now(), start, with_info, app: app.to_string() }
+        Self::Settle {
+            began: Instant::now(),
+            start,
+            with_info,
+            app: app.to_string(),
+        }
     }
 
     /// A wait on term (pattern a regex the request was checked for); since: the row the line a Bot ran last answers
     /// from, past its echo.
-    pub fn wait(term: &dyn Screen, pattern: Option<&str>, quiet: f64, timeout: f64, since: Option<i64>) -> Self {
+    pub fn wait(
+        term: &dyn Screen,
+        pattern: Option<&str>,
+        quiet: f64,
+        timeout: f64,
+        since: Option<i64>,
+    ) -> Self {
         let pattern = pattern.and_then(|p| Regex::new(p).ok());
-        let seen = screen(term, 0).get("screen").and_then(Value::as_str).unwrap_or("").to_string();
+        let seen = screen(term, 0)
+            .get("screen")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let already = pattern.as_ref().is_some_and(|p| p.is_match(&seen));
         Self::Wait {
             began: Instant::now(),
@@ -433,22 +538,43 @@ impl Pending {
     pub fn check(&self, term: &dyn Screen) -> Option<Value> {
         let now = Instant::now();
         match self {
-            Self::Settle { began, start, with_info, app } => {
+            Self::Settle {
+                began,
+                start,
+                with_info,
+                app,
+            } => {
                 let changed = term.changed().max(*began);
                 let quiet = now.duration_since(changed) >= SETTLE
                     && (!start
                         || term.ready().is_some_and(|ready| {
                             term.changed() > (*began).max(ready)
-                                || !screen(term, 0)["screen"].as_str().unwrap_or("").trim().is_empty()
+                                || !screen(term, 0)["screen"]
+                                    .as_str()
+                                    .unwrap_or("")
+                                    .trim()
+                                    .is_empty()
                         }));
                 if quiet || now.duration_since(*began) > SETTLE_MOST || term.status().is_some() {
-                    let mut out = if *with_info { info(term, app) } else { Map::new() };
+                    let mut out = if *with_info {
+                        info(term, app)
+                    } else {
+                        Map::new()
+                    };
                     out.extend(screen(term, 0));
                     return Some(Value::Object(out));
                 }
                 None
             }
-            Self::Wait { began, pattern, quiet, timeout, seen, already, since } => {
+            Self::Wait {
+                began,
+                pattern,
+                quiet,
+                timeout,
+                seen,
+                already,
+                since,
+            } => {
                 let got = screen(term, 0);
                 let shown = got["screen"].as_str().unwrap_or("");
                 let mut why = None;
@@ -463,7 +589,10 @@ impl Pending {
                         why = Some(json!({"matched": m.as_str()}));
                     }
                 }
-                if why.is_none() && !quiet.is_zero() && now.duration_since(term.changed().max(*began)) >= *quiet {
+                if why.is_none()
+                    && !quiet.is_zero()
+                    && now.duration_since(term.changed().max(*began)) >= *quiet
+                {
                     why = Some(json!({"quiet_for_s": quiet.as_secs_f64()}));
                 }
                 if why.is_none()
@@ -474,7 +603,9 @@ impl Pending {
                 if why.is_none() && now.duration_since(*began) >= *timeout {
                     why = Some(json!({"timed_out_after_s": timeout.as_secs_f64()}));
                 }
-                let Value::Object(mut out) = why? else { unreachable!() };
+                let Value::Object(mut out) = why? else {
+                    unreachable!()
+                };
                 out.extend(got);
                 Some(Value::Object(out))
             }
@@ -530,7 +661,12 @@ mod tests {
 
     #[test]
     fn the_screen_without_the_rows_under_the_last_written() {
-        let fake = Fake { lines: ["old", "$ ls", "a b", "$", "", ""].map(String::from).to_vec(), cursor: (2, 3) };
+        let fake = Fake {
+            lines: ["old", "$ ls", "a b", "$", "", ""]
+                .map(String::from)
+                .to_vec(),
+            cursor: (2, 3),
+        };
         let got = screen(&fake, 0);
         assert_eq!(got["screen"], "a b\n$");
         assert_eq!(got["cursor"], json!({"row": 2, "column": 3}));
@@ -547,14 +683,31 @@ mod tests {
         assert!(parse(json!({"op": "wait", "terminal": "1.1", "pattern": "("})).is_err());
         assert!(parse(json!({"op": "nope"})).is_err());
         let key = parse(json!({"op": "key", "terminal": "1.1", "keys": "ctrl+c Enter"})).unwrap();
-        assert_eq!(key.op, Op::Key { terminal: "1.1".into(), bytes: "\x03\r".into() });
+        assert_eq!(
+            key.op,
+            Op::Key {
+                terminal: "1.1".into(),
+                bytes: "\x03\r".into()
+            }
+        );
         let wait = parse(json!({"op": "wait", "terminal": "1.1", "timeout": 999})).unwrap();
-        assert_eq!(wait.op, Op::Wait { terminal: "1.1".into(), pattern: None, quiet: 2.0, timeout: 120.0 });
+        assert_eq!(
+            wait.op,
+            Op::Wait {
+                terminal: "1.1".into(),
+                pattern: None,
+                quiet: 2.0,
+                timeout: 120.0
+            }
+        );
     }
 
     #[test]
     fn a_wait_answers_on_its_pattern() {
-        let fake = Fake { lines: ["$ make", "done", "$"].map(String::from).to_vec(), cursor: (2, 2) };
+        let fake = Fake {
+            lines: ["$ make", "done", "$"].map(String::from).to_vec(),
+            cursor: (2, 2),
+        };
         let pending = Pending::wait(&fake, Some("do.e"), 0.0, 30.0, Some(1));
         assert_eq!(pending.check(&fake).unwrap()["matched"], "done");
     }

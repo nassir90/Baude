@@ -16,12 +16,16 @@ pub fn this_name() -> String {
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
     #[cfg(unix)]
     let alive = |pid: i64| {
-        rustix::process::Pid::from_raw(pid as i32).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+        rustix::process::Pid::from_raw(pid as i32)
+            .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
     };
     #[cfg(not(unix))]
     let alive = |_pid: i64| true;
     if let Some(kept) = kept
-        && kept.get("pid").and_then(serde_json::Value::as_i64).is_some_and(alive)
+        && kept
+            .get("pid")
+            .and_then(serde_json::Value::as_i64)
+            .is_some_and(alive)
         && let Some(name) = kept.pointer("/me/name").and_then(serde_json::Value::as_str)
     {
         return name.to_string();
@@ -32,7 +36,10 @@ pub fn this_name() -> String {
 fn hostname() -> String {
     #[cfg(unix)]
     {
-        rustix::system::uname().nodename().to_string_lossy().into_owned()
+        rustix::system::uname()
+            .nodename()
+            .to_string_lossy()
+            .into_owned()
     }
     #[cfg(not(unix))]
     {

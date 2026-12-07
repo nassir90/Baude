@@ -16,7 +16,12 @@ pub fn is_name(name: &str) -> bool {
 /// Where installed themes are (themes.folder).
 pub fn folder() -> Option<PathBuf> {
     use etcetera::BaseStrategy;
-    Some(etcetera::choose_base_strategy().ok()?.data_dir().join("baude/themes"))
+    Some(
+        etcetera::choose_base_strategy()
+            .ok()?
+            .data_dir()
+            .join("baude/themes"),
+    )
 }
 
 /// The theme to draw: its package (or folder), or None for Baude's own look.

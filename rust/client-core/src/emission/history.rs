@@ -18,27 +18,42 @@ const BUCKETS: [(f64, i64); 4] = [(4.0, 100), (14.0, 70), (31.0, 50), (90.0, 30)
 const OLDEST: i64 = 10;
 
 pub fn path_for(folder: &Path, pid: &str) -> PathBuf {
-    folder.join("profiles").join(format!("{pid}.history.sqlite"))
+    folder
+        .join("profiles")
+        .join(format!("{pid}.history.sqlite"))
 }
 
 fn now() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 pub fn frecency(visits: i64, last: f64, now: f64) -> i64 {
     let days = ((now - last) / 86400.0).max(0.0);
-    let weight = BUCKETS.iter().find(|(d, _)| days <= *d).map_or(OLDEST, |(_, w)| *w);
+    let weight = BUCKETS
+        .iter()
+        .find(|(d, _)| days <= *d)
+        .map_or(OLDEST, |(_, w)| *w);
     visits * weight
 }
 
 /// Does url's site (its host, www. aside), or its address after the scheme, begin with typed?
 pub fn site_begins(url: &str, typed: &str) -> bool {
     let bare = url.split_once("://").map_or(url, |(_, r)| r).to_lowercase();
-    let host = bare.split(['/', '?', '#', ':']).next().unwrap_or("").to_string();
+    let host = bare
+        .split(['/', '?', '#', ':'])
+        .next()
+        .unwrap_or("")
+        .to_string();
     host.starts_with(typed)
-        || host.strip_prefix("www.").is_some_and(|h| h.starts_with(typed))
+        || host
+            .strip_prefix("www.")
+            .is_some_and(|h| h.starts_with(typed))
         || bare.starts_with(typed)
-        || bare.strip_prefix("www.").is_some_and(|b| b.starts_with(typed))
+        || bare
+            .strip_prefix("www.")
+            .is_some_and(|b| b.starts_with(typed))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,7 +69,10 @@ pub struct History {
 
 impl History {
     pub fn new(folder: &Path, pid: &str) -> Self {
-        Self { path: path_for(folder, pid), db: None }
+        Self {
+            path: path_for(folder, pid),
+            db: None,
+        }
     }
 
     fn open(&mut self) -> rusqlite::Result<&Connection> {
@@ -72,7 +90,13 @@ impl History {
     }
 
     /// A page loaded (visit) or its title come since: kept. Only the web's (http, https).
-    pub fn note(&mut self, url: &str, title: &str, when: Option<f64>, visit: bool) -> rusqlite::Result<()> {
+    pub fn note(
+        &mut self,
+        url: &str,
+        title: &str,
+        when: Option<f64>,
+        visit: bool,
+    ) -> rusqlite::Result<()> {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return Ok(());
         }
@@ -97,7 +121,10 @@ impl History {
                 }
             }
         } else if !title.is_empty() {
-            db.execute("UPDATE pages SET title = ?1 WHERE url = ?2", params![title, url])?;
+            db.execute(
+                "UPDATE pages SET title = ?1 WHERE url = ?2",
+                params![title, url],
+            )?;
         }
         Ok(())
     }
@@ -109,14 +136,30 @@ impl History {
             return Vec::new();
         }
         let now_s = now_s.unwrap_or_else(now);
-        let like = format!("%{}%", typed.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-        let Ok(db) = self.open() else { return Vec::new() };
+        let like = format!(
+            "%{}%",
+            typed
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        let Ok(db) = self.open() else {
+            return Vec::new();
+        };
         let rows: Result<Vec<(String, Option<String>, i64, f64)>, _> = db
             .prepare("SELECT url, title, visits, last FROM pages WHERE lower(url) LIKE ?1 ESCAPE '\\' OR lower(title) LIKE ?1 ESCAPE '\\'")
             .and_then(|mut q| q.query_map(params![like], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect());
-        let Ok(mut rows) = rows else { return Vec::new() };
+        let Ok(mut rows) = rows else {
+            return Vec::new();
+        };
         rows.sort_by_key(|r| (!site_begins(&r.0, &typed), -frecency(r.2, r.3, now_s)));
-        rows.into_iter().take(n).map(|r| Suggestion { url: r.0, title: r.1.unwrap_or_default() }).collect()
+        rows.into_iter()
+            .take(n)
+            .map(|r| Suggestion {
+                url: r.0,
+                title: r.1.unwrap_or_default(),
+            })
+            .collect()
     }
 }
 
@@ -138,9 +181,11 @@ mod tests {
         let mut h = History::new(dir.path(), "p");
         let t = 1_000_000.0;
         for _ in 0..5 {
-            h.note("https://news.example/rust", "Rust news", Some(t), true).unwrap();
+            h.note("https://news.example/rust", "Rust news", Some(t), true)
+                .unwrap();
         }
-        h.note("https://rust-lang.org/", "Rust", Some(t), true).unwrap();
+        h.note("https://rust-lang.org/", "Rust", Some(t), true)
+            .unwrap();
         h.note("about:blank", "", Some(t), true).unwrap();
         let got = h.suggest("rust", Some(t), SHOWN);
         assert_eq!(got[0].url, "https://rust-lang.org/");

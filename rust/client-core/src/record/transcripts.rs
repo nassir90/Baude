@@ -26,9 +26,17 @@ pub enum Said {
     /// The prompt it was started with from outside, drawn at its top.
     Start { text: String, id: Option<String> },
     /// A background task's ending, one quiet line: (its words, whether it failed).
-    Note { text: String, failed: bool, id: Option<String> },
+    Note {
+        text: String,
+        failed: bool,
+        id: Option<String>,
+    },
     /// Where it was compacted, and the summary written, once read.
-    Compact { text: String, summary: Option<String>, id: Option<String> },
+    Compact {
+        text: String,
+        summary: Option<String>,
+        id: Option<String>,
+    },
 }
 
 impl Said {
@@ -53,9 +61,11 @@ impl Said {
     }
 }
 
-static REMINDERS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)\A(?:\s*<system-reminder>.*?</system-reminder>)+\s*").unwrap());
-static TASK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)\A\s*<task-notification>(.*?)</task-notification>").unwrap());
+static REMINDERS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?s)\A(?:\s*<system-reminder>.*?</system-reminder>)+\s*").unwrap()
+});
+static TASK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)\A\s*<task-notification>(.*?)</task-notification>").unwrap());
 
 fn strip_reminders(text: &str) -> &str {
     if text.trim_start().starts_with("<system-reminder>") {
@@ -100,28 +110,52 @@ fn is_noise(text: &str) -> bool {
 fn tag<'a>(body: &'a str, name: &str) -> &'a str {
     let (open, close) = (format!("<{name}>"), format!("</{name}>"));
     body.find(&open)
-        .and_then(|a| body[a + open.len()..].find(&close).map(|b| body[a + open.len()..a + open.len() + b].trim()))
+        .and_then(|a| {
+            body[a + open.len()..]
+                .find(&close)
+                .map(|b| body[a + open.len()..a + open.len() + b].trim())
+        })
         .unwrap_or("")
 }
 
 fn unescape(text: &str) -> String {
-    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#x27;", "'").replace("&#39;", "'").replace("&amp;", "&")
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#x27;", "'")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
 }
 
 /// A background task's ending as one quiet line, as Baude's chat says it (chatparts.task_note_line): (its words,
 /// whether it failed).
 pub fn task_note(text: &str) -> Option<(String, bool)> {
     let body = TASK.captures(text)?.get(1)?.as_str();
-    let status = Some(tag(body, "status")).filter(|s| !s.is_empty()).unwrap_or("completed");
-    let summary = unescape(Some(tag(body, "summary")).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| say("transcript_notes.task_finished", &[])).as_str());
+    let status = Some(tag(body, "status"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or("completed");
+    let summary = unescape(
+        Some(tag(body, "summary"))
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| say("transcript_notes.task_finished", &[]))
+            .as_str(),
+    );
     let what = if summary.starts_with("Agent") || summary.starts_with("Subagent") {
         say("common.agent", &[])
     } else {
         say("task_notes.background_command", &[])
     };
     let quoted = Regex::new(r#"(?s)^[^"]*"(.*)""#).unwrap();
-    let desc = quoted.captures(&summary).map_or(summary.as_str(), |c| c.get(1).unwrap().as_str()).trim();
-    let mut desc = desc.lines().next().map(String::from).unwrap_or_else(|| say("task_notes.unnamed", &[]));
+    let desc = quoted
+        .captures(&summary)
+        .map_or(summary.as_str(), |c| c.get(1).unwrap().as_str())
+        .trim();
+    let mut desc = desc
+        .lines()
+        .next()
+        .map(String::from)
+        .unwrap_or_else(|| say("task_notes.unnamed", &[]));
     if desc.chars().count() > 80 {
         desc = desc.chars().take(79).collect::<String>() + "…";
     }
@@ -131,18 +165,37 @@ pub fn task_note(text: &str) -> Option<(String, bool)> {
         "killed" => "task_notes.stopped",
         _ => "",
     };
-    let mut ending = if ending_key.is_empty() { status.to_string() } else { say(ending_key, &[]) };
+    let mut ending = if ending_key.is_empty() {
+        status.to_string()
+    } else {
+        say(ending_key, &[])
+    };
     if let Some(code) = Regex::new(r"exit code (\d+)").unwrap().captures(&summary) {
-        ending = say("task_notes.ending_exit", &[("ending", ending.as_str().into()), ("code", code[1].to_string().as_str().into())]);
+        ending = say(
+            "task_notes.ending_exit",
+            &[
+                ("ending", ending.as_str().into()),
+                ("code", code[1].to_string().as_str().into()),
+            ],
+        );
     }
-    Some((format!("{what} · {desc} — {ending}"), matches!(status, "failed" | "killed" | "error")))
+    Some((
+        format!("{what} · {desc} — {ending}"),
+        matches!(status, "failed" | "killed" | "error"),
+    ))
 }
 
 /// What a compaction did, as its marker says it: "Conversation compacted automatically · 167k tokens of context → 18k".
 pub fn compact_text(meta: &Value) -> String {
     let get = |a: &str, b: &str| meta.get(a).or_else(|| meta.get(b)).and_then(Value::as_u64);
-    let (pre, post) = (get("pre_tokens", "preTokens"), get("post_tokens", "postTokens"));
-    let took = meta.get("duration_ms").or_else(|| meta.get("durationMs")).and_then(Value::as_f64);
+    let (pre, post) = (
+        get("pre_tokens", "preTokens"),
+        get("post_tokens", "postTokens"),
+    );
+    let took = meta
+        .get("duration_ms")
+        .or_else(|| meta.get("durationMs"))
+        .and_then(Value::as_f64);
     let mut parts = vec![match meta.get("trigger").and_then(Value::as_str) {
         Some("auto") => say("compaction.compacted_auto", &[]),
         Some("manual") => say("compaction.compacted_manual", &[]),
@@ -153,14 +206,21 @@ pub fn compact_text(meta: &Value) -> String {
         parts.push(match post.filter(|p| *p > 0) {
             Some(post) => say(
                 "compaction.tokens_before_after",
-                &[("pre", pre.as_str().into()), ("post", crate::chat::fmt_tokens(post).as_str().into())],
+                &[
+                    ("pre", pre.as_str().into()),
+                    ("post", crate::chat::fmt_tokens(post).as_str().into()),
+                ],
             ),
             None => say("compaction.tokens_before", &[("pre", pre.as_str().into())]),
         });
     }
     if let Some(ms) = took.filter(|t| *t >= 1000.0) {
         let s = (ms / 1000.0).round() as u64;
-        parts.push(if s < 60 { format!("{s}s") } else { format!("{}m {}s", s / 60, s % 60) });
+        parts.push(if s < 60 {
+            format!("{s}s")
+        } else {
+            format!("{}m {}s", s / 60, s % 60)
+        });
     }
     parts.join(" · ")
 }
@@ -181,16 +241,23 @@ pub struct Reader {
 impl Reader {
     /// What's been added to the file since it was last read, taken in: whether anything changed.
     pub fn read_on(&mut self, path: &Path) -> bool {
-        let Ok(mut f) = fs::File::open(path) else { return false };
+        let Ok(mut f) = fs::File::open(path) else {
+            return false;
+        };
         let len = f.metadata().map(|m| m.len()).unwrap_or(0);
         if len < self.offset {
-            *self = Self { spawned: self.spawned, ..Self::default() }; // (written anew: read again)
+            *self = Self {
+                spawned: self.spawned,
+                ..Self::default()
+            }; // (written anew: read again)
         }
         if f.seek(SeekFrom::Start(self.offset)).is_err() {
             return false;
         }
         let mut more = String::new();
-        let Ok(n) = f.read_to_string(&mut more) else { return false };
+        let Ok(n) = f.read_to_string(&mut more) else {
+            return false;
+        };
         if n == 0 {
             return false;
         }
@@ -213,7 +280,9 @@ impl Reader {
             if let Some(uuid) = last.take() {
                 self.seen.insert(uuid, self.items.len());
             }
-            let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
+            let Ok(d) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
             if !d.is_object() {
                 continue;
             }
@@ -234,13 +303,20 @@ impl Reader {
             let kind = s("type").unwrap_or_default();
             if kind == "system" && s("subtype") == Some("compact_boundary") && !yes("isSidechain") {
                 let meta = d.get("compactMetadata").cloned().unwrap_or(Value::Null);
-                self.items.push(Said::Compact { text: compact_text(&meta), summary: None, id: uuid });
+                self.items.push(Said::Compact {
+                    text: compact_text(&meta),
+                    summary: None,
+                    id: uuid,
+                });
                 continue;
             }
             let msg = d.get("message").cloned().unwrap_or(Value::Null);
             if yes("isCompactSummary") {
-                if let Some(Said::Compact { summary, .. }) =
-                    self.items.iter_mut().rev().find(|i| matches!(i, Said::Compact { .. }))
+                if let Some(Said::Compact { summary, .. }) = self
+                    .items
+                    .iter_mut()
+                    .rev()
+                    .find(|i| matches!(i, Said::Compact { .. }))
                     && summary.is_none()
                 {
                     *summary = Some(text_of(msg.get("content").unwrap_or(&Value::Null)));
@@ -250,11 +326,16 @@ impl Reader {
             if !matches!(kind, "user" | "assistant") || yes("isSidechain") || yes("isMeta") {
                 continue;
             }
-            let text = text_of(msg.get("content").unwrap_or(&Value::Null)).trim().to_string();
+            let text = text_of(msg.get("content").unwrap_or(&Value::Null))
+                .trim()
+                .to_string();
             if kind == "user" {
                 let first = !self.first_user;
                 self.first_user = true;
-                let outside = !matches!(d.get("turnOrigin").and_then(Value::as_str), None | Some("human"));
+                let outside = !matches!(
+                    d.get("turnOrigin").and_then(Value::as_str),
+                    None | Some("human")
+                );
                 if first && outside && !self.spawned && !is_noise(&text) {
                     self.items.push(Said::Start { text, id: uuid });
                     continue;
@@ -263,7 +344,11 @@ impl Reader {
                     continue;
                 }
                 if let Some((note, failed)) = task_note(&text) {
-                    self.items.push(Said::Note { text: note, failed, id: uuid });
+                    self.items.push(Said::Note {
+                        text: note,
+                        failed,
+                        id: uuid,
+                    });
                     continue;
                 }
                 self.items.push(Said::User { text, id: uuid });
@@ -295,7 +380,11 @@ pub fn read_chat(path: &Path) -> Vec<Said> {
 
 /// A chat as Markdown (recordui.chat_text): its title and folder, then who said what (a task's ending said by neither).
 pub fn chat_text(path: &Path, title: &str, cwd: &str) -> String {
-    let title = if title.is_empty() { "Untitled chat" } else { title };
+    let title = if title.is_empty() {
+        "Untitled chat"
+    } else {
+        title
+    };
     let mut parts = vec![format!("# {title}\n\n{cwd}").trim().to_string()];
     for it in read_chat(path) {
         parts.push(match it {
@@ -304,7 +393,9 @@ pub fn chat_text(path: &Path, title: &str, cwd: &str) -> String {
             Said::Assistant { text, .. } => format!("**Claude:**\n\n{text}"),
             Said::Note { .. } => continue,
             Said::Compact { text, summary, .. } => match summary {
-                Some(s) if !s.is_empty() => format!("*{text}*\n\n**Summary of the earlier conversation:**\n\n{s}"),
+                Some(s) if !s.is_empty() => {
+                    format!("*{text}*\n\n**Summary of the earlier conversation:**\n\n{s}")
+                }
                 _ => format!("*{text}*"),
             },
         });
@@ -316,7 +407,9 @@ pub fn chat_text(path: &Path, title: &str, cwd: &str) -> String {
 /// title (Rename), else the one Claude gave it, else its first words.
 pub fn session_facts(path: &Path) -> (String, String, Option<f64>) {
     const CHUNK: u64 = 262_144;
-    let Ok(mut f) = fs::File::open(path) else { return (String::new(), String::new(), None) };
+    let Ok(mut f) = fs::File::open(path) else {
+        return (String::new(), String::new(), None);
+    };
     let size = f.metadata().map(|m| m.len()).unwrap_or(0);
     let mut head = vec![0; CHUNK.min(size) as usize];
     let _ = f.read_exact(&mut head);
@@ -325,15 +418,27 @@ pub fn session_facts(path: &Path) -> (String, String, Option<f64>) {
         let _ = f.seek(SeekFrom::Start(size - CHUNK));
         let _ = f.read_to_end(&mut tail);
     }
-    let (mut title, mut ai_title, mut first, mut cwd, mut said): (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>) =
-        (None, None, None, None, None);
+    let (mut title, mut ai_title, mut first, mut cwd, mut said): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = (None, None, None, None, None);
     for (chunk, is_last) in [(&head, tail.is_empty()), (&tail, true)] {
         for raw in chunk.split(|b| *b == b'\n') {
             if !raw.starts_with(b"{") {
                 continue;
             }
-            let Ok(d) = serde_json::from_slice::<Value>(raw) else { continue };
-            let s = |k: &str| d.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(String::from);
+            let Ok(d) = serde_json::from_slice::<Value>(raw) else {
+                continue;
+            };
+            let s = |k: &str| {
+                d.get(k)
+                    .and_then(Value::as_str)
+                    .filter(|v| !v.is_empty())
+                    .map(String::from)
+            };
             if cwd.is_none() {
                 cwd = s("cwd");
             }
@@ -350,8 +455,17 @@ pub fn session_facts(path: &Path) -> (String, String, Option<f64>) {
                         ai_title = s("aiTitle").or_else(|| s("title")).or_else(|| s("summary"));
                     }
                 }
-                Some("user") if first.is_none() && d.get("isMeta").and_then(Value::as_bool) != Some(true) => {
-                    let t = text_of(d.get("message").and_then(|m| m.get("content")).unwrap_or(&Value::Null)).trim().to_string();
+                Some("user")
+                    if first.is_none()
+                        && d.get("isMeta").and_then(Value::as_bool) != Some(true) =>
+                {
+                    let t = text_of(
+                        d.get("message")
+                            .and_then(|m| m.get("content"))
+                            .unwrap_or(&Value::Null),
+                    )
+                    .trim()
+                    .to_string();
                     if !is_noise(&t) {
                         first = Some(t);
                     }
@@ -360,9 +474,21 @@ pub fn session_facts(path: &Path) -> (String, String, Option<f64>) {
             }
         }
     }
-    let first_line = first.and_then(|f| f.lines().next().map(|l| l.chars().take(90).collect::<String>())).filter(|l| !l.is_empty());
-    let title = title.or(ai_title).or(first_line).unwrap_or_else(|| "Untitled chat".into());
-    let when = said.as_deref().and_then(|s| s.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond() as f64 / 1000.0);
+    let first_line = first
+        .and_then(|f| {
+            f.lines()
+                .next()
+                .map(|l| l.chars().take(90).collect::<String>())
+        })
+        .filter(|l| !l.is_empty());
+    let title = title
+        .or(ai_title)
+        .or(first_line)
+        .unwrap_or_else(|| "Untitled chat".into());
+    let when = said
+        .as_deref()
+        .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+        .map(|t| t.as_millisecond() as f64 / 1000.0);
     (title, cwd.unwrap_or_default(), when)
 }
 
@@ -373,35 +499,72 @@ fn typed_at(rec: &Value) -> Option<String> {
     if s("type") == Some("attachment") {
         let a = rec.get("attachment")?;
         let typed = a.get("type").and_then(Value::as_str) == Some("queued_command")
-            && a.get("commandMode").and_then(Value::as_str).unwrap_or("prompt") == "prompt"
-            && a.get("origin").and_then(|o| o.get("kind")).and_then(Value::as_str).unwrap_or("human") == "human";
-        return typed.then(|| a.get("timestamp").and_then(Value::as_str).or(s("timestamp")).map(String::from)).flatten();
+            && a.get("commandMode")
+                .and_then(Value::as_str)
+                .unwrap_or("prompt")
+                == "prompt"
+            && a.get("origin")
+                .and_then(|o| o.get("kind"))
+                .and_then(Value::as_str)
+                .unwrap_or("human")
+                == "human";
+        return typed
+            .then(|| {
+                a.get("timestamp")
+                    .and_then(Value::as_str)
+                    .or(s("timestamp"))
+                    .map(String::from)
+            })
+            .flatten();
     }
     if s("type") != Some("user")
         || yes("isMeta")
         || yes("isSidechain")
         || yes("isCompactSummary")
-        || matches!(s("turnOrigin"), Some("task_notification" | "scheduled" | "peer"))
+        || matches!(
+            s("turnOrigin"),
+            Some("task_notification" | "scheduled" | "peer")
+        )
     {
         return None;
     }
     let content = rec.get("message")?.get("content")?;
     let text = match content {
         Value::Array(blocks) => {
-            if blocks.iter().any(|c| c.get("type").and_then(Value::as_str) == Some("tool_result")) {
+            if blocks
+                .iter()
+                .any(|c| c.get("type").and_then(Value::as_str) == Some("tool_result"))
+            {
                 return None;
             }
-            if blocks.iter().any(|c| c.get("type").and_then(Value::as_str) == Some("image")) {
+            if blocks
+                .iter()
+                .any(|c| c.get("type").and_then(Value::as_str) == Some("image"))
+            {
                 return s("timestamp").map(String::from);
             }
-            blocks.iter().filter(|c| c.get("type").and_then(Value::as_str) == Some("text")).filter_map(|c| c.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(" ")
+            blocks
+                .iter()
+                .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
+                .filter_map(|c| c.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(" ")
         }
         Value::String(t) => t.clone(),
         _ => return None,
     };
-    let untyped = ["<task-notification>", "<ci-monitor-event>", "<side-sessions-event>", "<local-command-stdout>", "<local-command-stderr>", "[Request interrupted by user"];
+    let untyped = [
+        "<task-notification>",
+        "<ci-monitor-event>",
+        "<side-sessions-event>",
+        "<local-command-stdout>",
+        "<local-command-stderr>",
+        "[Request interrupted by user",
+    ];
     let t = text.trim_start();
-    (!t.is_empty() && !untyped.iter().any(|u| t.starts_with(u))).then(|| s("timestamp").map(String::from)).flatten()
+    (!t.is_empty() && !untyped.iter().any(|u| t.starts_with(u)))
+        .then(|| s("timestamp").map(String::from))
+        .flatten()
 }
 
 /// A chat Open a Chat… lists.
@@ -419,7 +582,9 @@ pub struct Recent {
 /// Every Claude Code transcript on this machine (*.jsonl in its projects' folders), but those the desktop app left
 /// behind when it restarted, forked or resumed a chat.
 pub fn chat_transcripts() -> Vec<PathBuf> {
-    let Some(root) = crate::disk::projects_dir() else { return Vec::new() };
+    let Some(root) = crate::disk::projects_dir() else {
+        return Vec::new();
+    };
     let gone = replaced_transcripts();
     fs::read_dir(root)
         .into_iter()
@@ -428,7 +593,11 @@ pub fn chat_transcripts() -> Vec<PathBuf> {
         .flat_map(|project| fs::read_dir(project.path()).into_iter().flatten().flatten())
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
-        .filter(|p| p.file_stem().and_then(|s| s.to_str()).is_none_or(|s| !gone.contains(s)))
+        .filter(|p| {
+            p.file_stem()
+                .and_then(|s| s.to_str())
+                .is_none_or(|s| !gone.contains(s))
+        })
         .collect()
 }
 
@@ -436,7 +605,11 @@ fn replaced_transcripts() -> HashSet<String> {
     let base = if cfg!(target_os = "macos") {
         crate::terminal::pty::home().join("Library/Application Support/Claude")
     } else {
-        std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| crate::terminal::pty::home().join(".config")).join("Claude")
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::terminal::pty::home().join(".config"))
+            .join("Claude")
     };
     let mut out = HashSet::new();
     let mut stack = vec![base.join("claude-code-sessions")];
@@ -445,10 +618,21 @@ fn replaced_transcripts() -> HashSet<String> {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
-            } else if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("local_") && n.ends_with(".json"))
-                && let Some(v) = fs::read(&p).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            } else if p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("local_") && n.ends_with(".json"))
+                && let Some(v) = fs::read(&p)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             {
-                out.extend(v.get("priorCliSessionIds").and_then(Value::as_array).into_iter().flatten().filter_map(|i| i.as_str().map(String::from)));
+                out.extend(
+                    v.get("priorCliSessionIds")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|i| i.as_str().map(String::from)),
+                );
             }
         }
     }
@@ -458,16 +642,29 @@ fn replaced_transcripts() -> HashSet<String> {
 /// The last `limit` chats by their files' times, newest typed in first (Open a Chat…).
 pub fn recent_sessions(limit: usize) -> Vec<Recent> {
     let mtime = |p: &Path| {
-        fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64())
+        fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0.0, |d| d.as_secs_f64())
     };
-    let mut paths: Vec<(f64, PathBuf)> = chat_transcripts().into_iter().map(|p| (mtime(&p), p)).collect();
+    let mut paths: Vec<(f64, PathBuf)> = chat_transcripts()
+        .into_iter()
+        .map(|p| (mtime(&p), p))
+        .collect();
     paths.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut out: Vec<Recent> = paths
         .into_iter()
         .take(limit)
         .map(|(m, path)| {
             let (title, cwd, said) = session_facts(&path);
-            Recent { path, title, cwd, used: said.unwrap_or(m), mtime: m }
+            Recent {
+                path,
+                title,
+                cwd,
+                used: said.unwrap_or(m),
+                mtime: m,
+            }
         })
         .filter(|r| !r.title.is_empty())
         .collect();
@@ -478,8 +675,12 @@ pub fn recent_sessions(limit: usize) -> Vec<Recent> {
 /// A chat renamed: a custom-title line added to its transcript (Claude Code shows it too).
 pub fn rename_chat(path: &Path, title: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let session = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-    let line = serde_json::json!({"type": "custom-title", "customTitle": title, "sessionId": session});
+    let session = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let line =
+        serde_json::json!({"type": "custom-title", "customTitle": title, "sessionId": session});
     let mut f = fs::OpenOptions::new().append(true).open(path)?;
     writeln!(f, "{line}")
 }
@@ -500,7 +701,10 @@ fn unquote(text: &str) -> String {
 
 /// A passage as it's matched: any white space one space.
 pub fn plain_words(text: &str) -> String {
-    text.replace('\u{2063}', "").split_whitespace().collect::<Vec<_>>().join(" ")
+    text.replace('\u{2063}', "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A link to a passage of a chat, in Markdown, to paste into notes: found again by its words
@@ -510,15 +714,25 @@ pub fn citation_link(session: &str, message: &str, before: &str, passage: &str) 
     let mut pieces: Vec<String> = if words.len() <= CITE_WORDS * 2 {
         vec![words.join(" ")]
     } else {
-        vec![words[..CITE_WORDS].join(" "), words[words.len() - CITE_WORDS..].join(" ")]
+        vec![
+            words[..CITE_WORDS].join(" "),
+            words[words.len() - CITE_WORDS..].join(" "),
+        ]
     };
     let before: Vec<&str> = before.split_whitespace().collect();
     let prefix = before[before.len().saturating_sub(CITE_BEFORE)..].join(" ");
     let fragment = if prefix.is_empty() {
-        pieces.iter().map(|p| quote(p)).collect::<Vec<_>>().join(",")
+        pieces
+            .iter()
+            .map(|p| quote(p))
+            .collect::<Vec<_>>()
+            .join(",")
     } else {
         pieces.insert(0, prefix.clone());
-        std::iter::once(quote(&prefix) + "-").chain(pieces[1..].iter().map(|p| quote(p))).collect::<Vec<_>>().join(",")
+        std::iter::once(quote(&prefix) + "-")
+            .chain(pieces[1..].iter().map(|p| quote(p)))
+            .collect::<Vec<_>>()
+            .join(",")
     };
     let url = format!(
         "{CITE_SCHEME}{}?message={}&length={}#:~:text={fragment}",
@@ -530,7 +744,9 @@ pub fn citation_link(session: &str, message: &str, before: &str, passage: &str) 
         passage.to_string()
     } else {
         let cut: String = passage.chars().take(60).collect();
-        cut.rsplit_once(' ').map_or(cut.clone(), |(a, _)| a.to_string()) + "…"
+        cut.rsplit_once(' ')
+            .map_or(cut.clone(), |(a, _)| a.to_string())
+            + "…"
     };
     let shown: String = shown.chars().filter(|c| !"[]*`@".contains(*c)).collect();
     format!("[“{shown}”]({url})")
@@ -551,7 +767,11 @@ pub fn parse_citation(url: &str) -> Option<Citation> {
     let rest = url.strip_prefix(CITE_SCHEME)?;
     let (head, fragment) = rest.split_once("#:~:text=").unwrap_or((rest, ""));
     let (session, query) = head.split_once('?').unwrap_or((head, ""));
-    let mut pieces: Vec<&str> = if fragment.is_empty() { Vec::new() } else { fragment.split(',').collect() };
+    let mut pieces: Vec<&str> = if fragment.is_empty() {
+        Vec::new()
+    } else {
+        fragment.split(',').collect()
+    };
     let prefix = if pieces.first().is_some_and(|p| p.ends_with('-')) {
         let p = pieces.remove(0);
         unquote(&p[..p.len() - 1])
@@ -559,11 +779,20 @@ pub fn parse_citation(url: &str) -> Option<Citation> {
         String::new()
     };
     let session = unquote(session);
-    if pieces.is_empty() || session.is_empty() || !session.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+    if pieces.is_empty()
+        || session.is_empty()
+        || !session
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+    {
         return None;
     }
     let field = |name: &str| {
-        query.split('&').find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == name).map(|(_, v)| unquote(&v.replace('+', " "))))
+        query.split('&').find_map(|kv| {
+            kv.split_once('=')
+                .filter(|(k, _)| *k == name)
+                .map(|(_, v)| unquote(&v.replace('+', " ")))
+        })
     };
     Some(Citation {
         session,
@@ -601,21 +830,35 @@ pub fn passage_in(texts: &[&str], cite: &Citation) -> Option<Vec<(usize, usize, 
         if needle.is_empty() || needle.len() > chars.len() {
             return Vec::new();
         }
-        (from..=chars.len() - needle.len()).filter(|&i| chars[i..i + needle.len()] == *needle).collect()
+        (from..=chars.len() - needle.len())
+            .filter(|&i| chars[i..i + needle.len()] == *needle)
+            .collect()
     };
     let start_w: Vec<char> = cite.start.chars().collect();
     let starts = find_all(&start_w, 0);
     let prefix: String = cite.prefix.clone();
     let start = *starts
         .iter()
-        .find(|&&s| !prefix.is_empty() && chars[..s].iter().collect::<String>().trim_end().ends_with(&prefix))
+        .find(|&&s| {
+            !prefix.is_empty()
+                && chars[..s]
+                    .iter()
+                    .collect::<String>()
+                    .trim_end()
+                    .ends_with(&prefix)
+        })
         .or(starts.first())?;
     let mut stop = start + start_w.len();
     if !cite.end.is_empty() {
         let end_w: Vec<char> = cite.end.chars().collect();
-        let ends: Vec<usize> = find_all(&end_w, stop).into_iter().map(|e| e + end_w.len()).collect();
+        let ends: Vec<usize> = find_all(&end_w, stop)
+            .into_iter()
+            .map(|e| e + end_w.len())
+            .collect();
         stop = if cite.length > 0 {
-            *ends.iter().min_by_key(|&&e| (e as i64 - start as i64 - cite.length as i64).abs())?
+            *ends
+                .iter()
+                .min_by_key(|&&e| (e as i64 - start as i64 - cite.length as i64).abs())?
         } else {
             *ends.first()?
         };
@@ -648,22 +891,34 @@ mod tests {
         assert_eq!(r.items.len(), 4);
         assert_eq!(r.items[0].text(), "Hello");
         assert_eq!(r.items[1].text(), "One\n\nTwo");
-        assert!(matches!(&r.items[2], Said::Note { text, failed: false, .. } if text.contains("cargo test")));
+        assert!(
+            matches!(&r.items[2], Said::Note { text, failed: false, .. } if text.contains("cargo test"))
+        );
         r.take([r#"{"type":"last-prompt","rewound":true,"leafUuid":"a3"}"#].into_iter());
         assert_eq!(r.items.len(), 2);
     }
 
     #[test]
     fn citations_round_trip() {
-        let link = citation_link("abc-1", "m1", "as I said before, the", "deploy goes out at noon");
-        assert!(link.starts_with("[“deploy goes out at noon”](baude-chat:abc%2D1?message=m1&length=23#:~:text="));
+        let link = citation_link(
+            "abc-1",
+            "m1",
+            "as I said before, the",
+            "deploy goes out at noon",
+        );
+        assert!(link.starts_with(
+            "[“deploy goes out at noon”](baude-chat:abc%2D1?message=m1&length=23#:~:text="
+        ));
         let url = &link[link.find("](").unwrap() + 2..link.len() - 1];
         let cite = parse_citation(url).unwrap();
         assert_eq!(cite.session, "abc-1");
         assert_eq!(cite.prefix, "I said before, the");
         assert_eq!(cite.start, "deploy goes out at noon");
         let texts = ["as I said before, the deploy goes", "out at noon. Then"];
-        assert_eq!(passage_in(&texts, &cite), Some(vec![(0, 22, 33), (1, 0, 11)]));
+        assert_eq!(
+            passage_in(&texts, &cite),
+            Some(vec![(0, 22, 33), (1, 0, 11)])
+        );
     }
 
     #[test]

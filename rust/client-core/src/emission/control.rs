@@ -20,8 +20,9 @@ use sha1::{Digest, Sha1};
 use super::{
     address::{address, pdf_name, pdf_path},
     page::{
-        EM_REF, FRAME_AT, FRAME_CROSS, FRAME_IN, FRAME_LISTED, FRAME_NOTE, FRAME_PAGE, FRAME_REF, FRAME_RUN, NO_OFFSET,
-        Offset, PAGE_JS, REPL_RUN, REPL_THREW, RIGHT_CLICK_JS, another_site, frame_parts, repl_bodies, within,
+        EM_REF, FRAME_AT, FRAME_CROSS, FRAME_IN, FRAME_LISTED, FRAME_NOTE, FRAME_PAGE, FRAME_REF,
+        FRAME_RUN, NO_OFFSET, Offset, PAGE_JS, REPL_RUN, REPL_THREW, RIGHT_CLICK_JS, another_site,
+        frame_parts, repl_bodies, within,
     },
 };
 use crate::wire::constants::{SHOT_MAX, SHOT_QUALITY, ZOOM_MAX, ZOOM_QUALITY};
@@ -48,8 +49,21 @@ pub const SCREEN: (i64, i64) = (3840, 2400);
 
 /// What changes the page: done in the order it came.
 const INPUT: &[&str] = &[
-    "click", "drag", "hover", "type", "key", "scroll", "form_input", "navigate", "new_tab", "close_tab", "select_tab",
-    "answer_prompt", "resize", "copy", "paste",
+    "click",
+    "drag",
+    "hover",
+    "type",
+    "key",
+    "scroll",
+    "form_input",
+    "navigate",
+    "new_tab",
+    "close_tab",
+    "select_tab",
+    "answer_prompt",
+    "resize",
+    "copy",
+    "paste",
 ];
 /// An agent's: answered with what changed.
 const DIFFED: &[&str] = &["click", "type", "key", "form_input", "navigate", "wait"];
@@ -76,7 +90,12 @@ pub trait Web {
     /// is): what it returned, as JSON text, or why it failed.
     fn run_js(&self, code: String, page: bool) -> Fut<Result<String, String>>;
     /// code run in a frame from another site, by its path from the top: engines that can.
-    fn run_js_in_frame(&self, _path: Vec<Value>, _code: String, _page: bool) -> Option<Fut<Result<String, String>>> {
+    fn run_js_in_frame(
+        &self,
+        _path: Vec<Value>,
+        _code: String,
+        _page: bool,
+    ) -> Option<Fut<Result<String, String>>> {
         None
     }
     fn alive(&self) -> bool;
@@ -92,7 +111,15 @@ pub trait Web {
         None
     }
     fn move_to(&self, x: f64, y: f64);
-    fn click(&self, x: f64, y: f64, button: &str, count: u32, mods: &[String], press_ms: Option<u64>);
+    fn click(
+        &self,
+        x: f64,
+        y: f64,
+        button: &str,
+        count: u32,
+        mods: &[String],
+        press_ms: Option<u64>,
+    );
     fn drag(&self, path: &[(f64, f64)]);
     fn key(&self, name: &str, mods: &[String]) -> Result<(), String>;
     /// A character typed as a key press, if a key here makes it (else the page's own editing puts it in).
@@ -165,7 +192,10 @@ fn s(msg: &Map<String, Value>, key: &str) -> Option<String> {
 }
 
 fn f(msg: &Map<String, Value>, key: &str) -> Option<f64> {
-    msg.get(key).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+    msg.get(key).and_then(|v| {
+        v.as_f64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    })
 }
 
 fn truthy(msg: &Map<String, Value>, key: &str) -> bool {
@@ -187,8 +217,18 @@ fn merge(a: Map<String, Value>, b: Value) -> Value {
 }
 
 /// A picture's part (x, y, w, h: its pixels) as a pw × ph JPEG on white, base64.
-pub fn jpeg_of(pic: &Picture, x: f64, y: f64, w: f64, h: f64, pw: u32, ph: u32, quality: u8) -> Result<String, String> {
-    let src = image::RgbaImage::from_raw(pic.width, pic.height, pic.rgba.clone()).ok_or("a picture of no size")?;
+pub fn jpeg_of(
+    pic: &Picture,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    pw: u32,
+    ph: u32,
+    quality: u8,
+) -> Result<String, String> {
+    let src = image::RgbaImage::from_raw(pic.width, pic.height, pic.rgba.clone())
+        .ok_or("a picture of no size")?;
     let crop = image::imageops::crop_imm(
         &src,
         x.max(0.0) as u32,
@@ -197,7 +237,12 @@ pub fn jpeg_of(pic: &Picture, x: f64, y: f64, w: f64, h: f64, pw: u32, ph: u32, 
         (h as u32).max(1).min(pic.height),
     )
     .to_image();
-    let scaled = image::imageops::resize(&crop, pw.max(1), ph.max(1), image::imageops::FilterType::Triangle);
+    let scaled = image::imageops::resize(
+        &crop,
+        pw.max(1),
+        ph.max(1),
+        image::imageops::FilterType::Triangle,
+    );
     let mut flat = image::RgbImage::new(scaled.width(), scaled.height());
     for (p, q) in scaled.pixels().zip(flat.pixels_mut()) {
         let a = f32::from(p[3]) / 255.0;
@@ -205,13 +250,18 @@ pub fn jpeg_of(pic: &Picture, x: f64, y: f64, w: f64, h: f64, pw: u32, ph: u32, 
         *q = image::Rgb([mix(p[0]), mix(p[1]), mix(p[2])]);
     }
     let mut out = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode_image(&flat).map_err(|e| e.to_string())?;
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
+        .encode_image(&flat)
+        .map_err(|e| e.to_string())?;
     Ok(base64::engine::general_purpose::STANDARD.encode(out))
 }
 
 impl<B: Browser + 'static> Control<B> {
     pub fn new(win: Rc<B>) -> Rc<Self> {
-        Rc::new(Self { win, kept: RefCell::new(Kept::default()) })
+        Rc::new(Self {
+            win,
+            kept: RefCell::new(Kept::default()),
+        })
     }
 
     fn tab(&self, msg: &Map<String, Value>) -> Result<(String, Rc<B::Web>), String> {
@@ -248,7 +298,10 @@ impl<B: Browser + 'static> Control<B> {
         out.insert("title".into(), json!(st.title));
         out.insert("url".into(), json!(st.url));
         out.insert("loading".into(), json!(st.loading));
-        out.insert("selected".into(), json!(self.win.selected().as_deref() == Some(id)));
+        out.insert(
+            "selected".into(),
+            json!(self.win.selected().as_deref() == Some(id)),
+        );
         if self.kept.borrow().acted.as_deref() == Some(id) {
             out.insert("acted".into(), json!(true));
         }
@@ -267,7 +320,11 @@ impl<B: Browser + 'static> Control<B> {
     pub fn run(self: &Rc<Self>, msg: Map<String, Value>) -> Fut<Value> {
         let me = Rc::clone(self);
         Box::pin(async move {
-            let op = msg.get("op").and_then(Value::as_str).unwrap_or("").to_string();
+            let op = msg
+                .get("op")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let input = INPUT.contains(&op.as_str());
             let ticket = if input {
                 let mut kept = me.kept.borrow_mut();
@@ -302,13 +359,27 @@ impl<B: Browser + 'static> Control<B> {
     async fn diffed(self: &Rc<Self>, op: &str, msg: &Map<String, Value>) -> Res {
         let (_, t) = self.tab(msg)?;
         let frame = frame_parts(s(msg, "ref").as_deref(), s(msg, "frame").as_deref())?;
-        let sid = self.js(&t, "return em.snap()", frame.clone(), false).await.ok().map(|(v, _)| v);
+        let sid = self
+            .js(&t, "return em.snap()", frame.clone(), false)
+            .await
+            .ok()
+            .map(|(v, _)| v);
         let reply = self.op(op, msg).await?;
-        let Some(sid) = sid.filter(|s| !s.is_null()) else { return Ok(reply) };
+        let Some(sid) = sid.filter(|s| !s.is_null()) else {
+            return Ok(reply);
+        };
         if reply.get("error").is_some() || !t.alive() {
             return Ok(reply);
         }
-        match self.js(&t, &format!("return await em.changes({sid}, {CAME_LINES}, {CAME_CHARS})"), frame, false).await {
+        match self
+            .js(
+                &t,
+                &format!("return await em.changes({sid}, {CAME_LINES}, {CAME_CHARS})"),
+                frame,
+                false,
+            )
+            .await
+        {
             Ok((changed, _)) => {
                 let mut reply = reply;
                 reply["changed"] = changed;
@@ -322,11 +393,21 @@ impl<B: Browser + 'static> Control<B> {
 
     /// body run in t's page (Emission's world, or the page's own): what it returned, and where the frame it ran in
     /// is on the page.
-    async fn js(&self, t: &Rc<B::Web>, body: &str, frame: Option<Vec<String>>, page: bool) -> Result<(Value, Offset), String> {
+    async fn js(
+        &self,
+        t: &Rc<B::Web>,
+        body: &str,
+        frame: Option<Vec<String>>,
+        page: bool,
+    ) -> Result<(Value, Offset), String> {
         match frame {
             Some(parts) => self.framed(t, body, page, parts).await,
             None => {
-                let code = if page { body.to_string() } else { format!("{PAGE_JS}{body}") };
+                let code = if page {
+                    body.to_string()
+                } else {
+                    format!("{PAGE_JS}{body}")
+                };
                 Ok((self.run_in(t, None, code, page).await?, NO_OFFSET))
             }
         }
@@ -366,9 +447,18 @@ impl<B: Browser + 'static> Control<B> {
                 .replace("__PATHONLY__", if page { "true" } else { "false" })
                 .replace("__PAGE__", &PAGE_JS.replace(EM_REF, FRAME_REF))
                 .replace("__BODY__", if page { "" } else { body });
-            let v = self.run_in(t, in_frame.then(|| path.clone()), format!("{page_js}{code}"), false).await?;
+            let v = self
+                .run_in(
+                    t,
+                    in_frame.then(|| path.clone()),
+                    format!("{page_js}{code}"),
+                    false,
+                )
+                .await?;
             if let Some(c) = v.get(FRAME_CROSS) {
-                if t.run_js_in_frame(Vec::new(), String::new(), false).is_none() {
+                if t.run_js_in_frame(Vec::new(), String::new(), false)
+                    .is_none()
+                {
                     return Err(format!(
                         "frame {} is {}: this system's browser can't reach into another site's frame",
                         c["frame"].as_str().unwrap_or(""),
@@ -376,27 +466,54 @@ impl<B: Browser + 'static> Control<B> {
                     ));
                 }
                 path.extend(c["path"].as_array().cloned().unwrap_or_default());
-                let o = c["off"].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).unwrap_or_default();
+                let o = c["off"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>())
+                    .unwrap_or_default();
                 if o.len() == 4 {
                     off = within(off, (o[0], o[1], o[2], o[3]));
                 }
                 root = c["ref"].as_str().unwrap_or("").to_string();
-                parts = c["rest"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
-                page_js = PAGE_JS.replace(EM_REF, &format!("id = {} + '.' + (++n)", serde_json::to_string(&root).expect("json")));
+                parts = c["rest"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                page_js = PAGE_JS.replace(
+                    EM_REF,
+                    &format!(
+                        "id = {} + '.' + (++n)",
+                        serde_json::to_string(&root).expect("json")
+                    ),
+                );
                 in_frame = true;
                 continue;
             }
             if page {
                 let at = v.get(FRAME_AT).cloned().unwrap_or(json!([]));
-                let code = FRAME_PAGE.replace("__PATH__", &at.to_string()).replace("__BODY__", body);
-                return Ok((self.run_in(t, in_frame.then(|| path.clone()), code, true).await?, off));
+                let code = FRAME_PAGE
+                    .replace("__PATH__", &at.to_string())
+                    .replace("__BODY__", body);
+                return Ok((
+                    self.run_in(t, in_frame.then(|| path.clone()), code, true)
+                        .await?,
+                    off,
+                ));
             }
             let value = v.get(FRAME_IN).cloned().unwrap_or(Value::Null);
             if in_frame && !measuring {
-                let (_, off) = Box::pin(self.framed_measuring(t, "return null", false, asked, true)).await?;
+                let (_, off) =
+                    Box::pin(self.framed_measuring(t, "return null", false, asked, true)).await?;
                 return Ok((value, off));
             }
-            let inner = v.get("off").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>());
+            let inner = v
+                .get("off")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>());
             let off = match inner {
                 Some(o) if o.len() == 4 => within(off, (o[0], o[1], o[2], o[3])),
                 _ => off,
@@ -406,7 +523,13 @@ impl<B: Browser + 'static> Control<B> {
     }
 
     /// code run (in a frame from another site, by path, if given): what it gave, parsed.
-    async fn run_in(&self, t: &Rc<B::Web>, frame: Option<Vec<Value>>, code: String, page: bool) -> Res {
+    async fn run_in(
+        &self,
+        t: &Rc<B::Web>,
+        frame: Option<Vec<Value>>,
+        code: String,
+        page: bool,
+    ) -> Res {
         if !t.alive() {
             return Err("the tab has closed: tabs_context lists the open ones".into());
         }
@@ -414,30 +537,48 @@ impl<B: Browser + 'static> Control<B> {
             .win
             .prompts(None)
             .into_iter()
-            .filter(|p| matches!(p.get("kind").and_then(Value::as_str), Some("alert" | "confirm" | "prompt")))
+            .filter(|p| {
+                matches!(
+                    p.get("kind").and_then(Value::as_str),
+                    Some("alert" | "confirm" | "prompt")
+                )
+            })
             .collect();
         if !waiting.is_empty() {
             return Err("the page is waiting on its prompt, and runs nothing till it's answered (answer_prompt)".into());
         }
         let run = match frame {
-            Some(path) => t.run_js_in_frame(path, code, page).ok_or("this browser can't reach into another site's frame")?,
+            Some(path) => t
+                .run_js_in_frame(path, code, page)
+                .ok_or("this browser can't reach into another site's frame")?,
             None => t.run_js(code, page),
         };
         let timeout = self.win.sleep(Duration::from_secs(JS_S));
         let got = match futures_util::future::select(run, timeout).await {
             futures_util::future::Either::Left((got, _)) => got,
-            futures_util::future::Either::Right(_) => Err(format!("the script hadn't finished after {JS_S} s")),
+            futures_util::future::Either::Right(_) => {
+                Err(format!("the script hadn't finished after {JS_S} s"))
+            }
         }?;
         Ok(serde_json::from_str(&got).unwrap_or(Value::String(got)))
     }
 
     /// The tab described (and extra) once its page has loaded, LOAD_S at most, after a moment to start.
-    async fn settle(&self, id: &str, t: &Rc<B::Web>, msg: &Map<String, Value>, extra: Value, started: Instant) -> Res {
+    async fn settle(
+        &self,
+        id: &str,
+        t: &Rc<B::Web>,
+        msg: &Map<String, Value>,
+        extra: Value,
+        started: Instant,
+    ) -> Res {
         if !truthy(msg, "from_pane") {
             loop {
                 let waited = started.elapsed().as_secs_f64();
                 let loading = t.alive() && t.state().loading;
-                if waited >= 0.35 && (!loading || waited >= LOAD_S || !self.win.prompts(Some(id)).is_empty()) {
+                if waited >= 0.35
+                    && (!loading || waited >= LOAD_S || !self.win.prompts(Some(id)).is_empty())
+                {
                     break;
                 }
                 self.win.sleep(Duration::from_millis(100)).await;
@@ -451,17 +592,26 @@ impl<B: Browser + 'static> Control<B> {
     async fn op(self: &Rc<Self>, op: &str, msg: &Map<String, Value>) -> Res {
         match op {
             "tabs" => {
-                let tabs: Vec<Value> = self.win.tabs().iter().map(|(id, t)| Value::Object(self.describe(id, t))).collect();
+                let tabs: Vec<Value> = self
+                    .win
+                    .tabs()
+                    .iter()
+                    .map(|(id, t)| Value::Object(self.describe(id, t)))
+                    .collect();
                 let downloads = self.win.downloads();
                 let skip = downloads.len().saturating_sub(10);
-                Ok(json!({"profile": self.win.profile(), "tabs": tabs, "downloads": downloads[skip..]}))
+                Ok(
+                    json!({"profile": self.win.profile(), "tabs": tabs, "downloads": downloads[skip..]}),
+                )
             }
             "select_tab" => {
                 let (id, t) = self.tab(msg)?;
                 Ok(Value::Object(self.describe(&id, &t)))
             }
             "new_tab" => {
-                let (id, t) = self.win.open(&address(&s(msg, "url").unwrap_or_else(|| "about:blank".into())));
+                let (id, t) = self.win.open(&address(
+                    &s(msg, "url").unwrap_or_else(|| "about:blank".into()),
+                ));
                 self.settle(&id, &t, msg, json!({}), Instant::now()).await
             }
             "close_tab" => {
@@ -474,8 +624,13 @@ impl<B: Browser + 'static> Control<B> {
                 kept.reads.remove(&id);
                 kept.scales.remove(&id);
                 drop(kept);
-                let tabs: Vec<Value> =
-                    self.win.tabs().iter().filter(|(i, _)| *i != id).map(|(i, t)| Value::Object(self.describe(i, t))).collect();
+                let tabs: Vec<Value> = self
+                    .win
+                    .tabs()
+                    .iter()
+                    .filter(|(i, _)| *i != id)
+                    .map(|(i, t)| Value::Object(self.describe(i, t)))
+                    .collect();
                 Ok(json!({"closed": id, "tabs": tabs}))
             }
             "navigate" => {
@@ -494,14 +649,26 @@ impl<B: Browser + 'static> Control<B> {
             "read_page" => self.read_page(msg).await,
             "find" => {
                 let (id, t) = self.tab(msg)?;
-                let query = s(msg, "query").filter(|q| !q.trim().is_empty()).ok_or("find needs a query")?;
+                let query = s(msg, "query")
+                    .filter(|q| !q.trim().is_empty())
+                    .ok_or("find needs a query")?;
                 let limit = f(msg, "limit").map_or(10, |l| l as i64);
                 let frame = frame_parts(s(msg, "ref").as_deref(), s(msg, "frame").as_deref())?;
-                let (got, _) = self.js(&t, &format!("return em.find({}, {limit})", json!(query)), frame, false).await?;
+                let (got, _) = self
+                    .js(
+                        &t,
+                        &format!("return em.find({}, {limit})", json!(query)),
+                        frame,
+                        false,
+                    )
+                    .await?;
                 let mut out = self.describe(&id, &t);
                 out.insert("found".into(), got["found"].clone());
                 if got["partly"].as_bool().unwrap_or(false) {
-                    out.insert("note".into(), json!("nothing matches every word: the closest"));
+                    out.insert(
+                        "note".into(),
+                        json!("nothing matches every word: the closest"),
+                    );
                 }
                 Ok(Value::Object(out))
             }
@@ -527,7 +694,11 @@ impl<B: Browser + 'static> Control<B> {
             "click" => self.click(msg).await,
             "drag" => {
                 let (id, t) = self.tab(msg)?;
-                let scale = if truthy(msg, "css") { 1.0 } else { self.scale(&id) };
+                let scale = if truthy(msg, "css") {
+                    1.0
+                } else {
+                    self.scale(&id)
+                };
                 let path: Vec<(f64, f64)> = msg
                     .get("path")
                     .and_then(Value::as_array)
@@ -535,7 +706,12 @@ impl<B: Browser + 'static> Control<B> {
                         p.iter()
                             .filter_map(|xy| {
                                 let a = xy.as_array()?;
-                                (a.len() == 2).then(|| (a[0].as_f64().unwrap_or(0.0) / scale, a[1].as_f64().unwrap_or(0.0) / scale))
+                                (a.len() == 2).then(|| {
+                                    (
+                                        a[0].as_f64().unwrap_or(0.0) / scale,
+                                        a[1].as_f64().unwrap_or(0.0) / scale,
+                                    )
+                                })
                             })
                             .collect()
                     })
@@ -545,7 +721,8 @@ impl<B: Browser + 'static> Control<B> {
                 }
                 let started = Instant::now();
                 t.drag(&path);
-                self.settle(&id, &t, msg, json!({"dragged": path.len()}), started).await
+                self.settle(&id, &t, msg, json!({"dragged": path.len()}), started)
+                    .await
             }
             "hover" => {
                 let (id, t) = self.tab(msg)?;
@@ -572,7 +749,10 @@ impl<B: Browser + 'static> Control<B> {
                     json!(if cut { "cut" } else { "copy" })
                 );
                 let (r, _) = self.js(&t, &body, None, false).await?;
-                Ok(merge(self.describe(&id, &t), json!({"text": r["text"], "handled": r["handled"]})))
+                Ok(merge(
+                    self.describe(&id, &t),
+                    json!({"text": r["text"], "handled": r["handled"]}),
+                ))
             }
             "paste" => {
                 let (id, t) = self.tab(msg)?;
@@ -586,7 +766,10 @@ impl<B: Browser + 'static> Control<B> {
                     json!(text)
                 );
                 let (ok, _) = self.js(&t, &body, None, false).await?;
-                Ok(merge(self.describe(&id, &t), json!({"pasted": ok.as_bool().unwrap_or(false)})))
+                Ok(merge(
+                    self.describe(&id, &t),
+                    json!({"pasted": ok.as_bool().unwrap_or(false)}),
+                ))
             }
             "key" => self.key(msg).await,
             "scroll" => self.scroll(msg).await,
@@ -623,7 +806,10 @@ impl<B: Browser + 'static> Control<B> {
             }
             "resize" => {
                 let (id, t) = self.tab(msg)?;
-                let (w, h) = (f(msg, "width").unwrap_or(0.0) as i64, f(msg, "height").unwrap_or(0.0) as i64);
+                let (w, h) = (
+                    f(msg, "width").unwrap_or(0.0) as i64,
+                    f(msg, "height").unwrap_or(0.0) as i64,
+                );
                 if !(200..=SCREEN.0 - 200).contains(&w) || !(200..=SCREEN.1 - 300).contains(&h) {
                     return Err(format!(
                         "width between 200 and {}, height between 200 and {}",
@@ -631,10 +817,26 @@ impl<B: Browser + 'static> Control<B> {
                         SCREEN.1 - 300
                     ));
                 }
-                let (now, _) = self.js(&t, "return {w: innerWidth, h: innerHeight}", None, false).await?;
-                self.win.resize(w, h, (now["w"].as_i64().unwrap_or(0), now["h"].as_i64().unwrap_or(0)));
+                let (now, _) = self
+                    .js(&t, "return {w: innerWidth, h: innerHeight}", None, false)
+                    .await?;
+                self.win.resize(
+                    w,
+                    h,
+                    (
+                        now["w"].as_i64().unwrap_or(0),
+                        now["h"].as_i64().unwrap_or(0),
+                    ),
+                );
                 self.win.sleep(Duration::from_millis(500)).await;
-                let (size, _) = self.js(&t, "return {width: innerWidth, height: innerHeight}", None, false).await?;
+                let (size, _) = self
+                    .js(
+                        &t,
+                        "return {width: innerWidth, height: innerHeight}",
+                        None,
+                        false,
+                    )
+                    .await?;
                 Ok(merge(self.describe(&id, &t), json!({"size": size})))
             }
             "form_input" => {
@@ -660,7 +862,12 @@ impl<B: Browser + 'static> Control<B> {
             "answer_prompt" => {
                 self.win.answer_prompt(msg)?;
                 self.win.sleep(Duration::from_millis(300)).await;
-                let tabs: Vec<Value> = self.win.tabs().iter().map(|(i, t)| Value::Object(self.describe(i, t))).collect();
+                let tabs: Vec<Value> = self
+                    .win
+                    .tabs()
+                    .iter()
+                    .map(|(i, t)| Value::Object(self.describe(i, t)))
+                    .collect();
                 Ok(json!({"ok": true, "tabs": tabs}))
             }
             "sites" => {
@@ -668,7 +875,11 @@ impl<B: Browser + 'static> Control<B> {
                 Ok(json!({"profile": self.win.profile(), "sites": sites_of(&cookies)}))
             }
             "add_cookies" => {
-                let cookies = msg.get("cookies").and_then(Value::as_array).cloned().unwrap_or_default();
+                let cookies = msg
+                    .get("cookies")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
                 let n = self.win.add_cookies(cookies).await?;
                 Ok(json!({"added": n}))
             }
@@ -681,25 +892,59 @@ impl<B: Browser + 'static> Control<B> {
     }
 
     /// Where an op points: a ref's centre (scrolled to first), or x and y as the last screenshot had them.
-    async fn point(&self, id: &str, t: &Rc<B::Web>, msg: &Map<String, Value>) -> Result<(f64, f64, Option<Value>), String> {
+    async fn point(
+        &self,
+        id: &str,
+        t: &Rc<B::Web>,
+        msg: &Map<String, Value>,
+    ) -> Result<(f64, f64, Option<Value>), String> {
         if let Some(r) = s(msg, "ref") {
             let frame = frame_parts(Some(&r), s(msg, "frame").as_deref())?;
-            let (c, off) = self.js(t, &format!("return await em.centre(em.get({}))", json!(r)), frame, false).await?;
-            let (cx, cy) = (c["x"].as_f64().unwrap_or(0.0), c["y"].as_f64().unwrap_or(0.0));
-            return Ok((off.0 + off.2 * cx, off.1 + off.3 * cy, c.get("covered").cloned().filter(|v| !v.is_null())));
+            let (c, off) = self
+                .js(
+                    t,
+                    &format!("return await em.centre(em.get({}))", json!(r)),
+                    frame,
+                    false,
+                )
+                .await?;
+            let (cx, cy) = (
+                c["x"].as_f64().unwrap_or(0.0),
+                c["y"].as_f64().unwrap_or(0.0),
+            );
+            return Ok((
+                off.0 + off.2 * cx,
+                off.1 + off.3 * cy,
+                c.get("covered").cloned().filter(|v| !v.is_null()),
+            ));
         }
         if let (Some(x), Some(y)) = (f(msg, "x"), f(msg, "y")) {
-            let scale = if truthy(msg, "css") { 1.0 } else { self.scale(id) };
+            let scale = if truthy(msg, "css") {
+                1.0
+            } else {
+                self.scale(id)
+            };
             return Ok((x / scale, y / scale, None));
         }
         Err("a ref, or x and y, says where".into())
     }
 
     async fn picture(&self, t: &Rc<B::Web>) -> Result<(Picture, (f64, f64)), String> {
-        let (view, _) = self.js(t, "return {w: innerWidth, h: innerHeight}", None, false).await?;
+        let (view, _) = self
+            .js(t, "return {w: innerWidth, h: innerHeight}", None, false)
+            .await?;
         self.win.sleep(Duration::from_millis(120)).await;
-        let pic = t.snapshot().await.map_err(|why| format!("no screenshot: {why}"))?;
-        Ok((pic, (view["w"].as_f64().unwrap_or(1.0).max(1.0), view["h"].as_f64().unwrap_or(1.0).max(1.0))))
+        let pic = t
+            .snapshot()
+            .await
+            .map_err(|why| format!("no screenshot: {why}"))?;
+        Ok((
+            pic,
+            (
+                view["w"].as_f64().unwrap_or(1.0).max(1.0),
+                view["h"].as_f64().unwrap_or(1.0).max(1.0),
+            ),
+        ))
     }
 
     async fn screenshot(&self, msg: &Map<String, Value>) -> Res {
@@ -709,8 +954,20 @@ impl<B: Browser + 'static> Control<B> {
             Some(width) => (width.max(100.0) / w).min(1.0),
             None => (SHOT_MAX as f64 / w.max(h)).min(1.0),
         };
-        let (pw, ph) = ((w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32);
-        let image = jpeg_of(&pic, 0.0, 0.0, pic.width as f64, pic.height as f64, pw, ph, SHOT_QUALITY as u8)?;
+        let (pw, ph) = (
+            (w * scale).round().max(1.0) as u32,
+            (h * scale).round().max(1.0) as u32,
+        );
+        let image = jpeg_of(
+            &pic,
+            0.0,
+            0.0,
+            pic.width as f64,
+            pic.height as f64,
+            pw,
+            ph,
+            SHOT_QUALITY as u8,
+        )?;
         self.kept.borrow_mut().scales.insert(id.clone(), scale);
         Ok(merge(
             self.describe(&id, &t),
@@ -721,7 +978,11 @@ impl<B: Browser + 'static> Control<B> {
 
     async fn zoom(&self, msg: &Map<String, Value>) -> Res {
         let (id, t) = self.tab(msg)?;
-        let region: Vec<f64> = msg.get("region").and_then(Value::as_array).map(|r| r.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+        let region: Vec<f64> = msg
+            .get("region")
+            .and_then(Value::as_array)
+            .map(|r| r.iter().filter_map(Value::as_f64).collect())
+            .unwrap_or_default();
         if !(region.len() == 4 && region[2] > region[0] && region[3] > region[1]) {
             return Err("zoom needs a region: [x0, y0, x1, y1], the screenshot's pixels, x1 past x0, y1 past y0".into());
         }
@@ -741,7 +1002,10 @@ impl<B: Browser + 'static> Control<B> {
         }
         let (px, py, pw, ph) = (x0 * k, y0 * k, (x1 - x0) * k, (y1 - y0) * k);
         let fit = (ZOOM_MAX as f64 / pw.max(ph)).min(1.0);
-        let (ow, oh) = ((pw * fit).round().max(1.0) as u32, (ph * fit).round().max(1.0) as u32);
+        let (ow, oh) = (
+            (pw * fit).round().max(1.0) as u32,
+            (ph * fit).round().max(1.0) as u32,
+        );
         let image = jpeg_of(&pic, px, py, pw, ph, ow, oh, ZOOM_QUALITY as u8)?;
         let region: Vec<i64> = region.iter().map(|v| v.round() as i64).collect();
         Ok(merge(
@@ -757,11 +1021,18 @@ impl<B: Browser + 'static> Control<B> {
         if !t.alive() {
             return Err("the tab has closed".into());
         }
-        let made = match futures_util::future::select(t.pdf(path.clone()), self.win.sleep(Duration::from_secs(PDF_S))).await {
+        let made = match futures_util::future::select(
+            t.pdf(path.clone()),
+            self.win.sleep(Duration::from_secs(PDF_S)),
+        )
+        .await
+        {
             futures_util::future::Either::Left((made, _)) => made,
             futures_util::future::Either::Right(_) => Err(format!("no PDF after {PDF_S} s")),
         };
-        let empty = std::fs::metadata(&path).map(|m| m.len() == 0).unwrap_or(true);
+        let empty = std::fs::metadata(&path)
+            .map(|m| m.len() == 0)
+            .unwrap_or(true);
         let made = match made {
             Ok(()) if empty => Err("the PDF came out empty".to_string()),
             other => other,
@@ -775,12 +1046,23 @@ impl<B: Browser + 'static> Control<B> {
     async fn save_pdf_op(&self, msg: &Map<String, Value>) -> Res {
         let (id, t) = self.tab(msg)?;
         let st = t.state();
-        let temp = if truthy(msg, "data") { Some(tempfile::Builder::new().prefix("emission-pdf-").tempdir().map_err(|e| e.to_string())?) } else { None };
+        let temp = if truthy(msg, "data") {
+            Some(
+                tempfile::Builder::new()
+                    .prefix("emission-pdf-")
+                    .tempdir()
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
         let path = match &temp {
             Some(dir) => dir.path().join(pdf_name(&st.title, &st.url)),
             None => pdf_path(s(msg, "path").as_deref(), &st.title, &st.url)?,
         };
-        self.save_pdf(&t, path.clone()).await.map_err(|why| format!("no PDF: {why}"))?;
+        self.save_pdf(&t, path.clone())
+            .await
+            .map_err(|why| format!("no PDF: {why}"))?;
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         if temp.is_some() {
             let data = std::fs::read(&path).map_err(|e| e.to_string())?;
@@ -790,18 +1072,34 @@ impl<B: Browser + 'static> Control<B> {
                        "data": base64::engine::general_purpose::STANDARD.encode(data)}),
             ));
         }
-        Ok(merge(self.describe(&id, &t), json!({"path": path, "bytes": size})))
+        Ok(merge(
+            self.describe(&id, &t),
+            json!({"path": path, "bytes": size}),
+        ))
     }
 
     async fn read_page(&self, msg: &Map<String, Value>) -> Res {
         let (id, t) = self.tab(msg)?;
         let r = s(msg, "ref");
-        let root = r.as_ref().map_or("document.body".to_string(), |r| format!("em.get({})", json!(r)));
-        let near = if r.is_some() { "null".to_string() } else { NEAR.to_string() };
+        let root = r.as_ref().map_or("document.body".to_string(), |r| {
+            format!("em.get({})", json!(r))
+        });
+        let near = if r.is_some() {
+            "null".to_string()
+        } else {
+            NEAR.to_string()
+        };
         let all = s(msg, "filter").as_deref() == Some("all");
         let max = f(msg, "max_chars").map_or(30000, |m| m as i64);
         let frame = frame_parts(r.as_deref(), s(msg, "frame").as_deref())?;
-        let (got, _) = self.js(&t, &format!("return em.read({root}, {all}, {max}, {near})"), frame, false).await?;
+        let (got, _) = self
+            .js(
+                &t,
+                &format!("return em.read({root}, {all}, {max}, {near})"),
+                frame,
+                false,
+            )
+            .await?;
         let mut text = got["text"].as_str().unwrap_or("").to_string();
         if got["cut"].as_bool().unwrap_or(false) {
             text.push_str("\n(… cut short: read a part with ref_id, or look with find)");
@@ -827,7 +1125,10 @@ impl<B: Browser + 'static> Control<B> {
             s(msg, "frame").unwrap_or_default(),
             max
         );
-        let hash: String = Sha1::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        let hash: String = Sha1::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let seen = (asked, hash);
         let mut kept = self.kept.borrow_mut();
         if kept.reads.get(&id) == Some(&seen) {
@@ -869,12 +1170,22 @@ impl<B: Browser + 'static> Control<B> {
             Ok(merge(self.describe(&id, &t), json!({"result": value})))
         };
         if let Some(at) = got["at"].as_u64() {
-            let (v, _) = self.js(&t, &REPL_RUN.replace("BODY", &bodies[at as usize]), frame, true).await?;
+            let (v, _) = self
+                .js(
+                    &t,
+                    &REPL_RUN.replace("BODY", &bodies[at as usize]),
+                    frame,
+                    true,
+                )
+                .await?;
             return ran(v);
         }
         if got["unchecked"].as_bool().unwrap_or(false) {
             for (i, body) in bodies.iter().enumerate() {
-                match self.js(&t, &REPL_RUN.replace("BODY", body), frame.clone(), true).await {
+                match self
+                    .js(&t, &REPL_RUN.replace("BODY", body), frame.clone(), true)
+                    .await
+                {
                     Ok((v, _)) => return ran(v),
                     Err(why) if why.contains("SyntaxError") && i + 1 < bodies.len() => continue,
                     Err(why) => return Err(why),
@@ -889,18 +1200,40 @@ impl<B: Browser + 'static> Control<B> {
         let mods: Vec<String> = msg
             .get("modifiers")
             .and_then(Value::as_array)
-            .map(|m| m.iter().filter_map(Value::as_str).filter(|m| ["shift", "ctrl", "alt", "cmd"].contains(m)).map(String::from).collect())
+            .map(|m| {
+                m.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|m| ["shift", "ctrl", "alt", "cmd"].contains(m))
+                    .map(String::from)
+                    .collect()
+            })
             .unwrap_or_default();
         let (x, y, covered) = self.point(&id, &t, msg).await?;
         let started = Instant::now();
         let count = f(msg, "count").map_or(1, |c| (c as u32).max(1));
         if s(msg, "button").as_deref() == Some("right") {
             t.move_to(x, y);
-            let body = format!("const x = {}, y = {}, mods = {};{RIGHT_CLICK_JS}", json!(x), json!(y), json!(mods));
+            let body = format!(
+                "const x = {}, y = {}, mods = {};{RIGHT_CLICK_JS}",
+                json!(x),
+                json!(y),
+                json!(mods)
+            );
             self.js(&t, &body, None, false).await?;
         } else {
-            let button = if s(msg, "button").as_deref() == Some("middle") { "middle" } else { "left" };
-            t.click(x, y, button, count, &mods, f(msg, "press").map(|p| p as u64));
+            let button = if s(msg, "button").as_deref() == Some("middle") {
+                "middle"
+            } else {
+                "left"
+            };
+            t.click(
+                x,
+                y,
+                button,
+                count,
+                &mods,
+                f(msg, "press").map(|p| p as u64),
+            );
         }
         if !t.keyed() {
             let body = format!(
@@ -909,7 +1242,11 @@ impl<B: Browser + 'static> Control<B> {
             );
             let _ = self.js(&t, &body, None, false).await;
         }
-        let k = if truthy(msg, "css") { 1.0 } else { self.scale(&id) };
+        let k = if truthy(msg, "css") {
+            1.0
+        } else {
+            self.scale(&id)
+        };
         let mut extra = json!({"clicked": [(x * k).round(), (y * k).round()]});
         if let Some(covered) = covered {
             extra["covered_by"] = covered;
@@ -922,12 +1259,19 @@ impl<B: Browser + 'static> Control<B> {
         let text = s(msg, "text").unwrap_or_default();
         let frame = frame_parts(s(msg, "ref").as_deref(), s(msg, "frame").as_deref())?;
         let aim = if truthy(msg, "anywhere") {
-            "const el = document.activeElement; em.typed = em.editable(el) ? el : null; return true".to_string()
+            "const el = document.activeElement; em.typed = em.editable(el) ? el : null; return true"
+                .to_string()
         } else {
             format!(
                 "em.typed = em.aim({}, {});return true",
-                msg.get("ref").filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null),
-                msg.get("query").filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null)
+                msg.get("ref")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                msg.get("query")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or(Value::Null)
             )
         };
         self.js(&t, &aim, frame.clone(), false).await?;
@@ -947,7 +1291,10 @@ impl<B: Browser + 'static> Control<B> {
                     String(el.value) : el.textContent;return v.length > 2000 ? v.slice(0, 2000) + '…' : v";
         let (value, _) = self.js(&t, back, frame, false).await?;
         if value.is_null() {
-            return Ok(merge(self.describe(&id, &t), json!({"note": "the field's gone (the page changed)"})));
+            return Ok(merge(
+                self.describe(&id, &t),
+                json!({"note": "the field's gone (the page changed)"}),
+            ));
         }
         Ok(merge(self.describe(&id, &t), json!({"value": value})))
     }
@@ -960,16 +1307,36 @@ impl<B: Browser + 'static> Control<B> {
             return Err("key needs keys: Enter, Tab, cmd+a, Escape, …".into());
         }
         let names: HashMap<&str, &str> = [
-            ("return", "Enter"), ("enter", "Enter"), ("esc", "Escape"), ("escape", "Escape"), ("tab", "Tab"),
-            ("backspace", "Backspace"), ("delete", "Delete"), ("del", "Delete"), ("space", "Space"), ("up", "Up"),
-            ("down", "Down"), ("left", "Left"), ("right", "Right"), ("home", "Home"), ("end", "End"),
-            ("pageup", "PageUp"), ("pagedown", "PageDown"),
+            ("return", "Enter"),
+            ("enter", "Enter"),
+            ("esc", "Escape"),
+            ("escape", "Escape"),
+            ("tab", "Tab"),
+            ("backspace", "Backspace"),
+            ("delete", "Delete"),
+            ("del", "Delete"),
+            ("space", "Space"),
+            ("up", "Up"),
+            ("down", "Down"),
+            ("left", "Left"),
+            ("right", "Right"),
+            ("home", "Home"),
+            ("end", "End"),
+            ("pageup", "PageUp"),
+            ("pagedown", "PageDown"),
         ]
         .into_iter()
         .collect();
         let mod_names: HashMap<&str, &str> = [
-            ("shift", "shift"), ("ctrl", "ctrl"), ("control", "ctrl"), ("alt", "alt"), ("option", "alt"), ("cmd", "cmd"),
-            ("command", "cmd"), ("meta", "cmd"), ("super", "cmd"),
+            ("shift", "shift"),
+            ("ctrl", "ctrl"),
+            ("control", "ctrl"),
+            ("alt", "alt"),
+            ("option", "alt"),
+            ("cmd", "cmd"),
+            ("command", "cmd"),
+            ("meta", "cmd"),
+            ("super", "cmd"),
         ]
         .into_iter()
         .collect();
@@ -978,10 +1345,17 @@ impl<B: Browser + 'static> Control<B> {
             let parts: Vec<&str> = combo.split('+').collect();
             let mut mods: Vec<String> = parts[..parts.len() - 1]
                 .iter()
-                .filter_map(|p| mod_names.get(p.to_lowercase().as_str()).map(|m| m.to_string()))
+                .filter_map(|p| {
+                    mod_names
+                        .get(p.to_lowercase().as_str())
+                        .map(|m| m.to_string())
+                })
                 .collect();
             let last = parts[parts.len() - 1];
-            let mut k = names.get(last.to_lowercase().as_str()).map(|n| n.to_string()).unwrap_or_else(|| last.to_string());
+            let mut k = names
+                .get(last.to_lowercase().as_str())
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| last.to_string());
             if k.chars().count() == 1 && k.chars().all(char::is_uppercase) {
                 k = k.to_lowercase();
                 mods.push("shift".into());
@@ -1010,27 +1384,52 @@ impl<B: Browser + 'static> Control<B> {
         if truthy(msg, "from_pane") && msg.get("x").is_some() {
             let (x, y, _) = self.point(&id, &t, msg).await?;
             if t.wheel(x, y, dx, dy).is_err() {
-                let body = format!("{}s.scrollBy({{left: {dx}, top: {dy}, behavior: 'instant'}});return true", under(x, y));
+                let body = format!(
+                    "{}s.scrollBy({{left: {dx}, top: {dy}, behavior: 'instant'}});return true",
+                    under(x, y)
+                );
                 let _ = self.js(&t, &body, None, true).await;
             }
             return Ok(json!({"scrolled": [dx, dy]}));
         }
         let frame = frame_parts(s(msg, "ref").as_deref(), s(msg, "frame").as_deref())?;
-        let (c, mut off) = self.js(&t, "return {sid: em.snap(), x: innerWidth / 2, y: innerHeight / 2}", frame.clone(), false).await?;
+        let (c, mut off) = self
+            .js(
+                &t,
+                "return {sid: em.snap(), x: innerWidth / 2, y: innerHeight / 2}",
+                frame.clone(),
+                false,
+            )
+            .await?;
         let (x, y) = if msg.get("ref").is_some() || msg.get("x").is_some() {
             let (x, y, _) = self.point(&id, &t, msg).await?;
             let (_, now) = self.js(&t, "return null", frame.clone(), false).await?;
             off = now;
             (x, y)
         } else {
-            (off.0 + off.2 * c["x"].as_f64().unwrap_or(0.0), off.1 + off.3 * c["y"].as_f64().unwrap_or(0.0))
+            (
+                off.0 + off.2 * c["x"].as_f64().unwrap_or(0.0),
+                off.1 + off.3 * c["y"].as_f64().unwrap_or(0.0),
+            )
         };
         let sid = c["sid"].clone();
-        let (fx, fy) = ((x - off.0) / if off.2 == 0.0 { 1.0 } else { off.2 }, (y - off.1) / if off.3 == 0.0 { 1.0 } else { off.3 });
-        self.js(&t, &format!("{}return inner", under(fx, fy)), frame.clone(), false).await?;
+        let (fx, fy) = (
+            (x - off.0) / if off.2 == 0.0 { 1.0 } else { off.2 },
+            (y - off.1) / if off.3 == 0.0 { 1.0 } else { off.3 },
+        );
+        self.js(
+            &t,
+            &format!("{}return inner", under(fx, fy)),
+            frame.clone(),
+            false,
+        )
+        .await?;
         let (how, extra) = match t.wheel(x, y, dx, dy) {
             Ok(()) => ("wheel", String::new()),
-            Err(_) => ("script", format!("s.scrollBy({{left: {dx}, top: {dy}, behavior: 'instant'}});")),
+            Err(_) => (
+                "script",
+                format!("s.scrollBy({{left: {dx}, top: {dy}, behavior: 'instant'}});"),
+            ),
         };
         self.win.sleep(Duration::from_millis(250)).await;
         let body = format!(
@@ -1039,12 +1438,17 @@ impl<B: Browser + 'static> Control<B> {
             under(fx, fy)
         );
         let (got, _) = self.js(&t, &body, frame, false).await?;
-        Ok(merge(self.describe(&id, &t), json!({"scrolled": got["where"], "by": how, "in_view": got["came"]})))
+        Ok(merge(
+            self.describe(&id, &t),
+            json!({"scrolled": got["where"], "by": how, "in_view": got["came"]}),
+        ))
     }
 
     async fn wait(&self, msg: &Map<String, Value>) -> Res {
         let (id, t) = self.tab(msg)?;
-        let want = ["ref", "selector", "text"].iter().find_map(|k| s(msg, k).map(|v| json!({*k: v})));
+        let want = ["ref", "selector", "text"]
+            .iter()
+            .find_map(|k| s(msg, k).map(|v| json!({*k: v})));
         let started = Instant::now();
         let waited = || (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
         let Some(want) = want else {
@@ -1052,12 +1456,23 @@ impl<B: Browser + 'static> Control<B> {
             self.win.sleep(Duration::from_secs_f64(secs)).await;
             return Ok(merge(self.describe(&id, &t), json!({"waited": waited()})));
         };
-        let timeout = f(msg, "timeout").filter(|t| *t > 0.0).unwrap_or(WAIT_S).min(WAIT_MAX_S);
+        let timeout = f(msg, "timeout")
+            .filter(|t| *t > 0.0)
+            .unwrap_or(WAIT_S)
+            .min(WAIT_MAX_S);
         let gone = truthy(msg, "gone");
-        let what = want.as_object().and_then(|o| o.values().next()).and_then(Value::as_str).unwrap_or("").to_string();
+        let what = want
+            .as_object()
+            .and_then(|o| o.values().next())
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let frame = frame_parts(s(msg, "ref").as_deref(), s(msg, "frame").as_deref())?;
         loop {
-            if let Ok((met, _)) = self.js(&t, &format!("return em.met({want})"), frame.clone(), false).await {
+            if let Ok((met, _)) = self
+                .js(&t, &format!("return em.met({want})"), frame.clone(), false)
+                .await
+            {
                 if let Some(why) = met.as_str() {
                     return Err(why.to_string());
                 }
@@ -1067,7 +1482,9 @@ impl<B: Browser + 'static> Control<B> {
                 }
             }
             if !t.alive() || !self.open_tab(&id) {
-                return Err(format!("tab {id} has closed: tabs_context lists the open ones"));
+                return Err(format!(
+                    "tab {id} has closed: tabs_context lists the open ones"
+                ));
             }
             if waited() >= timeout {
                 return Err(if gone {
@@ -1085,7 +1502,12 @@ impl<B: Browser + 'static> Control<B> {
 pub fn sites_of(cookies: &[Value]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for c in cookies {
-        let d = c.get("domain").and_then(Value::as_str).unwrap_or("").trim_start_matches('.').to_lowercase();
+        let d = c
+            .get("domain")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim_start_matches('.')
+            .to_lowercase();
         if d.is_empty() {
             continue;
         }
@@ -1109,7 +1531,11 @@ mod tests {
 
     #[test]
     fn sites_from_cookie_domains() {
-        let got = sites_of(&[json!({"domain": ".accounts.google.com"}), json!({"domain": "www.bbc.co.uk"}), json!({"domain": "github.com"})]);
+        let got = sites_of(&[
+            json!({"domain": ".accounts.google.com"}),
+            json!({"domain": "www.bbc.co.uk"}),
+            json!({"domain": "github.com"}),
+        ]);
         assert_eq!(got, vec!["bbc.co.uk", "github.com", "google.com"]);
     }
 }

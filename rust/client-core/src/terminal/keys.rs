@@ -37,16 +37,27 @@ const KEYS: &[(&str, &str)] = &[
 pub fn key_bytes(name: &str) -> Result<String, String> {
     let parts: Vec<&str> = name.split('+').collect();
     let base = *parts.last().unwrap_or(&"");
-    let mods: Vec<String> = parts[..parts.len() - 1].iter().map(|m| m.to_lowercase()).collect();
+    let mods: Vec<String> = parts[..parts.len() - 1]
+        .iter()
+        .map(|m| m.to_lowercase())
+        .collect();
     let has = |names: &[&str]| mods.iter().any(|m| names.contains(&m.as_str()));
     if base.is_empty() {
         return Err(format!("no key in {name:?}"));
     }
     let low = base.to_lowercase();
     let mut out = if let Some((_, bytes)) = KEYS.iter().find(|(k, _)| *k == low) {
-        if has(&["shift"]) && low == "tab" { "\x1b[Z".to_string() } else { bytes.to_string() }
+        if has(&["shift"]) && low == "tab" {
+            "\x1b[Z".to_string()
+        } else {
+            bytes.to_string()
+        }
     } else if base.chars().count() == 1 {
-        if has(&["shift"]) { base.to_uppercase() } else { base.to_string() }
+        if has(&["shift"]) {
+            base.to_uppercase()
+        } else {
+            base.to_string()
+        }
     } else {
         return Err(format!(
             "no key {base:?} (Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, Home, End, PageUp, \

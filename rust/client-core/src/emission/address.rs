@@ -10,7 +10,9 @@ fn quote(text: &str, plus: bool) -> String {
     let mut out = String::new();
     for b in text.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => {
+                out.push(b as char)
+            }
             b'/' if !plus => out.push('/'),
             b' ' if plus => out.push('+'),
             _ => out.push_str(&format!("%{b:02X}")),
@@ -40,12 +42,19 @@ pub fn address(text: &str) -> String {
     }
     if text.starts_with('/') || text.starts_with('~') {
         let path = match text.strip_prefix('~') {
-            Some(rest) => crate::terminal::pty::home().join(rest.trim_start_matches('/')).display().to_string(),
+            Some(rest) => crate::terminal::pty::home()
+                .join(rest.trim_start_matches('/'))
+                .display()
+                .to_string(),
             None => text.to_string(),
         };
         return format!("file://{}", quote(&path, false));
     }
-    if text.contains("://") || ["about:", "file:", "data:"].iter().any(|p| text.starts_with(p)) {
+    if text.contains("://")
+        || ["about:", "file:", "data:"]
+            .iter()
+            .any(|p| text.starts_with(p))
+    {
         return text.into();
     }
     if !text.contains(' ') {
@@ -73,8 +82,16 @@ pub fn domain(url: &str) -> String {
 
 /// A page's PDF's file name: its title (else its site, else "page"), with what a file name can't have taken out.
 pub fn pdf_name(title: &str, url: &str) -> String {
-    let cleaned: String =
-        title.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { ' ' } else { c }).collect();
+    let cleaned: String = title
+        .chars()
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
     let mut name = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() {
         name = domain(url);
@@ -91,7 +108,9 @@ pub fn downloads_folder() -> PathBuf {
     if let Ok(dirs) = std::fs::read_to_string(home.join(".config/user-dirs.dirs")) {
         for line in dirs.lines() {
             if let Some(value) = line.strip_prefix("XDG_DOWNLOAD_DIR=") {
-                let value = value.trim_matches('"').replace("$HOME", &home.display().to_string());
+                let value = value
+                    .trim_matches('"')
+                    .replace("$HOME", &home.display().to_string());
                 return PathBuf::from(value);
             }
         }
@@ -117,11 +136,17 @@ pub fn pdf_path(asked: Option<&str>, title: &str, url: &str) -> Result<PathBuf, 
             n += 1;
         }
     } else {
-        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+        if !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        {
             path = PathBuf::from(format!("{}.pdf", path.display()));
         }
         if path.exists() {
-            return Err(format!("{} is there already: give another path", path.display()));
+            return Err(format!(
+                "{} is there already: give another path",
+                path.display()
+            ));
         }
     }
     if let Some(folder) = path.parent() {
@@ -133,7 +158,12 @@ pub fn pdf_path(asked: Option<&str>, title: &str, url: &str) -> Result<PathBuf, 
 /// Where a download goes: the Downloads folder, under the name the site gave (its last part only), made unique.
 pub fn download_path(suggested: &str) -> PathBuf {
     let base = suggested.replace('\\', "/");
-    let name = base.rsplit('/').next().unwrap_or("").trim().trim_start_matches('.');
+    let name = base
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('.');
     let name = if name.is_empty() { "download" } else { name };
     let folder = downloads_folder();
     let _ = std::fs::create_dir_all(&folder);
@@ -151,7 +181,8 @@ pub fn download_path(suggested: &str) -> PathBuf {
 }
 
 pub fn is_pdf(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
 }
 
 #[cfg(test)]
@@ -162,7 +193,10 @@ mod tests {
     fn addresses_as_emission_reads_them() {
         assert_eq!(address(""), HOME_PAGE);
         assert_eq!(address("example.com"), "https://example.com");
-        assert_eq!(address("shop.localhost:8080/cart"), "http://shop.localhost:8080/cart");
+        assert_eq!(
+            address("shop.localhost:8080/cart"),
+            "http://shop.localhost:8080/cart"
+        );
         assert_eq!(address("127.0.0.1:3000"), "http://127.0.0.1:3000");
         assert_eq!(address("rust gtk"), "https://duckduckgo.com/?q=rust+gtk");
         assert_eq!(address("about:blank"), "about:blank");
@@ -173,8 +207,14 @@ mod tests {
 
     #[test]
     fn pdf_names() {
-        assert_eq!(pdf_name("Cart: totals / pay", "https://x.y"), "Cart totals pay.pdf");
-        assert_eq!(pdf_name("", "https://www.shop.example/a"), "shop.example.pdf");
+        assert_eq!(
+            pdf_name("Cart: totals / pay", "https://x.y"),
+            "Cart totals pay.pdf"
+        );
+        assert_eq!(
+            pdf_name("", "https://www.shop.example/a"),
+            "shop.example.pdf"
+        );
         assert_eq!(pdf_name("", ""), "page.pdf");
     }
 }

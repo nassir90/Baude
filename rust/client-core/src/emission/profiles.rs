@@ -52,14 +52,28 @@ fn write_json(path: &Path, value: &Value) -> std::io::Result<()> {
 
 fn read_profiles() -> Vec<Profile> {
     let kept = read_json(&data_home().join("profiles.json"));
-    let raw = kept.as_ref().and_then(|k| k.get("profiles")).and_then(Value::as_array).cloned().unwrap_or_default();
+    let raw = kept
+        .as_ref()
+        .and_then(|k| k.get("profiles"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let mut out = Vec::new();
     for p in raw {
         let (name, id, bot) = match &p {
             Value::String(name) => (name.clone(), named_id(name), None),
             Value::Object(o) => (
-                o.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
-                o.get("id").map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_default(),
+                o.get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                o.get("id")
+                    .map(|v| {
+                        v.as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| v.to_string())
+                    })
+                    .unwrap_or_default(),
                 o.get("bot").and_then(Value::as_str).map(str::to_string),
             ),
             _ => continue,
@@ -67,8 +81,14 @@ fn read_profiles() -> Vec<Profile> {
         if name.trim().is_empty() || name == DEFAULT {
             continue;
         }
-        let Ok(id) = Uuid::parse_str(&id) else { continue };
-        out.push(Profile { name: name.trim().to_string(), id: id.to_string(), bot });
+        let Ok(id) = Uuid::parse_str(&id) else {
+            continue;
+        };
+        out.push(Profile {
+            name: name.trim().to_string(),
+            id: id.to_string(),
+            bot,
+        });
     }
     out
 }
@@ -84,14 +104,22 @@ fn write_profiles(items: &[Profile]) -> std::io::Result<()> {
             o
         })
         .collect();
-    write_json(&data_home().join("profiles.json"), &json!({"profiles": list}))
+    write_json(
+        &data_home().join("profiles.json"),
+        &json!({"profiles": list}),
+    )
 }
 
 /// profiles.json changed by one process at a time (a read, then a write).
 fn changing<T>(f: impl FnOnce() -> T) -> T {
     let _ = fs::create_dir_all(data_home());
     #[cfg(unix)]
-    let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(data_home().join("profiles.lock"));
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data_home().join("profiles.lock"));
     #[cfg(unix)]
     if let Ok(file) = &lock {
         let _ = rustix::fs::flock(file, rustix::fs::FlockOperation::LockExclusive);
@@ -100,20 +128,31 @@ fn changing<T>(f: impl FnOnce() -> T) -> T {
 }
 
 pub fn profiles() -> Vec<Profile> {
-    let mut out = vec![Profile { name: DEFAULT.into(), id: named_id(DEFAULT), bot: None }];
+    let mut out = vec![Profile {
+        name: DEFAULT.into(),
+        id: named_id(DEFAULT),
+        bot: None,
+    }];
     out.extend(read_profiles());
     out
 }
 
 pub fn profile_id(name: &str) -> Option<String> {
-    profiles().into_iter().find(|p| p.name == name).map(|p| p.id)
+    profiles()
+        .into_iter()
+        .find(|p| p.name == name)
+        .map(|p| p.id)
 }
 
 pub fn add_profile(name: &str) -> String {
     changing(|| {
         if profile_id(name).is_none() {
             let mut items = read_profiles();
-            items.push(Profile { name: name.into(), id: Uuid::new_v4().to_string(), bot: None });
+            items.push(Profile {
+                name: name.into(),
+                id: Uuid::new_v4().to_string(),
+                bot: None,
+            });
             let _ = write_profiles(&items);
         }
         profile_id(name).unwrap_or_default()
@@ -126,15 +165,29 @@ pub fn bot_profile_id(bot_id: &str) -> String {
 
 pub fn rename_profile(old: &str, new: &str) {
     changing(|| {
-        let items: Vec<Profile> =
-            read_profiles().into_iter().map(|p| if p.name == old { Profile { name: new.into(), ..p } } else { p }).collect();
+        let items: Vec<Profile> = read_profiles()
+            .into_iter()
+            .map(|p| {
+                if p.name == old {
+                    Profile {
+                        name: new.into(),
+                        ..p
+                    }
+                } else {
+                    p
+                }
+            })
+            .collect();
         let _ = write_profiles(&items);
     })
 }
 
 pub fn forget_profile(name: &str) {
     changing(|| {
-        let items: Vec<Profile> = read_profiles().into_iter().filter(|p| p.name != name).collect();
+        let items: Vec<Profile> = read_profiles()
+            .into_iter()
+            .filter(|p| p.name != name)
+            .collect();
         let _ = write_profiles(&items);
     })
 }
@@ -142,7 +195,15 @@ pub fn forget_profile(name: &str) {
 fn tracking_blocked() -> Vec<String> {
     read_json(&data_home().join("tracking.json"))
         .and_then(|k| k.get("blocked").and_then(Value::as_array).cloned())
-        .map(|v| v.iter().map(|i| i.as_str().map(str::to_string).unwrap_or_else(|| i.to_string())).collect())
+        .map(|v| {
+            v.iter()
+                .map(|i| {
+                    i.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| i.to_string())
+                })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -153,11 +214,17 @@ pub fn blocks_tracking(pid: &str) -> bool {
 
 pub fn set_blocks_tracking(pid: &str, on: bool) {
     changing(|| {
-        let mut blocked: Vec<String> = tracking_blocked().into_iter().filter(|i| i != pid).collect();
+        let mut blocked: Vec<String> = tracking_blocked()
+            .into_iter()
+            .filter(|i| i != pid)
+            .collect();
         if on {
             blocked.push(pid.into());
         }
-        let _ = write_json(&data_home().join("tracking.json"), &json!({"blocked": blocked}));
+        let _ = write_json(
+            &data_home().join("tracking.json"),
+            &json!({"blocked": blocked}),
+        );
     })
 }
 
@@ -172,7 +239,12 @@ pub fn lock_profile(pid: &str) -> bool {
     }
     let folder = data_home().join("profiles");
     let _ = fs::create_dir_all(&folder);
-    let Ok(file) = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(folder.join(format!("{pid}.lock")))
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(folder.join(format!("{pid}.lock")))
     else {
         return false;
     };
@@ -195,14 +267,32 @@ pub fn unlock_profile(pid: &str) {
 pub fn open_pages(pid: &str) -> (Vec<String>, usize, Option<String>) {
     let path = data_home().join("profiles").join(format!("{pid}.open"));
     let had = read_json(&path).unwrap_or(Value::Null);
-    let had = if had.is_array() { json!({"urls": had}) } else { had };
+    let had = if had.is_array() {
+        json!({"urls": had})
+    } else {
+        had
+    };
     let urls: Vec<String> = had
         .get("urls")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default();
-    let at = had.get("selected").and_then(Value::as_u64).map(|a| a as usize).filter(|a| *a < urls.len()).unwrap_or(0);
-    (urls, at, had.get("why").and_then(Value::as_str).map(str::to_string))
+    let at = had
+        .get("selected")
+        .and_then(Value::as_u64)
+        .map(|a| a as usize)
+        .filter(|a| *a < urls.len())
+        .unwrap_or(0);
+    (
+        urls,
+        at,
+        had.get("why").and_then(Value::as_str).map(str::to_string),
+    )
 }
 
 pub fn keep_pages(pid: &str, urls: &[String], selected: usize, why: Option<&str>) {
@@ -210,7 +300,10 @@ pub fn keep_pages(pid: &str, urls: &[String], selected: usize, why: Option<&str>
     if urls.is_empty() {
         let _ = fs::remove_file(path);
     } else {
-        let _ = write_json(&path, &json!({"urls": urls, "selected": selected, "why": why}));
+        let _ = write_json(
+            &path,
+            &json!({"urls": urls, "selected": selected, "why": why}),
+        );
     }
 }
 
@@ -218,7 +311,10 @@ pub fn keep_pages(pid: &str, urls: &[String], selected: usize, why: Option<&str>
 pub fn pending_note(pid: &str, note: Option<&str>, slot: &str) -> Option<String> {
     let path = data_home().join("profiles").join(format!("{pid}.{slot}"));
     match note {
-        None => fs::read_to_string(&path).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+        None => fs::read_to_string(&path)
+            .ok()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty()),
         Some("") => {
             let _ = fs::remove_file(&path);
             None
@@ -264,9 +360,15 @@ mod tests {
     #[test]
     fn ids_as_python_makes_them() {
         // (uuid5 of the profile space and "Default": what Python's emissionlink gives)
-        assert_eq!(named_id(DEFAULT), Uuid::new_v5(&PROFILE_SPACE, b"Default").to_string());
+        assert_eq!(
+            named_id(DEFAULT),
+            Uuid::new_v5(&PROFILE_SPACE, b"Default").to_string()
+        );
         assert_eq!(named_id(DEFAULT), "d2fc1f17-830c-5be0-87f4-f503058a443b");
-        assert_eq!(bot_profile_id("abc"), Uuid::new_v5(&PROFILE_SPACE, b"bot:abc").to_string());
+        assert_eq!(
+            bot_profile_id("abc"),
+            Uuid::new_v5(&PROFILE_SPACE, b"bot:abc").to_string()
+        );
     }
 }
 
@@ -280,15 +382,28 @@ pub fn bot_profile(bot_id: &str, name: Option<&str>) -> String {
         if name.is_none() && mine.is_some() {
             return;
         }
-        let label: String = name.unwrap_or("Bot").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
-        let mut taken: std::collections::HashSet<String> = items.iter().filter(|p| p.id != pid).map(|p| p.name.clone()).collect();
+        let label: String = name
+            .unwrap_or("Bot")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(60)
+            .collect();
+        let mut taken: std::collections::HashSet<String> = items
+            .iter()
+            .filter(|p| p.id != pid)
+            .map(|p| p.name.clone())
+            .collect();
         taken.insert(DEFAULT.into());
         if let Some(mine) = &mine {
             let numbered = mine
                 .name
                 .strip_prefix(&format!("{label} "))
                 .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-            if mine.name == label || (taken.contains(&label) && numbered && !taken.contains(&mine.name)) {
+            if mine.name == label
+                || (taken.contains(&label) && numbered && !taken.contains(&mine.name))
+            {
                 return;
             }
         }
@@ -298,7 +413,11 @@ pub fn bot_profile(bot_id: &str, name: Option<&str>) -> String {
             n += 1;
         }
         let mut items: Vec<Profile> = items.into_iter().filter(|p| p.id != pid).collect();
-        items.push(Profile { name: last, id: pid.clone(), bot: Some(bot_id.to_string()) });
+        items.push(Profile {
+            name: last,
+            id: pid.clone(),
+            bot: Some(bot_id.to_string()),
+        });
         let _ = write_profiles(&items);
         if mine.is_none() && leftovers().contains(&pid) {
             note_leftover(&pid, false);
@@ -311,7 +430,15 @@ pub fn bot_profile(bot_id: &str, name: Option<&str>) -> String {
 pub fn leftovers() -> Vec<String> {
     read_json(&data_home().join("removed.json"))
         .and_then(|v| v.as_array().cloned())
-        .map(|a| a.iter().filter_map(|i| i.as_str().and_then(|s| Uuid::parse_str(s).ok()).map(|u| u.to_string())).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|i| {
+                    i.as_str()
+                        .and_then(|s| Uuid::parse_str(s).ok())
+                        .map(|u| u.to_string())
+                })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -326,7 +453,11 @@ pub fn note_leftover(pid: &str, add: bool) {
 /// Removed profiles' folders deleted again (none of their pages open now: each one's lock had first).
 pub fn clear_leftovers() {
     for pid in leftovers() {
-        let mine = HELD.lock().expect("locks").as_ref().is_some_and(|h| h.contains_key(&pid));
+        let mine = HELD
+            .lock()
+            .expect("locks")
+            .as_ref()
+            .is_some_and(|h| h.contains_key(&pid));
         if mine || !lock_profile(&pid) {
             continue;
         }
@@ -344,13 +475,22 @@ pub fn clear_leftovers() {
 /// there).
 #[cfg(unix)]
 pub fn call(pid: &str, msg: &Value, timeout: std::time::Duration) -> Result<Value, String> {
-    let got = crate::lines::ask(&profile_socket(pid).map_err(|e| e.to_string())?, msg, timeout).map_err(|e| match e.kind() {
+    let got = crate::lines::ask(
+        &profile_socket(pid).map_err(|e| e.to_string())?,
+        msg,
+        timeout,
+    )
+    .map_err(|e| match e.kind() {
         std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof => {
             "lost the connection to the browser before it answered".to_string()
         }
         _ => e.to_string(),
     })?;
-    if let Some(why) = got.get("error").and_then(Value::as_str).filter(|w| !w.is_empty()) {
+    if let Some(why) = got
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|w| !w.is_empty())
+    {
         return Err(why.into());
     }
     Ok(got)
@@ -359,6 +499,10 @@ pub fn call(pid: &str, msg: &Value, timeout: std::time::Duration) -> Result<Valu
 /// urls opened in the Emission that has pid's profile: whether it took them.
 #[cfg(unix)]
 pub fn hand_over(pid: &str, urls: &[String]) -> bool {
-    call(pid, &json!({"op": "open", "urls": urls}), std::time::Duration::from_secs(10))
-        .is_ok_and(|got| got.get("ok").and_then(Value::as_bool).unwrap_or(false))
+    call(
+        pid,
+        &json!({"op": "open", "urls": urls}),
+        std::time::Duration::from_secs(10),
+    )
+    .is_ok_and(|got| got.get("ok").and_then(Value::as_bool).unwrap_or(false))
 }

@@ -50,12 +50,17 @@ pub fn terminal_env() -> HashMap<String, String> {
 
 /// The user's shell, as a login shell: what a terminal runs when nothing is asked for.
 pub fn login_shell() -> Vec<String> {
-    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/bin/sh".into());
     vec![shell, "-l".into()]
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
 pub struct LocalPty {
@@ -75,8 +80,15 @@ impl LocalPty {
         extra_env: &HashMap<String, String>,
         events: UnboundedSender<PtyEvent>,
     ) -> Result<Self, String> {
-        let size = PtySize { rows: rows.max(1), cols: columns.max(1), pixel_width: 0, pixel_height: 0 };
-        let pair = native_pty_system().openpty(size).map_err(|e| e.to_string())?;
+        let size = PtySize {
+            rows: rows.max(1),
+            cols: columns.max(1),
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let pair = native_pty_system()
+            .openpty(size)
+            .map_err(|e| e.to_string())?;
         #[cfg(unix)]
         if let Some(fd) = pair.master.as_raw_fd() {
             utf8_line_editing(fd);
@@ -86,12 +98,19 @@ impl LocalPty {
         };
         let mut command = CommandBuilder::new(program);
         command.args(args);
-        command.cwd(if cwd.is_dir() { cwd.to_path_buf() } else { home() });
+        command.cwd(if cwd.is_dir() {
+            cwd.to_path_buf()
+        } else {
+            home()
+        });
         command.env_clear();
         for (k, v) in terminal_env().into_iter().chain(extra_env.clone()) {
             command.env(k, v);
         }
-        let mut child = pair.slave.spawn_command(command).map_err(|e| e.to_string())?;
+        let mut child = pair
+            .slave
+            .spawn_command(command)
+            .map_err(|e| e.to_string())?;
         drop(pair.slave);
         let pid = child.process_id();
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
@@ -202,14 +221,22 @@ impl Pty for LocalPty {
 
     fn resize(&self, columns: u16, rows: u16) {
         if let Ok(master) = self.master.lock() {
-            let _ = master.resize(PtySize { rows: rows.max(1), cols: columns.max(1), pixel_width: 0, pixel_height: 0 });
+            let _ = master.resize(PtySize {
+                rows: rows.max(1),
+                cols: columns.max(1),
+                pixel_width: 0,
+                pixel_height: 0,
+            });
         }
         let _ = self.clears.send((columns, rows));
     }
 
     fn hang_up(&self) {
         #[cfg(unix)]
-        if let Some(pid) = self.pid.and_then(|pid| rustix::process::Pid::from_raw(pid as i32)) {
+        if let Some(pid) = self
+            .pid
+            .and_then(|pid| rustix::process::Pid::from_raw(pid as i32))
+        {
             use rustix::process::{Signal, kill_process, kill_process_group};
             if kill_process_group(pid, Signal::HUP).is_err() {
                 let _ = kill_process(pid, Signal::HUP);

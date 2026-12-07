@@ -21,7 +21,8 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the token pattern")
 });
 static UNENDED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?-u)^\x1b(?:\[[<=>?]?[0-9;:]*[ -/]*|[\]P_^X][^\x07\x1b]*|[ -/]*)$").expect("the unended pattern")
+    Regex::new(r"(?-u)^\x1b(?:\[[<=>?]?[0-9;:]*[ -/]*|[\]P_^X][^\x07\x1b]*|[ -/]*)$")
+        .expect("the unended pattern")
 });
 
 fn is_line_end(b: u8) -> bool {
@@ -30,7 +31,9 @@ fn is_line_end(b: u8) -> bool {
 
 /// Columns a run of bytes takes: its bytes but controls and UTF-8's continuing ones.
 fn width(text: &[u8]) -> usize {
-    text.iter().filter(|&&b| !(b < 0x20 || b == 0x7f || (0x80..0xc0).contains(&b))).count()
+    text.iter()
+        .filter(|&&b| !(b < 0x20 || b == 0x7f || (0x80..0xc0).contains(&b)))
+        .count()
 }
 
 #[derive(Clone, Debug)]
@@ -81,12 +84,18 @@ impl Clears {
 
     /// data as the terminal is to get it (a sequence that may not have ended, or a clear's first half, held).
     pub fn take(&mut self, data: &[u8], hold: bool) -> Vec<u8> {
-        let mut data = std::mem::take(&mut self.held).into_iter().chain(data.iter().copied()).collect::<Vec<u8>>();
+        let mut data = std::mem::take(&mut self.held)
+            .into_iter()
+            .chain(data.iter().copied())
+            .collect::<Vec<u8>>();
         if !data.contains(&0x1b) {
             self.text(&data);
             return data;
         }
-        let mut found: Vec<(usize, usize)> = TOKEN.find_iter(&data).map(|m| (m.start(), m.end())).collect();
+        let mut found: Vec<(usize, usize)> = TOKEN
+            .find_iter(&data)
+            .map(|m| (m.start(), m.end()))
+            .collect();
         if hold {
             let mut cut = data.len();
             let i = data.iter().rposition(|&b| b == 0x1b).unwrap_or(0);
@@ -112,7 +121,9 @@ impl Clears {
                 self.text(&data[at..start]);
                 out.extend_from_slice(&data[at..start]);
             }
-            let caps = TOKEN.captures(&data[start..end]).expect("a token matches again");
+            let caps = TOKEN
+                .captures(&data[start..end])
+                .expect("a token matches again");
             out.extend(self.sequence(&caps));
             at = end;
         }
@@ -125,7 +136,11 @@ impl Clears {
 
     /// What's held, as it is (no more came).
     pub fn flush(&mut self) -> Vec<u8> {
-        if self.held.is_empty() { Vec::new() } else { self.take(b"", false) }
+        if self.held.is_empty() {
+            Vec::new()
+        } else {
+            self.take(b"", false)
+        }
     }
 
     fn moved(&mut self, below: i64) {
@@ -153,10 +168,16 @@ impl Clears {
             self.bare = self.bare && !(shown > 0 && self.row == self.low);
             return;
         };
-        let first = data.iter().position(|&b| is_line_end(b)).expect("a line end");
+        let first = data
+            .iter()
+            .position(|&b| is_line_end(b))
+            .expect("a line end");
         let col = self.col + width(&data[..first]) as i64;
         let mut down = self.wraps(col) - self.wraps(self.col)
-            + data.iter().filter(|&&b| matches!(b, b'\n' | 0x0b | 0x0c)).count() as i64;
+            + data
+                .iter()
+                .filter(|&&b| matches!(b, b'\n' | 0x0b | 0x0c))
+                .count() as i64;
         if (last - first) as i64 > self.columns {
             // (each run of text longer than a row between line ends wraps)
             let (mut bytes, mut shown) = (0i64, 0i64);
@@ -233,7 +254,11 @@ impl Clears {
         }
         let p = m.name("p").map_or(&b""[..], |p| p.as_bytes());
         let n = m.name("n").map_or(&b""[..], |n| n.as_bytes());
-        if p == b"?" && (f == b'h' || f == b'l') && n.split(|&b| b == b';').any(|x| matches!(x, b"47" | b"1047" | b"1049")) {
+        if p == b"?"
+            && (f == b'h' || f == b'l')
+            && n.split(|&b| b == b';')
+                .any(|x| matches!(x, b"47" | b"1047" | b"1049"))
+        {
             if f == b'h' && !self.alt {
                 self.alt = true;
                 self.primary = Some((self.row, self.col, self.low, self.bare));
@@ -306,12 +331,26 @@ mod tests {
         let mut c = Clears::new(24, 80);
         let out = run(&mut c, b"$ ls\r\na b\r\n$ \x1b[H\x1b[2J");
         // (three rows written: the cursor to the third, 24 newlines, home and erase)
-        let want = [b"$ ls\r\na b\r\n$ ".to_vec(), b"\x1b[3;1H".to_vec(), vec![b'\n'; 24], b"\x1b[H\x1b[J".to_vec()]
-            .concat();
+        let want = [
+            b"$ ls\r\na b\r\n$ ".to_vec(),
+            b"\x1b[3;1H".to_vec(),
+            vec![b'\n'; 24],
+            b"\x1b[H\x1b[J".to_vec(),
+        ]
+        .concat();
         assert_eq!(out, want);
         // (cleared again at once: only the prompt's row)
         let out = run(&mut c, b"$ \x1b[2J\x1b[H");
-        assert_eq!(out, [b"$ ".to_vec(), b"\x1b[1;1H".to_vec(), vec![b'\n'; 24], b"\x1b[H\x1b[J".to_vec()].concat());
+        assert_eq!(
+            out,
+            [
+                b"$ ".to_vec(),
+                b"\x1b[1;1H".to_vec(),
+                vec![b'\n'; 24],
+                b"\x1b[H\x1b[J".to_vec()
+            ]
+            .concat()
+        );
     }
 
     #[test]

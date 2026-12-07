@@ -47,7 +47,9 @@ impl Asked {
     pub fn answer_typed<T: Serialize>(mut self, reply: &T) {
         #[cfg(unix)]
         if let Some(mut stream) = self.stream.take() {
-            let Ok(mut bytes) = serde_json::to_vec(reply) else { return };
+            let Ok(mut bytes) = serde_json::to_vec(reply) else {
+                return;
+            };
             bytes.push(b'\n');
             runtime().spawn(async move {
                 use tokio::io::AsyncWriteExt;
@@ -107,7 +109,11 @@ impl Server {
 
     /// path served (a socket left there by a process that's gone replaced), each request sent to asked.
     #[cfg(unix)]
-    pub fn listen(path: PathBuf, _name: &str, asked: UnboundedSender<Asked>) -> std::io::Result<Self> {
+    pub fn listen(
+        path: PathBuf,
+        _name: &str,
+        asked: UnboundedSender<Asked>,
+    ) -> std::io::Result<Self> {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader as AsyncBufReader};
         let _ = std::fs::remove_file(&path);
         let rt = runtime();
@@ -115,7 +121,9 @@ impl Server {
         let listener = tokio::net::UnixListener::bind(&path)?;
         let task = rt.spawn(async move {
             loop {
-                let Ok((stream, _)) = listener.accept().await else { continue };
+                let Ok((stream, _)) = listener.accept().await else {
+                    continue;
+                };
                 let asked = asked.clone();
                 tokio::spawn(async move {
                     let mut reader = AsyncBufReader::new(stream);
@@ -128,39 +136,65 @@ impl Server {
                     if !matches!(read, Ok(Ok(n)) if n > 0) {
                         return;
                     }
-                    let msg = match serde_json::from_str::<Value>(if line.trim().is_empty() { "{}" } else { &line }) {
+                    let msg = match serde_json::from_str::<Value>(if line.trim().is_empty() {
+                        "{}"
+                    } else {
+                        &line
+                    }) {
                         Ok(Value::Object(msg)) => msg,
                         _ => return,
                     };
                     let stream = reader.into_inner();
-                    let _ = asked.send(Asked { raw: line, msg, stream: Some(stream) });
+                    let _ = asked.send(Asked {
+                        raw: line,
+                        msg,
+                        stream: Some(stream),
+                    });
                 });
             }
         });
-        Ok(Self { path, task: Some(task) })
+        Ok(Self {
+            path,
+            task: Some(task),
+        })
     }
 
     #[cfg(not(unix))]
-    pub fn listen(path: PathBuf, _name: &str, _asked: UnboundedSender<Asked>) -> std::io::Result<Self> {
+    pub fn listen(
+        path: PathBuf,
+        _name: &str,
+        _asked: UnboundedSender<Asked>,
+    ) -> std::io::Result<Self> {
         let _ = path;
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no Unix sockets here"))
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "no Unix sockets here",
+        ))
     }
 }
 
 /// Typed request asked of the socket at path: its typed answer (timeout: for the whole of it).
 #[cfg(unix)]
-pub fn ask_typed<Req: Serialize, Res: DeserializeOwned>(path: &Path, msg: &Req, timeout: Duration) -> std::io::Result<Res> {
+pub fn ask_typed<Req: Serialize, Res: DeserializeOwned>(
+    path: &Path,
+    msg: &Req,
+    timeout: Duration,
+) -> std::io::Result<Res> {
     use std::os::unix::net::UnixStream;
     let mut stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
-    let mut bytes = serde_json::to_vec(msg).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let mut bytes = serde_json::to_vec(msg)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     bytes.push(b'\n');
     stream.write_all(&bytes)?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
     if line.is_empty() {
-        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "closed before answering"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "closed before answering",
+        ));
     }
     serde_json::from_str(&line).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }

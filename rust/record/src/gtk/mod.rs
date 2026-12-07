@@ -463,12 +463,22 @@ impl Win {
         let shown = {
             let (side, stage) = (side.downgrade(), content.downgrade());
             frontend_gtk::scene::window_on_glass(&window, &toasts, &content, move || {
-                let chat = stage.upgrade().is_some_and(|s| s.visible_child_name().as_deref() == Some("tabs"));
-                let mut panes: Vec<gtk::Widget> = side.upgrade().into_iter().map(|w| w.upcast()).collect();
+                let chat = stage
+                    .upgrade()
+                    .is_some_and(|s| s.visible_child_name().as_deref() == Some("tabs"));
+                let mut panes: Vec<gtk::Widget> =
+                    side.upgrade().into_iter().map(|w| w.upcast()).collect();
                 if chat {
                     panes.extend(stage.upgrade().map(|w| w.upcast()));
                 }
-                (if chat { baude_scene::Shot::Chat } else { baude_scene::Shot::Home }, panes)
+                (
+                    if chat {
+                        baude_scene::Shot::Chat
+                    } else {
+                        baude_scene::Shot::Home
+                    },
+                    panes,
+                )
             })
         };
         window.set_content(Some(&shown));
@@ -635,6 +645,24 @@ impl Win {
                 me.open_chat(&chat.path, false);
             }
         }
+        if let Some(chat) = &launch.chat {
+            me.open_chat(chat, true);
+        }
+        // ---- the Record running here: later starts' requests, other hosts' changes (record.sock: client-core listen)
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        match client_core::record::listen::listen(tx) {
+            Ok(listener) => {
+                let weak = Rc::downgrade(&me);
+                glib::spawn_future_local(async move {
+                    let _listener = listener; // (the socket kept as long as requests are taken)
+                    while let Some(req) = rx.recv().await {
+                        let Some(me) = weak.upgrade() else { break };
+                        me.asked(req);
+                    }
+                });
+            }
+            Err(e) => eprintln!("record: record.sock: {e}"),
+        }
         // (the notebooks rolled into the one zip every 10 minutes, if they've changed: roll_backup)
         let weak = Rc::downgrade(&me);
         glib::timeout_add_seconds_local(BACKUP_EVERY_S as u32, move || match weak.upgrade() {
@@ -645,6 +673,48 @@ impl Win {
             None => glib::ControlFlow::Break,
         });
         me
+    }
+
+    /// A request on record.sock: what a later start was for, or another host's changes taken in.
+    fn asked(&self, req: client_core::record::listen::Request) {
+        use client_core::record::listen::Request;
+        match req {
+            Request::Open(open) => {
+                if let Some(chat) = open.chat.filter(|c| Path::new(c).exists()) {
+                    self.open_chat(&chat, true);
+                }
+                let id = open.notebook.and_then(|name| {
+                    self.store
+                        .borrow()
+                        .notebooks
+                        .iter()
+                        .find(|n| {
+                            n.id == name || n.full_name().to_lowercase() == name.to_lowercase()
+                        })
+                        .map(|n| n.id.clone())
+                });
+                if let Some(id) = id {
+                    self.select(&id);
+                }
+                self.window.present();
+            }
+            Request::Notes { changes, taken } => {
+                self.save_now(); // (what's typed here first, so a page changed both ways keeps both)
+                let ok = self.store.borrow_mut().take_changes(&changes);
+                let open = self
+                    .store
+                    .borrow()
+                    .extra("open")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                self.fill_sidebar();
+                self.show(
+                    open.as_deref()
+                        .filter(|id| self.store.borrow().find(id).is_some()),
+                );
+                let _ = taken.send(ok);
+            }
+        }
     }
 
     fn weak(&self) -> Weak<Win> {

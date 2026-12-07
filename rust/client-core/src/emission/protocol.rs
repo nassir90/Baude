@@ -26,7 +26,10 @@ fn de_opt_string_allow_empty<'de, D: Deserializer<'de>>(d: D) -> Result<Option<S
 
 fn de_opt_f64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
     let v = Option::<Value>::deserialize(d)?;
-    Ok(v.and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))))
+    Ok(v.and_then(|v| {
+        v.as_f64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    }))
 }
 
 fn de_opt_u32<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
@@ -159,7 +162,10 @@ impl PromptInfo {
 pub struct PromptAnswer {
     #[serde(default, deserialize_with = "de_opt_string")]
     pub id: Option<String>,
-    #[serde(default = "default_true", deserialize_with = "de_opt_bool_default_true")]
+    #[serde(
+        default = "default_true",
+        deserialize_with = "de_opt_bool_default_true"
+    )]
     pub accept: bool,
     #[serde(default, deserialize_with = "de_opt_string_allow_empty")]
     pub text: Option<String>,
@@ -428,7 +434,10 @@ pub struct ControlRequest {
     // prompt answer fields
     #[serde(default, deserialize_with = "de_opt_string")]
     pub id: Option<String>,
-    #[serde(default = "default_true", deserialize_with = "de_opt_bool_default_true")]
+    #[serde(
+        default = "default_true",
+        deserialize_with = "de_opt_bool_default_true"
+    )]
     pub accept: bool,
     #[serde(default, deserialize_with = "de_opt_string_allow_empty")]
     pub user: Option<String>,

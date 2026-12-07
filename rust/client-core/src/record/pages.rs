@@ -12,15 +12,19 @@ use unicode_normalization::UnicodeNormalization;
 use super::{HOME, base_name};
 
 /// [[Page]] and [[Page|label]].
-pub static LINK_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]").unwrap());
+pub static LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]").unwrap());
 /// A heading line: its #s and its words.
-pub static HEADING_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^(#{1,6})\s+(.+?)\s*$").unwrap());
+pub static HEADING_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^(#{1,6})\s+(.+?)\s*$").unwrap());
 /// [label](address), not an image.
-pub static MD_LINK_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]\n]+)\]\(([^)\s]+)\)").unwrap());
+pub static MD_LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[([^\]\n]+)\]\(([^)\s]+)\)").unwrap());
 pub static URL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\bhttps?://[^\s<>"]+[^\s<>".,;:!?)]"#).unwrap());
 /// + and what's typed after it, at the caret: +'s list of pages.
-pub static LINKING_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\s)\+([\w.\-:]*)$").unwrap());
+pub static LINKING_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|\s)\+([\w.\-:]*)$").unwrap());
 /// An item of a list: its indent, its marker, the space after, its box.
 pub static LIST_ITEM_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(\s*)([-*+]|\d+[.)])(\s+)(?:\[([ xX])\]\s+)?").unwrap());
@@ -52,13 +56,25 @@ pub fn resolve_page<'a>(name: &str, pages: impl IntoIterator<Item = &'a String> 
 
 /// The page a link in page goes to, as Zim has it: [[+Ideas]] its own sub-page (page:Ideas), [[Name]] and [[:Name]]
 /// the page Name.
-pub fn page_target<'a>(page: &str, target: &str, pages: impl IntoIterator<Item = &'a String> + Clone) -> String {
+pub fn page_target<'a>(
+    page: &str,
+    target: &str,
+    pages: impl IntoIterator<Item = &'a String> + Clone,
+) -> String {
     let target = target.trim();
     if let Some(rest) = target.strip_prefix('+') {
         let rest = rest.trim().replace('/', ":");
         let rest = rest.trim_matches(':');
-        let base = if page.is_empty() { HOME.to_string() } else { resolve_page(page, pages.clone()) };
-        let candidate = if rest.is_empty() { base } else { format!("{base}:{rest}") };
+        let base = if page.is_empty() {
+            HOME.to_string()
+        } else {
+            resolve_page(page, pages.clone())
+        };
+        let candidate = if rest.is_empty() {
+            base
+        } else {
+            format!("{base}:{rest}")
+        };
         return resolve_page(&candidate, pages);
     }
     resolve_page(target, pages)
@@ -73,7 +89,10 @@ pub fn page_link(page: &str, target: &str) -> String {
 }
 
 /// pages with moved's renamed ({old: new}) and every [[link]] to any of them following.
-pub fn relinked_pages(pages: &BTreeMap<String, String>, moved: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+pub fn relinked_pages(
+    pages: &BTreeMap<String, String>,
+    moved: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
     let names: Vec<String> = pages.keys().cloned().collect();
     pages
         .iter()
@@ -81,8 +100,14 @@ pub fn relinked_pages(pages: &BTreeMap<String, String>, moved: &BTreeMap<String,
             let there = moved.get(here).unwrap_or(here);
             let text = LINK_RE.replace_all(text, |m: &regex::Captures| {
                 let to = page_target(here, &m[1], &names);
-                let Some(new) = moved.get(&to) else { return m[0].to_string() };
-                let written = if m[1].trim().starts_with('+') { page_link(there, new) } else { new.clone() };
+                let Some(new) = moved.get(&to) else {
+                    return m[0].to_string();
+                };
+                let written = if m[1].trim().starts_with('+') {
+                    page_link(there, new)
+                } else {
+                    new.clone()
+                };
                 match m.get(2) {
                     Some(label) => format!("[[{written}|{}]]", label.as_str()),
                     None => format!("[[{written}]]"),
@@ -111,11 +136,16 @@ fn fenced(lines: &[&str]) -> HashSet<usize> {
         match &open {
             Some((_, mark)) => {
                 out.insert(n);
-                if fence.len() >= mark.len() && fence.starts_with(&mark[..1]) && t[fence.len()..].trim().is_empty() {
+                if fence.len() >= mark.len()
+                    && fence.starts_with(&mark[..1])
+                    && t[fence.len()..].trim().is_empty()
+                {
                     open = None;
                 }
             }
-            None if fence.len() >= 3 && fence.chars().all(|c| c == fence.chars().next().unwrap()) => {
+            None if fence.len() >= 3
+                && fence.chars().all(|c| c == fence.chars().next().unwrap()) =>
+            {
                 out.insert(n);
                 open = Some((n, fence));
             }
@@ -136,19 +166,29 @@ pub fn heading_levels(lines: &[&str]) -> Vec<usize> {
                 return 0;
             }
             let hashes = line.chars().take_while(|c| *c == '#').count();
-            if (1..=6).contains(&hashes) && line[hashes..].starts_with(char::is_whitespace) { hashes } else { 0 }
+            if (1..=6).contains(&hashes) && line[hashes..].starts_with(char::is_whitespace) {
+                hashes
+            } else {
+                0
+            }
         })
         .collect()
 }
 
 /// The line after the heading at's subtree: the next heading no deeper than it, or the end.
 pub fn subtree_end(levels: &[usize], at: usize) -> usize {
-    (at + 1..levels.len()).find(|&i| levels[i] > 0 && levels[i] <= levels[at]).unwrap_or(levels.len())
+    (at + 1..levels.len())
+        .find(|&i| levels[i] > 0 && levels[i] <= levels[at])
+        .unwrap_or(levels.len())
 }
 
 /// The heading on line at and all under it swapped with its sibling above (by < 0) or below, as Org's M-up and M-down:
 /// (the new lines, from, to: the lines replaced; the heading's new line), or None if there's no sibling that way.
-pub fn swap_with_sibling(lines: &[&str], at: usize, by: i32) -> Option<(Vec<String>, usize, usize, usize)> {
+pub fn swap_with_sibling(
+    lines: &[&str],
+    at: usize,
+    by: i32,
+) -> Option<(Vec<String>, usize, usize, usize)> {
     let levels = heading_levels(lines);
     let (level, end) = (levels[at], subtree_end(&levels, at));
     let (one, two, three) = if by > 0 {
@@ -173,18 +213,36 @@ pub fn swap_with_sibling(lines: &[&str], at: usize, by: i32) -> Option<(Vec<Stri
         stop
     };
     let (first, second) = (text_end(one, two), text_end(two, three));
-    let new: Vec<String> = [&lines[two..second], &lines[first..two], &lines[one..first], &lines[second..three]]
-        .concat()
-        .into_iter()
-        .map(String::from)
-        .collect();
-    let moved = if by > 0 { one + (second - two) + (two - first) } else { one };
+    let new: Vec<String> = [
+        &lines[two..second],
+        &lines[first..two],
+        &lines[one..first],
+        &lines[second..three],
+    ]
+    .concat()
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let moved = if by > 0 {
+        one + (second - two) + (two - first)
+    } else {
+        one
+    };
     Some((new, one, three, moved))
 }
 
 /// A name as one part of a path: what a file's name can't hold goes from it.
 pub fn file_part(name: &str) -> String {
-    let clean: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':') || (c as u32) < 0x20 { '-' } else { c }).collect();
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':') || (c as u32) < 0x20 {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
     let clean = clean.trim_matches(|c| c == ' ' || c == '.');
     let mut out = String::new();
     for c in clean.chars() {
@@ -193,7 +251,11 @@ pub fn file_part(name: &str) -> String {
         }
         out.push(c);
     }
-    if out.is_empty() { "Untitled".into() } else { out }
+    if out.is_empty() {
+        "Untitled".into()
+    } else {
+        out
+    }
 }
 
 /// path, or with a number if taken has it already (on a Mac's disk, Plans and plans are one file).
@@ -217,7 +279,12 @@ pub trait Paged {
 
 /// A folder's name for each notebook, {its id: the name}, no two the same.
 pub fn book_folders<P: Paged>(notebooks: &[P]) -> BTreeMap<String, String> {
-    let key = |n: &P| (n.host().unwrap_or("").to_string(), fold(&file_part(&base_name(n.name()))));
+    let key = |n: &P| {
+        (
+            n.host().unwrap_or("").to_string(),
+            fold(&file_part(&base_name(n.name()))),
+        )
+    };
     let keys: Vec<_> = notebooks.iter().map(key).collect();
     let mut taken = HashSet::new();
     notebooks
@@ -225,7 +292,11 @@ pub fn book_folders<P: Paged>(notebooks: &[P]) -> BTreeMap<String, String> {
         .map(|n| {
             let twins = keys.iter().filter(|k| **k == key(n)).count() > 1;
             let base = file_part(&base_name(n.name()));
-            let name = if twins { format!("{base} ({})", n.id()) } else { base };
+            let name = if twins {
+                format!("{base} ({})", n.id())
+            } else {
+                base
+            };
             (n.id().to_string(), fresh_path(&name, &mut taken))
         })
         .collect()
@@ -241,7 +312,11 @@ pub fn page_paths<P: Paged>(notebooks: &[P]) -> BTreeMap<(String, String), Strin
         for name in names {
             let mut folder = books[n.id()].clone();
             if let Some(host) = n.host() {
-                let host = if host.is_empty() { "host".into() } else { file_part(host) };
+                let host = if host.is_empty() {
+                    "host".into()
+                } else {
+                    file_part(host)
+                };
                 folder = format!("hosts/{host}/{folder}");
             }
             let parts: Vec<String> = name.split(':').map(file_part).collect();
@@ -272,8 +347,13 @@ pub fn links_of(page: &str, text: &str, pages: &[String]) -> Vec<String> {
         .collect()
 }
 
-static TO_LEARN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"(?mi)^#{{1,6}}\s+{}\s*$", regex::escape(super::TO_LEARN))).unwrap());
+static TO_LEARN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?mi)^#{{1,6}}\s+{}\s*$",
+        regex::escape(super::TO_LEARN)
+    ))
+    .unwrap()
+});
 
 /// A page with term listed under its To learn heading (made at the end if there's none).
 pub fn add_to_learn(text: &str, term: &str) -> String {
@@ -281,17 +361,34 @@ pub fn add_to_learn(text: &str, term: &str) -> String {
         let sep = if text.trim().is_empty() { "" } else { "\n\n" };
         return format!("{}{sep}## {}\n- {term}\n", text.trim_end(), super::TO_LEARN);
     };
-    let next = HEADING_RE.find_at(text, m.end()).filter(|n| n.start() > m.end());
+    let next = HEADING_RE
+        .find_at(text, m.end())
+        .filter(|n| n.start() > m.end());
     let at = next.map_or(text.len(), |n| n.start());
     let before = text[..at].trim_end_matches('\n');
-    format!("{before}\n- {term}\n{}", if next.is_some() { format!("\n{}", &text[at..]) } else { String::new() })
+    format!(
+        "{before}\n- {term}\n{}",
+        if next.is_some() {
+            format!("\n{}", &text[at..])
+        } else {
+            String::new()
+        }
+    )
 }
 
 /// A page without its To learn list: what's on it isn't known yet.
 pub fn without_to_learn(text: &str) -> String {
-    let Some(m) = TO_LEARN_RE.find(text) else { return text.into() };
-    let next = HEADING_RE.find_at(text, m.end()).filter(|n| n.start() > m.end());
-    format!("{}{}", &text[..m.start()], next.map_or("", |n| &text[n.start()..]))
+    let Some(m) = TO_LEARN_RE.find(text) else {
+        return text.into();
+    };
+    let next = HEADING_RE
+        .find_at(text, m.end())
+        .filter(|n| n.start() > m.end());
+    format!(
+        "{}{}",
+        &text[..m.start()],
+        next.map_or("", |n| &text[n.start()..])
+    )
 }
 
 #[cfg(test)]
@@ -317,13 +414,19 @@ mod tests {
     #[test]
     fn renames_relink() {
         let pages: BTreeMap<String, String> = [
-            ("Home".to_string(), "see [[Ideas]] and [[Ideas:Later|soon]]".to_string()),
+            (
+                "Home".to_string(),
+                "see [[Ideas]] and [[Ideas:Later|soon]]".to_string(),
+            ),
             ("Ideas".to_string(), "[[+Later]]".to_string()),
             ("Ideas:Later".to_string(), String::new()),
         ]
         .into();
-        let moved: BTreeMap<String, String> =
-            [("Ideas".into(), "Plans".into()), ("Ideas:Later".into(), "Plans:Later".into())].into();
+        let moved: BTreeMap<String, String> = [
+            ("Ideas".into(), "Plans".into()),
+            ("Ideas:Later".into(), "Plans:Later".into()),
+        ]
+        .into();
         let out = relinked_pages(&pages, &moved);
         assert_eq!(out["Home"], "see [[Plans]] and [[Plans:Later|soon]]");
         assert_eq!(out["Plans"], "[[+Later]]");
@@ -337,7 +440,10 @@ mod tests {
         assert_eq!((from, to, at), (0, 6, 0));
         assert_eq!(new, ["# B", "b", "## B1", "", "# A", "a"]);
         assert!(swap_with_sibling(&lines, 5, 1).is_none());
-        assert_eq!(heading_levels(&["```", "# no", "```", "# yes"]), [0, 0, 0, 1]);
+        assert_eq!(
+            heading_levels(&["```", "# no", "```", "# yes"]),
+            [0, 0, 0, 1]
+        );
     }
 
     struct N(&'static str, &'static str, Vec<String>);
@@ -358,9 +464,15 @@ mod tests {
 
     #[test]
     fn files_never_clash() {
-        let books = [N("a", "Plans", names(&["Home", "Ideas:Later"])), N("b", "plans", names(&["Home"]))];
+        let books = [
+            N("a", "Plans", names(&["Home", "Ideas:Later"])),
+            N("b", "plans", names(&["Home"])),
+        ];
         let paths = page_paths(&books);
-        assert_eq!(paths[&("a".into(), "Ideas:Later".into())], "Plans (a)/Ideas/Later.md");
+        assert_eq!(
+            paths[&("a".into(), "Ideas:Later".into())],
+            "Plans (a)/Ideas/Later.md"
+        );
         assert_eq!(paths[&("b".into(), "Home".into())], "plans (b)/Home.md");
         assert_eq!(file_part("a/b: c."), "a-b- c");
     }
@@ -369,8 +481,14 @@ mod tests {
     fn to_learn_gathers() {
         let once = add_to_learn("Notes\n", "the platform");
         assert_eq!(once, "Notes\n\n## To learn\n- the platform\n");
-        assert_eq!(add_to_learn(&once, "SLOs"), "Notes\n\n## To learn\n- the platform\n- SLOs\n");
-        assert_eq!(add_to_learn("## To learn\n- a\n\n# B\nb", "c"), "## To learn\n- a\n- c\n\n# B\nb");
+        assert_eq!(
+            add_to_learn(&once, "SLOs"),
+            "Notes\n\n## To learn\n- the platform\n- SLOs\n"
+        );
+        assert_eq!(
+            add_to_learn("## To learn\n- a\n\n# B\nb", "c"),
+            "## To learn\n- a\n- c\n\n# B\nb"
+        );
         assert_eq!(without_to_learn("x\n## To learn\n- a\n# B\n"), "x\n# B\n");
     }
 }

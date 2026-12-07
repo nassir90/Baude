@@ -2,7 +2,7 @@
 //! read and saved as they're typed, [[linked]] to each other; the Claude Code chats on this machine read beside them,
 //! their passages cited in the notes. Drawn by gtk-rs or GPUI.
 //!
-//!     record [--notebook NAME] [--theme PKG | --no-theme] [--dark] [--frontend gtk|gpui]
+//!     record [--notebook NAME] [--chat TRANSCRIPT.jsonl] [--theme PKG | --no-theme] [--dark] [--frontend gtk|gpui]
 
 use std::{path::PathBuf, process::ExitCode};
 
@@ -19,6 +19,8 @@ pub use client_core::record::APP_ID;
 pub struct Launch {
     /// The notebook to open, by name (else the one open last).
     pub notebook: Option<String>,
+    /// A Claude Code chat's transcript (.jsonl) to read, in a tab.
+    pub chat: Option<String>,
     pub theme: Option<PathBuf>,
     pub dark: bool,
     pub size: Option<(i32, i32)>,
@@ -34,6 +36,7 @@ impl Launch {
             let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
             match arg.as_str() {
                 "--notebook" => launch.notebook = Some(value()?),
+                "--chat" => launch.chat = Some(value()?),
                 "--host" => {
                     let _ = value()?; // (another host's notebooks: this machine's only, as yet)
                 }
@@ -82,6 +85,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // (a Record's running here already: what this one was started for handed to it, as two would each save
+    // records.json over the other's)
+    let open = client_core::record_launch::Open::chat(launch.chat.as_deref());
+    if client_core::record_launch::hand_over(open).is_some() {
+        return ExitCode::SUCCESS;
+    }
     let frontend = launch.frontend.clone().unwrap_or_else(|| {
         if cfg!(all(feature = "gtk", target_os = "linux")) || !cfg!(feature = "gpui") {
             "gtk".into()

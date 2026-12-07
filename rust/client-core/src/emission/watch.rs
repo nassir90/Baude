@@ -102,7 +102,8 @@ impl WatchHub {
     /// Remove closed watchers. Returns `true` when the last watcher just left.
     pub fn prune(&mut self) -> bool {
         let had = !self.watchers.is_empty();
-        self.watchers.retain(|w| w.alive.load(Ordering::Relaxed) && !w.tx.is_closed());
+        self.watchers
+            .retain(|w| w.alive.load(Ordering::Relaxed) && !w.tx.is_closed());
         had && self.watchers.is_empty()
     }
 
@@ -284,9 +285,13 @@ async fn run_watcher(
 #[cfg(unix)]
 async fn write_msg(write: &mut tokio::net::unix::OwnedWriteHalf, msg: &WatchMessage) -> bool {
     use tokio::io::AsyncWriteExt;
-    let Ok(mut bytes) = serde_json::to_vec(msg) else { return true };
+    let Ok(mut bytes) = serde_json::to_vec(msg) else {
+        return true;
+    };
     bytes.push(b'\n');
-    tokio::time::timeout(Duration::from_secs(10), write.write_all(&bytes)).await.is_ok_and(|r| r.is_ok())
+    tokio::time::timeout(Duration::from_secs(10), write.write_all(&bytes))
+        .await
+        .is_ok_and(|r| r.is_ok())
 }
 
 #[cfg(unix)]
@@ -301,18 +306,38 @@ async fn send_frame(
     let encoded = tokio::task::spawn_blocking(move || {
         let w = f.pic.width.max(1);
         let h = f.pic.height.max(1);
-        let scale = (f64::from(max_w) / f64::from(w)).min(f64::from(max_h) / f64::from(h)).min(1.0);
+        let scale = (f64::from(max_w) / f64::from(w))
+            .min(f64::from(max_h) / f64::from(h))
+            .min(1.0);
         let ow = ((f64::from(w) * scale).round() as u32).max(1);
         let oh = ((f64::from(h) * scale).round() as u32).max(1);
-        let jpeg = jpeg_of(&f.pic, 0.0, 0.0, f64::from(w), f64::from(h), ow, oh, SHOT_QUALITY as u8).ok()?;
+        let jpeg = jpeg_of(
+            &f.pic,
+            0.0,
+            0.0,
+            f64::from(w),
+            f64::from(h),
+            ow,
+            oh,
+            SHOT_QUALITY as u8,
+        )
+        .ok()?;
         Some((ow, oh, jpeg, f.view))
     })
     .await
     .ok()
     .flatten();
-    let Some((ow, oh, jpeg, view)) = encoded else { return true };
+    let Some((ow, oh, jpeg, view)) = encoded else {
+        return true;
+    };
     *seq += 1;
-    let msg = WatchMessage::Frame { frame: *seq, w: ow, h: oh, jpeg, view };
+    let msg = WatchMessage::Frame {
+        frame: *seq,
+        w: ow,
+        h: oh,
+        jpeg,
+        view,
+    };
     write_msg(write, &msg).await
 }
 
@@ -327,7 +352,15 @@ mod tests {
         rt.block_on(async {
             let (client, server) = tokio::net::UnixStream::pair().unwrap();
             let mut hub = WatchHub::new();
-            hub.add(server, &WatchRequest { from_pane: false, max_w: Some(400), max_h: Some(300), shm: false });
+            hub.add(
+                server,
+                &WatchRequest {
+                    from_pane: false,
+                    max_w: Some(400),
+                    max_h: Some(300),
+                    shm: false,
+                },
+            );
             assert_eq!(hub.len(), 1);
             hub.push_state(WatchState {
                 profile: "Default".into(),
@@ -350,7 +383,14 @@ mod tests {
 
             assert_eq!(hub.want_capture(), Some((400, 300)));
             let rgba = vec![200u8; 4 * 800 * 600];
-            hub.push_frame(Picture { width: 800, height: 600, rgba }, Some([800, 600]));
+            hub.push_frame(
+                Picture {
+                    width: 800,
+                    height: 600,
+                    rgba,
+                },
+                Some([800, 600]),
+            );
             lines.read_line(&mut buf).await.unwrap();
             let f: serde_json::Value = serde_json::from_str(&buf).unwrap();
             assert_eq!(f["frame"], 1);
@@ -360,11 +400,21 @@ mod tests {
             buf.clear();
 
             // Send ack + resize
-            write.write_all(b"{\"ack\":1,\"max_w\":200,\"max_h\":150}\n").await.unwrap();
+            write
+                .write_all(b"{\"ack\":1,\"max_w\":200,\"max_h\":150}\n")
+                .await
+                .unwrap();
             tokio::time::sleep(Duration::from_millis(30)).await;
             assert_eq!(hub.want_capture(), Some((200, 150)));
             let rgba2 = vec![100u8; 4 * 800 * 600];
-            hub.push_frame(Picture { width: 800, height: 600, rgba: rgba2 }, Some([800, 600]));
+            hub.push_frame(
+                Picture {
+                    width: 800,
+                    height: 600,
+                    rgba: rgba2,
+                },
+                Some([800, 600]),
+            );
             lines.read_line(&mut buf).await.unwrap();
             let f2: serde_json::Value = serde_json::from_str(&buf).unwrap();
             assert_eq!(f2["frame"], 2);

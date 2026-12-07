@@ -3,6 +3,7 @@
 //! Record's frontends draw.
 
 pub mod export;
+pub mod listen;
 pub mod markdown;
 pub mod pages;
 pub mod store;
@@ -48,12 +49,17 @@ pub fn data_dir() -> PathBuf {
 }
 
 fn xdg(var: &str, fallback: &str) -> PathBuf {
-    std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(fallback))
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(fallback))
 }
 
 /// The rolling backup zip (recordui.backup_zip): in a .local folder, on a Mac too.
 pub fn backup_zip() -> PathBuf {
-    xdg("XDG_DATA_HOME", ".local/share").join("record").join("notebooks-backup.zip")
+    xdg("XDG_DATA_HOME", ".local/share")
+        .join("record")
+        .join("notebooks-backup.zip")
 }
 
 /// How often the notes are rolled into the backup zip, and records.json copied to backups/ (10 minutes).
@@ -65,7 +71,9 @@ pub const SAVE_MS: u64 = 250;
 
 /// How long ago a time (epoch seconds) was, in short: just now, 5m ago, 3h ago, 2d ago, 3w ago, 5mo ago, 2y ago.
 pub fn time_ago(at: f64) -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
     let secs = (now - at).max(0.0) as u64;
     for (n, key) in [
         (365 * 86400, "time.years_ago"),

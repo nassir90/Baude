@@ -37,17 +37,33 @@ fn page_scripts() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed={}", source.display());
     let text = fs::read_to_string(source)?;
     let mut code = String::new();
-    for name in ["PAGE_JS", "FRAME_RUN", "FRAME_PAGE", "RIGHT_CLICK_JS", "REPL_RUN"] {
-        let (raw, start) = [(true, format!("\n{name} = r\"\"\"")), (false, format!("\n{name} = \"\"\""))]
-            .into_iter()
-            .find_map(|(raw, head)| text.find(&head).map(|at| (raw, at + head.len())))
-            .unwrap_or_else(|| panic!("emissioncontrol.py has no {name}"));
+    for name in [
+        "PAGE_JS",
+        "FRAME_RUN",
+        "FRAME_PAGE",
+        "RIGHT_CLICK_JS",
+        "REPL_RUN",
+    ] {
+        let (raw, start) = [
+            (true, format!("\n{name} = r\"\"\"")),
+            (false, format!("\n{name} = \"\"\"")),
+        ]
+        .into_iter()
+        .find_map(|(raw, head)| text.find(&head).map(|at| (raw, at + head.len())))
+        .unwrap_or_else(|| panic!("emissioncontrol.py has no {name}"));
         let end = start + text[start..].find("\"\"\"").expect("its end");
         let body = &text[start..end];
-        let value = if raw { body.to_string() } else { unescape(body) };
+        let value = if raw {
+            body.to_string()
+        } else {
+            unescape(body)
+        };
         code.push_str(&format!("pub const {name}: &str = {value:?};\n"));
     }
-    fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("page_scripts.rs"), code)
+    fs::write(
+        Path::new(&env::var("OUT_DIR").unwrap()).join("page_scripts.rs"),
+        code,
+    )
 }
 
 /// A Python string's escapes (those the scripts use) undone.

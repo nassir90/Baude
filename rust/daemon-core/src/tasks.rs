@@ -2219,6 +2219,7 @@ async fn go(host: Host, sid: String, task: Value, run: Value, token: String) {
         });
         server.tasks.running.remove(&rid);
         server.tasks.polled.retain(|k, _| k.0 != sid);
+        crate::inbox::run_over(&mut server, &rid);
         eprintln!(
             "baude-server: task {} of {sid}: {status}{}",
             py_repr(&task["name"]),
@@ -2645,6 +2646,97 @@ pub(crate) fn keeps_host(server: &Server) -> bool {
         })
 }
 
+// ------------------------------------------------------------------------------------ the Inbox's (inbox.rs)
+
+/// The run a script's Inbox request names, if it's going here with that token: (its Bot's id, task id, task name).
+pub(crate) fn run_of(server: &Server, msg: &Value) -> Option<(String, String, String)> {
+    let sid = held_sid(server, msg)?;
+    let h = &server.tasks.running[msg["run"].as_str()?];
+    Some((sid, h.task.clone(), h.name.clone()))
+}
+
+/// Is the run being stopped (its Inbox waits end)?
+pub(crate) fn run_stopping(server: &Server, rid: &str) -> bool {
+    server.tasks.running.get(rid).is_none_or(|h| h.stop.is_some())
+}
+
+/// An Inbox ask's request (inbox_raise, inbox_revise) of the run rid with its secrets masked in all it shows: its
+/// body, title, buttons, form and its pictures' names (Store.mask_ask).
+pub(crate) fn mask_ask(server: &Server, sid: &str, rid: &str, msg: &Value) -> Value {
+    let Some(st) = server.tasks.stores.get(sid).filter(|st| st.secrets.get(rid).is_some_and(|s| !s.is_empty())) else {
+        return msg.clone();
+    };
+    let named = |name: &Value| match name.as_str() {
+        Some(n) => json!(st.mask_str(rid, n).replace(MASK, "secret")),
+        None => name.clone(),
+    };
+    let mut out = msg.clone();
+    for k in ["body", "title"] {
+        if !msg[k].is_null() {
+            out[k] = st.mask(rid, &msg[k]);
+        }
+    }
+    if let Some(body) = msg["body"].as_str() {
+        let mut body = body.to_owned();
+        for p in msg["pictures"].as_array().into_iter().flatten() {
+            if let Some(name) = p["name"].as_str()
+                && named(&p["name"]) != json!(name)
+            {
+                body = body.replace(&format!("]({name})"), &format!("]({})", py_str(&named(&p["name"]))));
+            }
+        }
+        out["body"] = json!(st.mask_str(rid, &body));
+    }
+    if let Some(buttons) = msg["buttons"].as_array() {
+        out["buttons"] = json!(buttons
+            .iter()
+            .map(|b| {
+                if !b.is_object() {
+                    return st.mask(rid, b);
+                }
+                let mut b = b.clone();
+                if b.get("label").is_some() {
+                    b["label"] = st.mask(rid, &b["label"]);
+                }
+                if b.get("picture").is_some() {
+                    b["picture"] = named(&b["picture"]);
+                }
+                b
+            })
+            .collect::<Vec<_>>());
+    }
+    if let Some(form) = msg["form"].as_array() {
+        out["form"] = json!(st.mask_form(rid, form));
+    }
+    if let Some(pictures) = msg["pictures"].as_array() {
+        out["pictures"] = json!(pictures
+            .iter()
+            .map(|p| {
+                let mut p = p.clone();
+                if p.is_object() {
+                    p["name"] = named(&p["name"]);
+                }
+                p
+            })
+            .collect::<Vec<_>>());
+    }
+    out
+}
+
+/// A line in the run rid's log, if it's one of the Bot sid's runs.
+pub(crate) fn run_log(server: &Server, sid: &str, rid: &str, kind: &str, text: &str, values: Value) {
+    if let Some(st) = server.tasks.stores.get(sid)
+        && st.runs.contains_key(rid)
+    {
+        st.log(rid, kind, text, &[("values", values)]);
+    }
+}
+
+/// A run waiting for input as one of its Inbox asks waits (on), or not any more.
+pub(crate) fn run_waiting(server: &mut Server, rid: &str, on: bool) {
+    waiting(server, rid, on);
+}
+
 // ---------------------------------------------------------------------------------------------------- a script's
 
 /// The run a script names, if its token is right: its Bot's id.
@@ -2741,7 +2833,9 @@ fn report(server: &mut Server, msg: &Value) -> Result<(), String> {
         return Err(copy("host_errors.no_run"));
     };
     if let Some(secret) = msg.get("secret") {
-        if !st.keep_secret(&rid, secret)? {
+        if st.keep_secret(&rid, secret)? {
+            crate::inbox::masked(server, &sid, &rid);
+        } else {
             st.log(
                 &rid,
                 "warning",
@@ -2750,6 +2844,9 @@ fn report(server: &mut Server, msg: &Value) -> Result<(), String> {
             );
         }
     }
+    let Some(st) = server.tasks.stores.get_mut(&sid) else {
+        return Err(copy("host_errors.no_run"));
+    };
     if msg.get("say").is_none() && !truthy(&msg["pictures"]) {
         return Ok(());
     }

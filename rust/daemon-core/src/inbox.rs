@@ -758,10 +758,140 @@ fn find(server: &Server, conn: u64, msg: &Value, write: bool) -> Result<String> 
     Ok(aid.to_owned())
 }
 
+/// The ask a script's request names, and its run's Bot: Err if the run isn't going with that token, or the ask isn't
+/// its own.
+fn run_ask(server: &Server, msg: &Value) -> Result<(String, String)> {
+    let (sid, ..) = crate::tasks::run_of(server, msg).ok_or_else(|| say("host_errors.no_run", &[]))?;
+    let aid = text(&msg["ask"]).unwrap_or_default();
+    let Some(ask) = server.inbox.get(aid) else {
+        return Err(say("inbox.no_ask", &[("ask", json!(baude_wire::py::py_str(&msg["ask"])))]));
+    };
+    if ask["run"] != msg["run"] {
+        return Err(say("inbox.not_yours", &[]));
+    }
+    Ok((aid.to_owned(), sid))
+}
+
+/// A line in the asking run's log, for an ask of a task's run.
+fn run_log(server: &Server, ask: &Value, kind: &str, said: &str, values: Value) {
+    if let Some(rid) = text(&ask["run"]) {
+        crate::tasks::run_log(server, s(&ask["session"]), rid, kind, said, values);
+    }
+}
+
+/// A run ended: its asks still waiting, stopped; those it's done with (answered, withdrawn), let go of.
+pub(crate) fn run_over(server: &mut Server, rid: &str) {
+    let mut changed = Vec::new();
+    let mut dropped = false;
+    let ids: Vec<String> = server.inbox.asks.keys().cloned().collect();
+    for aid in ids {
+        let a = server.inbox.asks.get_mut(&aid).unwrap();
+        if a["run"] != json!(rid) {
+            continue;
+        }
+        if a["status"] == "waiting" {
+            set(a, json!({"status": "stopped", "proposal": null, "sent_to": null, "sent_to_name": null}));
+            changed.push(aid);
+        } else if matches!(s(&a["status"]), "answered" | "withdrawn") && !dismissed(a) {
+            server.inbox.asks.shift_remove(&aid);
+            dropped = true;
+        }
+    }
+    if !changed.is_empty() || dropped {
+        server.inbox.save();
+    }
+    for aid in changed {
+        tell(server, &aid, false);
+    }
+}
+
+/// A run's asks masked again as a secret of it is kept; the heads told.
+pub(crate) fn masked(server: &mut Server, sid: &str, rid: &str) {
+    let mine: Vec<String> =
+        server.inbox.asks.iter().filter(|(_, a)| a["run"] == json!(rid)).map(|(k, _)| k.clone()).collect();
+    for aid in &mine {
+        let versions: Vec<Value> = server.inbox.asks[aid]["versions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|v| crate::tasks::mask_ask(server, sid, rid, v))
+            .collect();
+        server.inbox.asks.get_mut(aid).unwrap()["versions"] = json!(versions);
+    }
+    if !mine.is_empty() {
+        server.inbox.save();
+        for aid in &mine {
+            tell(server, aid, false);
+        }
+    }
+}
+
+/// A task's script's ask: raised for its run's Bot.
+fn run_raise(server: &mut Server, msg: &Value) -> Result<Value> {
+    let (sid, task, name) = crate::tasks::run_of(server, msg).ok_or_else(|| say("host_errors.no_run", &[]))?;
+    let rid = s(&msg["run"]).to_owned();
+    let asked = crate::tasks::mask_ask(server, &sid, &rid, msg);
+    let version = server.inbox.version(&asked, None, Value::Null)?;
+    let bot = bot_name(server, &sid);
+    let aid = new_ask_id();
+    let ask = json!({"id": aid, "session": sid, "bot": bot, "task": task, "task_name": name, "run": rid,
+                     "at": version["at"], "status": "waiting", "versions": [version], "proposal": null,
+                     "sent_to": null, "sent_to_name": null, "answer": null});
+    server.inbox.asks.insert(aid.clone(), ask);
+    server.inbox.save();
+    crate::tasks::run_log(server, &sid, &rid, "ask", &title_of(&version), Value::Null);
+    tell(server, &aid, false);
+    Ok(json!({"ask": aid, "version": 1}))
+}
+
+/// inbox_wait of a task's script: the ask as it is once it isn't waiting, or timeout's up (its run waiting for input
+/// meanwhile, its clock stopped), or its run's stopped.
+fn run_wait(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
+    let (aid, _sid) = match run_ask(server, msg) {
+        Ok(got) => got,
+        Err(issue) => return Some(error(msg, issue)),
+    };
+    let rid = s(&msg["run"]).to_owned();
+    let timeout = msg["timeout"].as_f64().map(|t| t.max(0.0));
+    let end = timeout.map(|t| tokio::time::Instant::now() + Duration::from_secs_f64(t));
+    let waits = server.inbox.get(&aid).is_some_and(|a| a["status"] == "waiting") && timeout.is_none_or(|t| t > 0.0);
+    if waits {
+        crate::tasks::run_waiting(server, &rid, true);
+    }
+    let changed = server.inbox.changed.clone();
+    let (host, msg) = (host.clone(), msg.clone());
+    tokio::spawn(async move {
+        loop {
+            let notified = changed.notified();
+            {
+                let server = host.lock().unwrap();
+                let waiting = server.inbox.get(&aid).is_some_and(|a| asker_sees(a).0 == "waiting");
+                if !waiting || crate::tasks::run_stopping(&server, &rid) || end.is_some_and(|e| tokio::time::Instant::now() >= e) {
+                    break;
+                }
+            }
+            let until = end.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_millis(500));
+            tokio::select! {
+                () = notified => {}
+                () = tokio::time::sleep(Duration::from_millis(500)) => {}
+                () = tokio::time::sleep_until(until) => {}
+            }
+        }
+        let mut server = host.lock().unwrap();
+        let (status, answer) = server.inbox.get(&aid).map_or((json!("stopped"), Value::Null), asker_sees);
+        if waits {
+            crate::tasks::run_waiting(&mut server, &rid, false);
+        }
+        let answer = reply(&msg, "inbox_answered", json!({"ask": aid, "status": status, "answer": answer}));
+        server.send(conn, answer);
+    });
+    None
+}
+
 fn raise(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
     if !msg["run"].is_null() {
-        // (a task's script's: its run's, the tasks port's to hold)
-        return Err(say("host_errors.no_run", &[]));
+        return run_raise(server, msg);
     }
     let version = server.inbox.version(msg, None, Value::Null)?;
     let sid = own(server, conn, text(&msg["session"]))?;
@@ -777,10 +907,7 @@ fn raise(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
 }
 
 fn withdraw(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
-    if !msg["run"].is_null() {
-        return Err(say("host_errors.no_run", &[]));
-    }
-    let aid = chat_ask(server, conn, msg)?;
+    let aid = if msg["run"].is_null() { chat_ask(server, conn, msg)? } else { run_ask(server, msg)?.0 };
     let ask = mut_ask(server, &aid);
     if ask["status"] == "waiting" {
         set(ask, json!({"status": "withdrawn", "proposal": null, "_done": now()}));
@@ -911,21 +1038,33 @@ fn press(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
     if done && is_chats(&ask) {
         server.inbox.woken = true;
     }
+    if done {
+        let label = s(&v["buttons"][n]["label"]).to_owned();
+        let said = if values.is_empty() { label } else { format!("{label} {}", baude_wire::py::dumps(&json!(values))) };
+        let values = if values.is_empty() { Value::Null } else { json!(values) };
+        run_log(server, &ask, "answer", &said, values);
+    }
     tell(server, &aid, false);
     Ok(json!({"ask": aid}))
 }
 
 fn revise(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
-    if !msg["run"].is_null() {
-        return Err(say("host_errors.no_run", &[]));
-    }
-    if server.inbox.get(text(&msg["ask"]).unwrap_or_default()).is_some_and(|a| truthy(&a["question"])) {
-        return Err("a chat's questions are its model's call's: they aren't revised".into());
-    }
-    let aid = find(server, conn, msg, true)?;
+    let scripts = !msg["run"].is_null();
+    let masked_msg;
+    let (aid, by, msg) = if scripts {
+        let (aid, sid) = run_ask(server, msg)?;
+        masked_msg = crate::tasks::mask_ask(server, &sid, s(&msg["run"]), msg);
+        (aid, Value::Null, &masked_msg)
+    } else {
+        if server.inbox.get(text(&msg["ask"]).unwrap_or_default()).is_some_and(|a| truthy(&a["question"])) {
+            return Err("a chat's questions are its model's call's: they aren't revised".into());
+        }
+        let aid = find(server, conn, msg, true)?;
+        let by = bot_name(server, s(&server.inbox.get(&aid).unwrap()["session"]));
+        (aid, by, msg)
+    };
     let ask = server.inbox.get(&aid).cloned().unwrap();
-    let by = bot_name(server, s(&ask["session"]));
-    let own = is_chats(&ask) && acting(server, conn) == Some(s(&ask["session"])) && !has_task(server, conn);
+    let own = scripts || is_chats(&ask) && acting(server, conn) == Some(s(&ask["session"])) && !has_task(server, conn);
     let reopens = own && ask["status"] == "answered";
     let before = if reopens && truthy(&ask["_tell"]) { ask["answer"].clone() } else { Value::Null };
     if ask["status"] != "waiting" && !reopens {
@@ -1107,6 +1246,8 @@ fn say_op(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
     a["answer"] = json!({"button": -1, "label": "", "values": {}, "text": combined, "by": null, "at": at});
     set(a, json!({"status": "answered", "proposal": null, "sent_to": null, "sent_to_name": null, "_done": at,
                   "_tell": true, "_comment": cid}));
+    let said: String = written.chars().take(200).collect();
+    run_log(server, &ask, "answer", &said, Value::Null);
     server.inbox.save();
     tell(server, &aid, false);
     server.inbox.woken = true;
@@ -1140,6 +1281,7 @@ fn dismiss(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
     if hush {
         unset(a, &["_tell"]);
     }
+    run_log(server, &ask, "answer", if hush { "dismissed quietly" } else { "dismissed" }, Value::Null);
     server.inbox.save();
     tell(server, &aid, false);
     server.inbox.woken = true;
@@ -1738,7 +1880,7 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Op
     }
     if op == "inbox_wait" {
         if !msg["run"].is_null() {
-            return Some(error(msg, say("host_errors.no_run", &[])));
+            return run_wait(host, server, conn, msg);
         }
         return chat_wait(host, server, conn, msg);
     }

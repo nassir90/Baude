@@ -332,10 +332,9 @@ fn told(af: &Value, found: &[Value]) -> String {
 /// A turn of the chat's is over (began then): kept, to tell its own comments on the pull request by.
 pub(crate) fn turn_over(session: &mut Session, at_now: f64) {
     let Some(began) = session.turn_began else { return };
-    let af = &mut session.meta["autofix"];
-    if !truthy(af) {
+    let Some(af) = session.meta.get_mut("autofix").filter(|af| truthy(af)) else {
         return;
-    }
+    };
     let mut turns = af["turns"].as_array().cloned().unwrap_or_default();
     let skip = turns.len().saturating_sub(TURNS_KEPT - 1);
     turns.drain(..skip);
@@ -379,10 +378,9 @@ fn send(server: &mut Server, sid: &str) {
     let from = sender(server);
     let sent = crate::sessions::take_input(server, sid, message, from);
     let Some(session) = server.sessions.get_mut(sid) else { return };
-    let af = &mut session.meta["autofix"];
-    if !truthy(af) {
+    let Some(af) = session.meta.get_mut("autofix").filter(|af| truthy(af)) else {
         return;
-    }
+    };
     if let Err(e) = sent {
         af["error"] = json!(e);
         af["retry"] = baude_wire::py::float(now() + AGAIN);

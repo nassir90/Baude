@@ -47,22 +47,27 @@ def _download():
         raise RuntimeError(f"no Rust daemon is built for {platform.system()} {platform.machine()}")
     with urllib.request.urlopen(f"https://api.github.com/repos/{REPO}/releases?per_page=30", timeout=30) as r:
         releases = json.load(r)
-    for rel in releases:
-        if not rel.get("tag_name", "").startswith("rust-"):
-            continue
-        for asset in rel.get("assets", []):
-            name = asset.get("name", "")
-            if name.startswith("baude-daemon-") and name.endswith(f"-{triple}.tar.gz"):
-                folder = tempfile.mkdtemp(prefix="baude-daemon-")
-                tarball = os.path.join(folder, name)
-                urllib.request.urlretrieve(asset["browser_download_url"], tarball)
-                with tarfile.open(tarball) as t:
-                    t.extractall(folder, filter="data")
-                for root, _dirs, files in os.walk(folder):
-                    if "baude-daemon" in files:
-                        return os.path.join(root, "baude-daemon")
-                raise RuntimeError(f"{name} has no baude-daemon in it")
-    raise RuntimeError(f"no release has a Rust daemon for {triple} yet")
+    # (the newest published: GitHub lists releases by their tag's commit, not by when they came out)
+    found = sorted(((rel.get("published_at") or "", asset) for rel in releases
+                    if rel.get("tag_name", "").startswith("rust-") for asset in rel.get("assets", [])
+                    if asset.get("name", "").startswith("baude-daemon-")
+                    and asset.get("name", "").endswith(f"-{triple}.tar.gz")), key=lambda f: f[0], reverse=True)
+    if not found:
+        raise RuntimeError(f"no release has a Rust daemon for {triple} yet")
+    asset = found[0][1]
+    name = asset["name"]
+    folder = tempfile.mkdtemp(prefix="baude-daemon-")
+    tarball = os.path.join(folder, name)
+    urllib.request.urlretrieve(asset["browser_download_url"], tarball)
+    with tarfile.open(tarball) as t:
+        for m in t.getmembers():  # (Python before 3.12 has no extractall filter: checked by hand)
+            if not (m.isfile() or m.isdir()) or os.path.isabs(m.name) or ".." in m.name.split("/"):
+                raise RuntimeError(f"{name} holds {m.name}: not unpacking it")
+        t.extractall(folder)
+    for root, _dirs, files in os.walk(folder):
+        if "baude-daemon" in files:
+            return os.path.join(root, "baude-daemon")
+    raise RuntimeError(f"{name} has no baude-daemon in it")
 
 
 def _run(*argv):

@@ -417,11 +417,14 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let header_css = skin.css(&[FRAME, Node::new("headerbar", &[])]);
-        let ink = header_css.color.map(hsla).unwrap_or(if skin.scened() {
-            skin.header_ink().unwrap_or(theme.foreground)
+        // (over a scene the skin's header ink, as themeskin's CSS is over the package's; else the package's)
+        let ink = if skin.scened() {
+            skin.header_ink()
+                .or(header_css.color.map(hsla))
+                .unwrap_or(theme.foreground)
         } else {
-            theme.foreground
-        });
+            header_css.color.map(hsla).unwrap_or(theme.foreground)
+        };
         let title = self
             .current()
             .map(|chat| desktop::chat_title(chat).to_owned())

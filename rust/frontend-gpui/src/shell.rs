@@ -226,6 +226,13 @@ struct Shell {
     /// The theme's 3D scene, drawn on its own thread (scene.rs), and its last frame.
     backdrop: Option<scene::Backdrop>,
     scene_frame: Option<Arc<gpui::RenderImage>>,
+    /// Where a present can be picked: the stage and the composer on it, while the chat's empty (themescene's
+    /// _empty_at: the scene clear there); None otherwise.
+    scene_open: Option<(baude_scene::Rect, baude_scene::Rect)>,
+    /// The present under the pointer (its chat's opened on a click), and where the button went down.
+    scene_hovered: Option<String>,
+    /// The button went down on the scene (a present may be held).
+    scene_down: bool,
     /// Start a new chat once this machine's host is reached (no chat was asked for).
     start_draft: bool,
     ready_file: Option<PathBuf>,
@@ -353,6 +360,9 @@ impl Shell {
             skin,
             backdrop: None,
             scene_frame: None,
+            scene_open: None,
+            scene_hovered: None,
+            scene_down: false,
             start_draft,
             ready_file: std::env::var_os("BAUDE_READY_FILE").map(PathBuf::from),
             area: area::Area::default(),
@@ -602,6 +612,69 @@ impl Shell {
     }
 
     /// The open chat attached on its host (its transcript and live messages come): once per connection.
+    /// Whether the chat's host lists it (else it's one only on disk here: disk::list).
+    fn listed(&self, chat: &HostItem) -> bool {
+        self.network.read(|state| {
+            state.hosts.remotes.get(&chat.host).is_some_and(|remote| {
+                remote.chats.iter().any(|c| c.id == chat.id)
+                    || remote.attached.contains_key(&chat.id)
+            })
+        })
+    }
+
+    /// A chat only on disk written in: made one of its host's first (start {adopt}: by its own id, in its folder,
+    /// claude resuming it with this message), then the text delivered, as the Python window takes one up.
+    fn adopt(&mut self, chat: HostItem, text: SharedString, cx: &mut Context<Self>) {
+        let Some(client) = self.network.client(&chat.host) else {
+            return;
+        };
+        let cwd = self
+            .disk
+            .iter()
+            .find(|c| c.id == chat.id)
+            .and_then(|c| c.cwd.clone().flatten());
+        // (as windowproc.take_up sends it: the chat's own model, effort and mode as its header shows them, this
+        // process's environment without the session it may run inside, and in no group, as Baude's own chats are)
+        let mut request = serde_json::json!({
+            "op": "start",
+            "adopt": chat.id,
+            "mode": self.chat_mode(),
+            "env": claude_env(),
+            "group": "",
+        });
+        for (key, value) in [
+            ("cwd", cwd),
+            ("model", self.model_value()),
+            ("effort", self.chat_effort()),
+        ] {
+            if let Some(value) = value {
+                request[key] = serde_json::json!(value);
+            }
+        }
+        self.pending = true;
+        self.failure = None;
+        let task = self.runtime.spawn(async move {
+            use client_core::wire::types::{Start, Started};
+            let start: Start = serde_json::from_value(request)
+                .map_err(|error| client_core::connection::Error::Protocol(error.to_string()))?;
+            client.call::<Start, Started>(&start).await
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.pending = false;
+                match result {
+                    Ok(Ok(_)) => this.deliver(chat, text, cx),
+                    Ok(Err(error)) => this.failure = Some(error.to_string()),
+                    Err(error) => this.failure = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn keep_attached(&mut self, cx: &mut Context<Self>) {
         let Some(chat) = self
             .view
@@ -626,13 +699,7 @@ impl Shell {
             return;
         }
         // (one only on disk, which the host doesn't list, is read from its file instead: from_disk)
-        let listed = self.network.read(|state| {
-            state.hosts.remotes.get(&chat.host).is_some_and(|remote| {
-                remote.chats.iter().any(|c| c.id == chat.id)
-                    || remote.attached.contains_key(&chat.id)
-            })
-        });
-        if !listed {
+        if !self.listed(&chat) {
             return;
         }
         let Some(client) = self.network.client(&chat.host) else {
@@ -761,7 +828,8 @@ impl Shell {
         if let Some(cwd) = &cwd {
             self.cwd = Some(cwd.clone());
         }
-        let options = self.draft_options.clone();
+        let mut options = self.draft_options.clone();
+        options.mode.get_or_insert_with(|| self.new_mode());
         let task = self
             .runtime
             .spawn(async move { client.start_chat(cwd.as_deref(), &options, "", None).await });
@@ -810,6 +878,9 @@ impl Shell {
             .clone()
             .filter(|chat| !chat.host.is_empty())
         {
+            Some(chat) if !self.listed(&chat) && self.disk.iter().any(|c| c.id == chat.id) => {
+                self.adopt(chat, text, cx)
+            }
             Some(chat) => self.deliver(chat, text, cx),
             None => self.start(self.cwd.clone(), Some(text), cx),
         }
@@ -920,14 +991,33 @@ impl Shell {
         let (backdrop, mut frames) = scene::Backdrop::start(path);
         self.backdrop = Some(backdrop);
         cx.spawn_in(window, async move |weak, cx| {
-            while let Some(frame) = frames.next().await {
+            while let Some(event) = frames.next().await {
                 let gone = weak
-                    .update_in(cx, |this, window, cx| {
-                        if let Some(old) = this.scene_frame.replace(frame) {
-                            let _ = window.drop_image(old);
+                    .update_in(cx, |this, window, cx| match event {
+                        scene::Event::Frame(frame) => {
+                            if let Some(old) = this.scene_frame.replace(frame) {
+                                let _ = window.drop_image(old);
+                            }
+                            this.maybe_ready(cx);
+                            cx.notify();
                         }
-                        this.maybe_ready(cx);
-                        cx.notify();
+                        scene::Event::Hovered(key) => {
+                            this.scene_hovered = key;
+                            cx.notify();
+                        }
+                        // (a present's chat: the one of the sidebar's it was made for)
+                        scene::Event::Open(key) => {
+                            let chat = this
+                                .frame
+                                .groups
+                                .iter()
+                                .flat_map(|group| group.rows.iter())
+                                .find(|row| row.chat.id == key)
+                                .map(|row| row.item());
+                            if let Some(chat) = chat {
+                                this.open_chat(chat, window, cx);
+                            }
+                        }
                     })
                     .is_err();
                 if gone {
@@ -943,6 +1033,45 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// (x, y) over the scene where a present can be picked (scene_open), as the scene's px; None elsewhere.
+    fn scene_at(&self, at: gpui::Point<gpui::Pixels>) -> Option<(f32, f32)> {
+        let (stage, composer) = self.scene_open?;
+        let (x, y) = (f32::from(at.x), f32::from(at.y));
+        let inside = |r: &baude_scene::Rect| {
+            x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height
+        };
+        (inside(&stage) && !inside(&composer)).then_some((x, y))
+    }
+
+    pub(super) fn scene_pointer(&mut self, at: gpui::Point<gpui::Pixels>) {
+        let Some(backdrop) = &self.backdrop else {
+            return;
+        };
+        if self.scene_down {
+            // (a present held: its string follows the pointer wherever it goes)
+            backdrop.drag(f32::from(at.x), f32::from(at.y));
+        } else {
+            backdrop.hover(self.scene_at(at));
+        }
+    }
+
+    /// The button down on the scene where nothing of the window's own is: what's under it held (scenerender.press).
+    pub(super) fn scene_press(&mut self, at: gpui::Point<gpui::Pixels>) {
+        if let (Some((x, y)), Some(backdrop)) = (self.scene_at(at), &self.backdrop) {
+            self.scene_down = true;
+            backdrop.press(x, y);
+        }
+    }
+
+    /// The button up: a press that didn't move taps the present it held, which opens its chat.
+    pub(super) fn scene_release(&mut self) {
+        if std::mem::take(&mut self.scene_down)
+            && let Some(backdrop) = &self.backdrop
+        {
+            backdrop.release(false);
+        }
     }
 
     fn set_theme(&mut self, package: Theme, window: &mut Window, cx: &mut Context<Self>) {
@@ -968,4 +1097,36 @@ fn dialogs_running_font() -> String {
                 .unwrap_or_else(|_| client_core::prefs::DEFAULT_CODE_FONT.to_owned())
         })
         .clone()
+}
+
+/// What a claude Baude starts inherits of this process's environment (baudelib.claude.claude_env): all but what
+/// would make it take the session Baude runs inside (a terminal's claude, Claude Desktop's) for its own: its
+/// transcript's label, its id, its messaging socket, its login and account, its claude's path, effort and --bare.
+fn claude_env() -> std::collections::BTreeMap<String, String> {
+    const HOST_SESSION_ENV: &[&str] = &[
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_HOST_SESSION_ID",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_PID",
+        "CLAUDE_CODE_DESKTOP_APP_VERSION",
+        "CLAUDE_CODE_SESSION_ATTENDED",
+        "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH",
+        "CLAUDE_CODE_HOST_AUTH_REFRESH_TIMEOUT_MS",
+        "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH",
+        "CLAUDE_CODE_SDK_HAS_SESSIONS_OAUTH_REFRESH",
+        "CLAUDE_CODE_OAUTH_SCOPES",
+        "CLAUDE_CODE_ACCOUNT_UUID",
+        "CLAUDE_CODE_ORGANIZATION_UUID",
+        "CLAUDE_CODE_USER_EMAIL",
+        "CLAUDE_CODE_EXECPATH",
+        "CLAUDE_EFFORT",
+        "CLAUDE_CODE_SIMPLE",
+    ];
+    std::env::vars()
+        .filter(|(key, _)| !HOST_SESSION_ENV.contains(&key.as_str()))
+        .collect()
 }

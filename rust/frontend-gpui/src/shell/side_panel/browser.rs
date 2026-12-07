@@ -94,7 +94,6 @@ type Fields = Vec<(&'static str, Entity<InputState>)>;
 const ICON_W: f32 = 25.;
 const BAR_H: f32 = 32.;
 
-
 /// One Browser page: its Pane, drawn.
 pub struct BrowserPane {
     pane: Pane,
@@ -520,8 +519,9 @@ impl Render for BrowserPane {
             + usize::from(!self.window_mode && has)
             + usize::from(!self.window_mode);
         let page_w = f32::from(self.picture.get().size.width);
-        let room = (!self.window_mode && page_w > 0.)
-            .then(|| (page_w + 6. - 12. - buttons as f32 * ICON_W - 2.).max(core::ADDRESS_PX as f32));
+        let room = (!self.window_mode && page_w > 0.).then(|| {
+            (page_w + 6. - 12. - buttons as f32 * ICON_W - 2.).max(core::ADDRESS_PX as f32)
+        });
         let address = div().flex_1().min_w(px(core::ADDRESS_PX as f32)).child(
             Input::new(&self.address)
                 .small()
@@ -636,7 +636,13 @@ impl Render for BrowserPane {
         // ---- the tab strip: only while there's more than one tab
         let tabs = if out { Vec::new() } else { self.pane.tabs() };
         let strip = (tabs.len() > 1).then(|| {
-            let mut strip = row().w_full().px(px(6.)).pb(px(4.)).gap(px(2.));
+            // (greyed while it can't be driven: read-only, or on a phone)
+            let mut strip = row()
+                .w_full()
+                .px(px(6.))
+                .pb(px(4.))
+                .gap(px(2.))
+                .when(!drives, |el| el.opacity(0.5));
             for (i, t) in tabs.iter().enumerate() {
                 let id = t.id.clone();
                 let close_id = t.id.clone();

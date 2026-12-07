@@ -19,3 +19,4 @@ pub mod terminal;
 pub mod themes;
 
 pub use baude_wire as wire;
+pub mod record;

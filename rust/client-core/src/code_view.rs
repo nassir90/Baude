@@ -431,6 +431,28 @@ impl Page {
         self.text[..offset.min(self.text.len())].matches('\n').count() + 1
     }
 
+    /// Byte offsets as (line from 0, byte in that line), in their order, in one pass over the text (GTK's
+    /// iter_at_line_index; GPUI's rows).
+    pub fn places(&self, offsets: &[usize]) -> Vec<(usize, usize)> {
+        let mut order: Vec<usize> = (0..offsets.len()).collect();
+        order.sort_by_key(|&i| offsets[i]);
+        let mut out = vec![(0, 0); offsets.len()];
+        let (mut line, mut start, mut at) = (0, 0, 0);
+        let bytes = self.text.as_bytes();
+        for i in order {
+            let want = offsets[i].min(bytes.len());
+            while at < want {
+                if bytes[at] == b'\n' {
+                    line += 1;
+                    start = at + 1;
+                }
+                at += 1;
+            }
+            out[i] = (line, want - start);
+        }
+        out
+    }
+
     /// Its file as it is now, at its line, for an agent to read (tab_link): none for a version, a diff or a host's.
     pub fn link(&self) -> Option<String> {
         if self.note.is_some() || self.remote.is_some() {
@@ -539,6 +561,49 @@ pub async fn fetch(client: &crate::connection::Client, path: &str, remote: &Remo
         return Fetched::Download { first: buf, size };
     }
     Fetched::Text(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// A host's file of any size saved to dest (client.download_file): read in chunks to dest.part, then moved there.
+/// first: what's been read of it already.
+pub async fn download(
+    client: &crate::connection::Client,
+    path: &str,
+    remote: &Remote,
+    dest: &std::path::Path,
+    first: Vec<u8>,
+    size: Option<u64>,
+) -> Result<(), String> {
+    use std::io::Write as _;
+    let part = dest.with_extension(match dest.extension() {
+        Some(e) => format!("{}.part", e.to_string_lossy()),
+        None => "part".into(),
+    });
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut file = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+    let result = async {
+        file.write_all(&first).map_err(|e| e.to_string())?;
+        let mut at = first.len();
+        loop {
+            if size.is_some_and(|s| at as u64 >= s) {
+                break;
+            }
+            let (data, _, more) = read_part(client, path, remote.session.as_deref(), at, CHUNK).await?;
+            file.write_all(&data).map_err(|e| e.to_string())?;
+            at += data.len();
+            if !more || data.is_empty() {
+                break;
+            }
+        }
+        file.flush().map_err(|e| e.to_string())?;
+        std::fs::rename(&part, dest).map_err(|e| e.to_string())
+    }
+    .await;
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result
 }
 
 /// The note under a host's file's bar: "on <host>".
@@ -726,6 +791,8 @@ def lend(shelf: Shelf, who: str) -> bool:
         assert_eq!(other.folder, "~/x");
         assert!(other.crumbs.is_empty() && other.class.is_none());
         assert_eq!(page.line_of(page.offset_of_line(13)), 13);
+        let at = page.offset_of_line(13) + 4;
+        assert_eq!(page.places(&[at, 0, page.offset_of_line(2)]), [(12, 4), (0, 0), (1, 0)]);
     }
 
     #[test]

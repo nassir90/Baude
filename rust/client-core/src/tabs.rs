@@ -179,6 +179,11 @@ impl Tabs {
         }
     }
 
+    /// Where back and forward are now (a code tab's line with its key).
+    pub fn place(&self) -> Option<&Place> {
+        self.history.get(self.at)
+    }
+
     /// Alt+Left.
     pub fn back(&mut self) -> Went {
         if self.at == 0 {

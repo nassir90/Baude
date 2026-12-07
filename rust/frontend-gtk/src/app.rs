@@ -2558,6 +2558,7 @@ impl Actions for ShellActions {
             | Link::Issue { url, .. } => {
                 gtk::UriLauncher::new(url).launch(Some(&window), gio::Cancellable::NONE, |_| {});
             }
+            Link::File { path, line } if crate::code_view::open_file(&shell, path, *line) => {}
             Link::File { path, .. } => {
                 gtk::FileLauncher::new(Some(&gio::File::for_path(path))).launch(
                     Some(&window),

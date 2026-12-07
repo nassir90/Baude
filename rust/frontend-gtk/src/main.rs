@@ -9,6 +9,8 @@ mod chat_chrome;
 #[cfg(feature = "gtk")]
 mod chrome_menus;
 #[cfg(feature = "gtk")]
+mod code_view;
+#[cfg(feature = "gtk")]
 mod composer;
 #[cfg(feature = "gtk")]
 mod glossary;
@@ -44,6 +46,7 @@ mod tests {
             include_str!("lightbox.rs"),
             include_str!("ask_card.rs"),
             include_str!("glossary.rs"),
+            include_str!("code_view.rs"),
             include_str!("transcript.rs"),
             include_str!("sidebar.rs"),
             include_str!("widgets.rs"),

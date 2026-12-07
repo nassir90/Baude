@@ -255,7 +255,9 @@ fn colors(
                 && (path.starts_with("libadwaita.")
                     || path.starts_with("baude.")
                     // (the accent palette: an ask's buttons' colours, as inboxview's color_hex reads them)
-                    || path.starts_with("accent."))
+                    || path.starts_with("accent.")
+                    // (what a find has found: a code tab's matches, as find_tints reads them)
+                    || path.starts_with("found."))
         })
         .map(|(path, token)| {
             let made = token

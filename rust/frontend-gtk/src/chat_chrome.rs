@@ -1292,10 +1292,12 @@ fn shortcut_pressed(shell: &Rc<Shell>, shortcut: Shortcut) -> bool {
             shell.sidebar.search.grab_focus();
             true
         }
+        Shortcut::Find if crate::code_view::key(shell, shortcut) => true,
         Shortcut::Find => {
             chrome.find.open(shell.window.upcast_ref());
             true
         }
+        Shortcut::ZoomIn | Shortcut::ZoomOut | Shortcut::ZoomReset if crate::code_view::key(shell, shortcut) => true,
         Shortcut::ZoomIn | Shortcut::ZoomOut | Shortcut::ZoomReset => {
             let changed = chrome.zoom.borrow_mut().key(shortcut);
             if changed {
@@ -1445,7 +1447,10 @@ fn install_tabs(shell: &Rc<Shell>) {
                 .map(|k| k.as_ref().clone())
         }
         .unwrap_or_else(|| client_core::tabs::CHAT.into());
-        shell.chrome.tabs.borrow_mut().show(&key, None);
+        // (back and forward select the page they went to: already where they went, the history kept)
+        if shell.chrome.tabs.borrow().selected != key {
+            shell.chrome.tabs.borrow_mut().show(&key, None);
+        }
     });
     let weak = Rc::downgrade(shell);
     chrome.tab_view.connect_close_page(move |view, page| {
@@ -1457,6 +1462,7 @@ fn install_tabs(shell: &Rc<Shell>) {
             };
             if let Some(key) = key {
                 shell.chrome.tabs.borrow_mut().close(&key);
+                crate::code_view::closed(&key);
             }
             view.close_page_finish(page, !page.is_pinned());
             shell
@@ -1524,7 +1530,6 @@ fn glide_scrollers(root: &gtk::Widget) {
 }
 
 /// Something opened in a tab beside the chat (a file's code, the Feedback page), or its tab shown again.
-#[allow(dead_code)] // (the code and Feedback tabs open through it: their builders call it)
 pub fn open_tab(shell: &Rc<Shell>, tab: Tab, make: impl FnOnce() -> gtk::Widget) {
     let chrome = &shell.chrome;
     let key = tab.key.clone();
@@ -1596,6 +1601,8 @@ fn go_tab(shell: &Rc<Shell>, back: bool) -> bool {
                     chrome.tab_view.set_selected_page(&page);
                 }
             }
+            let line = chrome.tabs.borrow().place().and_then(|p| p.line);
+            crate::code_view::went(&key, line);
             true
         }
         Went::Reopen(_) => {

@@ -67,6 +67,7 @@ pub fn render(
         pane.metrics = Some(metrics);
         pane.pane.show_chat(chat);
         pane.pane.set_shown(true);
+        pane.tick(cx);
         if !pane.scened && pane.pane.whose.is_some() {
             pane.scened = true;
             for ask in &scene {
@@ -107,6 +108,8 @@ pub struct BrowserPane {
     handle: tokio::runtime::Handle,
     address: Entity<InputState>,
     address_shown: String,
+    /// The listing's looked at every second, while the page is shown.
+    ticking: bool,
     address_focused: bool,
     focus: FocusHandle,
     image: Option<(i64, Arc<RenderImage>)>,
@@ -130,6 +133,32 @@ pub struct BrowserPane {
 }
 
 impl BrowserPane {
+    /// The listing looked at every second while the page is shown (the glow as the Bot's turn is, its browser on a
+    /// phone or back); stopped once it's hidden, started again as it's shown.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.ticking, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let going = this.update(cx, |p, cx| {
+                    if !p.pane.shown() {
+                        p.ticking = false;
+                        return false;
+                    }
+                    p.pane.presence_check();
+                    cx.notify();
+                    true
+                });
+                if !matches!(going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     pub fn new(
         network: Network,
         handle: tokio::runtime::Handle,
@@ -193,23 +222,8 @@ impl BrowserPane {
             },
         )
         .detach();
-        // (the listing looked at now and then: the glow as the Bot's turn is, its browser on a phone or back)
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                if this
-                    .update(cx, |p, cx| {
-                        p.pane.presence_check();
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
         Self {
+            ticking: false,
             pane,
             window_mode,
             network,
@@ -1202,6 +1216,7 @@ fn open_window(
                 pane.panel = Some(panel.clone());
                 pane.pane.show_chat(Some(chat));
                 pane.pane.set_shown(true);
+                pane.tick(cx);
                 pane
             });
             let back = panel.clone();

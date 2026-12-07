@@ -322,14 +322,12 @@ impl Inner {
                 }
             }
         });
-        // (the picture's size looked at as it's laid out: the frames asked for at it)
+        // (the picture's size looked at as it's laid out, while it's in sight: the frames asked for at it)
         let weak = Rc::downgrade(self);
-        glib::timeout_add_local(Duration::from_millis(500), move || {
-            let Some(inner) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            inner.size_check();
-            glib::ControlFlow::Continue
+        crate::widgets::while_mapped(&self.picture, Duration::from_millis(500), move || {
+            if let Some(inner) = weak.upgrade() {
+                inner.size_check();
+            }
         });
     }
 
@@ -1186,15 +1184,13 @@ fn open_window(shell: &Rc<Shell>, chat: HostItem, panel: Weak<Inner>) -> (adw::W
         glib::Propagation::Stop
     });
     window.add_controller(keys);
-    // (the listing looked at now and then: the glow as the Bot's turn is)
+    // (the listing looked at now and then, while the window's in sight: the glow as the Bot's turn is)
     let weak = Rc::downgrade(&inner);
-    glib::timeout_add_local(Duration::from_secs(1), move || {
-        let Some(inner) = weak.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        inner.with(Pane::presence_check);
-        inner.kick();
-        glib::ControlFlow::Continue
+    crate::widgets::while_mapped(&window, Duration::from_secs(1), move || {
+        if let Some(inner) = weak.upgrade() {
+            inner.with(Pane::presence_check);
+            inner.kick();
+        }
     });
     window.connect_close_request(move |_| {
         if let Some(panel) = panel.upgrade() {

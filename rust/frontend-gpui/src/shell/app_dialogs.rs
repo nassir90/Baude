@@ -51,9 +51,6 @@ impl Shell {
             };
             out.push(el);
         }
-        if self.capture_pending {
-            out.push(self.capture_bar(look, cx));
-        }
         if !self.area.toasts.is_empty() {
             let mut col = kit::column().gap(px(8.)).items_center();
             let toasts: Vec<(String, Option<(String, ToastAction)>)> = self.area.toasts.iter().map(|t| (t.text.clone(), t.button.clone())).collect();
@@ -1248,17 +1245,16 @@ impl Shell {
         .detach();
     }
 
-    fn capture_bar(&mut self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+    /// The Capture bar, at the window's foot under its content (render puts it there), while a capture's pending.
+    pub(super) fn capture_bar(&mut self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let cancel = kit::text_button("capture-cancel", say("common.cancel", &[])).on_click(cx.listener(|this, _, window, cx| {
             this.capture_pending = false;
             this.open_feedback(window, cx);
         }));
         let capture = kit::suggested("capture-go", say("feedback.capture", &[])).on_click(cx.listener(|this, _, _, cx| this.take_capture(cx)));
         div()
-            .absolute()
-            .bottom_0()
-            .left_0()
-            .right_0()
+            .w_full()
+            .flex_shrink_0()
             .child(
                 kit::row()
                     .gap(px(10.))

@@ -152,6 +152,10 @@ impl Render for Shell {
             self.area_ready(path, window, cx);
         }
         let overlays = self.area_overlays(window, cx);
+        let capture = self.capture_pending.then(|| {
+            let look = super::prefs_kit::Look::of(cx);
+            self.capture_bar(look, cx)
+        });
         if self.menu == Some(Menu::Main) {
             let entries = self.main_menu_entries(window, cx);
             *self.main_entries.borrow_mut() = Some(entries);
@@ -216,7 +220,8 @@ impl Render for Shell {
                                 .child(body),
                         )
                         .children(panel),
-                ),
+                )
+                .children(capture),
             )
             .children(dismiss)
             .children(overlays)

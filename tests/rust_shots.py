@@ -175,7 +175,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rust", help="the Rust frontend's binary (none: the Python pictures only)")
     ap.add_argument("--theme", action="append", default=[], help="a .baudetheme package, as well as the default look")
-    ap.add_argument("-k", default="")
+    ap.add_argument("-k", default="", help="only the shots whose names have one of these in them (commas between)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     out = os.path.abspath(args.out)
@@ -197,7 +197,7 @@ def main():
                 for scheme_name, scheme in (("light", Adw.ColorScheme.FORCE_LIGHT),
                                             ("dark", Adw.ColorScheme.FORCE_DARK)):
                     stem = f"{name}-{label}-{scheme_name}"
-                    if args.k not in stem:
+                    if not any(k in stem for k in args.k.split(",")):
                         continue
                     why = python_shot(app, chat, panel, scheme, theme, os.path.join(out, stem + "-python.png"), scene)
                     if why:

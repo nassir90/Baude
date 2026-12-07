@@ -141,7 +141,7 @@ def live_daemon_code(live, what):
         sys.exit(f"not publishing {what}: couldn't read {live}: {e}")
 
 
-def stage_daemon(tag, folder=DAEMON_DIR, live=DAEMON_FEED, repo=os.path.join(HERE, ".."), releases=RELEASES):
+def stage_daemon(tag, folder=DAEMON_DIR, live=DAEMON_FEED, repo=os.path.join(HERE, ".."), releases=RELEASES, built=None):
     """A release of rust-next's (tag: rust-v0.1.N) taken as the Rust daemon the site publishes: its daemon tarball for
     each of DAEMON_TARGETS downloaded into folder (what was there replaced) and checked against the .sha256 beside it,
     and folder/baude-daemon.json written: {"daemons": [{target, versionCode, versionName, file, size, sha256}]}.
@@ -150,12 +150,15 @@ def stage_daemon(tag, folder=DAEMON_DIR, live=DAEMON_FEED, repo=os.path.join(HER
     (rust/daemon-core/src/release.rs) takes a higher versionCode for its target, only if it's that size and sha256.
     Refused (nothing replaced) for a build that isn't a release of rust-next (a PR's -dev build, a tag on another
     branch), a checkout too shallow to count in, a target missing, a tarball not its .sha256, or a versionCode
-    below the one live (live: the feed now published, None not to look)."""
+    below the one live (live: the feed now published, None not to look).
+    built: a folder of tarballs built here instead (baude-daemon-<version>-<target>.tar.gz, as the release workflow
+    packs them), tag then a commit of rust-next's they were built from; the targets found are published, the rest
+    left out (a daemon on one of those sees none for it and stays as it is)."""
     what = f"the Rust daemon of {tag}"
     m = re.fullmatch(r"rust-v(\d+\.\d+\.\d+)", tag)
-    if not m:
+    if not m and not built:
         sys.exit(f"not publishing {tag}: give a release of rust-next's, rust-v0.1.N (not a PR's -dev build)")
-    version = m[1]
+    version = m[1] if m else None
 
     def git(*argv):
         done = subprocess.run(["git", "-C", repo, *argv], capture_output=True, text=True)
@@ -163,7 +166,8 @@ def stage_daemon(tag, folder=DAEMON_DIR, live=DAEMON_FEED, repo=os.path.join(HER
             sys.exit(f"not publishing {what}: git {argv[0]}: {(done.stderr or done.stdout).strip()}")
         return done.stdout.strip()
 
-    git("fetch", "--quiet", "origin", "+refs/heads/rust-next:refs/remotes/origin/rust-next", f"+refs/tags/{tag}:refs/tags/{tag}")
+    git("fetch", "--quiet", "origin", "+refs/heads/rust-next:refs/remotes/origin/rust-next",
+        *([f"+refs/tags/{tag}:refs/tags/{tag}"] if m else []))
     if git("rev-parse", "--is-shallow-repository") != "false":
         sys.exit(f"not publishing {what}: {repo} is a shallow checkout: its version code can't be counted")
     commit = git("rev-parse", f"{tag}^{{commit}}")
@@ -182,6 +186,17 @@ def stage_daemon(tag, folder=DAEMON_DIR, live=DAEMON_FEED, repo=os.path.join(HER
     try:
         daemons = []
         for target in DAEMON_TARGETS:
+            if built:
+                files = sorted(f for f in os.listdir(built) if f.startswith("baude-daemon-")
+                               and f.endswith(f"-{target}.tar.gz"))
+                if not files:
+                    continue
+                file = files[-1]
+                path = os.path.join(staged, file)
+                shutil.copyfile(os.path.join(built, file), path)
+                daemons.append({"target": target, "versionCode": code, "versionName": name, "file": file,
+                                "size": os.path.getsize(path), "sha256": sha256_of(path)})
+                continue
             file = f"baude-daemon-{version}-{target}.tar.gz"
             path = os.path.join(staged, file)
             try:
@@ -195,6 +210,8 @@ def stage_daemon(tag, folder=DAEMON_DIR, live=DAEMON_FEED, repo=os.path.join(HER
                 sys.exit(f"not publishing {what}: {file} isn't what its .sha256 says (sha256 {got})")
             daemons.append({"target": target, "versionCode": code, "versionName": name, "file": file,
                             "size": os.path.getsize(path), "sha256": got})
+        if not daemons:
+            sys.exit(f"not publishing {what}: no baude-daemon-*-<target>.tar.gz in {built}")
         with open(os.path.join(staged, "baude-daemon.json"), "w") as f:
             json.dump({"daemons": daemons}, f, indent=1)
             f.write("\n")
@@ -316,7 +333,9 @@ def main():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--daemon"] and len(sys.argv) == 3:
         stage_daemon(sys.argv[2])
+    elif sys.argv[1:2] == ["--daemon"] and len(sys.argv) == 5 and sys.argv[3] == "--built":
+        stage_daemon(sys.argv[2], built=sys.argv[4])
     elif sys.argv[1:]:
-        sys.exit("usage: build_shots.py [--daemon rust-v0.1.N]")
+        sys.exit("usage: build_shots.py [--daemon rust-v0.1.N | --daemon <rust-next commit> --built DIR]")
     else:
         main()

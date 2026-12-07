@@ -1224,6 +1224,7 @@ impl Shell {
         let key = (fxhash(&f.id) % 1_000_000) as usize;
         let weak = cx.entity().downgrade();
         let mut grid = column().gap(px(8.)).when(!open, |el| el.opacity(0.6));
+        let lone = f.fields.len() == 1;
         for (i, field) in f.fields.iter().enumerate() {
             let widget: AnyElement = match &field.kind {
                 FieldKind::Text(placeholder) => {
@@ -1261,7 +1262,8 @@ impl Shell {
                 row()
                     .gap(px(12.))
                     .when(field.kind == FieldKind::Long, |el| el.items_start())
-                    .child(div().w(px(110.)).flex().justify_end().text_color(theme.muted_foreground).child(field.label.clone()))
+                    // (a form of one field: just it, as the app's own dialog has it; its placeholder says what it is)
+                    .when(!lone, |el| el.child(div().w(px(110.)).flex().justify_end().text_color(theme.muted_foreground).child(field.label.clone())))
                     .child(div().flex_1().min_w_0().child(widget)),
             );
         }

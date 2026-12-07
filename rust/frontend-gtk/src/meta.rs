@@ -1132,8 +1132,14 @@ impl MetaPage {
                         .upcast()
                 }
             };
-            grid.attach(&name, 0, i as i32, 1, 1);
-            grid.attach(&widget, 1, i as i32, 1, 1);
+            // (a form of one field: just it, as the app's own dialog has it; its placeholder says what it is)
+            if f.fields.len() == 1 {
+                widget.set_hexpand(true);
+                grid.attach(&widget, 0, i as i32, 2, 1);
+            } else {
+                grid.attach(&name, 0, i as i32, 1, 1);
+                grid.attach(&widget, 1, i as i32, 1, 1);
+            }
         }
         card.append(&grid);
         let wrong = caption("", &["error"]);

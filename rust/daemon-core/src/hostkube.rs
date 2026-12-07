@@ -963,8 +963,7 @@ struct Proc(Arc<Mutex<Option<u32>>>);
 impl Proc {
     fn terminate(&self) {
         if let Some(pid) = *self.0.lock().unwrap() {
-            // SAFETY: kill(2) on a child of ours not yet waited for (the pid is cleared before it's reaped).
-            unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+            crate::platform::terminate_pid(pid);
         }
     }
     /// Stopped as Python's stop(conn) does: terminated, killed if it lingers 3 s.
@@ -974,13 +973,11 @@ impl Proc {
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(3));
             if let Some(pid) = *me.0.lock().unwrap() {
-                // SAFETY: as in terminate.
-                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+                crate::platform::kill_pid(pid);
             }
         });
     }
     fn wait(&self, child: &mut Child) -> i64 {
-        use std::os::unix::process::ExitStatusExt;
         let status = loop {
             if let Ok(Some(s)) = child.try_wait() {
                 break s;
@@ -989,9 +986,7 @@ impl Proc {
         };
         // (try_wait reaped it: the pid cleared at once after)
         *self.0.lock().unwrap() = None;
-        status
-            .code()
-            .map_or_else(|| -(status.signal().unwrap_or(0) as i64), i64::from)
+        i64::from(crate::platform::exit_code(status).unwrap_or(0))
     }
 }
 

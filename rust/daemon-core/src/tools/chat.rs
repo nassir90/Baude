@@ -3,7 +3,9 @@
 //! the Shared docs. Each call is a request of the chat's host process, which does the work; an ask's pictures given as
 //! files are read here, on the chat's host, as its agent would. Each is called as mcp__chat__<tool>.
 
-use std::{io::Read, os::unix::fs::OpenOptionsExt, path::PathBuf};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+use std::{io::Read, path::PathBuf};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
@@ -284,10 +286,11 @@ fn picture(p: &Value, base: &mut dyn FnMut() -> String) -> R<Value> {
         PathBuf::from(base()).join(path)
     };
     let read = || -> std::io::Result<Result<Vec<u8>, String>> {
-        let mut f = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&path)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        opts.custom_flags(libc::O_NONBLOCK);
+        let mut f = opts.open(&path)?;
         if !f.metadata()?.is_file() {
             return Ok(Err(format!("{name}: not a regular file")));
         }

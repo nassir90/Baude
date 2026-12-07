@@ -565,16 +565,15 @@ fn kubeconfig_paths() -> Vec<PathBuf> {
 }
 
 fn kubeconfig_stamp() -> String {
-    use std::os::unix::fs::MetadataExt;
     kubeconfig_named()
         .iter()
         .map(|p| match std::fs::metadata(p) {
             Ok(st) => format!(
                 "{}:{}:{}:{}",
                 p.display(),
-                st.ino(),
-                st.size(),
-                st.mtime_nsec() + st.mtime() * 1_000_000_000
+                crate::platform::file_dev_ino(&st).1,
+                st.len(),
+                crate::platform::mtime_ns(&st)
             ),
             Err(_) => format!("{}:-", p.display()),
         })

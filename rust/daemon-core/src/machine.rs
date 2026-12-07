@@ -4,21 +4,32 @@
 //! (IOKit's through ioreg, /proc/diskstats), the battery (pmset, /sys) and how long since the last input (macOS's
 //! CoreGraphics, found at run time as Python's ctypes finds it).
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use std::fs;
-use std::{collections::BTreeMap, process::Command, sync::OnceLock, time::Duration};
+#[cfg(target_os = "macos")]
+use std::process::Command;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::sync::OnceLock;
+use std::{collections::BTreeMap, time::Duration};
 
 use serde_json::{Map, Value, json};
 
 /// The load averages, each rounded to 2 places, or None.
 pub(crate) fn load() -> Value {
-    let mut avg = [0f64; 3];
-    // SAFETY: getloadavg fills at most 3 doubles of the array it's given.
-    let n = unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) };
-    if n != 3 {
-        return Value::Null;
+    #[cfg(unix)]
+    {
+        let mut avg = [0f64; 3];
+        // SAFETY: getloadavg fills at most 3 doubles of the array it's given.
+        let n = unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) };
+        if n != 3 {
+            return Value::Null;
+        }
+        json!(avg.iter().map(|x| round(*x, 2)).collect::<Vec<_>>())
     }
-    json!(avg.iter().map(|x| round(*x, 2)).collect::<Vec<_>>())
+    #[cfg(not(unix))]
+    {
+        Value::Null
+    }
 }
 
 /// Python's round(x, places): the exact value rounded half to even.
@@ -41,7 +52,7 @@ pub(crate) fn memory() -> Map<String, Value> {
     }
     #[cfg(target_os = "macos")]
     out.extend(mac_memory());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     out.extend(linux_memory());
     out
 }
@@ -111,7 +122,7 @@ fn mac_memory() -> Map<String, Value> {
     out
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn linux_memory() -> Map<String, Value> {
     let mut out = Map::new();
     if let Ok(text) = fs::read_to_string("/proc/meminfo") {
@@ -199,7 +210,7 @@ pub(crate) fn proc_stats(pids: &[u32]) -> BTreeMap<u32, (f64, u64)> {
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         // SAFETY: sysconf only reads.
         let (clk, page) = unsafe {
@@ -229,6 +240,8 @@ pub(crate) fn proc_stats(pids: &[u32]) -> BTreeMap<u32, (f64, u64)> {
             out.insert(pid, ((utime + stime) as f64 / clk, rss * page));
         }
     }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = pids;
     out
 }
 
@@ -240,7 +253,7 @@ pub(crate) fn commands(pids: &[u32]) -> BTreeMap<u32, String> {
         if let Some(text) = mac_args(pid) {
             out.insert(pid, text);
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
             let raw: Vec<u8> = raw
                 .into_iter()
@@ -248,6 +261,8 @@ pub(crate) fn commands(pids: &[u32]) -> BTreeMap<u32, String> {
                 .collect();
             out.insert(pid, String::from_utf8_lossy(&raw).into_owned());
         }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let _ = pid;
     }
     out
 }
@@ -301,31 +316,40 @@ fn mac_args(pid: u32) -> Option<String> {
 /// The home folder's disk's size and use, as a TelemetrySample's fields.
 pub(crate) fn disk_space() -> Map<String, Value> {
     let mut out = Map::new();
-    let home = crate::state::home();
-    let path = std::ffi::CString::new(home.as_os_str().as_encoded_bytes()).unwrap_or_default();
-    // SAFETY: statvfs fills the struct it's given.
-    let got = unsafe {
-        let mut st: libc::statvfs = std::mem::zeroed();
-        (libc::statvfs(path.as_ptr(), &mut st) == 0).then_some(st)
-    };
-    match got {
-        Some(st) => {
-            // shutil.disk_usage's: total f_blocks·f_frsize, used (f_blocks - f_bfree)·f_frsize
-            let frsize = st.f_frsize as u64;
-            out.insert("disk_total".into(), json!(st.f_blocks as u64 * frsize));
-            out.insert(
-                "disk_used".into(),
-                json!((st.f_blocks as u64 - st.f_bfree as u64) * frsize),
-            );
+    #[cfg(unix)]
+    {
+        let home = crate::state::home();
+        let path = std::ffi::CString::new(home.as_os_str().as_encoded_bytes()).unwrap_or_default();
+        // SAFETY: statvfs fills the struct it's given.
+        let got = unsafe {
+            let mut st: libc::statvfs = std::mem::zeroed();
+            (libc::statvfs(path.as_ptr(), &mut st) == 0).then_some(st)
+        };
+        match got {
+            Some(st) => {
+                // shutil.disk_usage's: total f_blocks·f_frsize, used (f_blocks - f_bfree)·f_frsize
+                let frsize = st.f_frsize as u64;
+                out.insert("disk_total".into(), json!(st.f_blocks as u64 * frsize));
+                out.insert(
+                    "disk_used".into(),
+                    json!((st.f_blocks as u64 - st.f_bfree as u64) * frsize),
+                );
+            }
+            None => {
+                out.insert("disk_total".into(), Value::Null);
+                out.insert("disk_used".into(), Value::Null);
+            }
         }
-        None => {
-            out.insert("disk_total".into(), Value::Null);
-            out.insert("disk_used".into(), Value::Null);
-        }
+    }
+    #[cfg(not(unix))]
+    {
+        out.insert("disk_total".into(), Value::Null);
+        out.insert("disk_used".into(), Value::Null);
     }
     out
 }
 
+#[cfg(target_os = "macos")]
 fn run(program: &str, args: &[&str]) -> Option<String> {
     let mut child = Command::new(program)
         .args(args)
@@ -382,7 +406,7 @@ pub(crate) fn disk_bytes() -> Option<(u64, u64)> {
         let (read, wrote) = (sum("Bytes (Read)"), sum("Bytes (Write)"));
         (!text.is_empty()).then_some((read, wrote))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         let layered = |d: &str| {
             fs::read_dir(format!("/sys/block/{d}/slaves")).is_ok_and(|mut r| r.next().is_some())
@@ -407,6 +431,10 @@ pub(crate) fn disk_bytes() -> Option<(u64, u64)> {
             }
         }
         Some((read, wrote))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
     }
 }
 
@@ -433,7 +461,7 @@ pub(crate) fn battery() -> Map<String, Value> {
             );
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     if let Ok(dir) = fs::read_dir("/sys/class/power_supply") {
         let mut names: Vec<_> = dir.filter_map(Result::ok).map(|e| e.path()).collect();
         names.sort();

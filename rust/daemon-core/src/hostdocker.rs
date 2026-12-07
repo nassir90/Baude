@@ -1220,21 +1220,22 @@ pub(crate) fn follow(_host: &Host, msg: &Value, tx: &Sender) {
         }
         if tx.is_closed() {
             match stopping {
-                // SAFETY: signals to our own child, which hasn't been waited for yet.
                 None => {
-                    unsafe { libc::kill(pid, libc::SIGTERM) };
+                    crate::platform::terminate_pid(pid as u32);
                     stopping = Some(Instant::now());
                 }
-                Some(at) if at.elapsed() > Duration::from_secs(3) => unsafe {
-                    libc::kill(pid, libc::SIGKILL);
-                },
+                Some(at) if at.elapsed() > Duration::from_secs(3) => {
+                    crate::platform::kill_pid(pid as u32);
+                    let _ = child.kill();
+                }
                 _ => {}
             }
         }
     }
-    let code = child.wait().ok().map_or(-1, |s| {
-        use std::os::unix::process::ExitStatusExt;
-        s.code().unwrap_or_else(|| -s.signal().unwrap_or(0))
-    });
+    let code = child
+        .wait()
+        .ok()
+        .and_then(crate::platform::exit_code)
+        .unwrap_or(-1);
     send("docker_end", json!({"code": code}));
 }

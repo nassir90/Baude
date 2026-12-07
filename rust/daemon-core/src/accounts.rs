@@ -6,8 +6,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
-    io::{BufRead, BufReader, Write},
-    os::fd::{FromRawFd, OwnedFd},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -111,7 +110,7 @@ impl Running {
 
     fn terminate(&self) {
         if self.live() {
-            unsafe { libc::kill(self.pid as i32, libc::SIGTERM) };
+            crate::platform::terminate_pid(self.pid);
         }
     }
 }
@@ -345,22 +344,18 @@ pub(crate) fn heard(server: &mut Server, sid: &str, msg: &Value) {
 // ---- running a sign-in's program
 
 /// cmd started with its stdout and stderr on one pipe (Python's stderr=STDOUT), and that pipe's reading end.
-fn spawn_merged(cmd: &mut Command, stdin: bool) -> std::io::Result<(Child, fs::File)> {
-    let mut fds = [0; 2];
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+fn spawn_merged(cmd: &mut Command, stdin: bool) -> std::io::Result<(Child, std::io::PipeReader)> {
+    let (read, write) = std::io::pipe()?;
     let write2 = write.try_clone()?;
     cmd.stdout(Stdio::from(write)).stderr(Stdio::from(write2));
     cmd.stdin(if stdin { Stdio::piped() } else { Stdio::null() });
     let child = cmd.spawn()?;
     cmd.stdout(Stdio::null()).stderr(Stdio::null()); // (the Command's write ends closed here)
-    Ok((child, fs::File::from(read)))
+    Ok((child, read))
 }
 
 /// Lines as Python's text mode reads them (universal newlines), each without its line break.
-fn lines(reader: fs::File, mut each: impl FnMut(String)) {
+fn lines(reader: impl Read, mut each: impl FnMut(String)) {
     let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
     loop {
@@ -379,10 +374,7 @@ fn lines(reader: fs::File, mut each: impl FnMut(String)) {
 
 /// A process's exit code as Python's returncode says it (-N for signal N).
 fn returncode(status: std::process::ExitStatus) -> i64 {
-    use std::os::unix::process::ExitStatusExt;
-    status
-        .code()
-        .map_or_else(|| -(status.signal().unwrap_or(0) as i64), i64::from)
+    i64::from(crate::platform::exit_code(status).unwrap_or(0))
 }
 
 /// A started program's stdin fed from a channel, its process watched: (the Running, what ends it).
@@ -2313,8 +2305,7 @@ fn claude_limit(msg: &Value) -> Option<f64> {
 pub(crate) fn claude_account(
     meta: &Value,
     command: &mut tokio::process::Command,
-) -> std::io::Result<Option<std::os::fd::OwnedFd>> {
-    use std::os::fd::{FromRawFd, OwnedFd};
+) -> std::io::Result<Option<crate::platform::TokenGuard>> {
     let profile = meta["profiles"]["claude"].as_str().unwrap_or_default();
     if profile.is_empty() {
         return Ok(None);
@@ -2333,28 +2324,43 @@ pub(crate) fn claude_account(
         }
         return Ok(None);
     };
-    let mut fds = [0; 2];
-    // SAFETY: a pipe made here; both ends owned below.
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error());
+    #[cfg(unix)]
+    {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let mut fds = [0; 2];
+        // SAFETY: a pipe made here; both ends owned below.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        // (no other child started meanwhile gets it: close-on-exec, cleared in this one's child only)
+        unsafe { libc::fcntl(fds[0], libc::F_SETFD, libc::FD_CLOEXEC) };
+        unsafe { libc::fcntl(fds[1], libc::F_SETFD, libc::FD_CLOEXEC) };
+        let mut writer = std::fs::File::from(write);
+        std::io::Write::write_all(&mut writer, token.as_bytes())?;
+        drop(writer);
+        let fd = fds[0];
+        command.env(var, fd.to_string());
+        // SAFETY: only fcntl, async-signal-safe, between fork and exec.
+        unsafe {
+            command.pre_exec(move || {
+                libc::fcntl(fd, libc::F_SETFD, 0);
+                Ok(())
+            });
+        }
+        Ok(Some(read))
     }
-    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    // (no other child started meanwhile gets it: close-on-exec, cleared in this one's child only)
-    unsafe { libc::fcntl(fds[0], libc::F_SETFD, libc::FD_CLOEXEC) };
-    unsafe { libc::fcntl(fds[1], libc::F_SETFD, libc::FD_CLOEXEC) };
-    let mut writer = std::fs::File::from(write);
-    std::io::Write::write_all(&mut writer, token.as_bytes())?;
-    drop(writer);
-    let fd = fds[0];
-    command.env(var, fd.to_string());
-    // SAFETY: only fcntl, async-signal-safe, between fork and exec.
-    unsafe {
-        command.pre_exec(move || {
-            libc::fcntl(fd, libc::F_SETFD, 0);
-            Ok(())
-        });
+    #[cfg(not(unix))]
+    {
+        // Windows doesn't support POSIX inherited FD token passing; pass the token via Claude's env var.
+        let env_var = if var == "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR" {
+            "ANTHROPIC_API_KEY"
+        } else {
+            "CLAUDE_CODE_OAUTH_TOKEN"
+        };
+        command.env(env_var, token);
+        Ok(Some(()))
     }
-    Ok(Some(read))
 }
 
 /// agy's own sign-in for an Antigravity account (hostaccounts.py's _antigravity_sign_in): `agy acp --login` in a new

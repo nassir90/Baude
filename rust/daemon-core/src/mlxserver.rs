@@ -4,8 +4,6 @@
 
 use std::{
     fs,
-    os::fd::AsRawFd,
-    os::unix::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -31,9 +29,7 @@ fn log_path() -> PathBuf {
 }
 
 fn pid_alive(pid: i32) -> bool {
-    // SAFETY: signal 0 only asks whether the process is there.
-    let there = unsafe { libc::kill(pid, 0) } == 0;
-    there || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    pid > 0 && crate::platform::pid_alive(pid as u32)
 }
 
 fn keeper() -> Option<i32> {
@@ -59,67 +55,75 @@ fn tilde(p: &std::path::Path) -> String {
 /// A user counted in, the server started if it isn't running, and waited for till it answers. Err says why it
 /// can't be (or once cancelled() says whoever it's for has gone).
 pub(crate) fn join(user: &str, cancelled: impl Fn() -> bool) -> Result<(), String> {
-    if models::mlx_server().is_none() {
-        return Err("mlx_vlm.server isn't installed (uv tool install mlx-vlm)".into());
+    #[cfg(not(unix))]
+    {
+        let _ = (user, cancelled);
+        return Err("MLX server isn't on Windows yet".into());
     }
-    let pid = {
-        fs::create_dir_all(run_dir().join("users")).map_err(|e| crate::state::os_text(&e, None))?;
-        let lock = fs::File::create(run_dir().join("lock"))
-            .map_err(|e| crate::state::os_text(&e, None))?;
-        // SAFETY: an exclusive lock on a file this holds, let go of as it's closed.
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
-        fs::write(user_file(user), b"").map_err(|e| crate::state::os_text(&e, None))?;
-        match keeper().filter(|p| pid_alive(*p)) {
-            Some(p) => p,
-            None => {
-                let exe = models::pi_exe();
-                let child = Command::new(exe)
-                    .arg("--serve")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .process_group(0)
-                    .spawn()
-                    .map_err(|e| crate::state::os_text(&e, None))?;
-                let pid = child.id() as i32;
-                std::thread::spawn(move || {
-                    let mut child = child;
-                    let _ = child.wait();
-                });
-                let _ = fs::write(
-                    run_dir().join("server.json"),
-                    serde_json::to_vec(&json!({"pid": pid, "port": models::mlx_port()})).unwrap(),
-                );
-                pid
+    #[cfg(unix)]
+    {
+        if models::mlx_server().is_none() {
+            return Err("mlx_vlm.server isn't installed (uv tool install mlx-vlm)".into());
+        }
+        let pid = {
+            fs::create_dir_all(run_dir().join("users"))
+                .map_err(|e| crate::state::os_text(&e, None))?;
+            let lock = fs::File::create(run_dir().join("lock"))
+                .map_err(|e| crate::state::os_text(&e, None))?;
+            lock.lock().map_err(|e| crate::state::os_text(&e, None))?;
+            fs::write(user_file(user), b"").map_err(|e| crate::state::os_text(&e, None))?;
+            match keeper().filter(|p| pid_alive(*p)) {
+                Some(p) => p,
+                None => {
+                    let exe = models::pi_exe();
+                    let mut cmd = Command::new(exe);
+                    cmd.arg("--serve")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
+                    crate::platform::detach_std(&mut cmd);
+                    let child = cmd.spawn().map_err(|e| crate::state::os_text(&e, None))?;
+                    let pid = child.id() as i32;
+                    std::thread::spawn(move || {
+                        let mut child = child;
+                        let _ = child.wait();
+                    });
+                    let _ = fs::write(
+                        run_dir().join("server.json"),
+                        serde_json::to_vec(&json!({"pid": pid, "port": models::mlx_port()}))
+                            .unwrap(),
+                    );
+                    pid
+                }
             }
+        };
+        let agent = crate::providers::agent(Duration::from_secs(2), &base_url());
+        let t0 = Instant::now();
+        while t0.elapsed().as_secs() < START_S {
+            if agent
+                .get(format!("{}/models", base_url()))
+                .call()
+                .is_ok_and(|r| r.status().as_u16() < 400)
+            {
+                return Ok(());
+            }
+            if cancelled() {
+                return Err("the request was cancelled while the MLX server started".into());
+            }
+            if !pid_alive(pid) {
+                return Err(format!(
+                    "the MLX server stopped (see {})",
+                    tilde(&log_path())
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(250));
         }
-    };
-    let agent = crate::providers::agent(Duration::from_secs(2), &base_url());
-    let t0 = Instant::now();
-    while t0.elapsed().as_secs() < START_S {
-        if agent
-            .get(format!("{}/models", base_url()))
-            .call()
-            .is_ok_and(|r| r.status().as_u16() < 400)
-        {
-            return Ok(());
-        }
-        if cancelled() {
-            return Err("the request was cancelled while the MLX server started".into());
-        }
-        if !pid_alive(pid) {
-            return Err(format!(
-                "the MLX server stopped (see {})",
-                tilde(&log_path())
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(250));
+        Err(format!(
+            "the MLX server didn't come up in {} minutes (see {})",
+            START_S / 60,
+            tilde(&log_path())
+        ))
     }
-    Err(format!(
-        "the MLX server didn't come up in {} minutes (see {})",
-        START_S / 60,
-        tilde(&log_path())
-    ))
 }
 
 pub(crate) fn leave(user: &str) {

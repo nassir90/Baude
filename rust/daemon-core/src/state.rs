@@ -1,9 +1,10 @@
+#[cfg(unix)]
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
-    fs::{DirBuilder, File, OpenOptions},
+    fs::{File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
-    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -16,55 +17,108 @@ use uuid::Uuid;
 use crate::atomic;
 
 pub(crate) fn home() -> PathBuf {
-    env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+    env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .unwrap_or_default()
 }
 
 pub(crate) fn xdg(variable: &str, fallback: &str) -> PathBuf {
-    env::var_os(variable)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(fallback))
+    if let Some(dir) = env::var_os(variable).filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    #[cfg(windows)]
+    {
+        if matches!(
+            fallback,
+            ".local/share" | ".local/state" | ".config" | ".cache"
+        ) {
+            return env::var_os("LOCALAPPDATA")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .or_else(dirs::data_local_dir)
+                .unwrap_or_else(home);
+        }
+    }
+    home().join(fallback)
 }
 
+#[cfg(unix)]
 pub(crate) fn uid() -> u32 {
     // getuid takes no arguments and has no failure mode.
     unsafe { libc::getuid() }
+}
+
+#[cfg(not(unix))]
+#[allow(dead_code)]
+pub(crate) fn uid() -> u32 {
+    0
 }
 
 pub fn runtime_dir() -> PathBuf {
     if let Some(dir) = env::var_os("BAUDE_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
         return dir.into();
     }
-    if let Some(dir) = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
-        return PathBuf::from(dir).join("baude");
+    #[cfg(windows)]
+    {
+        return crate::platform::windows_baude_dir().join("run");
     }
-    let dir = xdg("XDG_STATE_HOME", ".local/state").join("baude/run");
-    if dir.join("host.sock.lock").as_os_str().len() <= 100 {
-        dir
-    } else {
-        PathBuf::from(format!("/tmp/baude-{}", uid()))
+    #[cfg(not(windows))]
+    {
+        if let Some(dir) = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
+            return PathBuf::from(dir).join("baude");
+        }
+        let dir = xdg("XDG_STATE_HOME", ".local/state").join("baude/run");
+        if dir.join("host.sock.lock").as_os_str().len() <= 100 {
+            dir
+        } else {
+            PathBuf::from(format!("/tmp/baude-{}", uid()))
+        }
     }
 }
 
 pub(crate) fn state_home() -> PathBuf {
-    xdg("XDG_DATA_HOME", ".local/share").join("baude/server")
+    #[cfg(windows)]
+    {
+        if let Some(dir) = env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(dir).join("baude/server");
+        }
+        return crate::platform::windows_baude_dir().join("server");
+    }
+    #[cfg(not(windows))]
+    {
+        xdg("XDG_DATA_HOME", ".local/share").join("baude/server")
+    }
 }
 
 pub(crate) fn mkdir(path: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(path)
+    crate::platform::mkdir_mode(path, true, 0o700)
 }
 
 pub(crate) fn own_dir(path: &Path) -> io::Result<()> {
     mkdir(path)?;
     let stat = fs::symlink_metadata(path)?;
-    if !stat.is_dir() || stat.uid() != uid() {
-        return Err(io::Error::other(format!(
-            "{} isn't a folder of this user's own",
-            path.display()
-        )));
+    #[cfg(unix)]
+    {
+        if !stat.is_dir() || stat.uid() != uid() {
+            return Err(io::Error::other(format!(
+                "{} isn't a folder of this user's own",
+                path.display()
+            )));
+        }
+        if stat.mode() & 0o077 != 0 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        }
     }
-    if stat.mode() & 0o077 != 0 {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    #[cfg(not(unix))]
+    {
+        if !stat.is_dir() {
+            return Err(io::Error::other(format!(
+                "{} isn't a folder of this user's own",
+                path.display()
+            )));
+        }
     }
     Ok(())
 }
@@ -83,22 +137,29 @@ pub(crate) fn os_error(error: io::Error, path: &Path) -> io::Error {
 }
 
 pub(crate) fn own_socket(path: &Path) -> io::Result<()> {
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let folder = fs::symlink_metadata(dir).map_err(|e| os_error(e, dir))?;
-    let socket = fs::symlink_metadata(path).map_err(|e| os_error(e, path))?;
-    if !folder.is_dir()
-        || folder.uid() != uid()
-        || folder.mode() & 0o022 != 0
-        || !socket.file_type().is_socket()
-        || socket.uid() != uid()
+    #[cfg(unix)]
     {
-        return Err(io::Error::other(format!(
-            "{} isn't this user's own: not connected to",
-            path.display()
-        )));
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let folder = fs::symlink_metadata(dir).map_err(|e| os_error(e, dir))?;
+        let socket = fs::symlink_metadata(path).map_err(|e| os_error(e, path))?;
+        if !folder.is_dir()
+            || folder.uid() != uid()
+            || folder.mode() & 0o022 != 0
+            || !socket.file_type().is_socket()
+            || socket.uid() != uid()
+        {
+            return Err(io::Error::other(format!(
+                "{} isn't this user's own: not connected to",
+                path.display()
+            )));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
     }
     Ok(())
 }
@@ -109,6 +170,7 @@ pub(crate) const GRACE_S: u64 = 10;
 /// Where installers put commands, put after PATH's own as Python's baudelib does at import: a host started by
 /// launchd or over ssh has a short PATH.
 pub fn widened_path() -> Option<std::ffi::OsString> {
+    #[cfg(unix)]
     const BIN_FOLDERS: &[&str] = &[
         "~/.local/bin",
         "/opt/homebrew/bin",
@@ -118,16 +180,31 @@ pub fn widened_path() -> Option<std::ffi::OsString> {
         "~/.bun/bin",
         "/snap/bin",
     ];
+    #[cfg(windows)]
+    const BIN_FOLDERS: &[&str] = &["~/.local/bin", "~/.bun/bin", "~/.cargo/bin"];
     let path = env::var_os("PATH").unwrap_or_default();
     let have: Vec<PathBuf> = env::split_paths(&path)
         .filter(|p| !p.as_os_str().is_empty())
         .collect();
-    let more: Vec<PathBuf> = BIN_FOLDERS
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut candidates: Vec<PathBuf> = BIN_FOLDERS
         .iter()
         .map(|f| {
             f.strip_prefix("~/")
                 .map_or_else(|| PathBuf::from(f), |rest| home().join(rest))
         })
+        .collect();
+    #[cfg(windows)]
+    {
+        if let Some(app_data) = env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(app_data).join("npm"));
+        }
+        if let Some(local) = env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(local).join("Programs"));
+        }
+    }
+    let more: Vec<PathBuf> = candidates
+        .into_iter()
         .filter(|d| !have.contains(d) && d.is_dir())
         .collect();
     if more.is_empty() {
@@ -153,13 +230,11 @@ pub(crate) fn lock(dir: &Path, host: &str) -> io::Result<File> {
         .take(64)
         .collect();
     let name = if name.is_empty() { "host" } else { &name };
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(dir.join(format!("host-{name}.lock")))?;
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    let mut file = opts.open(dir.join(format!("host-{name}.lock")))?;
     // One stopping gives its agents GRACE_S to go before it lets go of the lock: waited for, and a little more.
     let wait = if dir.join(".stopping").exists() {
         Duration::from_secs(GRACE_S + 10)
@@ -193,13 +268,7 @@ pub(crate) fn output(program: &str, args: &[&str]) -> Option<String> {
 
 /// The machine's name, as Python's socket.gethostname() says it (no `hostname` program: a PATH without one too).
 pub(crate) fn hostname() -> String {
-    let mut buf = [0u8; 256];
-    // SAFETY: gethostname writes at most buf.len() bytes into buf.
-    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
-        return "localhost".to_owned();
-    }
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[..end]).into_owned()
+    crate::platform::hostname()
 }
 
 pub(crate) fn read_json(path: &Path) -> Option<Value> {
@@ -665,11 +734,11 @@ pub(crate) fn find_transcript(sid: &str) -> Option<PathBuf> {
 }
 
 fn mtime(st: &fs::Metadata) -> f64 {
-    st.mtime() as f64 + st.mtime_nsec() as f64 / 1e9
+    crate::platform::mtime(st)
 }
 
 fn mtime_ns(st: &fs::Metadata) -> i128 {
-    i128::from(st.mtime()) * 1_000_000_000 + i128::from(st.mtime_nsec())
+    crate::platform::mtime_ns(st)
 }
 
 #[derive(Default)]
@@ -722,14 +791,16 @@ impl TranscriptInfo {
             *self = Self::default();
             return;
         };
-        let signature = (stat.dev(), stat.ino(), stat.len(), mtime_ns(stat));
+        let (dev, ino) = crate::platform::file_dev_ino(stat);
+        let signature = (dev, ino, stat.len(), mtime_ns(stat));
         if self.signature == Some(signature) {
             return;
         }
         let Ok(file) = File::open(path) else { return };
-        if self.signature.is_some_and(|(dev, inode, len, _)| {
-            (dev, inode) != (stat.dev(), stat.ino()) || len >= stat.len()
-        }) {
+        if self
+            .signature
+            .is_some_and(|(sdev, inode, len, _)| (sdev, inode) != (dev, ino) || len >= stat.len())
+        {
             *self = Self::default();
         }
         let mut file = BufReader::new(file);

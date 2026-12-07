@@ -6,7 +6,6 @@ use std::{
     collections::BTreeSet,
     fs::{self, OpenOptions},
     io::{self, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -38,12 +37,10 @@ pub(crate) fn write(path: &Path, bytes: &[u8], options: Options) -> io::Result<b
     let tmp = folder.join(format!(".{name}.{}.{thread}.tmp", std::process::id()));
     let result = (|| {
         fs::create_dir_all(folder)?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(options.mode.unwrap_or(0o666))
-            .open(&tmp)?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        crate::platform::open_mode(&mut opts, options.mode.unwrap_or(0o666));
+        let mut file = opts.open(&tmp)?;
         file.write_all(bytes)?;
         drop(file);
         fs::rename(&tmp, path)
@@ -55,7 +52,11 @@ pub(crate) fn write(path: &Path, bytes: &[u8], options: Options) -> io::Result<b
         }
         Err(error) => {
             let _ = fs::remove_file(&tmp);
+            #[cfg(unix)]
             let full = matches!(error.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT));
+            #[cfg(not(unix))]
+            let full = error.kind() == io::ErrorKind::StorageFull
+                || matches!(error.raw_os_error(), Some(112 | 39));
             if !full || options.strict {
                 return Err(error);
             }

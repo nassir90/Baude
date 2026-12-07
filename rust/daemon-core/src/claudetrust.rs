@@ -5,7 +5,6 @@
 
 use std::{
     fs,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -35,20 +34,24 @@ fn trust(folder: &str, config: &str, cwd: Option<&str>) -> Result<(), String> {
         return Err(format!("{config} isn't one of this host's Claude configs"));
     }
     let cwd = cwd.unwrap_or_default();
-    if folder.is_empty() || cwd.is_empty() || !folder.starts_with('/') || !cwd.starts_with('/') {
+    if folder.is_empty()
+        || cwd.is_empty()
+        || !Path::new(folder).is_absolute()
+        || !Path::new(cwd).is_absolute()
+    {
         return Err(format!(
             "{} isn't this chat's folder",
             if folder.is_empty() { "?" } else { folder }
         ));
     }
-    if real(Path::new(folder)) != real(Path::new(cwd)) || real(Path::new(folder)) == Path::new("/")
-    {
+    let real_folder = real(Path::new(folder));
+    if real_folder != real(Path::new(cwd)) || real_folder.parent().is_none() {
         return Err(format!("{folder} isn't this chat's folder"));
     }
     let stamp = |p: &Path| {
         fs::metadata(p)
             .ok()
-            .map(|m| (m.mtime(), m.mtime_nsec(), m.len()))
+            .map(|m| (crate::platform::mtime_ns(&m), m.len()))
     };
     for _ in 0..TRIES {
         let before = stamp(&path);

@@ -53,6 +53,7 @@ mod multiplex;
 mod notes;
 mod ownwatch;
 mod phones;
+mod platform;
 mod procs;
 mod providers;
 mod proxied;
@@ -80,6 +81,7 @@ mod wording;
 mod worktree;
 
 pub use baude_wire as wire;
+pub use platform::{default_socket, exec_replace};
 pub use selfupdate::restart_exe;
-pub use server::{Options, connect, serve};
+pub use server::{Options, connect, quit_local, serve};
 pub use state::{runtime_dir, widened_path};

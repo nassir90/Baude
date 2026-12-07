@@ -21,7 +21,6 @@ use baude_wire::{LineReader, constants, write_line};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::UnixStream,
     process::Command,
     sync::{mpsc, watch},
     task::spawn_blocking,
@@ -625,17 +624,17 @@ pub(crate) async fn reach(
     member: &str,
 ) -> Result<
     (
-        LineReader<BufReader<tokio::net::unix::OwnedReadHalf>>,
-        tokio::net::unix::OwnedWriteHalf,
+        LineReader<BufReader<crate::platform::LocalClientRead>>,
+        crate::platform::LocalClientWrite,
         Value,
     ),
     String,
 > {
     crate::state::own_socket(socket).map_err(|e| e.to_string())?;
-    let stream = UnixStream::connect(socket)
+    let stream = crate::platform::connect_local(socket)
         .await
         .map_err(|e| crate::state::os_text(&e, None))?;
-    let (r, mut w) = stream.into_split();
+    let (r, mut w) = crate::platform::split_client(stream);
     let mut r = LineReader::new(BufReader::new(r));
     let said = |reply: &Value| crate::tools::client::said(reply);
     write_line(&mut w, &json!({"op": "relay", "to": member, "req": 0}))
@@ -942,7 +941,7 @@ async fn run(
 }
 
 /// Its end: its tool servers here closed, the channel closed, and the chat told it's gone (code).
-async fn end(me: &mut Run, code: Option<i32>, w: Option<tokio::net::unix::OwnedWriteHalf>) {
+async fn end(me: &mut Run, code: Option<i32>, w: Option<crate::platform::LocalClientWrite>) {
     for conn in me.relays.keys().copied().collect::<Vec<_>>() {
         me.close(conn);
     }

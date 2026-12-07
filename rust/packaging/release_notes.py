@@ -99,8 +99,7 @@ def main():
                              targets.index(r[1]) if r[1] in targets else len(targets)))
     out += ["", "## Builds", "", "| App | Target | |", "|---|---|---|"]
     out += [f"| {APPS.get(app, app)} | {TARGETS.get(target, target)} | {result} |" for app, target, result in rows]
-    out += ["", "Windows has no native daemon: the Windows apps use the Linux daemon (the Linux x86_64 build) in "
-                "WSL. No package is signed or notarised: on macOS, right-click → Open the first time."]
+    out += ["", "No package is signed or notarised: on macOS, right-click → Open the first time."]
 
     text, complete = coverage(args.repo)
     out += ["", "## Parity coverage", "", "Rows of the parity ledger ticked by merged PRs "

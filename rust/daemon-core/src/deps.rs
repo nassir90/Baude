@@ -5,10 +5,11 @@
 //! import system. BAUDE_HIDE_DEPS hides some, as in Python.
 #![allow(dead_code)] // (used as the area ports land)
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     collections::HashMap,
     env,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Mutex, OnceLock},
@@ -22,6 +23,8 @@ use crate::{state::expand, wording};
 const RUN_KEPT: Duration = Duration::from_secs(30);
 const SYSTEM: &str = if cfg!(target_os = "macos") {
     "macos"
+} else if cfg!(target_os = "windows") {
+    "windows"
 } else {
     "linux"
 };
@@ -65,8 +68,15 @@ fn glob_first(pattern: &str) -> Option<PathBuf> {
         .collect();
     found.sort();
     found.into_iter().find(|p| {
-        p.metadata()
-            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+        #[cfg(unix)]
+        {
+            p.metadata()
+                .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        {
+            p.exists()
+        }
     })
 }
 

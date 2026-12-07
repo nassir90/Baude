@@ -1,6 +1,5 @@
 use std::{
     env, fs, io,
-    os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -362,8 +361,8 @@ impl Agent {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
             .kill_on_drop(true);
+        crate::platform::detach_tokio(&mut command);
         let mut child = command.spawn()?;
         let pid = child.id().expect("started child");
         let mut stdin = child.stdin.take();
@@ -421,7 +420,7 @@ impl Agent {
                 if std::mem::take(&mut io.kill) && exit.is_none() {
                     // (it can't go on: told to end, and killed if it hasn't 3 s on, as ClaudeProc.kill)
                     stdin.take();
-                    signal_group(pid, libc::SIGTERM);
+                    crate::platform::terminate_group(pid);
                     term_next = false;
                     deadline = Some(Instant::now() + Duration::from_secs(3));
                 }
@@ -452,7 +451,7 @@ impl Agent {
                             stdin.take();
                             // Asked first (stdin closed); half the grace on, told to (SIGTERM); at its end, killed.
                             if !graceful {
-                                signal_group(pid, libc::SIGTERM);
+                                crate::platform::terminate_group(pid);
                             }
                             term_next = graceful;
                             deadline = Some(Instant::now() + Duration::from_secs(if graceful { GRACE_S / 2 } else { 3 }));
@@ -464,7 +463,7 @@ impl Agent {
                         }
                     },
                     status = child.wait(), if exit.is_none() => {
-                        exit = Some(status.ok().and_then(|status| status.code().or_else(|| status.signal().map(|n| -n))));
+                        exit = Some(status.ok().and_then(crate::platform::exit_code));
                         stdin.take();
                         deadline = Some(Instant::now() + Duration::from_millis(100));
                     }
@@ -477,10 +476,11 @@ impl Agent {
                             break;
                         }
                         if std::mem::take(&mut term_next) {
-                            signal_group(pid, libc::SIGTERM);
+                            crate::platform::terminate_group(pid);
                             deadline = Some(Instant::now() + Duration::from_secs(GRACE_S - GRACE_S / 2));
                         } else {
-                            signal_group(pid, libc::SIGKILL);
+                            crate::platform::kill_group(pid);
+                            let _ = child.start_kill();
                             deadline = None;
                         }
                     }
@@ -530,11 +530,6 @@ impl Agent {
     }
 }
 
-fn signal_group(pid: u32, signal: i32) {
-    // The child was started as the leader of this process group.
-    unsafe { libc::kill(-(pid as i32), signal) };
-}
-
 /// shutil.which: name found on PATH (a path: itself), if it's a runnable file.
 pub(crate) fn executable(name: &Path) -> Option<PathBuf> {
     which::which(name).ok()
@@ -544,7 +539,7 @@ pub(crate) fn executable(name: &Path) -> Option<PathBuf> {
 /// version (its path, size and time): a claude too old for it would refuse to start with it.
 pub(crate) fn has_flag(exe: &Path, flag: &str) -> bool {
     static FLAGS: std::sync::LazyLock<
-        std::sync::Mutex<std::collections::HashMap<(String, PathBuf, u64, i64), bool>>,
+        std::sync::Mutex<std::collections::HashMap<(String, PathBuf, u64, i128), bool>>,
     > = std::sync::LazyLock::new(Default::default);
     let path = executable(exe).unwrap_or_else(|| exe.to_owned());
     let Ok(path) = fs::canonicalize(&path) else {
@@ -553,12 +548,11 @@ pub(crate) fn has_flag(exe: &Path, flag: &str) -> bool {
     let Ok(st) = fs::metadata(&path) else {
         return false;
     };
-    use std::os::unix::fs::MetadataExt;
     let key = (
         flag.to_owned(),
         path.clone(),
-        st.size(),
-        st.mtime() * 1_000_000_000 + st.mtime_nsec(),
+        st.len(),
+        crate::platform::mtime_ns(&st),
     );
     if let Some(&known) = FLAGS.lock().unwrap().get(&key) {
         return known;

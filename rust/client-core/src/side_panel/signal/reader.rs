@@ -5,10 +5,11 @@
 //! checked (the reply writes the name; a linked path exists) and kept per reply; links follow them. Its spending is
 //! capped.
 
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Write},
-    os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex, Weak},
@@ -381,6 +382,7 @@ impl Drop for Session {
 }
 
 /// The socket the reader's tools are asked over, served by this process for one Signal.
+#[cfg(unix)]
 pub fn serve(signal: Weak<Signal>) -> Option<PathBuf> {
     let dir = std::env::temp_dir().join(format!("baude-signal-{}", std::process::id()));
     std::fs::create_dir_all(&dir).ok()?;
@@ -409,6 +411,62 @@ pub fn serve(signal: Weak<Signal>) -> Option<PathBuf> {
     Some(path)
 }
 
+/// On non-Unix platforms, serve the reader's tools on an ephemeral loopback TCP port written into a file.
+#[cfg(not(unix))]
+pub fn serve(signal: Weak<Signal>) -> Option<PathBuf> {
+    let dir = std::env::temp_dir().join(format!("baude-signal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("tools-{:x}.port", signal.as_ptr() as usize));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+    let addr = listener.local_addr().ok()?;
+    // (a loopback port anyone on the machine can reach: each call carries a secret from the port file, which is
+    // in this user's own temp folder)
+    let secret = uuid::Uuid::new_v4().simple().to_string();
+    std::fs::write(&path, format!("{addr}\n{secret}")).ok()?;
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let signal = signal.clone();
+            let secret = secret.clone();
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let mut reader = BufReader::new(&stream);
+                if reader.read_line(&mut line).is_err() {
+                    return;
+                }
+                let asked: Value = serde_json::from_str(&line).unwrap_or_default();
+                if asked["secret"].as_str() != Some(secret.as_str()) {
+                    return;
+                }
+                let answer = match signal.upgrade() {
+                    Some(s) => s.tool(asked["name"].as_str().unwrap_or(""), &asked["arguments"]),
+                    None => json!({"error": "Signal is gone"}),
+                };
+                let mut out = &stream;
+                let _ = writeln!(out, "{answer}");
+            });
+        }
+    });
+    Some(path)
+}
+
+fn relay_call(socket: &Path, payload: &Value) -> Option<String> {
+    #[cfg(unix)]
+    let mut s = UnixStream::connect(socket).ok()?;
+    #[cfg(not(unix))]
+    let (mut s, payload) = {
+        let file = std::fs::read_to_string(socket).ok()?;
+        let mut lines = file.lines();
+        let (addr, secret) = (lines.next()?, lines.next()?);
+        let mut payload = payload.clone();
+        payload["secret"] = Value::String(secret.to_owned());
+        (std::net::TcpStream::connect(addr.trim()).ok()?, payload)
+    };
+    writeln!(s, "{payload}").ok()?;
+    let mut back = String::new();
+    BufReader::new(s).read_line(&mut back).ok()?;
+    Some(back)
+}
+
 /// The MCP server Claude Code starts for the reader: initialize, tools/list, and each tools/call relayed to socket
 /// (the frontends run this for --signal-mcp SOCKET, on stdio).
 pub fn mcp_relay(socket: &Path) {
@@ -426,14 +484,9 @@ pub fn mcp_relay(socket: &Path) {
             }
             "tools/list" => json!({"tools": tools()}),
             "tools/call" => {
-                let answer = UnixStream::connect(socket)
-                    .ok()
-                    .and_then(|mut s| {
-                        writeln!(s, "{}", json!({"name": msg["params"]["name"], "arguments": msg["params"]["arguments"]})).ok()?;
-                        let mut back = String::new();
-                        BufReader::new(s).read_line(&mut back).ok()?;
-                        Some(back)
-                    })
+                let payload =
+                    json!({"name": msg["params"]["name"], "arguments": msg["params"]["arguments"]});
+                let answer = relay_call(socket, &payload)
                     .unwrap_or_else(|| "{\"error\": \"Baude isn't answering\"}".into());
                 json!({"content": [{"type": "text", "text": answer.trim()}]})
             }

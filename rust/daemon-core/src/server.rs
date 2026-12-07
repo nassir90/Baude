@@ -1,8 +1,9 @@
+#[cfg(unix)]
+use std::io::Read;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     env, fs,
-    io::{self, Read, Write},
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -12,8 +13,6 @@ use baude_wire::{LineReader, constants, request, write_line};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader},
-    net::{UnixListener, UnixStream},
-    signal::unix::{SignalKind, signal},
     sync::{mpsc, oneshot},
     time::{interval, timeout},
 };
@@ -88,7 +87,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             state: state_home(),
-            socket: runtime_dir().join("host.sock"),
+            socket: crate::platform::default_socket(),
             name: None,
             group: None,
             idle: Duration::from_secs(30 * 60),
@@ -1195,32 +1194,70 @@ pub(crate) async fn send(output: &mut (impl AsyncWrite + Unpin), message: &Value
     )
 }
 
-fn bind(path: &Path) -> io::Result<(UnixListener, u64)> {
-    if path.as_os_str().len() > 100 {
-        return Err(io::Error::other(format!(
-            "{}: too long a path for a socket",
-            path.display()
-        )));
+enum SignalEvent {
+    Shutdown,
+    #[cfg(unix)]
+    Rebind,
+}
+
+#[cfg(unix)]
+struct Signals {
+    term: tokio::signal::unix::Signal,
+    int: tokio::signal::unix::Signal,
+    usr1: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl Signals {
+    fn new() -> io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self {
+            term: signal(SignalKind::terminate())?,
+            int: signal(SignalKind::interrupt())?,
+            usr1: signal(SignalKind::user_defined1())?,
+        })
     }
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    own_dir(parent)?;
-    match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+
+    async fn next(&mut self) -> SignalEvent {
+        tokio::select! {
+            _ = self.term.recv() => SignalEvent::Shutdown,
+            _ = self.int.recv() => SignalEvent::Shutdown,
+            _ = self.usr1.recv() => SignalEvent::Rebind,
+        }
     }
-    let listener = UnixListener::bind(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    Ok((listener, fs::metadata(path)?.ino()))
+}
+
+#[cfg(windows)]
+struct Signals {
+    ctrl_c: tokio::signal::windows::CtrlC,
+    ctrl_break: tokio::signal::windows::CtrlBreak,
+    ctrl_close: tokio::signal::windows::CtrlClose,
+    ctrl_shutdown: tokio::signal::windows::CtrlShutdown,
+}
+
+#[cfg(windows)]
+impl Signals {
+    fn new() -> io::Result<Self> {
+        Ok(Self {
+            ctrl_c: tokio::signal::windows::ctrl_c()?,
+            ctrl_break: tokio::signal::windows::ctrl_break()?,
+            ctrl_close: tokio::signal::windows::ctrl_close()?,
+            ctrl_shutdown: tokio::signal::windows::ctrl_shutdown()?,
+        })
+    }
+
+    async fn next(&mut self) -> SignalEvent {
+        tokio::select! {
+            _ = self.ctrl_c.recv() => SignalEvent::Shutdown,
+            _ = self.ctrl_break.recv() => SignalEvent::Shutdown,
+            _ = self.ctrl_close.recv() => SignalEvent::Shutdown,
+            _ = self.ctrl_shutdown.recv() => SignalEvent::Shutdown,
+        }
+    }
 }
 
 pub async fn serve(options: Options) -> io::Result<bool> {
-    let mut sig_term = signal(SignalKind::terminate())?;
-    let mut sig_int = signal(SignalKind::interrupt())?;
-    let mut sig_bind = signal(SignalKind::user_defined1())?;
+    let mut signals = Signals::new()?;
     let host = crate::state::hostname();
     let _lock = lock(&options.state, &host)?;
     // (what a chat's start and can_run read under the server's lock, first looked for off it: deps.rs, providers.rs)
@@ -1273,12 +1310,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         .unwrap_or_default();
     let (agents, mut agent_events) = mpsc::unbounded_channel();
     let (shutdown, mut stopped) = oneshot::channel();
-    let endpoints = options
-        .socket
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
-        .join("mesh-endpoints.json");
+    let endpoints = crate::platform::endpoints_path(&options.socket);
     let mut sessions = load_sessions(&options.state);
     crate::rotate::settle(&options.state, &mut sessions);
     let inbox = crate::inbox::Inbox::load(&options.state, &sessions);
@@ -1326,7 +1358,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         last_sessions: Value::Null,
         last_info: Value::Null,
     }));
-    let (mut listener, mut inode) = bind(&options.socket)?;
+    let mut listener = crate::platform::LocalListener::bind(&options.socket)?;
     crate::agenttools::set_socket(&options.socket);
     {
         // (each Bot's folder by its name, its memory its docs' Home: before anyone's told the host's up, as Python's
@@ -1360,8 +1392,8 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     loop {
         tokio::select! {
             result = listener.accept() => match result {
-                Ok((stream, _)) => {
-                    let (input, output) = stream.into_split();
+                Ok(stream) => {
+                    let (input, output) = tokio::io::split(stream);
                     while connections.try_join_next().is_some() {}
                     connections.spawn(serve_channel(local.clone(), input, output, None));
                 }
@@ -1372,11 +1404,13 @@ pub async fn serve(options: Options) -> io::Result<bool> {
             },
             Some(event) = agent_events.recv() => sessions::agent_event(&mut local.lock().unwrap(), event),
             _ = &mut stopped => break,
-            _ = sig_term.recv() => local.lock().unwrap().halt(false),
-            _ = sig_int.recv() => local.lock().unwrap().halt(false),
-            _ = sig_bind.recv() => rebind(&options.socket, &mut listener, &mut inode),
+            sig = signals.next() => match sig {
+                SignalEvent::Shutdown => local.lock().unwrap().halt(false),
+                #[cfg(unix)]
+                SignalEvent::Rebind => listener.rebind_if_replaced(&options.socket),
+            },
             _ = watch.tick() => {
-                rebind(&options.socket, &mut listener, &mut inode);
+                listener.rebind_if_replaced(&options.socket);
                 look(&local);
                 Mesh::discover(&local);
             }
@@ -1413,9 +1447,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         while connections.join_next().await.is_some() {}
     })
     .await;
-    if fs::metadata(&options.socket).is_ok_and(|st| st.ino() == inode) {
-        let _ = fs::remove_file(&options.socket);
-    }
+    listener.cleanup(&options.socket);
     crate::health::stop(&options.state);
     crate::hostsetup::stop(&local);
     // .stopping stays: the next host to start takes it away as it takes the lock, as Python's does.
@@ -1460,21 +1492,8 @@ async fn watch_health(host: Host) {
     }
 }
 
-fn rebind(path: &Path, listener: &mut UnixListener, inode: &mut u64) {
-    if fs::metadata(path).is_ok_and(|st| st.ino() == *inode) {
-        return;
-    }
-    match bind(path) {
-        Ok((bound, number)) => {
-            *listener = bound;
-            *inode = number;
-        }
-        Err(error) => eprintln!("baude-server: couldn't listen there again: {error}"),
-    }
-}
-
 pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
-    let stream = match UnixStream::connect(path).await {
+    let stream = match crate::platform::connect_local(path).await {
         Ok(stream) => stream,
         Err(_) => {
             let dir = state_home();
@@ -1484,19 +1503,18 @@ pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
                 .create(true)
                 .open(dir.join("host.log"))?;
             let mut command = std::process::Command::new(env::current_exe()?);
-            use std::os::unix::process::CommandExt;
             command
                 .arg("serve")
                 .arg("--no-menu-bar")
                 .args(auto_update.then_some("--auto-update"))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(log)
-                .process_group(0)
-                .spawn()?;
+                .stderr(log);
+            crate::platform::detach_std(&mut command);
+            command.spawn()?;
             timeout(Duration::from_secs(20), async {
                 loop {
-                    if let Ok(stream) = UnixStream::connect(path).await {
+                    if let Ok(stream) = crate::platform::connect_local(path).await {
                         break stream;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1506,20 +1524,95 @@ pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
         }
     };
     own_socket(path)?;
-    let mut stream = stream.into_std()?;
-    stream.set_nonblocking(false)?;
-    let mut writer = stream.try_clone()?;
-    // The stdin copy can be blocked if SSH still has its sending end open.
-    // The process may exit as soon as the host's reading end closes.
-    std::thread::spawn(move || {
-        let _ = pass(&mut io::stdin().lock(), &mut writer);
-        let _ = writer.shutdown(std::net::Shutdown::Write);
-    });
-    pass(&mut stream, &mut io::stdout().lock())
+    #[cfg(unix)]
+    {
+        let mut stream = stream.into_std()?;
+        stream.set_nonblocking(false)?;
+        let mut writer = stream.try_clone()?;
+        // The stdin copy can be blocked if SSH still has its sending end open.
+        // The process may exit as soon as the host's reading end closes.
+        std::thread::spawn(move || {
+            let _ = pass(&mut io::stdin().lock(), &mut writer);
+            let _ = writer.shutdown(std::net::Shutdown::Write);
+        });
+        pass(&mut stream, &mut io::stdout().lock())
+    }
+    #[cfg(not(unix))]
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut reader, mut writer) = tokio::io::split(stream);
+        tokio::spawn(async move {
+            let mut stdin = tokio::io::stdin();
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = match stdin.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                if writer.write_all(&buf[..n]).await.is_err() || writer.flush().await.is_err() {
+                    break;
+                }
+            }
+            let _ = writer.shutdown().await;
+        });
+        let mut stdout = tokio::io::stdout();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = match reader.read(&mut buf).await {
+                Ok(0) => return stdout.flush().await,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            stdout.write_all(&buf[..n]).await?;
+            stdout.flush().await?;
+        }
+    }
+}
+
+/// `quit`: this machine's host process stopped (its sessions kept), as Python's baude-headless quit does.
+pub async fn quit_local(socket: &Path) -> io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let Ok(stream) = crate::platform::connect_local(socket).await else {
+        println!("no host process is running here");
+        return Ok(());
+    };
+    let (reader, mut writer) = tokio::io::split(stream);
+    writer
+        .write_all(b"{\"op\": \"quit\", \"req\": 1}\n")
+        .await?;
+    writer.flush().await?;
+    let mut lines = BufReader::new(reader).lines();
+    let answer = timeout(Duration::from_secs(10), async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if msg["req"] == 1 {
+                return Some(msg);
+            }
+        }
+        None
+    })
+    .await;
+    match answer {
+        Ok(Some(msg)) if msg["op"] == "error" || !msg["error"].is_null() => {
+            let said = msg["error"].as_str().unwrap_or("it refused");
+            eprintln!("the host process here didn't stop: {said}");
+            std::process::exit(1);
+        }
+        Ok(_) => println!("the host process here is stopping (its chats are kept)"),
+        Err(_) => {
+            eprintln!("asked the host process here to stop: it didn't answer in 10 s");
+            std::process::exit(1);
+        }
+    }
+    Ok(())
 }
 
 /// What's read passed on as it comes. Not io::copy: on Linux, between a pipe and a socket, that's a splice, which
 /// holds what it has read until more comes (a request, or its answer, waited for the phone's next ping: BaudeInternal#612).
+#[cfg(unix)]
 fn pass(from: &mut impl Read, to: &mut impl Write) -> io::Result<()> {
     let mut buf = vec![0u8; 64 * 1024];
     loop {

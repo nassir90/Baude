@@ -167,14 +167,12 @@ fn day(at: f64) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let t = at as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
+    let z = crate::platform::local_zoned(at as i64);
     format!(
         "{} {} {}",
-        tm.tm_mday,
-        MONTHS[tm.tm_mon.clamp(0, 11) as usize],
-        tm.tm_year + 1900
+        z.day(),
+        MONTHS[(z.month() - 1).clamp(0, 11) as usize],
+        z.year()
     )
 }
 

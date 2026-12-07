@@ -1568,7 +1568,7 @@ pub(crate) fn probe(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    crate::platform::detach_std(&mut cmd);
     let (mut authed, mut found) = (false, vec![]);
     if let Ok(mut child) = cmd.spawn() {
         let mut stdin = child.stdin.take();
@@ -1614,8 +1614,8 @@ pub(crate) fn probe(
             }
         }
         drop(stdin);
-        let pid = child.id() as i32;
-        unsafe { libc::kill(-pid, libc::SIGTERM) };
+        let pid = child.id();
+        crate::platform::terminate_group(pid);
         std::thread::spawn(move || {
             let until = Instant::now() + Duration::from_secs(3);
             while Instant::now() < until {
@@ -1624,7 +1624,8 @@ pub(crate) fn probe(
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
+            crate::platform::kill_group(pid);
+            let _ = child.kill();
             let _ = child.wait();
         });
     }

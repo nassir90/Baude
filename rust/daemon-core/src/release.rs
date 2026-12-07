@@ -120,17 +120,55 @@ enum Fetched {
     NotNow,
 }
 
-/// The baude-daemon a tarball unpacked into dir holds: at its top, or in a folder at its top (baude-daemon-<v>-<target>/).
+/// The baude-daemon a package unpacked into dir holds: at its top, in `<top>/`, or in `<top>/bin/`.
 fn unpacked_exe(dir: &Path) -> Option<PathBuf> {
-    let top = dir.join("baude-daemon");
-    if top.is_file() {
-        return Some(top);
+    let bin = format!("baude-daemon{}", std::env::consts::EXE_SUFFIX);
+    for candidate in [dir.join(&bin), dir.join("bin").join(&bin)] {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
     }
     std::fs::read_dir(dir)
         .ok()?
         .filter_map(Result::ok)
-        .map(|e| e.path().join("baude-daemon"))
+        .flat_map(|e| [e.path().join(&bin), e.path().join("bin").join(&bin)])
         .find(|p| p.is_file())
+}
+
+fn unpack_zip(archive: &Path, dir: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(archive) else {
+        return false;
+    };
+    let Ok(mut zip) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    for i in 0..zip.len() {
+        let Ok(mut entry) = zip.by_index(i) else {
+            return false;
+        };
+        let Some(rel) = entry.enclosed_name() else {
+            continue;
+        };
+        let out = dir.join(rel);
+        if entry.is_dir() {
+            if std::fs::create_dir_all(&out).is_err() {
+                return false;
+            }
+        } else {
+            if let Some(parent) = out.parent()
+                && std::fs::create_dir_all(parent).is_err()
+            {
+                return false;
+            }
+            let Ok(mut dst) = std::fs::File::create(&out) else {
+                return false;
+            };
+            if std::io::copy(&mut entry, &mut dst).is_err() {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Download, check, unpack and try it.
@@ -140,11 +178,16 @@ fn fetch(found: &Found, folder: &Path) -> Fetched {
     if std::fs::create_dir_all(&dir).is_err() {
         return Fetched::NotNow;
     }
-    let tarball = dir.join("daemon.tar.gz");
+    let is_zip = found.url.ends_with(".zip");
+    let archive = dir.join(if is_zip {
+        "daemon.zip"
+    } else {
+        "daemon.tar.gz"
+    });
     let downloaded = (|| {
         use std::io::Read;
         let mut body = agent().get(&found.url).call().ok()?.into_body();
-        let mut file = std::fs::File::create(&tarball).ok()?;
+        let mut file = std::fs::File::create(&archive).ok()?;
         // (no more than the feed says, and one byte: a bigger one's caught without reading it all)
         std::io::copy(&mut body.as_reader().take(found.size + 1), &mut file).ok()?;
         file.sync_all().ok()
@@ -152,8 +195,8 @@ fn fetch(found: &Found, folder: &Path) -> Fetched {
     if downloaded.is_none() {
         return Fetched::NotNow;
     }
-    let size = std::fs::metadata(&tarball).map_or(0, |m| m.len());
-    if size != found.size || sha256_of(&tarball).ok().as_deref() != Some(found.sha256.as_str()) {
+    let size = std::fs::metadata(&archive).map_or(0, |m| m.len());
+    if size != found.size || sha256_of(&archive).ok().as_deref() != Some(found.sha256.as_str()) {
         // (a download cut short reads as one: tried again at the next looks, then taken as not the feed's)
         let mut mismatched = MISMATCHED.lock().unwrap();
         let n = mismatched.entry(found.code).or_default();
@@ -164,43 +207,51 @@ fn fetch(found: &Found, folder: &Path) -> Fetched {
             Fetched::NotNow
         };
     }
-    let unpacked = Command::new("tar")
-        .arg("-xzf")
-        .arg(&tarball)
-        .arg("-C")
-        .arg(&dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
+    let unpacked = if is_zip {
+        unpack_zip(&archive, &dir)
+    } else {
+        Command::new("tar")
+            .arg("-xzf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
     match unpacked.then(|| unpacked_exe(&dir)).flatten() {
         Some(exe) if runs(&exe) && serves(&exe) => Fetched::Ready(exe),
         _ => Fetched::Broken,
     }
 }
 
-/// Does it serve: `serve` in a sandbox (its own HOME, XDG folders, state and socket in a short folder of its own in
-/// /tmp, no ssh) listening on its socket within 20 s? Stopped either way, with its process group (what it started).
+/// Does it serve: `serve` in a sandbox (its own HOME, XDG folders, state and socket/pipe, no ssh) listening
+/// within 20 s? Stopped either way, with its process group (what it started).
 fn serves(exe: &Path) -> bool {
-    use std::os::unix::{fs::DirBuilderExt, process::CommandExt};
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
+    #[cfg(unix)]
     // (short: a socket's path is at most 104 bytes on macOS)
     let sandbox = PathBuf::from(format!("/tmp/bd-try-{}-{stamp}", std::process::id()));
-    if std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&sandbox)
-        .is_err()
-    {
+    #[cfg(not(unix))]
+    let sandbox = std::env::temp_dir().join(format!("bd-try-{}-{stamp}", std::process::id()));
+    if crate::platform::mkdir_mode(&sandbox, false, 0o700).is_err() {
         return false;
     }
+    #[cfg(unix)]
     let socket = sandbox.join("s");
+    #[cfg(windows)]
+    let socket = PathBuf::from(format!(
+        r"\\.\pipe\baude-try-{}-{stamp}",
+        std::process::id()
+    ));
     let ok = (|| {
-        let mut child = Command::new(exe)
-            .arg("serve")
+        let mut cmd = Command::new(exe);
+        cmd.arg("serve")
             .arg("--state")
             .arg(sandbox.join("state"))
             .arg("--socket")
@@ -215,17 +266,41 @@ fn serves(exe: &Path) -> bool {
             .env("XDG_RUNTIME_DIR", sandbox.join("run"))
             .env("BAUDE_SSH", "false")
             .current_dir(&sandbox)
-            .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let group = child.id() as i32;
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            for k in [
+                "SYSTEMROOT",
+                "COMSPEC",
+                "USERNAME",
+                "USERPROFILE",
+                "LOCALAPPDATA",
+                "APPDATA",
+                "TEMP",
+                "TMP",
+            ] {
+                if let Some(v) = std::env::var_os(k) {
+                    cmd.env(k, v);
+                }
+            }
+        }
+        crate::platform::detach_std(&mut cmd);
+        let mut child = cmd.spawn().ok()?;
+        let group = child.id();
         let mut ok = false;
         let mut exited = false;
         for _ in 0..200 {
-            if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+            #[cfg(unix)]
+            let connected = std::os::unix::net::UnixStream::connect(&socket).is_ok();
+            #[cfg(windows)]
+            let connected = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&socket)
+                .is_ok();
+            if connected {
                 ok = true;
                 break;
             }
@@ -235,9 +310,11 @@ fn serves(exe: &Path) -> bool {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        // SAFETY: the trial's own process group. While its leader's unreaped the group's number can't be another's;
-        // once it has exited, what it started keeps the group (and its number) till they've gone too.
-        unsafe { libc::killpg(group, if exited { libc::SIGKILL } else { libc::SIGTERM }) };
+        if exited {
+            crate::platform::kill_group(group);
+        } else {
+            crate::platform::terminate_group(group);
+        }
         if !exited {
             for _ in 0..30 {
                 if !matches!(child.try_wait(), Ok(None)) {
@@ -246,8 +323,8 @@ fn serves(exe: &Path) -> bool {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            // SAFETY: as above.
-            unsafe { libc::killpg(group, libc::SIGKILL) };
+            crate::platform::kill_group(group);
+            let _ = child.kill();
             if !exited {
                 let _ = child.wait();
             }
@@ -435,7 +512,7 @@ pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
     (Some(label), None)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{

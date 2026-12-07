@@ -714,12 +714,11 @@ impl Names {
             }
         }
         status.sort();
-        use std::os::unix::fs::MetadataExt;
         let mtimes: String = status
             .iter()
             .take(5000)
             .map(|p| match std::fs::metadata(tp.join(p)) {
-                Ok(m) => (m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128).to_string(),
+                Ok(m) => crate::platform::mtime_ns(&m).to_string(),
                 Err(_) => "-".into(),
             })
             .collect();

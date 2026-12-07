@@ -41,9 +41,6 @@ const WATCH_S: f64 = 1.0;
 const HISTORY_S: f64 = 30.0 * 60.0;
 const IDLE_S: f64 = 24.0 * 60.0 * 60.0;
 const BACKOFF_S: f64 = 5.0 * 60.0;
-const EXEC_S: f64 = 60.0;
-const EXEC_MOST_S: f64 = 600.0;
-const EXEC_BYTES: usize = 4 * 1024 * 1024;
 
 /// How many contexts the kubeconfig names (deps' kube_contexts probe), None for none.
 pub(crate) fn context_count() -> Option<i64> {
@@ -840,84 +837,11 @@ fn log(msg: &Value, context: &str) -> Result<Map<String, Value>, KErr> {
     Ok(m)
 }
 
-/// hostdocker.run_command: {text, status} for argv run with nothing on its stdin, its stdout and stderr together,
-/// stopped after timeout seconds (EXEC_S; EXEC_MOST_S at most).
+/// hostdocker.run_command, for a command run in a pod.
 fn run_command(argv: &[String], timeout: Option<&Value>) -> Map<String, Value> {
-    let timeout = match timeout {
-        Some(t) if t.is_number() && py::f(t) > 0.0 => py::f(t).min(EXEC_MOST_S),
-        _ => EXEC_S,
-    };
-    let reply = |text: String, status: i64| {
-        let mut m = Map::new();
-        m.insert("text".into(), json!(text));
-        m.insert("status".into(), json!(status));
-        m
-    };
-    let tail =
-        |b: &[u8]| String::from_utf8_lossy(&b[b.len().saturating_sub(EXEC_BYTES)..]).into_owned();
-    let spawned = (|| {
-        let (reader, writer) = std::io::pipe()?;
-        let mut cmd = Command::new(&argv[0]);
-        cmd.args(&argv[1..])
-            .stdin(Stdio::null())
-            .stdout(writer.try_clone()?)
-            .stderr(writer);
-        let child = cmd.spawn();
-        drop(cmd);
-        Ok::<_, std::io::Error>((child?, reader))
-    })();
-    let (mut child, mut reader) = match spawned {
-        Ok(got) => got,
-        Err(e) => return reply(os_text(&e, Some(&PathBuf::from(&argv[0]))), 127),
-    };
-    let out = Arc::new(Mutex::new(Vec::new()));
-    let (done_tx, done_rx) = mpsc::channel();
-    {
-        let out = out.clone();
-        thread::spawn(move || {
-            let mut buf = [0u8; 65536];
-            while let Ok(n) = reader.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                out.lock().unwrap().extend_from_slice(&buf[..n]);
-            }
-            let _ = done_tx.send(());
-        });
-    }
-    let deadline = Instant::now() + Duration::from_secs_f64(timeout);
-    let status = loop {
-        if let Ok(Some(status)) = child.try_wait() {
-            break Some(status);
-        }
-        if Instant::now() >= deadline {
-            break None;
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
-    match status {
-        Some(status) => {
-            let _ = done_rx.recv_timeout(Duration::from_secs(1));
-            use std::os::unix::process::ExitStatusExt;
-            let code = status
-                .code()
-                .map_or_else(|| -(status.signal().unwrap_or(0) as i64), i64::from);
-            let got = out.lock().unwrap().clone();
-            reply(tail(&got), code)
-        }
-        None => {
-            let _ = child.kill();
-            let _ = child.wait();
-            let got = out.lock().unwrap().clone();
-            reply(
-                tail(&got)
-                    + &say(
-                        "docker.exec_timed_out",
-                        &[("seconds", json!(py::round(timeout)))],
-                    ),
-                -9,
-            )
-        }
+    match crate::hostdocker::run_command(argv, timeout.unwrap_or(&Value::Null)) {
+        Value::Object(m) => m,
+        _ => Map::new(),
     }
 }
 

@@ -9,8 +9,6 @@ pub(crate) use baude_wire::py::{
 use baude_wire::py::{Style, write};
 use serde_json::{Value, json};
 
-use crate::wording;
-
 pub(crate) use crate::state::truthy;
 
 /// Is it a JSON number Python reads as an int?
@@ -118,17 +116,7 @@ pub(crate) fn round(x: f64) -> i64 {
 
 /// lookup.full_time: a time in full, local: 00:00 Mon 4th May 2020.
 pub(crate) fn full_time(at: f64) -> String {
-    let secs = at.floor() as i64;
-    let Ok(ts) = jiff::Timestamp::from_second(secs) else {
-        return String::new();
-    };
-    let z = ts.to_zoned(jiff::tz::TimeZone::system());
-    format!(
-        "{}{} {}",
-        z.strftime("%H:%M %a "),
-        wording::say("time.day_of_month", &[("day", json!(z.day()))]),
-        z.strftime("%B %Y")
-    )
+    crate::lookup::full_time(at.floor())
 }
 
 /// json.dumps(v) (ensure_ascii): compact (separators "," ":"), or indented by indent.

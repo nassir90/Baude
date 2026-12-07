@@ -939,19 +939,7 @@ pub(crate) fn kube_seconds(ts: Option<&Value>, now: f64) -> Option<f64> {
 
 /// An age, closer the younger it is: 45s, 3m05s, 42m, 5h07m, then 3d.
 pub(crate) fn kube_fmt_age(s: Option<f64>) -> String {
-    let Some(s) = s else { return String::new() };
-    let s = s.max(0.0) as i64;
-    if s < 60 {
-        format!("{s}s")
-    } else if s < 600 {
-        format!("{}m{:02}s", s / 60, s % 60)
-    } else if s < 3600 {
-        format!("{}m", s / 60)
-    } else if s < 86400 {
-        format!("{}h{:02}m", s / 3600, s % 3600 / 60)
-    } else {
-        format!("{}d", s / 86400)
-    }
+    s.map_or_else(String::new, crate::lookup::fmt_age)
 }
 
 #[cfg(test)]

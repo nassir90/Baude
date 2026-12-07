@@ -322,6 +322,8 @@ pub(crate) struct Session {
     pub environment: BTreeMap<String, String>,
     pub process: Option<super::agent::Agent>,
     pub busy: bool,
+    /// When its turn going on began (Python's turn_began: autofix's).
+    pub turn_began: Option<f64>,
     pub asks: BTreeMap<String, Value>,
     pub ask_due: BTreeMap<String, Instant>,
     pub answerers: BTreeSet<u64>,
@@ -651,6 +653,10 @@ pub(crate) fn session_file(dir: &Path, sid: &str) -> PathBuf {
 }
 
 pub(crate) fn bot_dir(dir: &Path, meta: &Value) -> PathBuf {
+    if meta["shared"] == true {
+        // (the host's Shared notebook, laid out as a Bot's docs are: shared.rs)
+        return dir.join("shared");
+    }
     if let Some(folder) = meta["bot_folder"].as_str().filter(|f| {
         let mut parts = Path::new(f).components();
         matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()

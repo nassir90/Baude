@@ -101,6 +101,7 @@ pub(crate) struct Server {
     pub inbox: crate::inbox::Inbox,
     pub shared: crate::shared::Shared,
     pub notes: crate::notes::Notes,
+    pub usage_alerts: crate::usagealerts::UsageAlerts,
     pub updated: BTreeMap<String, Instant>,
     shutdown: Option<oneshot::Sender<()>>,
     idle: Duration,
@@ -231,7 +232,7 @@ impl Server {
             "commit": self.commit, "made": self.made, "heads": self.heads(),
             "update": null, "restart": self.restart_state(), "providers": [], "mesh": mesh,
             "notes": self.notes.seen, "edits": self.notes.edits_seen, "front": [], "health": self.health.state(),
-            "usage_alerts": [],
+            "usage_alerts": self.usage_alerts.items,
             "telemetry": {
                 "on": true, "line_profiler": false, "line_profiling": false, "trace_memory": false, "machine": true,
                 "profiling": [
@@ -550,7 +551,16 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
         | "access_set" => Some("access_write"),
         "start" => Some("spawn"),
         "read_file" => Some("manage_read"),
-        "access" => Some("access_read"),
+        "access" | "usage_alert_dismiss" => Some("access_read"),
+        // (the Inbox's, notes', feedback's and deciders' ops, chatless: checked as they come, as Python's are)
+        "notes" if msg["action"] == "write" => Some("manage_write"),
+        "notes" | "edits" => Some("manage_read"),
+        "edit_propose" | "edit_revise" | "edit_withdraw" | "edit_decide" | "edit_adopt" => Some("manage_write"),
+        "feedback" => Some("access_write"),
+        "deciders" if matches!(msg["what"].as_str(), Some("add" | "remove" | "test")) => Some("access_write"),
+        "deciders" | "decide" => Some("providers"),
+        "fixes" if matches!(msg["what"].as_str(), Some("list" | "shot")) => Some("access_read"),
+        "fixes" => Some("access_write"),
         _ => None,
     };
     if let Some(cap) = cap.filter(|cap| !server.allowed(conn, cap, None)) {
@@ -659,6 +669,16 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
                 host.lock().unwrap().send(conn, result);
                 Dispatch::Continue
             };
+        }
+        "usage_alert_dismiss" => Some(crate::usagealerts::dismiss(&mut server, &msg)),
+        "fixes" => {
+            crate::fixes::fixes(host, conn, &msg, &server.checkout);
+            None
+        }
+        "feedback" => {
+            let name = server.name().to_owned();
+            crate::fixes::feedback(host, conn, &msg, &server.checkout, &server.dir, &name);
+            None
         }
         _ if crate::notes::OPS.contains(&op) => {
             crate::notes::op(host, &mut server, conn, &msg);
@@ -860,6 +880,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         inbox,
         shared: crate::shared::Shared::default(),
         notes: crate::notes::Notes::new(),
+        usage_alerts: crate::usagealerts::UsageAlerts::load(&options.state),
         checkout,
         dir: options.state.clone(),
         identity,

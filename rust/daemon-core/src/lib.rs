@@ -8,6 +8,7 @@ mod difflib;
 mod docs;
 mod drafts;
 mod edits;
+mod fixes;
 mod forms;
 mod health;
 mod imagehead;
@@ -20,6 +21,7 @@ mod shared;
 mod state;
 mod toolnames;
 mod track;
+mod usagealerts;
 #[allow(dead_code)] // (till a port says its copy)
 mod wording;
 

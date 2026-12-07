@@ -9,7 +9,8 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[dependencies]
+# Only for the browser: natively (cargo build --workspace) the crate is empty.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 client-core.workspace = true
 baude-theme.workspace = true
 leptos = { version = "0.8", features = ["csr"] }

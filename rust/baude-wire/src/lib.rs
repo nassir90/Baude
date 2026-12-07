@@ -50,6 +50,7 @@ pub use baude_tokens as tokens;
 mod framing;
 pub mod py;
 pub mod request;
+pub mod unnull;
 
 pub use framing::{LineReader, write_line};
 

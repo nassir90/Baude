@@ -134,6 +134,11 @@ impl Look {
 /// What a click in the transcript asks of the window.
 pub enum Act {
     Open(Link),
+    /// A link's right-click menu (Copy Link / Copy Path / Copy Name: P763).
+    LinkMenu {
+        items: Vec<(String, String)>,
+        at: Point<Pixels>,
+    },
     /// A link's target copied (its right-click menu), or a code block's text.
     Copy(String),
     /// A toggle's open state flipped (a card's Input/Output, a group, thoughts, a summary): its key, its row.
@@ -185,6 +190,11 @@ pub struct Ctx {
     pub can_revert: bool,
     /// The row being drawn (a toggle's redrawn with it).
     pub row: usize,
+    /// Active find query, and the row holding the current match (for shading matched words: B-126).
+    pub find_query: Option<String>,
+    pub find_current_row: Option<usize>,
+    /// The chat column's max width in pixels (for table column fitting: B-118).
+    pub chat_max: f32,
 }
 
 impl Ctx {
@@ -266,6 +276,7 @@ pub struct SelText {
     id: ElementId,
     text: SharedString,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
+    mono_ranges: Vec<Range<usize>>,
     marks: Rc<Vec<Mark>>,
     styled: StyledText,
     ctx: Ctx,
@@ -278,6 +289,7 @@ impl SelText {
         id: impl Into<ElementId>,
         text: String,
         highlights: Vec<(Range<usize>, HighlightStyle)>,
+        mono_ranges: Vec<Range<usize>>,
         marks: Vec<Mark>,
         ctx: &Ctx,
     ) -> Self {
@@ -287,6 +299,7 @@ impl SelText {
             styled: StyledText::new(text.clone()),
             text,
             highlights,
+            mono_ranges,
             marks: Rc::new(marks),
             ctx: ctx.clone(),
             joint: Joint::Para,
@@ -332,7 +345,48 @@ impl Element for SelText {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        self.styled = StyledText::new(self.text.clone()).with_highlights(self.highlights.clone());
+        self.styled = if self.mono_ranges.is_empty() {
+            StyledText::new(self.text.clone()).with_highlights(self.highlights.clone())
+        } else {
+            let base = window.text_style();
+            let mut cuts: Vec<usize> = vec![0, self.text.len()];
+            for (r, _) in &self.highlights {
+                if r.start <= self.text.len() && self.text.is_char_boundary(r.start) {
+                    cuts.push(r.start);
+                }
+                if r.end <= self.text.len() && self.text.is_char_boundary(r.end) {
+                    cuts.push(r.end);
+                }
+            }
+            for r in &self.mono_ranges {
+                if r.start <= self.text.len() && self.text.is_char_boundary(r.start) {
+                    cuts.push(r.start);
+                }
+                if r.end <= self.text.len() && self.text.is_char_boundary(r.end) {
+                    cuts.push(r.end);
+                }
+            }
+            cuts.sort_unstable();
+            cuts.dedup();
+            let mut runs = Vec::with_capacity(cuts.len());
+            for w in cuts.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                if b <= a {
+                    continue;
+                }
+                let mut style = base.clone();
+                if self.mono_ranges.iter().any(|r| r.start <= a && b <= r.end) {
+                    style.font_family = self.ctx.look.mono.clone();
+                }
+                for (r, hl) in &self.highlights {
+                    if r.start <= a && b <= r.end {
+                        style = style.highlight(*hl);
+                    }
+                }
+                runs.push(style.to_run(b - a));
+            }
+            StyledText::new(self.text.clone()).with_runs(runs)
+        };
         let (layout, _) = self.styled.request_layout(id, inspector, window, cx);
         (layout, ())
     }
@@ -364,8 +418,70 @@ impl Element for SelText {
         let layout = self.styled.layout().clone();
         let line = layout.line_height();
         let _ = id;
-        let key = select::painted(self.ctx.row, &self.id, &self.text, &self.joint, bounds, &layout);
-        // (pills' patches under their text, their logos in their slots)
+        let subst: Vec<(Range<usize>, String)> = self
+            .marks
+            .iter()
+            .filter_map(|m| match &m.link {
+                Link::Pr { url, .. } => Some((m.range.clone(), url.clone())),
+                _ => None,
+            })
+            .collect();
+        let key = select::painted(
+            self.ctx.row,
+            &self.id,
+            &self.text,
+            &self.joint,
+            subst,
+            bounds,
+            &layout,
+        );
+        // (find matches shaded behind the text, current row stronger: B-126)
+        if let Some(query) = &self.ctx.find_query
+            && !query.is_empty()
+        {
+            let matches = client_core::find::find_all([self.text.as_ref()], query);
+            let strong = self.ctx.find_current_row == Some(self.ctx.row);
+            let fill = if strong {
+                gpui::hsla(42. / 360., 0.95, 0.50, 0.55)
+            } else {
+                gpui::hsla(48. / 360., 0.95, 0.55, 0.28)
+            };
+            for m in matches {
+                if let (Some(a), Some(b)) = (
+                    layout.position_for_index(m.start),
+                    layout.position_for_index(m.end),
+                ) {
+                    if a.y == b.y {
+                        window.paint_quad(quad(
+                            Bounds::from_corners(a, point(b.x, b.y + line)),
+                            px(2.),
+                            fill,
+                            gpui::Edges::default(),
+                            gpui::transparent_black(),
+                            gpui::BorderStyle::default(),
+                        ));
+                    } else {
+                        window.paint_quad(quad(
+                            Bounds::from_corners(a, point(bounds.right(), a.y + line)),
+                            px(2.),
+                            fill,
+                            gpui::Edges::default(),
+                            gpui::transparent_black(),
+                            gpui::BorderStyle::default(),
+                        ));
+                        window.paint_quad(quad(
+                            Bounds::from_corners(point(bounds.left(), b.y), point(b.x, b.y + line)),
+                            px(2.),
+                            fill,
+                            gpui::Edges::default(),
+                            gpui::transparent_black(),
+                            gpui::BorderStyle::default(),
+                        ));
+                    }
+                }
+            }
+        }
+        // (pills' patches under their text, their logos in their slots, scaled to inline code's size: P260)
         for mark in self.marks.iter() {
             let Some(color) = mark.pill else { continue };
             let (Some(a), Some(b)) = (
@@ -378,14 +494,14 @@ impl Element for SelText {
                 continue;
             }
             window.paint_quad(quad(
-                Bounds::from_corners(point(a.x, a.y + line * 0.1), point(b.x, a.y + line * 0.92)),
-                px(5.),
+                Bounds::from_corners(point(a.x, a.y + line * 0.14), point(b.x, a.y + line * 0.88)),
+                px(4.),
                 color.opacity(0.16),
                 gpui::Edges::default(),
                 gpui::transparent_black(),
                 gpui::BorderStyle::default(),
             ));
-            let logo = line * 0.62;
+            let logo = line * 0.54;
             let _ = window.paint_svg(
                 Bounds::new(
                     point(a.x + px(4.), a.y + (line - logo) / 2.),
@@ -396,6 +512,38 @@ impl Element for SelText {
                 color,
                 cx,
             );
+            // (PR number drawn at 90% prose size inside the pill patch, matching inline code: P260)
+            let pill_text = self.text[mark.range.clone()].trim_matches('\u{2002}');
+            if !pill_text.is_empty() {
+                let closed = matches!(
+                    &mark.link,
+                    Link::Pr { repo, number, .. } if pr_state(repo, *number) == Some(PrState::Closed)
+                );
+                let run = gpui::TextRun {
+                    len: pill_text.len(),
+                    font: window.text_style().font(),
+                    color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: closed.then(|| StrikethroughStyle {
+                        thickness: px(1.),
+                        color: Some(color),
+                    }),
+                };
+                let pill_size = window.text_style().font_size.to_pixels(window.rem_size()) * 0.9;
+                let shaped = window.text_system().shape_line(
+                    SharedString::from(pill_text.to_owned()),
+                    pill_size,
+                    &[run],
+                    None,
+                );
+                let _ = shaped.paint(
+                    point(a.x + px(4.) + logo + px(3.), a.y + (line - pill_size) * 0.35),
+                    line,
+                    window,
+                    cx,
+                );
+            }
         }
         // (the selection behind the text)
         if let Some(sel) = select::range_of(key, self.text.len())
@@ -490,7 +638,7 @@ impl Element for SelText {
                 }
             });
         }
-        // (right-click on a link: its target copied as its menu has it, P763; the menu's first item)
+        // (right-click on a link: context menu offering Copy Link / Copy Path / Copy Name: P763)
         {
             let (layout, marks, act, hitbox) = (
                 layout.clone(),
@@ -503,10 +651,12 @@ impl Element for SelText {
                     && e.button == MouseButton::Right
                     && hitbox.is_hovered(window)
                     && let Some(mark) = Self::mark_at(&layout, &marks, e.position)
-                    && let Some((_, copied)) = mark.link.menu().into_iter().next()
                 {
-                    cx.stop_propagation();
-                    act(Act::Copy(copied), window, cx);
+                    let items = mark.link.menu();
+                    if !items.is_empty() {
+                        cx.stop_propagation();
+                        act(Act::LinkMenu { items, at: e.position }, window, cx);
+                    }
                 }
             });
         }
@@ -536,15 +686,21 @@ fn word_at(text: &str, i: usize) -> Range<usize> {
     start..end
 }
 
-/// Spans as a paragraph's text, its highlights and its links (markup_of).
+/// Spans as a paragraph's text, its highlights, inline-code mono ranges and its links (markup_of).
 fn styled(
     spans: &[Span],
     ctx: &Ctx,
     bold: bool,
-) -> (String, Vec<(Range<usize>, HighlightStyle)>, Vec<Mark>) {
+) -> (
+    String,
+    Vec<(Range<usize>, HighlightStyle)>,
+    Vec<Range<usize>>,
+    Vec<Mark>,
+) {
     let look = &ctx.look;
     let mut text = String::new();
     let mut highlights = Vec::new();
+    let mut mono_ranges = Vec::new();
     let mut marks = Vec::new();
     for span in spans {
         let mut shown = span.text.clone();
@@ -555,13 +711,8 @@ fn styled(
                 let state = pr_state(repo, *number);
                 let color = pr_color(state).unwrap_or(look.fg);
                 pill = Some(color);
-                style.color = Some(color);
-                if state == Some(PrState::Closed) {
-                    style.strikethrough = Some(StrikethroughStyle {
-                        thickness: px(1.),
-                        color: Some(color),
-                    });
-                }
+                // (drawn at 90% size in SelText::paint; main run stays transparent so selection & layout stay exact: P260)
+                style.color = Some(gpui::transparent_black());
                 shown = format!("{PILL_SLOT}{shown}\u{2002}");
             }
             Some(Link::Artifact(url)) => {
@@ -608,6 +759,9 @@ fn styled(
         let start = text.len();
         text.push_str(&shown);
         let range = start..text.len();
+        if span.style.code && !range.is_empty() {
+            mono_ranges.push(range.clone());
+        }
         if style != HighlightStyle::default() && !range.is_empty() {
             highlights.push((range.clone(), style));
         }
@@ -619,7 +773,7 @@ fn styled(
             });
         }
     }
-    (text, highlights, marks)
+    (text, highlights, mono_ranges, marks)
 }
 
 /// A pull request's pill's colour by where it stands (widgets.PR_COLORS).
@@ -633,12 +787,12 @@ fn pr_color(state: Option<PrState>) -> Option<Hsla> {
 }
 
 fn paragraph(id: impl Into<ElementId>, spans: &[Span], ctx: &Ctx, bold: bool) -> SelText {
-    let (text, highlights, marks) = styled(spans, ctx, bold);
-    SelText::new(id, text, highlights, marks, ctx)
+    let (text, highlights, mono, marks) = styled(spans, ctx, bold);
+    SelText::new(id, text, highlights, mono, marks, ctx)
 }
 
 fn plain_text(id: impl Into<ElementId>, text: &str, ctx: &Ctx) -> SelText {
-    SelText::new(id, text.to_owned(), Vec::new(), Vec::new(), ctx)
+    SelText::new(id, text.to_owned(), Vec::new(), Vec::new(), Vec::new(), ctx)
 }
 
 fn simple(text: &str) -> Vec<Span> {
@@ -720,25 +874,46 @@ fn blocks_view(key: &str, blocks: &[Block], ctx: &Ctx) -> Div {
 }
 
 /// A table (markdownview.markdown_table): its header bold on the raised fill, faint rules between rows, columns over
-/// 40 characters wrapping at that, sideways scrolling when it still can't fit.
+/// 40 characters sharing the chat's remaining width and wrapping, sideways scrolling when it still can't fit.
 fn table(id: &str, rows: &[Vec<Vec<Span>>], ctx: &Ctx) -> impl IntoElement {
     let look = &ctx.look;
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);
     let char_w = look.body * 0.55;
-    let widths: Vec<f32> = (0..width)
+    let max_chars: Vec<usize> = (0..width)
         .map(|c| {
-            let most = rows
-                .iter()
+            rows.iter()
                 .map(|r| {
                     r.get(c)
                         .map_or(0, |cell| markdown::plain(cell).chars().count())
                 })
                 .max()
-                .unwrap_or(0);
-            most.min(40).max(1) as f32 * char_w + 24. + if most > 40 { char_w * 4. } else { 0. }
+                .unwrap_or(0)
         })
         .collect();
+    let short_sum: f32 = max_chars
+        .iter()
+        .filter(|&&n| n <= 40)
+        .map(|&n| n.max(1) as f32 * char_w + 26.)
+        .sum();
+    let long_count = max_chars.iter().filter(|&&n| n > 40).count();
+    let long_w = if long_count > 0 {
+        ((ctx.chat_max - 4. - short_sum) / long_count as f32).max(40. * char_w + 26.)
+    } else {
+        0.
+    };
+    let widths: Vec<f32> = max_chars
+        .iter()
+        .map(|&n| {
+            if n > 40 {
+                long_w.min(n as f32 * char_w + 26.)
+            } else {
+                n.max(1) as f32 * char_w + 26.
+            }
+        })
+        .collect();
+    let total_w: f32 = widths.iter().sum::<f32>() + 2.;
     let mut grid = column()
+        .w(px(total_w))
         .border_1()
         .border_color(look.rule)
         .rounded(px(8.))
@@ -774,9 +949,33 @@ fn table(id: &str, rows: &[Vec<Vec<Span>>], ctx: &Ctx) -> impl IntoElement {
         .child(grid)
 }
 
-fn image_source(data: &[u8], media_type: Option<&str>) -> Arc<gpui::Image> {
+/// A still decoded once, shared and scaled to at most STILL_MAX (#742, #947).
+pub(super) fn still_image(key: &str, data: &[u8]) -> Option<Arc<gpui::RenderImage>> {
+    use std::sync::{Mutex, OnceLock};
+    static STILLS: OnceLock<client_core::chat_chrome::Stills> = OnceLock::new();
+    static RENDERED: OnceLock<Mutex<std::collections::HashMap<String, Arc<gpui::RenderImage>>>> =
+        OnceLock::new();
+    let cache = RENDERED.get_or_init(Default::default);
+    if let Some(img) = cache.lock().ok()?.get(key).cloned() {
+        return Some(img);
+    }
+    let still = STILLS
+        .get_or_init(Default::default)
+        .get(key, || Some(data.to_vec()))?;
+    let rgba = image::RgbaImage::from_raw(still.width, still.height, still.rgba.clone())?;
+    let rendered = super::skin::render_image(rgba);
+    if let Ok(mut map) = cache.lock() {
+        if map.len() > 256 {
+            map.clear();
+        }
+        map.insert(key.to_owned(), Arc::clone(&rendered));
+    }
+    Some(rendered)
+}
+
+fn image_format(data: &[u8], media_type: Option<&str>) -> gpui::ImageFormat {
     use gpui::ImageFormat as F;
-    let format = match media_type.and_then(|m| m.strip_prefix("image/")) {
+    match media_type.and_then(|m| m.strip_prefix("image/")) {
         Some("jpeg" | "jpg") => F::Jpeg,
         Some("gif") => F::Gif,
         Some("webp") => F::Webp,
@@ -805,8 +1004,22 @@ fn image_source(data: &[u8], media_type: Option<&str>) -> Arc<gpui::Image> {
             [b'B', b'M', ..] => F::Bmp,
             _ => F::Png,
         },
-    };
-    Arc::new(gpui::Image::from_bytes(format, data.to_vec()))
+    }
+}
+
+fn image_source(data: &[u8], media_type: Option<&str>) -> gpui::ImageSource {
+    use gpui::ImageFormat as F;
+    let format = image_format(data, media_type);
+    if !matches!(format, F::Gif | F::Svg) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        data.hash(&mut h);
+        let key = format!("still:{:x}", h.finish());
+        if let Some(rendered) = still_image(&key, data) {
+            return gpui::ImageSource::Render(rendered);
+        }
+    }
+    gpui::ImageSource::Image(Arc::new(gpui::Image::from_bytes(format, data.to_vec())))
 }
 
 /// A picture's size as drawn: at most 480px on its longest side.
@@ -928,7 +1141,7 @@ fn md_image(id: &str, alt: &str, src: &str, ctx: &Ctx) -> AnyElement {
         };
         return column()
             .gap(px(4.))
-            .child(div().truncate().child(paragraph(
+            .child(div().overflow_x_hidden().child(paragraph(
                 SharedString::from(format!("{id}/path")),
                 &spans,
                 ctx,
@@ -1068,11 +1281,13 @@ pub fn code_block(
                         .py(px(6.))
                         .font_family(look.mono.clone())
                         .text_size(px(look.mono_size))
+                        .line_height(relative(1.25))
                         .whitespace_nowrap()
                         .child(SelText::new(
                             SharedString::from(format!("{id}/text")),
                             code.clone(),
                             highlights,
+                            Vec::new(),
                             Vec::new(),
                             ctx,
                         )),
@@ -1101,7 +1316,7 @@ pub fn diff_block(id: &str, old: &str, new: &str, path: &str, ctx: &Ctx) -> impl
                 .whitespace_nowrap()
                 .when_some(*bg, |el, bg| el.bg(bg))
                 .child(
-                    SelText::new(SharedString::from(format!("{id}/{n}")), (*line).to_owned(), highlights, Vec::new(), ctx)
+                    SelText::new(SharedString::from(format!("{id}/{n}")), (*line).to_owned(), highlights, Vec::new(), Vec::new(), ctx)
                         .joint(Joint::Diff { block: block_of(id) }),
                 ),
         );
@@ -1362,17 +1577,21 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> AnyElement {
     let mut header = row_box().flex_1().min_w_0().gap(px(0.)).overflow_hidden();
     if !summary.is_empty() {
         let el: AnyElement = if let Some(path) = call.summary_image_link() {
-            paragraph(
-                SharedString::from(format!("{id}/sum")),
-                &[Span {
-                    text: summary.clone(),
-                    style: Default::default(),
-                    link: Some(Link::File { path, line: None }),
-                }],
-                ctx,
-                false,
-            )
-            .into_any_element()
+            div()
+                .id(SharedString::from(format!("{id}/sum")))
+                .min_w_0()
+                .truncate()
+                .cursor(CursorStyle::PointingHand)
+                .text_color(look.link)
+                .underline()
+                .child(summary.clone())
+                .on_click(ctx.on(move || {
+                    Act::Open(Link::File {
+                        path: path.clone(),
+                        line: None,
+                    })
+                }))
+                .into_any_element()
         } else if call.summary_mono() {
             div()
                 .font_family(look.mono.clone())
@@ -2726,6 +2945,10 @@ impl super::Shell {
                 Link::File { path, .. } => cx.open_with_system(std::path::Path::new(path)),
                 Link::Git { .. } => {}
             },
+            Act::LinkMenu { items, at } => {
+                self.chrome.link_menu = Some((items, at));
+                cx.notify();
+            }
             Act::Copy(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
             Act::OpenChat(item) => self.open_chat(item, window, cx),
             Act::Toast(text) => {
@@ -2940,10 +3163,12 @@ impl super::Shell {
         .detach();
     }
 
-    /// Every row drawn again (a menu of a card opened or closed).
-    fn redraw_rows(&mut self) {
-        let n = self.rows.len();
+    /// Every row drawn again (a menu of a card opened or closed, zoom changed, find changed).
+    pub(super) fn redraw_rows(&mut self) {
+        let top = self.list.logical_scroll_top();
+        let n = self.list.item_count();
         self.list.splice(0..n, n);
+        self.list.scroll_to(top);
     }
 
     /// The boxes the chat's asks' cards need, made before the rows are drawn (they need the window), a model's answer
@@ -3168,7 +3393,7 @@ impl super::Shell {
         {
             self.open_code(path, line.parse().ok(), cx);
         }
-        if name == "transcript-open" {
+        if matches!(name, "transcript-open" | "transcript-more-open" | "transcript-extra-open") {
             OPEN_ALL.set(true);
             self.retake_rows();
             let now = self.rows.len();
@@ -3176,7 +3401,12 @@ impl super::Shell {
         }
         if matches!(
             name,
-            "transcript-top" | "transcript-open" | "transcript-more"
+            "transcript-top"
+                | "transcript-open"
+                | "transcript-more"
+                | "transcript-more-open"
+                | "transcript-extra"
+                | "transcript-extra-open"
         ) {
             self.list.scroll_to(gpui::ListOffset {
                 item_ix: 0,
@@ -3291,7 +3521,10 @@ impl super::Shell {
             }
             "copy" => {
                 if let Some(p) = lb.current() {
-                    let image = image_source(&p.data, p.media_type.as_deref());
+                    let image = gpui::Image::from_bytes(
+                        image_format(&p.data, p.media_type.as_deref()),
+                        p.data.to_vec(),
+                    );
                     cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
                 }
             }

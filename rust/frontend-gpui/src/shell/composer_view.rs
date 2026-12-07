@@ -198,9 +198,28 @@ impl Shell {
                     .when(slash, |el| el.text_ellipsis())
                     .child(if slash { item.about.clone() } else { client_core::model_menus::cut_middle(&item.about, 60) })
             });
-            let icon = item.icon.as_deref().map(|name| {
-                svg().path(icon_path(name)).size(px(16.)).flex_shrink_0().text_color(theme.foreground)
-            });
+            let icon: Option<AnyElement> = item
+                .bot
+                .then(|| item.chat.as_ref())
+                .flatten()
+                .and_then(|(host, id)| self.bot_avatar(host, id))
+                .map(|pic| {
+                    gpui::img(gpui::ImageSource::Render(pic))
+                        .size(px(16.))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .into_any_element()
+                })
+                .or_else(|| {
+                    item.icon.as_deref().map(|name| {
+                        svg()
+                            .path(icon_path(name))
+                            .size(px(16.))
+                            .flex_shrink_0()
+                            .text_color(theme.foreground)
+                            .into_any_element()
+                    })
+                });
             rows = rows.child(
                 row()
                     .id(("pick", i))
@@ -272,75 +291,77 @@ impl Shell {
         )
     }
 
-    /// The queued messages under the conversation (QueuedTurn): grey bubbles at the right, ✕ ↑ ↺ beside each as it's
-    /// hovered.
-    pub(super) fn queue_rows(&self, ctx: &super::transcript::Ctx, metrics: Metrics, cx: &mut Context<Self>) -> Option<Div> {
-        let turns = &self.composer.state.queue.turns;
-        if turns.is_empty() {
-            return None;
-        }
-        let theme = cx.theme().clone();
-        let mut list = column().w_full().gap(px(10.)).px(px(metrics.chat_h)).pb(px(8.));
-        for (i, turn) in turns.iter().enumerate() {
-            let group: SharedString = format!("queued-{i}").into();
-            let mut buttons = row().gap(px(2.)).invisible().group_hover(group.clone(), |el| el.visible());
-            for (key, tip, act) in [
-                ("x", "chat_turns.queued_delete", QueueAct::Drop),
-                ("up", "chat_turns.queued_send_now", QueueAct::SendNow),
-                ("edit", "chat_turns.queued_edit", QueueAct::Edit),
-            ] {
-                let id = turn.id.clone();
-                let face: AnyElement = match key {
-                    "x" => tinted("adwaita/window-close-symbolic.svg", theme.muted_foreground).into_any_element(),
-                    "up" => div().font_weight(FontWeight::BOLD).text_size(px(13.)).child("↑").into_any_element(),
-                    _ => tinted("adwaita/view-refresh-symbolic.svg", theme.muted_foreground).into_any_element(),
-                };
-                buttons = buttons.child(
-                    Button::new(SharedString::from(format!("q-{key}-{i}")))
-                        .ghost()
-                        .xsmall()
-                        .rounded_full()
-                        .text_color(theme.muted_foreground)
-                        .tooltip(say(tip, &[]))
-                        .child(face)
-                        .on_click(cx.listener(move |this, _, _, cx| this.queue_act(&id, act, cx))),
-                );
-            }
-            let names = (!turn.atts.is_empty()).then(|| {
-                div()
-                    .text_size(px(metrics.caption))
+    /// One queued message bubble inside the scrolled conversation (QueuedTurn, P288): grey bubble at the right,
+    /// ✕ ↑ ↺ beside it on hover.
+    pub(super) fn queue_row(
+        i: usize,
+        turn: &client_core::composer::queue::Queued,
+        ctx: &super::transcript::Ctx,
+        metrics: Metrics,
+        theme: &gpui_component::Theme,
+        shell: gpui::WeakEntity<Shell>,
+    ) -> Div {
+        let group: SharedString = format!("queued-{i}").into();
+        let mut buttons = row().gap(px(2.)).invisible().group_hover(group.clone(), |el| el.visible());
+        for (key, tip, act) in [
+            ("x", "chat_turns.queued_delete", QueueAct::Drop),
+            ("up", "chat_turns.queued_send_now", QueueAct::SendNow),
+            ("edit", "chat_turns.queued_edit", QueueAct::Edit),
+        ] {
+            let id = turn.id.clone();
+            let shell = shell.clone();
+            let face: AnyElement = match key {
+                "x" => tinted("adwaita/window-close-symbolic.svg", theme.muted_foreground).into_any_element(),
+                "up" => div().font_weight(FontWeight::BOLD).text_size(px(13.)).child("↑").into_any_element(),
+                _ => tinted("adwaita/view-refresh-symbolic.svg", theme.muted_foreground).into_any_element(),
+            };
+            buttons = buttons.child(
+                Button::new(SharedString::from(format!("q-{key}-{i}")))
+                    .ghost()
+                    .xsmall()
+                    .rounded_full()
                     .text_color(theme.muted_foreground)
-                    .child(turn.atts.iter().map(|a| a.short_name()).collect::<Vec<_>>().join(", "))
-            });
-            let bubble = div()
-                .max_w(relative(0.85))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(ctx.look.bubble_radius))
-                .bg(theme.foreground.opacity(0.07))
-                .text_color(theme.foreground.opacity(0.55))
-                .children(names)
-                .child(super::transcript::markdown(&format!("queued-{}", turn.id), &turn.text, ctx));
-            list = list.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        row()
-                            .id(SharedString::from(format!("queued-row-{i}")))
-                            .group(group)
-                            .w_full()
-                            .max_w(px(metrics.chat_max))
-                            .justify_end()
-                            .items_end()
-                            .gap(px(6.))
-                            .child(buttons)
-                            .child(bubble),
-                    ),
+                    .tooltip(say(tip, &[]))
+                    .child(face)
+                    .on_click(move |_, _, cx| {
+                        let _ = shell.update(cx, |this, cx| this.queue_act(&id, act, cx));
+                    }),
             );
         }
-        Some(list)
+        let names = (!turn.atts.is_empty()).then(|| {
+            div()
+                .text_size(px(metrics.caption))
+                .text_color(theme.muted_foreground)
+                .child(turn.atts.iter().map(|a| a.short_name()).collect::<Vec<_>>().join(", "))
+        });
+        let bubble = div()
+            .max_w(relative(0.85))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(ctx.look.bubble_radius))
+            .bg(theme.foreground.opacity(0.07))
+            .text_color(theme.foreground.opacity(0.55))
+            .children(names)
+            .child(super::transcript::markdown(&format!("queued-{}", turn.id), &turn.text, ctx));
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .px(px(metrics.chat_h))
+            .py(px(metrics.message / 2.))
+            .text_size(px(ctx.look.body))
+            .child(
+                row()
+                    .id(SharedString::from(format!("queued-row-{i}")))
+                    .group(group)
+                    .w_full()
+                    .max_w(px(metrics.chat_max))
+                    .justify_end()
+                    .items_end()
+                    .gap(px(6.))
+                    .child(buttons)
+                    .child(bubble),
+            )
     }
 
     /// The status bar under the box (update_status): the working dots, the host, the folder and what the last turn

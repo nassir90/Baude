@@ -27,7 +27,7 @@ type Key = (String, String, i64, String);
 
 thread_local! {
     /// Pictures' bytes by (host, ask, version, name), the latest PICTURES_KEPT; what's being fetched; what couldn't be.
-    static KEPT: RefCell<Vec<(Key, Arc<[u8]>, Arc<gpui::Image>)>> = const { RefCell::new(Vec::new()) };
+    static KEPT: RefCell<Vec<(Key, Arc<[u8]>, gpui::ImageSource)>> = const { RefCell::new(Vec::new()) };
     static WAITING: RefCell<HashSet<Key>> = RefCell::new(HashSet::new());
     static FAILED: RefCell<HashSet<Key>> = RefCell::new(HashSet::new());
     /// The window's height as the rows were made ready (a picture's at most TALLEST of it).
@@ -40,9 +40,9 @@ fn key(shown: &Shown, m: &Media) -> Key {
     (shown.host.clone(), shown.ask.id.clone(), m.version, m.name.clone())
 }
 
-fn kept(shown: &Shown, m: &Media) -> Option<(Arc<[u8]>, Arc<gpui::Image>)> {
+fn kept(shown: &Shown, m: &Media) -> Option<(Arc<[u8]>, gpui::ImageSource)> {
     let k = key(shown, m);
-    KEPT.with_borrow(|kept| kept.iter().find(|(key, ..)| *key == k).map(|(_, d, i)| (Arc::clone(d), Arc::clone(i))))
+    KEPT.with_borrow(|kept| kept.iter().find(|(key, ..)| *key == k).map(|(_, d, i)| (Arc::clone(d), i.clone())))
 }
 
 /// The most a picture between paragraphs is drawn tall (WidePicture.tallest).

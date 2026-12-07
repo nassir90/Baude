@@ -352,6 +352,104 @@ pub fn sidebar_groups(
     groups
 }
 
+/// The synthetic session id used for an unsaved new-chat or Bot-child draft row in the sidebar.
+pub const DRAFT_ID: &str = "";
+
+/// An unsaved new chat (or Bot child draft) shown in the sidebar once typed into or attached (B-136, P775).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftRow {
+    pub host: String,
+    pub cwd: String,
+    pub title: String,
+    pub spawned_by: Option<String>,
+}
+
+/// Insert an unsaved draft into `groups`: under its parent (e.g. a Bot, without bumping it: P775) if `spawned_by`
+/// is present and listed, else at the top of its folder's group (B-136).
+pub fn insert_draft(
+    groups: &mut Vec<SidebarGroup>,
+    draft: &DraftRow,
+    home: Option<&str>,
+    local_host: Option<&str>,
+    host_label: Option<&str>,
+) {
+    let title = draft
+        .title
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| l.trim().chars().take(60).collect::<String>())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| say("sidebar.new_session", &[]));
+    let session: Session = serde_json::from_value(serde_json::json!({
+        "id": "",
+        "title": title,
+        "cwd": draft.cwd,
+        "draft": true,
+        "spawned_by": draft.spawned_by,
+    }))
+    .expect("valid draft session");
+    if let Some(parent_id) = &draft.spawned_by {
+        for group in groups.iter_mut() {
+            if let Some(pos) = group.rows.iter().position(|r| r.chat.id == *parent_id) {
+                let depth = group.rows[pos].depth + 1;
+                group.rows.insert(
+                    pos + 1,
+                    SidebarRow {
+                        host: draft.host.clone(),
+                        chat: session,
+                        depth,
+                        dot: Dot::Inactive,
+                        dead: false,
+                    },
+                );
+                return;
+            }
+        }
+    }
+    let own = local_host.is_none_or(|h| h == draft.host);
+    let (folder_key, mut group_title, tooltip) = folder_group(Some(&draft.cwd), home);
+    let group_key = if own {
+        folder_key.clone()
+    } else {
+        if let Some(label) = host_label
+            && folder_key != "scratch"
+        {
+            group_title = say(
+                "sidebar.folder_on_host",
+                &[("folder", group_title.into()), ("host", label.into())],
+            );
+        }
+        format!("remote:{}:{folder_key}", draft.host)
+    };
+    let row = SidebarRow {
+        host: draft.host.clone(),
+        chat: session,
+        depth: 0,
+        dot: Dot::Inactive,
+        dead: false,
+    };
+    if let Some(group) = groups.iter_mut().find(|g| g.key == group_key) {
+        group.rows.insert(0, row);
+    } else {
+        let at = groups
+            .iter()
+            .position(|g| !g.bots && g.key != "desktop")
+            .unwrap_or(groups.len());
+        groups.insert(
+            at,
+            SidebarGroup {
+                key: group_key,
+                title: group_title,
+                tooltip,
+                rows: vec![row],
+                bots: false,
+                current: own,
+                start_in: (!draft.cwd.is_empty()).then(|| (draft.host.clone(), folder_key)),
+            },
+        );
+    }
+}
+
 impl AppState {
     pub fn session(&self, item: &HostItem) -> Option<&Session> {
         let host = self.hosts.remotes.get(&item.host)?;

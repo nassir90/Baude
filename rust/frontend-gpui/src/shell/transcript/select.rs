@@ -42,7 +42,8 @@ struct Across {
 thread_local! {
     static ACROSS: RefCell<Option<Across>> = const { RefCell::new(None) };
     /// Each piece's text and joint, as last painted.
-    static TEXTS: RefCell<BTreeMap<Key, (SharedString, Joint)>> = const { RefCell::new(BTreeMap::new()) };
+    static TEXTS: RefCell<BTreeMap<Key, (SharedString, Joint, Vec<(Range<usize>, String)>)>> =
+        const { RefCell::new(BTreeMap::new()) };
     static FRAME: Cell<u64> = const { Cell::new(0) };
     /// Each row's pieces' ids in the order they were painted, and the frame that was in.
     static ROWS: RefCell<HashMap<usize, (u64, Vec<ElementId>)>> = RefCell::new(HashMap::new());
@@ -95,7 +96,15 @@ pub fn forget() {
 }
 
 /// A piece painted: its key (its row's, then its place among the row's this frame).
-pub fn painted(row: usize, id: &ElementId, text: &SharedString, joint: &Joint, bounds: Bounds<Pixels>, layout: &TextLayout) -> Key {
+pub fn painted(
+    row: usize,
+    id: &ElementId,
+    text: &SharedString,
+    joint: &Joint,
+    subst: Vec<(Range<usize>, String)>,
+    bounds: Bounds<Pixels>,
+    layout: &TextLayout,
+) -> Key {
     let frame = FRAME.get();
     let idx = ROWS.with_borrow_mut(|rows| {
         let entry = rows.entry(row).or_insert_with(|| (frame, Vec::new()));
@@ -109,8 +118,8 @@ pub fn painted(row: usize, id: &ElementId, text: &SharedString, joint: &Joint, b
     });
     let key = (row, idx);
     TEXTS.with_borrow_mut(|t| {
-        if t.get(&key).is_none_or(|(old, j)| old != text || j != joint) {
-            t.insert(key, (text.clone(), joint.clone()));
+        if t.get(&key).is_none_or(|(old, j, sub)| old != text || j != joint || *sub != subst) {
+            t.insert(key, (text.clone(), joint.clone(), subst));
         }
     });
     PIECES.with_borrow_mut(|p| {
@@ -129,7 +138,7 @@ pub fn first_this_frame() -> bool {
 }
 
 fn len_of(key: Key) -> usize {
-    TEXTS.with_borrow(|t| t.get(&key).map_or(0, |(s, _)| s.len()))
+    TEXTS.with_borrow(|t| t.get(&key).map_or(0, |(s, _, _)| s.len()))
 }
 
 fn part_of(a: &Across, key: Key, len: usize) -> Option<Range<usize>> {
@@ -141,15 +150,41 @@ pub fn range_of(key: Key, len: usize) -> Option<Range<usize>> {
     ACROSS.with_borrow(|a| a.as_ref().and_then(|a| part_of(a, key, len)))
 }
 
-/// What's selected, as it reads; none if nothing is.
+/// What's selected, as it reads; none if nothing is (PR pills copied as their URL: P763).
 pub fn text() -> Option<String> {
     let a = ACROSS.with_borrow(Clone::clone)?;
     let (lo, hi) = if a.anchor.0 <= a.focus.0 { (a.anchor.0, a.focus.0) } else { (a.focus.0, a.anchor.0) };
     let parts: Vec<(String, Joint, usize)> = TEXTS.with_borrow(|t| {
         t.range(lo..=hi)
-            .filter_map(|(key, (s, j))| {
+            .filter_map(|(key, (s, j, subst))| {
                 let r = part_of(&a, *key, s.len())?;
-                Some((s.get(r.clone())?.to_owned(), j.clone(), r.start))
+                let slice = if subst.is_empty() {
+                    s.get(r.clone())?.to_owned()
+                } else {
+                    let mut out = String::new();
+                    let mut at = r.start;
+                    for (sr, url) in subst {
+                        if sr.end <= r.start || sr.start >= r.end {
+                            continue;
+                        }
+                        let a = sr.start.max(r.start);
+                        let b = sr.end.min(r.end);
+                        if a > at {
+                            out.push_str(s.get(at..a).unwrap_or(""));
+                        }
+                        if sr.start >= r.start && sr.end <= r.end {
+                            out.push_str(url);
+                        } else {
+                            out.push_str(s.get(a..b).unwrap_or(""));
+                        }
+                        at = b;
+                    }
+                    if at < r.end {
+                        out.push_str(s.get(at..r.end).unwrap_or(""));
+                    }
+                    out
+                };
+                Some((slice, j.clone(), r.start))
             })
             .collect()
     });
@@ -243,7 +278,7 @@ pub fn any() -> bool {
 pub fn select_all() {
     let ends = TEXTS.with_borrow(|t| {
         let first = t.keys().find(|k| k.0 < CODE_ROWS).copied()?;
-        let (last, (s, _)) = t.range(..(CODE_ROWS, 0)).next_back()?;
+        let (last, (s, _, _)) = t.range(..(CODE_ROWS, 0)).next_back()?;
         Some((first, (*last, s.len())))
     });
     if let Some((first, last)) = ends {

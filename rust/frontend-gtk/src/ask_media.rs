@@ -328,7 +328,13 @@ fn show(pic: &gtk::Picture, data: &[u8], media: &Media) {
             return;
         }
     }
-    if let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from(data)) {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    data.hash(&mut h);
+    let key = format!("ask:{}:{:x}", media.name, h.finish());
+    if let Some(texture) = crate::transcript::still_texture(&key, data)
+        .or_else(|| gdk::Texture::from_bytes(&glib::Bytes::from(data)).ok())
+    {
         pic.set_paintable(Some(&texture));
     }
 }

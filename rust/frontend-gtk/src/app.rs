@@ -221,6 +221,14 @@ pub struct Shell {
     windows: RefCell<std::collections::HashMap<String, u64>>,
     /// Side questions asked with /btw, for the side panel's Side questions page to take.
     pub side_questions: RefCell<Vec<String>>,
+    /// This machine's Claude Code chats on disk (disk::list), read again every few seconds (B-4).
+    pub disk: RefCell<Vec<Session>>,
+    /// Unsent child draft under a Bot or chat (P578, P582, P766, P775).
+    pub agent_draft: RefCell<Option<client_core::chat::AgentDraft>>,
+    /// Fetched Bot pictures (host, session id) -> Some(bytes) or None when fetched & absent (P841).
+    pub bot_pictures: RefCell<std::collections::HashMap<(String, String), Option<Vec<u8>>>>,
+    /// Chat currently highlighted in the @ list, lit in the sidebar (P841).
+    pub mention_lit: RefCell<Option<HostItem>>,
 
     title: gtk::Label,
     health: gtk::MenuButton,
@@ -421,6 +429,10 @@ impl Shell {
             dots_timer: Cell::new(false),
             windows: RefCell::default(),
             side_questions: RefCell::default(),
+            disk: RefCell::new(client_core::disk::list()),
+            agent_draft: RefCell::default(),
+            bot_pictures: RefCell::default(),
+            mention_lit: RefCell::default(),
             title,
             health,
             health_detail,
@@ -551,6 +563,36 @@ impl Shell {
             while settings.changed().await.is_ok() {
                 let Some(shell) = weak.upgrade() else { break };
                 shell.refresh_width();
+            }
+        });
+        // (on-disk-only Claude Code chats refreshed every few seconds: B-4)
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            loop {
+                glib::timeout_future(Duration::from_secs(3)).await;
+                let Some(shell) = weak.upgrade() else { break };
+                let found = tokio::task::spawn_blocking(client_core::disk::list)
+                    .await
+                    .unwrap_or_default();
+                let changed = {
+                    let cur = shell.disk.borrow();
+                    cur.len() != found.len()
+                        || cur
+                            .iter()
+                            .zip(&found)
+                            .any(|(a, b)| a.id != b.id || a.updated != b.updated)
+                };
+                if changed {
+                    *shell.disk.borrow_mut() = found;
+                    shell.sidebar.fill(&shell);
+                }
+                // (if the open chat is on disk only, re-read its transcript as it grows: B-4)
+                let open = shell.view.borrow().selected_chat.clone();
+                if let Some(open) = open
+                    && shell.network.read(|app| app.session(&open).is_none())
+                {
+                    shell.refresh_transcript(false);
+                }
             }
         });
         #[cfg(feature = "hotpatch")]
@@ -746,6 +788,84 @@ impl Shell {
     pub fn new_chat_on(self: &Rc<Self>, host: &str, folder: PathBuf) {
         self.sidebar.pick_new_host(host);
         self.new_chat(folder);
+    }
+
+    /// New session under a live Bot or chat (P578, P582, P766, P775): blank child draft with parent's host, folder,
+    /// model, effort, mode and subscription editable, created on first send under the parent.
+    pub fn new_agent_chat(self: &Rc<Self>, parent: &HostItem) {
+        let chat = self
+            .network
+            .read(|app| app.session(parent).cloned())
+            .or_else(|| self.disk.borrow().iter().find(|c| c.id == parent.id).cloned());
+        let Some(chat) = chat else {
+            self.new_chat_on(&parent.host, self.cwd.borrow().clone());
+            return;
+        };
+        let host_id = self.network.read(|app| {
+            app.hosts
+                .remotes
+                .get(&parent.host)
+                .and_then(|r| r.info.as_ref())
+                .map(|i| i.id.clone())
+        });
+        let draft = client_core::chat::AgentDraft::from_parent(&chat, &parent.host, host_id.as_deref());
+        self.save_draft();
+        self.sidebar.pick_new_host(&parent.host);
+        self.view.borrow_mut().selected_chat = None;
+        let mut opts = ChatOptions::from_session(&chat);
+        opts.spawned_by = Some(draft.parent.clone());
+        opts.bot_of = draft.bot_of.clone();
+        opts.group = draft.group.clone();
+        opts.account = draft.account.clone();
+        *self.options.borrow_mut() = opts;
+        if let Some(cwd) = &draft.cwd {
+            *self.cwd.borrow_mut() = PathBuf::from(cwd);
+        }
+        *self.agent_draft.borrow_mut() = Some(draft);
+        self.load_draft(None);
+        self.show_main("chat");
+        self.refresh_transcript(true);
+        crate::chat_chrome::chat_opened(self);
+        self.redraw("sidebar");
+        self.refresh();
+        self.chat.input.grab_focus();
+    }
+
+    /// Cached Bot picture texture for (host, session id); kicks off an async fetch if not yet requested (P841).
+    pub fn bot_picture_texture(self: &Rc<Self>, host: &str, session: &str) -> Option<gdk::Texture> {
+        let key = (host.to_owned(), session.to_owned());
+        if let Some(entry) = self.bot_pictures.borrow().get(&key) {
+            return entry
+                .as_ref()
+                .and_then(|bytes| crate::transcript::still_texture(&format!("bot:{host}:{session}"), bytes));
+        }
+        // Mark as requested so we don't spam fetches while in flight.
+        self.bot_pictures.borrow_mut().insert(key.clone(), None);
+        let Some(client) = self.network.client(host) else {
+            return None;
+        };
+        let (h, s) = key.clone();
+        let req = s.clone();
+        let task = tokio::spawn(async move { client.bot_picture(&req).await });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Ok(Ok(Some(bytes))) = task.await else {
+                return;
+            };
+            let Some(shell) = weak.upgrade() else { return };
+            shell.bot_pictures.borrow_mut().insert((h, s), Some(bytes));
+            shell.redraw("sidebar");
+            shell.sidebar.fill(&shell);
+        });
+        None
+    }
+
+    /// Whether the composer has unsent text or attachments on a new chat / agent draft (B-136, P775).
+    pub fn has_new_draft(&self) -> bool {
+        if self.view.borrow().selected_chat.is_some() {
+            return false;
+        }
+        !self.draft().trim().is_empty() || !self.chat.composer.state.borrow().atts.is_empty()
     }
 
     fn selection_host(&self) -> Option<String> {
@@ -974,17 +1094,33 @@ impl Shell {
                     t.live.len(),
                 )
             });
-            let chat = item.as_ref().and_then(|item| app.session(item)).cloned();
+            let chat = item
+                .as_ref()
+                .and_then(|item| app.session(item).cloned())
+                .or_else(|| {
+                    let id = &item.as_ref()?.id;
+                    self.disk.borrow().iter().find(|c| c.id == *id).cloned()
+                });
             let mut history = self.history.borrow_mut();
-            if history.0 != item || found.is_none() {
+            if history.0 != item {
                 *history = (item.clone(), History::default());
             }
             if let Some(found) = found {
                 history.1.update(found);
+            } else if let Some(path) = chat
+                .as_ref()
+                .and_then(|c| c.transcript.as_ref().and_then(|p| p.as_ref()))
+            {
+                if let Some(disk_t) = client_core::disk::transcript(std::path::Path::new(path)) {
+                    history.1 = History::read(&disk_t);
+                }
+            } else if item.is_some() {
+                *history = (item.clone(), History::default());
             }
+            let disk_len = history.1.items.len();
             (
-                found.is_some(),
-                key,
+                found.is_some() || disk_len > 0,
+                key.or_else(|| (disk_len > 0).then_some((disk_len as u64, 0, None, 0))),
                 chat,
                 remote.and_then(|remote| remote.info.as_ref()?.home.clone()),
                 remote.is_none_or(|remote| remote.mine()),
@@ -1331,6 +1467,30 @@ impl Shell {
             true
         });
         self.chat.root.add_controller(drop);
+        // (P841: Bot pictures in @ list, and lighting the highlighted @ chat in the sidebar)
+        let weak = Rc::downgrade(self);
+        crate::composer::pick::set_bot_picture_lookup(move |host, id| {
+            weak.upgrade().and_then(|s| s.bot_picture_texture(host, id))
+        });
+        let weak = Rc::downgrade(self);
+        composer.refs.connect_highlight(move |chat| {
+            if let Some(shell) = weak.upgrade() {
+                let next = chat.map(|(host, id)| HostItem { host, id });
+                if *shell.mention_lit.borrow() != next {
+                    *shell.mention_lit.borrow_mut() = next;
+                    shell.sidebar.fill(&shell);
+                }
+            }
+        });
+        // (B-136 / P775: show/hide unsaved draft row in sidebar as text is typed in a new chat)
+        let weak = Rc::downgrade(self);
+        composer.buffer.connect_changed(move |_| {
+            if let Some(shell) = weak.upgrade()
+                && shell.view.borrow().selected_chat.is_none()
+            {
+                shell.sidebar.fill(&shell);
+            }
+        });
     }
 
     fn attach_paths(self: &Rc<Self>, paths: Vec<PathBuf>) {
@@ -1341,7 +1501,7 @@ impl Shell {
         self.chat.composer.add_attachments(atts);
     }
 
-    fn draft(&self) -> String {
+    pub fn draft(&self) -> String {
         self.chat.composer.markdown()
     }
 
@@ -1490,12 +1650,14 @@ impl Shell {
     pub fn new_chat(self: &Rc<Self>, cwd: PathBuf) {
         self.save_draft();
         self.view.borrow_mut().selected_chat = None;
+        *self.agent_draft.borrow_mut() = None;
         *self.options.borrow_mut() = ChatOptions::new_chat();
         *self.cwd.borrow_mut() = cwd;
         self.load_draft(None);
         self.show_main("chat");
         self.refresh_transcript(true);
         crate::chat_chrome::chat_opened(self);
+        self.redraw("sidebar");
         self.refresh();
         self.chat.input.grab_focus();
     }
@@ -1549,12 +1711,16 @@ impl Shell {
     }
 
     fn select(self: &Rc<Self>, item: HostItem) {
-        let chat = self.network.read(|app| app.session(&item).cloned());
+        let chat = self
+            .network
+            .read(|app| app.session(&item).cloned())
+            .or_else(|| self.disk.borrow().iter().find(|c| c.id == item.id).cloned());
+        *self.agent_draft.borrow_mut() = None;
         *self.options.borrow_mut() = chat
             .as_ref()
             .map(ChatOptions::from_session)
             .unwrap_or_default();
-        if let Some(cwd) = chat.and_then(|chat| chat.cwd.flatten()) {
+        if let Some(cwd) = chat.as_ref().and_then(|chat| chat.cwd.as_ref().and_then(|c| c.as_ref())) {
             *self.cwd.borrow_mut() = cwd.into();
         }
         self.view.borrow_mut().open_chat(item.clone());
@@ -1564,6 +1730,10 @@ impl Shell {
         self.redraw("sidebar");
         crate::chat_chrome::chat_opened(self);
         self.refresh();
+        // (opening any writable chat focuses the box: P775)
+        if !self.open_read_only() {
+            self.chat.input.grab_focus();
+        }
     }
 
     fn fetch(self: &Rc<Self>, item: HostItem, attach: bool) {
@@ -1923,16 +2093,41 @@ impl Shell {
             return;
         };
         let mine = self.here().as_deref() == Some(host.as_str());
-        let cwd = if mine {
+        let draft = self.agent_draft.borrow().clone();
+        let cwd = if let Some(d_cwd) = draft.as_ref().and_then(|d| d.cwd.clone()) {
+            d_cwd
+        } else if mine {
             self.cwd.borrow().to_string_lossy().into_owned()
         } else {
             self.network
                 .read(|app| app.hosts.remotes.get(&host)?.info.as_ref()?.home.clone())
                 .unwrap_or_else(|| "~".into())
         };
-        let options = self.options.borrow().clone();
+        let mut options = self.options.borrow().clone();
+        if let Some(d) = &draft {
+            options.spawned_by = Some(d.parent.clone());
+            options.bot_of = d.bot_of.clone();
+            options.group = d.group.clone();
+        }
         let target = host.clone();
         self.pending.set(true);
+        // (keep first message in view while the new session is starting: P582)
+        if !message.trim().is_empty() {
+            let mut history = self.history.borrow_mut();
+            *history = (None, History::default());
+            history.1.items.push(client_core::transcript::Item::User(
+                client_core::transcript::Turn {
+                    text: message.clone(),
+                    attachments: Vec::new(),
+                    uuid: None,
+                    sender: None,
+                    outgoing: false,
+                    not_sent: None,
+                },
+            ));
+            drop(history);
+            self.refresh_transcript(false);
+        }
         let composer = Rc::clone(&self.chat.composer);
         composer.put("", None);
         let first = message.clone();
@@ -1948,6 +2143,7 @@ impl Shell {
         let kept = atts.clone();
         self.finish(task, move |shell, (host, session, asked): (String, Session, ChatAsked)| {
             shell.pending.set(false);
+            *shell.agent_draft.borrow_mut() = None;
             shell.drafts.borrow_mut().forget("");
             let still_here = shell.view.borrow().selected_chat.is_none();
             let item = HostItem {

@@ -14,6 +14,47 @@ use crate::{
     state::{AppState, HostItem},
 };
 
+/// A Bot's (or any chat's) blank child draft (windowremote.agent_draft: P578, P582, P766, P775):
+/// host, folder, model, effort, mode and subscription are editable until the first message creates the session.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgentDraft {
+    pub parent: String,
+    pub parent_host: String,
+    pub host: String,
+    pub cwd: Option<String>,
+    pub group: Option<String>,
+    pub account: Option<String>,
+    pub bot_of: Option<Value>,
+}
+
+impl AgentDraft {
+    pub fn from_parent(parent: &Session, host: &str, host_id: Option<&str>) -> Self {
+        let bot_of = if let Some(Some(bot)) = &parent.bot {
+            Some(json!({
+                "id": parent.id,
+                "name": bot.name,
+                "host": host_id.unwrap_or(host),
+            }))
+        } else {
+            serde_json::to_value(parent)
+                .ok()
+                .and_then(|v| v.get("bot_of").filter(|b| b.is_object()).cloned())
+        };
+        let account = serde_json::to_value(parent)
+            .ok()
+            .and_then(|v| v["account"]["id"].as_str().map(str::to_owned));
+        Self {
+            parent: parent.id.clone(),
+            parent_host: host.to_owned(),
+            host: host.to_owned(),
+            cwd: parent.cwd.clone().flatten(),
+            group: parent.group.clone().flatten(),
+            account,
+            bot_of,
+        }
+    }
+}
+
 /// The model, effort, mode and fast mode a chat is started with (or a draft's, till it's started).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatOptions {
@@ -26,6 +67,11 @@ pub struct ChatOptions {
     pub effort_picked: bool,
     /// The mode picked in this window, likewise: else what its agent said (initialize: sync_mode).
     pub mode_picked: bool,
+    /// Optional Bot/parent child draft fields sent on start (P578, P582, P766, P775).
+    pub spawned_by: Option<String>,
+    pub bot_of: Option<Value>,
+    pub account: Option<String>,
+    pub group: Option<String>,
 }
 
 impl ChatOptions {
@@ -43,8 +89,7 @@ impl ChatOptions {
             effort: chat.effort.clone().flatten(),
             mode: chat.mode.clone().flatten(),
             fast: chat.fast.unwrap_or(false),
-            effort_picked: false,
-            mode_picked: false,
+            ..Self::default()
         }
     }
 
@@ -163,6 +208,18 @@ impl Client {
         }
         if options.fast {
             fields.insert("fast".into(), json!(true));
+        }
+        if let Some(parent) = &options.spawned_by {
+            fields.insert("spawned_by".into(), json!(parent));
+        }
+        if let Some(bot_of) = &options.bot_of {
+            fields.insert("bot_of".into(), bot_of.clone());
+        }
+        if let Some(account) = &options.account {
+            fields.insert("account".into(), json!(account));
+        }
+        if let Some(group) = &options.group {
+            fields.insert("group".into(), json!(group));
         }
         let reply: Started = self
             .call(&serde_json::from_value::<Start>(request)?)

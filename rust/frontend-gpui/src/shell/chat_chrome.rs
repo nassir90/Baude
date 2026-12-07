@@ -116,6 +116,8 @@ pub(super) struct Chrome {
     pub row_menu: Option<RowMenu>,
     /// A group's right-click menu in the Groups filter: the group, where.
     pub group_menu: Option<(String, Point<Pixels>)>,
+    /// A link's right-click menu in the transcript: (label, value to copy) items, where (P763).
+    pub link_menu: Option<(Vec<(String, String)>, Point<Pixels>)>,
     pub dialog: Option<Dialog>,
     notes: Watch,
     notified: HashMap<String, Option<u32>>,
@@ -137,8 +139,10 @@ impl Chrome {
                     let query = input.read(cx).value().to_string();
                     let texts = block_texts(this);
                     let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-                    this.chrome.find.search(&refs, &query, None);
+                    let first = this.first_visible_part();
+                    this.chrome.find.search(&refs, &query, first);
                     this.reveal_match();
+                    this.redraw_rows();
                     cx.notify();
                 }
                 InputEvent::PressEnter { secondary } => {
@@ -178,6 +182,7 @@ impl Chrome {
             picks: Picks::default(),
             row_menu: None,
             group_menu: None,
+            link_menu: None,
             dialog: None,
             notes: Watch::default(),
             notified: HashMap::new(),
@@ -323,8 +328,10 @@ impl Shell {
                 let texts = block_texts(self);
                 let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
                 self.chrome.find.open(None);
-                self.chrome.find.search(&refs, "the", None);
+                let first = self.first_visible_part();
+                self.chrome.find.search(&refs, "the", first);
                 self.reveal_match();
+                self.redraw_rows();
                 let input = self.chrome.find_input.clone();
                 let window = self.window;
                 let _ = window.update(cx, |_, window, cx| {
@@ -406,6 +413,7 @@ impl Shell {
                 && (zoom - self.chrome.zoom.zoom).abs() > 0.001
             {
                 self.chrome.zoom.set(zoom);
+                self.redraw_rows();
             }
         }
         // the host state note: the host a new chat goes to, when it isn't reached
@@ -613,10 +621,29 @@ impl Shell {
                     let body = happened.body(&title);
                     let logo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                         .join("../../schema/icons/apps/baude.svg");
-                    // (posted off the main thread: the session bus or the notification centre)
-                    let task = self
-                        .runtime
-                        .spawn_blocking(move || notify::post(&key, &title, &body, Some(&logo)));
+                    let bot = self.network.read(|app| {
+                        app.session(&item)
+                            .is_some_and(|c| c.bot.as_ref().is_some_and(Option::is_some))
+                    });
+                    let client = bot.then(|| self.network.client(&item.host)).flatten();
+                    let session = item.id.clone();
+                    // (posted off the main thread, with the Bot's picture beside it: P449)
+                    let task = self.runtime.spawn(async move {
+                        let mut icon = Some(logo);
+                        if let Some(client) = client
+                            && let Ok(Some(bytes)) = client.bot_picture(&session).await
+                            && let Some(png) = notify::bot_picture(&bytes, None)
+                        {
+                            let path = std::env::temp_dir().join(format!("baude-bot-{session}.png"));
+                            if std::fs::write(&path, png).is_ok() {
+                                icon = Some(path);
+                            }
+                        }
+                        let _ = tokio::task::spawn_blocking(move || {
+                            notify::post(&key, &title, &body, icon.as_deref())
+                        })
+                        .await;
+                    });
                     let key = notify::key(&item);
                     self.chrome.notified.insert(key, None);
                     drop(task);
@@ -855,6 +882,7 @@ impl Shell {
     fn zoom_changed(&mut self) {
         let _ = self.chrome.save(self.chrome.zoom.saved());
         self.chrome.zoom_said = Some(self.chrome.zoom.zoom);
+        self.redraw_rows();
         let title = shortcuts::zoom_toast(self.chrome.zoom.zoom);
         if let Some(id) = self.chrome.zoom_toast
             && let Some(toast) = self.chrome.toasts.iter_mut().find(|t| t.id == id)
@@ -872,23 +900,36 @@ impl Shell {
 
     // ---- find
 
+    /// First history item index currently visible at the top of the transcript scroller (B-127).
+    fn first_visible_part(&self) -> Option<usize> {
+        let top = self.list.logical_scroll_top().item_ix;
+        self.rows
+            .get(top)
+            .and_then(|r| r.items().first().copied())
+            .or_else(|| self.rows.last().and_then(|r| r.items().first().copied()))
+    }
+
     fn find_step(&mut self, by: isize, cx: &mut Context<Self>) {
         let texts = block_texts(self);
         let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
         self.chrome.find.step(&refs, by);
         self.reveal_match();
+        self.redraw_rows();
         cx.notify();
     }
 
     fn reveal_match(&mut self) {
-        if let Some(m) = self.chrome.find.current_match() {
-            self.list.scroll_to_reveal_item(m.part);
+        if let Some(m) = self.chrome.find.current_match()
+            && let Some(row) = self.rows.iter().position(|r| r.items().contains(&m.part))
+        {
+            self.list.scroll_to_reveal_item(row);
         }
     }
 
     fn close_find(&mut self) {
         self.chrome.find.close();
         self.chrome.find_open = false;
+        self.redraw_rows();
     }
 
     /// The block with the current match, for the transcript's mark.
@@ -1321,6 +1362,47 @@ impl Shell {
                     .into_any_element(),
             );
         }
+        if let Some((items, at)) = self.chrome.link_menu.clone() {
+            let mut menu = div()
+                .id("link-menu")
+                .flex()
+                .flex_col()
+                .min_w(px(170.))
+                .p_1()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .text_color(theme.popover_foreground)
+                .shadow_md()
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.chrome.link_menu = None;
+                    cx.notify();
+                }));
+            for (i, (label, copied)) in items.into_iter().enumerate() {
+                menu = menu.child(
+                    super::view::menu_button_pub(
+                        SharedString::from(format!("link-menu-{i}")),
+                        label,
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.chrome.link_menu = None;
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
+                        cx.notify();
+                    })),
+                );
+            }
+            out.push(
+                div()
+                    .absolute()
+                    .left(at.x)
+                    .top(at.y)
+                    .child(menu)
+                    .into_any_element(),
+            );
+        }
         if let Some((group, at)) = self.chrome.group_menu.clone() {
             let mut menu = div()
                 .id("group-menu")
@@ -1748,11 +1830,20 @@ impl Shell {
                 cx,
             ),
             Action::NewSession => {
-                let cwd = self
-                    .network
-                    .read(|app| app.session(&first).and_then(|c| c.cwd.clone().flatten()));
-                self.new_host = Some(first.host.clone());
-                self.start(cwd.or(self.cwd.clone()), String::new(), Vec::new(), cx);
+                let _ = self.window.update(cx, |_, window, cx| {
+                    let _ = (window, cx);
+                });
+                // (open blank child draft under the Bot or chat: P578, P582, P766, P775)
+                let parent = first;
+                let window_handle = self.window;
+                cx.spawn(async move |weak, cx| {
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.new_agent_chat(parent, window, cx);
+                        });
+                    });
+                })
+                .detach();
             }
             Action::Rotate | Action::Demote => {
                 self.rotate(first, action == Action::Demote, false, cx)

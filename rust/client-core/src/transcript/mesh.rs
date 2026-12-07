@@ -148,7 +148,8 @@ impl ToolCall {
             let model = self.input["model"]
                 .as_str()
                 .map(str::to_owned)
-                .or_else(|| listed.and_then(|l| l.model.clone()));
+                .or_else(|| listed.and_then(|l| l.model.clone()))
+                .map(|m| crate::models::display_name(&m, None));
             bits.extend(model);
             listed
                 .and_then(|l| l.title.clone())
@@ -304,7 +305,7 @@ mod tests {
         assert_eq!(c.mesh_toggle(), "Prompt");
         let head = c.mesh_head(None);
         assert_eq!(head.title, "Fix the loader");
-        assert_eq!(head.sub, "studio · claude-opus-5-5");
+        assert_eq!(head.sub, "studio · Opus 5.5");
         assert_eq!(head.mark, ToolState::Running);
         assert_eq!(
             head.tip.as_deref(),

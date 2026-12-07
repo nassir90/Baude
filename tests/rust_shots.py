@@ -213,7 +213,9 @@ def main():
         assert wire.wait_for_socket(wire.socket_path(), 30), "the sandboxed host didn't start"
         fixtures()
         COMPOSER.files(PROJ)
-        TRANSCRIPT.fixtures(PROJ, record, write_chat)
+        ask_ids = TRANSCRIPT.fixtures(PROJ, record, write_chat, sock=wire.socket_path())
+        for name, sid in ask_ids.items():
+            SCENES.append((name, sid, False, name))
         app = T.App()
         rows, failed = [], 0
         for theme in [None, *map(os.path.abspath, args.theme)]:

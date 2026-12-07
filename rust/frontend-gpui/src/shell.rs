@@ -227,6 +227,10 @@ struct Shell {
     failure: Option<String>,
     pending: bool,
     draft_options: ChatOptions,
+    /// Unsent child draft under a Bot or chat (P578, P582, P766, P775).
+    agent_draft: Option<client_core::chat::AgentDraft>,
+    /// Cached Bot picture bytes (host, session id) -> Some(bytes) or None when fetched & absent (P841).
+    bot_pictures: std::collections::HashMap<(String, String), Option<Vec<u8>>>,
     composer: composer::Composer,
     search: Entity<InputState>,
     model_search: Entity<InputState>,
@@ -359,6 +363,8 @@ impl Shell {
             failure: None,
             pending: false,
             draft_options: ChatOptions::default(),
+            agent_draft: None,
+            bot_pictures: std::collections::HashMap::new(),
             composer,
             search,
             model_search,
@@ -408,6 +414,9 @@ impl Shell {
     /// Reads what the window shows out of the network, attaches the open chat, and redraws.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let here = self.cwd.clone();
+        let draft_text = self.box_text(cx);
+        let draft_has_atts = !self.composer.state.atts.is_empty();
+        let draft_host = self.new_host.clone();
         let (frame, taken, before) = self.network.read(|state| {
             let local = state
                 .hosts
@@ -528,12 +537,52 @@ impl Shell {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0.0, |d| d.as_secs_f64());
+            let mut groups = client_core::groups::regroup(
+                desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &self.disk),
+                client_core::groups::GroupBy::from_settings(&settings),
+                now,
+            );
+            if self.view.selected_chat.is_none()
+                && (!draft_text.trim().is_empty() || draft_has_atts)
+            {
+                let host = draft_host.clone().or_else(|| local.clone()).unwrap_or_default();
+                let cwd = self
+                    .agent_draft
+                    .as_ref()
+                    .and_then(|d| d.cwd.clone())
+                    .or_else(|| self.cwd.clone())
+                    .unwrap_or_default();
+                let title = draft_text
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .map(|l| l.trim().to_owned())
+                    .unwrap_or_else(|| say("sidebar.new_session", &[]));
+                let home = state
+                    .hosts
+                    .remotes
+                    .get(&host)
+                    .and_then(|r| r.info.as_ref()?.home.as_deref());
+                let local_host = local.as_deref();
+                let host_label = state
+                    .hosts
+                    .remotes
+                    .get(&host)
+                    .map(|r| r.label().unwrap_or(&r.key));
+                desktop::insert_draft(
+                    &mut groups,
+                    &desktop::DraftRow {
+                        host,
+                        title,
+                        cwd,
+                        spawned_by: self.agent_draft.as_ref().map(|d| d.parent.clone()),
+                    },
+                    home,
+                    local_host,
+                    host_label,
+                );
+            }
             let frame = Frame {
-                groups: client_core::groups::regroup(
-                    desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &self.disk),
-                    client_core::groups::GroupBy::from_settings(&settings),
-                    now,
-                ),
+                groups,
                 hosts,
                 all_groups: client_core::groups::known_groups(&settings, chats),
                 local,
@@ -597,6 +646,7 @@ impl Shell {
         self.refresh_box(cx);
         self.refresh_composer(cx);
         self.chrome_refresh(cx);
+        self.prefetch_bot_pictures(cx);
         self.maybe_ready(cx);
         cx.notify();
     }
@@ -787,13 +837,14 @@ impl Shell {
             }
             None => false,
         };
-        let empty_ready = self.view.selected_chat.is_some()
-            && self.history.items.is_empty()
-            && self
-                .frame
-                .current
-                .as_ref()
-                .is_some_and(|chat| chat.draft == Some(true));
+        let empty_ready = (self.view.selected_chat.is_none()
+            || (self.view.selected_chat.is_some()
+                && self
+                    .frame
+                    .current
+                    .as_ref()
+                    .is_some_and(|chat| chat.draft == Some(true))))
+            && self.history.items.is_empty();
         let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
         if (shown || empty_ready) && !self.frame.groups.is_empty() && scene_in {
             self.ready_file = None;
@@ -896,10 +947,122 @@ impl Shell {
         cx.notify();
     }
 
+    /// Open a blank new-chat draft (not listed in sidebar until typed/attached: B-136).
+    pub(super) fn new_chat_draft(&mut self, host: Option<String>, cwd: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_draft(cx);
+        self.menu = None;
+        self.agent_draft = None;
+        if let Some(h) = host {
+            self.new_host = Some(h);
+        }
+        if let Some(c) = cwd {
+            self.cwd = Some(c);
+        }
+        self.view.selected_chat = None;
+        self.draft_options = ChatOptions::new_chat();
+        self.history = Rc::new(History::default());
+        self.rows = Rc::default();
+        self.drawn_rows.clear();
+        self.list.reset(0);
+        transcript::forget_selection();
+        self.history_key = None;
+        self.load_draft(cx);
+        self.refresh(cx);
+        self.focus_box(window, cx);
+    }
+
+    /// Open a blank child draft under a Bot or chat (P578, P582, P766, P775).
+    pub(super) fn new_agent_chat(&mut self, parent: HostItem, window: &mut Window, cx: &mut Context<Self>) {
+        let chat = self
+            .network
+            .read(|app| app.session(&parent).cloned())
+            .or_else(|| self.disk.iter().find(|c| c.id == parent.id).cloned());
+        let Some(chat) = chat else {
+            self.new_chat_draft(Some(parent.host), self.cwd.clone(), window, cx);
+            return;
+        };
+        let host_id = self.network.read(|app| {
+            app.hosts
+                .remotes
+                .get(&parent.host)
+                .and_then(|r| r.info.as_ref())
+                .map(|i| i.id.clone())
+        });
+        let draft = client_core::chat::AgentDraft::from_parent(&chat, &parent.host, host_id.as_deref());
+        self.save_draft(cx);
+        self.menu = None;
+        self.new_host = Some(parent.host.clone());
+        self.view.selected_chat = None;
+        let mut opts = ChatOptions::from_session(&chat);
+        opts.spawned_by = Some(draft.parent.clone());
+        opts.bot_of = draft.bot_of.clone();
+        opts.group = draft.group.clone();
+        opts.account = draft.account.clone();
+        self.draft_options = opts;
+        if let Some(cwd) = &draft.cwd {
+            self.cwd = Some(cwd.clone());
+        }
+        self.agent_draft = Some(draft);
+        self.history = Rc::new(History::default());
+        self.rows = Rc::default();
+        self.drawn_rows.clear();
+        self.list.reset(0);
+        transcript::forget_selection();
+        self.history_key = None;
+        self.load_draft(cx);
+        self.refresh(cx);
+        self.focus_box(window, cx);
+    }
+
+    /// Cached Bot picture RenderImage (read-only; fetched in prefetch_bot_pictures: P841).
+    pub(super) fn bot_avatar(&self, host: &str, session: &str) -> Option<Arc<gpui::RenderImage>> {
+        let bytes = self
+            .bot_pictures
+            .get(&(host.to_owned(), session.to_owned()))?
+            .as_ref()?;
+        transcript::still_image(&format!("bot:{host}:{session}"), bytes)
+    }
+
+    /// Start async bot_picture fetches for any listed Bot whose picture hasn't been requested yet (P841).
+    fn prefetch_bot_pictures(&mut self, cx: &mut Context<Self>) {
+        let bots: Vec<(String, String)> = self
+            .frame
+            .groups
+            .iter()
+            .filter(|g| g.bots)
+            .flat_map(|g| g.rows.iter().filter(|r| r.depth == 0))
+            .map(|r| (r.host.clone(), r.chat.id.clone()))
+            .collect();
+        for (host, session) in bots {
+            let key = (host.clone(), session.clone());
+            if self.bot_pictures.contains_key(&key) {
+                continue;
+            }
+            self.bot_pictures.insert(key, None);
+            let Some(client) = self.network.client(&host) else {
+                continue;
+            };
+            let (h, s) = (host, session);
+            let req = s.clone();
+            let task = self.runtime.spawn(async move { client.bot_picture(&req).await });
+            cx.spawn(async move |weak, cx| {
+                let Ok(Ok(Some(bytes))) = task.await else {
+                    return;
+                };
+                let _ = weak.update(cx, |this, cx| {
+                    this.bot_pictures.insert((h, s), Some(bytes));
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
     fn open_chat(&mut self, chat: HostItem, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         if self.view.selected_chat.as_ref() != Some(&chat) {
             self.save_draft(cx);
+            self.agent_draft = None;
             self.chrome.watch.open(Some(chat.clone()));
             self.chrome.tabs.chat_swapped();
             self.view.open_chat(chat);
@@ -911,7 +1074,9 @@ impl Shell {
             self.list.reset(0);
             self.load_draft(cx);
             self.refresh(cx);
-            self.focus_box(window, cx);
+            if !self.open_read_only() {
+                self.focus_box(window, cx);
+            }
         }
         cx.notify();
     }

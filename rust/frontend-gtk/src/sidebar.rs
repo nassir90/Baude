@@ -212,7 +212,12 @@ impl Sidebar {
                     .map(|item| item.as_ref().clone())
             };
             if let Some(item) = item {
-                shell.open(item);
+                if item.id == desktop::DRAFT_ID {
+                    shell.show_main("chat");
+                    shell.chat.input.grab_focus();
+                } else {
+                    shell.open(item);
+                }
             }
         });
     }
@@ -415,13 +420,56 @@ impl Sidebar {
         let view = shell.view.borrow();
         let folded = self.folded.borrow().clone();
         let searching = !view.sidebar_query.trim().is_empty();
+        let disk = shell.disk.borrow();
+        let draft_row = if shell.has_new_draft() {
+            let host = shell
+                .sidebar
+                .new_host()
+                .or_else(|| shell.here())
+                .unwrap_or_default();
+            let draft = shell.agent_draft.borrow().clone();
+            let cwd = draft
+                .as_ref()
+                .and_then(|d| d.cwd.clone())
+                .unwrap_or_else(|| shell.cwd.borrow().to_string_lossy().into_owned());
+            let title = shell
+                .draft()
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .map(|l| l.trim().to_owned())
+                .unwrap_or_else(|| say("sidebar.new_session", &[]));
+            Some(desktop::DraftRow {
+                host,
+                title,
+                cwd,
+                spawned_by: draft.map(|d| d.parent),
+            })
+        } else {
+            None
+        };
+        let mention_lit = shell.mention_lit.borrow().clone();
         let rows: Vec<Built> = shell.network.read(|app| {
-            let mut built = Vec::new();
-            for group in client_core::groups::regroup(
-                desktop::sidebar_groups(app, &view, here.as_ref(), &[]),
+            let mut groups = client_core::groups::regroup(
+                desktop::sidebar_groups(app, &view, here.as_ref(), &disk),
                 by,
                 now,
-            ) {
+            );
+            if let Some(draft) = draft_row.as_ref() {
+                let home = app
+                    .hosts
+                    .remotes
+                    .get(&draft.host)
+                    .and_then(|r| r.info.as_ref()?.home.as_deref());
+                let local_host = app.hosts.here_alive().map(|r| r.key.as_str());
+                let host_label = app
+                    .hosts
+                    .remotes
+                    .get(&draft.host)
+                    .map(|r| r.label().unwrap_or(&r.key));
+                desktop::insert_draft(&mut groups, draft, home, local_host, host_label);
+            }
+            let mut built = Vec::new();
+            for group in groups {
                 let shut = folded.contains(&group.key) && !searching;
                 if !group.bots {
                     built.push(Built::Header {
@@ -437,10 +485,20 @@ impl Sidebar {
                     continue;
                 }
                 for row in group.rows {
+                    let item = row.item();
+                    let is_bot = group.bots && row.depth == 0;
+                    let has_pic = is_bot
+                        && shell
+                            .bot_pictures
+                            .borrow()
+                            .get(&(item.host.clone(), item.id.clone()))
+                            .is_some_and(Option::is_some);
                     built.push(Built::Chat {
-                        item: row.item(),
+                        lit: mention_lit.as_ref() == Some(&item),
+                        item,
                         title: desktop::chat_title(&row.chat),
-                        bot: group.bots && row.depth == 0,
+                        bot: is_bot,
+                        has_pic,
                         depth: row.depth,
                         dot: row.dot,
                         dead: row.dead,
@@ -450,6 +508,7 @@ impl Sidebar {
             }
             built
         });
+        drop(disk);
         let selected = view.selected_chat.clone();
         drop(view);
         if !shell_changed(shell, "sidebar", (&rows, &selected)) {
@@ -527,20 +586,28 @@ impl Sidebar {
                     item,
                     title,
                     bot,
+                    has_pic: _,
+                    lit,
                     depth,
                     dot,
                     dead,
                     tooltip,
                 } => {
                     let row = if bot {
-                        bot_row(&title, dot)
+                        let pic = shell.bot_picture_texture(&item.host, &item.id);
+                        bot_row(&title, dot, pic.as_ref())
                     } else {
                         chat_row(&title, depth, dot, dead)
                     };
+                    if lit {
+                        row.add_css_class("ref-lit");
+                    }
                     if !tooltip.is_empty() {
                         row.set_tooltip_text(Some(&format!("{title}\n{tooltip}")));
                     }
-                    if selected.as_ref() == Some(&item) {
+                    if selected.as_ref() == Some(&item)
+                        || (selected.is_none() && item.id == desktop::DRAFT_ID)
+                    {
                         current = Some(row.clone());
                     }
                     unsafe { row.set_data("item", item) };
@@ -586,6 +653,8 @@ enum Built {
         item: HostItem,
         title: String,
         bot: bool,
+        has_pic: bool,
+        lit: bool,
         depth: usize,
         dot: Dot,
         dead: bool,
@@ -715,7 +784,7 @@ fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool) -> gtk::ListBoxRow 
 }
 
 /// A Bot: twice a chat's height, its picture (its initials till it has one) and its name (SessionSidebar.bot_row).
-fn bot_row(name: &str, dot: Dot) -> gtk::ListBoxRow {
+fn bot_row(name: &str, dot: Dot, picture: Option<&gtk::gdk::Texture>) -> gtk::ListBoxRow {
     let line = gtk::Box::builder()
         .spacing(px("gap.avatar-gap"))
         .margin_start(px("rows.bot-start"))
@@ -727,6 +796,9 @@ fn bot_row(name: &str, dot: Dot) -> gtk::ListBoxRow {
         .show_initials(true)
         .valign(gtk::Align::Center)
         .build();
+    if let Some(tex) = picture {
+        avatar.set_custom_image(Some(tex));
+    }
     let frame = gtk::Overlay::builder()
         .child(&avatar)
         .css_classes(["picture-frame"])

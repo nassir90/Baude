@@ -337,12 +337,7 @@ fn act_on(shell: &Rc<Shell>, action: Action, items: Vec<HostItem>) {
     match action {
         Action::Rename => rename(shell, &first),
         Action::NewSession => {
-            let cwd = shell
-                .network
-                .read(|app| app.session(&first).and_then(|c| c.cwd.clone().flatten()))
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| shell.cwd.borrow().clone());
-            shell.new_chat_on(&first.host, cwd);
+            shell.new_agent_chat(&first);
         }
         Action::BotSettings | Action::Access => {
             // (Bot Settings and Access are their own pages: the chat opened, where they're reached from)

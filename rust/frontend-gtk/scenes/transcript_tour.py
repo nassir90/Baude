@@ -107,6 +107,15 @@ LONG_TABLE = """| Step | What it checks | Status |
 
 > A broken file is set aside as `settings.json.broken`, never deleted."""
 
+WIDE_TABLE = """## Build matrix
+
+| Target | Architecture | Compiler | Cache key | Binary size | Artifact path | Status |
+|---|---|---|---|---|---|---|
+| macOS Apple Silicon | aarch64-apple-darwin | rustc 1.99.0 | darwin-arm64-v14-release | 24.8 MB | dist/baude-macos-arm64.tar.gz | ready |
+| Linux Desktop GTK4 | x86_64-unknown-linux-gnu | rustc 1.99.0 | linux-x64-gtk4-v14-release | 19.2 MB | dist/baude-linux-x64-gtk.tar.gz | ready |
+| Linux Desktop GPUI | x86_64-unknown-linux-gnu | rustc 1.99.0 | linux-x64-gpui-v14-release | 28.4 MB | dist/baude-linux-x64-gpui.tar.gz | ready |
+| Windows Desktop | x86_64-pc-windows-msvc | rustc 1.99.0 | win-x64-gpui-v14-release | 26.1 MB | dist/baude-win-x64.zip | pending |"""
+
 script = {
     "cards": [
         assistant({"type": "thinking", "thinking": "**Reading the loader**\n\nThe settings loader is in "
@@ -162,7 +171,30 @@ script = {
             'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'},
             mid="m9")},
     ],
+    # Extra transcript items (wide table, artifact, user code block, subagent, skill, system/resumed/stopped,
+    # failed message_chat, non-Bot sender): covers B-25, B-119, B-129, B-130, P97-2, P126-1, P132-1, P178-1,
+    # P241-1, P248-1, P273-1, P438-1, P552-1, P602-1, P862-1, P872-1, P879-1.
+    "extra": [
+        {"_record": {"type": "user", "message": {"role": "user", "content":
+            "Check this snippet before we publish:\n```python\nfor row in matrix:\n    assert row['status'] == 'ready'\n```"}}},
+        {"_record": {"type": "system", "subtype": "informational", "content": "Resumed session from previous host", "level": "info"}},
+        call("te1", "Agent", {"description": "Audit release artifacts", "subagent_type": "Explore",
+                              "prompt": "Check every release artifact checksum against the manifest."}),
+        result("te1", "All three desktop checksums match the signed manifest."),
+        call("te2", "Skill", {"skill": "release-notes"}),
+        result("te2", ""),
+        call("te3", "Bash", {"command": "cargo test --workspace", "description": "Run workspace tests"}),
+        result("te3", "[Request interrupted by user for tool use]", error=True),
+        {"_extra": {"isApiErrorMessage": True}, **assistant({"type": "text", "text": "Request was aborted."}, mid="me_stop")},
+        call("te4", "mcp__mesh__message_chat", {"session": "00000000-0000-4000-8000-0000000000c3",
+                                                "text": "Are the Windows builds uploaded?"}),
+        result("te4", json.dumps({"error": "Host not reachable"}), error=True),
+        {"_record": {"type": "frame-link", "frameUrl": "https://claude.ai/artifacts/settings-matrix-01",
+                     "title": "Settings Release Matrix"}},
+        text(WIDE_TABLE + "\n\nPublished summary at https://claude.ai/artifacts/settings-matrix-01.", mid="me_wide"),
+    ],
 }
 script["more"][-1]["message"]["model"] = "<synthetic>"
+script["extra"][8]["message"]["model"] = "<synthetic>"
 with open(out, "w") as f:
     json.dump(script, f)

@@ -182,6 +182,19 @@ impl Render for Shell {
         self.show_scene(metrics, window);
         // (the boxes the chat's asks' cards need, made here: they need the window)
         self.prepare_asks(window, cx);
+        // (queued turns live at the tail of the scrolled conversation list, right under the last message: P288)
+        let want_rows = self.rows.len() + self.composer.state.queue.turns.len();
+        let have_rows = self.list.item_count();
+        if have_rows != want_rows {
+            let base = self.rows.len().min(have_rows);
+            self.list.splice(base..have_rows, want_rows.saturating_sub(base));
+            if want_rows > have_rows {
+                self.list.scroll_to(gpui::ListOffset {
+                    item_ix: want_rows,
+                    offset_in_item: px(0.),
+                });
+            }
+        }
         let body = self.chat(&skin, metrics, window, cx);
         let body = self.chrome_chat(body, cx);
         let panel = self
@@ -718,9 +731,9 @@ impl Shell {
                             say("sidebar.new_session", &[]),
                         )
                         .flex_1()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             let cwd = this.cwd.clone();
-                            this.start(cwd, String::new(), Vec::new(), cx)
+                            this.new_chat_draft(None, cwd, window, cx)
                         })),
                     )
                     .child(hang(
@@ -778,6 +791,15 @@ impl Shell {
             .pb(px(12.))
             .gap(px(if dressed { 8. } else { 0. }));
         let folder_ink = skin.header_ink().filter(|_| dressed);
+        let mention_lit: Option<client_core::state::HostItem> =
+            self.composer.list.as_ref().and_then(|(c, picked)| {
+                let i = (*picked)?;
+                let (host, id) = c.rows.get(i)?.chat.as_ref()?;
+                Some(client_core::state::HostItem {
+                    host: host.clone(),
+                    id: id.clone(),
+                })
+            });
         for group in &self.frame.groups {
             let folded = self.view.folded_groups.contains(&group.key);
             let key = group.key.clone();
@@ -827,7 +849,9 @@ impl Shell {
             }
             for chat_row in &group.rows {
                 let chat = &chat_row.item();
-                let active = self.view.selected_chat.as_ref() == Some(chat);
+                let is_draft = chat.id == desktop::DRAFT_ID;
+                let active = self.view.selected_chat.as_ref() == Some(chat)
+                    || (self.view.selected_chat.is_none() && is_draft);
                 let title = desktop::chat_title(&chat_row.chat);
                 let dot = match chat_row.dot {
                     Dot::Working => Some(dim),
@@ -836,26 +860,60 @@ impl Shell {
                 };
                 let indent = px(14. * chat_row.depth as f32);
                 let item = chat.clone();
+                let is_bot = group.bots && chat_row.depth == 0;
+                let bot_pic = is_bot.then(|| self.bot_avatar(&chat.host, &chat.id)).flatten();
+                let avatar: Option<AnyElement> = is_bot.then(|| {
+                    if let Some(pic) = bot_pic {
+                        gpui::img(gpui::ImageSource::Render(pic))
+                            .size(px(24.))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .into_any_element()
+                    } else {
+                        let initial = title.chars().next().unwrap_or('B').to_uppercase().to_string();
+                        div()
+                            .size(px(24.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(theme.primary.opacity(0.22))
+                            .text_color(theme.foreground)
+                            .text_size(px(metrics.caption))
+                            .font_weight(FontWeight::BOLD)
+                            .flex_shrink_0()
+                            .child(initial)
+                            .into_any_element()
+                    }
+                });
                 let content = row()
                     .id(SharedString::from(format!("{}:{}", chat.host, chat.id)))
                     .gap(px(8.))
                     .pl(indent)
+                    .children(avatar)
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .children(dot.map(|color| div().size(px(8.)).rounded_full().bg(color)))
                     .cursor_pointer()
                     .on_mouse_down(gpui::MouseButton::Right, {
                         let item = item.clone();
                         cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                            this.open_row_menu(item.clone(), event.position, cx)
+                            if item.id != desktop::DRAFT_ID {
+                                this.open_row_menu(item.clone(), event.position, cx)
+                            }
                         })
                     })
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        if !this.row_clicked(&item, event) {
+                        if item.id == desktop::DRAFT_ID {
+                            this.focus_box(window, cx);
+                        } else if !this.row_clicked(&item, event) {
                             this.open_chat(item.clone(), window, cx)
                         }
                         cx.notify();
                     }));
-                let (lit, cut) = self.row_lit(chat);
+                let (mut lit, cut) = self.row_lit(chat);
+                if mention_lit.as_ref() == Some(chat) {
+                    lit = true;
+                }
                 let content = content.when(cut, |el| el.opacity(0.55));
                 rows = rows.child(if dressed {
                     let kind = look.card_for(&chat.id, 0, group.bots);
@@ -875,7 +933,7 @@ impl Shell {
                     let row = div()
                         .mx(px(10.))
                         .px(px(4.))
-                        .h(px(29.))
+                        .h(px(if is_bot { 40. } else { 29. }))
                         .flex()
                         .items_center()
                         .rounded(px(6.));
@@ -1058,32 +1116,48 @@ impl Shell {
         );
         let history = Rc::clone(&self.history);
         let rows = Rc::clone(&self.rows);
+        let queued: Rc<Vec<_>> = Rc::new(self.composer.state.queue.turns.clone());
         let accent = theme.ring;
-        let ctx = self.transcript_ctx(f32::from(window.viewport_size().height) - metrics.bar - 120., cx);
+        let mut ctx = self.transcript_ctx(f32::from(window.viewport_size().height) - metrics.bar - 120., cx);
+        ctx.chat_max = metrics.chat_max;
         let queue_ctx = ctx.clone();
+        let queue_theme = theme.clone();
+        let queue_shell = cx.entity().downgrade();
         let transcript = list(self.list.clone(), move |index, _window, _cx| {
             let ctx = super::transcript::Ctx {
                 row: index,
                 ..ctx.clone()
             };
-            let Some(row) = rows.get(index) else {
-                return div().into_any_element();
-            };
-            let marked = found.is_some_and(|f| row.items().contains(&f));
-            div()
-                .w_full()
-                .flex()
-                .justify_center()
-                .when(marked, |d| d.border_l_2().border_color(accent))
-                .px(px(metrics.chat_h))
-                .py(px(metrics.message / 2.))
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(metrics.chat_max))
-                        .child(super::transcript::row(&history, row, &ctx)),
+            if let Some(row) = rows.get(index) {
+                let marked = found.is_some_and(|f| row.items().contains(&f));
+                return div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .when(marked, |d| d.border_l_2().border_color(accent))
+                    .px(px(metrics.chat_h))
+                    .py(px(metrics.message / 2.))
+                    .text_size(px(ctx.look.body))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(metrics.chat_max))
+                            .child(super::transcript::row(&history, row, &ctx)),
+                    )
+                    .into_any_element();
+            }
+            if let Some(turn) = queued.get(index - rows.len()) {
+                return Self::queue_row(
+                    index - rows.len(),
+                    turn,
+                    &ctx,
+                    metrics,
+                    &queue_theme,
+                    queue_shell.clone(),
                 )
-                .into_any_element()
+                .into_any_element();
+            }
+            div().into_any_element()
         })
         .flex_1()
         .min_h_0()
@@ -1117,8 +1191,7 @@ impl Shell {
             .map_or(0, |d| d.as_millis() / client_core::model_menus::DOTS_MS as u128)
             % 3) as u8;
         let status = self.status_bar(metrics, step, cx);
-        let queue = self.queue_rows(&queue_ctx, metrics, cx);
-        let empty = self.history.items.is_empty();
+        let empty = self.history.items.is_empty() && self.composer.state.queue.turns.is_empty();
         inside = inside
             .child(if empty {
                 let greeting = skin.look.greets.then(|| {
@@ -1162,7 +1235,6 @@ impl Shell {
             })
             // (an open summary's heading pinned over the chat while it's read: at the inside's top, the chat's)
             .children(if empty { None } else { self.summary_pin(cx) })
-            .children(queue)
             .child(
                 column()
                     .flex_shrink_0()
@@ -1472,6 +1544,12 @@ impl Shell {
             // (every chat's messages can be reverted, but not one only read here: windowdrafts.can_revert)
             can_revert: chat.is_some(),
             row: 0,
+            find_query: (self.chrome.find_open && !self.chrome.find.query.is_empty())
+                .then(|| self.chrome.find.query.clone()),
+            find_current_row: self.found_part().and_then(|part| {
+                self.rows.iter().position(|r| r.items().contains(&part))
+            }),
+            chat_max: 860.,
         }
     }
 }

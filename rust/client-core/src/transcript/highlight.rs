@@ -27,6 +27,7 @@ pub enum Tok {
     Number,
     Function,
     Class,
+    Exception,
     Builtin,
     Decorator,
     Variable,
@@ -70,6 +71,7 @@ impl Tok {
                 Escape => l(0x79c0ff, false, false),
                 Function | Decorator => l(0xd2a8ff, true, false),
                 Class => l(0xf0883e, true, false),
+                Exception => l(0xf0883e, true, false),
                 Builtin => l(0xe6edf3, false, false),
                 Variable | Attribute => l(0x79c0ff, false, false),
                 Tag => l(0x7ee787, false, false),
@@ -95,6 +97,7 @@ impl Tok {
                 Escape => l(0xaa5d1f, true, false),
                 Function => l(0x0000ff, false, false),
                 Class => l(0x0000ff, true, false),
+                Exception => l(0xcb3f38, true, false),
                 Builtin => l(0x008000, false, false),
                 Decorator => l(0xaa22ff, false, false),
                 Variable => l(0x19177c, false, false),
@@ -160,6 +163,8 @@ fn tok_of(scope: Scope) -> Option<Tok> {
         || starts("support.function") && !starts("support.function.builtin")
     {
         Tok::Function
+    } else if starts("support.type.exception") || starts("entity.name.exception") {
+        Tok::Exception
     } else if starts("support.function.builtin")
         || starts("support.type")
         || starts("support.class.builtin")

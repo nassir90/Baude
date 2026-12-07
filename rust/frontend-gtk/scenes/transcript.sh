@@ -44,6 +44,8 @@ transcript_scenes() {
             shot transcript-open "$theme" "$mode" --session "$(tid tourcards)" --scroll 0 --expand
             shot transcript-more "$theme" "$mode" --session "$(tid tourmore)" --scroll 0
             shot transcript-more-end "$theme" "$mode" --session "$(tid tourmore)"
+            shot transcript-extra "$theme" "$mode" --session "$(tid tourextra)" --scroll 0 --expand
+            shot transcript-extra-end "$theme" "$mode" --session "$(tid tourextra)"
             shot transcript-ask "$theme" "$mode" --session "$(tid askperm)"
             shot transcript-question "$theme" "$mode" --session "$(tid askq)"
             shot transcript-askuser "$theme" "$mode" --session "$(tid askuser)"

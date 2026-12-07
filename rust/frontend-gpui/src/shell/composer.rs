@@ -155,10 +155,18 @@ impl Shell {
                 );
                 self.run_box(dos, cx);
                 self.complete(cx);
+                if self.view.selected_chat.is_none() {
+                    self.refresh(cx);
+                }
             }
             EditorEvent::Moved => self.complete(cx),
             EditorEvent::PastedImage(bytes, _) => match Attachment::pasted(bytes) {
-                Ok(att) => self.composer.state.atts.push(att),
+                Ok(att) => {
+                    self.composer.state.atts.push(att);
+                    if self.view.selected_chat.is_none() {
+                        self.refresh(cx);
+                    }
+                }
                 Err(error) => self.failure = Some(error),
             },
         }
@@ -552,10 +560,39 @@ impl Shell {
             .read(|app| app.hosts.remotes.get(&host).is_some_and(|r| r.mine()));
         self.pending = true;
         self.failure = None;
+        let draft = self.agent_draft.clone();
+        let cwd = draft
+            .as_ref()
+            .and_then(|d| d.cwd.clone())
+            .or(cwd);
         if let Some(cwd) = &cwd {
             self.cwd = Some(cwd.clone());
         }
-        let options = self.draft_options.clone();
+        let mut options = self.draft_options.clone();
+        if let Some(d) = &draft {
+            options.spawned_by = Some(d.parent.clone());
+            options.bot_of = d.bot_of.clone();
+            options.group = d.group.clone();
+        }
+        // (keep first message visible in transcript while new session opens: P582)
+        if !message.trim().is_empty() && self.view.selected_chat.is_none() {
+            let mut h = client_core::transcript::History::default();
+            h.items.push(client_core::transcript::Item::User(
+                client_core::transcript::Turn {
+                    text: message.clone(),
+                    attachments: Vec::new(),
+                    uuid: None,
+                    sender: None,
+                    outgoing: false,
+                    not_sent: None,
+                },
+            ));
+            self.history = std::rc::Rc::new(h);
+            self.rows = std::rc::Rc::new(self.history.rows());
+            self.drawn_rows.clear();
+            self.list.reset(self.rows.len());
+            cx.notify();
+        }
         let task = self.runtime.spawn(async move {
             let session = client
                 .start_chat(cwd.as_deref(), &options, &message, Some(true), mine)
@@ -568,6 +605,7 @@ impl Shell {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
                 this.pending = false;
+                this.agent_draft = None;
                 match result {
                     Ok(Ok((session, asked))) => {
                         this.composer.drafts.forget("");

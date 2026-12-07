@@ -187,6 +187,8 @@ impl Glossary {
                     tip: it.tip.clone(),
                     faint: it.faint,
                     words: words.clone(),
+                    chat: it.chat.clone(),
+                    bot: it.bot,
                 }
             })
             .collect()

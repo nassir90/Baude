@@ -525,9 +525,11 @@ fn markdown_table(rows: &[Vec<Vec<Span>>], ctx: &Ctx) -> gtk::ScrolledWindow {
             })
         })
         .collect();
+    let mut cells_meta: Vec<(gtk::Label, usize, usize, bool)> = Vec::new();
     for (r, cells) in rows.iter().enumerate() {
         for c in 0..width {
             let cell = cells.get(c).cloned().unwrap_or_default();
+            let plain_len = markdown::plain(&cell).chars().count();
             let w = spans_label(
                 &cell,
                 ctx,
@@ -536,27 +538,105 @@ fn markdown_table(rows: &[Vec<Vec<Span>>], ctx: &Ctx) -> gtk::ScrolledWindow {
             if let Some(label) = w.downcast_ref::<gtk::Label>() {
                 label.set_wrap(long[c]);
                 if long[c] {
-                    label.set_width_chars(40);
-                    label.set_max_width_chars(60);
-                    label.set_hexpand(true);
+                    let init = plain_len.min(40) as i32;
+                    label.set_width_chars(init);
+                    label.set_max_width_chars(init);
                 } else {
                     label.set_wrap(false);
                 }
                 label.set_yalign(0.0);
+                cells_meta.push((label.clone(), plain_len, c, long[c]));
             }
             w.set_valign(gtk::Align::Fill);
             w.add_css_class(if r == 0 { "md-head" } else { "md-cell" });
             grid.attach(&w, c as i32, r as i32, 1, 1);
         }
     }
-    gtk::ScrolledWindow::builder()
+    let scroll = gtk::ScrolledWindow::builder()
         .child(&grid)
         .hscrollbar_policy(gtk::PolicyType::Automatic)
         .vscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
         .propagate_natural_width(true)
         .css_classes(["md-table-scroll"])
-        .build()
+        .build();
+    // (TableScroll.fit: long columns share the chat's remaining width, refitted when resized)
+    let long_cols: usize = long.iter().filter(|&&b| b).count();
+    if long_cols > 0 && !cells_meta.is_empty() {
+        let fitted = Rc::new(Cell::new(-1i32));
+        let last_chars = Rc::new(Cell::new(40i32));
+        let cells_meta = Rc::new(cells_meta);
+        let fit = {
+            let scroll = scroll.clone();
+            let fitted = Rc::clone(&fitted);
+            let last_chars = Rc::clone(&last_chars);
+            let cells_meta = Rc::clone(&cells_meta);
+            move || {
+                let avail = scroll
+                    .parent()
+                    .map_or_else(|| scroll.width(), |p| p.width())
+                    - scroll.margin_start()
+                    - scroll.margin_end();
+                if avail <= 0 || avail == fitted.get() {
+                    return;
+                }
+                fitted.set(avail);
+                let mut short: std::collections::BTreeMap<usize, i32> = std::collections::BTreeMap::new();
+                for (lbl, _, col, is_long) in cells_meta.iter() {
+                    if !*is_long {
+                        let nat = lbl.measure(gtk::Orientation::Horizontal, -1).1;
+                        let e = short.entry(*col).or_insert(0);
+                        *e = (*e).max(nat);
+                    }
+                }
+                let metrics = cells_meta[0].0.pango_context().metrics(None, None);
+                let char_px = (metrics
+                    .approximate_char_width()
+                    .max(metrics.approximate_digit_width()) as f64
+                    / pango::SCALE as f64)
+                    .max(1.0);
+                let short_sum: i32 = short.values().sum();
+                let share = (avail - 4 - short_sum) as f64 / long_cols as f64 - 26.0;
+                let chars = ((share / char_px) as i32).max(40);
+                if chars != last_chars.get() {
+                    last_chars.set(chars);
+                    for (lbl, plain_len, _, is_long) in cells_meta.iter() {
+                        if *is_long {
+                            let n = chars.min(*plain_len as i32).max(1);
+                            lbl.set_width_chars(n);
+                            lbl.set_max_width_chars(n);
+                        }
+                    }
+                }
+            }
+        };
+        let fit = Rc::new(fit);
+        scroll.connect_map({
+            let fit = Rc::clone(&fit);
+            move |_| {
+                let fit = Rc::clone(&fit);
+                glib::idle_add_local_once(move || fit());
+            }
+        });
+        scroll.connect_notify_local(Some("width-request"), {
+            let fit = Rc::clone(&fit);
+            move |_, _| fit()
+        });
+        scroll.add_tick_callback({
+            let fit = Rc::clone(&fit);
+            let last_w = Cell::new(-1i32);
+            move |s, _| {
+                let w = s.parent().map_or_else(|| s.width(), |p| p.width());
+                if w > 0 && w != last_w.get() {
+                    last_w.set(w);
+                    let fit = Rc::clone(&fit);
+                    glib::idle_add_local_once(move || fit());
+                }
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+    scroll
 }
 
 /// An image a reply embeds alone on its line (MarkdownView.render_image): its path as the link that opens it, the
@@ -659,8 +739,31 @@ fn picture_widget(
     frame.upcast()
 }
 
+/// A still decoded once, shared and scaled to at most STILL_MAX (#742, #947).
+pub fn still_texture(key: &str, data: &[u8]) -> Option<gdk::Texture> {
+    use std::sync::OnceLock;
+    static STILLS: OnceLock<client_core::chat_chrome::Stills> = OnceLock::new();
+    let still = STILLS.get_or_init(Default::default).get(key, || Some(data.to_vec()))?;
+    let bytes = glib::Bytes::from(&still.rgba[..]);
+    Some(
+        gdk::MemoryTexture::new(
+            still.width as i32,
+            still.height as i32,
+            gdk::MemoryFormat::R8g8b8a8,
+            &bytes,
+            (still.width * 4) as usize,
+        )
+        .upcast(),
+    )
+}
+
 fn texture_of(picture: &Picture) -> Option<gdk::Texture> {
-    gdk::Texture::from_bytes(&glib::Bytes::from(&picture.data[..])).ok()
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    picture.data.hash(&mut h);
+    let key = format!("pic:{:x}", h.finish());
+    still_texture(&key, &picture.data)
+        .or_else(|| gdk::Texture::from_bytes(&glib::Bytes::from(&picture.data[..])).ok())
 }
 
 // ------------------------------------------------------------------------------------------------ code
@@ -776,6 +879,7 @@ pub fn code_block(
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .hscrollbar_policy(gtk::PolicyType::Automatic)
         .propagate_natural_height(true)
+        .propagate_natural_width(true)
         .max_content_height(CODE_MAX.load(Ordering::Relaxed))
         .css_classes(["code-scroll"])
         .build();
@@ -1922,6 +2026,8 @@ fn sender_bubble_with(
     } else {
         gtk::Align::End
     };
+    b.set_halign(side);
+    b.set_hexpand(false);
     let head = gtk::Box::builder().spacing(6).halign(side).build();
     if let Some((markup, face, open)) = who {
         if let Some(name) = face {

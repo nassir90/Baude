@@ -190,6 +190,10 @@ pub struct ListRow {
     pub faint: bool,
     /// The words typed, lit where they're found.
     pub words: Vec<String>,
+    /// The chat this row refers to (host, session id), when it's a chat or Bot (P841).
+    pub chat: Option<(String, String)>,
+    /// Whether this row is a Bot (its picture shown in place of its icon: P841).
+    pub bot: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,6 +259,8 @@ impl BoxState {
                     tip: None,
                     faint: false,
                     words: vec![q.clone()],
+                    chat: None,
+                    bot: false,
                 })
                 .collect();
             self.slash_word = Some((start, q));
@@ -297,6 +303,8 @@ impl BoxState {
                         tip: item.tip.clone(),
                         faint: item.faint,
                         words: q.split_whitespace().map(str::to_owned).collect(),
+                        chat: item.chat.clone(),
+                        bot: item.bot,
                     })
                     .collect();
                 // (an @ and words that name nothing: just words, no list)

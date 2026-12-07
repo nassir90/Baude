@@ -26,6 +26,18 @@ pub struct PickList {
     dots: gtk::Label,
     rows: Rc<RefCell<Vec<Row>>>,
     on_pick: Rc<RefCell<Option<Box<dyn Fn()>>>>,
+    on_highlight: Rc<RefCell<Option<Box<dyn Fn(Option<(String, String)>)>>>>,
+}
+
+type BotPicLookup = Rc<dyn Fn(&str, &str) -> Option<gdk::Texture>>;
+
+thread_local! {
+    static BOT_PIC_LOOKUP: RefCell<Option<BotPicLookup>> = const { RefCell::new(None) };
+}
+
+/// Register the window's Bot picture lookup so @ list rows show Bot pictures (P841).
+pub fn set_bot_picture_lookup(lookup: impl Fn(&str, &str) -> Option<gdk::Texture> + 'static) {
+    BOT_PIC_LOOKUP.with(|slot| *slot.borrow_mut() = Some(Rc::new(lookup)));
 }
 
 impl PickList {
@@ -141,10 +153,30 @@ impl PickList {
             }
         });
         pop.add_controller(moves);
-        let (target, at) = (list.clone(), rest);
+        let on_highlight: Rc<RefCell<Option<Box<dyn Fn(Option<(String, String)>)>>>> = Rc::default();
+        {
+            let hl = Rc::clone(&on_highlight);
+            let rows_hl = Rc::clone(&rows);
+            let pop_hl = pop.clone();
+            selection.connect_selected_notify(move |sel| {
+                if !pop_hl.is_visible() {
+                    return;
+                }
+                let chat = (sel.selected() != gtk::INVALID_LIST_POSITION)
+                    .then(|| rows_hl.borrow().get(sel.selected() as usize).and_then(|r| r.chat.clone()))
+                    .flatten();
+                if let Some(cb) = hl.borrow().as_ref() {
+                    cb(chat);
+                }
+            });
+        }
+        let (target, at, hl_close) = (list.clone(), rest, Rc::clone(&on_highlight));
         pop.connect_closed(move |_| {
             target.set_can_target(false);
             at.borrow_mut().take();
+            if let Some(cb) = hl_close.borrow().as_ref() {
+                cb(None);
+            }
         });
         // (the dots step while more are coming)
         let stepping = dots.downgrade();
@@ -168,11 +200,17 @@ impl PickList {
             dots,
             rows,
             on_pick,
+            on_highlight,
         }
     }
 
     pub fn connect_pick(&self, pick: impl Fn() + 'static) {
         *self.on_pick.borrow_mut() = Some(Box::new(pick));
+    }
+
+    /// Called when the highlighted row changes or the list closes (P841: light picked chat in sidebar).
+    pub fn connect_highlight(&self, cb: impl Fn(Option<(String, String)>) + 'static) {
+        *self.on_highlight.borrow_mut() = Some(Box::new(cb));
     }
 
     /// rows shown, at picked (None: none), note under them; coming: more on their way; up, pointing at pointing_to.
@@ -218,6 +256,11 @@ impl PickList {
         }
         if !self.pop.is_visible() {
             self.pop.popup();
+        }
+        let lit = at
+            .and_then(|i| self.rows.borrow().get(i).and_then(|r| r.chat.clone()));
+        if let Some(cb) = self.on_highlight.borrow().as_ref() {
+            cb(lit);
         }
     }
 
@@ -317,11 +360,21 @@ pub(crate) fn show_row(row: &gtk::Box, item: &Row) {
     let Some(about) = name.next_sibling().and_downcast::<gtk::Label>() else {
         return;
     };
-    // (a link's logo drawn in the text's colour, as widgets.RefIcon draws it: GTK's symbolic icons fill a stroked
-    // logo's shape, or drop it)
-    // (its colour once it's shown: a row bound before it's in the list has no style yet)
-    icon.set_widget_name(item.icon.as_deref().unwrap_or(""));
-    tint(&icon);
+    // (a Bot's picture in place of its icon: P841; else its link logo tinted in text colour)
+    let bot_tex = item
+        .bot
+        .then(|| item.chat.as_ref())
+        .flatten()
+        .and_then(|(host, id)| {
+            BOT_PIC_LOOKUP.with(|slot| slot.borrow().as_ref().and_then(|f| f(host, id)))
+        });
+    if let Some(tex) = bot_tex {
+        icon.set_widget_name("");
+        icon.set_paintable(Some(&tex));
+    } else {
+        icon.set_widget_name(item.icon.as_deref().unwrap_or(""));
+        tint(&icon);
+    }
     let words: Vec<&str> = item
         .words
         .iter()

@@ -14,19 +14,58 @@ import sys
 
 CARDS = "bbbbbbbb-0000-4000-8000-000000000001"
 MORE = "bbbbbbbb-0000-4000-8000-000000000002"
+EXTRA = "bbbbbbbb-0000-4000-8000-000000000003"
 
 SCENES = {
     "transcript-top": (CARDS, "top", False),
     "transcript-reply": (CARDS, "end", False),
     "transcript-open": (CARDS, "top", True),
     "transcript-more": (MORE, "top", False),
+    "transcript-more-open": (MORE, "top", True),
     "transcript-more-end": (MORE, "end", False),
+    "transcript-extra": (EXTRA, "top", True),
+    "transcript-extra-end": (EXTRA, "end", False),
     # (a file opened as code beside the chat: Python's 38b-code-view sample, at its claim())
     "transcript-code": (CARDS, "code", False),
 }
 
+ASK_FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rust", "frontend-gtk", "scenes",
+                           "transcript_fixture.json")
+SEED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rust", "frontend-gtk", "scenes", "seed.py")
 TOUR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rust", "frontend-gtk", "scenes",
                     "transcript_tour.py")
+
+
+def seed_asks(proj, sock):
+    """Seed the four live ask chats (permission, question, ask_user, ask_user with pictures) on the sandboxed host
+    so GPUI shoots the exact same ask scenes GTK does (B-6, P287-1, P663-1, P664-1, P726-1)."""
+    import inbox_fixture
+    art = os.path.join(proj, "art")
+    inbox_fixture.make(art)
+    fixture = json.load(open(ASK_FIXTURE))
+    asks_only = {
+        "folders": {"proj": os.path.relpath(proj, os.path.expanduser("~"))},
+        "chats": [c for c in fixture["chats"] if c["key"].startswith("ask")],
+    }
+    tmp = os.path.join(proj, ".asks-fixture.json")
+    with open(tmp, "w") as f:
+        json.dump(asks_only, f)
+    try:
+        root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+        out = subprocess.check_output([sys.executable, SEED, root, sock, tmp], text=True)
+        ids = json.loads(out)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    mapping = {
+        "transcript-ask": ids["askperm"],
+        "transcript-question": ids["askq"],
+        "transcript-askuser": ids["askuser"],
+        "transcript-askpics": ids["askpics"],
+    }
+    for name, sid in mapping.items():
+        SCENES[name] = (sid, "end", False)
+    return mapping
 
 
 def code_file(proj):
@@ -46,8 +85,8 @@ def code_file(proj):
     return path, line
 
 
-def fixtures(proj, record, write_chat):
-    """The two chats, from the tour's turns (and the files its replies link to, in proj)."""
+def fixtures(proj, record, write_chat, sock=None):
+    """The tour chats from the tour's turns (and the files its replies link to, in proj) plus live ask chats."""
     code_file(proj)
     out = os.path.join(proj, ".transcript-tour.json")
     subprocess.run([sys.executable, TOUR, proj, out], check=True)
@@ -55,7 +94,8 @@ def fixtures(proj, record, write_chat):
         script = json.load(f)
     os.remove(out)
     for sid, turn, title, ask in ((CARDS, "cards", "Broken settings file", "Fix the broken settings file"),
-                                  (MORE, "more", "Release checklist", "What's left on the release checklist?")):
+                                  (MORE, "more", "Release checklist", "What's left on the release checklist?"),
+                                  (EXTRA, "extra", "Release matrix", "Check the release matrix and artifacts")):
         recs = [record("user", sid, proj, {"role": "user", "content": ask})]
         for n, msg in enumerate(script[turn]):
             if "_record" in msg:  # (a raw record: a compaction, its summary, a Bot's message, a task's end)
@@ -65,6 +105,9 @@ def fixtures(proj, record, write_chat):
             else:
                 recs.append(record(msg["type"], sid, proj, msg["message"], **msg.get("_extra", {})))
         write_chat(sid, title, recs)
+    if sock:
+        return seed_asks(proj, sock)
+    return {}
 
 
 def python_scene(win, name, pump):

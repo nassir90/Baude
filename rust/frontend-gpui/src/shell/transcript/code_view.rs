@@ -649,6 +649,7 @@ impl super::super::Shell {
                                 line_text,
                                 hl,
                                 Vec::new(),
+                                Vec::new(),
                                 // (each line a row of its own, after any chat's, copied a line apart)
                                 &Ctx { row: super::CODE_ROWS + n, ..ctx.clone() },
                             )

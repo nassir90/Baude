@@ -20,6 +20,14 @@
       ]
     },
     {
+      "key": "tourextra",
+      "folder": "proj",
+      "title": "Release matrix",
+      "prompts": [
+        "REPLAY extra"
+      ]
+    },
+    {
       "key": "askperm",
       "folder": "proj",
       "title": "Show the files",

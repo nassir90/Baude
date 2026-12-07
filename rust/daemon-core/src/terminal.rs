@@ -68,7 +68,12 @@ impl Terminal {
 }
 
 fn size(columns: u16, rows: u16) -> PtySize {
-    PtySize { rows: rows.max(1), cols: columns.max(1), pixel_width: 0, pixel_height: 0 }
+    PtySize {
+        rows: rows.max(1),
+        cols: columns.max(1),
+        pixel_width: 0,
+        pixel_height: 0,
+    }
 }
 
 /// The terminals here, in the order they were made, and which one each connection has.
@@ -213,7 +218,10 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<String
     let req = msg["req"].clone();
     if op == "terminals" {
         let listed: Vec<Value> = server.terminals.terms.iter().map(Terminal::info).collect();
-        server.send(conn, json!({"op": "terminals", "req": req, "terminals": listed}));
+        server.send(
+            conn,
+            json!({"op": "terminals", "req": req, "terminals": listed}),
+        );
         return None;
     }
     let mine = server.terminals.by_conn.get(&conn).cloned();
@@ -224,9 +232,14 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<String
         if let Some(tid) = text(&msg["attach"]) {
             let tid = tid.to_owned();
             let Some(term) = server.terminals.get(&tid) else {
-                return Some(format!("no terminal {tid} here (terminals: the ones there are)"));
+                return Some(format!(
+                    "no terminal {tid} here (terminals: the ones there are)"
+                ));
             };
-            if let (Some(c), Some(r)) = (msg["columns"].as_u64().filter(|c| *c > 0), msg["rows"].as_u64().filter(|r| *r > 0)) {
+            if let (Some(c), Some(r)) = (
+                msg["columns"].as_u64().filter(|c| *c > 0),
+                msg["rows"].as_u64().filter(|r| *r > 0),
+            ) {
                 term.resize(c as u16, r as u16);
             }
             attach(server, conn, &tid, req);
@@ -234,12 +247,21 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<String
         }
         let argv = match &msg["argv"] {
             Value::Null => None,
-            Value::Array(a) if !a.is_empty() && a.iter().all(Value::is_string) => {
-                Some(a.iter().map(|s| s.as_str().unwrap().to_owned()).collect::<Vec<_>>())
-            }
+            Value::Array(a) if !a.is_empty() && a.iter().all(Value::is_string) => Some(
+                a.iter()
+                    .map(|s| s.as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>(),
+            ),
             _ => return Some("argv is a list of strings".to_owned()),
         };
-        match open(server, argv, &msg["cwd"], &msg["title"], &msg["columns"], &msg["rows"]) {
+        match open(
+            server,
+            argv,
+            &msg["cwd"],
+            &msg["title"],
+            &msg["columns"],
+            &msg["rows"],
+        ) {
             Ok(tid) => attach(server, conn, &tid, req),
             Err(e) => return Some(e),
         }
@@ -269,7 +291,10 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<String
             }
         }
         "terminal_resize" => {
-            let (c, r) = (msg["columns"].as_u64().unwrap_or(0), msg["rows"].as_u64().unwrap_or(0));
+            let (c, r) = (
+                msg["columns"].as_u64().unwrap_or(0),
+                msg["rows"].as_u64().unwrap_or(0),
+            );
             term.resize(c as u16, r as u16);
         }
         "terminal_close" => {
@@ -291,7 +316,13 @@ fn open(
     rows: &Value,
 ) -> Result<String, String> {
     let mut argv = argv.unwrap_or_else(|| {
-        vec![env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".to_owned()), "-l".to_owned()]
+        vec![
+            env::var("SHELL")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "/bin/sh".to_owned()),
+            "-l".to_owned(),
+        ]
     });
     if matches!(argv[0].as_str(), "kubectl" | "helm") {
         let tool = env::var(format!("BAUDE_{}", argv[0].to_uppercase()))
@@ -306,7 +337,9 @@ fn open(
         .map(str::to_owned)
         .unwrap_or_else(|| home().display().to_string());
     let title = text(title).map(str::to_owned).unwrap_or_else(|| {
-        Path::new(&argv[0]).file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        Path::new(&argv[0])
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     });
     let columns = columns.as_u64().filter(|c| *c > 0).unwrap_or(80) as u16;
     let rows = rows.as_u64().filter(|r| *r > 0).unwrap_or(24) as u16;
@@ -314,10 +347,16 @@ fn open(
     let relay = server.checkout.join("baudelib").join("clearrelay.py");
     let run: Vec<String> = if which(&argv[0]).is_some() && relay.exists() {
         let python = crate::tasks::python_of(server);
-        [python, "-I".into(), "-S".into(), relay.display().to_string(), "--".into()]
-            .into_iter()
-            .chain(argv.iter().cloned())
-            .collect()
+        [
+            python,
+            "-I".into(),
+            "-S".into(),
+            relay.display().to_string(),
+            "--".into(),
+        ]
+        .into_iter()
+        .chain(argv.iter().cloned())
+        .collect()
     } else {
         argv.clone()
     };
@@ -349,7 +388,11 @@ fn open(
         Ok(child) => child,
         Err(e) => {
             // (as Python's child says it can't run it, and ends: 127)
-            let said = format!("{}: {}\r\n", argv[0], e.to_string().rsplit(": ").next().unwrap_or_default());
+            let said = format!(
+                "{}: {}\r\n",
+                argv[0],
+                e.to_string().rsplit(": ").next().unwrap_or_default()
+            );
             return open_failed(server, argv, cwd, title, columns, rows, said, pair);
         }
     };
@@ -431,16 +474,22 @@ fn pump(host: Host, tid: String, mut reader: Box<dyn Read + Send>, pid: i32) {
         };
         let data = &buf[..n];
         let mut server = host.lock().unwrap();
-        let Some(term) = server.terminals.get(&tid) else { break };
+        let Some(term) = server.terminals.get(&tid) else {
+            break;
+        };
         term.kept.extend_from_slice(data);
         if term.kept.len() > KEPT {
             let over = term.kept.len() - KEPT;
             term.kept.drain(..over);
         }
-        let viewers: Vec<(u64, Value)> = term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
+        let viewers: Vec<(u64, Value)> =
+            term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
         let said = STANDARD.encode(data);
         for (conn, req) in viewers {
-            server.send(conn, json!({"op": "terminal_out", "req": req, "data": said}));
+            server.send(
+                conn,
+                json!({"op": "terminal_out", "req": req, "data": said}),
+            );
         }
     }
     let mut status = 0;
@@ -456,11 +505,16 @@ fn pump(host: Host, tid: String, mut reader: Box<dyn Read + Send>, pid: i32) {
         -1
     };
     let mut server = host.lock().unwrap();
-    let Some(term) = server.terminals.get(&tid) else { return };
+    let Some(term) = server.terminals.get(&tid) else {
+        return;
+    };
     term.status = Some(code);
     let viewers: Vec<(u64, Value)> = term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
     for (conn, req) in &viewers {
-        server.send(*conn, json!({"op": "terminal_end", "req": req, "status": code}));
+        server.send(
+            *conn,
+            json!({"op": "terminal_end", "req": req, "status": code}),
+        );
     }
     if viewers.is_empty() {
         server.terminals.forget(&tid);
@@ -468,7 +522,9 @@ fn pump(host: Host, tid: String, mut reader: Box<dyn Read + Send>, pid: i32) {
 }
 
 fn attach(server: &mut Server, conn: u64, tid: &str, req: Value) {
-    let Some(term) = server.terminals.get(tid) else { return };
+    let Some(term) = server.terminals.get(tid) else {
+        return;
+    };
     term.viewers.insert(conn, req.clone());
     let opened = json!({"op": "terminal_opened", "req": req, "id": term.id, "title": term.title, "argv": term.argv,
         "cwd": term.cwd});
@@ -477,16 +533,26 @@ fn attach(server: &mut Server, conn: u64, tid: &str, req: Value) {
     server.terminals.by_conn.insert(conn, tid.to_owned());
     server.send(conn, opened);
     if !kept.is_empty() {
-        server.send(conn, json!({"op": "terminal_out", "req": req, "data": STANDARD.encode(&kept)}));
+        server.send(
+            conn,
+            json!({"op": "terminal_out", "req": req, "data": STANDARD.encode(&kept)}),
+        );
     }
     if let Some(status) = status {
-        server.send(conn, json!({"op": "terminal_end", "req": req, "status": status}));
+        server.send(
+            conn,
+            json!({"op": "terminal_end", "req": req, "status": status}),
+        );
     }
 }
 
 fn detach(server: &mut Server, conn: u64) {
-    let Some(tid) = server.terminals.by_conn.remove(&conn) else { return };
-    let Some(term) = server.terminals.get(&tid) else { return };
+    let Some(tid) = server.terminals.by_conn.remove(&conn) else {
+        return;
+    };
+    let Some(term) = server.terminals.get(&tid) else {
+        return;
+    };
     term.viewers.remove(&conn);
     if term.viewers.is_empty() {
         term.left = Instant::now();

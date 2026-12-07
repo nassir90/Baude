@@ -59,7 +59,13 @@ fn say(e: &io::Error) -> String {
 }
 
 /// A line of JSON to a process listening at path, its answer read: the same as Python's socket ask.
-pub(crate) fn line_call(path: &Path, msg: &Value, timeout: Duration, gone: &str, what: &str) -> Result<Value, Failed> {
+pub(crate) fn line_call(
+    path: &Path,
+    msg: &Value,
+    timeout: Duration,
+    gone: &str,
+    what: &str,
+) -> Result<Value, Failed> {
     let mut s = UnixStream::connect(path).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => Failed::Gone(e),
         _ => Failed::Os(say(&e)),
@@ -90,7 +96,10 @@ pub(crate) fn line_call(path: &Path, msg: &Value, timeout: Duration, gone: &str,
 }
 
 fn timed(e: &io::Error) -> String {
-    if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
+    if matches!(
+        e.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    ) {
         "timed out".to_owned()
     } else {
         say(e)
@@ -109,7 +118,9 @@ fn ask(path: &Path, msg: &Value, timeout: Duration) -> Result<Value, Failed> {
 
 /// [(path, its info)] for each process listening here; a socket whose process is gone is removed.
 fn processes() -> Vec<(PathBuf, Value)> {
-    let Ok(base) = folder() else { return Vec::new() };
+    let Ok(base) = folder() else {
+        return Vec::new();
+    };
     let mut names: Vec<String> = fs::read_dir(&base)
         .into_iter()
         .flatten()
@@ -133,7 +144,12 @@ fn processes() -> Vec<(PathBuf, Value)> {
 }
 
 /// A Bot's tool's request done here (blocking: on a thread of its own). bot ({id, name}): who's asking.
-pub(crate) fn call(msg: &Value, bot: Value, checkout: &Path, python: &str) -> Result<Value, String> {
+pub(crate) fn call(
+    msg: &Value,
+    bot: Value,
+    checkout: &Path,
+    python: &str,
+) -> Result<Value, String> {
     let op = msg["op"].as_str().unwrap_or_default();
     if !OPS.contains(&op) || !msg["op"].is_string() {
         return Err(format!(
@@ -173,7 +189,10 @@ pub(crate) fn call(msg: &Value, bot: Value, checkout: &Path, python: &str) -> Re
         0.0
     };
     let tid = &msg["terminal"];
-    let pid = tid.as_str().map(|t| t.split('.').next().unwrap_or_default()).unwrap_or_default();
+    let pid = tid
+        .as_str()
+        .map(|t| t.split('.').next().unwrap_or_default())
+        .unwrap_or_default();
     if pid.is_empty() || !pid.bytes().all(|c| c.is_ascii_digit()) {
         return Err(format!(
             "no terminal {}: an id is list_terminals'",
@@ -192,7 +211,10 @@ pub(crate) fn call(msg: &Value, bot: Value, checkout: &Path, python: &str) -> Re
 
 /// A new terminal in Multiplex's window here, started (and shown) if none's running: what it said.
 fn opened(msg: &Value, checkout: &Path, python: &str) -> Result<Value, Failed> {
-    let found = |list: Vec<(PathBuf, Value)>| list.into_iter().find(|(_, info)| crate::state::truthy(&info["opens"]));
+    let found = |list: Vec<(PathBuf, Value)>| {
+        list.into_iter()
+            .find(|(_, info)| crate::state::truthy(&info["opens"]))
+    };
     if let Some((path, _)) = found(processes()) {
         return ask(&path, msg, Duration::from_secs(30));
     }
@@ -224,7 +246,12 @@ fn opened(msg: &Value, checkout: &Path, python: &str) -> Result<Value, Failed> {
         }
         if let Ok(Some(_)) = proc.try_wait() {
             let said = fs::read_to_string(&log_path).unwrap_or_default();
-            let last = said.lines().map(str::trim).filter(|l| !l.is_empty()).last().map(str::to_owned);
+            let last = said
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .last()
+                .map(str::to_owned);
             return Err(Failed::Os(format!(
                 "Multiplex couldn't start here{}",
                 last.map(|l| format!(": {l}")).unwrap_or_default()
@@ -232,5 +259,8 @@ fn opened(msg: &Value, checkout: &Path, python: &str) -> Result<Value, Failed> {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    Err(Failed::Os(format!("Multiplex didn't start (its log: {})", log_path.display())))
+    Err(Failed::Os(format!(
+        "Multiplex didn't start (its log: {})",
+        log_path.display()
+    )))
 }

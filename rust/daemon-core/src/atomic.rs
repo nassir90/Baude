@@ -82,18 +82,6 @@ pub(crate) fn dumps(value: &Value, indent: Option<usize>) -> Vec<u8> {
     out
 }
 
-/// value as Python's json.dumps(value, ensure_ascii=False) writes it (a task run's log lines).
-pub(crate) fn dumps_unicode(value: &Value) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut formatter = Python::new(None);
-    formatter.ascii = false;
-    let mut ser = serde_json::Serializer::with_formatter(&mut out, formatter);
-    value
-        .serialize(&mut ser)
-        .expect("a JSON value always serializes");
-    out
-}
-
 /// value written to path as JSON, as Python's atomicfile.write_json does.
 pub(crate) fn write_json(
     path: &Path,
@@ -107,7 +95,6 @@ pub(crate) fn write_json(
 /// json.dumps' formatting: ", " and ": " between items flat, "," and newlines indented; ensure_ascii's escapes.
 struct Python {
     indent: Option<usize>,
-    ascii: bool,
     depth: usize,
     has_value: bool,
 }
@@ -116,7 +103,6 @@ impl Python {
     fn new(indent: Option<usize>) -> Self {
         Self {
             indent,
-            ascii: true,
             depth: 0,
             has_value: false,
         }
@@ -198,9 +184,6 @@ impl Formatter for Python {
         out: &mut W,
         fragment: &str,
     ) -> io::Result<()> {
-        if !self.ascii {
-            return out.write_all(fragment.as_bytes());
-        }
         // ensure_ascii: everything past ~ (DEL too) as \uXXXX, astral characters as surrogate pairs.
         let mut start = 0;
         for (at, c) in fragment.char_indices() {

@@ -67,6 +67,10 @@ pub(crate) struct Connection {
     pub archived: bool,
     pub origin: Option<Origin>,
     pub head: Option<Value>,
+    /// The chat (or a task's Bot) this connection's tools act for: its hello's `as` (Python's conn.acting).
+    pub acting: Option<String>,
+    /// A task's script's connection: {run, bot} (Python's conn.task), set by the tasks port.
+    pub task: Option<Value>,
 }
 
 pub(crate) struct Server {
@@ -83,6 +87,10 @@ pub(crate) struct Server {
     pub agents: mpsc::UnboundedSender<agent::Event>,
     pub dirty: bool,
     pub info_dirty: bool,
+    /// mesh-endpoints.json, beside the socket: what runs here is told of the mesh's endpoints (Python's
+    /// Mesh.changed), written the first time the mesh changes and again only if what it says does.
+    pub endpoints: PathBuf,
+    pub endpoints_told: Option<Value>,
     pub stopped: bool,
     pub restart: bool,
     restart_requested: bool,
@@ -277,6 +285,7 @@ impl Server {
         {
             self.info_dirty = true;
             Mesh::publish(self);
+            Mesh::changed(self);
         }
         if self.restart_holds.remove(&conn) {
             self.info_dirty = true;
@@ -291,7 +300,6 @@ impl Server {
             session.routes.retain(|_, (c, _)| *c != conn);
             session.init.retain(|(c, _)| *c != conn);
         }
-        crate::tasks::gone(self, conn);
         crate::terminal::gone(self, conn);
         crate::phones::gone(self, conn);
         crate::emission::gone(self, conn);
@@ -511,7 +519,8 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
     let op = msg["op"].as_str().unwrap().to_owned();
     let op = op.as_str();
     if op == "hello" && server.connections[&conn].origin.is_none() {
-        if msg["task"].is_object() && !server.tasks.conns.contains_key(&conn) {
+        if msg["task"].is_object() && server.connections[&conn].task.is_none() {
+            // A task's script: its run's Bot's from now on, judged as the Bot's own tools are.
             match crate::tasks::hello(&mut server, conn, &msg) {
                 Err(refusal) => {
                     server.send(conn, refusal);
@@ -528,9 +537,15 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
                     }
                 }
             }
-        } else if let Some(started) = id(&msg["as"])
-            .and_then(|sid| server.sessions.get(sid))
-            .map(|s| &s.meta["started_by"])
+        } else if server.connections[&conn].task.is_none()
+            && let Some(sid) = id(&msg["as"])
+        {
+            server.connections.get_mut(&conn).unwrap().acting = Some(sid.to_owned());
+        }
+        if server.connections[&conn].task.is_none()
+            && let Some(started) = id(&msg["as"])
+                .and_then(|sid| server.sessions.get(sid))
+                .map(|s| &s.meta["started_by"])
             && let Some(member) = id(&started["id"])
         {
             let origin = Origin {
@@ -543,7 +558,7 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
     }
     // A task's: its Bot's own browser and terminals, never another's.
     let mut msg = msg;
-    if let Some(task) = server.tasks.conns.get(&conn)
+    if let Some(task) = server.connections[&conn].task.as_ref()
         && matches!(op, "emission" | "multiplex" | "emission_watch")
     {
         if crate::state::truthy(&msg["default"]) {
@@ -555,9 +570,8 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
     let op = msg["op"].as_str().unwrap().to_owned();
     let op = op.as_str();
     let cap = match op {
-        "terminal" | "terminal_in" | "terminal_resize" | "terminal_close" | "terminals" | "multiplex" => {
-            Some("shell")
-        }
+        "terminal" | "terminal_in" | "terminal_resize" | "terminal_close" | "terminals"
+        | "multiplex" => Some("shell"),
         "emission_watch" if msg["default"] == true => Some("browser_write"),
         "emission_watch" | "emission_watch_say" => Some("browser_read"),
         "emission" | "emission_serve" | "emission_answer" | "browser_open" => Some("browser_write"),
@@ -601,11 +615,16 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
         "subscribe" => {
             let archived = msg["archived"] == true;
             let connection = server.connections.get_mut(&conn).unwrap();
-            let head_changed = !connection.subscribed && connection.head.is_some();
+            let first = !connection.subscribed;
+            let head_changed = first && connection.head.is_some();
             connection.subscribed = true;
             connection.archived = archived;
             if head_changed {
                 Mesh::publish(&mut server);
+            }
+            if first {
+                // (Python looks at this machine's providers again for a head that's come, and tells the mesh)
+                Mesh::changed(&mut server);
             }
             let dir = server.dir.clone();
             for session in server.sessions.values_mut() {
@@ -697,8 +716,15 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
 
 /// A Bot's terminal tools' request: Multiplex's terminals here, on a thread of its own.
 fn multiplex(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
-    let bot = if msg["bot"].is_object() { msg["bot"].clone() } else { json!({}) };
-    let Some(bid) = text(&bot["id"]).map(str::to_owned).filter(|_| msg["call"].is_object()) else {
+    let bot = if msg["bot"].is_object() {
+        msg["bot"].clone()
+    } else {
+        json!({})
+    };
+    let Some(bid) = text(&bot["id"])
+        .map(str::to_owned)
+        .filter(|_| msg["call"].is_object())
+    else {
         return Some(error(msg, "multiplex needs a Bot (its id) and a call"));
     };
     let host = crate::tasks::host_of(server)?;
@@ -707,9 +733,11 @@ fn multiplex(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
     tokio::spawn(async move {
         let call = msg["call"].clone();
         let who = json!({"id": bid, "name": bot["name"]});
-        let got = tokio::task::spawn_blocking(move || crate::multiplex::call(&call, who, &checkout, &python))
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
+        let got = tokio::task::spawn_blocking(move || {
+            crate::multiplex::call(&call, who, &checkout, &python)
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
         let answer = match got {
             Ok(result) => reply(&msg, "multiplex", json!({"result": result})),
             Err(e) => error(&msg, e),
@@ -760,6 +788,8 @@ where
                 archived: false,
                 origin,
                 head: None,
+                acting: None,
+                task: None,
             },
         );
         id
@@ -879,6 +909,12 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     }
     let (agents, mut agent_events) = mpsc::unbounded_channel();
     let (shutdown, mut stopped) = oneshot::channel();
+    let endpoints = options
+        .socket
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .join("mesh-endpoints.json");
     let local = Arc::new(Mutex::new(Server {
         health: crate::health::Health::start(&options.state, &[]),
         mesh: Mesh::load(&options.state)?,
@@ -896,6 +932,8 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         next: 0,
         dirty: false,
         info_dirty: false,
+        endpoints: endpoints.clone(),
+        endpoints_told: None,
         stopped: false,
         restart: false,
         restart_requested: false,
@@ -914,20 +952,6 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         last_info: Value::Null,
     }));
     let (mut listener, mut inode) = bind(&options.socket)?;
-    let socket_dir = options
-        .socket
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let endpoints = socket_dir.join("mesh-endpoints.json");
-    {
-        let server = local.lock().unwrap();
-        write_json(
-            &endpoints,
-            &json!({"pid":std::process::id(),"endpoints":[],"agents":[],"proxy":null,
-            "me":{"id":server.id(),"name":server.name()}}),
-        )?;
-    }
     {
         let server = local.lock().unwrap();
         println!(

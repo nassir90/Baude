@@ -266,6 +266,7 @@ impl Mesh {
             out.state = "waiting";
             server.mesh.configured.insert(token, out);
             server.info_dirty = true;
+            Self::changed(&mut server);
             let host = host.clone();
             let delay = if member > local { 5 } else { 0 };
             tokio::spawn(async move {
@@ -524,6 +525,22 @@ impl Mesh {
             "found":found,"proxy":null,"inactive":self.inactive,"gone":gone,"newest":newest})
     }
 
+    /// The mesh has changed (Python's Mesh.changed): what runs here told of its endpoints, if that's news. Providers
+    /// aren't ported here, so it tells of none and no proxy; written the first time and kept till the host stops.
+    pub fn changed(server: &mut Server) {
+        let told = json!({"endpoints": [], "agents": [], "proxy": null});
+        if server.endpoints_told.as_ref() == Some(&told) {
+            return;
+        }
+        server.endpoints_told = Some(told);
+        let body = json!({"pid": std::process::id(), "endpoints": [], "agents": [], "proxy": null,
+                          "me": {"id": server.id(), "name": server.name()}});
+        let options = crate::atomic::Options { mode: Some(0o600), strict: false };
+        if let Err(issue) = crate::atomic::write_json(&server.endpoints, &body, None, options) {
+            eprintln!("mesh: {}: {issue}", server.endpoints.display());
+        }
+    }
+
     pub fn publish(server: &mut Server) {
         let local = server.id().to_owned();
         let mut info = server.hello();
@@ -580,6 +597,7 @@ impl Mesh {
                 }
                 tokio::spawn(Self::dial(host.clone(), token));
                 server.info_dirty = true;
+                Self::changed(&mut server);
             }
             return reply(msg, "linking", json!({"where":msg["where"]}));
         }
@@ -676,6 +694,7 @@ impl Mesh {
             }
             let _ = server.mesh.save(&dir);
             Self::publish(&mut server);
+            Self::changed(&mut server);
         }
         let result = match op {
             "activate" => "activated",
@@ -747,6 +766,7 @@ impl Mesh {
                 if direct && id(&out.id).is_some_and(|id| mesh.peers().contains_key(id)) {
                     mesh.configured.remove(&token);
                     server.info_dirty = true;
+                    Self::changed(&mut server);
                     return;
                 }
                 let places = if direct {
@@ -786,6 +806,7 @@ impl Mesh {
                 out.state = "dropped";
                 out.error = detail;
                 server.info_dirty = true;
+                Self::changed(&mut server);
             }
             if started.elapsed() > Duration::from_secs(60) {
                 backoff = ExponentialBuilder::default()
@@ -976,6 +997,7 @@ impl Mesh {
                 },
             );
             Self::publish(&mut server);
+            Self::changed(&mut server);
             token
         };
         let mut ping = interval(PING);
@@ -1007,6 +1029,7 @@ impl Mesh {
                 out.link = None;
             }
             Self::publish(&mut server);
+            Self::changed(&mut server);
         }
     }
 
@@ -1124,6 +1147,7 @@ impl Mesh {
             }
             server.mesh.expire(&local);
             server.info_dirty = true;
+            Self::changed(server);
         }
     }
 

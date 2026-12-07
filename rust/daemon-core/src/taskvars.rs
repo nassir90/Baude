@@ -9,7 +9,7 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
-use crate::{server::Server, state::text};
+use crate::{server::Server, state::text, wording::say};
 
 pub(crate) const TYPES: [&str; 10] = [
     "model",
@@ -78,10 +78,9 @@ fn clean_variable(v: &Value) -> Result<Value, String> {
     let name = v["name"].as_str().map(words);
     let Some(name) = name.filter(|n| {
         let count = n.chars().count();
-        (1..=NAME_MAX).contains(&count)
-            && !n.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
+        (1..=NAME_MAX).contains(&count) && !n.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
     }) else {
-        return Err("A variable needs a name".to_owned());
+        return Err(say("tasks.variable_needs_name", &[]));
     };
     let kind = v["type"]
         .as_str()
@@ -102,10 +101,12 @@ pub(crate) fn clean_variables(given: &Value) -> Result<Vec<Value>, String> {
         .take(VARIABLES_MAX)
         .map(clean_variable)
         .collect::<Result<Vec<_>, _>>()?;
-    let keys: std::collections::BTreeSet<_> =
-        out.iter().map(|v| key(v["name"].as_str().unwrap())).collect();
+    let keys: std::collections::BTreeSet<_> = out
+        .iter()
+        .map(|v| key(v["name"].as_str().unwrap()))
+        .collect();
     if keys.len() != out.len() {
-        return Err("Two variables have one name".to_owned());
+        return Err(say("tasks.variables_one_name", &[]));
     }
     Ok(out)
 }
@@ -131,7 +132,10 @@ pub(crate) fn clean_binding(b: &Value) -> Option<Value> {
 
 /// {name: binding} for a task's variables (those named, that are bound), as given.
 pub(crate) fn clean_bindings(given: &Value, variables: &[Value]) -> Value {
-    let names: Vec<_> = variables.iter().filter_map(|v| v["name"].as_str()).collect();
+    let names: Vec<_> = variables
+        .iter()
+        .filter_map(|v| v["name"].as_str())
+        .collect();
     let mut out = Map::new();
     for (name, b) in given.as_object().into_iter().flatten() {
         if names.contains(&name.as_str())
@@ -195,7 +199,9 @@ fn models(server: &Server) -> Value {
 fn hosts(server: &Server) -> Value {
     let view = server.mesh.view(server);
     let inactive: Vec<&Value> = view["inactive"].as_array().into_iter().flatten().collect();
-    let mut out = vec![json!({"value": server.id(), "label": server.name(), "detail": "This host"})];
+    let mut out = vec![
+        json!({"value": server.id(), "label": server.name(), "detail": say("tasks.this_host", &[])}),
+    ];
     for m in view["members"].as_array().into_iter().flatten() {
         if text(&m["id"]).is_some() && !inactive.contains(&&m["id"]) {
             out.push(json!({"value": m["id"], "label": text(&m["name"]).map_or(&m["id"], |_| &m["name"])}));
@@ -236,7 +242,11 @@ pub(crate) fn choices(lists: &mut Lists, server: &Server, kind: &str) -> Vec<Val
         return Vec::new();
     };
     let mut out = Vec::new();
-    for it in lists.get(server, list)["items"].as_array().into_iter().flatten() {
+    for it in lists.get(server, list)["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
         let mut b = Map::new();
         for k in FIELDS {
             if let Some(v) = text(&it[k]) {
@@ -251,11 +261,14 @@ pub(crate) fn choices(lists: &mut Lists, server: &Server, kind: &str) -> Vec<Val
             b.insert("label".to_owned(), json!(label));
         }
         let detail = if it["gone"] == true {
-            Some(json!(if kind == "decider" {
-                "Not reachable"
-            } else {
-                "Out of reach"
-            }))
+            Some(json!(say(
+                if kind == "decider" {
+                    "tasks.unreachable"
+                } else {
+                    "tasks.out_of_reach"
+                },
+                &[]
+            )))
         } else {
             Some(it["detail"].clone()).filter(crate::state::truthy)
         };
@@ -272,7 +285,7 @@ pub(crate) fn choices(lists: &mut Lists, server: &Server, kind: &str) -> Vec<Val
     out
 }
 
-/// Why what a variable of kind is bound to (b) isn't there now, or None.
+/// Why what a variable of kind is bound to (b) isn't there now (its copy's key), or None.
 fn warning(server: &Server, lists: &mut Lists, kind: &str, b: &Value) -> Option<&'static str> {
     if !crate::state::truthy(b) || kind == "text" {
         return None;
@@ -285,10 +298,10 @@ fn warning(server: &Server, lists: &mut Lists, kind: &str, b: &Value) -> Option<
             .into_iter()
             .flatten()
             .any(|m| m["value"] == *value)
-            || value.as_str().is_some_and(|v| {
-                !v.contains('/') && crate::sessions::program(value) == "claude"
-            });
-        return (!ok).then_some("Not served on this host");
+            || value
+                .as_str()
+                .is_some_and(|v| !v.contains('/') && crate::sessions::program(value) == "claude");
+        return (!ok).then_some("tasks.model_missing");
     }
     let got = lists.get(server, list_of(kind)?);
     if !got["error"].is_null() {
@@ -298,8 +311,8 @@ fn warning(server: &Server, lists: &mut Lists, kind: &str, b: &Value) -> Option<
     if kind == "decider" {
         let hit = items.iter().find(|it| it["value"] == *value);
         return match hit {
-            None => Some("No such decider"),
-            Some(it) if it["gone"] == true => Some("Not reachable"),
+            None => Some("tasks.no_decider"),
+            Some(it) if it["gone"] == true => Some("tasks.unreachable"),
             _ => None,
         };
     }
@@ -308,8 +321,8 @@ fn warning(server: &Server, lists: &mut Lists, kind: &str, b: &Value) -> Option<
             .iter()
             .find(|it| it["value"] == *value || it["label"] == *value);
         return match hit {
-            None => Some("Not in the mesh"),
-            Some(it) if it["gone"] == true => Some("Out of reach"),
+            None => Some("tasks.no_host"),
+            Some(it) if it["gone"] == true => Some("tasks.out_of_reach"),
             _ => None,
         };
     }
@@ -320,26 +333,30 @@ fn warning(server: &Server, lists: &mut Lists, kind: &str, b: &Value) -> Option<
                 && (!crate::state::truthy(&b["context"]) || it["context"] == b["context"])
                 && (!crate::state::truthy(&b["namespace"]) || it["namespace"] == b["namespace"])
         }))
-        .then_some("Not running"),
-        "container" => (!has(&|it| it["value"] == *value)).then_some("Not running"),
-        "kube_context" => (!has(&|it| it["value"] == *value)).then_some("No such context"),
+        .then_some("common.not_running"),
+        "container" => (!has(&|it| it["value"] == *value)).then_some("common.not_running"),
+        "kube_context" => (!has(&|it| it["value"] == *value)).then_some("tasks.no_context"),
         "database" => (!has(&|it| {
             it["value"] == *value
                 && (!crate::state::truthy(&b["container"]) || it["container"] == b["container"])
         }))
-        .then_some("No such database"),
+        .then_some("tasks.no_database"),
         _ => None,
     }
 }
 
 /// {name: warning} for task's bound variables that aren't there now.
-pub(crate) fn warnings(server: &Server, lists: &mut Lists, task: &Value) -> BTreeMap<String, String> {
+pub(crate) fn warnings(
+    server: &Server,
+    lists: &mut Lists,
+    task: &Value,
+) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for v in task["variables"].as_array().into_iter().flatten() {
         let name = v["name"].as_str().unwrap_or_default();
         let b = &task["bindings"][name];
         if let Some(w) = warning(server, lists, v["type"].as_str().unwrap_or("text"), b) {
-            out.insert(name.to_owned(), w.to_owned());
+            out.insert(name.to_owned(), say(w, &[]));
         }
     }
     out

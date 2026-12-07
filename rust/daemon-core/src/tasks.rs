@@ -30,8 +30,9 @@ use tokio::{
     time::sleep,
 };
 
+use baude_wire::py;
+
 use crate::{
-    atomic,
     server::{Host, Server, error, refused, reply},
     sessions,
     state::{
@@ -39,6 +40,7 @@ use crate::{
         write_json_indented,
     },
     taskvars,
+    wording::say,
 };
 
 const TASKS_MAX: usize = 50;
@@ -82,37 +84,19 @@ const PICTURE_MAX: usize = baude_wire::constants::IMAGE_BYTES_MAX as usize;
 const VIDEO_MAX: usize = 20_000_000;
 const TICK: Duration = Duration::from_millis(250);
 
-// The wording Python's copy has for these (schema/copy: host_errors, tasks, task_notes).
-const NO_RUN: &str = "no such run going";
-const NO_TASK: &str = "no such task (or its Bot's archived)";
-const TASKS_BOT_ONLY: &str = "tasks are a Bot's";
-const TASK_LIMIT: &str = "set is a task (a Bot has 50 at most)";
-const TASK_NO_FALLBACK: &str = "this task doesn't notify its Bot of failures";
-const NO_VARIABLE: &str = "No such variable";
-const STOPPED: &str = "stopped";
-const HOST_STOPPED: &str = "the host stopped";
-const BOT_FAILED: &str = "its Bot couldn't answer";
-const NO_ANSWER: &str = "no answer in time";
-const NOT_ANSWERED: &str = "its Bot didn't answer with its answer_task tool";
-const AGENT_GONE: &str = "its Bot's agent stopped before it answered";
-const AGENT_SAID_NOTHING: &str = "(nothing)";
-const STILL_RUNNING: &str = "skipped: its last run is still going";
-const TASK_RUNNING: &str = "a task's run";
-const WAITING_INPUT: &str = "a task's run, waiting for input";
-const FINISHED: &str = "This is for your information; nothing is asked of you.";
-const ANSWER_JSON: &str = "Answer with only a JSON object with these fields:";
-const ANSWER_WITH: &str = "Answer with your mcp__mesh__answer_task tool, these fields in its answer:";
-const ANSWER_WITH_TEXT: &str = "Answer with your mcp__mesh__answer_task tool, in its text.";
-const ANSWER_NO_TEXT: &str = "an ask with no form is answered in text";
-const INLINE_NAME: &str = "Inline script";
 const NOT_A_FIELD: &str = "a form field needs a name (letters, digits, _)";
 
+/// What Baude's copy (schema/copy) says for key, with no arguments.
+fn copy(key: &str) -> String {
+    say(key, &[])
+}
+
 fn sender_name(name: &str) -> String {
-    format!("Task \u{201c}{name}\u{201d}")
+    say("tasks.sender", &[("name", json!(name))])
 }
 
 fn not_as_asked(wrong: &str) -> String {
-    format!("The answer wasn't as asked: {wrong}")
+    say("tasks.not_as_asked", &[("wrong", json!(wrong))])
 }
 
 // ---------------------------------------------------------------------------------------------------- Python's ways
@@ -120,19 +104,10 @@ fn not_as_asked(wrong: &str) -> String {
 /// A value as Python's str() says it.
 fn py_str(value: &Value) -> String {
     match value {
-        Value::String(s) => s.clone(),
         Value::Null => "None".to_owned(),
         Value::Bool(true) => "True".to_owned(),
         Value::Bool(false) => "False".to_owned(),
-        Value::Number(n) => {
-            if n.is_f64() {
-                let text = String::from_utf8(atomic::dumps(value, None)).unwrap_or_default();
-                text
-            } else {
-                n.to_string()
-            }
-        }
-        other => py_repr(other),
+        other => py::py_str(other),
     }
 }
 
@@ -141,48 +116,8 @@ pub(crate) fn text_of(value: &Value) -> String {
     py_str(value)
 }
 
-/// A list's or dict's repr, as Python's str() of one says it.
 fn py_repr(value: &Value) -> String {
-    match value {
-        Value::String(s) => {
-            let quote = if s.contains('\'') && !s.contains('"') {
-                '"'
-            } else {
-                '\''
-            };
-            let mut out = String::from(quote);
-            for c in s.chars() {
-                match c {
-                    '\\' => out.push_str("\\\\"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    c if c == quote => {
-                        out.push('\\');
-                        out.push(c);
-                    }
-                    c if (c as u32) < 0x20 || c as u32 == 0x7f => {
-                        out.push_str(&format!("\\x{:02x}", c as u32))
-                    }
-                    c => out.push(c),
-                }
-            }
-            out.push(quote);
-            out
-        }
-        Value::Array(items) => format!(
-            "[{}]",
-            items.iter().map(py_repr).collect::<Vec<_>>().join(", ")
-        ),
-        Value::Object(map) => format!(
-            "{{{}}}",
-            map.iter()
-                .map(|(k, v)| format!("{}: {}", py_repr(&json!(k)), py_repr(v)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        other => py_str(other),
-    }
+    py::repr(value)
 }
 
 /// Python's int(value), or its error's text.
@@ -191,13 +126,16 @@ fn py_int(value: &Value) -> Result<i64, String> {
         Value::Bool(b) => Ok(i64::from(*b)),
         Value::Number(n) => n
             .as_i64()
-            .or_else(|| n.as_f64().filter(|f| f.is_finite()).map(|f| f.trunc() as i64))
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|f| f.is_finite())
+                    .map(|f| f.trunc() as i64)
+            })
             .ok_or_else(|| "cannot convert float infinity to integer".to_owned()),
         Value::String(s) => {
             let t = s.trim().replace('_', "");
-            t.parse::<i64>().map_err(|_| {
-                format!("invalid literal for int() with base 10: {}", py_repr(value))
-            })
+            t.parse::<i64>()
+                .map_err(|_| format!("invalid literal for int() with base 10: {}", py_repr(value)))
         }
         Value::Null => Err(
             "int() argument must be a string, a bytes-like object or a real number, not 'NoneType'"
@@ -252,7 +190,7 @@ pub(crate) fn version_of(script: &str) -> String {
 }
 
 fn dumps(value: &Value) -> String {
-    String::from_utf8(atomic::dumps(value, None)).unwrap_or_default()
+    py::dumps(value)
 }
 
 // ------------------------------------------------------------------------------------------------- time of day
@@ -518,7 +456,8 @@ fn valid_at(at: &str) -> bool {
         1 => h.as_bytes()[0].is_ascii_digit(),
         2 => {
             let (a, b) = (h.as_bytes()[0], h.as_bytes()[1]);
-            (matches!(a, b'0' | b'1') && b.is_ascii_digit()) || (a == b'2' && (b'0'..=b'3').contains(&b))
+            (matches!(a, b'0' | b'1') && b.is_ascii_digit())
+                || (a == b'2' && (b'0'..=b'3').contains(&b))
         }
         _ => false,
     };
@@ -530,7 +469,9 @@ fn valid_at(at: &str) -> bool {
 
 /// A trigger as it's given made one to keep (old: the same one as it was), or its error.
 fn clean_trigger(t: &Value, old: Option<&Value>, fields: &[&str]) -> Result<Value, String> {
-    let kind = t["kind"].as_str().filter(|k| matches!(*k, "schedule" | "git_push"));
+    let kind = t["kind"]
+        .as_str()
+        .filter(|k| matches!(*k, "schedule" | "git_push"));
     let (Some(kind), true) = (kind, t.is_object()) else {
         return Err("a trigger is a schedule or a git push".to_owned());
     };
@@ -578,16 +519,31 @@ fn clean_trigger(t: &Value, old: Option<&Value>, fields: &[&str]) -> Result<Valu
             );
         }
         let get = |v: &Value, k: &str| v.get(k).cloned().unwrap_or(Value::Null);
-        let same = old.is_some_and(|o| ["every", "at", "days"].iter().all(|k| get(o, k) == get(&out, k)));
+        let same = old.is_some_and(|o| {
+            ["every", "at", "days"]
+                .iter()
+                .all(|k| get(o, k) == get(&out, k))
+        });
         out["next"] = match old {
             Some(o) if same && truthy(&o["next"]) => o["next"].clone(),
             _ => json!(next_run(&out, now())),
         };
     } else {
-        let repo = expand(t["repo"].as_str().map_or_else(
-            || if truthy(&t["repo"]) { py_str(&t["repo"]) } else { String::new() },
-            str::to_owned,
-        ).trim())
+        let repo = expand(
+            t["repo"]
+                .as_str()
+                .map_or_else(
+                    || {
+                        if truthy(&t["repo"]) {
+                            py_str(&t["repo"])
+                        } else {
+                            String::new()
+                        }
+                    },
+                    str::to_owned,
+                )
+                .trim(),
+        )
         .to_string_lossy()
         .into_owned();
         if repo.is_empty() || !repo.starts_with('/') {
@@ -644,15 +600,20 @@ fn clean_stop_on(given: &Value) -> Result<Vec<String>, String> {
     let list = if given.is_string() {
         vec![given.clone()]
     } else {
-        given.as_array().cloned().unwrap_or_else(|| vec![Value::Null; STOP_ON_MAX + 1])
+        given
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| vec![Value::Null; STOP_ON_MAX + 1])
     };
     let ok = list.len() <= STOP_ON_MAX
-        && list
-            .iter()
-            .all(|p| p.as_str().is_some_and(|p| !p.is_empty() && p.chars().count() <= STOP_ON_LEN));
+        && list.iter().all(|p| {
+            p.as_str()
+                .is_some_and(|p| !p.is_empty() && p.chars().count() <= STOP_ON_LEN)
+        });
     if !ok {
-        return Err(format!(
-            "stop_on is a text or a list of them ({STOP_ON_MAX} at most, each {STOP_ON_LEN} characters at most)"
+        return Err(say(
+            "host_errors.stop_on_list",
+            &[("n", json!(STOP_ON_MAX)), ("chars", json!(STOP_ON_LEN))],
         ));
     }
     let mut out: Vec<String> = Vec::new();
@@ -744,7 +705,11 @@ fn clean(task: &Value, old: Option<&Value>) -> Result<(Value, Option<String>), S
     } else {
         text(&oldv["name"]).unwrap_or_default().to_owned()
     };
-    let name = if name.is_empty() { "Task".to_owned() } else { name };
+    let name = if name.is_empty() {
+        "Task".to_owned()
+    } else {
+        name
+    };
     let tid = text(&oldv["id"])
         .map(str::to_owned)
         .unwrap_or_else(|| short_id(&task["id"]));
@@ -828,7 +793,7 @@ fn inline(given: &Value, waited: bool) -> Result<(Value, Option<String>), String
         if truthy(&given["name"]) {
             given["name"].clone()
         } else {
-            json!(INLINE_NAME)
+            json!(copy("tasks.inline_name"))
         },
     );
     let (mut task, script) = clean(&Value::Object(asked), None)?;
@@ -857,7 +822,12 @@ fn loose(given: &Value) -> Value {
 }
 
 /// (inputs, what's missing) for a run of task.
-fn fill(task: &Value, payload: &Value, fills: &Value, given: &Value) -> Result<(Value, Vec<String>), String> {
+fn fill(
+    task: &Value,
+    payload: &Value,
+    fills: &Value,
+    given: &Value,
+) -> Result<(Value, Vec<String>), String> {
     let mut out = Map::new();
     let mut missing = Vec::new();
     for f in task["form"].as_array().into_iter().flatten() {
@@ -875,7 +845,11 @@ fn fill(task: &Value, payload: &Value, fills: &Value, given: &Value) -> Result<(
         } else {
             out.insert(
                 name.to_owned(),
-                if f["type"] == "bool" { json!(false) } else { json!("") },
+                if f["type"] == "bool" {
+                    json!(false)
+                } else {
+                    json!("")
+                },
             );
         }
     }
@@ -889,7 +863,10 @@ fn answered(got: &Value, form: &[Value]) -> (Option<Value>, Option<String>) {
         other => other.clone(),
     };
     let Some(map) = got.as_object() else {
-        return (None, Some("the answer isn't an object of the form's fields".to_owned()));
+        return (
+            None,
+            Some("the answer isn't an object of the form's fields".to_owned()),
+        );
     };
     let mut values = Map::new();
     let mut wrong = Vec::new();
@@ -967,12 +944,12 @@ fn field_said(f: &Value) -> String {
 fn form_said(form: &[Value], tool: bool) -> String {
     let fields = form.iter().map(field_said).collect::<Vec<_>>().join("\n");
     if !tool {
-        return format!("{ANSWER_JSON}\n{fields}");
+        return format!("{}\n{fields}", copy("tasks.answer_json"));
     }
     if form.is_empty() {
-        return ANSWER_WITH_TEXT.to_owned();
+        return copy("tasks.answer_with_text");
     }
-    format!("{ANSWER_WITH}\n{fields}")
+    format!("{}\n{fields}", copy("tasks.answer_with"))
 }
 
 /// (a task, its script) for a routine as it was kept (a Bot's prompt on a schedule).
@@ -985,17 +962,30 @@ fn from_routine(r: &Value) -> (Value, String) {
                 .to_owned()
         }
     };
-    let mut trigger = json!({"id": format!("{}-s", cut(&tid, 10)), "kind": "schedule", "next": r["next"]});
+    let mut trigger =
+        json!({"id": format!("{}-s", cut(&tid, 10)), "kind": "schedule", "next": r["next"]});
     if truthy(&r["every"]) {
         trigger["every"] = r["every"].clone();
     } else {
-        trigger["at"] = if truthy(&r["at"]) { r["at"].clone() } else { json!("09:00") };
-        trigger["days"] = if truthy(&r["days"]) { r["days"].clone() } else { json!([0, 1, 2, 3, 4, 5, 6]) };
+        trigger["at"] = if truthy(&r["at"]) {
+            r["at"].clone()
+        } else {
+            json!("09:00")
+        };
+        trigger["days"] = if truthy(&r["days"]) {
+            r["days"].clone()
+        } else {
+            json!([0, 1, 2, 3, 4, 5, 6])
+        };
     }
     if trigger["next"].is_null() {
         trigger["next"] = json!(next_run(&trigger, now()));
     }
-    let prompt = if r["prompt"].is_null() { String::new() } else { py_str(&r["prompt"]) };
+    let prompt = if r["prompt"].is_null() {
+        String::new()
+    } else {
+        py_str(&r["prompt"])
+    };
     (
         json!({"id": tid, "name": if truthy(&r["name"]) { r["name"].clone() } else { json!("Task") },
             "runtime": "bot", "version": version_of(&prompt), "form": [], "triggers": [trigger],
@@ -1009,7 +999,11 @@ fn sort_keys(v: &Value) -> Value {
         Value::Object(map) => {
             let mut keys: Vec<_> = map.keys().collect();
             keys.sort();
-            Value::Object(keys.into_iter().map(|k| (k.clone(), sort_keys(&map[k]))).collect())
+            Value::Object(
+                keys.into_iter()
+                    .map(|k| (k.clone(), sort_keys(&map[k])))
+                    .collect(),
+            )
         }
         Value::Array(items) => Value::Array(items.iter().map(sort_keys).collect()),
         other => other.clone(),
@@ -1026,9 +1020,13 @@ fn git(repo: &str, args: &[&str]) -> Result<String, String> {
         .output()
         .map_err(|e| os_text(&e, Some(Path::new("git"))))?;
     if !out.status.success() {
-        let said = String::from_utf8_lossy(if out.stderr.is_empty() { &out.stdout } else { &out.stderr })
-            .trim()
-            .to_owned();
+        let said = String::from_utf8_lossy(if out.stderr.is_empty() {
+            &out.stdout
+        } else {
+            &out.stderr
+        })
+        .trim()
+        .to_owned();
         return Err(said
             .lines()
             .last()
@@ -1044,7 +1042,12 @@ fn pushed(t: &Value) -> Result<(String, Option<Value>), String> {
     let branch = t["branch"].as_str().unwrap_or_default();
     let head = git(
         repo,
-        &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}^{{commit}}")],
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ],
     )?;
     if !truthy(&t["seen"]) || t["seen"] == head.as_str() {
         return Ok((head, None));
@@ -1070,16 +1073,19 @@ pub(crate) fn python_of(server: &mut Server) -> String {
     if let Some(p) = &server.tasks.python {
         return p.clone();
     }
-    let found = std::env::var("BAUDE_PYTHON").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| {
-        std::process::Command::new("python3")
-            .args(["-c", "import sys; print(sys.executable)"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-            .filter(|p| !p.is_empty())
-            .unwrap_or_else(|| "python3".to_owned())
-    });
+    let found = std::env::var("BAUDE_PYTHON")
+        .ok()
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| {
+            std::process::Command::new("python3")
+                .args(["-c", "import sys; print(sys.executable)"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| "python3".to_owned())
+        });
     server.tasks.python = Some(found.clone());
     found
 }
@@ -1115,29 +1121,48 @@ fn asked_head(name: &str, tid: &str, run: &Value, error: &str) -> String {
         }
     };
     let rows = [
-        ("task", json!(tid)),
-        ("run", run["id"].clone()),
-        ("start time", at(started)),
-        ("end time", at(ended)),
+        (copy("tasks.asked_task"), json!(tid)),
+        (copy("tasks.asked_run"), run["id"].clone()),
+        (copy("tasks.asked_started"), at(started)),
+        (copy("tasks.asked_ended"), at(ended)),
         (
-            "duration",
-            seconds.map_or(Value::Null, |s| json!(format!("{:.1} s", (s * 10.0).round() / 10.0))),
+            copy("tasks.asked_duration"),
+            seconds.map_or(Value::Null, |s| {
+                json!(say(
+                    "tasks.asked_seconds",
+                    &[("seconds", py::float((s * 10.0).round() / 10.0))]
+                ))
+            }),
         ),
-        ("version", run["version"].clone()),
-        ("command", run["command"].clone()),
-        ("exit code", run["exit"].clone()),
+        (copy("tasks.asked_version"), run["version"].clone()),
+        (copy("tasks.asked_command"), run["command"].clone()),
+        (copy("tasks.asked_exit"), run["exit"].clone()),
     ];
     let lines: Vec<String> = rows
         .iter()
         .filter(|(_, v)| !v.is_null() && *v != false && *v != "")
-        .map(|(k, v)| format!("| {k} | {} |", py_str(v).replace('|', "\\|").replace('\n', " ")))
+        .map(|(k, v)| {
+            format!(
+                "| {k} | {} |",
+                py_str(v).replace('|', "\\|").replace('\n', " ")
+            )
+        })
         .collect();
-    let head = match error {
-        "done" => format!("An instance of the '{name}' task finished"),
-        "" => format!("An instance of the '{name}' task asks:"),
-        _ => format!("An instance of the '{name}' task failed"),
+    let kind = match error {
+        "done" => "done",
+        "" => "ask",
+        _ => "error",
     };
-    let mut out = vec![head, String::new(), lines[0].clone(), "|---|---|".to_owned()];
+    let head = say(
+        "tasks.asked",
+        &[("name", json!(name)), ("error", json!(kind))],
+    );
+    let mut out = vec![
+        head,
+        String::new(),
+        lines[0].clone(),
+        "|---|---|".to_owned(),
+    ];
     out.extend(lines[1..].iter().cloned());
     out.join("\n")
 }
@@ -1150,7 +1175,10 @@ fn reap(run: &Value, folder: &Path) {
     };
     let mark = format!(
         "{}.",
-        folder.join("scripts").join(py_str(&run["version"])).display()
+        folder
+            .join("scripts")
+            .join(py_str(&run["version"]))
+            .display()
     );
     let Ok(out) = std::process::Command::new("ps")
         .args(["-A", "-o", "pgid=,command="])
@@ -1189,19 +1217,20 @@ fn picture_name_ok(name: &str) -> bool {
     !b.is_empty()
         && b.len() <= 100
         && (b[0].is_ascii_alphanumeric() || b[0] == b'_')
-        && b.iter().all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(c))
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(c))
 }
 
 /// A picture given ({name, mime?, data}), checked: (its listing, its bytes), or why it can't be shown.
 fn picture(p: &Value) -> Result<(Value, Vec<u8>), String> {
     let name = p["name"].as_str().filter(|n| picture_name_ok(n));
     let Some(name) = name else {
-        return Err(format!(
-            "{}: a picture's name is letters, digits, . _ and -",
-            py_str(&p["name"])
+        return Err(say(
+            "inbox.bad_name",
+            &[("name", json!(py_str(&p["name"])))],
         ));
     };
-    let bad = || format!("{name}: not a picture this host can read");
+    let bad = || say("inbox.bad_picture", &[("name", json!(name))]);
     let given = match &p["data"] {
         Value::Null => String::new(),
         Value::String(s) => s.clone(),
@@ -1209,9 +1238,16 @@ fn picture(p: &Value) -> Result<(Value, Vec<u8>), String> {
     };
     let data = STANDARD.decode(given.as_bytes()).map_err(|_| bad())?;
     let mime = mime_of(&data).ok_or_else(bad)?;
-    let limit = if mime == "video/mp4" { VIDEO_MAX } else { PICTURE_MAX };
+    let limit = if mime == "video/mp4" {
+        VIDEO_MAX
+    } else {
+        PICTURE_MAX
+    };
     if data.len() > limit {
-        return Err(format!("{name}: larger than {limit} bytes"));
+        return Err(say(
+            "inbox.too_big",
+            &[("name", json!(name)), ("max", json!(limit))],
+        ));
     }
     let size = imagesize::blob_size(&data).ok();
     Ok((
@@ -1269,17 +1305,25 @@ impl Store {
                     r["ended"] = r["started"].clone();
                 }
                 if !truthy(&r["error"]) {
-                    r["error"] = json!(HOST_STOPPED);
+                    r["error"] = json!(copy("tasks.host_stopped"));
                 }
             }
             r.as_object_mut().unwrap().shift_remove("dry");
             runs.insert(py_str(&r["id"]), r);
         }
-        Self { folder, tasks, runs, secrets: BTreeMap::new() }
+        Self {
+            folder,
+            tasks,
+            runs,
+            secrets: BTreeMap::new(),
+        }
     }
 
     fn save(&self) {
-        let _ = write_json_indented(&self.folder.join("tasks.json"), &json!({"tasks": self.tasks}));
+        let _ = write_json_indented(
+            &self.folder.join("tasks.json"),
+            &json!({"tasks": self.tasks}),
+        );
     }
 
     fn find(&self, tid: &Value) -> Option<usize> {
@@ -1386,15 +1430,22 @@ impl Store {
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        let Some(given) = given.as_array().filter(|g| have.len() + g.len() <= PICTURES_KEPT) else {
-            return Err(format!("a run keeps {PICTURES_KEPT} pictures at most"));
+        let Some(given) = given
+            .as_array()
+            .filter(|g| have.len() + g.len() <= PICTURES_KEPT)
+        else {
+            return Err(say("tasks.pictures_max", &[("n", json!(PICTURES_KEPT))]));
         };
         let mut out = Vec::new();
         for p in given {
             let (mut listed, data) = picture(p)?;
             let original = listed["name"].as_str().unwrap().to_owned();
-            if !listed["mime"].as_str().unwrap_or_default().starts_with("image/") {
-                return Err(format!("{original}: not a picture this host can read"));
+            if !listed["mime"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("image/")
+            {
+                return Err(say("inbox.bad_picture", &[("name", json!(original))]));
             }
             let (mut name, mut n) = (original.clone(), 1);
             while have.contains(&name) {
@@ -1428,8 +1479,10 @@ impl Store {
             if p["size"].as_u64().unwrap_or(0) > room {
                 break;
             }
-            let Ok(data) = fs::read(self.pictures_dir(rid).join(p["name"].as_str().unwrap_or_default()))
-            else {
+            let Ok(data) = fs::read(
+                self.pictures_dir(rid)
+                    .join(p["name"].as_str().unwrap_or_default()),
+            ) else {
                 continue;
             };
             room = room.saturating_sub(data.len() as u64);
@@ -1443,7 +1496,9 @@ impl Store {
         let old: Vec<Value> = self
             .runs
             .values()
-            .filter(|r| r["task"] == *tid && !matches!(r["status"].as_str(), Some("running" | "asking")))
+            .filter(|r| {
+                r["task"] == *tid && !matches!(r["status"].as_str(), Some("running" | "asking"))
+            })
             .cloned()
             .collect();
         self.drop_runs(&old);
@@ -1473,7 +1528,10 @@ impl Store {
     }
 
     fn keep_secret(&mut self, rid: &str, value: &Value) -> Result<bool, String> {
-        let Some(value) = value.as_str().filter(|v| v.trim().chars().count() >= SECRET_MIN) else {
+        let Some(value) = value
+            .as_str()
+            .filter(|v| v.trim().chars().count() >= SECRET_MIN)
+        else {
             return Ok(false);
         };
         let mut parts = vec![value.to_owned()];
@@ -1491,7 +1549,7 @@ impl Store {
             }
         }
         if have.len() + new.len() > SECRETS_MAX {
-            return Err(format!("a run keeps {SECRETS_MAX} secrets at most"));
+            return Err(say("host_errors.secrets_max", &[("n", json!(SECRETS_MAX))]));
         }
         let mut all = [have, new].concat();
         all.sort_by_key(|s| std::cmp::Reverse(s.chars().count()));
@@ -1541,22 +1599,30 @@ impl Store {
         let mut line = json!({"at": round3(now()), "kind": kind, "text": cut(&self.mask_str(rid, text), 20000)});
         for (k, v) in more {
             if !v.is_null() {
-                line[*k] = if *k == "values" { self.mask(rid, v) } else { v.clone() };
+                line[*k] = if *k == "values" {
+                    self.mask(rid, v)
+                } else {
+                    v.clone()
+                };
             }
         }
         let _ = fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(path.parent().unwrap());
-        if let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).mode(0o666).open(&path) {
-            let mut bytes = atomic::dumps_unicode(&line);
-            bytes.push(b'\n');
-            let _ = f.write_all(&bytes);
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o666)
+            .open(&path)
+        {
+            let _ = f.write_all(format!("{}\n", py::dumps_unicode(&line)).as_bytes());
         }
     }
 
     fn read_log(&self, rid: &str, limit: usize) -> Vec<Value> {
-        let Ok(text) = fs::read_to_string(self.folder.join("runs").join(format!("{rid}.log"))) else {
+        let Ok(text) = fs::read_to_string(self.folder.join("runs").join(format!("{rid}.log")))
+        else {
             return Vec::new();
         };
         let lines: Vec<&str> = text.split_inclusive('\n').collect();
@@ -1631,8 +1697,6 @@ pub(crate) struct Tasks {
     lists: taskvars::Lists,
     warned: BTreeMap<(PathBuf, String), BTreeMap<String, String>>,
     checked: Option<Instant>,
-    /// A connection a task's script made (its hello's task): {run, bot}.
-    pub conns: BTreeMap<u64, Value>,
     python: Option<String>,
 }
 
@@ -1661,14 +1725,21 @@ fn publish(tasks: &Tasks) {
     let mut out: BTreeMap<String, (Value, Value)> = BTreeMap::new();
     let mut runs: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for (rid, r) in &tasks.running {
-        runs.entry(&r.sid).or_default().push(json!({"run": rid, "task": r.task, "name": r.name,
+        runs.entry(&r.sid)
+            .or_default()
+            .push(json!({"run": rid, "task": r.task, "name": r.name,
             "started": r.started, "asking": r.asking > 0}));
     }
     for (sid, mut list) in runs {
         list.sort_by(|a, b| {
-            a["started"].as_f64().unwrap_or(0.0).total_cmp(&b["started"].as_f64().unwrap_or(0.0))
+            a["started"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .total_cmp(&b["started"].as_f64().unwrap_or(0.0))
         });
-        out.entry(sid.to_owned()).or_insert((json!([]), json!([]))).1 = json!(list);
+        out.entry(sid.to_owned())
+            .or_insert((json!([]), json!([])))
+            .1 = json!(list);
     }
     for (sid, keys) in &tasks.waiting {
         let asks: Vec<Value> = keys
@@ -1716,18 +1787,30 @@ pub(crate) fn start(host: &Host, socket: &Path) {
 fn store<'a>(tasks: &'a mut Tasks, dir: &Path, s: &mut Session) -> &'a mut Store {
     let sid = s.session_id().to_owned();
     let folder = bot_dir(dir, &s.meta).join("tasks");
-    let st = tasks.stores.entry(sid.clone()).or_insert_with(|| Store::open(folder.clone()));
+    let st = tasks
+        .stores
+        .entry(sid.clone())
+        .or_insert_with(|| Store::open(folder.clone()));
     if st.folder != folder {
         // (its Bot's folder moved: renamed)
         let old = std::mem::replace(&mut st.folder, folder.clone());
-        let keys: Vec<_> = tasks.warned.keys().filter(|k| k.0 == old).cloned().collect();
+        let keys: Vec<_> = tasks
+            .warned
+            .keys()
+            .filter(|k| k.0 == old)
+            .cloned()
+            .collect();
         for key in keys {
             let w = tasks.warned.remove(&key).unwrap();
             tasks.warned.insert((folder.clone(), key.1), w);
         }
     }
     let st = tasks.stores.get_mut(&sid).unwrap();
-    if let Some(routines) = s.meta["routines"].as_array().filter(|r| !r.is_empty()).cloned() {
+    if let Some(routines) = s.meta["routines"]
+        .as_array()
+        .filter(|r| !r.is_empty())
+        .cloned()
+    {
         for r in routines.iter().filter(|r| r.is_object()) {
             let (task, prompt) = from_routine(r);
             if st.find(&task["id"]).is_none() && st.tasks.len() < TASKS_MAX {
@@ -1745,7 +1828,12 @@ fn store<'a>(tasks: &'a mut Tasks, dir: &Path, s: &mut Session) -> &'a mut Store
 
 /// The store of the Bot sid (in the server's sessions), opened.
 fn store_of<'a>(server: &'a mut Server, sid: &str) -> Option<&'a mut Store> {
-    let Server { tasks, sessions, dir, .. } = server;
+    let Server {
+        tasks,
+        sessions,
+        dir,
+        ..
+    } = server;
     let s = sessions.get_mut(sid)?;
     Some(store(tasks, dir, s))
 }
@@ -1782,7 +1870,12 @@ fn shown(tasks: &Tasks, st: &Store, task: &Value, script: bool) -> Value {
             .into_iter()
             .flatten()
             .filter(|t| t["kind"] == "schedule" && truthy(&t["next"]))
-            .min_by(|a, b| a["next"].as_f64().unwrap().total_cmp(&b["next"].as_f64().unwrap()))
+            .min_by(|a, b| {
+                a["next"]
+                    .as_f64()
+                    .unwrap()
+                    .total_cmp(&b["next"].as_f64().unwrap())
+            })
             .map(|t| t["next"].clone())
             .unwrap()
     };
@@ -1805,7 +1898,14 @@ fn listing(tasks: &Tasks, st: &Store, sid: &str, saved: Option<String>) -> Value
 pub(crate) fn takes(op: &str) -> bool {
     matches!(
         op,
-        "tasks" | "task" | "run_task" | "task_run" | "task_stop" | "answer_task" | "task_bind" | "task_choices"
+        "tasks"
+            | "task"
+            | "run_task"
+            | "task_run"
+            | "task_stop"
+            | "answer_task"
+            | "task_bind"
+            | "task_choices"
     )
 }
 
@@ -1826,15 +1926,17 @@ pub(crate) fn session_op(server: &mut Server, conn: u64, msg: &Value, s: &mut Se
         "task_choices" => choices(server, conn, s, msg),
         "answer_task" => {
             if !truthy(&s.meta["bot"]) {
-                Err(TASKS_BOT_ONLY.to_owned())
+                Err(copy("host_errors.tasks_bot_only"))
             } else {
                 answer(server, s, msg)
             }
         }
         _ => {
-            let by = server.connections.get(&conn).and_then(|c| c.origin.as_ref()).map(|o| {
-                json!({"id": o.member, "verified": o.verified})
-            });
+            let by = server
+                .connections
+                .get(&conn)
+                .and_then(|c| c.origin.as_ref())
+                .map(|o| json!({"id": o.member, "verified": o.verified}));
             task_op(server, s, msg, by.unwrap_or(Value::Null))
         }
     };
@@ -1845,10 +1947,15 @@ pub(crate) fn session_op(server: &mut Server, conn: u64, msg: &Value, s: &mut Se
 }
 
 /// tasks, task, run_task, task_run, task_stop for the Bot s.
-fn task_op(server: &mut Server, s: &mut Session, msg: &Value, by: Value) -> Result<(&'static str, Value), String> {
+fn task_op(
+    server: &mut Server,
+    s: &mut Session,
+    msg: &Value,
+    by: Value,
+) -> Result<(&'static str, Value), String> {
     let op = msg["op"].as_str().unwrap_or_default();
     if !truthy(&s.meta["bot"]) {
-        return Err(TASKS_BOT_ONLY.to_owned());
+        return Err(copy("host_errors.tasks_bot_only"));
     }
     let sid = s.session_id().to_owned();
     let dir = server.dir.clone();
@@ -1866,7 +1973,7 @@ fn task_op(server: &mut Server, s: &mut Session, msg: &Value, by: Value) -> Resu
                         .map(|(rid, _)| rid.clone())
                         .collect();
                     for rid in rids {
-                        stop(server, &rid, STOPPED);
+                        stop(server, &rid, &copy("task_notes.stopped"));
                     }
                     let st = server.tasks.stores.get_mut(&sid).unwrap();
                     st.tasks.retain(|t| t["id"] != *gone);
@@ -1874,13 +1981,17 @@ fn task_op(server: &mut Server, s: &mut Session, msg: &Value, by: Value) -> Resu
                 } else {
                     let given = msg["set"].as_object().map(|_| &msg["set"]);
                     let st = server.tasks.stores.get_mut(&sid).unwrap();
-                    let old = given.and_then(|g| st.find(&g["id"])).map(|i| st.tasks[i].clone());
-                    let Some(given) = given.filter(|_| old.is_some() || st.tasks.len() < TASKS_MAX) else {
-                        return Err(TASK_LIMIT.to_owned());
+                    let old = given
+                        .and_then(|g| st.find(&g["id"]))
+                        .map(|i| st.tasks[i].clone());
+                    let Some(given) = given.filter(|_| old.is_some() || st.tasks.len() < TASKS_MAX)
+                    else {
+                        return Err(copy("host_errors.task_limit"));
                     };
                     let (task, script) = clean(given, old.as_ref())?;
                     if let Some(script) = &script {
-                        st.put_script(&task, script).map_err(|e| os_text(&e, None))?;
+                        st.put_script(&task, script)
+                            .map_err(|e| os_text(&e, None))?;
                     }
                     saved = Some(py_str(&task["id"]));
                     if old.is_some() {
@@ -1902,16 +2013,19 @@ fn task_op(server: &mut Server, s: &mut Session, msg: &Value, by: Value) -> Resu
         "task" => {
             let st = &server.tasks.stores[&sid];
             let Some(i) = st.find(&msg["id"]) else {
-                return Err(NO_TASK.to_owned());
+                return Err(copy("host_errors.no_task"));
             };
             let task = &st.tasks[i];
-            Ok(("task", json!({"session": sid, "task": shown(&server.tasks, st, task, truthy(&msg["script"])),
-                "runs": st.latest(task["id"].as_str(), RUNS_SHOWN), "clock": clock()})))
+            Ok((
+                "task",
+                json!({"session": sid, "task": shown(&server.tasks, st, task, truthy(&msg["script"])),
+                "runs": st.latest(task["id"].as_str(), RUNS_SHOWN), "clock": clock()}),
+            ))
         }
         "run_task" => {
             let (task, script, stop_on) = if !msg["script"].is_null() {
                 if s.meta["archived"] == true {
-                    return Err(NO_TASK.to_owned());
+                    return Err(copy("host_errors.no_task"));
                 }
                 let (task, script) = inline(msg, truthy(&msg["waited"]))?;
                 (task, script, Vec::new())
@@ -1919,13 +2033,26 @@ fn task_op(server: &mut Server, s: &mut Session, msg: &Value, by: Value) -> Resu
                 let stop_on = clean_stop_on(&msg["stop_on"])?;
                 let st = &server.tasks.stores[&sid];
                 let Some(i) = st.find(&msg["id"]).filter(|_| s.meta["archived"] != true) else {
-                    return Err(NO_TASK.to_owned());
+                    return Err(copy("host_errors.no_task"));
                 };
                 (st.tasks[i].clone(), None, stop_on)
             };
-            let inputs = if msg["inputs"].is_object() { msg["inputs"].clone() } else { json!({}) };
+            let inputs = if msg["inputs"].is_object() {
+                msg["inputs"].clone()
+            } else {
+                json!({})
+            };
             let run = begin(
-                server, s, &task, None, "manual", Value::Null, &inputs, by, truthy(&msg["waited"]), script,
+                server,
+                s,
+                &task,
+                None,
+                "manual",
+                Value::Null,
+                &inputs,
+                by,
+                truthy(&msg["waited"]),
+                script,
                 stop_on,
             )?;
             Ok(("task_started", json!({"session": sid, "run": run})))
@@ -1933,10 +2060,10 @@ fn task_op(server: &mut Server, s: &mut Session, msg: &Value, by: Value) -> Resu
         _ => {
             let rid = msg["run"].as_str().unwrap_or_default().to_owned();
             if !server.tasks.stores[&sid].runs.contains_key(&rid) || !msg["run"].is_string() {
-                return Err(NO_RUN.to_owned());
+                return Err(copy("host_errors.no_run"));
             }
             if op == "task_stop" {
-                stop(server, &rid, STOPPED);
+                stop(server, &rid, &copy("task_notes.stopped"));
             }
             let st = &server.tasks.stores[&sid];
             let mut out = json!({"session": sid, "run": st.runs[&rid], "log": st.read_log(&rid, LOG_SHOWN),
@@ -1950,19 +2077,28 @@ fn task_op(server: &mut Server, s: &mut Session, msg: &Value, by: Value) -> Resu
 }
 
 /// task_bind for the Bot s: one of a task's variables bound (or not), and looked at at once for its warning.
-fn bind(server: &mut Server, s: &mut Session, msg: &Value) -> Result<(&'static str, Value), String> {
+fn bind(
+    server: &mut Server,
+    s: &mut Session,
+    msg: &Value,
+) -> Result<(&'static str, Value), String> {
     if !truthy(&s.meta["bot"]) {
-        return Err(TASKS_BOT_ONLY.to_owned());
+        return Err(copy("host_errors.tasks_bot_only"));
     }
     let sid = s.session_id().to_owned();
     let dir = server.dir.clone();
     let st = store(&mut server.tasks, &dir, s);
     let Some(i) = st.find(&msg["id"]) else {
-        return Err(NO_TASK.to_owned());
+        return Err(copy("host_errors.no_task"));
     };
     let task = &mut st.tasks[i];
-    if !task["variables"].as_array().into_iter().flatten().any(|v| v["name"] == msg["name"]) {
-        return Err(NO_VARIABLE.to_owned());
+    if !task["variables"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|v| v["name"] == msg["name"])
+    {
+        return Err(copy("tasks.no_variable"));
     }
     let name = msg["name"].as_str().unwrap_or_default().to_owned();
     let mut bindings = task["bindings"].as_object().cloned().unwrap_or_default();
@@ -1982,18 +2118,26 @@ fn bind(server: &mut Server, s: &mut Session, msg: &Value) -> Result<(&'static s
     look_at(server, &folder, &task);
     let st = &server.tasks.stores[&sid];
     let task = st.find(&task["id"]).map_or(task, |i| st.tasks[i].clone());
-    Ok(("task", json!({"session": sid, "task": shown(&server.tasks, st, &task, false),
-        "runs": st.latest(task["id"].as_str(), RUNS_SHOWN), "clock": clock()})))
+    Ok((
+        "task",
+        json!({"session": sid, "task": shown(&server.tasks, st, &task, false),
+        "runs": st.latest(task["id"].as_str(), RUNS_SHOWN), "clock": clock()}),
+    ))
 }
 
 /// task_choices for the Bot s: what a variable of its type could be bound to here.
-fn choices(server: &mut Server, conn: u64, s: &Session, msg: &Value) -> Result<(&'static str, Value), String> {
+fn choices(
+    server: &mut Server,
+    conn: u64,
+    s: &Session,
+    msg: &Value,
+) -> Result<(&'static str, Value), String> {
     let kind = msg["type"].as_str().filter(|k| taskvars::TYPES.contains(k));
     let Some(kind) = kind else {
-        return Err(NO_VARIABLE.to_owned());
+        return Err(copy("tasks.no_variable"));
     };
     if !truthy(&s.meta["bot"]) {
-        return Err(TASKS_BOT_ONLY.to_owned());
+        return Err(copy("host_errors.tasks_bot_only"));
     }
     let allowed = taskvars::needs(kind).is_none_or(|need| server.allowed(conn, need, None));
     let got = if allowed {
@@ -2004,7 +2148,10 @@ fn choices(server: &mut Server, conn: u64, s: &Session, msg: &Value) -> Result<(
     } else {
         Vec::new()
     };
-    Ok(("task_choices", json!({"session": s.session_id(), "type": kind, "choices": got})))
+    Ok((
+        "task_choices",
+        json!({"session": s.session_id(), "type": kind, "choices": got}),
+    ))
 }
 
 /// task's bound variables looked at now: their warnings, kept and given back; heads told if they changed.
@@ -2013,7 +2160,11 @@ fn look_at(server: &mut Server, folder: &Path, task: &Value) -> BTreeMap<String,
     let said = taskvars::warnings(server, &mut lists, task);
     server.tasks.lists = lists;
     let key = (folder.to_owned(), py_str(&task["id"]));
-    let was = server.tasks.warned.insert(key, said.clone()).unwrap_or_default();
+    let was = server
+        .tasks
+        .warned
+        .insert(key, said.clone())
+        .unwrap_or_default();
     if was != said {
         server.dirty = true;
     }
@@ -2025,7 +2176,9 @@ fn check_all(server: &mut Server) {
     let sids: Vec<String> = server
         .sessions
         .iter()
-        .filter(|(_, s)| truthy(&s.meta["bot"]) && s.meta["archived"] != true && s.deleting.is_none())
+        .filter(|(_, s)| {
+            truthy(&s.meta["bot"]) && s.meta["archived"] != true && s.deleting.is_none()
+        })
         .map(|(sid, _)| sid.clone())
         .collect();
     let mut todo = Vec::new();
@@ -2067,10 +2220,18 @@ fn begin(
     let (inputs, missing) = if task["id"] == INLINE {
         (loose(given), Vec::new())
     } else {
-        fill(task, if payload.is_null() { &empty } else { &payload }, fills, given)?
+        fill(
+            task,
+            if payload.is_null() { &empty } else { &payload },
+            fills,
+            given,
+        )?
     };
     if !missing.is_empty() {
-        return Err(format!("fill in {}", missing.join(", ")));
+        return Err(say(
+            "tasks.missing",
+            &[("fields", json!(missing.join(", ")))],
+        ));
     }
     let at = now();
     let runner = runner(server, task);
@@ -2079,13 +2240,15 @@ fn begin(
     let command = if runner.is_empty() {
         Value::Null
     } else {
-        json!(runner
-            .iter()
-            .map(String::as_str)
-            .chain(std::iter::once(path.to_string_lossy().as_ref()))
-            .map(quote)
-            .collect::<Vec<_>>()
-            .join(" "))
+        json!(
+            runner
+                .iter()
+                .map(String::as_str)
+                .chain(std::iter::once(path.to_string_lossy().as_ref()))
+                .map(quote)
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
     };
     let mut run = json!({"id": uuid::Uuid::new_v4().simple().to_string()[..16], "task": task["id"], "name": task["name"],
         "version": task["version"], "trigger": trigger.map_or(Value::Null, |t| t["id"].clone()), "kind": kind,
@@ -2097,7 +2260,11 @@ fn begin(
         _ => Vec::new(),
     };
     let mut texts: Vec<String> = Vec::new();
-    for p in kept.iter().filter_map(|p| text(p).map(str::to_owned)).chain(stop_on) {
+    for p in kept
+        .iter()
+        .filter_map(|p| text(p).map(str::to_owned))
+        .chain(stop_on)
+    {
         if !texts.contains(&p) {
             texts.push(p);
         }
@@ -2106,22 +2273,35 @@ fn begin(
         run["stop_on"] = json!(texts);
     }
     let tid = py_str(&task["id"]);
-    if task["id"] != INLINE && server.tasks.running.values().any(|h| h.sid == sid && h.task == tid) {
+    if task["id"] != INLINE
+        && server
+            .tasks
+            .running
+            .values()
+            .any(|h| h.sid == sid && h.task == tid)
+    {
         let st = server.tasks.stores.get_mut(&sid).unwrap();
         let last = st.latest(Some(&tid), 1).into_iter().next();
-        if let Some(last) = last.filter(|l| l["status"] == "skipped" && l["kind"] == kind && l["trigger"] == run["trigger"])
-        {
+        if let Some(last) = last.filter(|l| {
+            l["status"] == "skipped" && l["kind"] == kind && l["trigger"] == run["trigger"]
+        }) {
             let n = last["skips"].as_i64().unwrap_or(1) + 1;
             return Ok(st.update(
                 last["id"].as_str().unwrap_or_default(),
-                &[("skips", json!(n)), ("ended", json!(at)),
-                    ("error", json!(format!("skipped {n} times: its last run is still going")))],
+                &[
+                    ("skips", json!(n)),
+                    ("ended", json!(at)),
+                    (
+                        "error",
+                        json!(say("tasks.still_running_n", &[("n", json!(n))])),
+                    ),
+                ],
             ));
         }
         run["status"] = json!("skipped");
         run["ended"] = json!(at);
         run["seconds"] = json!(0);
-        run["error"] = json!(STILL_RUNNING);
+        run["error"] = json!(copy("tasks.still_running"));
         st.put_run(run.clone());
         return Ok(run);
     }
@@ -2168,11 +2348,14 @@ async fn go(host: Host, sid: String, task: Value, run: Value, token: String) {
     let (code, error) = if task["runtime"] == "bot" {
         let script = {
             let mut server = host.lock().unwrap();
-            store_of(&mut server, &sid).map(|st| st.script(&task)).unwrap_or_default()
+            store_of(&mut server, &sid)
+                .map(|st| st.script(&task))
+                .unwrap_or_default()
         };
         let name = py_str(&task["name"]);
-        let (_text, failed, _values) = ask(&host, &rid, script, &name, Vec::new(), false, None, false).await;
-        (None, failed.then(|| BOT_FAILED.to_owned()))
+        let (_text, failed, _values) =
+            ask(&host, &rid, script, &name, Vec::new(), false, None, false).await;
+        (None, failed.then(|| copy("tasks.bot_failed")))
     } else {
         match run_script(&host, &sid, &task, &run, &token, &said).await {
             Ok(got) => got,
@@ -2198,7 +2381,11 @@ async fn go(host: Host, sid: String, task: Value, run: Value, token: String) {
         let hand = (error.is_some() && stopped.is_none() || on.is_some())
             && truthy(&task["notify_failure"])
             && !runtime_bot
-            && !truthy(&st.runs.get(&rid).map_or(Value::Null, |r| r["handed"].clone()));
+            && !truthy(
+                &st.runs
+                    .get(&rid)
+                    .map_or(Value::Null, |r| r["handed"].clone()),
+            );
         let told = (error.is_none() && stopped.is_none() || task["id"] == INLINE)
             && truthy(&task["notify_exit"])
             && !runtime_bot
@@ -2216,7 +2403,10 @@ async fn go(host: Host, sid: String, task: Value, run: Value, token: String) {
             &[
                 ("status", json!(status)),
                 ("ended", json!(ended)),
-                ("seconds", json!(round3(ended - run["started"].as_f64().unwrap_or(ended)))),
+                (
+                    "seconds",
+                    json!(round3(ended - run["started"].as_f64().unwrap_or(ended))),
+                ),
                 ("exit", json!(code)),
                 ("error", json!(stopped.clone().or(error.clone()))),
                 ("handed", if hand { json!(true) } else { Value::Null }),
@@ -2230,9 +2420,15 @@ async fn go(host: Host, sid: String, task: Value, run: Value, token: String) {
                 .map(|x| format!("{}: {}", py_str(&x["kind"]), py_str(&x["text"])))
                 .collect::<Vec<_>>()
                 .join("\n");
-            format!(
-                "It failed: {}. The end of its log:\n\n{tail}\n\nFind out why. If the script is at fault, fix it with your set_task tool and run it again with run_task.",
-                stopped.clone().or(error.clone()).unwrap_or_default()
+            say(
+                "tasks.handed",
+                &[
+                    (
+                        "error",
+                        json!(stopped.clone().or(error.clone()).unwrap_or_default()),
+                    ),
+                    ("log", json!(tail)),
+                ],
             )
         });
         server.tasks.running.remove(&rid);
@@ -2240,7 +2436,10 @@ async fn go(host: Host, sid: String, task: Value, run: Value, token: String) {
         eprintln!(
             "baude-server: task {} of {sid}: {status}{}",
             py_repr(&task["name"]),
-            error.as_ref().map(|e| format!(" ({e})")).unwrap_or_default()
+            error
+                .as_ref()
+                .map(|e| format!(" ({e})"))
+                .unwrap_or_default()
         );
         changed(&mut server);
         if hand_text.is_none() && told {
@@ -2265,7 +2464,15 @@ fn warn(server: &mut Server, sid: &str, task: &Value, rid: &str) -> BTreeMap<Str
     let said = look_at(server, &folder, task);
     if let Some(st) = server.tasks.stores.get(sid) {
         for (name, w) in &said {
-            st.log(rid, "warning", &format!("{name}: {w}"), &[("variable", json!(name))]);
+            st.log(
+                rid,
+                "warning",
+                &say(
+                    "tasks.variable_warning",
+                    &[("name", json!(name)), ("warning", json!(w))],
+                ),
+                &[("variable", json!(name))],
+            );
         }
     }
     said
@@ -2281,35 +2488,54 @@ fn finished_text(st: &Store, task: &Value, rid: &str) -> String {
         .collect();
     let said: Vec<&Value> = log.iter().filter(|x| x["kind"] == "say").collect();
     let end = if let Some(last) = said.last() {
-        format!("It last said:\n\n{}", tail(&py_str(&last["text"]), ENDING_MAX))
+        say(
+            "tasks.finished_said",
+            &[("text", json!(tail(&py_str(&last["text"]), ENDING_MAX)))],
+        )
     } else if !log.is_empty() {
         let lines: Vec<String> = log[log.len().saturating_sub(LOG_ENDING)..]
             .iter()
             .map(|x| py_str(&x["text"]))
             .collect();
-        format!("The end of its output:\n\n{}", tail(&lines.join("\n"), ENDING_MAX))
+        say(
+            "tasks.finished_output",
+            &[("text", json!(tail(&lines.join("\n"), ENDING_MAX)))],
+        )
     } else {
         String::new()
     };
     let run = &st.runs[rid];
     let error = text(&run["error"]).unwrap_or("done");
-    [asked_head(&py_str(&task["name"]), &py_str(&task["id"]), run, error), FINISHED.to_owned(), end]
-        .into_iter()
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    [
+        asked_head(&py_str(&task["name"]), &py_str(&task["id"]), run, error),
+        copy("tasks.finished"),
+        end,
+    ]
+    .into_iter()
+    .filter(|p| !p.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n")
 }
 
 /// A finished run's Bot told (not an ask): kept as the Bot's one notice of the task till it's idle.
 fn notify(server: &mut Server, sid: &str, task: &Value, rid: &str) {
-    let Some(st) = server.tasks.stores.get(sid) else { return };
+    let Some(st) = server.tasks.stores.get(sid) else {
+        return;
+    };
     if !st.runs.contains_key(rid) {
         return;
     }
     let text = finished_text(st, task, rid);
     let sender = json!({"kind": "host", "name": sender_name(&py_str(&task["name"])), "host": server.id(),
         "host_name": server.name(), "session": sid, "task": task["id"], "run": rid});
-    let key = format!("task:{}", if task["id"] == INLINE { rid.to_owned() } else { py_str(&task["id"]) });
+    let key = format!(
+        "task:{}",
+        if task["id"] == INLINE {
+            rid.to_owned()
+        } else {
+            py_str(&task["id"])
+        }
+    );
     crate::reports::add(server, sid, &text, sender, Some(key));
 }
 
@@ -2363,10 +2589,17 @@ async fn run_script(
             .env("BAUDE_TASK_INPUTS", dumps(&run["inputs"]))
             .env(
                 "BAUDE_TASK_PAYLOAD",
-                if truthy(&run["payload"]) { dumps(&run["payload"]) } else { "{}".to_owned() },
+                if truthy(&run["payload"]) {
+                    dumps(&run["payload"])
+                } else {
+                    "{}".to_owned()
+                },
             )
             .env("BAUDE_TASK_NAME", py_str(&task["name"]))
-            .env("BAUDE_WIRE_VERSION", baude_wire::constants::VERSION.to_string())
+            .env(
+                "BAUDE_WIRE_VERSION",
+                baude_wire::constants::VERSION.to_string(),
+            )
             .env("BAUDE_TASK_VARS", dumps(&taskvars::for_script(task, said)))
             .env("PYTHONPATH", python_path)
             .stdin(Stdio::null())
@@ -2386,7 +2619,11 @@ async fn run_script(
             });
         }
         let child = command.spawn().map_err(|e| {
-            let missing = if cwd.is_dir() { Path::new(&runner[0]) } else { cwd.as_path() };
+            let missing = if cwd.is_dir() {
+                Path::new(&runner[0])
+            } else {
+                cwd.as_path()
+            };
             format!("{}: {}", os_error_name(&e), os_text(&e, Some(missing)))
         })?;
         let pid = child.id().unwrap_or(0);
@@ -2399,10 +2636,15 @@ async fn run_script(
         child
     };
     let pid = child.id().unwrap_or(0) as i32;
-    let readers = [
-        child.stdout.take().map(|out| tokio::spawn(read(host.clone(), sid.to_owned(), rid.clone(), "out", out))),
-        child.stderr.take().map(|err| tokio::spawn(read(host.clone(), sid.to_owned(), rid.clone(), "err", err))),
-    ];
+    let readers =
+        [
+            child.stdout.take().map(|out| {
+                tokio::spawn(read(host.clone(), sid.to_owned(), rid.clone(), "out", out))
+            }),
+            child.stderr.take().map(|err| {
+                tokio::spawn(read(host.clone(), sid.to_owned(), rid.clone(), "err", err))
+            }),
+        ];
     let begun = Instant::now();
     let (mut code, mut timed_out, mut stopped) = (None, false, false);
     loop {
@@ -2426,18 +2668,31 @@ async fn run_script(
         }
     }
     if !stopped && code.is_some() {
-        stopped = host.lock().unwrap().tasks.running.get(&rid).is_some_and(|h| h.stop.is_some());
+        stopped = host
+            .lock()
+            .unwrap()
+            .tasks
+            .running
+            .get(&rid)
+            .is_some_and(|h| h.stop.is_some());
     }
     let error = if timed_out || stopped {
         kill(&mut child, pid).await;
         code = child.wait().await.ok().map(exit_code);
-        timed_out.then(|| format!("stopped after {} s", py_str(&task["timeout_s"])))
+        timed_out.then(|| say("tasks.timed_out", &[("seconds", task["timeout_s"].clone())]))
     } else if code == Some(0) {
         None
     } else {
-        Some(format!("exited with {}", code.map_or("None".to_owned(), |c| c.to_string())))
+        Some(say(
+            "tasks.exited",
+            &[("code", code.map_or(json!("None"), |c| json!(c)))],
+        ))
     };
-    let join = if timed_out || stopped { 2 * GRACE } else { Duration::from_secs(5) };
+    let join = if timed_out || stopped {
+        2 * GRACE
+    } else {
+        Duration::from_secs(5)
+    };
     for reader in readers.into_iter().flatten() {
         let _ = tokio::time::timeout(join, reader).await;
     }
@@ -2446,7 +2701,9 @@ async fn run_script(
 
 fn exit_code(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
-    status.code().unwrap_or_else(|| -status.signal().unwrap_or(0))
+    status
+        .code()
+        .unwrap_or_else(|| -status.signal().unwrap_or(0))
 }
 
 /// A script's process group told to stop, then, GRACE on, killed (its script gone by then or not).
@@ -2466,7 +2723,13 @@ async fn kill(child: &mut tokio::process::Child, pid: i32) {
     unsafe { libc::killpg(pid, libc::SIGKILL) };
 }
 
-async fn read(host: Host, sid: String, rid: String, kind: &'static str, pipe: impl tokio::io::AsyncRead + Unpin) {
+async fn read(
+    host: Host,
+    sid: String,
+    rid: String,
+    kind: &'static str,
+    pipe: impl tokio::io::AsyncRead + Unpin,
+) {
     let mut reader = BufReader::new(pipe);
     let mut buf = Vec::new();
     loop {
@@ -2496,33 +2759,48 @@ fn input_s(h: &Held) -> f64 {
 
 /// A line in the run rid's log; one of WATCHED with one of its stop_on texts in it, the run stopped.
 fn line(server: &mut Server, sid: &str, rid: &str, kind: &str, text: &str, more: &[(&str, Value)]) {
-    let Some(st) = server.tasks.stores.get(sid) else { return };
+    let Some(st) = server.tasks.stores.get(sid) else {
+        return;
+    };
     st.log(rid, kind, text, more);
     if !WATCHED.contains(&kind) {
         return;
     }
-    let Some(h) = server.tasks.running.get(rid) else { return };
+    let Some(h) = server.tasks.running.get(rid) else {
+        return;
+    };
     if h.stop_on.is_empty() || h.stop.is_some() {
         return;
     }
     let seen = cut(text, STOP_ON_SEEN);
-    let Some(hit) = h.stop_on.iter().find(|t| seen.contains(t.as_str())).cloned() else {
+    let Some(hit) = h
+        .stop_on
+        .iter()
+        .find(|t| seen.contains(t.as_str()))
+        .cloned()
+    else {
         return;
     };
     let said = st.mask_str(rid, text);
     if let Some(h) = server.tasks.running.get_mut(rid) {
-        h.stopped_on = Some(json!({"pattern": hit, "kind": kind, "line": cut(&said, STOP_ON_SEEN)}));
+        h.stopped_on =
+            Some(json!({"pattern": hit, "kind": kind, "line": cut(&said, STOP_ON_SEEN)}));
     }
     stop(
         server,
         rid,
-        &format!("stopped on this line of its output: {}", cut(&said, ENDING_MAX)),
+        &say(
+            "tasks.stopped_on",
+            &[("line", json!(cut(&said, ENDING_MAX)))],
+        ),
     );
 }
 
 /// A run stopped (why: said in it): its script told to stop at once, an ask it waits on let go of.
 fn stop(server: &mut Server, rid: &str, why: &str) {
-    let Some(h) = server.tasks.running.get_mut(rid) else { return };
+    let Some(h) = server.tasks.running.get_mut(rid) else {
+        return;
+    };
     h.stop = Some(why.to_owned());
     let (sid, pid) = (h.sid.clone(), h.pid);
     let keys = server.tasks.waiting.get(&sid).cloned().unwrap_or_default();
@@ -2542,7 +2820,7 @@ fn stop(server: &mut Server, rid: &str, why: &str) {
 pub(crate) fn stop_all(server: &mut Server) {
     let rids: Vec<String> = server.tasks.running.keys().cloned().collect();
     for rid in rids {
-        stop(server, &rid, HOST_STOPPED);
+        stop(server, &rid, &copy("tasks.host_stopped"));
     }
 }
 
@@ -2554,7 +2832,7 @@ pub(crate) fn blocking(server: &Server) -> Vec<Value> {
         .iter()
         .map(|(rid, r)| {
             let mut b = json!({"kind": "task", "session": r.sid, "task": r.task, "run": rid, "name": r.name,
-                "what": if r.asking > 0 { WAITING_INPUT } else { TASK_RUNNING }});
+                "what": if r.asking > 0 { copy("tasks.waiting_input") } else { copy("tasks.task_running") }});
             if r.asking > 0 {
                 b["waiting"] = json!(true);
             }
@@ -2573,7 +2851,8 @@ pub(crate) fn keeps_host(server: &Server) -> bool {
                     st.tasks.iter().any(|t| {
                         !truthy(&t["paused"])
                             && t["triggers"].as_array().is_some_and(|ts| {
-                                ts.iter().any(|t| t["kind"] == "git_push" || truthy(&t["next"]))
+                                ts.iter()
+                                    .any(|t| t["kind"] == "git_push" || truthy(&t["next"]))
                             })
                     })
                 })
@@ -2626,23 +2905,27 @@ pub(crate) fn hello(server: &mut Server, conn: u64, msg: &Value) -> Result<Value
             msg,
             "access_denied",
             "access denied",
-            "no task's run going here has that token: its calls aren't taken",
+            say("host_errors.no_task_token", &[]),
         ));
     }
-    server
-        .tasks
-        .conns
-        .insert(conn, json!({"run": msg["task"]["run"], "bot": bot}));
-    let sid = bot["id"].as_str().unwrap_or_default();
+    let sid = bot["id"].as_str().unwrap_or_default().to_owned();
+    if let Some(c) = server.connections.get_mut(&conn) {
+        c.task = Some(json!({"run": msg["task"]["run"], "bot": bot}));
+        c.acting = Some(sid.clone());
+    }
     Ok(server
         .sessions
-        .get(sid)
+        .get(&sid)
         .map_or(Value::Null, |s| s.meta["started_by"].clone()))
 }
 
 /// task_report and task_ask, a task's script's on this machine's socket.
 pub(crate) fn script_op(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
-    if server.connections.get(&conn).is_some_and(|c| c.origin.is_some()) {
+    if server
+        .connections
+        .get(&conn)
+        .is_some_and(|c| c.origin.is_some())
+    {
         return Some(crate::server::deny(msg, "shell"));
     }
     if msg["op"] == "task_report" {
@@ -2655,7 +2938,9 @@ pub(crate) fn script_op(server: &mut Server, conn: u64, msg: &Value) -> Option<V
     let msg = msg.clone();
     tokio::spawn(async move {
         let answer = match script_ask(&host, &msg).await {
-            Ok((said, values)) => reply(&msg, "task_answer", json!({"text": said, "values": values})),
+            Ok((said, values)) => {
+                reply(&msg, "task_answer", json!({"text": said, "values": values}))
+            }
             Err(e) => error(&msg, e),
         };
         host.lock().unwrap().send(conn, answer);
@@ -2664,17 +2949,17 @@ pub(crate) fn script_op(server: &mut Server, conn: u64, msg: &Value) -> Option<V
 }
 
 fn report(server: &mut Server, msg: &Value) -> Result<(), String> {
-    let sid = held_sid(server, msg).ok_or_else(|| NO_RUN.to_owned())?;
+    let sid = held_sid(server, msg).ok_or_else(|| copy("host_errors.no_run"))?;
     let rid = msg["run"].as_str().unwrap_or_default().to_owned();
     let Some(st) = server.tasks.stores.get_mut(&sid) else {
-        return Err(NO_RUN.to_owned());
+        return Err(copy("host_errors.no_run"));
     };
     if let Some(secret) = msg.get("secret") {
         if !st.keep_secret(&rid, secret)? {
             st.log(
                 &rid,
                 "warning",
-                &format!("a secret under {SECRET_MIN} characters isn't masked: it would be masked everywhere"),
+                &say("tasks.secret_short", &[("n", json!(SECRET_MIN))]),
                 &[],
             );
         }
@@ -2689,10 +2974,19 @@ fn report(server: &mut Server, msg: &Value) -> Result<(), String> {
             Err(e) => why = Some(e),
         }
     }
-    let said = if truthy(&msg["say"]) { py_str(&msg["say"]) } else { String::new() };
+    let said = if truthy(&msg["say"]) {
+        py_str(&msg["say"])
+    } else {
+        String::new()
+    };
     line(server, &sid, &rid, "say", &said, &[("pictures", shown)]);
     if let (Some(why), Some(st)) = (why, server.tasks.stores.get(&sid)) {
-        st.log(&rid, "warning", &format!("its pictures weren't kept: {why}"), &[]);
+        st.log(
+            &rid,
+            "warning",
+            &say("tasks.pictures_not_kept", &[("why", json!(why))]),
+            &[],
+        );
     }
     Ok(())
 }
@@ -2702,35 +2996,61 @@ async fn script_ask(host: &Host, msg: &Value) -> Result<(String, Value), String>
     let rid = msg["run"].as_str().unwrap_or_default().to_owned();
     let (sid, form, text, name, tool) = {
         let mut server = host.lock().unwrap();
-        let sid = held_sid(&server, msg).ok_or_else(|| NO_RUN.to_owned())?;
+        let sid = held_sid(&server, msg).ok_or_else(|| copy("host_errors.no_run"))?;
         let form = match msg["form"].as_array() {
-            Some(form) => form.iter().map(clean_field).collect::<Result<Vec<_>, _>>()?,
+            Some(form) => form
+                .iter()
+                .map(clean_field)
+                .collect::<Result<Vec<_>, _>>()?,
             None => Vec::new(),
         };
-        let text = if truthy(&msg["text"]) { py_str(&msg["text"]) } else { String::new() };
+        let text = if truthy(&msg["text"]) {
+            py_str(&msg["text"])
+        } else {
+            String::new()
+        };
         let held_task = server.tasks.running[&rid].task.clone();
         let held_name = server.tasks.running[&rid].name.clone();
-        let st = server.tasks.stores.get_mut(&sid).ok_or_else(|| NO_RUN.to_owned())?;
+        let st = server
+            .tasks
+            .stores
+            .get_mut(&sid)
+            .ok_or_else(|| copy("host_errors.no_run"))?;
         let task = st
             .find(&json!(held_task))
             .map(|i| st.tasks[i].clone())
             .unwrap_or_else(|| json!({"name": if held_name.is_empty() { "Task".to_owned() } else { held_name }, "notify_failure": false}));
         if truthy(&msg["error"]) {
             if !truthy(&task["notify_failure"]) {
-                return Err(TASK_NO_FALLBACK.to_owned());
+                return Err(copy("host_errors.task_no_fallback"));
             }
             st.update(&rid, &[("handed", json!(true))]);
         }
-        let tool = server
-            .sessions
-            .get(&sid)
-            .is_some_and(|s| matches!(sessions::program(&s.meta["model"]), "claude" | "pi" | "codex"));
+        let tool = server.sessions.get(&sid).is_some_and(|s| {
+            matches!(
+                sessions::program(&s.meta["model"]),
+                "claude" | "pi" | "codex"
+            )
+        });
         (sid, form, text, py_str(&task["name"]), tool)
     };
-    let (said, failed, values) =
-        ask(host, &rid, text, &name, form.clone(), truthy(&msg["error"]), None, tool).await;
+    let (said, failed, values) = ask(
+        host,
+        &rid,
+        text,
+        &name,
+        form.clone(),
+        truthy(&msg["error"]),
+        None,
+        tool,
+    )
+    .await;
     if failed {
-        return Err(if said.is_empty() { BOT_FAILED.to_owned() } else { said });
+        return Err(if said.is_empty() {
+            copy("tasks.bot_failed")
+        } else {
+            said
+        });
     }
     if tool || form.is_empty() {
         return Ok((said, if form.is_empty() { Value::Null } else { values }));
@@ -2740,7 +3060,11 @@ async fn script_ask(host: &Host, msg: &Value) -> Result<(String, Value), String>
     if let Some(w) = wrong.clone() {
         let again = format!("{}\n\n{}", not_as_asked(&w), form_said(&form, false));
         let (got, failed, _) = ask(host, &rid, again, &name, Vec::new(), false, None, false).await;
-        (values, wrong) = if failed { (None, Some(got.clone())) } else { in_reply(&got, &form) };
+        (values, wrong) = if failed {
+            (None, Some(got.clone()))
+        } else {
+            in_reply(&got, &form)
+        };
         said = got;
         if let Some(w) = wrong {
             return Err(not_as_asked(&w));
@@ -2749,7 +3073,12 @@ async fn script_ask(host: &Host, msg: &Value) -> Result<(String, Value), String>
     let values = values.unwrap_or(Value::Null);
     let server = host.lock().unwrap();
     if let Some(st) = server.tasks.stores.get(&sid) {
-        st.log(&rid, "answer", &dumps(&values), &[("values", values.clone())]);
+        st.log(
+            &rid,
+            "answer",
+            &dumps(&values),
+            &[("values", values.clone())],
+        );
     }
     Ok((said, values))
 }
@@ -2781,10 +3110,14 @@ async fn ask(
         let mut server = host.lock().unwrap();
         let ctx = match handed {
             Some(ctx) => Some(ctx),
-            None => server.tasks.running.get(rid).map(|h| (h.sid.clone(), h.task.clone())),
+            None => server
+                .tasks
+                .running
+                .get(rid)
+                .map(|h| (h.sid.clone(), h.task.clone())),
         };
         let Some(ctx) = ctx else {
-            return (NO_RUN.to_owned(), true, Value::Null);
+            return (copy("host_errors.no_run"), true, Value::Null);
         };
         if live {
             waiting(&mut server, rid, true);
@@ -2800,7 +3133,11 @@ async fn ask(
             }
             let stop = stop_of(&server, rid, live);
             if stop.is_some() || Instant::now() > end {
-                break Some((stop.unwrap_or_else(|| NO_ANSWER.to_owned()), true, Value::Null));
+                break Some((
+                    stop.unwrap_or_else(|| copy("tasks.no_answer")),
+                    true,
+                    Value::Null,
+                ));
             }
         }
         sleep(TICK).await;
@@ -2808,7 +3145,10 @@ async fn ask(
     let got = match got {
         Some(got) => got,
         None => {
-            let got = ask_turn(host, rid, &sid, &tid, text, name, form, error, live, end, tool).await;
+            let got = ask_turn(
+                host, rid, &sid, &tid, text, name, form, error, live, end, tool,
+            )
+            .await;
             host.lock().unwrap().tasks.turns.remove(&sid);
             got
         }
@@ -2830,14 +3170,23 @@ fn waiting(server: &mut Server, rid: &str, on: bool) {
     if on && n == 1 {
         h.asked_at = Some(Instant::now());
     } else if !on && n == 0 {
-        h.input_s += h.asked_at.take().map_or(0.0, |at| at.elapsed().as_secs_f64());
+        h.input_s += h
+            .asked_at
+            .take()
+            .map_or(0.0, |at| at.elapsed().as_secs_f64());
     }
     let sid = h.sid.clone();
     if (if on { n == 1 } else { n == 0 })
         && let Some(st) = server.tasks.stores.get_mut(&sid)
-        && matches!(st.runs.get(rid).and_then(|r| r["status"].as_str()), Some("running" | "asking"))
+        && matches!(
+            st.runs.get(rid).and_then(|r| r["status"].as_str()),
+            Some("running" | "asking")
+        )
     {
-        st.update(rid, &[("status", json!(if on { "asking" } else { "running" }))]);
+        st.update(
+            rid,
+            &[("status", json!(if on { "asking" } else { "running" }))],
+        );
     }
     changed(server);
 }
@@ -2859,19 +3208,43 @@ async fn ask_turn(
     let (key, mut said) = {
         let mut server = host.lock().unwrap();
         let stop = stop_of(&server, rid, live);
-        if live && !server.tasks.running.contains_key(rid) || !server.tasks.stores.contains_key(sid) || stop.is_some() {
-            return (stop.unwrap_or_else(|| NO_RUN.to_owned()), true, Value::Null);
+        if live && !server.tasks.running.contains_key(rid)
+            || !server.tasks.stores.contains_key(sid)
+            || stop.is_some()
+        {
+            return (
+                stop.unwrap_or_else(|| copy("host_errors.no_run")),
+                true,
+                Value::Null,
+            );
         }
         let st = server.tasks.stores.get_mut(sid).unwrap();
         let text = st.mask_str(rid, &text);
         let form = st.mask_form(rid, &form);
-        st.log(rid, "ask", &text, &[("error", if error { json!(true) } else { Value::Null })]);
+        st.log(
+            rid,
+            "ask",
+            &text,
+            &[("error", if error { json!(true) } else { Value::Null })],
+        );
         if live {
-            let asks = st.runs.get(rid).and_then(|r| r["asks"].as_i64()).unwrap_or(0) + 1;
+            let asks = st
+                .runs
+                .get(rid)
+                .and_then(|r| r["asks"].as_i64())
+                .unwrap_or(0)
+                + 1;
             st.update(rid, &[("asks", json!(asks))]);
         }
-        let run = st.runs.get(rid).cloned().unwrap_or_else(|| json!({"id": rid}));
-        let mut said = format!("{}\n\n{text}", asked_head(name, tid, &run, if error { "error" } else { "" }));
+        let run = st
+            .runs
+            .get(rid)
+            .cloned()
+            .unwrap_or_else(|| json!({"id": rid}));
+        let mut said = format!(
+            "{}\n\n{text}",
+            asked_head(name, tid, &run, if error { "error" } else { "" })
+        );
         if tool {
             said.push_str(&format!("\n\n{}", form_said(&form, true)));
         } else if !form.is_empty() {
@@ -2912,17 +3285,15 @@ async fn ask_turn(
         }
         reminded = true;
         w.done = false;
-        said = format!(
-            "You haven't answered run {rid} with your mcp__mesh__answer_task tool, and the task's waiting on it. Answer with the tool now."
-        );
+        said = say("tasks.answer_reminder", &[("run", json!(rid))]);
         w.said = new_id();
     }
     let mut server = host.lock().unwrap();
     let mut w = server.tasks.waits.remove(&key).unwrap();
     if tool && !w.answered && !w.failed {
         w.text = Some(match &w.refused {
-            Some(wrong) => format!("its Bot's answers were refused: {wrong}"),
-            None => NOT_ANSWERED.to_owned(),
+            Some(wrong) => say("tasks.answer_refused", &[("wrong", json!(wrong))]),
+            None => copy("tasks.not_answered"),
         });
         w.failed = true;
     }
@@ -2935,7 +3306,12 @@ async fn ask_turn(
                 &[("error", if w.failed { json!(true) } else { Value::Null })],
             );
         } else if tool {
-            st.log(rid, "answer", &dumps(&w.values), &[("values", w.values.clone())]);
+            st.log(
+                rid,
+                "answer",
+                &dumps(&w.values),
+                &[("values", w.values.clone())],
+            );
         }
     }
     publish(&server.tasks);
@@ -2962,13 +3338,18 @@ async fn send(
             "session": sid, "task": tid, "run": rid});
         let said_id = server.tasks.waits[&key].said.clone();
         let Some(mut s) = server.sessions.remove(sid) else {
-            return Some((NO_TASK.to_owned(), true));
+            return Some((copy("host_errors.no_task"), true));
         };
         if s.deleting.is_some() || s.meta["archived"] == true {
             server.sessions.insert(sid.to_owned(), s);
-            return Some((NO_TASK.to_owned(), true));
+            return Some((copy("host_errors.no_task"), true));
         }
-        server.tasks.waiting.entry(sid.to_owned()).or_default().push(key);
+        server
+            .tasks
+            .waiting
+            .entry(sid.to_owned())
+            .or_default()
+            .push(key);
         if s.busy {
             server.tasks.waits.get_mut(&key).unwrap().queued = true;
             let q = sessions::queue(&s);
@@ -3012,7 +3393,7 @@ async fn send(
             });
             if !there {
                 let w = server.tasks.waits.get_mut(&key).unwrap();
-                w.text = Some(NOT_ANSWERED.to_owned());
+                w.text = Some(copy("tasks.not_answered"));
                 w.failed = true;
                 break;
             }
@@ -3027,7 +3408,10 @@ async fn send(
         let q = sessions::queue(&s);
         let turns: Vec<Value> = q["turns"].as_array().cloned().unwrap_or_default();
         if turns.iter().any(|t| t["id"] == said_id.as_str()) {
-            let rest: Vec<Value> = turns.into_iter().filter(|t| t["id"] != said_id.as_str()).collect();
+            let rest: Vec<Value> = turns
+                .into_iter()
+                .filter(|t| t["id"] != said_id.as_str())
+                .collect();
             let _ = sessions::put_queue(&server, &mut s, &rest, q["upto"].as_str(), None);
         }
         server.sessions.insert(sid.to_owned(), s);
@@ -3038,7 +3422,7 @@ async fn send(
     let stop = stop_of(&server, rid, live);
     let w = server.tasks.waits.get_mut(&key).unwrap();
     if !w.done && !w.failed {
-        w.text = Some(stop.unwrap_or_else(|| NO_ANSWER.to_owned()));
+        w.text = Some(stop.unwrap_or_else(|| copy("tasks.no_answer")));
         w.failed = true;
     }
     publish(&server.tasks);
@@ -3050,12 +3434,19 @@ fn answer(server: &mut Server, s: &Session, msg: &Value) -> Result<(&'static str
     let sid = s.session_id();
     let rid = &msg["run"];
     let key = server.tasks.waiting.get(sid).and_then(|keys| {
-        keys.iter()
-            .copied()
-            .find(|k| server.tasks.waits.get(k).is_some_and(|w| *rid == w.run.as_str() && w.tool))
+        keys.iter().copied().find(|k| {
+            server
+                .tasks
+                .waits
+                .get(k)
+                .is_some_and(|w| *rid == w.run.as_str() && w.tool)
+        })
     });
     let Some(key) = key else {
-        return Err(format!("run {} isn't asking you anything now", py_str(rid)));
+        return Err(say(
+            "host_errors.task_not_asking",
+            &[("run", json!(py_str(rid)))],
+        ));
     };
     let w = server.tasks.waits.get_mut(&key).unwrap();
     let (mut values, mut said) = (Value::Null, String::new());
@@ -3063,14 +3454,18 @@ fn answer(server: &mut Server, s: &Session, msg: &Value) -> Result<(&'static str
         let (got, wrong) = answered(&msg["answer"], &w.form);
         if let Some(wrong) = wrong {
             w.refused = Some(wrong.clone());
-            return Err(format!("{}\n\n{}", not_as_asked(&wrong), form_said(&w.form, true)));
+            return Err(format!(
+                "{}\n\n{}",
+                not_as_asked(&wrong),
+                form_said(&w.form, true)
+            ));
         }
         values = got.unwrap_or(Value::Null);
     } else {
         said = msg["text"].as_str().unwrap_or_default().to_owned();
         if said.trim().is_empty() {
-            w.refused = Some(ANSWER_NO_TEXT.to_owned());
-            return Err(not_as_asked(ANSWER_NO_TEXT));
+            w.refused = Some(copy("tasks.answer_no_text"));
+            return Err(not_as_asked(&copy("tasks.answer_no_text")));
         }
     }
     w.answered = true;
@@ -3099,14 +3494,18 @@ pub(crate) fn asking(server: &Server, sid: &str) -> bool {
 /// s's agent ended with its tasks' asks sent it unanswered: each failed at once.
 pub(crate) fn agent_gone(server: &mut Server, sid: &str) {
     settle(server, sid, |w| {
-        w.text = Some(AGENT_GONE.to_owned());
+        w.text = Some(copy("tasks.agent_gone"));
         w.failed = true;
     });
 }
 
 /// s's turn ended (its result, msg): the ask it was sent for, answered with what it said.
 pub(crate) fn turn_over(server: &mut Server, sid: &str, msg: &Value) {
-    let result = if truthy(&msg["result"]) { py_str(&msg["result"]) } else { String::new() };
+    let result = if truthy(&msg["result"]) {
+        py_str(&msg["result"])
+    } else {
+        String::new()
+    };
     let failed = truthy(&msg["is_error"]);
     settle(server, sid, |w| {
         w.text = Some(result.clone());
@@ -3118,7 +3517,9 @@ fn settle(server: &mut Server, sid: &str, mut how: impl FnMut(&mut Wait)) {
     let keys = server.tasks.waiting.remove(sid).unwrap_or_default();
     let mut left = Vec::new();
     for k in keys {
-        let Some(w) = server.tasks.waits.get_mut(&k) else { continue };
+        let Some(w) = server.tasks.waits.get_mut(&k) else {
+            continue;
+        };
         if w.queued {
             left.push(k);
             continue;
@@ -3147,14 +3548,16 @@ pub(crate) fn unqueued(server: &mut Server, sid: &str, ids: &[Value]) {
 
 /// The run going that a start names (its task_run: {run, token}): {sid, task, run, name, by}, or its error.
 pub(crate) fn from_run(server: &Server, given: &Value) -> Result<Value, String> {
-    let sid = held_sid(server, given).ok_or_else(|| NO_RUN.to_owned())?;
+    let sid = held_sid(server, given).ok_or_else(|| copy("host_errors.no_run"))?;
     let h = &server.tasks.running[given["run"].as_str().unwrap()];
     Ok(json!({"sid": sid, "task": h.task, "run": given["run"], "name": h.name, "by": h.by}))
 }
 
 /// chat, started by the run rid of the Bot sid: kept in its record (chats).
 pub(crate) fn add_chat(server: &mut Server, rid: &str, sid: &str, chat: &str) {
-    let Some(st) = server.tasks.stores.get_mut(sid) else { return };
+    let Some(st) = server.tasks.stores.get_mut(sid) else {
+        return;
+    };
     let Some(run) = st.runs.get(rid) else { return };
     let mut chats = run["chats"].as_array().cloned().unwrap_or_default();
     chats.push(json!(chat));
@@ -3168,17 +3571,34 @@ pub(crate) fn chat_over(server: &mut Server, s: &mut Session, result: &Value, ov
     if !came.is_object() || truthy(&came["ended"]) || truthy(&came["told"]) {
         return;
     }
-    let Some(bot) = text(&came["bot"]).map(str::to_owned) else { return };
-    let Server { tasks, sessions, dir, .. } = server;
-    let Some(b) = sessions.get_mut(&bot) else { return };
+    let Some(bot) = text(&came["bot"]).map(str::to_owned) else {
+        return;
+    };
+    let Server {
+        tasks,
+        sessions,
+        dir,
+        ..
+    } = server;
+    let Some(b) = sessions.get_mut(&bot) else {
+        return;
+    };
     let st = store(tasks, dir, b);
     let rid = py_str(&came["run"]);
-    let said = if truthy(result) { py_str(result) } else { String::new() };
+    let said = if truthy(result) {
+        py_str(result)
+    } else {
+        String::new()
+    };
     let mut text = st.mask_str(&rid, said.trim());
     if text.is_empty() {
-        text = AGENT_SAID_NOTHING.to_owned();
+        text = copy("tasks.agent_said_nothing");
     }
-    let over = if matches!(over, "finished" | "stopped" | "failed") { over } else { "failed" };
+    let over = if matches!(over, "finished" | "stopped" | "failed") {
+        over
+    } else {
+        "failed"
+    };
     if st.runs.contains_key(&rid) {
         st.log(
             &rid,
@@ -3187,7 +3607,14 @@ pub(crate) fn chat_over(server: &mut Server, s: &mut Session, result: &Value, ov
             &[
                 ("session", json!(s.session_id())),
                 ("over", json!(over)),
-                ("error", if over != "finished" { json!(true) } else { Value::Null }),
+                (
+                    "error",
+                    if over != "finished" {
+                        json!(true)
+                    } else {
+                        Value::Null
+                    },
+                ),
             ],
         );
     }
@@ -3228,10 +3655,9 @@ fn telling(server: &mut Server, cid: &str) {
         tell(&host, &cid).await;
         let mut server = host.lock().unwrap();
         server.tasks.tellers.remove(&cid);
-        let more = server
-            .sessions
-            .get(&cid)
-            .is_some_and(|c| c.meta["task_run"].is_object() && truthy(&c.meta["task_run"]["pending"]));
+        let more = server.sessions.get(&cid).is_some_and(|c| {
+            c.meta["task_run"].is_object() && truthy(&c.meta["task_run"]["pending"])
+        });
         if !server.stopped && more {
             telling(&mut server, &cid);
         }
@@ -3241,8 +3667,12 @@ fn telling(server: &mut Server, cid: &str) {
 /// The chat cid's pending reports given its Bot, each as a message from cid, once the Bot's idle and no ask of its
 /// tasks is waiting on it, oldest first.
 async fn tell(host: &Host, cid: &str) {
-    let (mut said, mut at, mut begun, mut retry): (BTreeSet<(String, String)>, Option<Value>, Instant, Option<Instant>) =
-        (BTreeSet::new(), None, Instant::now(), None);
+    let (mut said, mut at, mut begun, mut retry): (
+        BTreeSet<(String, String)>,
+        Option<Value>,
+        Instant,
+        Option<Instant>,
+    ) = (BTreeSet::new(), None, Instant::now(), None);
     loop {
         {
             let mut server = host.lock().unwrap();
@@ -3250,14 +3680,20 @@ async fn tell(host: &Host, cid: &str) {
                 return;
             }
             let dir = server.dir.clone();
-            let Some(c) = server.sessions.get(cid).filter(|c| c.deleting.is_none()) else { return };
+            let Some(c) = server.sessions.get(cid).filter(|c| c.deleting.is_none()) else {
+                return;
+            };
             let came = c.meta["task_run"].clone();
             let pending = came["pending"].as_array().cloned().unwrap_or_default();
             if pending.is_empty() {
                 return;
             }
             let bot = text(&came["bot"]).unwrap_or_default().to_owned();
-            if server.sessions.get(&bot).is_none_or(|b| b.deleting.is_some()) {
+            if server
+                .sessions
+                .get(&bot)
+                .is_none_or(|b| b.deleting.is_some())
+            {
                 let c = server.sessions.get_mut(cid).unwrap();
                 c.meta["task_run"]["pending"] = Value::Null;
                 let _ = c.save(&dir);
@@ -3269,7 +3705,8 @@ async fn tell(host: &Host, cid: &str) {
                 begun = Instant::now();
                 retry = None;
             }
-            let free = retry.is_none_or(|r| Instant::now() >= r) && server.tasks.turns.insert(bot.clone());
+            let free =
+                retry.is_none_or(|r| Instant::now() >= r) && server.tasks.turns.insert(bot.clone());
             if free {
                 let b = &server.sessions[&bot];
                 let mut gave = false;
@@ -3288,10 +3725,13 @@ async fn tell(host: &Host, cid: &str) {
                             eprintln!("baude-server: telling {bot} what {cid} said: {e}");
                             let key = ("error".to_owned(), py_str(at.as_ref().unwrap()));
                             if said.insert(key) {
-                                let note = format!(
-                                    "Couldn't tell {} what {} said yet: {e}",
-                                    bot_name(&server, &bot),
-                                    py_str(&sender["name"])
+                                let note = say(
+                                    "tasks.agent_not_told",
+                                    &[
+                                        ("bot", json!(bot_name(&server, &bot))),
+                                        ("name", sender["name"].clone()),
+                                        ("error", json!(e)),
+                                    ],
                                 );
                                 said_on_run(&mut server, &bot, &came, &note);
                             }
@@ -3306,7 +3746,11 @@ async fn tell(host: &Host, cid: &str) {
                                 .filter(|r| Some(&r["id"]) != at.as_ref())
                                 .cloned()
                                 .collect();
-                            c.meta["task_run"]["pending"] = if rest.is_empty() { Value::Null } else { json!(rest) };
+                            c.meta["task_run"]["pending"] = if rest.is_empty() {
+                                Value::Null
+                            } else {
+                                json!(rest)
+                            };
                             let _ = c.save(&dir);
                             gave = true;
                         }
@@ -3314,10 +3758,14 @@ async fn tell(host: &Host, cid: &str) {
                 } else if begun.elapsed().as_secs_f64() > BUSY_SAID_S
                     && said.insert(("busy".to_owned(), py_str(at.as_ref().unwrap())))
                 {
-                    let title = server.sessions[cid].listing(&dir)["title"].as_str().unwrap_or_default().to_owned();
+                    let title = server.sessions[cid].listing(&dir)["title"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
                     let name = bot_name(&server, &bot);
-                    let note = format!(
-                        "Still waiting to tell {name} what {title} said: {name} has been busy for an hour"
+                    let note = say(
+                        "tasks.agent_waiting",
+                        &[("bot", json!(name)), ("name", json!(title))],
                     );
                     said_on_run(&mut server, &bot, &came, &note);
                 }
@@ -3353,7 +3801,11 @@ fn bot_name(server: &Server, bot: &str) -> String {
 /// Triggers due now fired: schedules come due; branches pushed to, looked at on a task of their own.
 fn due(server: &mut Server) {
     crate::reports::deliver(server);
-    if server.tasks.checked.is_none_or(|c| c.elapsed() >= taskvars::CHECK_S) {
+    if server
+        .tasks
+        .checked
+        .is_none_or(|c| c.elapsed() >= taskvars::CHECK_S)
+    {
         server.tasks.checked = Some(Instant::now());
         check_all(server);
     }
@@ -3361,13 +3813,17 @@ fn due(server: &mut Server) {
     let sids: Vec<String> = server
         .sessions
         .iter()
-        .filter(|(_, s)| truthy(&s.meta["bot"]) && s.meta["archived"] != true && s.deleting.is_none())
+        .filter(|(_, s)| {
+            truthy(&s.meta["bot"]) && s.meta["archived"] != true && s.deleting.is_none()
+        })
         .map(|(sid, _)| sid.clone())
         .collect();
     let mut looks = Vec::new();
     for sid in sids {
         let polled = server.tasks.polled.clone();
-        let Some(st) = store_of(server, &sid) else { continue };
+        let Some(st) = store_of(server, &sid) else {
+            continue;
+        };
         let mut fire = Vec::new();
         let mut changed_any = false;
         let mut new_polls = Vec::new();
@@ -3385,7 +3841,11 @@ fn due(server: &mut Server) {
                 } else if t["kind"] == "git_push" {
                     let trid = py_str(&t["id"]);
                     let poll = t["poll_s"].as_f64().unwrap_or(POLL_S as f64);
-                    let when = polled.get(&(sid.clone(), trid.clone())).copied().unwrap_or(0.0) + poll;
+                    let when = polled
+                        .get(&(sid.clone(), trid.clone()))
+                        .copied()
+                        .unwrap_or(0.0)
+                        + poll;
                     if when <= at {
                         looks.push((sid.clone(), tid.clone(), trid.clone(), t.clone()));
                         new_polls.push((sid.clone(), trid));
@@ -3397,10 +3857,26 @@ fn due(server: &mut Server) {
             server.tasks.polled.insert(key, at);
         }
         for (tid, trigger, payload) in fire {
-            let Some(mut s) = server.sessions.remove(&sid) else { continue };
-            let task = server.tasks.stores[&sid].find(&json!(tid)).map(|i| server.tasks.stores[&sid].tasks[i].clone());
+            let Some(mut s) = server.sessions.remove(&sid) else {
+                continue;
+            };
+            let task = server.tasks.stores[&sid]
+                .find(&json!(tid))
+                .map(|i| server.tasks.stores[&sid].tasks[i].clone());
             let result = task.map(|task| {
-                begin(server, &mut s, &task, Some(&trigger), "schedule", payload, &json!({}), Value::Null, false, None, Vec::new())
+                begin(
+                    server,
+                    &mut s,
+                    &task,
+                    Some(&trigger),
+                    "schedule",
+                    payload,
+                    &json!({}),
+                    Value::Null,
+                    false,
+                    None,
+                    Vec::new(),
+                )
             });
             server.sessions.insert(sid.clone(), s);
             let st = server.tasks.stores.get_mut(&sid).unwrap();
@@ -3432,7 +3908,9 @@ fn due(server: &mut Server) {
 async fn look(host: Host, looks: Vec<(String, String, String, Value)>) {
     for (sid, tid, trid, t) in looks {
         let t2 = t.clone();
-        let got = tokio::task::spawn_blocking(move || pushed(&t2)).await.unwrap_or_else(|e| Err(e.to_string()));
+        let got = tokio::task::spawn_blocking(move || pushed(&t2))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
         let (head, payload, err) = match got {
             Ok((head, payload)) => (json!(head), payload, None),
             Err(e) => (t["seen"].clone(), None, Some(cut(&e, 300))),
@@ -3441,16 +3919,27 @@ async fn look(host: Host, looks: Vec<(String, String, String, Value)>) {
         if server.stopped || !server.sessions.contains_key(&sid) {
             continue;
         }
-        let Some(st) = store_of(&mut server, &sid) else { continue };
-        let Some(i) = st.find(&json!(tid)) else { continue };
+        let Some(st) = store_of(&mut server, &sid) else {
+            continue;
+        };
+        let Some(i) = st.find(&json!(tid)) else {
+            continue;
+        };
         let task = st.tasks[i].clone();
-        let Some(trig) = task["triggers"].as_array().and_then(|ts| ts.iter().find(|x| x["id"] == trid.as_str())) else {
+        let Some(trig) = task["triggers"]
+            .as_array()
+            .and_then(|ts| ts.iter().find(|x| x["id"] == trid.as_str()))
+        else {
             continue;
         };
         if trig["seen"] != t["seen"] {
             continue;
         }
-        let going = server.tasks.running.values().any(|h| h.sid == sid && h.task == tid);
+        let going = server
+            .tasks
+            .running
+            .values()
+            .any(|h| h.sid == sid && h.task == tid);
         if payload.is_some() && going {
             continue;
         }
@@ -3467,7 +3956,19 @@ async fn look(host: Host, looks: Vec<(String, String, String, Value)>) {
             if let Some(payload) = payload {
                 trig["fired"] = json!(now());
                 let mut s = server.sessions.remove(&sid).unwrap();
-                result = begin(&mut server, &mut s, &task, Some(&trig), "git_push", payload, &json!({}), Value::Null, false, None, Vec::new());
+                result = begin(
+                    &mut server,
+                    &mut s,
+                    &task,
+                    Some(&trig),
+                    "git_push",
+                    payload,
+                    &json!({}),
+                    Value::Null,
+                    false,
+                    None,
+                    Vec::new(),
+                );
                 server.sessions.insert(sid.clone(), s);
             }
             if let Err(e) = result {
@@ -3485,11 +3986,6 @@ async fn look(host: Host, looks: Vec<(String, String, String, Value)>) {
             server.dirty = true;
         }
     }
-}
-
-/// A connection gone: what its hello said of a task's run, let go of.
-pub(crate) fn gone(server: &mut Server, conn: u64) {
-    server.tasks.conns.remove(&conn);
 }
 
 #[cfg(test)]
@@ -3526,11 +4022,21 @@ mod tests {
 
     #[test]
     fn a_trigger_is_cleaned_as_python_cleans_it() {
-        let t = clean_trigger(&json!({"kind": "schedule", "every": "15", "id": "s1"}), None, &[]).unwrap();
+        let t = clean_trigger(
+            &json!({"kind": "schedule", "every": "15", "id": "s1"}),
+            None,
+            &[],
+        )
+        .unwrap();
         assert_eq!(t["every"], 15);
         assert_eq!(t["id"], "s1");
         assert!(clean_trigger(&json!({"kind": "schedule", "every": 2}), None, &[]).is_err());
-        let t = clean_trigger(&json!({"kind": "schedule", "at": "7:05", "days": [0, 9]}), None, &[]).unwrap();
+        let t = clean_trigger(
+            &json!({"kind": "schedule", "at": "7:05", "days": [0, 9]}),
+            None,
+            &[],
+        )
+        .unwrap();
         assert_eq!(t["at"], "07:05");
         assert_eq!(t["days"], json!([0]));
     }
@@ -3554,7 +4060,10 @@ fn output_files(transcript: Option<&Path>) -> BTreeSet<String> {
             let (name, next) = match (a, b) {
                 (Some(i), b) if b.is_none_or(|b| i < b) => {
                     let start = i + "Output is being written to: ".len();
-                    let word: String = rest[start..].chars().take_while(|c| !c.is_whitespace()).collect();
+                    let word: String = rest[start..]
+                        .chars()
+                        .take_while(|c| !c.is_whitespace())
+                        .collect();
                     let end = start + word.len();
                     if word.is_empty() {
                         (String::new(), start)
@@ -3565,7 +4074,10 @@ fn output_files(transcript: Option<&Path>) -> BTreeSet<String> {
                 (_, Some(i)) => {
                     let start = i + "<output-file>".len();
                     match rest[start..].find("</output-file>") {
-                        Some(j) => (rest[start..start + j].to_owned(), start + j + "</output-file>".len()),
+                        Some(j) => (
+                            rest[start..start + j].to_owned(),
+                            start + j + "</output-file>".len(),
+                        ),
                         None => (String::new(), start),
                     }
                 }
@@ -3584,21 +4096,35 @@ fn output_files(transcript: Option<&Path>) -> BTreeSet<String> {
 /// task_output: the last part of a background task's output file, one its chat's transcript names, not any file.
 pub(crate) fn task_output(server: &Server, conn: u64, msg: &Value) -> Value {
     let path = &msg["path"];
-    let session = msg["session"].as_str().and_then(|sid| server.sessions.get(sid));
+    let session = msg["session"]
+        .as_str()
+        .and_then(|sid| server.sessions.get(sid));
     if let Some(s) = session
-        && server.connections.get(&conn).is_some_and(|c| c.origin.is_some())
+        && server
+            .connections
+            .get(&conn)
+            .is_some_and(|c| c.origin.is_some())
         && !server.allowed(conn, "manage_read", Some(s))
     {
         return crate::server::deny(msg, "manage_read");
     }
     let named = session.is_some_and(|s| {
-        path.as_str().is_some_and(|p| output_files(s.transcript(&server.dir).as_deref()).contains(p))
+        path.as_str()
+            .is_some_and(|p| output_files(s.transcript(&server.dir).as_deref()).contains(p))
     });
     if !named {
-        return reply(msg, "file", json!({"path": path, "error": "not a background task's output in that session"}));
+        return reply(
+            msg,
+            "file",
+            json!({"path": path, "error": "not a background task's output in that session"}),
+        );
     }
     let p = PathBuf::from(path.as_str().unwrap());
-    let limit = if truthy(&msg["limit"]) { py_int(&msg["limit"]).unwrap_or(4000) } else { 4000 };
+    let limit = if truthy(&msg["limit"]) {
+        py_int(&msg["limit"]).unwrap_or(4000)
+    } else {
+        4000
+    };
     let n = limit.min(4 << 20).max(0) as u64;
     let got = (|| -> io::Result<(u64, Vec<u8>)> {
         use std::io::{Read, Seek, SeekFrom};
@@ -3610,11 +4136,18 @@ pub(crate) fn task_output(server: &Server, conn: u64, msg: &Value) -> Value {
         Ok((size, data))
     })();
     match got {
-        Ok((size, data)) => reply(msg, "file", json!({"path": path, "size": size, "truncated": size > n,
-            "data": STANDARD.encode(&data)})),
+        Ok((size, data)) => reply(
+            msg,
+            "file",
+            json!({"path": path, "size": size, "truncated": size > n,
+            "data": STANDARD.encode(&data)}),
+        ),
         Err(e) => {
             let text = os_text(&e, None);
-            let strerror = text.split_once("] ").map_or(text.as_str(), |(_, s)| s).to_owned();
+            let strerror = text
+                .split_once("] ")
+                .map_or(text.as_str(), |(_, s)| s)
+                .to_owned();
             reply(msg, "file", json!({"path": path, "error": strerror}))
         }
     }

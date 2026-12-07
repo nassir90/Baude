@@ -5,8 +5,7 @@
 
 use std::{
     ffi::CString,
-    fs,
-    io,
+    fs, io,
     os::unix::{fs::OpenOptionsExt, net::UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -25,6 +24,7 @@ use crate::{
     multiplex::{Failed, line_call},
     server::{Host, Server, error, refused, reply},
     state::{own_dir, read_json, runtime_dir, text, truthy, uid, write_json_indented, xdg},
+    wording::say,
 };
 
 const PROFILE_SPACE: uuid::Uuid = uuid::uuid!("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2c11");
@@ -34,22 +34,64 @@ const WINDOW_START: Duration = Duration::from_secs(20);
 /// The host's wait on Emission's answer (emissiontools.HOST_WAIT_S): a page's load is 30 s of it at most.
 pub(crate) const HOST_WAIT: Duration = Duration::from_secs(85);
 const HOST_OPS: [&str; 29] = [
-    "tabs", "new_tab", "navigate", "close_tab", "screenshot", "zoom", "read_page", "find", "get_text", "click",
-    "hover", "drag", "type", "key", "scroll", "form_input", "javascript", "console", "network", "resize", "save_pdf",
-    "prompts", "answer_prompt", "wait", "sites", "select_tab", "copy", "paste", "tabs",
+    "tabs",
+    "new_tab",
+    "navigate",
+    "close_tab",
+    "screenshot",
+    "zoom",
+    "read_page",
+    "find",
+    "get_text",
+    "click",
+    "hover",
+    "drag",
+    "type",
+    "key",
+    "scroll",
+    "form_input",
+    "javascript",
+    "console",
+    "network",
+    "resize",
+    "save_pdf",
+    "prompts",
+    "answer_prompt",
+    "wait",
+    "sites",
+    "select_tab",
+    "copy",
+    "paste",
+    "tabs",
 ];
 const PANE_OPS: [&str; 15] = [
-    "tabs", "navigate", "new_tab", "close_tab", "select_tab", "click", "hover", "drag", "type", "key", "scroll",
-    "answer_prompt", "copy", "paste", "save_pdf",
+    "tabs",
+    "navigate",
+    "new_tab",
+    "close_tab",
+    "select_tab",
+    "click",
+    "hover",
+    "drag",
+    "type",
+    "key",
+    "scroll",
+    "answer_prompt",
+    "copy",
+    "paste",
+    "save_pdf",
 ];
-const FRAME_KEYS: [&str; 9] = ["error", "frame", "h", "jpeg", "shm", "state", "stride", "view", "w"];
-const DEFAULT_BOTS: &str = "Emission's Default profile is a Bot's browser on this host now: close that first";
+const FRAME_KEYS: [&str; 9] = [
+    "error", "frame", "h", "jpeg", "shm", "state", "stride", "view", "w",
+];
 
 fn data_home() -> PathBuf {
-    xdg("XDG_DATA_HOME", ".local/share").join("baude").join("emission")
+    xdg("XDG_DATA_HOME", ".local/share")
+        .join("baude")
+        .join("emission")
 }
 
-fn say(e: &io::Error) -> String {
+fn os_said(e: &io::Error) -> String {
     if e.raw_os_error().is_some() {
         crate::state::os_text(e, None)
     } else {
@@ -64,17 +106,24 @@ fn read_profiles() -> Vec<Value> {
     let mut out = Vec::new();
     for p in kept["profiles"].as_array().into_iter().flatten() {
         let p = match p {
-            Value::String(name) => json!({"name": name, "id": uuid::Uuid::new_v5(&PROFILE_SPACE, name.as_bytes()).to_string()}),
+            Value::String(name) => {
+                json!({"name": name, "id": uuid::Uuid::new_v5(&PROFILE_SPACE, name.as_bytes()).to_string()})
+            }
             other => other.clone(),
         };
-        let Some(name) = p["name"].as_str().filter(|n| !n.trim().is_empty() && *n != DEFAULT) else {
+        let Some(name) = p["name"]
+            .as_str()
+            .filter(|n| !n.trim().is_empty() && *n != DEFAULT)
+        else {
             continue;
         };
         let given = match &p["id"] {
             Value::String(s) => s.clone(),
             other => other.to_string(),
         };
-        let Ok(pid) = uuid::Uuid::parse_str(&given) else { continue };
+        let Ok(pid) = uuid::Uuid::parse_str(&given) else {
+            continue;
+        };
         let mut entry = json!({"name": name.trim(), "id": pid.to_string()});
         if let Some(bot) = p["bot"].as_str() {
             entry["bot"] = json!(bot);
@@ -136,7 +185,11 @@ fn bot_profile(bot: &str, name: Option<&str>) -> io::Result<String> {
         .chars()
         .take(60)
         .collect();
-    let label = if label.is_empty() && name.is_some() { String::new() } else { label };
+    let label = if label.is_empty() && name.is_some() {
+        String::new()
+    } else {
+        label
+    };
     let taken: Vec<String> = items
         .iter()
         .filter(|p| p["id"] != pid.as_str())
@@ -161,10 +214,16 @@ fn bot_profile(bot: &str, name: Option<&str>) -> io::Result<String> {
     }
     items.retain(|p| p["id"] != pid.as_str());
     items.push(json!({"name": last, "id": pid, "bot": bot}));
-    write_json_indented(&data_home().join("profiles.json"), &json!({"profiles": items}))?;
+    write_json_indented(
+        &data_home().join("profiles.json"),
+        &json!({"profiles": items}),
+    )?;
     if mine.is_none() && leftovers().contains(&pid) {
         let left: Vec<String> = leftovers().into_iter().filter(|i| *i != pid).collect();
-        let _ = fs::write(data_home().join("removed.json"), crate::atomic::dumps(&json!(left), None));
+        let _ = fs::write(
+            data_home().join("removed.json"),
+            crate::atomic::dumps(&json!(left), None),
+        );
     }
     Ok(pid)
 }
@@ -183,7 +242,8 @@ fn leftovers() -> Vec<String> {
 
 /// What the browser of pid's profile had open, as its last browser wrote it: its urls.
 fn open_urls(pid: &str) -> Vec<String> {
-    let had = read_json(&data_home().join("profiles").join(format!("{pid}.open"))).unwrap_or(Value::Null);
+    let had =
+        read_json(&data_home().join("profiles").join(format!("{pid}.open"))).unwrap_or(Value::Null);
     let urls = if had.is_object() { &had["urls"] } else { &had };
     urls.as_array()
         .into_iter()
@@ -196,7 +256,10 @@ fn open_urls(pid: &str) -> Vec<String> {
 fn pending_note(pid: &str, note: Option<&str>) -> Option<String> {
     let path = data_home().join("profiles").join(format!("{pid}.note"));
     match note {
-        None => fs::read_to_string(&path).ok().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()),
+        None => fs::read_to_string(&path)
+            .ok()
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty()),
         Some("") => {
             let _ = fs::remove_file(&path);
             None
@@ -217,9 +280,17 @@ pub(crate) fn phone_note(pid: &str, note: &str) {
     let now = if !last.is_empty() && before.contains(&last) {
         before.replace(&last, note)
     } else {
-        [before.as_str(), note].iter().filter(|n| !n.is_empty()).copied().collect::<Vec<_>>().join(" ")
+        [before.as_str(), note]
+            .iter()
+            .filter(|n| !n.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ")
     };
-    pending_note(pid, Some(&now.split_whitespace().collect::<Vec<_>>().join(" ")));
+    pending_note(
+        pid,
+        Some(&now.split_whitespace().collect::<Vec<_>>().join(" ")),
+    );
     if note.is_empty() {
         let _ = fs::remove_file(&path);
     } else {
@@ -235,15 +306,16 @@ fn profile_socket(pid: &str) -> Result<PathBuf, String> {
     let key = format!("{}\0{pid}", data_home().display());
     let name = format!(
         "{}.sock",
-        &hex::encode(digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, key.as_bytes()).as_ref())[..20]
+        &hex::encode(digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, key.as_bytes()).as_ref())
+            [..20]
     );
     let mut base = crate::state::real(&runtime_dir().join("emission"));
     if base.join(&name).as_os_str().len() > 100 {
         base = PathBuf::from(format!("/tmp/emission-{}", uid()));
     } else {
-        own_dir(&runtime_dir()).map_err(|e| say(&e))?;
+        own_dir(&runtime_dir()).map_err(|e| os_said(&e))?;
     }
-    own_dir(&base).map_err(|e| say(&e))?;
+    own_dir(&base).map_err(|e| os_said(&e))?;
     Ok(base.join(name))
 }
 
@@ -270,7 +342,8 @@ fn usable_display() -> bool {
     }
     // (a session at its screen: CoreGraphics' CGSessionCopyCurrentDictionary, as Python asks it)
     unsafe {
-        let cg = CString::new("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics").unwrap();
+        let cg =
+            CString::new("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics").unwrap();
         let lib = libc::dlopen(cg.as_ptr(), libc::RTLD_LAZY);
         if lib.is_null() {
             return false;
@@ -285,10 +358,15 @@ fn usable_display() -> bool {
         if session.is_null() {
             return false;
         }
-        let cf = CString::new("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation").unwrap();
+        let cf = CString::new("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+            .unwrap();
         let cflib = libc::dlopen(cf.as_ptr(), libc::RTLD_LAZY);
         let release = CString::new("CFRelease").unwrap();
-        let r = if cflib.is_null() { std::ptr::null_mut() } else { libc::dlsym(cflib, release.as_ptr()) };
+        let r = if cflib.is_null() {
+            std::ptr::null_mut()
+        } else {
+            libc::dlsym(cflib, release.as_ptr())
+        };
         if !r.is_null() {
             let release: extern "C" fn(*const libc::c_void) = std::mem::transmute(r);
             release(session);
@@ -338,7 +416,7 @@ fn open_window(launch: &Launch, show: bool) -> Result<Value, String> {
     let pid = profile_id(DEFAULT).unwrap();
     if let Ok(info) = call(&pid, &json!({"op": "info"}), Duration::from_secs(5)) {
         if truthy(&info["hosted"]) || truthy(&info["agent"]) {
-            return Err(DEFAULT_BOTS.to_owned());
+            return Err(say("host_errors.browser_default_bots", &[]));
         }
         if show {
             match call(&pid, &json!({"op": "show"}), Duration::from_secs(5)) {
@@ -350,14 +428,16 @@ fn open_window(launch: &Launch, show: bool) -> Result<Value, String> {
         return Ok(json!({"started": false}));
     }
     if !usable_display() {
-        return Err("this host has no screen to show Emission on".to_owned());
+        return Err(say("host_errors.browser_no_display", &[]));
     }
     let mut started = STARTED.lock().unwrap();
     if started.is_some_and(|at| at.elapsed() < WINDOW_START) {
         return Ok(json!({"started": true}));
     }
     *started = Some(Instant::now());
-    launch.start(&[], &data_home().join("window.log")).map_err(|e| say(&e))?;
+    launch
+        .start(&[], &data_home().join("window.log"))
+        .map_err(|e| os_said(&e))?;
     Ok(json!({"started": true}))
 }
 
@@ -372,14 +452,18 @@ fn default_window(launch: &Launch, wait: Duration) -> Result<PathBuf, String> {
             Err(e) => {
                 if Instant::now() >= end {
                     let said = e.said();
-                    return Err(if said.is_empty() { "Emission didn't open".to_owned() } else { said });
+                    return Err(if said.is_empty() {
+                        "Emission didn't open".to_owned()
+                    } else {
+                        said
+                    });
                 }
                 std::thread::sleep(Duration::from_millis(500));
             }
         }
     };
     if truthy(&info["hosted"]) || truthy(&info["agent"]) {
-        return Err(DEFAULT_BOTS.to_owned());
+        return Err(say("host_errors.browser_default_bots", &[]));
     }
     profile_socket(&pid)
 }
@@ -394,23 +478,35 @@ fn idle_browser(bot: &str) -> bool {
 }
 
 /// msg to the Emission that has bot's own profile here, started for it (out of sight) if none has it.
-fn call_bot(launch: &Launch, bot: &str, name: Option<&str>, msg: &Value, timeout: Duration) -> Result<Value, String> {
-    let pid = bot_profile(bot, name).map_err(|e| say(&e))?;
+fn call_bot(
+    launch: &Launch,
+    bot: &str,
+    name: Option<&str>,
+    msg: &Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let pid = bot_profile(bot, name).map_err(|e| os_said(&e))?;
     match call(&pid, msg, timeout) {
         Err(Failed::Gone(_)) => {}
         other => return other.map_err(Failed::said),
     }
     // (Baude running here: the browser made in it)
-    if call("home", &json!({"op": "host", "bot": bot, "name": name}), START).is_ok() {
+    if call(
+        "home",
+        &json!({"op": "host", "bot": bot, "name": name}),
+        START,
+    )
+    .is_ok()
+    {
         return call(&pid, msg, timeout).map_err(Failed::said);
     }
-    fs::create_dir_all(data_home()).map_err(|e| say(&e))?;
+    fs::create_dir_all(data_home()).map_err(|e| os_said(&e))?;
     let log = data_home().join(format!("agent-{}.log", &pid[..8]));
     let mut args = vec!["--agent", "--bot", bot];
     if let Some(name) = name.filter(|n| !n.is_empty()) {
         args.extend(["--name", name]);
     }
-    let mut proc = launch.start(&args, &log).map_err(|e| say(&e))?;
+    let mut proc = launch.start(&args, &log).map_err(|e| os_said(&e))?;
     let end = Instant::now() + START;
     loop {
         match call(&pid, msg, timeout) {
@@ -420,12 +516,17 @@ fn call_bot(launch: &Launch, bot: &str, name: Option<&str>, msg: &Value, timeout
         match proc.try_wait() {
             Ok(Some(status)) if status.success() => {
                 std::thread::sleep(Duration::from_millis(500));
-                proc = launch.start(&args, &log).map_err(|e| say(&e))?;
+                proc = launch.start(&args, &log).map_err(|e| os_said(&e))?;
                 continue;
             }
             Ok(Some(_)) => {
                 let said = fs::read_to_string(&log).unwrap_or_default();
-                let last = said.lines().map(str::trim).filter(|l| !l.is_empty()).last().map(str::to_owned);
+                let last = said
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .last()
+                    .map(str::to_owned);
                 return Err(format!(
                     "Emission couldn't start for this Bot here{}",
                     last.map(|l| format!(": {l}")).unwrap_or_default()
@@ -466,7 +567,13 @@ pub(crate) fn noted(bot: &str, why: Option<&str>, urls: &[String], note: &str) {
             s
         }
     };
-    if call(&pid, &json!({"op": "phone_note", "note": said}), Duration::from_secs(5)).is_ok() {
+    if call(
+        &pid,
+        &json!({"op": "phone_note", "note": said}),
+        Duration::from_secs(5),
+    )
+    .is_ok()
+    {
         return;
     }
     phone_note(&pid, &said);
@@ -474,11 +581,16 @@ pub(crate) fn noted(bot: &str, why: Option<&str>, urls: &[String], note: &str) {
 
 /// Where a phone's PDF is written on this host (emissionlink.pdf_path): asked, a file or folder; else Downloads.
 pub(crate) fn pdf_path(asked: &Value, title: &Value, url: &Value) -> Result<PathBuf, String> {
-    let asked = crate::state::expand(asked.as_str().unwrap_or_default()).display().to_string();
+    let asked = crate::state::expand(asked.as_str().unwrap_or_default())
+        .display()
+        .to_string();
     let downloads = crate::state::home().join("Downloads");
     let mut path = downloads.join(&asked);
     if asked.is_empty() || asked.ends_with('/') || path.is_dir() {
-        path = path.join(pdf_name(title.as_str().unwrap_or_default(), url.as_str().unwrap_or_default()));
+        path = path.join(pdf_name(
+            title.as_str().unwrap_or_default(),
+            url.as_str().unwrap_or_default(),
+        ));
         let stem = path.with_extension("");
         let mut n = 2;
         while path.exists() {
@@ -490,22 +602,44 @@ pub(crate) fn pdf_path(asked: &Value, title: &Value, url: &Value) -> Result<Path
             path = PathBuf::from(format!("{}.pdf", path.display()));
         }
         if path.exists() {
-            return Err(format!("{} is there already: give another path", path.display()));
+            return Err(format!(
+                "{} is there already: give another path",
+                path.display()
+            ));
         }
     }
-    fs::create_dir_all(path.parent().unwrap()).map_err(|e| say(&e))?;
+    fs::create_dir_all(path.parent().unwrap()).map_err(|e| os_said(&e))?;
     Ok(crate::state::real(&path))
 }
 
 fn pdf_name(title: &str, url: &str) -> String {
     let cleaned: String = title
         .chars()
-        .map(|c| if !c.is_control() && !"/\\:*?\"<>|".contains(c) { c } else { ' ' })
+        .map(|c| {
+            if !c.is_control() && !"/\\:*?\"<>|".contains(c) {
+                c
+            } else {
+                ' '
+            }
+        })
         .collect();
     let mut name = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() {
-        let host = url.split("://").nth(1).unwrap_or_default().split(['/', '?', '#']).next().unwrap_or_default();
-        let host = host.rsplit('@').next().unwrap_or_default().split(':').next().unwrap_or_default().to_lowercase();
+        let host = url
+            .split("://")
+            .nth(1)
+            .unwrap_or_default()
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        let host = host
+            .rsplit('@')
+            .next()
+            .unwrap_or_default()
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .to_lowercase();
         name = host.strip_prefix("www.").unwrap_or(&host).to_owned();
     }
     let name: String = name.trim_start_matches('.').chars().take(120).collect();
@@ -522,7 +656,10 @@ pub(crate) struct Watches {
 }
 
 fn launch(server: &mut Server) -> Launch {
-    Launch { python: crate::tasks::python_of(server), checkout: server.checkout.clone() }
+    Launch {
+        python: crate::tasks::python_of(server),
+        checkout: server.checkout.clone(),
+    }
 }
 
 /// emission, browser_open, emission_watch, emission_watch_say: (a task's connection's bot put in first).
@@ -531,7 +668,11 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<Value>
     let host = crate::tasks::host_of(server)?;
     match op {
         "emission" => {
-            let bot = if msg["bot"].is_object() { msg["bot"].clone() } else { json!({}) };
+            let bot = if msg["bot"].is_object() {
+                msg["bot"].clone()
+            } else {
+                json!({})
+            };
             let own = msg["default"] == true;
             if !own && text(&bot["id"]).is_none() || !msg["call"].is_object() {
                 return Some(error(msg, "emission needs a Bot (its id) and a call"));
@@ -541,7 +682,10 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<Value>
             if !call_op.as_str().is_some_and(|o| ops.contains(&o)) {
                 return Some(error(
                     msg,
-                    format!("emission takes the tools' requests, not {}", baude_wire::request::repr(call_op)),
+                    format!(
+                        "emission takes the tools' requests, not {}",
+                        baude_wire::request::repr(call_op)
+                    ),
                 ));
             }
             let bid = bot["id"].as_str().unwrap_or_default().to_owned();
@@ -565,7 +709,8 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<Value>
                     if own {
                         let mut call_msg = m["call"].clone();
                         call_msg["from_pane"] = json!(true);
-                        call(&profile_id(DEFAULT).unwrap(), &call_msg, HOST_WAIT).map_err(Failed::said)
+                        call(&profile_id(DEFAULT).unwrap(), &call_msg, HOST_WAIT)
+                            .map_err(Failed::said)
                     } else {
                         call_bot(&launch, &bid, bot["name"].as_str(), &m["call"], HOST_WAIT)
                     }
@@ -600,7 +745,11 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<Value>
             let bot = if msg["default"] == true {
                 None
             } else {
-                let bot = if msg["bot"].is_object() { msg["bot"].clone() } else { json!({}) };
+                let bot = if msg["bot"].is_object() {
+                    msg["bot"].clone()
+                } else {
+                    json!({})
+                };
                 if text(&bot["id"]).is_none() {
                     return Some(error(msg, one));
                 }
@@ -612,7 +761,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<Value>
             if let Some(bot) = &bot
                 && server.phones.phone(bot["id"].as_str().unwrap()).is_some()
             {
-                return Some(error(msg, "this Bot's browser is on a phone now: it's shown there"));
+                return Some(error(msg, say("host_errors.browser_on_phone", &[])));
             }
             let launch = launch(server);
             tokio::spawn(watch(host, conn, msg.clone(), bot, launch));
@@ -620,7 +769,11 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<Value>
         }
         _ => {
             // emission_watch_say: what the pane says back (a frame taken, its new size), carried to Emission.
-            let line = if msg["line"].is_object() { &msg["line"] } else { &Value::Null };
+            let line = if msg["line"].is_object() {
+                &msg["line"]
+            } else {
+                &Value::Null
+            };
             let mut kept = Map::new();
             for k in ["ack", "max_w", "max_h"] {
                 if line[k].is_i64() || line[k].is_u64() {
@@ -650,9 +803,13 @@ async fn watch(host: Host, conn: u64, msg: Value, bot: Option<Value>, launch: La
             size.insert(k.to_owned(), msg[k].clone());
         }
     }
-    let lazy_idle = if msg["lazy"] == true && let Some(bot) = &bot {
+    let lazy_idle = if msg["lazy"] == true
+        && let Some(bot) = &bot
+    {
         let id = bot["id"].as_str().unwrap_or_default().to_owned();
-        tokio::task::spawn_blocking(move || idle_browser(&id)).await.unwrap_or(false)
+        tokio::task::spawn_blocking(move || idle_browser(&id))
+            .await
+            .unwrap_or(false)
     } else {
         false
     };
@@ -665,8 +822,14 @@ async fn watch(host: Host, conn: u64, msg: Value, bot: Option<Value>, launch: La
         None => default_window(&launch, HOST_WAIT),
         Some(bot) => {
             let id = bot["id"].as_str().unwrap_or_default();
-            call_bot(&launch, id, bot["name"].as_str(), &json!({"op": "info"}), HOST_WAIT)?;
-            profile_socket(&bot_profile(id, None).map_err(|e| say(&e))?)
+            call_bot(
+                &launch,
+                id,
+                bot["name"].as_str(),
+                &json!({"op": "info"}),
+                HOST_WAIT,
+            )?;
+            profile_socket(&bot_profile(id, None).map_err(|e| os_said(&e))?)
         }
     })
     .await
@@ -683,7 +846,7 @@ async fn watch(host: Host, conn: u64, msg: Value, bot: Option<Value>, launch: La
         Ok(path) => match tokio::net::UnixStream::connect(&path).await {
             Ok(s) => s,
             Err(e) => {
-                send(json!({"op": "error", "req": req, "error": say(&e)}));
+                send(json!({"op": "error", "req": req, "error": os_said(&e)}));
                 return;
             }
         },
@@ -692,7 +855,7 @@ async fn watch(host: Host, conn: u64, msg: Value, bot: Option<Value>, launch: La
     let mut line = crate::atomic::dumps(&first, None);
     line.push(b'\n');
     if let Err(e) = write.write_all(&line).await {
-        send(json!({"op": "error", "req": req, "error": say(&e)}));
+        send(json!({"op": "error", "req": req, "error": os_said(&e)}));
         return;
     }
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -751,6 +914,6 @@ pub(crate) fn task_default(msg: &Value) -> Value {
         msg,
         "access_denied",
         "access denied",
-        "a task drives its Bot's own browser, never Emission's own window",
+        say("host_errors.task_default_browser", &[]),
     )
 }

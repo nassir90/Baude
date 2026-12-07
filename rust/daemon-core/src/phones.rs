@@ -16,6 +16,7 @@ use crate::{
     emission::HOST_WAIT,
     server::{Host, Server, error, reply},
     state::truthy,
+    wording::say,
 };
 
 const GONE: &str = "the phone's browser closed before it answered";
@@ -86,7 +87,11 @@ fn note(server: &mut Server, n: Note) {
 
 /// emission_serve {bot, on}: a phone showing that Bot's browser (on), or not now (urls, note).
 pub(crate) fn serve(server: &mut Server, conn: u64, msg: &Value) {
-    let Some(bot) = msg["bot"].as_str().filter(|b| !b.is_empty()).map(str::to_owned) else {
+    let Some(bot) = msg["bot"]
+        .as_str()
+        .filter(|b| !b.is_empty())
+        .map(str::to_owned)
+    else {
         server.send(conn, error(msg, "emission_serve needs a Bot's id"));
         return;
     };
@@ -104,25 +109,43 @@ pub(crate) fn serve(server: &mut Server, conn: u64, msg: &Value) {
                 .filter_map(|u| u.as_str().map(str::to_owned))
                 .collect();
             let said = msg["note"].as_str().unwrap_or_default().to_owned();
-            note(server, (bot.clone(), Some("the phone closed it".to_owned()), urls, said));
+            note(
+                server,
+                (
+                    bot.clone(),
+                    Some("the phone closed it".to_owned()),
+                    urls,
+                    said,
+                ),
+            );
             server.phones.listed();
             server.dirty = true;
         }
-        server.send(conn, reply(msg, "emission_serving", json!({"bot": bot, "on": false})));
+        server.send(
+            conn,
+            reply(msg, "emission_serving", json!({"bot": bot, "on": false})),
+        );
         return;
     }
-    if !server.sessions.get(&bot).is_some_and(|s| truthy(&s.meta["bot"])) {
-        server.send(conn, error(msg, "that's no Bot of this host's"));
+    if !server
+        .sessions
+        .get(&bot)
+        .is_some_and(|s| truthy(&s.meta["bot"]))
+    {
+        server.send(conn, error(msg, say("host_errors.no_such_bot", &[])));
         return;
     }
-    server.send(conn, reply(msg, "emission_serving", json!({"bot": bot, "on": true})));
+    server.send(
+        conn,
+        reply(msg, "emission_serving", json!({"bot": bot, "on": true})),
+    );
     note(server, (bot.clone(), None, Vec::new(), String::new()));
     let was = server.phones.serving.insert(bot.clone(), conn);
     if let Some(was) = was.filter(|w| *w != conn) {
         server.phones.fail(was, Some(&bot));
         server.send(
             was,
-            json!({"op": "emission_unserved", "bot": bot, "why": "another phone shows this Bot's browser now"}),
+            json!({"op": "emission_unserved", "bot": bot, "why": say("host_errors.another_phone", &[])}),
         );
     }
     server.phones.listed();
@@ -140,7 +163,10 @@ pub(crate) async fn call(host: &Host, bot: &Value, call: &Value) -> Result<Value
         server.phones.ids += 1;
         let rid = format!("{}-{}", server.phones.prefix, server.phones.ids);
         let (tx, rx) = oneshot::channel();
-        server.phones.waiting.insert(rid.clone(), (conn, bid.clone(), tx));
+        server
+            .phones
+            .waiting
+            .insert(rid.clone(), (conn, bid.clone(), tx));
         server.send(
             conn,
             json!({"op": "emission_call", "id": rid, "bot": {"id": bid, "name": bot["name"]}, "call": call}),
@@ -157,7 +183,11 @@ pub(crate) async fn call(host: &Host, bot: &Value, call: &Value) -> Result<Value
     if truthy(&got["error"]) {
         return Err(crate::tasks::text_of(&got["error"]));
     }
-    let mut result = if got["result"].is_object() { got["result"].clone() } else { json!({}) };
+    let mut result = if got["result"].is_object() {
+        got["result"].clone()
+    } else {
+        json!({})
+    };
     if call["op"] == "save_pdf" && !truthy(&call["data"]) {
         let given = result.as_object_mut().unwrap().shift_remove("data");
         let data = given
@@ -183,8 +213,15 @@ pub(crate) async fn call(host: &Host, bot: &Value, call: &Value) -> Result<Value
 
 /// emission_answer {id, result | error}: a request's answer, from the phone it went to.
 pub(crate) fn answer(server: &mut Server, conn: u64, msg: &Value) {
-    let Some(rid) = msg["id"].as_str() else { return };
-    if server.phones.waiting.get(rid).is_none_or(|(c, _, _)| *c != conn) {
+    let Some(rid) = msg["id"].as_str() else {
+        return;
+    };
+    if server
+        .phones
+        .waiting
+        .get(rid)
+        .is_none_or(|(c, _, _)| *c != conn)
+    {
         return;
     }
     let (_, _, tx) = server.phones.waiting.remove(rid).unwrap();
@@ -210,7 +247,15 @@ pub(crate) fn gone(server: &mut Server, conn: u64) {
     }
     server.phones.fail(conn, None);
     for bot in &bots {
-        note(server, (bot.clone(), Some("the phone's connection went".to_owned()), Vec::new(), String::new()));
+        note(
+            server,
+            (
+                bot.clone(),
+                Some("the phone's connection went".to_owned()),
+                Vec::new(),
+                String::new(),
+            ),
+        );
     }
     if !bots.is_empty() {
         server.phones.listed();

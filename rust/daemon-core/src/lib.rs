@@ -18,6 +18,8 @@ mod taskvars;
 mod terminal;
 mod toolnames;
 mod track;
+#[allow(dead_code)] // (till a port says its copy)
+mod wording;
 
 pub use baude_wire as wire;
 pub use server::{Options, connect, serve};

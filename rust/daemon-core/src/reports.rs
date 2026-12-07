@@ -18,7 +18,9 @@ const AGAIN_S: f64 = 5.0;
 /// text kept for the chat sid, from sender, and sent if it's idle. key: one kept with the same key replaced.
 pub(crate) fn add(server: &mut Server, sid: &str, text: &str, sender: Value, key: Option<String>) {
     let dir = server.dir.clone();
-    let Some(s) = server.sessions.get_mut(sid) else { return };
+    let Some(s) = server.sessions.get_mut(sid) else {
+        return;
+    };
     let mut reports: Vec<Value> = s.meta["reports"]
         .as_array()
         .into_iter()
@@ -53,8 +55,14 @@ pub(crate) fn deliver(server: &mut Server) {
 fn give(server: &mut Server, sid: &str) {
     let asking = crate::tasks::asking(server, sid);
     let dir = server.dir.clone();
-    let Some(s) = server.sessions.get(sid) else { return };
-    let Some(r) = s.meta["reports"].as_array().and_then(|r| r.first()).cloned() else {
+    let Some(s) = server.sessions.get(sid) else {
+        return;
+    };
+    let Some(r) = s.meta["reports"]
+        .as_array()
+        .and_then(|r| r.first())
+        .cloned()
+    else {
         return;
     };
     if server.stopped
@@ -68,7 +76,8 @@ fn give(server: &mut Server, sid: &str) {
         return;
     }
     let mut s = server.sessions.remove(sid).unwrap();
-    let value = json!({"type": "user", "uuid": r["id"], "message": {"role": "user", "content": r["text"]}});
+    let value =
+        json!({"type": "user", "uuid": r["id"], "message": {"role": "user", "content": r["text"]}});
     let sent = sessions::take_input(server, &mut s, value, r["sender"].clone());
     match sent {
         Err(e) => {
@@ -89,7 +98,11 @@ fn give(server: &mut Server, sid: &str) {
                 .filter(|x| x["id"] != r["id"])
                 .cloned()
                 .collect();
-            s.meta["reports"] = if rest.is_empty() { Value::Null } else { json!(rest) };
+            s.meta["reports"] = if rest.is_empty() {
+                Value::Null
+            } else {
+                json!(rest)
+            };
             let _ = s.save(&dir);
         }
     }

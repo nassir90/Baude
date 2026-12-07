@@ -46,6 +46,54 @@ fn failure(msg: &Value, issue: Failure) -> Value {
     }
 }
 
+/// The ops Python's serverrun.handle takes to its chats' path (after manage_refused), so one with no session is
+/// answered "no session None" there. in/close/kill/mcp/mcp_close/mcp_line are an agent run's or a relay's only on
+/// their connections; on any other they come here too.
+const SESSION_PATH: &[&str] = &[
+    "always_allow",
+    "answer_task",
+    "archive",
+    "attach",
+    "bot",
+    "bot_docs",
+    "bot_picture",
+    "chat_size",
+    "close",
+    "delete",
+    "detach",
+    "held",
+    "in",
+    "input",
+    "kill",
+    "mcp",
+    "mcp_close",
+    "mcp_line",
+    "memory",
+    "nest",
+    "peek",
+    "persist",
+    "queue",
+    "rename",
+    "resume_cancel",
+    "rotate",
+    "run_task",
+    "seen",
+    "senders",
+    "set_cwd",
+    "stop",
+    "subagents",
+    "task",
+    "task_bind",
+    "task_choices",
+    "task_run",
+    "task_stop",
+    "tasks",
+    "transcript",
+    "trust_folder",
+    "unarchive",
+    "waits_on",
+];
+
 pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
     let op = msg["op"].as_str().unwrap_or_default();
     match op {
@@ -53,8 +101,9 @@ pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Valu
         "read_file" => return Some(read_file(server, conn, msg)),
         _ => {}
     }
-    if msg.get("session").is_none() {
-        // Past the schema's checks with no session: a request whose module isn't ported to this daemon yet.
+    if msg.get("session").is_none() && !SESSION_PATH.contains(&op) {
+        // Past the schema's checks with no session, and one Python answers before its chats' ops: a request whose
+        // module isn't ported to this daemon yet.
         return Some(refused(
             msg,
             "unsupported_operation",
@@ -372,7 +421,8 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
         meta["started_by"] = by.clone();
     }
     if let Some(c) = &came {
-        meta["task_run"] = json!({"bot": c["sid"], "task": c["task"], "run": c["run"], "name": c["name"]});
+        meta["task_run"] =
+            json!({"bot": c["sid"], "task": c["task"], "run": c["run"], "name": c["name"]});
     }
     if !ephemeral {
         if let Some(bot_id) = id(&msg["bot_of"]["id"]) {
@@ -427,7 +477,12 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
     server.updated.insert(sid.clone(), Instant::now());
     server.sessions.insert(sid.clone(), session);
     if let Some(c) = &came {
-        crate::tasks::add_chat(server, c["run"].as_str().unwrap_or_default(), c["sid"].as_str().unwrap_or_default(), &sid);
+        crate::tasks::add_chat(
+            server,
+            c["run"].as_str().unwrap_or_default(),
+            c["sid"].as_str().unwrap_or_default(),
+            &sid,
+        );
     }
     server.dirty = true;
     Ok(reply(
@@ -1366,7 +1421,12 @@ fn input(
 
 /// value given the chat as its user's input would be (Python's take_input with no connection), from sender: its
 /// claude started for it if it isn't running. Err: why it couldn't be, as Python says it.
-pub(crate) fn take_input(server: &mut Server, session: &mut Session, value: Value, sender: Value) -> Result<(), String> {
+pub(crate) fn take_input(
+    server: &mut Server,
+    session: &mut Session,
+    value: Value,
+    sender: Value,
+) -> Result<(), String> {
     let msg = json!({"_sender": sender});
     input(server, 0, &msg, session, value, false).map_err(|e| match e {
         Failure::Value(detail) => detail,
@@ -1618,9 +1678,17 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 let said = if stopping {
                     json!("stopped")
                 } else {
-                    json!(format!("claude exited ({})", code.map_or_else(|| "None".to_owned(), |c| c.to_string())))
+                    json!(format!(
+                        "claude exited ({})",
+                        code.map_or_else(|| "None".to_owned(), |c| c.to_string())
+                    ))
                 };
-                crate::tasks::chat_over(server, &mut session, &said, if stopping { "stopped" } else { "failed" });
+                crate::tasks::chat_over(
+                    server,
+                    &mut session,
+                    &said,
+                    if stopping { "stopped" } else { "failed" },
+                );
             }
             crate::tasks::agent_gone(server, &sid);
             session.process = None;

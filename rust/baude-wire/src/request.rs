@@ -42,7 +42,7 @@ pub fn refusal(message: &Value) -> Option<Value> {
     let Some(schema) = op.as_str().and_then(|op| SCHEMA.requests.get(op)) else {
         return Some(json!({
             "op": "error", "req": message["req"], "error": "unsupported operation",
-            "code": "unsupported_operation", "detail": format!("no op {} here", repr(op))
+            "code": "unsupported_operation", "detail": format!("no op {op} here")
         }));
     };
     problem(&SCHEMA.entities[schema], message, op.as_str().unwrap()).map(|detail| {
@@ -51,51 +51,6 @@ pub fn refusal(message: &Value) -> Option<Value> {
             "code": "invalid_data_type", "detail": detail
         })
     })
-}
-
-pub fn repr(value: &Value) -> String {
-    match value {
-        Value::Null => "None".into(),
-        Value::Bool(v) => if *v { "True" } else { "False" }.into(),
-        Value::String(s) => {
-            let quote = if s.contains('\'') && !s.contains('"') {
-                '"'
-            } else {
-                '\''
-            };
-            let mut out = String::from(quote);
-            for c in s.chars() {
-                match c {
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    c if c == quote || c == '\\' => {
-                        out.push('\\');
-                        out.push(c);
-                    }
-                    c if c.is_control() && (c as u32) < 256 => {
-                        out.push_str(&format!("\\x{:02x}", c as u32))
-                    }
-                    _ => out.push(c),
-                }
-            }
-            out.push(quote);
-            out
-        }
-        Value::Object(object) => format!(
-            "{{{}}}",
-            object
-                .iter()
-                .map(|(k, v)| { format!("{}: {}", repr(&json!(k)), repr(v)) })
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Value::Array(values) => format!(
-            "[{}]",
-            values.iter().map(repr).collect::<Vec<_>>().join(", ")
-        ),
-        _ => value.to_string(),
-    }
 }
 
 pub fn is_integer(value: &Value) -> bool {
@@ -122,13 +77,13 @@ fn matches(kind: &str, value: &Value) -> bool {
 
 fn type_name(value: &Value) -> &'static str {
     match value {
-        Value::Null => "NoneType",
-        Value::Bool(_) => "bool",
-        Value::String(_) => "str",
-        Value::Array(_) => "list",
-        Value::Object(_) => "dict",
-        Value::Number(_) if is_integer(value) => "int",
-        Value::Number(_) => "float",
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+        Value::Number(_) if is_integer(value) => "integer",
+        Value::Number(_) => "number",
     }
 }
 
@@ -141,23 +96,19 @@ fn problem(schema: &Value, value: &Value, at: &str) -> Option<String> {
             .iter()
             .all(|branch| problem(branch, value, at).is_some())
             .then(|| {
-                let text: String = python_json(value).chars().take(60).collect();
+                let text: String = value.to_string().chars().take(60).collect();
                 format!("{at}: {text} is none of what it may be")
             });
     }
     if let Some(expected) = schema.get("const").filter(|expected| *expected != value) {
-        return Some(format!("{at}: not {}", repr(expected)));
+        return Some(format!("{at}: not {expected}"));
     }
     if let Some(choices) = schema.get("enum").filter(|choices| {
         choices
             .as_array()
             .is_some_and(|choices| !choices.contains(value))
     }) {
-        return Some(format!(
-            "{at}: {} isn't one of {}",
-            repr(value),
-            repr(choices)
-        ));
+        return Some(format!("{at}: {value} isn't one of {choices}"));
     }
     let kinds: Vec<_> = match &schema["type"] {
         Value::String(kind) => vec![kind.as_str()],
@@ -196,7 +147,7 @@ fn problem(schema: &Value, value: &Value, at: &str) -> Option<String> {
                 if let Some(error) = problem(
                     &schema["additionalProperties"],
                     value,
-                    &format!("{at}[{}]", repr(&json!(field))),
+                    &format!("{at}[{field:?}]"),
                 ) {
                     return Some(error);
                 }
@@ -211,40 +162,4 @@ fn problem(schema: &Value, value: &Value, at: &str) -> Option<String> {
         }
     }
     None
-}
-
-fn python_json(value: &Value) -> String {
-    match value {
-        Value::Object(map) => format!(
-            "{{{}}}",
-            map.iter()
-                .map(|(k, v)| { format!("{}: {}", python_json(&json!(k)), python_json(v)) })
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Value::Array(values) => format!(
-            "[{}]",
-            values
-                .iter()
-                .map(python_json)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        _ => value
-            .to_string()
-            .chars()
-            .flat_map(|c| {
-                if c.is_ascii() {
-                    c.to_string()
-                } else {
-                    c.encode_utf16(&mut [0; 2])
-                        .iter()
-                        .map(|unit| format!("\\u{unit:04x}"))
-                        .collect()
-                }
-                .chars()
-                .collect::<Vec<_>>()
-            })
-            .collect(),
-    }
 }

@@ -26,7 +26,7 @@ use crate::{
 };
 
 pub(crate) type Sender = mpsc::UnboundedSender<Value>;
-pub(crate) type Host = Arc<Mutex<Server>>;
+pub(crate) type Host = Arc<crate::ownwatch::ServerLock>;
 
 /// The host's look each WATCH (Python's _look): Bots' docs, records.json and paused queues' subscriptions read off
 /// the lock, then kept and the rest of the look done under it (tick), in that order. One at a time: a look still
@@ -1149,6 +1149,7 @@ where
                 silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
                 asked.asking(&message);
                 crate::bot::prefetch(&host, conn, &message).await; // (a remote Bot's memory, for its child: not under the lock)
+                let (op, began) = (message["op"].as_str().unwrap_or_default().to_owned(), std::time::Instant::now());
                 let mut next = dispatch(&host, conn, message);
                 host.lock().unwrap().prefetched = None;
                 while let Dispatch::Restore(msg, cwd, transcript) = next {
@@ -1159,6 +1160,8 @@ where
                         .unwrap_or(Ok(None));
                     next = if restored(&host, conn, &msg, &cwd, got) { dispatch_as(&host, conn, msg, true) } else { Dispatch::Continue };
                 }
+                // (counted with how long its handling took here, as Python's serverrun counts them)
+                crate::ownwatch::op(&op, began.elapsed().as_secs_f64());
                 match next {
                     Dispatch::Continue => {}
                     // Kept open as the host stops, so it hears each agent go; let go of once the last has.
@@ -1311,7 +1314,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let mut sessions = load_sessions(&options.state);
     crate::rotate::settle(&options.state, &mut sessions);
     let inbox = crate::inbox::Inbox::load(&options.state, &sessions);
-    let local = Arc::new(Mutex::new(Server {
+    let local = Arc::new(crate::ownwatch::ServerLock::new(Server {
         health: crate::health::Health::start(&options.state, &[]),
         setup: crate::hostsetup::Setup::default(),
         mesh: Mesh::load(&options.state)?,
@@ -1568,10 +1571,9 @@ pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
 }
 
 /// `quit`: this machine's host process stopped (its sessions kept), as Python's baude-headless quit does.
-pub async fn quit_local() -> io::Result<()> {
+pub async fn quit_local(socket: &Path) -> io::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-    let Ok(stream) = crate::platform::connect_local(&crate::platform::default_socket()).await
-    else {
+    let Ok(stream) = crate::platform::connect_local(socket).await else {
         println!("no host process is running here");
         return Ok(());
     };

@@ -70,7 +70,7 @@ pub(crate) fn git(root: &Path, args: &[&str], timeout: u64) -> Option<String> {
         .env("SSH_ASKPASS_REQUIRE", "never")
         .env("GCM_INTERACTIVE", "never");
     let (code, out, _) = crate::lookupgit::output(&mut cmd, timeout)?;
-    (code == 0).then(|| baude_wire::py::strip(&String::from_utf8_lossy(&out)).to_owned())
+    (code == 0).then(|| str::trim(&String::from_utf8_lossy(&out)).to_owned())
 }
 
 /// Not turned off for this process (BAUDE_UPDATE=0, off, no, false).

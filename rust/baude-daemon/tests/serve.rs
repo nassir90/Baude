@@ -88,7 +88,7 @@ fn a_head_is_answered_as_the_python_daemon_answers_it() {
     let unknown = ask(&mut stream, &mut reader, r#"{"op":"nope","req":2}"#);
     assert_eq!(
         unknown,
-        json!({"op":"error","req":2,"error":"unsupported operation","code":"unsupported_operation","detail":"no op 'nope' here"})
+        json!({"op":"error","req":2,"error":"unsupported operation","code":"unsupported_operation","detail":"no op \"nope\" here"})
     );
 
     // A request number wider than i64 comes back as it was sent.
@@ -109,10 +109,7 @@ fn a_head_is_answered_as_the_python_daemon_answers_it() {
 fn a_head_is_answered_over_a_named_pipe_on_windows() {
     use std::path::PathBuf;
     let home = tempfile::tempdir().unwrap();
-    let pipe = PathBuf::from(format!(
-        r"\\.\pipe\baude-test-{}",
-        std::process::id()
-    ));
+    let pipe = PathBuf::from(format!(r"\\.\pipe\baude-test-{}", std::process::id()));
     let _daemon = serve(home, &pipe);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

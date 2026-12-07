@@ -61,7 +61,7 @@ fn truthy(v: &Value) -> bool {
 }
 
 fn said(v: &Value) -> String {
-    baude_wire::py::py_str(v)
+    crate::text::str_of(v)
 }
 
 fn now() -> f64 {
@@ -191,7 +191,7 @@ fn normalize_tool(update: &Value) -> (String, Value) {
     } else {
         json!({"input": raw})
     };
-    if WEB_SEARCH_NAMES.contains(&baude_wire::py::strip(&title).to_lowercase().as_str()) {
+    if WEB_SEARCH_NAMES.contains(&str::trim(&title).to_lowercase().as_str()) {
         return ("WebSearch".into(), inp);
     }
     crate::toolnames::normalize_call(&title, &inp, update["kind"].as_str(), Some(true))
@@ -218,16 +218,7 @@ fn tool_output(update: &Value) -> String {
         && let Some(raw) = update.get("rawOutput").filter(|r| !r.is_null())
     {
         return raw.as_str().map_or_else(
-            || {
-                baude_wire::py::write(
-                    raw,
-                    baude_wire::py::Style {
-                        ascii: false,
-                        indent: Some(2),
-                        ..Default::default()
-                    },
-                )
-            },
+            || serde_json::to_string_pretty(raw).unwrap_or_default(),
             str::to_owned,
         );
     }
@@ -475,13 +466,13 @@ fn read(brain: &Path, io: &mut Io, tool_id: &str, call: &mut Call) {
 fn step_of(io: &mut Io, tool_id: &str, call: &mut Call, step: &Value) {
     let at = step
         .get("step_index")
-        .map_or("None".to_owned(), baude_wire::py::repr);
+        .map_or("None".to_owned(), crate::text::json_str);
     match step["type"].as_str() {
         Some("PLANNER_RESPONSE") => {
             let mut content = vec![];
             if let Some(text) = step["content"]
                 .as_str()
-                .filter(|t| !baude_wire::py::strip(t).is_empty())
+                .filter(|t| !str::trim(t).is_empty())
             {
                 content.push(json!({"type": "text", "text": text}));
             }
@@ -593,7 +584,7 @@ pub(crate) fn mcp_servers(servers: &Value) -> Vec<Value> {
                 .as_object()
                 .map(|env| {
                     env.iter()
-                        .map(|(k, v)| json!({"name": k, "value": baude_wire::py::py_str(v)}))
+                        .map(|(k, v)| json!({"name": k, "value": crate::text::str_of(v)}))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -1069,7 +1060,7 @@ impl AgyWire {
                 "_agy_exhausted",
                 json!({"reset": reset, "profile": self.profile, "model": self.model}),
             );
-            error = Some(baude_wire::py::strip(&self.last_text).to_owned());
+            error = Some(str::trim(&self.last_text).to_owned());
         }
         self.turn = false;
         self.asks.clear();
@@ -1661,7 +1652,7 @@ struct Catalogs {
 }
 
 static CATALOGS: LazyLock<Mutex<Catalogs>> = LazyLock::new(|| Mutex::new(Catalogs::default()));
-static HOST: Mutex<Option<Weak<Mutex<Server>>>> = Mutex::new(None);
+static HOST: Mutex<Option<Weak<crate::ownwatch::ServerLock>>> = Mutex::new(None);
 
 pub(crate) fn start(host: &crate::server::Host) {
     *HOST.lock().unwrap() = Some(std::sync::Arc::downgrade(host));

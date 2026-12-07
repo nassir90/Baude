@@ -220,8 +220,7 @@ fn hub_snapshot(path: &Path) -> Option<PathBuf> {
 fn mlx_where(repo: &str) -> Result<Value, Fault> {
     if !repo_re().is_match(repo) {
         return Err(Fault::Value(format!(
-            "{} isn't a Hugging Face repo (org/name)",
-            crate::procs::py_repr(repo)
+            "{repo:?} isn't a Hugging Face repo (org/name)"
         )));
     }
     let Some(snap) = hub_snapshot(&hf_hub().join(format!("models--{}", repo.replace('/', "--"))))

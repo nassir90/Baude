@@ -302,7 +302,7 @@ fn github_listing(repo: &str, kept: &Value) -> Value {
     let entry = json!({"kind": kind, "hint": null, "sources": [[what, repo]], "github": github});
     json!({"surface": surface, "canonical": surface, "faint": false, "icon": github_icon(!pr, state), "what": what,
            "summary": format!("{} · {repo}", kept["title"].as_str().unwrap_or("")), "kind": kind, "path": null,
-           "line": null, "entry": entry, "label": baude_wire::py::py_str(number)})
+           "line": null, "entry": entry, "label": crate::text::str_of(number)})
 }
 
 struct Repo {

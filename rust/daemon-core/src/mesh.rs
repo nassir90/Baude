@@ -8,7 +8,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use baude_wire::{LineReader, constants, py, request, write_line};
+use baude_wire::{LineReader, constants, request, write_line};
 use ring::{
     rand::{SecureRandom, SystemRandom},
     signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey},
@@ -240,7 +240,7 @@ impl Mesh {
     /// This machine's network changed (its address), or it's woken from sleep (the wall clock jumped past the
     /// monotonic one), looked at every NET_S: every link that's down for the network tried again now (Mesh._network,
     /// network_changed).
-    async fn network(host: std::sync::Weak<std::sync::Mutex<Server>>) {
+    async fn network(host: std::sync::Weak<crate::ownwatch::ServerLock>) {
         const NET_S: u64 = 5;
         let gap = || {
             std::time::SystemTime::now()
@@ -840,7 +840,7 @@ impl Mesh {
                                 })
                                 .collect();
                             json!({"id": crate::meshproxy::endpoint_id(member, provider),
-                                   "name": format!("{} on {}", py::py_str(&p["name"]), py::py_str(&m["name"])),
+                                   "name": format!("{} on {}", crate::text::str_of(&p["name"]), crate::text::str_of(&m["name"])),
                                    "provider": p["id"], "provider_name": p["name"], "host": m["id"],
                                    "host_name": m["name"],
                                    "url": format!("{}/{member}/{quoted}", proxy["url"].as_str().unwrap_or_default()),
@@ -895,8 +895,8 @@ impl Mesh {
                 return error(
                     msg,
                     format!(
-                        "ValueError: nowhere to link to: {}",
-                        request::repr(&msg["where"])
+                        "nowhere to link to: {}",
+                        crate::text::json_str(&msg["where"])
                     ),
                 );
             };

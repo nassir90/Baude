@@ -123,56 +123,17 @@ pub(crate) fn own_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// An OS error as Python's str(OSError) says it: "[Errno 2] No such file or directory: 'path'".
+/// Format an OS error, optionally including the path it occurred on.
 pub(crate) fn os_text(error: &io::Error, path: Option<&Path>) -> String {
-    let Some(code) = error.raw_os_error() else {
-        return error.to_string();
-    };
-    let said = error.to_string();
-    let said = said
-        .strip_suffix(&format!(" (os error {code})"))
-        .unwrap_or(&said);
     match path {
-        Some(path) => format!("[Errno {code}] {said}: '{}'", path.display()),
-        None => format!("[Errno {code}] {said}"),
+        Some(path) => format!("{error}: {}", path.display()),
+        None => error.to_string(),
     }
 }
 
-/// The error with Python's wording, its kind kept.
+/// Attach a path to an io::Error, keeping its ErrorKind.
 pub(crate) fn os_error(error: io::Error, path: &Path) -> io::Error {
     io::Error::new(error.kind(), os_text(&error, Some(path)))
-}
-
-/// The name of the OSError subclass Python raises for an error.
-pub(crate) fn os_error_name(error: &io::Error) -> &'static str {
-    #[cfg(unix)]
-    match error.raw_os_error() {
-        Some(libc::ENOENT) => return "FileNotFoundError",
-        Some(libc::EEXIST) => return "FileExistsError",
-        Some(libc::EACCES | libc::EPERM) => return "PermissionError",
-        Some(libc::EISDIR) => return "IsADirectoryError",
-        Some(libc::ENOTDIR) => return "NotADirectoryError",
-        Some(libc::ECONNREFUSED) => return "ConnectionRefusedError",
-        Some(libc::ECONNRESET) => return "ConnectionResetError",
-        Some(libc::EPIPE) => return "BrokenPipeError",
-        Some(libc::ETIMEDOUT) => return "TimeoutError",
-        Some(libc::ECHILD) => return "ChildProcessError",
-        Some(libc::EINTR) => return "InterruptedError",
-        _ => {}
-    }
-    match error.kind() {
-        io::ErrorKind::NotFound => "FileNotFoundError",
-        io::ErrorKind::AlreadyExists => "FileExistsError",
-        io::ErrorKind::PermissionDenied => "PermissionError",
-        io::ErrorKind::IsADirectory => "IsADirectoryError",
-        io::ErrorKind::NotADirectory => "NotADirectoryError",
-        io::ErrorKind::ConnectionRefused => "ConnectionRefusedError",
-        io::ErrorKind::ConnectionReset => "ConnectionResetError",
-        io::ErrorKind::BrokenPipe => "BrokenPipeError",
-        io::ErrorKind::TimedOut => "TimeoutError",
-        io::ErrorKind::Interrupted => "InterruptedError",
-        _ => "OSError",
-    }
 }
 
 pub(crate) fn own_socket(path: &Path) -> io::Result<()> {
@@ -627,76 +588,9 @@ impl Session {
             .iter()
             .map(|(rid, msg)| json!({"request_id":rid,"tool":msg["request"]["tool_name"],"input":shown(&msg["request"]["input"], 0)}))
             .collect();
-        // Python's key order: heads number ids in the order they're first seen.
-        let mut listing = listing.as_object().cloned().unwrap_or_default();
-        let mut ordered = serde_json::Map::new();
-        for key in LISTING_ORDER {
-            if let Some(value) = listing.shift_remove(*key) {
-                ordered.insert((*key).to_owned(), value);
-            }
-        }
-        ordered.extend(listing);
-        Value::Object(ordered)
+        listing
     }
 }
-
-/// A session listing's keys, in the order Python's Session.listing gives them.
-const LISTING_ORDER: &[&str] = &[
-    "id",
-    "title",
-    "cwd",
-    "model",
-    "effort",
-    "fast",
-    "mode",
-    "group",
-    "created",
-    "said",
-    "updated",
-    "size",
-    "state",
-    "prompts",
-    "cli_id",
-    "transcript",
-    "archived",
-    "draft",
-    "written",
-    "subagents",
-    "commands",
-    "running_tasks",
-    "cut",
-    "bot",
-    "rotated",
-    "task_asks",
-    "task_runs",
-    "autofix",
-    "acting",
-    "doing",
-    "peeks",
-    "context",
-    "on_phone",
-    "fork_from",
-    "spawned_by",
-    "bot_of",
-    "browser",
-    "bot_child_archive_at",
-    "task_run",
-    "desktop",
-    "elsewhere",
-    "start_key",
-    "account",
-    "account_gone",
-    "account_disabled",
-    "account_exhausted",
-    "account_resets",
-    "resume_at",
-    "held",
-    "senders",
-    "always_allow",
-    "ended",
-    "seen",
-    "asks",
-];
 
 /// An ask's input as a listing shows it: long strings cut short, deep or long things summed up.
 fn shown(value: &Value, depth: usize) -> Value {

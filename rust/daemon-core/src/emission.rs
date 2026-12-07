@@ -711,7 +711,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<Value>
                     msg,
                     format!(
                         "emission takes the tools' requests, not {}",
-                        baude_wire::request::repr(call_op)
+                        crate::text::json_str(call_op)
                     ),
                 ));
             }

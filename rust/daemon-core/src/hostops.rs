@@ -32,25 +32,19 @@ pub(crate) fn handles(op: &str) -> bool {
     )
 }
 
-/// What went wrong in a read, as Python's handlers say it: an exception's type's name and its text ("KeyError",
-/// "'x'"). kube, docker and databases say both; the folder reads say a ValueError's or OSError's text alone.
+/// What went wrong in a host op.
 #[derive(Debug)]
-pub(crate) enum Failure {
-    Typed(&'static str, String),
-}
+pub(crate) struct Failure(pub String);
 
 impl Failure {
     pub fn value(text: impl Into<String>) -> Self {
-        Failure::Typed("ValueError", text.into())
+        Failure(text.into())
     }
 }
 
 impl From<std::io::Error> for Failure {
     fn from(error: std::io::Error) -> Self {
-        Failure::Typed(
-            crate::state::os_error_name(&error),
-            crate::state::os_text(&error, None),
-        )
+        Failure(crate::state::os_text(&error, None))
     }
 }
 
@@ -161,37 +155,10 @@ pub(crate) fn handle(
             "docker" => crate::hostdocker::answer(&host, &msg).map(|v| ("docker", v)),
             _ => crate::hostdb::answer(&host, &msg).map(|v| ("databases", v)),
         };
-        // (kube, docker, databases: anything gone wrong said with its type, as Python's `except Exception`; the
-        // folder reads: a ValueError's or OSError's as it is)
-        let typed_always = matches!(op, "kube" | "docker" | "databases");
         let _ = tx.send(match answered {
             Ok((name, fields)) => reply(&msg, name, fields),
-            Err(Failure::Typed(kind, said)) if !typed_always && is_os_or_value(kind) => {
-                error(&msg, said)
-            }
-            Err(Failure::Typed(kind, said)) => error(&msg, format!("{kind}: {said}")),
+            Err(Failure(said)) => error(&msg, said),
         });
     });
     None
-}
-
-/// Is it a ValueError or an OSError (or one of OSError's own kinds), which the folder reads say as they are?
-fn is_os_or_value(kind: &str) -> bool {
-    matches!(
-        kind,
-        "ValueError"
-            | "OSError"
-            | "FileNotFoundError"
-            | "FileExistsError"
-            | "PermissionError"
-            | "IsADirectoryError"
-            | "NotADirectoryError"
-            | "ConnectionRefusedError"
-            | "ConnectionResetError"
-            | "BrokenPipeError"
-            | "TimeoutError"
-            | "ChildProcessError"
-            | "InterruptedError"
-            | "UnicodeDecodeError"
-    )
 }

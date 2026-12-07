@@ -97,7 +97,7 @@ pub(crate) fn handle(server: &mut Server, msg: &Value) -> Value {
     let Some(sid) = crate::state::id(&msg["session"]) else {
         let shown = msg["session"]
             .as_str()
-            .map_or_else(|| baude_wire::request::repr(&msg["session"]), str::to_owned);
+            .map_or_else(|| crate::text::json_str(&msg["session"]), str::to_owned);
         return error(msg, format!("no session {shown}"));
     };
     let Some(s) = server.sessions.get(sid) else {

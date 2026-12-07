@@ -65,6 +65,16 @@ thiserror = "2"
 tracing = "0.1"
 tracing-opentelemetry = "0.34"
 
+# The daemon's own crash stacks and profiles (BaudeInternal#617) name files and lines: line tables kept in its crates.
+[profile.release.package.daemon-core]
+debug = "line-tables-only"
+
+[profile.release.package.baude-server]
+debug = "line-tables-only"
+
+[profile.release.package.baude-daemon]
+debug = "line-tables-only"
+
 # Baude for the Web's WebAssembly: small over fast, one unit, no unwinding.
 [profile.web]
 inherits = "release"

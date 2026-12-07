@@ -4,16 +4,17 @@
 //! Kept in the host's state folder only: telemetry/<kind>/YYYY-MM-DD.jsonl (the day of each row's time, this
 //! machine's), telemetry/errors.json and telemetry/state.json, written as Python writes them.
 //!
-//! This process isn't Python: there's nothing of its own to line-profile, trace or snapshot (lineprofile's,
-//! funccount's, memsnap's), so the host's row of profiling says what Python's would (its defaults, or what's named)
-//! and nothing's profiled here; the apps (Baude's, Record's) still profile and send theirs, kept as Python keeps them.
+//! This process isn't Python: there's nothing of its own to line-profile by name, trace or snapshot (lineprofile's,
+//! funccount's, memsnap's), so the host's row of profiling says what Python's would (its defaults, or what's named);
+//! while line profiling's on, its own code is sampled instead (crate::ownwatch, with its panics, ops and lock times);
+//! the apps (Baude's, Record's) still profile and send theirs, kept as Python keeps them.
 
 use std::{
     collections::HashMap,
     fs,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, Weak},
+    sync::{Arc, Condvar, Mutex, PoisonError, Weak},
     time::{Duration, Instant},
 };
 
@@ -1616,7 +1617,7 @@ pub(crate) struct Telemetry {
     errs: Mutex<Errs>,
     write_lock: Mutex<()>,
     counts: Mutex<Counts>,
-    host: Mutex<Weak<Mutex<crate::server::Server>>>,
+    host: Mutex<Weak<crate::ownwatch::ServerLock>>,
     me: Weak<Telemetry>,
 }
 
@@ -1829,6 +1830,21 @@ impl Telemetry {
             let _ = std::thread::Builder::new()
                 .name("telemetry".into())
                 .spawn(move || me.sampling(&wake, on));
+        }
+    }
+
+    /// Whether the host's own code is to be profiled now (telemetry and line profiling on): crate::ownwatch's.
+    pub(crate) fn profiling_on(&self) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.on && inner.profiling
+    }
+
+    /// A profile of the host's own (crate::ownwatch's sampling), kept as told ones are.
+    pub(crate) fn keep_profile(&self, row: Value) {
+        if let Some(p) = profile_of(&row, "host", Some(&self.ver)) {
+            if let Err(e) = self.write("profiles", vec![p]) {
+                eprintln!("baude-server: telemetry: profile not written: {e}");
+            }
         }
     }
 
@@ -2065,9 +2081,8 @@ impl Telemetry {
     // ---- errors
 
     /// An error of the host's own, kept as one happening now.
-    #[allow(dead_code)]
     pub(crate) fn note(&self, err: &Value) {
-        if self.inner.lock().unwrap().on {
+        if self.inner.lock().unwrap_or_else(PoisonError::into_inner).on {
             let now = crate::state::now();
             let mut e = err.clone();
             e["count"] = json!(1);
@@ -2187,8 +2202,8 @@ impl Telemetry {
         }
     }
 
-    fn flush_errors(&self) {
-        let mut guard = self.errs.lock().unwrap();
+    pub(crate) fn flush_errors(&self) {
+        let mut guard = self.errs.lock().unwrap_or_else(PoisonError::into_inner);
         guard.due = false;
         let Some(errs) = guard.errs.as_mut() else {
             return;
@@ -2238,27 +2253,35 @@ impl Telemetry {
     // ---- counts
 
     /// An op of the host's counted (its seconds), kept as a row every minute.
-    #[allow(dead_code)]
     pub(crate) fn count(&self, kind: &str, name: &str, seconds: f64) {
-        let mut counts = self.counts.lock().unwrap();
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
         let key = (kind.to_owned(), cut(name, NAME_MAX));
+        let room = counts.counts.len() < COUNTS_MAX;
         match counts.counts.iter_mut().find(|(k, _)| *k == key) {
             Some((_, got)) => {
                 got.0 += 1;
                 got.1 += seconds;
                 got.2 = got.2.max(seconds);
             }
-            None => counts.counts.push((key, (1, seconds, seconds))),
+            // (at most COUNTS_MAX names a minute: op names come from the peer)
+            None if room => counts.counts.push((key, (1, seconds, seconds))),
+            None => {}
         }
     }
 
     fn flush_counts(&self) {
         let now = crate::state::now();
-        let (counts, since) = {
+        let (mut counts, since) = {
             let mut c = self.counts.lock().unwrap();
             let since = std::mem::replace(&mut c.since, now);
             (std::mem::take(&mut c.counts), since)
         };
+        // (the server lock's waits and holds, by place: crate::ownwatch's)
+        counts.extend(
+            crate::ownwatch::take_lock_times()
+                .into_iter()
+                .map(|(k, n, v)| ((k, n), v)),
+        );
         if counts.is_empty() || !self.inner.lock().unwrap().on {
             return;
         }
@@ -2537,8 +2560,7 @@ impl Telemetry {
             }
             if let Err(e) = self.write("metrics", vec![self.sample(with_procs)]) {
                 eprintln!(
-                    "baude-server: telemetry: {}: {}",
-                    crate::state::os_error_name(&e),
+                    "baude-server: telemetry: {}",
                     crate::state::os_text(&e, None)
                 );
             }
@@ -2698,17 +2720,8 @@ impl Telemetry {
     }
 }
 
-/// json.dumps(value, separators=(",", ":")) as bytes.
 fn compact(value: &Value) -> Vec<u8> {
-    baude_wire::py::write(
-        value,
-        baude_wire::py::Style {
-            compact: true,
-            ascii: true,
-            ..Default::default()
-        },
-    )
-    .into_bytes()
+    serde_json::to_vec(value).unwrap_or_default()
 }
 
 /// os.makedirs(path, mode=0o700, exist_ok=True)

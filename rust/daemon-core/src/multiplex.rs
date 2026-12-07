@@ -176,7 +176,7 @@ pub(crate) fn call(
             return Err(format!(
                 "multiplex takes {}, not {}",
                 OPS.join(", "),
-                baude_wire::request::repr(&msg["op"])
+                crate::text::json_str(&msg["op"])
             ));
         }
         let mut msg = msg.clone();
@@ -217,7 +217,7 @@ pub(crate) fn call(
         if pid.is_empty() || !pid.bytes().all(|c| c.is_ascii_digit()) {
             return Err(format!(
                 "no terminal {}: an id is list_terminals'",
-                baude_wire::request::repr(tid)
+                crate::text::json_str(tid)
             ));
         }
         let path = folder().map_err(Failed::said)?.join(format!("{pid}.sock"));

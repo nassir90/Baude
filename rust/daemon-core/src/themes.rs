@@ -509,8 +509,7 @@ fn sources(doc: &Value, context: &str) -> Result<Vec<Value>> {
         let parts: Vec<&str> = r.split('/').collect();
         if parts.len() != 3 || parts[0] != "#" || !["sets", "modifiers"].contains(&parts[1]) {
             return Err(format!(
-                "tokens.json: {} isn't a set or a modifier of its own (#/sets/<name>).",
-                py_repr(r)
+                "tokens.json: {r:?} isn't a set or a modifier of its own (#/sets/<name>)."
             ));
         }
         let part = doc
@@ -544,11 +543,6 @@ fn sources(doc: &Value, context: &str) -> Result<Vec<Value>> {
 
 fn truthy(v: &Value) -> bool {
     crate::state::truthy(v)
-}
-
-/// A string as Python's repr says it.
-fn py_repr(s: &str) -> String {
-    baude_wire::request::repr(&json!(s))
 }
 
 fn rgba(value: &Value, where_: &str) -> Result<[f64; 4]> {
@@ -654,7 +648,7 @@ fn colour(flat: &Flat, path: &str, set: &BTreeSet<String>) -> Result<[f64; 4]> {
             let [r, g, b, a] = resolve(flat, &m[1], &mut vec![])?;
             let n: f64 = m[2]
                 .parse()
-                .map_err(|_| format!("could not convert string to float: {}", py_repr(&m[2])))?;
+                .map_err(|_| format!("invalid float: {:?}", &m[2]))?;
             return Ok([r, g, b, a * n]);
         }
     }

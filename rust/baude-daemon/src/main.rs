@@ -64,7 +64,27 @@ async fn run() -> io::Result<()> {
             println!("{}", daemon_core::install::uninstall()?);
             return Ok(());
         }
-        Some("quit") => return quit_local().await,
+        Some("quit") => {
+            // (--socket picks the host; anything else refused, so a mistyped quit never stops this machine's own)
+            let rest: Vec<String> = args.skip(1).collect();
+            let socket = match rest
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                [] => default_socket(),
+                ["--socket", path] => PathBuf::from(path),
+                [one] if one.starts_with("--socket=") => PathBuf::from(&one["--socket=".len()..]),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("quit takes only --socket PATH, not: {}", rest.join(" ")),
+                    ));
+                }
+            };
+            return quit_local(&socket).await;
+        }
         Some("serve") => {
             args.next();
         }

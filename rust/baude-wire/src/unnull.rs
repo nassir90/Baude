@@ -239,10 +239,7 @@ fn names(schema: &Value, value: &Value) -> Option<String> {
     if schema["additionalProperties"].is_object() {
         for (k, v) in value.as_object()? {
             if let Some(bad) = names(&schema["additionalProperties"], v) {
-                return Some(format!(
-                    "[{}]{bad}",
-                    crate::request::repr(&Value::String(k.clone()))
-                ));
+                return Some(format!("[{k:?}]{bad}"));
             }
         }
     }
@@ -256,10 +253,7 @@ pub fn check(msg: &Value) -> Option<String> {
     };
     let op = msg["op"].as_str();
     let Some(names_of) = op.and_then(|op| DEFS.ops.get(op)) else {
-        return Some(format!(
-            "no op {} in the schema",
-            crate::request::repr(&msg["op"])
-        ));
+        return Some(format!("no op {} in the schema", msg["op"]));
     };
     let op = op.unwrap();
     let defs: Vec<&Value> = names_of

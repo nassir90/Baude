@@ -135,7 +135,7 @@ fn mlx(chats: &[Value]) -> Vec<Value> {
             && models::truthy(v)
             && c["model"] == *v
         {
-            let f = &flight[baude_wire::py::py_str(&c["pid"])];
+            let f = &flight[crate::text::str_of(&c["pid"])];
             on.push(chat_row(
                 c,
                 Some(if f["read"].is_i64() {

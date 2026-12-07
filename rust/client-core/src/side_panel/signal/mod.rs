@@ -626,10 +626,7 @@ fn work(
                 });
             }
             Job::Catalogue => {
-                *signal.live.lock().unwrap() = live::Live {
-                    databases: signal.live.lock().unwrap().databases.take(),
-                    catalogue: None,
-                };
+                signal.live.lock().unwrap().catalogue = None; // (read afresh below)
                 let cat = signal.catalogue();
                 let tables = signal.databases().0;
                 // (the names the replies shown have that the catalogue knows: linked from what it says, nothing

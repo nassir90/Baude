@@ -218,7 +218,7 @@ impl Signal {
             return cat.clone();
         }
         let mut cat: BTreeMap<String, Entry> = BTreeMap::new();
-        if let Some(reply) = self.ask(json!({"op": "catalogue", "cwd": self.folder, "wait": true})) {
+        if let Some(reply) = self.ask(json!({"op": "catalogue", "cwd": self.folder})) {
             for it in reply["items"].as_array().into_iter().flatten() {
                 let Some(e) = it.get("entry").filter(|e| e.is_object()) else { continue };
                 let surface = it["surface"].as_str().unwrap_or("").to_owned();

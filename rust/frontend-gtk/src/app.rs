@@ -1518,6 +1518,11 @@ impl Shell {
             );
             snapshot_popovers(window, &shot);
             let node = shot.to_node();
+            // (a window snapshotted between a layout and its paint has no node yet, as when a scene has just moved the
+            // panel's split: the next tick's, once it's drawn)
+            if (node.is_none() || window.renderer().is_none()) && start.elapsed() < Duration::from_secs(40) {
+                return glib::ControlFlow::Continue;
+            }
             let shot_node_some = node.is_some();
             let saved = node
                 .zip(window.renderer())
@@ -1527,6 +1532,11 @@ impl Shell {
                         .save_to_png(&path)
                         .is_ok()
                 });
+            if !saved && start.elapsed() < Duration::from_secs(40) {
+                // (the renderer couldn't make it this frame: said, and tried again on the next)
+                eprintln!("baude: render of {} retried (node {shot_node_some})", path.display());
+                return glib::ControlFlow::Continue;
+            }
             if !saved {
                 eprintln!(
                     "Could not render {} (node {}, renderer {}, mapped {}, {}x{})",

@@ -165,11 +165,21 @@ pub(crate) fn can_run(server: &Server, model: &Value) -> bool {
                     listed.is_empty() || listed.iter().any(|m| m["value"] == *model)
                 })
         }
-        _ => server
-            .models
-            .as_array()
-            .is_some_and(|models| models.iter().any(|m| m["value"] == *model)),
+        // (server.py's: one Ollama or an endpoint serves, with pi here; one runnable now, as found now)
+        _ if crate::agentproxy::split(model).is_none() => {
+            let value = model.as_str().unwrap_or_default();
+            if crate::models::SERVED.iter().any(|p| value.starts_with(p)) {
+                crate::models::pi_installed()
+            } else {
+                crate::providers::runnable().iter().any(|m| m["value"] == *model) || listed(server, model)
+            }
+        }
+        _ => listed(server, model),
     }
+}
+
+fn listed(server: &Server, model: &Value) -> bool {
+    server.models.as_array().is_some_and(|models| models.iter().any(|m| m["value"] == *model))
 }
 
 /// Whether a model's program takes a message mid-turn (Python's PROGRAMS' steers).

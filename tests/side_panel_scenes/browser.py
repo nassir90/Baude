@@ -267,5 +267,5 @@ SCENES = [
           py_build=py_live(steps=True), settle=16),
     # moved out into its own window (P322): Emission's bar over the same page, the window shot
     Scene("browser-window", "browser", rust_live("browser-window"), py_build=py_live(window=True),
-          size=(1180, 760), settle=10),
+          size=(1170, 810), settle=10),
 ]

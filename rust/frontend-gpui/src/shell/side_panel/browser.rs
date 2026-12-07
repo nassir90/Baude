@@ -302,7 +302,18 @@ impl BrowserPane {
             self.metrics.expect("set as it's made"),
         );
         let _ = window;
-        self.out_window = open_window(chat, network, handle, skin, metrics, me, self.window_at, cx);
+        // (opened once this frame's drawn: a window opened while one draws leaves its elements behind)
+        let at = self.window_at;
+        let back = me.clone();
+        cx.defer(move |cx| {
+            let handle = open_window(chat, network, handle, skin, metrics, me, at, cx);
+            if let Some(pane) = back.upgrade() {
+                pane.update(cx, |p, cx| {
+                    p.out_window = handle;
+                    cx.notify();
+                });
+            }
+        });
         cx.notify();
     }
 

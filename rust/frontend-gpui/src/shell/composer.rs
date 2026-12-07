@@ -1021,10 +1021,11 @@ impl Shell {
                 self.put_box(typed, None, cx);
                 self.complete(cx);
                 eprintln!(
-                    "scene {name}: {} commands, names {}, list {:?}",
+                    "scene {name}: {} commands, names {}, list {:?}, catalogue {:?}",
                     self.composer.state.commands.len(),
-                    self.composer.state.space.is_some(),
+                    self.composer.state.space.as_ref().map_or(0, |s| s.items().len()),
                     self.composer.list.as_ref().map(|(c, _)| c.rows.len()),
+                    self.composer.state.catalogue.as_ref().map(|(r, h, n)| (r.to_string().chars().take(200).collect::<String>(), h.clone(), *n)),
                 );
             }
             "attached" => {

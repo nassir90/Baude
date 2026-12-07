@@ -116,8 +116,9 @@ pub(crate) fn handle(
     match op {
         "mcp_relay" => return Some(crate::mcprelay::relay(server, conn, msg)),
         "mcp" | "mcp_close" | "mcp_line" => {
+            // (a connection relaying nothing: on to the chats' path, which says "no session None")
             return crate::mcprelay::line(server, conn, msg)
-                .or_else(|| Some(error(msg, "no session None")));
+                .or_else(|| crate::sessions::handle(server, conn, msg));
         }
         "kube_follow" | "docker_follow" => {
             let (host, msg, kube) = (host.clone(), msg.clone(), op == "kube_follow");

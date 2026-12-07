@@ -109,10 +109,8 @@ gpui_shot() {  # out.png [args]
     rm -f "$ready"
     BAUDE_READY_FILE=$ready setsid "$gpui_bin" "$@" >"${png%.png}.log" 2>&1 &
     local pid=$!
-    for _ in $(seq 600); do [ -f "$ready" ] && break; kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-    sleep 3
-    python3 -c 'import os, sys; from PIL import ImageGrab; w, h = map(int, sys.argv[2].split("x")); \
-ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).crop((0, 0, w, h)).save(sys.argv[1])' "$png" "$size" || true
+    # (nudged to draw: an idle Xvfb sends GPUI no event, so it never draws past its first frame)
+    python3 "$here/gpui_grab.py" "$png" "$size" "$ready" "$pid" 4 || true
     kill -TERM -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     rm -f "$ready"

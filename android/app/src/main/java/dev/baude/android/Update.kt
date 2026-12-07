@@ -33,7 +33,7 @@ import java.util.concurrent.Executors
 
 /** Kept up to date from the Baude site (SiteIndex, whose themes SiteThemes keeps up to date in the same looks), as
  * Baude is from git (update.py): FEED, the site's word on its latest build
- * (build_shots.py's baude-android.json: its versionCode, the APK beside it, its size and sha256), looked at as the
+ * (build_shots.ts's baude-android.json: its versionCode, the APK beside it, its size and sha256), looked at as the
  * app starts, each time it's back in front (CHECK_MS apart at most) and every hour in the background (UpdateJob). A
  * newer build's downloaded by itself on a network that isn't metered (on one that is, once Update's tapped, unless
  * Settings → Download updates on metered networks is on), checked

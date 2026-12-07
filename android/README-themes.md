@@ -26,7 +26,7 @@ the tests install it.
   draw a plain skin's surfaces as paper). An app draws formats up to its own newest
   (`ThemePackage.FORMAT`) and refuses a newer one, whatever wire version it gives: a package using an engine feature
   says the format that brought it.
-- **The site is the theme index.** `site/build_shots.py` publishes each `.baudetheme` in the folder
+- **The site is the theme index.** `site/build_shots.ts` publishes each `.baudetheme` in the folder
   `BAUDE_SITE_THEMES` names (default `~/projects/baude-site-themes`, kept off the repo) as
   `mpts.ie/apps/baude/themes/<name>-<version>.baudetheme`, listed in `themes.json` with its version, compat, size and
   sha256. Publishing a new version is: put the new build in that folder and deploy the site.

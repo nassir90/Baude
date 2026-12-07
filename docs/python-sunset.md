@@ -8,7 +8,7 @@ Everything in the parts of the repository that will survive deleting the Python 
 
 | Group | Count | Notes |
 | --- | ---: | --- |
-| **Blocks deletion** | 14 | 2 resolved in this PR (Android `emissioncontrol.py` JS, `site/build_shots.py`); 12 remain before Python can be deleted |
+| **Blocks deletion** | 14 | 2 resolved in this PR (Android `emissioncontrol.py` JS, `site/build_shots.py`, now deleted); 12 remain before Python can be deleted |
 | **Build-only** | 10 | CI, dev/screenshot/parity harnesses, schema/doc generators, and unit-test helpers |
 | **Harmless** | 6 | Docs, user-facing copy, schema metadata, third-party Python package/LSP support |
 

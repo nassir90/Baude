@@ -29,7 +29,7 @@ val VERSION_PATHS = arrayOf("android", "emission.py", "emissioncontrol.py", "sch
 
 /** The build's version, as Baude's Version is the commit it runs: (versionCode, versionName). versionCode is how many
  * commits (not merges) have changed what goes into the APK, so each build of main that changes it installs over the
- * one before (Update.kt; build_shots.py publishes it only if it's above the live one's), and one that doesn't keeps
+ * one before (Update.kt; build_shots.ts publishes it only if it's above the live one's), and one that doesn't keeps
  * its number; versionName is the short hash, "-dirty" if those files have changes not committed (never published).
  * Outside a full git checkout the build fails, unless it's given one: -PbaudeVersionCode=N. FROM is added to the
  * count: the builds published first counted every commit (889 by then), and a phone only takes a higher one. */

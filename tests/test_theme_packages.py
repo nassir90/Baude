@@ -106,26 +106,6 @@ class ThemePackages(unittest.TestCase):
         self.assertFalse(themes.works({"wire_min": 56}, 55))
         self.assertFalse(themes.works({"wire_max": 54}, 55))
 
-    def test_site_index_published_and_taken_up(self):
-        sys.path.insert(0, os.path.join(HERE, "..", "site"))
-        import build_shots
-        site = os.path.join(self.dir, "site-themes")
-        os.makedirs(site)
-        shutil.copyfile(self._with("3", {"wire_min": 1}, b"three"), os.path.join(site, "a.baudetheme"))
-        shutil.copyfile(self._with("9", {"wire_min": 10_000}, b"nine"), os.path.join(site, "b.baudetheme"))  # (too new for any host)
-        out = os.path.join(self.dir, "public")
-        os.makedirs(out)
-        listed = build_shots.publish_themes(site, out)
-        self.assertEqual(sorted(t["version"] for t in listed), ["3", "9"])
-        index = json.load(open(os.path.join(out, "themes.json")))["themes"]
-        self.assertEqual({t["url"] for t in index}, {"themes/Lanterns-3.baudetheme", "themes/Lanterns-9.baudetheme"})
-        self.assertEqual({t["format"] for t in index}, {1})  # (the sample's format)
-        # (a host with version 1 here takes 3 from the site, not 9, which wants a newer Baude)
-        themes.install_package(self.pkg)
-        fetch = lambda url: open(os.path.join(out, url.split("https://site.test/")[1]), "rb").read()
-        self.assertEqual(themes.site_update("https://site.test/themes.json", fetch), ["Lanterns"])
-        self.assertEqual(themes.theme("Lanterns")["package"]["version"], "3")
-        self.assertEqual(themes.site_update("https://site.test/themes.json", fetch), [])  # (up to date: nothing)
 
 
 if __name__ == "__main__":

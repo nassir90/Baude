@@ -101,9 +101,11 @@ export interface ThemeEntry {
   url: string;
 }
 
+/** A reason to stop, thrown (not process.exit) so finally blocks still clean up their staging folders. */
+class Stop extends Error {}
+
 function die(message: string): never {
-  console.error(message);
-  process.exit(1);
+  throw new Stop(message);
 }
 
 function roundHalfEven(x: number): number {
@@ -378,7 +380,8 @@ export async function stageDaemon(tag: string, options: StageDaemonOptions = {})
       const destPath = path.join(staged, file);
       let want: string;
       try {
-        const tarRes = await fetch(`${releases}/${tag}/${file}`, { signal: AbortSignal.timeout(120_000) });
+        // (no time limit on the download itself: a large tarball on a slow link takes as long as it takes)
+        const tarRes = await fetch(`${releases}/${tag}/${file}`);
         if (!tarRes.ok || !tarRes.body) {
           throw new Error(`HTTP ${tarRes.status} ${tarRes.statusText}`);
         }
@@ -613,6 +616,13 @@ const isMain =
   fs.realpathSync(fileURLToPath(import.meta.url)) === fs.realpathSync(path.resolve(process.argv[1]));
 
 if (isMain) {
+  process.on("uncaughtException", (e) => {
+    if (e instanceof Stop) {
+      console.error(e.message);
+      process.exit(1);
+    }
+    throw e;
+  });
   const args = process.argv.slice(2);
   if (args.length === 2 && args[0] === "--daemon") {
     await stageDaemon(args[1]);

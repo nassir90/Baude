@@ -1037,9 +1037,10 @@ pub fn gallery(asks: &[AskItem], now: f64, tz: &TimeZone) -> Vec<(String, String
     out
 }
 
-/// What the Pictures gallery says with nothing in it.
+/// Pictures' words when there are none: "No pictures in the Inbox yet", or no matches when searched (a Bot or host
+/// picked alone isn't a search: inboxview's).
 pub fn gallery_empty(filter: &Filter) -> String {
-    if filter.is_all() {
+    if filter.query.trim().is_empty() {
         say("inbox.no_pictures", &[])
     } else {
         say("find.no_matches", &[])

@@ -169,7 +169,9 @@ pub fn wide(meta: &PictureMeta, alt: &str) -> (Layout, gtk::Picture) {
             let width = if for_size > 0 { for_size } else { w };
             let n = ((width * h) as f64 / w as f64).round() as i32;
             let n = n.min(tallest(layout));
-            (n, n)
+            // (no width said: none needed, so a height asked of it before its width is known isn't less than its
+            // least, which left it placed with no width, and not drawn)
+            (if for_size > 0 { n } else { 0 }, n)
         },
         |layout, width, height| {
             for child in layout.children() {

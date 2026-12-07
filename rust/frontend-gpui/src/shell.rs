@@ -759,7 +759,12 @@ impl Shell {
         } else if what == "reply" || what == "replying" {
             // (the chat's ask's ↩ Reply pressed, words written to it; the chat at its end)
             if what == "replying"
-                && let Some(key) = self.asks_seen.iter().next().cloned()
+                // (the ask still waiting on the person, of those the chat has shown)
+                && let Some(key) = self
+                    .asks_seen
+                    .iter()
+                    .find(|key| self.network.read(|app| client_core::inbox::in_chat(app, key)).is_some())
+                    .cloned()
             {
                 self.reply_to_ask(key, window, cx);
                 self.composer.update(cx, |input, cx| {

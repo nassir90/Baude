@@ -72,6 +72,8 @@ def open_page(win):
         win.open_ask(here.key, page[4:])
     elif page == "feedback":  # (Ongoing Feedback: the fixes tab)
         win.open_fixes()
+    elif page == "shared":  # (the Shared row's page)
+        win.show_shared()
     elif page and hasattr(win, f"open_{page}"):
         getattr(win, f"open_{page}")()
     elif page and hasattr(win, "show_main"):

@@ -700,9 +700,15 @@ impl Shell {
         }
         if what == "reply" || what == "replying" {
             // (the chat's ask's ↩ Reply, pressed, words written to it; scrolled to the chat's end)
+            // (the ask still waiting: the latest of the chat's that is)
+            let waiting = self
+                .asks_in_chat
+                .borrow()
+                .iter()
+                .rev()
+                .find_map(|ask| self.network.read(|app| inbox::in_chat(app, ask.key())));
             if what == "replying"
-                && let Some(ask) = self.asks_in_chat.borrow().first().cloned()
-                && let Some(item) = self.network.read(|app| inbox::in_chat(app, ask.key()))
+                && let Some(item) = waiting
             {
                 self.reply_to_ask(item);
                 self.chat
@@ -710,8 +716,13 @@ impl Shell {
                     .buffer()
                     .set_text("Keep it, but call the branch tokenizer-flat and skip the full benchmark");
             }
+            // (and again once laid out: its end is only known then)
+            self.chat.stick.set(true);
             let adjustment = self.chat.scroller.vadjustment();
             adjustment.set_value(adjustment.upper());
+            glib::timeout_add_local_once(Duration::from_millis(300), move || {
+                adjustment.set_value(adjustment.upper() - adjustment.page_size());
+            });
             return;
         }
         if client_core::meta::scene_step(what) {

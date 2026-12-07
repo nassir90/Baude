@@ -304,8 +304,9 @@ impl Shell {
             strip = strip.child(
                 row()
                     .id(SharedString::from(format!("tab-{}-{}", key.host, key.id)))
+                    // (as Adw.TabBar's, expanded: the tabs share the strip, each one's icon and title centred in it)
                     .flex_1()
-                    .max_w(px(240.))
+                    .min_w_0()
                     .h(px(34.))
                     .px(px(10.))
                     .gap(px(6.))
@@ -313,8 +314,16 @@ impl Shell {
                     .cursor_pointer()
                     .when(lit, |el| el.bg(theme.foreground.opacity(0.1)))
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))
-                    .child(tinted("adwaita/alarm-symbolic.svg", theme.foreground))
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(metrics.caption + 0.5)).child(title))
+                    .child(div().size(px(20.)).flex_shrink_0())
+                    .child(
+                        row()
+                            .flex_1()
+                            .min_w_0()
+                            .justify_center()
+                            .gap(px(6.))
+                            .child(tinted("adwaita/alarm-symbolic.svg", theme.foreground))
+                            .child(div().min_w_0().truncate().text_size(px(metrics.caption + 0.5)).child(title)),
+                    )
                     .child(
                         flat_button(SharedString::from(format!("close-{}-{}", key.host, key.id)))
                             .xsmall()
@@ -651,11 +660,13 @@ impl Shell {
                         .child(div().mb(px(4.)).child(pic))
                         .child(
                             column()
+                                .w_full()
                                 .id(SharedString::from(format!("gallery-words-{i}-{j}")))
                                 .cursor_pointer()
-                                .child(div().truncate().font_weight(FontWeight::BOLD).child(shaded(&t.title, &filter.query, &theme)))
+                                .child(div().w_full().truncate().font_weight(FontWeight::BOLD).child(shaded(&t.title, &filter.query, &theme)))
                                 .child(
                                     div()
+                                        .w_full()
                                         .truncate()
                                         .text_size(px(metrics.caption))
                                         .text_color(theme.muted_foreground)

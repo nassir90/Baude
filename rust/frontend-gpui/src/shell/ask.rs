@@ -283,8 +283,11 @@ impl Shell {
         let flush = |buffer: &mut String, parts: &mut Vec<AnyElement>, window: &mut Window, cx: &mut Context<Self>| {
             if !buffer.trim().is_empty() {
                 let i = parts.len();
+                // (as wide as the column: a list item's words otherwise get no width, and aren't drawn)
                 parts.push(
-                    markdown_view(SharedString::from(format!("{id}-md-{i}")), buffer, dark, window, cx)
+                    div()
+                        .w_full()
+                        .child(markdown_view(SharedString::from(format!("{id}-md-{i}")), buffer, dark, window, cx))
                         .into_any_element(),
                 );
             }
@@ -302,9 +305,12 @@ impl Shell {
                         name: src.clone(),
                     };
                     let shape = shape(&meta);
-                    let wide = flat(&meta.width).copied().unwrap_or(640) as f32;
-                    let w = wide.min(560.);
-                    let h = (w / shape).clamp(60., 380.);
+                    // (as wide as the text, its shape kept, TALLEST of the window's height at most: inboxview's
+                    // WidePicture)
+                    let view = window.viewport_size();
+                    let tallest = (f32::from(view.height) * 0.55).max(280.);
+                    let text = super::view::Metrics::of(&self.package).chat_max.min(f32::from(view.width) - 300.).max(200.);
+                    let h = (text / shape).min(tallest);
                     let i = parts.len();
                     parts.push(
                         self.picture_box(
@@ -328,7 +334,7 @@ impl Shell {
             }
         }
         flush(&mut buffer, &mut parts, window, cx);
-        column().gap(px(6.)).children(parts).into_any_element()
+        column().w_full().gap(px(6.)).children(parts).into_any_element()
     }
 
     /// The ask drawn: who asked (its Bot's face, a link to its chat) and its state, ⋮; its text (cut, in a card: a

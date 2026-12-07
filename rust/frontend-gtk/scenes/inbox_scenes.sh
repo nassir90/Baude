@@ -68,9 +68,9 @@ for name, ring in (("1-before.png", None), ("1-after.png", (53, 132, 228))):
     im.save(os.path.join(sys.argv[3], name))
 PY
 export BAUDE_GH=$sandbox/fake-gh FAKE_GH_STATE=$sandbox/fake-gh.json FAKE_GH_SIGNED_IN=1
-# the Shared notebook, as its host keeps it (state_dir/shared/docs): Home and two pages
-mkdir -p "$XDG_STATE_HOME/baude/shared/docs/Projects"
-cat >"$XDG_STATE_HOME/baude/shared/docs/Home.md" <<'MD'
+# the Shared notebook, as its host keeps it (state_dir/shared/docs: $XDG_DATA_HOME/baude/server): Home and two pages
+mkdir -p "$XDG_DATA_HOME/baude/server/shared/docs/Projects"
+cat >"$XDG_DATA_HOME/baude/server/shared/docs/Home.md" <<'MD'
 # Shared
 
 What every agent on every host is told of. Keep it short: link pages for the detail.
@@ -78,14 +78,14 @@ What every agent on every host is told of. Keep it short: link pages for the det
 - **Releases** go out from `main` on Tuesdays; see [[Projects:Releases]].
 - Ask before touching anything under `infra/`.
 MD
-cat >"$XDG_STATE_HOME/baude/shared/docs/Projects/Releases.md" <<'MD'
+cat >"$XDG_DATA_HOME/baude/server/shared/docs/Projects/Releases.md" <<'MD'
 # Releases
 
 1. Tag `main` as `vX.Y`.
 2. Run the release task on lab-mac and wait for its ask.
 3. Post the notes in #releases.
 MD
-cat >"$XDG_STATE_HOME/baude/shared/docs/Style.md" <<'MD'
+cat >"$XDG_DATA_HOME/baude/server/shared/docs/Style.md" <<'MD'
 # Style
 
 Plain words, short sentences. Say what happened, not that something "went".
@@ -120,6 +120,11 @@ shot() {  # scene theme mode page [--do ACTION ...]
     local scene=$1 theme=$2 mode=$3 page=$4 base
     shift 4
     base="$out/$scene-$theme-$mode"
+    # (each scene from the Inbox as it first opens: Asks, no Bot or host picked; the apps keep them for next time)
+    python3 -c 'import json, os, sys; p = sys.argv[1]
+s = json.load(open(p)) if os.path.exists(p) else {}
+[s.pop(k, None) for k in ("inbox_view", "inbox_bots", "inbox_hosts")]
+os.makedirs(os.path.dirname(p), exist_ok=True); json.dump(s, open(p, "w"))' "$XDG_CONFIG_HOME/baude/settings.json"
     local seeded
     seeded=$(python3 "$here/inbox_seed.py" "$root" "$BAUDE_RUNTIME_DIR/host.sock" "$BAUDE_SCENE_INJECT" "$scene")
     page=$(python3 -c 'import json, sys; d = json.loads(sys.argv[1]); p = sys.argv[2]

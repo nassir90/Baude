@@ -104,7 +104,7 @@ pub(super) struct Metrics {
 }
 
 impl Metrics {
-    fn of(theme: &baude_theme::Theme) -> Self {
+    pub(super) fn of(theme: &baude_theme::Theme) -> Self {
         let n = |path, fallback| {
             theme
                 .number(baude_theme::Mode::Light, path)

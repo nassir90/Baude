@@ -6,6 +6,7 @@ pub mod markdown_page;
 pub mod review;
 pub mod copy;
 pub mod desktop;
+pub mod docs;
 pub mod disk;
 mod files;
 pub mod history;

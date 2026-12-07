@@ -7,6 +7,18 @@ use std::{
 use daemon_core::{Options, connect, runtime_dir, serve};
 
 fn main() -> ExitCode {
+    // (started as pi-claude, a link to this binary: local models' chats; one binary, so an update updates both)
+    if env::args_os()
+        .next()
+        .and_then(|a| {
+            std::path::Path::new(&a)
+                .file_name()
+                .map(|n| n == "pi-claude")
+        })
+        .unwrap_or(false)
+    {
+        return daemon_core::piclaude::main();
+    }
     // (a chat's tool servers: chat-tools, mesh-tools, emission-tools, multiplex-tools; no runtime, no daemon)
     let args: Vec<String> = env::args().skip(1).collect();
     if let Some(code) = daemon_core::tools::run(&args) {

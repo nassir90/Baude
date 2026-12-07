@@ -254,16 +254,12 @@ pub fn install(args: &[String]) -> io::Result<String> {
         if exe != to {
             put(&exe, &to)?;
             said.push(format!("copied {} to {}", exe.display(), to.display()));
-            // (local models' chats run in pi-claude, found beside the daemon: models::pi_exe)
-            let pi = exe.with_file_name("pi-claude");
-            if pi.is_file() {
-                put(&pi, &dir.join("pi-claude"))?;
-                said.push(format!(
-                    "copied {} to {}",
-                    pi.display(),
-                    dir.join("pi-claude").display()
-                ));
-            }
+            // (local models' chats run in pi-claude, found beside the daemon (models::pi_exe): a link to the daemon,
+            // which runs as pi-claude when started by that name, so updating the daemon updates it too)
+            let pi = dir.join("pi-claude");
+            let _ = fs::remove_file(&pi);
+            std::os::unix::fs::symlink("baude-daemon", &pi)?;
+            said.push(format!("linked {} to baude-daemon", pi.display()));
         } else if let Some(i) = installed().filter(|_| code.is_none()) {
             version_code = Some(i["version_code"].clone());
             version_name = Some(i["version_name"].clone());

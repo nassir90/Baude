@@ -191,57 +191,88 @@ fn fetch(found: &Found, folder: &Path) -> Fetched {
     let exe = dir
         .join(format!("baude-daemon-{version}-{}", install::TARGET))
         .join("baude-daemon");
-    if unpacked && exe.is_file() && runs(&exe) && serves(&exe, &dir) {
+    if unpacked && exe.is_file() && runs(&exe) && serves(&exe) {
         Fetched::Ready(exe)
     } else {
         Fetched::Broken
     }
 }
 
-/// Does it serve: `serve` in a sandbox (its own HOME, XDG folders, state and socket in dir/try, no ssh) listening on
-/// its socket within 20 s? Stopped either way.
-fn serves(exe: &Path, dir: &Path) -> bool {
-    let sandbox = dir.join("try");
+/// Does it serve: `serve` in a sandbox (its own HOME, XDG folders, state and socket in a short folder of its own in
+/// /tmp, no ssh) listening on its socket within 20 s? Stopped either way, with its process group (what it started).
+fn serves(exe: &Path) -> bool {
+    use std::os::unix::{fs::DirBuilderExt, process::CommandExt};
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    // (short: a socket's path is at most 104 bytes on macOS)
+    let sandbox = PathBuf::from(format!("/tmp/bd-try-{}-{stamp}", std::process::id()));
+    if std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&sandbox)
+        .is_err()
+    {
+        return false;
+    }
     let socket = sandbox.join("s");
-    if std::fs::create_dir_all(sandbox.join("run")).is_err() {
-        return false;
-    }
-    let Ok(mut child) = Command::new(exe)
-        .arg("serve")
-        .arg("--state")
-        .arg(sandbox.join("state"))
-        .arg("--socket")
-        .arg(&socket)
-        .args(["--idle-minutes", "1", "--no-advertise"])
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", &sandbox)
-        .env("XDG_CONFIG_HOME", sandbox.join("config"))
-        .env("XDG_DATA_HOME", sandbox.join("data"))
-        .env("XDG_STATE_HOME", sandbox.join("state-home"))
-        .env("XDG_RUNTIME_DIR", sandbox.join("run"))
-        .env("BAUDE_SSH", "false")
-        .current_dir(&sandbox)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let mut ok = false;
-    for _ in 0..200 {
-        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-            ok = true;
-            break;
+    let ok = (|| {
+        let mut child = Command::new(exe)
+            .arg("serve")
+            .arg("--state")
+            .arg(sandbox.join("state"))
+            .arg("--socket")
+            .arg(&socket)
+            .args(["--idle-minutes", "1", "--no-advertise"])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &sandbox)
+            .env("XDG_CONFIG_HOME", sandbox.join("config"))
+            .env("XDG_DATA_HOME", sandbox.join("data"))
+            .env("XDG_STATE_HOME", sandbox.join("state-home"))
+            .env("XDG_RUNTIME_DIR", sandbox.join("run"))
+            .env("BAUDE_SSH", "false")
+            .current_dir(&sandbox)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let group = child.id() as i32;
+        let mut ok = false;
+        let mut exited = false;
+        for _ in 0..200 {
+            if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+                ok = true;
+                break;
+            }
+            if !matches!(child.try_wait(), Ok(None)) {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
-        if !matches!(child.try_wait(), Ok(None)) {
-            break;
+        // SAFETY: the trial's own process group. While its leader's unreaped the group's number can't be another's;
+        // once it has exited, what it started keeps the group (and its number) till they've gone too.
+        unsafe { libc::killpg(group, if exited { libc::SIGKILL } else { libc::SIGTERM }) };
+        if !exited {
+            for _ in 0..30 {
+                if !matches!(child.try_wait(), Ok(None)) {
+                    exited = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // SAFETY: as above.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+            if !exited {
+                let _ = child.wait();
+            }
         }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
+        Some(ok)
+    })()
+    .unwrap_or(false);
     let _ = std::fs::remove_dir_all(&sandbox);
     ok
 }

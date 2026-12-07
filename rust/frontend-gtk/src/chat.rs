@@ -21,7 +21,7 @@ pub fn render(block: &ChatBlock) -> gtk::Widget {
             bubble.add_css_class("user-bubble");
             bubble.upcast()
         }
-        ChatBlock::Reply(text) => markdown(text).upcast(),
+        ChatBlock::Reply(text) => markdown(&crate::side_panel::signal::linked(text)).upcast(),
         // (Claude's summarized narration between steps, in the conversation, dimmed: toolcards.ThinkingView)
         ChatBlock::Thinking(text) => {
             let view = markdown(text);
@@ -36,12 +36,16 @@ pub fn render(block: &ChatBlock) -> gtk::Widget {
 fn sel_label(markup: &str) -> gtk::Label {
     let text = paragraph("");
     text.set_markup(markup);
-    text.connect_activate_link(|_, uri| {
+    text.connect_activate_link(|label, uri| {
         if uri.starts_with("https://") || uri.starts_with("http://") || uri.starts_with("mailto:") {
             return gtk::glib::Propagation::Proceed;
         }
+        crate::side_panel::signal::activate(label, uri);
         gtk::glib::Propagation::Stop
     });
+    if markup.contains("baude-ref:") {
+        crate::side_panel::signal::follow(&text);
+    }
     text
 }
 
@@ -64,6 +68,7 @@ pub fn markdown(source: &str) -> gtk::Box {
     let mut blocks: Vec<Block> = Vec::new();
     let mut quotes = 0usize;
     let mut table: Option<Vec<Vec<String>>> = None;
+    let mut link_ends: Vec<String> = Vec::new();
     let escape = gtk::glib::markup_escape_text;
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
@@ -163,10 +168,17 @@ pub fn markdown(source: &str) -> gtk::Box {
             Event::End(TagEnd::Emphasis) => markup.push_str("</i>"),
             Event::Start(Tag::Strikethrough) => markup.push_str("<s>"),
             Event::End(TagEnd::Strikethrough) => markup.push_str("</s>"),
-            Event::Start(Tag::Link { dest_url, .. }) => {
-                let _ = write!(markup, "<a href=\"{}\">", escape(&dest_url));
-            }
-            Event::End(TagEnd::Link) => markup.push_str("</a>"),
+            Event::Start(Tag::Link { dest_url, .. }) => match crate::side_panel::signal::link_tags(&dest_url) {
+                Some((open, close)) => {
+                    markup.push_str(&open);
+                    link_ends.push(close);
+                }
+                None => {
+                    let _ = write!(markup, "<a href=\"{}\">", escape(&dest_url));
+                    link_ends.push("</a>".into());
+                }
+            },
+            Event::End(TagEnd::Link) => markup.push_str(&link_ends.pop().unwrap_or_else(|| "</a>".into())),
             Event::Start(Tag::Heading { level, .. }) => {
                 flush(&container, &mut markup, blocks.last(), quotes > 0);
                 blocks.push(Block::Heading(level as u8));

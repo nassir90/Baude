@@ -19,3 +19,11 @@ pub fn render(
 ) -> AnyElement {
     div().into_any_element()
 }
+
+/// A link to a commit or branch under the pointer (rev, sha): its row lit while it's there, None: unlit
+/// (windowsignal.hover_link). The Git page's builder fills this in.
+pub fn hover(_shell: &mut Shell, _rev: Option<&str>, _sha: Option<&str>) {}
+
+/// The Git page showing a branch's history (rev) or a commit highlighted (sha), another repository's (folder)
+/// (windowsignal.show_git). The Git page's builder fills this in.
+pub fn focus(_shell: &mut Shell, _rev: Option<&str>, _sha: Option<&str>, _folder: Option<&str>) {}

@@ -588,3 +588,87 @@ mod tests {
         assert_eq!(locate(&root, &loc).2, "lost");
     }
 }
+
+// ------------------------------------------------------------------------------------- the page's options --
+
+/// The options row's three toggles, as settings.json has them (SignalPage): the reader (on by default), language
+/// servers (on by default if they're installed already), tool schemas (off).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Options {
+    pub model: String,
+    pub reader: bool,
+    pub lsp: bool,
+    pub tools: bool,
+}
+
+pub fn options() -> Options {
+    let get = |k: &str| files::setting(k);
+    let model = get("signal_model").and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "sonnet".into());
+    Options {
+        model: refs::capitalise(&model),
+        reader: get("signal_reader").and_then(|v| v.as_bool()).unwrap_or(true),
+        lsp: get("signal_lsp").and_then(|v| v.as_bool()).unwrap_or_else(lsp_installed),
+        tools: get("signal_tool_schemas").and_then(|v| v.as_bool()).unwrap_or(false),
+    }
+}
+
+/// An option kept: "reader", "lsp" or "tools".
+pub fn set_option(which: &str, on: bool) {
+    let key = match which {
+        "reader" => "signal_reader",
+        "lsp" => "signal_lsp",
+        _ => "signal_tool_schemas",
+    };
+    files::set_setting(key, Value::Bool(on));
+}
+
+/// Whether a language server is here already (lsp_commands): pyright's or typescript-language-server, on PATH.
+pub fn lsp_installed() -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|d| {
+        ["pyright-langserver", "typescript-language-server"].iter().any(|exe| d.join(exe).is_file())
+    })
+}
+
+/// The header button's tooltip and its look (on_ref_status): ("ref-on" running, "ref-links" links shown only,
+/// "ref-working" busy).
+pub fn button_state(signal: Option<&Signal>, on: bool, links: bool) -> (String, Vec<&'static str>) {
+    let Some(signal) = signal else {
+        return (say("signal_menu.tip_off", &[]), Vec::new());
+    };
+    let running = on && !signal.halted();
+    let busy = running && signal.busy();
+    let hidden = if links { "" } else { "\nIts links are hidden (Show links)" };
+    let mut css = Vec::new();
+    if busy {
+        css.push("ref-working");
+    }
+    if running {
+        css.push("ref-on");
+    } else if links {
+        css.push("ref-links");
+    }
+    let tip = if !running {
+        say("signal_menu.tip_links", &[])
+    } else if busy {
+        format!("Signal is working: {}.{hidden}\nClick to stop it (Activate Signal)", signal.status_text())
+    } else {
+        format!("Signal is on: {}.{hidden}\nClick for its switches", signal.status_text())
+    };
+    (tip, css)
+}
+
+/// What a toast says as a chat's Activate Signal is switched (set_signal).
+pub fn switched_toast(on: bool, links: bool, stopped: &[String]) -> String {
+    if on {
+        format!(
+            "Signal is on for this chat: the names in its replies are looked up{}",
+            if links { " and become links" } else { "" }
+        )
+    } else {
+        format!(
+            "Signal stopped looking things up{}; its links stay",
+            if stopped.is_empty() { String::new() } else { format!(" ({})", stopped.join(", ")) }
+        )
+    }
+}

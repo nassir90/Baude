@@ -214,6 +214,9 @@ pub struct Shell {
     pub panel: SidePanel,
     /// What the scenes asked of the side panel's pages (--scene), for the pages to act on once their data's in.
     pub scene: Vec<String>,
+    /// The header's Signal button (side_panel::signal::header), and the window's toasts.
+    pub signal_btn: gtk::MenuButton,
+    pub toasts: adw::ToastOverlay,
 }
 
 impl Shell {
@@ -287,6 +290,7 @@ impl Shell {
             .icon_name("insert-link-symbolic")
             .sensitive(false)
             .build();
+        let toasts = adw::ToastOverlay::new();
         header.pack_end(&menu_btn);
         header.pack_end(&panel_btn);
         header.pack_end(&signal_btn);
@@ -389,7 +393,8 @@ impl Shell {
         let toolbar = adw::ToolbarView::new();
         toolbar.add_css_class("baude-frame");
         toolbar.add_top_bar(&header);
-        toolbar.set_content(Some(&outer));
+        toasts.set_child(Some(&outer));
+        toolbar.set_content(Some(&toasts));
         window.set_content(Some(&toolbar));
         let cwd = launch.cwd.clone().unwrap_or(std::env::current_dir()?);
         let shell = Rc::new(Self {
@@ -421,6 +426,8 @@ impl Shell {
             chat,
             panel,
             scene: launch.scene.clone(),
+            signal_btn: signal_btn.clone(),
+            toasts: toasts.clone(),
         });
         let owner = RefCell::new(Some(Rc::clone(&shell)));
         shell.window.connect_close_request(move |_| {
@@ -589,9 +596,15 @@ impl Shell {
         self.refresh_health();
         self.refresh_header();
         self.sidebar.refresh(self);
+        crate::side_panel::signal::window(self);
         self.refresh_transcript(false);
         self.refresh_status();
         self.panel.refresh(self);
+    }
+
+    /// The replies drawn again (Signal's links changed: WindowSignal's relink).
+    pub fn relink(&self) {
+        self.refresh_transcript(true);
     }
 
     /// The chat asked for at launch, opened once its host lists it.

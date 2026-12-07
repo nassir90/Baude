@@ -102,6 +102,8 @@ pub struct Multiplex {
     dress: frontend_gpui::scene::Dress,
     backdrop: Option<frontend_gpui::scene::Backdrop>,
     frame: Option<std::sync::Arc<gpui::RenderImage>>,
+    /// Its window asked for, not open yet.
+    opening: bool,
 }
 
 impl Multiplex {
@@ -141,65 +143,95 @@ impl Multiplex {
             backdrop: None,
             frame: None,
             dress,
+            opening: false,
         }
     }
 
-    fn ensure_window(&mut self, cx: &mut Context<Self>) -> gpui::WindowHandle<Root> {
-        if let Some(window) = self.window {
-            return window;
+    /// Its window, or (none yet) one asked for: opened from a task of its own, outside any update of this (GPUI
+    /// draws a new window at once on X11, and its view reads this), the tab in front focused once it's there.
+    fn ensure_window(&mut self, cx: &mut Context<Self>) -> Option<gpui::WindowHandle<Root>> {
+        if self.window.is_some() || self.opening {
+            return self.window;
         }
-        let (w, h) = self.launch.size.map(|(w, h)| (w as f32, h as f32)).unwrap_or((900., 580.));
-        let bounds = match self.launch.size {
-            Some(_) => Bounds { origin: point(px(0.), px(0.)), size: size(px(w), px(h)) },
-            None => Bounds::centered(None, size(px(w), px(h)), cx),
-        };
+        self.opening = true;
+        let size_asked = self.launch.size;
         let app = cx.entity();
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitleBar::title_bar_options()),
-                    window_decorations: Some(WindowDecorations::Client),
-                    app_id: Some(crate::APP_ID.into()),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    window.set_window_title("Multiplex");
-                    let view = cx.new(|_| WindowView { app: app.clone() });
-                    cx.new(|cx| Root::new(view, window, cx))
-                },
-            )
-            .expect("open the Multiplex window");
-        if let Some(path) = self.dress.scene.clone() {
-            let (backdrop, mut frames) = frontend_gpui::scene::Backdrop::start(path);
-            self.backdrop = Some(backdrop);
-            cx.spawn(async move |this, cx| {
-                use futures_util::StreamExt;
-                while let Some(frame) = frames.next().await {
-                    if this.update(cx, |this, cx| {
-                        this.frame = Some(frame);
-                        cx.notify();
-                        if let Some(w) = this.window {
-                            let _ = w.update(cx, |_, window, _| window.refresh());
-                        }
-                    }).is_err() {
-                        break;
+        let scene = self.dress.scene.clone();
+        cx.spawn(async move |this, cx| {
+            let (w, h) = size_asked.map(|(w, h)| (w as f32, h as f32)).unwrap_or((900., 580.));
+            let bounds = match size_asked {
+                Some(_) => Bounds { origin: point(px(0.), px(0.)), size: size(px(w), px(h)) },
+                None => cx.update(|cx| Bounds::centered(None, size(px(w), px(h)), cx)).ok()?,
+            };
+            let view_app = app.clone();
+            let window = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        titlebar: Some(TitleBar::title_bar_options()),
+                        window_decorations: Some(WindowDecorations::Client),
+                        app_id: Some(crate::APP_ID.into()),
+                        ..Default::default()
+                    },
+                    |window, cx| {
+                        window.set_window_title("Multiplex");
+                        let view = cx.new(|_| WindowView { app: view_app.clone() });
+                        cx.new(|cx| Root::new(view, window, cx))
+                    },
+                )
+                .ok()?;
+            let closing = app.downgrade();
+            let _ = window.update(cx, |_, window, cx| {
+                window.on_window_should_close(cx, move |_, cx| {
+                    if let Some(app) = closing.upgrade() {
+                        app.update(cx, |this, cx| this.close_all(cx));
                     }
-                }
-            })
-            .detach();
-        }
-        let app = cx.entity().downgrade();
-        let _ = window.update(cx, |_, window, cx| {
-            window.on_window_should_close(cx, move |_, cx| {
-                if let Some(app) = app.upgrade() {
-                    app.update(cx, |this, cx| this.close_all(cx));
-                }
-                true
+                    true
+                });
             });
-        });
-        self.window = Some(window);
-        window
+            let current = this
+                .update(cx, |this, cx| {
+                    this.window = Some(window);
+                    this.opening = false;
+                    if let Some(path) = scene {
+                        this.start_backdrop(path, cx);
+                    }
+                    cx.notify();
+                    this.terms.get(this.selected).cloned()
+                })
+                .ok()?;
+            let _ = window.update(cx, |_, window, cx| {
+                if let Some(term) = current {
+                    term.read(cx).focus(window);
+                }
+                window.activate_window();
+            });
+            Some(())
+        })
+        .detach();
+        None
+    }
+
+    /// The theme's scene behind the window, its frames as they come.
+    fn start_backdrop(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let (backdrop, mut frames) = frontend_gpui::scene::Backdrop::start(path);
+        self.backdrop = Some(backdrop);
+        cx.spawn(async move |this, cx| {
+            use futures_util::StreamExt;
+            while let Some(frame) = frames.next().await {
+                let Ok(window) = this.update(cx, |this, cx| {
+                    this.frame = Some(frame);
+                    cx.notify();
+                    this.window
+                }) else {
+                    break;
+                };
+                if let Some(w) = window {
+                    let _ = w.update(cx, |_, window, _| window.refresh());
+                }
+            }
+        })
+        .detach();
     }
 
     /// A new tab running argv (the user's shell if none) in cwd: its terminal.
@@ -234,12 +266,14 @@ impl Multiplex {
         self.terms.push(term.clone());
         self.selected = self.terms.len() - 1;
         let focus = term.clone();
-        let _ = window.update(cx, |_, window, cx| {
-            focus.read(cx).focus(window);
-            if show {
-                window.activate_window();
-            }
-        });
+        if let Some(window) = window {
+            let _ = window.update(cx, |_, window, cx| {
+                focus.read(cx).focus(window);
+                if show {
+                    window.activate_window();
+                }
+            });
+        }
         cx.notify();
         term
     }

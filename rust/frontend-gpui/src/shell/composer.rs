@@ -860,6 +860,12 @@ impl Shell {
                     cwd: &cwd,
                 },
             );
+            if !said.commands.is_empty() {
+                let commands = slash::commands(&said.commands);
+                if self.composer.state.commands != commands {
+                    self.composer.state.commands = commands;
+                }
+            }
             (status, busy, header)
         });
         let ended = std::mem::replace(&mut self.composer.busy, busy) && !busy;

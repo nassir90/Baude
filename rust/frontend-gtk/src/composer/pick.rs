@@ -29,14 +29,20 @@ pub struct PickList {
 }
 
 impl PickList {
-    pub fn new(parent: &gtk::Widget) -> Self {
+    /// A list hanging from parent; commands: the / list's (names in bold, as typed, and what each does cut at its end,
+    /// SlashCompleter's), else a list of names (cut in the middle).
+    pub fn new(parent: &gtk::Widget, commands: bool) -> Self {
         let pop = gtk::Popover::builder()
             .autohide(false)
             .has_arrow(false)
             .position(gtk::PositionType::Top)
             .can_focus(false)
             .css_classes(["ref-pop"])
+            // (its left side on the / or @: over)
+            .halign(gtk::Align::Start)
             .build();
+        // (a clear gap above the input box)
+        pop.set_offset(0, -10);
         let model = gtk::StringList::new(&[]);
         let selection = gtk::SingleSelection::builder()
             .model(&model)
@@ -45,9 +51,18 @@ impl PickList {
             .build();
         let rows: Rc<RefCell<Vec<Row>>> = Rc::default();
         let factory = gtk::SignalListItemFactory::new();
-        factory.connect_setup(|_, item| {
+        factory.connect_setup(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-            item.set_child(Some(&ref_row()));
+            let row = ref_row();
+            if commands {
+                if let Some(name) = row.first_child().and_then(|i| i.next_sibling()) {
+                    name.add_css_class("heading");
+                }
+                if let Some(about) = row.last_child().and_downcast::<gtk::Label>() {
+                    about.set_ellipsize(pango::EllipsizeMode::End);
+                }
+            }
+            item.set_child(Some(&row));
         });
         let shown = Rc::clone(&rows);
         factory.connect_bind(move |_, item| {
@@ -244,8 +259,8 @@ impl PickList {
             .set_size_request(if wide > 0 { WIDTH.min(wide) } else { WIDTH }, -1);
     }
 
-    /// Where a list over view points: its left side at the character at offset (the / or @ that began it), 10px
-    /// above the box (PickList.over).
+    /// Where a list over view points, in card's coordinates (the card it hangs from): its left side at the
+    /// character at offset (the / or @ that began it), the card's height (PickList.over).
     pub fn over(
         view: &gtk::TextView,
         offset: usize,
@@ -258,14 +273,7 @@ impl PickList {
         let at = view
             .compute_point(card, &graphene::Point::new(x as f32, 0.0))
             .map_or(0, |p| p.x().round() as i32);
-        // (relative to the view, which the popover hangs from: the card's top, 10px above it)
-        let top = card
-            .compute_point(view, &graphene::Point::new(0.0, 0.0))
-            .map_or(0, |p| p.y().round() as i32);
-        let left = view
-            .compute_point(card, &graphene::Point::new(0.0, 0.0))
-            .map_or(0, |p| p.x().round() as i32);
-        gdk::Rectangle::new(at - left, top - 10, 1, 1)
+        gdk::Rectangle::new(at, 0, 1, card.height())
     }
 }
 

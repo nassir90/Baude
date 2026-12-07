@@ -798,20 +798,29 @@ impl Shell {
             .as_ref()
             .and_then(|item| self.asked.borrow().get(item).cloned());
         let pending = self.pending_model.borrow().clone();
-        let header = self.network.read(|app| {
+        let (header, commands) = self.network.read(|app| {
             let said = asked
                 .zip(item.as_ref())
                 .map(|(asked, item)| asked.read(app, item))
                 .unwrap_or_default();
-            client_core::header::read(
+            let header = client_core::header::read(
                 app,
                 item.as_ref(),
                 host.as_deref(),
                 &said,
                 &options,
                 pending.as_deref(),
-            )
+            );
+            (header, said.commands)
         });
+        // (claude's commands and skills, as its initialize says them: the / list's)
+        if !commands.is_empty() {
+            let commands = client_core::composer::slash::commands(&commands);
+            let mut st = self.chat.composer.state.borrow_mut();
+            if st.commands != commands {
+                st.commands = commands;
+            }
+        }
         if !self.changed("header", format!("{header:?}")) {
             return;
         }

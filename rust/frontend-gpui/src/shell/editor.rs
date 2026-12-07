@@ -193,6 +193,8 @@ impl Editor {
         let n = text::chars(value);
         let (a, b) = caret.unwrap_or((n, n));
         self.select_chars(a.min(n), b.min(n));
+        // ("- " drawn as a bullet in what's put in too, as ComposerMarkdown does on any change)
+        self.bullets();
         self.marked = None;
         self.undo.clear();
         self.redo.clear();

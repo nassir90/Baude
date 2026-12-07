@@ -2,6 +2,7 @@
 
 pub mod chat;
 pub mod attachments;
+pub mod banner;
 pub mod compose;
 pub mod connection;
 pub mod copy;
@@ -14,6 +15,7 @@ pub mod hosts;
 pub mod inbox;
 pub mod models;
 pub mod network;
+pub mod notify;
 pub mod pictures;
 pub mod state;
 pub mod toolnames;

@@ -591,6 +591,13 @@ impl Shell {
                 glib::timeout_future(Duration::from_millis(16)).await;
             }
         });
+        // (a chat looked at as its window comes in front: its notification taken back)
+        let weak = Rc::downgrade(self);
+        self.window.connect_is_active_notify(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.notifier.refresh(&shell);
+            }
+        });
         let mut settings = self.settings.subscribe();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {

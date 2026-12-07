@@ -277,6 +277,8 @@ impl Shell {
             }
         })
         .detach();
+        cx.observe_window_activation(window, |this, window, cx| this.notify_activation(window, cx))
+            .detach();
         cx.subscribe_in(&model_search, window, |_, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();

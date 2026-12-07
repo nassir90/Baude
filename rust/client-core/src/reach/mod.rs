@@ -19,6 +19,8 @@ use crate::{
 mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+#[cfg(target_arch = "wasm32")]
+pub use browser::socket_base as browser_socket_base;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{runtime_dir, socket_path};
 

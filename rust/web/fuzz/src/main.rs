@@ -1,0 +1,342 @@
+//! Walks Baude for the Web's pages in headless Chrome against a real host behind a real server: signing in, the
+//! sessions list, a chat, a long chat streaming in, at desktop and phone width, light and dark. At each page it
+//! screenshots, runs axe-core's accessibility checks, and clicks and types at random, and fails if the page
+//! logged an error, panicked or broke an accessibility rule.
+//!
+//!     web/build.sh && cargo run -p baude-web-fuzz -- --out /tmp/web-shots
+//!
+//! axe-core is fetched once from npm (a pinned version, checked against its hash) into the target folder.
+
+mod cdp;
+mod rig;
+
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Instant,
+};
+
+use cdp::Chrome;
+use serde_json::{Value, json};
+
+const AXE_VERSION: &str = "4.10.3";
+const AXE_SHA256: &str = "880970c081707360e64f34cea25ff91892f5bc95675b0776925b9709dd8a68bb";
+
+struct Walk<'a> {
+    chrome: &'a Chrome,
+    out: &'a Path,
+    axe: &'a str,
+    name: String,
+    failures: Vec<String>,
+    seed: u64,
+}
+
+impl Walk<'_> {
+    async fn shot(&mut self, page: &str) {
+        let path = self.out.join(format!("{page}-{}.png", self.name));
+        if let Err(error) = self.chrome.screenshot(&path).await {
+            self.failures
+                .push(format!("{page} {}: screenshot: {error}", self.name));
+        }
+    }
+
+    /// axe-core's rules on the page as it is; each violation is a failure.
+    async fn check(&mut self, page: &str) {
+        let script = format!(
+            "(async () => {{ if (!window.axe) {{ {} }} const r = await axe.run(document, {{resultTypes: ['violations']}});
+              return r.violations.map(v => ({{id: v.id, impact: v.impact, nodes: v.nodes.map(n => n.target.join(' ')).slice(0, 3)}})); }})()",
+            self.axe
+        );
+        match self.chrome.eval(&script).await {
+            Ok(Value::Array(violations)) => {
+                for violation in violations {
+                    self.failures
+                        .push(format!("{page} {}: axe {violation}", self.name));
+                }
+            }
+            Ok(other) => self
+                .failures
+                .push(format!("{page} {}: axe gave {other}", self.name)),
+            Err(error) => self
+                .failures
+                .push(format!("{page} {}: axe: {error}", self.name)),
+        }
+        self.problems(page);
+    }
+
+    fn problems(&mut self, page: &str) {
+        for problem in self.chrome.take_problems() {
+            self.failures
+                .push(format!("{page} {}: the page said {problem}", self.name));
+        }
+    }
+
+    fn random(&mut self) -> u64 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        self.seed
+    }
+
+    /// Clicks and keys at random among what's on screen (sign-out aside), then checks nothing went wrong.
+    async fn fuzz(&mut self, page: &str, steps: usize) {
+        for _ in 0..steps {
+            let pick = self.random() % 1000;
+            let key = ["Tab", "Enter", "Escape", "ArrowDown", " "][(self.random() % 5) as usize];
+            let script = format!(
+                "(() => {{ const all = [...document.querySelectorAll('button, a[href], input, textarea, [tabindex]')]
+                    .filter(e => e.offsetParent !== null && !/Sign out/.test(e.textContent));
+                  if (!all.length) return 0; const e = all[{pick} % all.length];
+                  if ({pick} % 3 == 0) {{ e.focus(); e.dispatchEvent(new KeyboardEvent('keydown', {{key: '{key}', bubbles: true}})); }}
+                  else if (e.tagName == 'INPUT' || e.tagName == 'TEXTAREA') {{ e.focus(); e.value += 'x'; e.dispatchEvent(new Event('input', {{bubbles: true}})); }}
+                  else e.click();
+                  return all.length; }})()"
+            );
+            if let Err(error) = self.chrome.eval(&script).await {
+                self.failures
+                    .push(format!("{page} {}: fuzz: {error}", self.name));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
+        self.problems(page);
+    }
+
+    async fn step(&mut self, what: &str, result: Result<(), String>) -> bool {
+        if let Err(error) = result {
+            let body = self
+                .chrome
+                .eval("document.body.innerHTML.slice(0, 1500)")
+                .await
+                .unwrap_or_default();
+            self.failures.push(format!(
+                "{what} {}: {error} (the page shows {body})",
+                self.name
+            ));
+            self.problems(what);
+            return false;
+        }
+        true
+    }
+}
+
+fn click_text(text: &str) -> String {
+    format!(
+        "(() => {{ const e = [...document.querySelectorAll('button')].find(b => b.textContent.trim() == {}); if (e) e.click(); return !!e; }})()",
+        json!(text)
+    )
+}
+
+async fn axe_source(cache: &Path) -> Result<String, String> {
+    let file = cache.join(format!("axe-{AXE_VERSION}.min.js"));
+    if !file.exists() {
+        std::fs::create_dir_all(cache).map_err(|e| e.to_string())?;
+        let url = format!("https://registry.npmjs.org/axe-core/-/axe-core-{AXE_VERSION}.tgz");
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "curl -fsSL '{url}' | tar -xzO package/axe.min.js > '{}'",
+                file.display()
+            ))
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !status.success() {
+            let _ = std::fs::remove_file(&file);
+            return Err(format!("couldn't fetch axe-core {AXE_VERSION}"));
+        }
+    }
+    let source = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+    let digest = std::process::Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(&file)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let digest = String::from_utf8_lossy(&digest.stdout);
+    if !digest.starts_with(AXE_SHA256) {
+        let _ = std::fs::remove_file(&file);
+        return Err(format!(
+            "axe-core {AXE_VERSION} isn't the file pinned: its hash is {}",
+            digest.split(' ').next().unwrap_or("")
+        ));
+    }
+    Ok(source)
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    let mut out = PathBuf::from("web-shots");
+    let mut long_turns = 1500;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--out" => out = args.next().map(PathBuf::from).unwrap_or(out),
+            "--long" => {
+                long_turns = args
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(long_turns)
+            }
+            _ => {}
+        }
+    }
+    std::fs::create_dir_all(&out).expect("the output folder");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let web = manifest.join("../dist");
+    if !web.join("baude_bg.wasm").exists() {
+        eprintln!("build Baude for the Web first: web/build.sh");
+        return ExitCode::FAILURE;
+    }
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| manifest.join("../../target"), PathBuf::from);
+    let axe = match axe_source(&target.join("web-fuzz")).await {
+        Ok(axe) => axe,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rig = match rig::Rig::start(&web, long_turns).await {
+        Ok(rig) => rig,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match rig::probe(&rig.url).await {
+        Ok(chats) => eprintln!("the host lists {chats} chats through the server"),
+        Err(error) => eprintln!("the host through the server: {error}"),
+    }
+    let chrome = match Chrome::launch().await {
+        Ok(chrome) => chrome,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut failures = Vec::new();
+    let mut report = Vec::new();
+    for (name, width, height, mobile) in [("desktop", 1250, 760, false), ("phone", 390, 844, true)]
+    {
+        for dark in [false, true] {
+            let mut walk = Walk {
+                chrome: &chrome,
+                out: &out,
+                axe: &axe,
+                name: format!("{name}-{}", if dark { "dark" } else { "light" }),
+                failures: Vec::new(),
+                seed: 0x9e3779b97f4a7c15 ^ width as u64 ^ dark as u64,
+            };
+            let _ = chrome.call("Network.clearBrowserCookies", json!({})).await;
+            let ok = walk
+                .step("emulate", chrome.emulate(width, height, dark, mobile).await)
+                .await
+                && walk.step("load", chrome.navigate(&rig.url).await).await
+                && walk
+                    .step(
+                        "sign-in page",
+                        chrome
+                            .wait_for(
+                                "!!document.querySelector('form.sign-in-card')",
+                                "the sign-in form",
+                            )
+                            .await,
+                    )
+                    .await;
+            if !ok {
+                failures.extend(walk.failures);
+                continue;
+            }
+            walk.shot("sign-in").await;
+            walk.check("sign-in").await;
+            let sign_in = format!(
+                "(() => {{ const set = (n, v) => {{ const e = document.querySelector(`input[name=${{n}}]`); e.value = v; e.dispatchEvent(new Event('input', {{bubbles: true}})); }};
+                   set('username', {}); set('password', {}); document.querySelector('form.sign-in-card button[type=submit]').click(); return true; }})()",
+                json!(rig::ACCOUNT), json!(rig::PASSWORD)
+            );
+            let _ = chrome.eval(&sign_in).await;
+            if walk
+                .step(
+                    "sessions",
+                    chrome
+                        .wait_for(
+                            "document.querySelectorAll('.chat-row').length >= 4",
+                            "the fixture chats",
+                        )
+                        .await,
+                )
+                .await
+            {
+                walk.shot("sessions").await;
+                walk.check("sessions").await;
+            }
+            let _ = chrome.eval(&click_text("list the files")).await;
+            if walk
+                .step(
+                    "chat",
+                    chrome
+                        .wait_for(
+                            "!!document.querySelector('.tool-card')",
+                            "the chat's tool card",
+                        )
+                        .await,
+                )
+                .await
+            {
+                walk.shot("chat").await;
+                walk.check("chat").await;
+                let _ = chrome
+                    .eval("document.querySelector('.tool-toggle')?.click()")
+                    .await;
+                walk.shot("chat-command").await;
+            }
+            // The long chat: how long until all of it is drawn, and how smooth scrolling it is.
+            if mobile {
+                let _ = chrome
+                    .eval("document.querySelector('.headerbar .start button')?.click()")
+                    .await;
+            }
+            let started = Instant::now();
+            let _ = chrome.eval(&click_text("Long chat")).await;
+            let expected = long_turns * 3;
+            let drawn = chrome
+                .wait_for(
+                    &format!(
+                        "document.querySelectorAll('.chat-column .message').length >= {expected}"
+                    ),
+                    "the long chat",
+                )
+                .await;
+            if walk.step("long chat", drawn).await {
+                let took = started.elapsed();
+                let frames = chrome
+                    .eval("(async () => { const s = document.querySelector('.chat-scroll'); const times = []; let last = performance.now();
+                        for (let i = 0; i < 60; i++) { s.scrollTop = Math.random() * s.scrollHeight; await new Promise(r => requestAnimationFrame(r));
+                        const now = performance.now(); times.push(now - last); last = now; } times.sort((a, b) => a - b);
+                        return {median: times[30], worst: times[59]}; })()")
+                    .await
+                    .unwrap_or_default();
+                report.push(json!({"walk": walk.name, "long_chat_messages": expected, "drawn_ms": took.as_millis(), "scroll_frame_ms": frames}));
+                walk.shot("long-chat").await;
+                walk.problems("long chat");
+            }
+            walk.fuzz("fuzz", 40).await;
+            walk.shot("after-fuzz").await;
+            failures.extend(walk.failures);
+        }
+    }
+    let summary = json!({"failures": failures, "measured": report});
+    std::fs::write(
+        out.join("report.json"),
+        serde_json::to_string_pretty(&summary).unwrap_or_default(),
+    )
+    .ok();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&summary).unwrap_or_default()
+    );
+    drop(rig);
+    if failures.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

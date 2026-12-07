@@ -1,9 +1,6 @@
 {
   "description": "A Baude server: hosts dial out to it, and an account signed in to it reaches them, from Baude for the Web or a desktop app that added the server. Its sign-in page, pairing a host, and why the server couldn't reach a host (shown after hosts.down_because).",
   "messages": {
-    "sign_in": "Sign in",
-    "name": "Name",
-    "password": "Password",
     "signing_in": "Signing in…",
     "wrong": "That name and password don't match an account on this server",
     "unreachable": "Can't reach the server at the moment: {$why}",

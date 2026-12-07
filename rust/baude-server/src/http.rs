@@ -176,10 +176,17 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> Response {
     ([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response()
 }
 
+/// Who is signed in; No Content when nobody is (not a refusal: the page asks before it shows the sign-in).
 async fn me(State(app): State<App>, headers: HeaderMap) -> Response {
-    match account(&app, &headers) {
-        Ok(name) => Json(ServerAccount { name }).into_response(),
-        Err(refused) => refused,
+    if !same_site(&app, &headers) {
+        return refuse(
+            StatusCode::FORBIDDEN,
+            "another site's page can't use this server",
+        );
+    }
+    match cookie_token(&headers).and_then(|token| app.relay.store.signed_in(&token)) {
+        Some(name) => Json(ServerAccount { name }).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
     }
 }
 

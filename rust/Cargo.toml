@@ -15,6 +15,8 @@ members = [
     "scene",
     "telemetry",
     "theme",
+    "web",
+    "web/fuzz",
 ]
 resolver = "3"
 
@@ -56,6 +58,15 @@ tokio = { version = "1", features = ["io-util", "io-std", "macros", "net", "proc
 thiserror = "2"
 tracing = "0.1"
 tracing-opentelemetry = "0.34"
+
+# Baude for the Web's WebAssembly: small over fast, one unit, no unwinding.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
 
 [patch.crates-io]
 # gpui 0.2.2 reaches xattr 0.2.3 (through zed-async-tar), which names libc::ENOATTR on Linux, gone from libc.

@@ -56,6 +56,8 @@
     "groups_tip": "Which groups' chats are listed",
     "all_groups": "All groups",
     "no_groups": "No groups",
-    "search_groups": "Search groups"
+    "search_groups": "Search groups",
+    "finished": "Finished — waiting for input",
+    "sessions": "Sessions"
   }
 }

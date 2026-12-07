@@ -19,7 +19,7 @@ use gtk4 as gtk;
 use libadwaita as adw;
 
 use super::PanelPage;
-use crate::app::Shell;
+use crate::{app::Shell, widgets::off_main};
 
 /// A thumbnail as a texture.
 pub fn texture(thumb: &thumbs::Thumb) -> gdk::Texture {
@@ -47,22 +47,6 @@ pub fn thumbnail(path: &str, px: u32, done: impl FnOnce(gdk::Texture) + 'static)
     glib::spawn_future_local(async move {
         if let Ok(Some(thumb)) = rx.await {
             done(texture(&thumb));
-        }
-    });
-}
-
-/// value(): what a thread worked out, on the main loop.
-fn off_main<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-    done: impl FnOnce(T) + 'static,
-) {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(work());
-    });
-    glib::spawn_future_local(async move {
-        if let Ok(value) = rx.await {
-            done(value);
         }
     });
 }
@@ -397,37 +381,44 @@ impl View {
             .map(|s| s.string().to_string())
     }
 
-    /// A folder's entries as the tree's model (each listed folder's kept as one; what git ignores marked a moment
-    /// later, off the main loop: FileIgnores).
+    /// A folder's entries as the tree's model (each listed folder's kept as one), listed off the main loop and its
+    /// rows added as they come; what git ignores marked a moment later, off the main loop too (FileIgnores).
     fn children_model(&self, folder: &str) -> gio::ListStore {
         let store = gio::ListStore::new::<gtk::StringObject>();
-        let entries = core::children(folder);
-        {
-            let mut dirs = self.0.dirs.borrow_mut();
-            for e in &entries {
-                dirs.insert(e.path.clone(), e.is_dir);
-            }
-        }
-        let objects: Vec<gtk::StringObject> = entries
-            .iter()
-            .map(|e| gtk::StringObject::new(&e.path))
-            .collect();
-        store.extend_from_slice(&objects);
-        let paths: Vec<String> = entries.into_iter().map(|e| e.path).collect();
-        if !paths.is_empty() {
-            let weak = Rc::downgrade(&self.0);
-            off_main(
-                move || core::ignored(&paths),
-                move |hits| {
-                    if let Some(inner) = weak.upgrade()
-                        && !hits.is_empty()
-                    {
-                        inner.ignored.borrow_mut().extend(hits);
-                        View(inner).dim_shown();
+        let (weak, filling, folder) = (Rc::downgrade(&self.0), store.clone(), folder.to_owned());
+        off_main(
+            move || core::children(&folder),
+            move |entries| {
+                let Some(inner) = weak.upgrade() else { return };
+                {
+                    let mut dirs = inner.dirs.borrow_mut();
+                    for e in &entries {
+                        dirs.insert(e.path.clone(), e.is_dir);
                     }
-                },
-            );
-        }
+                }
+                let objects: Vec<gtk::StringObject> = entries
+                    .iter()
+                    .map(|e| gtk::StringObject::new(&e.path))
+                    .collect();
+                filling.extend_from_slice(&objects);
+                let paths: Vec<String> = entries.into_iter().map(|e| e.path).collect();
+                if paths.is_empty() {
+                    return;
+                }
+                let weak = Rc::downgrade(&inner);
+                off_main(
+                    move || core::ignored(&paths),
+                    move |hits| {
+                        if let Some(inner) = weak.upgrade()
+                            && !hits.is_empty()
+                        {
+                            inner.ignored.borrow_mut().extend(hits);
+                            View(inner).dim_shown();
+                        }
+                    },
+                );
+            },
+        );
         store
     }
 

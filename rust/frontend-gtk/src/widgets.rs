@@ -57,3 +57,53 @@ pub fn themed_icon(name: &'static str, fallback: &'static str) -> &'static str {
         .is_some_and(|display| gtk::IconTheme::for_display(&display).has_icon(name));
     if has { name } else { fallback }
 }
+
+/// work done on a thread of its own, what it gives handed to done on the main loop (done isn't called if the thread
+/// panics).
+pub fn off_main<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(T) + 'static,
+) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    gtk::glib::spawn_future_local(async move {
+        if let Ok(value) = rx.await {
+            done(value);
+        }
+    });
+}
+
+/// tick every period while widget's mapped (its page in sight): started as it's mapped, stopped as it's unmapped.
+pub fn while_mapped(
+    widget: &impl IsA<gtk::Widget>,
+    period: std::time::Duration,
+    tick: impl Fn() + 'static,
+) {
+    use std::{cell::RefCell, rc::Rc};
+    let tick = Rc::new(tick);
+    let source: Rc<RefCell<Option<gtk::glib::SourceId>>> = Rc::default();
+    let start = {
+        let source = source.clone();
+        move || {
+            if source.borrow().is_some() {
+                return;
+            }
+            let tick = tick.clone();
+            *source.borrow_mut() = Some(gtk::glib::timeout_add_local(period, move || {
+                tick();
+                gtk::glib::ControlFlow::Continue
+            }));
+        }
+    };
+    if widget.is_mapped() {
+        start();
+    }
+    widget.connect_map(move |_| start());
+    widget.connect_unmap(move |_| {
+        if let Some(id) = source.borrow_mut().take() {
+            id.remove();
+        }
+    });
+}

@@ -743,29 +743,26 @@ fn open_schema(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &
         surface.to_owned(),
         anchor.clone(),
     );
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        let found = target.and_then(|(t, c)| s2.locate_db(t.as_deref(), c.as_deref()));
-        let _ = tx.send(found);
-    });
     let signal = signal.clone();
-    glib::spawn_future_local(async move {
-        let found = rx.await.ok().flatten();
-        let Some(shell) = weak.upgrade() else { return };
-        let opened = found.is_some_and(|(t, c)| {
-            super::views::open_database(
-                &shell,
-                &t.container,
-                &t.database,
-                &t.schema,
-                Some(&t.name),
-                c.as_deref(),
-            )
-        });
-        if !opened {
-            names_popover(&shell, &signal, &name, &anchor2);
-        }
-    });
+    crate::widgets::off_main(
+        move || target.and_then(|(t, c)| s2.locate_db(t.as_deref(), c.as_deref())),
+        move |found| {
+            let Some(shell) = weak.upgrade() else { return };
+            let opened = found.is_some_and(|(t, c)| {
+                super::views::open_database(
+                    &shell,
+                    &t.container,
+                    &t.database,
+                    &t.schema,
+                    Some(&t.name),
+                    c.as_deref(),
+                )
+            });
+            if !opened {
+                names_popover(&shell, &signal, &name, &anchor2);
+            }
+        },
+    );
 }
 
 fn show_git(shell: &Rc<Shell>, rev: Option<String>, sha: Option<String>, folder: Option<String>) {
@@ -1083,59 +1080,57 @@ fn running_rows(column: &gtk::Box, names: Vec<String>) {
         .visible(false)
         .build();
     column.append(&holder);
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(core::resolve::kube_running(&names));
-    });
-    glib::spawn_future_local(async move {
-        let Ok(found) = rx.await else { return };
-        if found.is_empty() || holder.root().is_none() {
-            return;
-        }
-        holder.append(
-            &gtk::Label::builder()
-                .label(say("signal.running", &[]))
-                .xalign(0.)
-                .css_classes(["ref-kind"])
-                .build(),
-        );
-        for r in found {
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            line.append(
+    crate::widgets::off_main(
+        move || core::resolve::kube_running(&names),
+        move |found| {
+            if found.is_empty() || holder.root().is_none() {
+                return;
+            }
+            holder.append(
                 &gtk::Label::builder()
-                    .label("●")
-                    .css_classes([if r.ok { "success" } else { "warning" }])
-                    .build(),
-            );
-            line.append(
-                &gtk::Label::builder()
-                    .label(r.text())
+                    .label(say("signal.running", &[]))
                     .xalign(0.)
-                    .hexpand(true)
-                    .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                    .css_classes(["ref-kind"])
                     .build(),
             );
-            let b = gtk::Button::builder()
-                .child(&line)
-                .tooltip_text(r.tip())
-                .css_classes(["flat", "ref-loc"])
-                .build();
-            let shell = shell.clone();
-            b.connect_clicked(move |_| {
-                if let Some(shell) = &shell {
-                    super::views::open_kubernetes(
-                        shell,
-                        &r.context,
-                        Some(&r.namespace),
-                        Some(&r.kind),
-                        Some(&r.name),
-                    );
-                }
-            });
-            holder.append(&b);
-        }
-        holder.set_visible(true);
-    });
+            for r in found {
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                line.append(
+                    &gtk::Label::builder()
+                        .label("●")
+                        .css_classes([if r.ok { "success" } else { "warning" }])
+                        .build(),
+                );
+                line.append(
+                    &gtk::Label::builder()
+                        .label(r.text())
+                        .xalign(0.)
+                        .hexpand(true)
+                        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                        .build(),
+                );
+                let b = gtk::Button::builder()
+                    .child(&line)
+                    .tooltip_text(r.tip())
+                    .css_classes(["flat", "ref-loc"])
+                    .build();
+                let shell = shell.clone();
+                b.connect_clicked(move |_| {
+                    if let Some(shell) = &shell {
+                        super::views::open_kubernetes(
+                            shell,
+                            &r.context,
+                            Some(&r.namespace),
+                            Some(&r.kind),
+                            Some(&r.name),
+                        );
+                    }
+                });
+                holder.append(&b);
+            }
+            holder.set_visible(true);
+        },
+    );
 }
 
 /// A place opened where it is now (open_location): lost, it's marked stale and said; As it was, the version read

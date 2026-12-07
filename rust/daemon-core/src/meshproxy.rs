@@ -174,7 +174,11 @@ async fn carry(shared: &Shared, req: Request<Incoming>) -> Reply {
     if !read && method != Method::POST {
         return fail(StatusCode::METHOD_NOT_ALLOWED, "GET, HEAD or POST");
     }
-    let path = req.uri().path().to_owned();
+    // (its query kept, as it was asked: the member checks the path)
+    let path = req
+        .uri()
+        .path_and_query()
+        .map_or_else(|| req.uri().path().to_owned(), |p| p.as_str().to_owned());
     let parts: Vec<&str> = path.splitn(5, '/').collect();
     let part = |i: usize| parts.get(i).copied();
     let rest = |from: usize| parts.get(from..).map(|p| p.join("/")).unwrap_or_default();

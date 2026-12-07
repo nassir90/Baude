@@ -227,13 +227,13 @@ jobs:
           merge-multiple: true
       - name: Notes
         run: |
-          python3 rust/packaging/release_notes.py --version "$VERSION" --previous "${{ needs.plan.outputs.previous }}" \
+          bash rust/packaging/release_notes.sh --version "$VERSION" --previous "${{ needs.plan.outputs.previous }}" \
             --status status --repo "$GITHUB_REPOSITORY" --title-file title.txt > notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
       - name: Publish pre-release
         run: |
           ls dist/* >/dev/null || { echo "::error::No package built"; exit 1; }
-          # (each daemon package's SHA-256 beside it: what site/build_shots.py --daemon checks it against before the site publishes it)
+          # (each daemon package's SHA-256 beside it: what site/build_shots.ts --daemon checks it against before the site publishes it)
           (cd dist && for f in baude-daemon-*.tar.gz baude-daemon-*.zip; do [ -e "$f" ] && sha256sum "$f" > "$f.sha256"; done; true)
           gh release create "rust-v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --latest=false --title "$(cat title.txt)" --notes-file notes.md

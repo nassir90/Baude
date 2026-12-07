@@ -128,7 +128,7 @@ impl Composer {
         ask(client, message, move |reply| {
             let Some(me) = weak.upgrade() else { return };
             // (every host's chats, then the folder's names: MetaNames)
-            let busy = network.read(|app| me.state.borrow_mut().names_from(app, reply, Some(host.clone())));
+            let busy = network.read(|app| me.state.borrow_mut().names_from(app, &[], reply, Some(host.clone())));
             me.restyle();
             if busy {
                 let weak = Rc::downgrade(&me);

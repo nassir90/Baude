@@ -689,7 +689,8 @@ impl Shell {
                 .update(cx, |this, cx| {
                     // (every host's chats, then the folder's names: MetaNames)
                     let state = &mut this.composer.state;
-                    this.network.read(|app| state.names_from(app, reply, host));
+                    let disk = std::rc::Rc::clone(&this.disk);
+                    this.network.read(|app| state.names_from(app, &disk, reply, host));
                     this.complete(cx);
                     cx.notify();
                 })
@@ -711,7 +712,8 @@ impl Shell {
         }
         // (the @ list's chats made again once the hosts have listed theirs)
         let state = &mut self.composer.state;
-        if self.network.read(|app| state.names_again(app)) {
+        let disk = std::rc::Rc::clone(&self.disk);
+        if self.network.read(|app| state.names_again(app, &disk)) {
             self.complete(cx);
         }
         let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty()) else {

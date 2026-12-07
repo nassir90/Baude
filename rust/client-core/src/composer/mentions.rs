@@ -517,8 +517,13 @@ mod tests {
 
 /// What @ lists in a chat's box (MetaNames): every host's chats by their titles, then the names the chat's folder has
 /// (its host's catalogue reply), and whether more of the catalogue is coming.
-pub fn box_names(app: &crate::state::AppState, catalogue: &Value, now: f64) -> (Vec<RefItem>, bool) {
-    let mut items: Vec<RefItem> = crate::glossary::chats(app, now)
+pub fn box_names(
+    app: &crate::state::AppState,
+    disk: &[baude_wire::types::Session],
+    catalogue: &Value,
+    now: f64,
+) -> (Vec<RefItem>, bool) {
+    let mut items: Vec<RefItem> = crate::glossary::chats(app, disk, now)
         .into_iter()
         .map(|n| n.item)
         .collect();

@@ -106,7 +106,7 @@ pub fn show(shell: &Rc<Shell>) {
     view.add_bottom_bar(&foot);
     dialog.set_child(Some(&view));
     let (host, cwd) = shell.glossary_place();
-    let chats = shell.network.read(|app| glossary::chats(app, now()));
+    let chats = shell.network.read(|app| glossary::chats(app, &[], now()));
     let me = Rc::new(Dialog {
         dialog: dialog.clone(),
         list: list.clone(),

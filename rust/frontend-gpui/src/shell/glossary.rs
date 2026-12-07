@@ -71,7 +71,8 @@ impl Shell {
             .and_then(|c| c.cwd.clone().flatten())
             .or(self.cwd.clone())
             .unwrap_or_default();
-        let chats = self.network.read(|app| glossary::chats(app, now()));
+        let disk = std::rc::Rc::clone(&self.disk);
+        let chats = self.network.read(|app| glossary::chats(app, &disk, now()));
         let search = gpui::AppContext::new(cx, |cx| InputState::new(window, cx).placeholder(say("common.search", &[])));
         let typed = cx.subscribe_in(&search, window, |this, input, event, window, cx| match event {
             InputEvent::Change => {

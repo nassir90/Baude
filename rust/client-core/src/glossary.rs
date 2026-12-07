@@ -79,13 +79,25 @@ impl Name {
 }
 
 /// Every host's chats as names (MetaNames' chats): a chat by its title, a Bot by its name; another host's after its
-/// host's name. here: the open chat's host's key.
-pub fn chats(app: &AppState, now: f64) -> Vec<Name> {
+/// host's name. here: the open chat's host's key. disk: this machine's chats on disk (disk::list), the local host's
+/// as the sidebar lists them (desktop::sidebar_groups), for a frontend that reads them; none for one that doesn't.
+pub fn chats(app: &AppState, disk: &[baude_wire::types::Session], now: f64) -> Vec<Name> {
     let mut out = Vec::new();
     for remote in app.hosts.remotes.values() {
         let host_name = (!remote.mine()).then(|| remote.label().unwrap_or_default().to_owned());
         let home = remote.info.as_ref().and_then(|i| i.home.clone());
-        for s in remote.chats.iter().filter(|s| s.archived != Some(true) && s.draft != Some(true)) {
+        let on_disk = remote
+            .is_local()
+            .then_some(disk)
+            .unwrap_or_default()
+            .iter()
+            .filter(|chat| !remote.chats.iter().any(|listed| listed.id == chat.id));
+        for s in remote
+            .chats
+            .iter()
+            .chain(on_disk)
+            .filter(|s| s.archived != Some(true) && s.draft != Some(true))
+        {
             let Some(title) = crate::ask_card::chat_name(s) else { continue };
             let folder = s.cwd.clone().flatten().map(|f| match &home {
                 Some(h) if f.starts_with(h.as_str()) => format!("~{}", &f[h.len()..]),

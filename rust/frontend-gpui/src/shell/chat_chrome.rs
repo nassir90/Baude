@@ -1450,9 +1450,15 @@ impl Shell {
         } else {
             let settings = self.chrome.settings();
             let cut = self.chrome.picks.cut.len();
+            let disk = std::rc::Rc::clone(&self.disk);
             let menu = self.network.read(|app| {
                 let remote = app.hosts.remotes.get(&item.host)?;
-                let chat = remote.chats.iter().find(|c| c.id == item.id)?;
+                // (one on this machine's disk the host doesn't list, as the sidebar lists it)
+                let chat = remote
+                    .chats
+                    .iter()
+                    .find(|c| c.id == item.id)
+                    .or_else(|| remote.is_local().then(|| disk.iter().find(|c| c.id == item.id)).flatten())?;
                 let host_group = remote.info.as_ref().and_then(|i| i.group.as_deref());
                 let chats = app.hosts.remotes.values().flat_map(|r| {
                     let g = r.info.as_ref().and_then(|i| i.group.as_deref());

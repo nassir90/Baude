@@ -890,7 +890,7 @@ impl Shell {
             action.set_enabled(enabled);
         }
         // (the @ list's chats made again once the hosts have listed theirs)
-        let again = self.network.read(|app| self.chat.composer.state.borrow_mut().names_again(app));
+        let again = self.network.read(|app| self.chat.composer.state.borrow_mut().names_again(app, &[]));
         if again {
             self.chat.composer.restyle();
         }

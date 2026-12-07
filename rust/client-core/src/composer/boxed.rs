@@ -74,22 +74,29 @@ pub fn draft_key(chat: Option<(&str, &str)>) -> String {
 impl BoxState {
     /// The @ list's names made from the box's host's catalogue reply: every host's chats, then the folder's names
     /// (MetaNames); kept, so they're made again as the chats known change (names_again). Busy: still finding.
-    pub fn names_from(&mut self, app: &crate::state::AppState, reply: serde_json::Value, host: Option<String>) -> bool {
-        let (items, busy) = super::mentions::box_names(app, &reply, now());
+    /// disk: this machine's chats on disk, for a frontend that lists them (glossary::chats).
+    pub fn names_from(
+        &mut self,
+        app: &crate::state::AppState,
+        disk: &[baude_wire::types::Session],
+        reply: serde_json::Value,
+        host: Option<String>,
+    ) -> bool {
+        let (items, busy) = super::mentions::box_names(app, disk, &reply, now());
         self.space = Some(Space::new(items, host.clone(), busy));
-        self.catalogue = Some((reply, host, chats_known(app)));
+        self.catalogue = Some((reply, host, chats_known(app, disk)));
         busy
     }
 
     /// The names made again if the chats known have changed since (a catalogue that came before the hosts' listings
     /// had none of their chats). True if they were.
-    pub fn names_again(&mut self, app: &crate::state::AppState) -> bool {
+    pub fn names_again(&mut self, app: &crate::state::AppState, disk: &[baude_wire::types::Session]) -> bool {
         let Some((reply, host, seen)) = &self.catalogue else { return false };
-        if *seen == chats_known(app) {
+        if *seen == chats_known(app, disk) {
             return false;
         }
         let (reply, host) = (reply.clone(), host.clone());
-        self.names_from(app, reply, host);
+        self.names_from(app, disk, reply, host);
         true
     }
 
@@ -363,6 +370,6 @@ pub fn now() -> f64 {
 }
 
 /// How many chats the hosts have listed (what the @ list's chats are made from).
-fn chats_known(app: &crate::state::AppState) -> usize {
-    app.hosts.remotes.values().map(|r| r.chats.len()).sum()
+fn chats_known(app: &crate::state::AppState, disk: &[baude_wire::types::Session]) -> usize {
+    app.hosts.remotes.values().map(|r| r.chats.len()).sum::<usize>() + disk.len()
 }

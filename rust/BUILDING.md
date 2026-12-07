@@ -128,3 +128,18 @@ gain code.
 [GPUI Linux build prerequisites]: https://github.com/zed-industries/zed/blob/main/docs/src/development/linux.md
 
 [published theme index]: https://mpts.ie/apps/baude/themes.json
+
+## Record, Emission and Multiplex
+
+Each app is its own binary, drawn by gtk-rs, GPUI or both (`--frontend gtk|gpui` picks one when both are built):
+
+```sh
+cargo build -p record --features gtk,gpui
+cargo build -p multiplex --features gtk,gpui
+cargo build -p emission --features gtk     # Linux: one frontend per build
+cargo build -p emission --features gpui
+```
+
+On Linux Emission's GPUI frontend shows pages through wry, which is WebKitGTK on GTK 3, and GTK 4 won't start in a
+process that has GTK 3 in it, so its two frontends are built one at a time there. On macOS add `runtime-shaders` to
+the GPUI builds when Xcode's Metal compiler isn't installed.

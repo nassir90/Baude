@@ -9,6 +9,12 @@ use client_core::emission::{
     profiles::{DEFAULT, add_profile, bot_profile, clear_leftovers, hand_over, lock_profile, profiles},
 };
 
+#[cfg(all(feature = "gtk", feature = "gpui", target_os = "linux"))]
+compile_error!(
+    "On Linux Emission's frontends are built one at a time (--features gtk, or --features gpui): wry's pages are \
+     WebKitGTK on GTK 3, and GTK 4 won't start in a process that has GTK 3 in it"
+);
+
 #[cfg(feature = "gpui")]
 mod gpui;
 #[cfg(all(feature = "gtk", target_os = "linux"))]

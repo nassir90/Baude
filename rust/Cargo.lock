@@ -2213,6 +2213,7 @@ dependencies = [
  "gdk4-x11",
  "gpui",
  "gpui-component",
+ "gtk",
  "gtk4",
  "image",
  "libadwaita",

@@ -84,8 +84,24 @@ pub fn run(launch: Launch) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // (wry's pages are WebKitGTK here: GTK 3 started on this thread, its events run beside GPUI's)
+    #[cfg(target_os = "linux")]
+    if let Err(error) = gtk3::init() {
+        eprintln!("emission: GTK, for the pages: {error}");
+        return ExitCode::FAILURE;
+    }
     Application::new().with_assets(Assets).run(move |cx: &mut App| {
         gpui_component::init(cx);
+        #[cfg(target_os = "linux")]
+        cx.spawn(async move |cx| {
+            loop {
+                while gtk3::events_pending() {
+                    gtk3::main_iteration_do(false);
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(8)).await;
+            }
+        })
+        .detach();
         let mode = if launch.dark { ThemeMode::Dark } else { ThemeMode::Light };
         if let Err(error) = gpui_theme::apply(&package, mode, None, cx) {
             eprintln!("emission: the theme {}: {error}", package.name);
@@ -625,21 +641,14 @@ impl Render for EmissionView {
                 }
             }))
         });
-        let bar = TitleBar::new().bg(gpui::transparent_black()).border_0().child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .size_full()
-                .pr(px(8.))
-                .child(back)
-                .child(fwd)
-                .child(reload)
-                .child(div().flex_1().child(Input::new(&self.address)))
-                .child(new_tab)
-                .child(who)
-                .child(menu),
-        );
+        let bar = frontend_gpui::header::Header::new()
+            .start(back)
+            .start(fwd)
+            .start(reload)
+            .middle(Input::new(&self.address))
+            .end(new_tab)
+            .end(who)
+            .end(menu);
         let tabs = self.model.tabs.borrow().clone();
         let selected = self.model.selected.borrow().clone();
         let strip = (tabs.len() > 1).then(|| {
@@ -661,7 +670,7 @@ impl Render for EmissionView {
                         .relative()
                         .rounded(px(6.))
                         .px(px(28.))
-                        .text_size(px(13.))
+                        .text_size(cx.theme().font_size)
                         .text_color(if picked { ink } else { theme.muted_foreground })
                         .when(picked, |el| el.bg(ink.opacity(0.1)))
                         .hover(|el| el.bg(ink.opacity(0.07)))

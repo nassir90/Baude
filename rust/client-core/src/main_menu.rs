@@ -103,7 +103,6 @@ impl Action {
         match self {
             Action::Settings => Some("<Primary>comma"),
             Action::Feedback => Some("<Primary>period"),
-            Action::Maximise => Some("<Control><Shift>Return"),
             _ => None,
         }
     }

@@ -145,7 +145,9 @@ impl Shell {
             .py(px(24.))
             .gap(px(24.))
             .children(body);
-        kit::dialog("settings", 820., Some(640.), header, page.into_any_element(), look).into_any_element()
+        // (as tall as the window lets it, as libadwaita's dialog is over a window this size)
+        let height = f32::from(window.viewport_size().height) - 48.;
+        kit::dialog("settings", 820., Some(height.max(300.)), header, page.into_any_element(), look).into_any_element()
     }
 
     /// A switch row for a settings.json flag.
@@ -174,8 +176,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let picked = options.iter().find(|o| o.2).map(|o| o.0.clone()).unwrap_or_default();
-        let open = self.area.drop.as_deref() == Some(id);
-        let face = kit::drop_face(SharedString::from(format!("drop-{id}")), picked, None, look).on_click(cx.listener(move |this, _, _, cx| {
+        // (the closed face shows the picked one's prefix too: an accent's dot)
+        let face_prefix = (id == "accent").then(|| {
+            let i = options.iter().position(|o| o.2).unwrap_or(0);
+            let name = if i == 0 { None } else { prefs::ACCENTS.get(i - 1).copied() };
+            dot(accent_hsla(name).unwrap_or(self.theme_primary.unwrap_or(look.accent)))
+        });
+        let choice = options.len() > 1 && enabled;
+        let open = self.area.drop.as_deref() == Some(id) && choice;
+        let face = kit::drop_face_arrow(SharedString::from(format!("drop-{id}")), picked, face_prefix, choice, look).on_click(cx.listener(move |this, _, _, cx| {
             this.area.drop = if this.area.drop.as_deref() == Some(id) { None } else { Some(id.to_owned()) };
             cx.notify();
         }));

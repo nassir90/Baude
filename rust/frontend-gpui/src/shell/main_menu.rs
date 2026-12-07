@@ -105,9 +105,10 @@ impl Shell {
                             .rounded(px(6.))
                             .when(enabled, |r| r.cursor_pointer().hover(|s| s.bg(look.fg.opacity(0.08))))
                             .when(!enabled, |r| r.opacity(0.5))
+                            // (a check item's tick in the gutter at its start, as GTK's menus have it)
+                            .child(div().w(px(16.)).when_some(checked, |d, on| d.child(kit::icon("adwaita/object-select-symbolic.svg", 16.).text_color(look.fg).when(!on, |i| i.opacity(0.)))))
                             .child(div().flex_1().child(action.label()))
                             .children(accel.map(|a| kit::dim(a, look)))
-                            .when_some(checked, |r, on| r.child(kit::icon("adwaita/object-select-symbolic.svg", 16.).text_color(look.fg).when(!on, |i| i.opacity(0.))))
                             .when(enabled, |r| {
                                 r.on_click(cx.listener(move |this, _, window, cx| {
                                     this.menu = None;
@@ -186,7 +187,8 @@ impl Shell {
         let name = div()
             .id(SharedString::from(format!("{id}-name")))
             .flex_1()
-            .px(px(8.))
+            .pl(px(32.))
+            .pr(px(8.))
             .py(px(6.))
             .rounded(px(6.))
             .cursor_pointer()
@@ -286,7 +288,8 @@ impl Shell {
             .id("main-usage")
             .w(px(main_menu::min_width() as f32))
             .gap(px(6.))
-            .px(px(8.))
+            .pl(px(32.))
+            .pr(px(8.))
             .py(px(6.))
             .rounded(px(6.))
             .cursor_pointer()

@@ -818,7 +818,7 @@ impl Shell {
         let mut entries = column()
             .id("menu-entries")
             .gap_px()
-            .max_h(px(420.))
+            .max_h(px(if menu == Menu::Main { 1200. } else { 420. }))
             .overflow_y_scroll();
         match menu {
             Menu::Health => {

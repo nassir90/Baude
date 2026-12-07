@@ -171,6 +171,11 @@ pub fn switch(id: impl Into<ElementId>, on: bool, look: Look) -> Stateful<Div> {
 
 /// A drop-down's face: its value, an arrow (a ComboRow's suffix).
 pub fn drop_face(id: impl Into<ElementId>, value: impl Into<SharedString>, prefix: Option<AnyElement>, look: Look) -> Stateful<Div> {
+    drop_face_arrow(id, value, prefix, true, look)
+}
+
+/// A drop-down's face, its arrow only where there's a choice to make (one entry, or greyed: none, as libadwaita).
+pub fn drop_face_arrow(id: impl Into<ElementId>, value: impl Into<SharedString>, prefix: Option<AnyElement>, arrow: bool, look: Look) -> Stateful<Div> {
     row()
         .id(id)
         .gap(px(6.))
@@ -181,7 +186,7 @@ pub fn drop_face(id: impl Into<ElementId>, value: impl Into<SharedString>, prefi
         .hover(|s| s.bg(look.fg.opacity(0.06)))
         .children(prefix)
         .child(value.into())
-        .child(icon("adwaita/pan-down-symbolic.svg", 14.).text_color(look.fg))
+        .when(arrow, |r| r.child(icon("adwaita/pan-down-symbolic.svg", 14.).text_color(look.fg)))
 }
 
 /// A drop-down's list (open under its face): each option, the picked one ticked.
@@ -265,6 +270,7 @@ pub fn dialog(
         .w(px(width))
         .max_w_full()
         .when_some(height, |c, h| c.h(px(h)))
+        .when(height.is_none(), |c| c.max_h_full())
         .max_h_full()
         .rounded(px(DIALOG_RADIUS))
         .bg(look.dialog)

@@ -113,13 +113,35 @@ pub fn window(shell: &Rc<Shell>) {
             "signal-on" => set_signal(shell, Some(true), None, false),
             "signal-reader:off" => core::set_option("reader", false),
             "signal-reader:on" => core::set_option("reader", true),
+            "signal-lsp:on" => core::set_option("lsp", true),
             "signal-links:off" => set_signal(shell, None, Some(false), false),
             "signal-menu" => {
                 let btn = shell.signal_btn.clone();
                 glib::timeout_add_local_once(Duration::from_millis(400), move || btn.popup());
             }
             _ => {
-                if let Some(name) = ask.strip_prefix("signal-pop:") {
+                if let Some(name) = ask.strip_prefix("signal-hover:") {
+                    // (the pointer on a name's link: its Git row lit, its database looked for: again till it's found)
+                    with(|w| w.queued.remove(&format!("\u{1}{ask}")));
+                    if let Some(sig) = signal()
+                        && sig.with(|s| s.refs.get(name).is_some_and(|r| r.found()))
+                    {
+                        with(|w| w.hovered = None);
+                        hover(Some(links::href(name, "")));
+                    }
+                } else if let Some(name) = ask.strip_prefix("signal-git:") {
+                    // (a click on a commit's or branch's link, once it's found: the Git page at it)
+                    let found = signal().and_then(|sig| match page::click(&sig, name) {
+                        Click::Git { rev, sha, folder } => Some((rev, sha, folder)),
+                        _ => None,
+                    });
+                    match found {
+                        Some((rev, sha, folder)) => show_git(shell, rev, sha, folder),
+                        None => {
+                            with(|w| w.queued.remove(&format!("\u{1}{ask}")));
+                        }
+                    }
+                } else if let Some(name) = ask.strip_prefix("signal-pop:") {
                     // (open till the shot: a reply drawn again takes its popover with it, so it's opened again)
                     with(|w| w.queued.remove(&format!("\u{1}{ask}")));
                     if with(|w| w.popover.as_ref().is_none_or(|p| !p.is_visible())) {
@@ -649,10 +671,7 @@ fn hover(uri: Option<String>) {
         signal.prefetch_db();
     }
     let lit = decoded.and_then(|(surface, _)| page::hover(&signal, &surface));
-    match lit {
-        Some((rev, sha)) => shell.panel.pages.git.hover(rev.as_deref(), sha.as_deref()),
-        None => shell.panel.pages.git.hover(None, None),
-    }
+    shell.panel.pages.git.hover(lit);
 }
 
 /// A Signal link clicked (open_ref): true if it was one.
@@ -728,7 +747,7 @@ fn show_git(shell: &Rc<Shell>, rev: Option<String>, sha: Option<String>, folder:
         .panel
         .pages
         .git
-        .focus(rev.as_deref(), sha.as_deref(), folder.as_deref());
+        .focus(rev, sha, folder);
 }
 
 /// The Signal page at a name's card (show_ref).
@@ -1055,13 +1074,18 @@ fn running_rows(column: &gtk::Box, names: Vec<String>) {
                     .ellipsize(gtk::pango::EllipsizeMode::Middle)
                     .build(),
             );
-            holder.append(
-                &gtk::Button::builder()
-                    .child(&line)
-                    .tooltip_text(r.tip())
-                    .css_classes(["flat", "ref-loc"])
-                    .build(),
-            );
+            let b = gtk::Button::builder()
+                .child(&line)
+                .tooltip_text(r.tip())
+                .css_classes(["flat", "ref-loc"])
+                .build();
+            let shell = shell.clone();
+            b.connect_clicked(move |_| {
+                if let Some(shell) = &shell {
+                    super::views::open_kubernetes(shell, &r.context, Some(&r.namespace), Some(&r.kind), Some(&r.name));
+                }
+            });
+            holder.append(&b);
         }
         holder.set_visible(true);
     });

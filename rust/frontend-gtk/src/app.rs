@@ -631,6 +631,30 @@ impl Shell {
     }
 
     /// The open chat's listing, as its host last sent it.
+    /// The chat scrolled to the tool call id (the Git page's "Made by this chat: show the command"); false if it isn't
+    /// among what's drawn.
+    pub fn jump_to_tool(&self, id: &str) -> bool {
+        let at = self
+            .parts
+            .borrow()
+            .iter()
+            .position(|p| matches!(p, ChatBlock::Tool(t) if t.id == id));
+        let mut child = self.chat.transcript.first_child();
+        for _ in 0..at.unwrap_or(usize::MAX).min(100_000) {
+            child = child.and_then(|c| c.next_sibling());
+        }
+        let Some(card) = child.filter(|_| at.is_some()) else {
+            return false;
+        };
+        let Some(p) = card.compute_point(&self.chat.transcript, &gtk::graphene::Point::new(0., 0.))
+        else {
+            return false;
+        };
+        self.chat.stick.set(false);
+        self.chat.scroller.vadjustment().set_value(f64::from(p.y()));
+        true
+    }
+
     pub fn current_chat(&self) -> Option<Session> {
         let item = self.view.borrow().selected_chat.clone()?;
         self.network.read(|app| app.session(&item).cloned())

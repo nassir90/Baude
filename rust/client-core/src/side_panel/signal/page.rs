@@ -885,14 +885,17 @@ pub fn commit_now(signal: &Signal, surface: &str) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
-/// What hovering a link lights (hover_link): a commit's or branch's row on the Git page, as (rev, sha).
-pub fn hover(signal: &Signal, surface: &str) -> Option<(Option<String>, Option<String>)> {
+/// What hovering a link lights (hover_link): a resolved commit's or branch's row on the Git page.
+pub fn hover(signal: &Signal, surface: &str) -> Option<crate::side_panel::git::GitRef> {
+    use crate::side_panel::git::GitRef;
     let r = signal.with(|s| s.refs.get(surface).cloned())?;
     if r.status != "resolved" || !matches!(r.kind.as_str(), "commit" | "branch") {
         return None;
     }
+    let repo = (!r.str("repo").is_empty()).then(|| r.str("repo").to_owned());
     match git_of(&r) {
-        Click::Git { rev, sha, .. } => Some((rev, sha)),
+        Click::Git { rev: Some(name), .. } => Some(GitRef::Branch { name, repo }),
+        Click::Git { sha: Some(sha), .. } => Some(GitRef::Commit { sha, repo }),
         _ => None,
     }
 }

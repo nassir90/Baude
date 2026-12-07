@@ -169,6 +169,153 @@ def signal_reader_page(host):
     return {"session": sid, "scene": ["signal-reader:on", "signal-on", "panel:430", "signal-reader-open"]}
 
 
+# ---- a commit's link lighting its Git row (hover) and opening the Git page at it (click)
+
+def _signal_git_py(app, hover):
+    import scenes_chat
+    from refkinds import REF_SCHEME
+    win, _names, start = scenes_chat.signal_window(app, "ref-git-proj" + ("-h" if hover else "-c"))
+    win.panel.set_size_request(430, -1)
+    ref = win.signal.refs[start]
+    win.show_git_ref(ref)  # (the click's: the Git page at the commit)
+    if hover:
+        T.wait_for(lambda: win.panel.git_page.commits, "the log", 20)
+        win.hover_link(REF_SCHEME + start)
+    T.pump(0.5)
+    return win
+
+
+def signal_git_hover(host):
+    sid = signal_repo(host)
+    return {"session": sid, "scene": ["signal-reader:off", "signal-on", "panel:430", f"signal-git:{START}",
+                                      f"signal-hover:{START}"]}
+
+
+def signal_git_click(host):
+    sid = signal_repo(host)
+    return {"session": sid, "scene": ["signal-reader:off", "signal-on", "panel:430", f"signal-git:{START}"]}
+
+
+# ---- a running database's table named in a reply: linked (its database's logo), hovered, its popover
+
+DB_PROJ = os.path.join(T.TMP, "signal-db-proj")
+DB_REPLY = "The jobs land in `relay_gen_job`; its `preview` column holds the rendered image."
+_answer("SIGNAL DB REPLY", DB_REPLY)
+
+
+def _db_env():
+    """A local cluster with Postgres in a pod (tests/fake_kubectl.py's k3d-dev: relay, its relay_gen_job table), for
+    the host's databases and Signal's (set before the host starts: it reads them as it runs)."""
+    import kube_fixture as kf
+    if os.environ.get("KUBECONFIG", "").startswith(T.TMP):
+        return
+    os.environ.update(KUBECONFIG=kf.make_kubeconfig(os.path.join(T.TMP, "signal-kubeconfig")),
+                      BAUDE_KUBECTL=os.path.join(T.HERE, "fake_kubectl.py"), FAKE_KUBECTL_PG="1")
+
+
+_db_env()
+
+
+def signal_db_py(app):
+    os.makedirs(DB_PROJ, exist_ok=True)
+    win = app.window(opts(cwd=DB_PROJ))
+    win.signal_run.set_active(True)
+    getattr(win.toasts, "dismiss_all", lambda: None)()
+    win.render_assistant([{"type": "text", "text": DB_REPLY}])
+    T.wait_for(lambda: "relay_gen_job" in win.signal.refs and win.signal.refs["relay_gen_job"].status != "pending",
+               "looked up", 40)
+    win.show_panel(True, "refs")
+    win.panel.set_size_request(430, -1)
+    win.panel.signal_page.rebuild()
+    return win
+
+
+def signal_db(host):
+    os.makedirs(DB_PROJ, exist_ok=True)
+    sid = host.start("SIGNAL DB REPLY", cwd=DB_PROJ)
+    return {"session": sid, "scene": ["signal-reader:off", "signal-on", "panel:430", "signal-hover:relay_gen_job",
+                                      "signal-pop:relay_gen_job"]}
+
+
+# ---- a tool's card: its inputs (the Agent SDK's types, cached), its calls in this chat, the subagent types
+
+TOOL_PROJ = os.path.join(T.TMP, "signal-tool-proj")
+_answer("SIGNAL TOOL REPLY", "The Widget itself goes to the Agent tool with `widget-builder` as its subagent type, so "
+                             "it runs on Sonnet in its own context and only its summary comes back here.")
+
+
+def _tool_cache():
+    from baudelib import paths
+    os.makedirs(os.path.join(TOOL_PROJ, ".claude", "agents"), exist_ok=True)
+    with open(os.path.join(TOOL_PROJ, ".claude", "agents", "widget-builder.md"), "w") as f:
+        f.write("---\nname: widget-builder\ndescription: Builds a Widget from a spec\nmodel: sonnet\n---\n")
+    cache = paths.data_dir("baude", "tool-schemas", "2.1.300")
+    os.makedirs(cache, exist_ok=True)
+    for name, text in (("sdk-tools.d.ts", T.TOOL_SDK_SAMPLE), ("tools-reference.md", T.TOOL_DOCS_SAMPLE),
+                       ("sdk-version", "0.3.300")):
+        with open(os.path.join(cache, name), "w") as f:
+            f.write(text)
+
+
+def signal_tool_card(host):
+    _tool_cache()
+    sid = host.start("SUBAGENT", cwd=TOOL_PROJ)  # (an Agent call: its card's "Called")
+    host.send(sid, "SIGNAL TOOL REPLY")
+    return {"session": sid, "scene": ["signal-reader:off", "signal-on", "panel:430", "signal-card:Agent tool"]}
+
+
+# ---- a code name through a language server (tests/fake_lsp.py, as pyright): obj.attr's field, by obj's type
+
+LSP_PROJ = os.path.join(T.TMP, "signal-lsp-proj")
+_answer("SIGNAL LSP REPLY", "It reads `previous.job_id` before it claims the next one.")
+os.environ.setdefault("BAUDE_LSP_PYTHON", f"{__import__('sys').executable} {os.path.join(T.HERE, 'fake_lsp.py')} python")
+
+
+def _lsp_repo():
+    shutil.rmtree(LSP_PROJ, ignore_errors=True)
+    os.makedirs(LSP_PROJ)
+    for rel, text in {"models.py": "class Job:\n    job_id: str\n    status: str = \"queued\"\n",
+                      "runner.py": "from models import Job\n\nprevious: Job = Job()\nprint(previous.job_id)\n"}.items():
+        with open(os.path.join(LSP_PROJ, rel), "w") as f:
+            f.write(text)
+    import subprocess
+    subprocess.run(["git", "-C", LSP_PROJ, "init", "-q"], check=True)
+
+
+def signal_lsp_py(app):
+    import baude
+    _lsp_repo()
+    baude.save_settings(signal_lsp=True)
+    win = app.window(opts(cwd=LSP_PROJ))
+    win.connect("destroy", lambda *_: baude.save_settings(signal_lsp=None))
+    win.signal_run.set_active(True)
+    getattr(win.toasts, "dismiss_all", lambda: None)()
+    win.render_assistant([{"type": "text", "text": "It reads `previous.job_id` before it claims the next one."}])
+    T.wait_for(lambda: "previous.job_id" in win.signal.refs and win.signal.refs["previous.job_id"].status != "pending",
+               "looked up", 40)
+    win.show_ref("previous.job_id")
+    win.panel.set_size_request(430, -1)
+    return win
+
+
+def signal_lsp(host):
+    _lsp_repo()
+    sid = host.start("SIGNAL LSP REPLY", cwd=LSP_PROJ)
+    return {"session": sid, "scene": ["signal-reader:off", "signal-lsp:on", "signal-on", "panel:430",
+                                      "signal-card:previous.job_id"]}
+
+
+# ---- the reader given the chat as the Python's part has it: your message, Claude's calls and results, its reply
+
+def signal_reader_input(host):
+    """A chat with your messages, a call and its result (the fake claude's Agent call), and replies: the reader reads
+    it all. The fake claude's log (FAKE_CLAUDE_LOG) says what the reader's part had: READER part 1 tools=True
+    you=True."""
+    sid = signal_repo(host)
+    host.send(sid, "SUBAGENT")
+    return {"session": sid, "scene": ["signal-reader:on", "signal-on", "panel:430", "signal-reader-open"]}
+
+
 def signal_off_py(app):
     win = app.window(opts(cwd=T.TMP))
     win.show_panel(True, "refs")
@@ -232,6 +379,14 @@ SCENES = [
     # (the reader's: the Python scene's window has no transcript for its reader to read, so its page shows none)
     Scene("signal-reader", "refs", signal_reader, python="37-signal", size=(1250 + SIDEBAR, H), settle=6),
     Scene("signal-reader-page", "refs", signal_reader_page, python="37-signal", size=(1250 + SIDEBAR, H), settle=6),
+    Scene("signal-git-click", "git", signal_git_click, py_build=lambda app: _signal_git_py(app, False),
+          size=(1250 + SIDEBAR, H), settle=4),
+    Scene("signal-git-hover", "git", signal_git_hover, py_build=lambda app: _signal_git_py(app, True),
+          size=(1250 + SIDEBAR, H), settle=4),
+    Scene("signal-db", "refs", signal_db, py_build=signal_db_py, size=(1250 + SIDEBAR, H), settle=5),
+    Scene("signal-tool-card", "refs", signal_tool_card, python="38d-tool-card", size=(1250 + SIDEBAR, H), settle=4),
+    Scene("signal-lsp", "refs", signal_lsp, py_build=signal_lsp_py, size=(1250 + SIDEBAR, H), settle=5),
+    Scene("signal-reader-input", "refs", signal_reader_input, python="37-signal", size=(1250 + SIDEBAR, H), settle=6),
     Scene("signal-off", "refs", signal_off, py_build=signal_off_py),
     Scene("signal-menu", "refs", signal_menu, py_build=signal_menu_py),
     Scene("signal-link-kinds", "refs", signal_link_kinds, python="37b-signal-link-kinds", settle=3),

@@ -183,6 +183,10 @@ pub fn window(shell: &mut Shell, cx: &mut Context<Shell>) {
                 core::set_option("reader", true);
                 true
             }
+            "signal-lsp:on" => {
+                core::set_option("lsp", true);
+                true
+            }
             "signal-links:off" => {
                 set_signal(shell, None, Some(false), false, cx);
                 true
@@ -199,6 +203,30 @@ pub fn window(shell: &mut Shell, cx: &mut Context<Shell>) {
                         current().unwrap().mark_stale(name);
                     }
                     found
+                } else if let Some(name) = ask.strip_prefix("signal-hover:") {
+                    // (the pointer on a name's link: its Git row lit, its database looked for)
+                    if let Some(sig) = current()
+                        && sig.with(|st| st.refs.get(name).is_some_and(|r| r.found()))
+                    {
+                        if page::db_target(&sig, name, None).is_some() {
+                            sig.prefetch_db();
+                        }
+                        let lit = page::hover(&sig, name);
+                        super::git::hover(shell, lit, cx);
+                    }
+                    false
+                } else if let Some(name) = ask.strip_prefix("signal-git:") {
+                    let found = current().and_then(|sig| match page::click(&sig, name) {
+                        Click::Git { rev, sha, folder } => Some((rev, sha, folder)),
+                        _ => None,
+                    });
+                    match found {
+                        Some((rev, sha, folder)) => {
+                            show_git(shell, rev, sha, folder, cx);
+                            true
+                        }
+                        None => false,
+                    }
                 } else if let Some(name) = ask.strip_prefix("signal-card:") {
                     let found = current().is_some_and(|s| {
                         s.with(|st| st.refs.get(name).is_some_and(|r| r.status != "pending"))
@@ -844,10 +872,7 @@ fn paragraph(
                     sig.prefetch_db();
                 }
                 let lit = uri.and_then(|s| current().and_then(|sig| page::hover(&sig, &s)));
-                let _ = weak.update(cx, |this, _| match lit {
-                    Some((rev, sha)) => super::git::hover(this, rev.as_deref(), sha.as_deref()),
-                    None => super::git::hover(this, None, None),
-                });
+                let _ = weak.update(cx, |this, cx| super::git::hover(this, lit, cx));
             }
         })
         .tooltip(move |ix, window, cx| {
@@ -983,7 +1008,7 @@ fn show_git(
     cx: &mut Context<Shell>,
 ) {
     shell.show_page(Page::Git, cx);
-    super::git::focus(shell, rev.as_deref(), sha.as_deref(), folder.as_deref());
+    super::git::focus(shell, rev, sha, folder, cx);
 }
 
 /// The Signal page at a name's card (show_ref).

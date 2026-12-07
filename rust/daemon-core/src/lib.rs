@@ -24,7 +24,7 @@ mod drafts;
 mod edits;
 mod emission;
 mod fileuri;
-mod fixes;
+pub mod fixes;
 mod forms;
 mod gitread;
 mod health;

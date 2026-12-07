@@ -109,6 +109,18 @@ shot() {  # scene theme mode [args for both apps]
 }
 
 package=
+if [ -n "${SHOT:-}" ]; then
+    # (one scene, light, for a fix round's before and after: chat, empty, long, or what --open takes; "{login}" the
+    # seeded chat's id)
+    case "$SHOT" in
+        chat) shot chat default light --session "$(id login)" --panel ;;
+        empty) shot empty default light ;;
+        long) shot long default light --session "$(id long)" ;;
+        *) target=${SHOT//\{login\}/$(id login)}
+           shot "$(echo "$SHOT" | tr -c 'A-Za-z0-9_.\n-' '-' | cut -c1-40)" default light --session "$(id login)" --open "$target" ;;
+    esac
+    exit 0
+fi
 if [ "${SCENES:-}" = settings ]; then
     # (a fixture subscription beside the CLI default: a token account, which says its usage comes after a message)
     "$seed" --account "$BAUDE_RUNTIME_DIR/host.sock" || echo "no fixture account"

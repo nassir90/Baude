@@ -62,6 +62,22 @@ async fn run() -> io::Result<()> {
             println!("{}", daemon_core::install::install(&rest)?);
             return Ok(());
         }
+        Some("fix") => {
+            // (one round of a feedback's fix: Feedback's Fix, started by the host as a process of its own)
+            let rest: Vec<String> = args.skip(1).collect();
+            let reply = rest
+                .iter()
+                .find_map(|a| a.strip_prefix("--reply="))
+                .map(str::to_owned);
+            let Some(key) = rest.iter().find(|a| !a.starts_with("--")) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "usage: baude-daemon fix KEY [--reply=TEXT]",
+                ));
+            };
+            let checkout = env::current_dir()?;
+            std::process::exit(daemon_core::fixes::round(&checkout, key, reply.as_deref()));
+        }
         Some("oneshot") => {
             // (one chat, started or carried on, its claude's lines streamed: the baude-oneshot command)
             let rest: Vec<String> = args.skip(1).collect();

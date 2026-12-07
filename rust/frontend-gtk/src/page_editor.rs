@@ -236,7 +236,11 @@ impl PageEditor {
         t.set_background(Some("rgba(79,138,124,0.14)"));
         add(t);
         let t = tag("drawn");
-        t.set_foreground_rgba(Some(&gdk::RGBA::new(0., 0., 0., 0.)));
+        // (unseen, not gone: GTK drops a foreground with no alpha at all, recordui.UNSEEN)
+        t.set_foreground(Some("rgba(0,0,0,0.002)"));
+        add(t);
+        let t = tag("spaced");
+        t.set_letter_spacing(12 * pango::SCALE);
         add(t);
         let t = tag("number");
         t.set_weight(700);
@@ -257,7 +261,9 @@ impl PageEditor {
         for level in 0..=8 {
             let t = tag(&format!("item{level}"));
             let base = MARGIN + LIST_PAD + INDENT * level;
+            // (its marker at the margin, its text MARKER_COL + 6 in, a long one wrapping under its text)
             t.set_left_margin(base + MARKER_COL + 6);
+            t.set_indent(-(MARKER_COL + 6));
             add(t);
             let t = tag(&format!("inum{level}"));
             t.set_left_margin(base);
@@ -558,11 +564,12 @@ impl PageEditor {
                 }
                 LineKind::Item { level, bullet } if bullet => {
                     whole(&format!("item{level}"));
-                    // (its marker and the space after it unseen; the bullet drawn just before its text)
-                    let lead = line.trim_start();
-                    let past = lead.get(1..).unwrap_or("");
-                    let at = line.len() - past.trim_start().len();
+                    // (its spaces before it unseen; its marker kept, unseen, the bullet drawn over it; the space after
+                    // it spaced out to the text's column)
+                    let at = line.len() - line.trim_start().len();
                     tag_chars("hidden", line, 0, at, line_start);
+                    tag_chars("drawn", line, at, at + 1, line_start);
+                    tag_chars("spaced", line, at + 1, (at + 2).min(line.len()), line_start);
                     marks.push((
                         line_start + line[..at].chars().count() as i32,
                         if level % 2 == 1 { "hollow" } else { "bullet" },
@@ -577,6 +584,10 @@ impl PageEditor {
                 _ => {}
             }
             for (range, kind) in &look.spans {
+                // (a bulleted item's own marker and spaces: done above)
+                if *kind == Look::Hidden && matches!(look.kind, LineKind::Item { bullet: true, .. }) {
+                    continue;
+                }
                 let name = match kind {
                     Look::Markup if matches!(look.kind, LineKind::Rule) && !here => "drawn",
                     Look::Markup if here => "mark",

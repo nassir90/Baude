@@ -749,11 +749,22 @@ impl Render for EmissionView {
         let told = self.told.clone().map(|(title, _path)| {
             div().px(px(12.)).py(px(6.)).bg(theme.accent).text_color(theme.accent_foreground).child(SharedString::from(title))
         });
+        let address = self.address.clone();
         div()
             .size_full()
             .relative()
             .flex()
             .flex_col()
+            // (Ctrl+L, ⌘L on a Mac: the address focused, all of it picked, as every Emission bar has it)
+            .capture_key_down(move |ev: &gpui::KeyDownEvent, window, cx| {
+                let m = ev.keystroke.modifiers;
+                let mine = if cfg!(target_os = "macos") { m.platform && !m.control } else { m.control && !m.platform };
+                if mine && !m.alt && !m.shift && ev.keystroke.key == "l" {
+                    address.update(cx, |a, cx| a.focus(window, cx));
+                    window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+                    cx.stop_propagation();
+                }
+            })
             .when(self.frame.is_none(), |el| el.bg(theme.background))
             .text_color(ink)
             .children(self.frame.clone().map(|f| {

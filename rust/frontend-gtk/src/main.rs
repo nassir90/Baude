@@ -19,7 +19,26 @@ mod widgets;
 
 #[cfg(feature = "gtk")]
 fn main() -> std::process::ExitCode {
+    use_packaged_gtk_data();
     app::run()
+}
+
+/// A macOS package carries GTK's data (GSettings schemas, icon themes) in Contents/Resources/share, which GTK doesn't
+/// look in by itself (rust/packaging/macos-gtk-runtime.sh). On Windows GTK finds the package's ..\share already.
+#[cfg(feature = "gtk")]
+fn use_packaged_gtk_data() {
+    let Some(share) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("../Resources/share")))
+        .filter(|share| share.join("glib-2.0/schemas/gschemas.compiled").is_file())
+    else {
+        return;
+    };
+    // SAFETY: the first thing main does, before any other thread starts.
+    unsafe {
+        std::env::set_var("GSETTINGS_SCHEMA_DIR", share.join("glib-2.0/schemas"));
+        std::env::set_var("XDG_DATA_DIRS", share);
+    }
 }
 
 #[cfg(not(feature = "gtk"))]

@@ -53,6 +53,7 @@ mod modelfiles;
 mod models;
 mod multiplex;
 mod notes;
+pub mod oneshot;
 mod ownwatch;
 mod phones;
 mod procs;

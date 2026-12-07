@@ -1,0 +1,175 @@
+[
+ {
+  "name": "list_notebooks",
+  "description": "Record's notebooks on a host: each one's name and how many pages it has.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "host": {
+     "type": "string",
+     "description": "The host it's on, by its id or name (hosts); this one if none"
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "list_pages",
+  "description": "A notebook's pages, Home first: each one's name (a page under another is Parent:Child) and how many characters it has.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "host": {
+     "type": "string",
+     "description": "The host it's on, by its id or name (hosts); this one if none"
+    },
+    "notebook": {
+     "type": "string",
+     "description": "A notebook's name (list_notebooks)"
+    }
+   },
+   "required": [
+    "notebook"
+   ]
+  }
+ },
+ {
+  "name": "read_page",
+  "description": "A page's text, in Markdown ([[Page]] links to another page), and the edits waiting on it.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "host": {
+     "type": "string",
+     "description": "The host it's on, by its id or name (hosts); this one if none"
+    },
+    "notebook": {
+     "type": "string",
+     "description": "A notebook's name (list_notebooks)"
+    },
+    "page": {
+     "type": "string",
+     "description": "Its name (list_pages)"
+    }
+   },
+   "required": [
+    "notebook",
+    "page"
+   ]
+  }
+ },
+ {
+  "name": "propose_edit",
+  "description": "Propose a change to a page: old_text (copied exactly from the page, there once) replaced with new_text; an empty old_text adds new_text at the page's end. It waits on the notebook's host for the user, who accepts or rejects it in Record: nothing's written until they accept. A change to text one of the edits waiting puts in or replaces revises that edit (it's yours then).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "host": {
+     "type": "string",
+     "description": "The host it's on, by its id or name (hosts); this one if none"
+    },
+    "notebook": {
+     "type": "string",
+     "description": "A notebook's name (list_notebooks)"
+    },
+    "page": {
+     "type": "string"
+    },
+    "old_text": {
+     "type": "string"
+    },
+    "new_text": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "notebook",
+    "page",
+    "new_text"
+   ]
+  }
+ },
+ {
+  "name": "list_edits",
+  "description": "The edits waiting for the user on a notebook's pages, each as its page has its passage now and with who proposed it (by: yours, Meta's, another agent's); with all, those accepted, rejected or withdrawn too.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "host": {
+     "type": "string",
+     "description": "The host it's on, by its id or name (hosts); this one if none"
+    },
+    "notebook": {
+     "type": "string",
+     "description": "A notebook's name (list_notebooks)"
+    },
+    "page": {
+     "type": "string"
+    },
+    "all": {
+     "type": "boolean",
+     "description": "Decided ones too"
+    }
+   },
+   "required": [
+    "notebook"
+   ]
+  }
+ },
+ {
+  "name": "revise_edit",
+  "description": "Change an edit that's waiting: its new_text, and the passage it replaces if old_text is given. It stays one edit, yours now.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "host": {
+     "type": "string",
+     "description": "The host it's on, by its id or name (hosts); this one if none"
+    },
+    "notebook": {
+     "type": "string",
+     "description": "A notebook's name (list_notebooks)"
+    },
+    "id": {
+     "type": "string",
+     "description": "The edit's (list_edits)"
+    },
+    "new_text": {
+     "type": "string"
+    },
+    "old_text": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "notebook",
+    "id",
+    "new_text"
+   ]
+  }
+ },
+ {
+  "name": "withdraw_edit",
+  "description": "Take back an edit that's waiting.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "host": {
+     "type": "string",
+     "description": "The host it's on, by its id or name (hosts); this one if none"
+    },
+    "notebook": {
+     "type": "string",
+     "description": "A notebook's name (list_notebooks)"
+    },
+    "id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "notebook",
+    "id"
+   ]
+  }
+ }
+]

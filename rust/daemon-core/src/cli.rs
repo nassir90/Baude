@@ -157,14 +157,14 @@ fn invalid(text: impl Into<String>) -> Error {
 }
 
 /// A host process's connection: this machine's, another's over ssh, or a member's through this machine's.
-struct Line {
+pub(crate) struct Line {
     read: tokio::io::Lines<BufReader<Box<dyn tokio::io::AsyncRead + Unpin + Send>>>,
     write: Box<dyn tokio::io::AsyncWrite + Unpin + Send>,
     _transport_ssh: Option<Transport>,
 }
 
 impl Line {
-    async fn open(host: Option<&str>, member: Option<&str>) -> Result<Self> {
+    pub(crate) async fn open(host: Option<&str>, member: Option<&str>) -> Result<Self> {
         let place = match host {
             Some(dest) if valid_dest(dest) => json!({"via": "ssh", "dest": dest}),
             Some(dest) => return Err(invalid(format!("not somewhere ssh can go: {dest}"))),
@@ -195,6 +195,19 @@ impl Line {
             line.answer::<Value>(0, "relayed").await?;
         }
         Ok(line)
+    }
+
+    /// The next line from the host, or None once it's closed.
+    pub(crate) async fn next(&mut self) -> Result<Option<String>> {
+        self.read.next_line().await
+    }
+
+    /// A message as given, a line of its own.
+    pub(crate) async fn put(&mut self, msg: &impl Serialize) -> Result<()> {
+        let mut bytes = serde_json::to_vec(msg)?;
+        bytes.push(b'\n');
+        self.write.write_all(&bytes).await?;
+        self.write.flush().await
     }
 
     async fn send(&mut self, op: &str, req: u64, fields: Value) -> Result<()> {

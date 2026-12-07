@@ -62,6 +62,11 @@ async fn run() -> io::Result<()> {
             println!("{}", daemon_core::install::install(&rest)?);
             return Ok(());
         }
+        Some("oneshot") => {
+            // (one chat, started or carried on, its claude's lines streamed: the baude-oneshot command)
+            let rest: Vec<String> = args.skip(1).collect();
+            std::process::exit(daemon_core::oneshot::run(&rest).await);
+        }
         Some(command) if daemon_core::cli::COMMANDS.contains(&command) => {
             // (a host's chats and the mesh, from a terminal: daemon_core::cli)
             let command = command.to_owned();

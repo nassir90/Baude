@@ -369,7 +369,11 @@ impl BotPointer {
                 return;
             }
             let step = self.steps.remove(0);
-            let quick = if self.steps.len() > t.behind { 0.35 } else { 1.0 };
+            let quick = if self.steps.len() > t.behind {
+                0.35
+            } else {
+                1.0
+            };
             match step {
                 Step::Glide(to, share) => {
                     let Some(from) = self.at else {
@@ -507,7 +511,10 @@ mod tests {
     #[test]
     fn plays_a_click_and_fades() {
         let mut p = BotPointer::default();
-        p.play_at(&json!({"seq": 1, "kind": "click", "x": 10, "y": 20, "count": 2}), 0.);
+        p.play_at(
+            &json!({"seq": 1, "kind": "click", "x": 10, "y": 20, "count": 2}),
+            0.,
+        );
         let first = p.look_at(0.);
         assert_eq!(first.at, Some((10., 20.)));
         let later = p.look_at(0.2);

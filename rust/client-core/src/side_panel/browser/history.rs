@@ -66,8 +66,11 @@ pub fn rank(mut rows: Vec<(String, String, i64, f64)>, typed: &str, now: f64) ->
         url.to_lowercase().contains(&typed) || title.to_lowercase().contains(&typed)
     });
     rows.sort_by(|a, b| {
-        let key = |r: &(String, String, i64, f64)| (!site_begins(&r.0, &typed), -frecency(r.2, r.3, now));
-        key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal)
+        let key =
+            |r: &(String, String, i64, f64)| (!site_begins(&r.0, &typed), -frecency(r.2, r.3, now));
+        key(a)
+            .partial_cmp(&key(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
     });
     rows.into_iter()
         .take(SHOWN)
@@ -78,7 +81,8 @@ pub fn rank(mut rows: Vec<(String, String, i64, f64)>, typed: &str, now: f64) ->
 /// What profile pid's history offers for typed (nothing where it has none, or it can't be read now).
 pub fn suggest(pid: &str, typed: &str) -> Vec<Offer> {
     let typed = typed.trim().to_lowercase();
-    let Some(path) = data_home().map(|home| home.join("profiles").join(format!("{pid}.history.sqlite")))
+    let Some(path) =
+        data_home().map(|home| home.join("profiles").join(format!("{pid}.history.sqlite")))
     else {
         return Vec::new();
     };
@@ -129,8 +133,18 @@ pub fn domain(url: &str) -> String {
         return url.to_owned();
     };
     let host = bare.split(['/', '?', '#']).next().unwrap_or("");
-    let host = host.rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("");
-    if host.is_empty() { url.to_owned() } else { host.to_lowercase() }
+    let host = host
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    if host.is_empty() {
+        url.to_owned()
+    } else {
+        host.to_lowercase()
+    }
 }
 
 #[cfg(test)]
@@ -141,10 +155,25 @@ mod tests {
     fn site_matches_first_then_frecency() {
         let now = 100. * 86400.;
         let rows = vec![
-            ("https://docs.github.com/en/actions".into(), "GitHub Actions".into(), 2, now - 10. * 86400.),
+            (
+                "https://docs.github.com/en/actions".into(),
+                "GitHub Actions".into(),
+                2,
+                now - 10. * 86400.,
+            ),
             ("https://github.com/".into(), "GitHub".into(), 12, now),
-            ("https://github.com/nassir90/Baude/pulls".into(), "Pull requests".into(), 6, now - 86400.),
-            ("https://news.example.com/".into(), "Show HN: a gitless wiki".into(), 1, now - 40. * 86400.),
+            (
+                "https://github.com/nassir90/Baude/pulls".into(),
+                "Pull requests".into(),
+                6,
+                now - 86400.,
+            ),
+            (
+                "https://news.example.com/".into(),
+                "Show HN: a gitless wiki".into(),
+                1,
+                now - 40. * 86400.,
+            ),
             ("https://example.com/".into(), "Nothing".into(), 50, now),
         ];
         let got: Vec<String> = rank(rows, "git", now).into_iter().map(|o| o.url).collect();

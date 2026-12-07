@@ -243,7 +243,11 @@ impl Inner {
                 .margin_top(4)
                 .margin_bottom(4)
                 .build();
-            for w in [back.upcast_ref::<gtk::Widget>(), fwd.upcast_ref(), reload.upcast_ref()] {
+            for w in [
+                back.upcast_ref::<gtk::Widget>(),
+                fwd.upcast_ref(),
+                reload.upcast_ref(),
+            ] {
                 bar.append(w);
             }
             bar.append(&address);
@@ -399,9 +403,8 @@ impl Inner {
                 if !inner.drop.is_visible() {
                     return glib::Propagation::Proceed;
                 }
-                let rows: Vec<gtk::ListBoxRow> = (0..)
-                    .map_while(|i| inner.offers.row_at_index(i))
-                    .collect();
+                let rows: Vec<gtk::ListBoxRow> =
+                    (0..).map_while(|i| inner.offers.row_at_index(i)).collect();
                 let at = inner
                     .offers
                     .selected_row()
@@ -472,7 +475,9 @@ impl Inner {
             if inner.syncing.get() {
                 return;
             }
-            let Some(page) = view.selected_page() else { return };
+            let Some(page) = view.selected_page() else {
+                return;
+            };
             let id = inner.tab_of(&page);
             if let Some(id) = id {
                 inner.with(|p| p.select_tab(&id));
@@ -589,13 +594,21 @@ impl Inner {
             } else {
                 mods.ctrl && !mods.cmd
             };
-            if took && primary && !mods.shift && !mods.alt && ch.map(|c| c.to_ascii_lowercase()) == Some('v') {
+            if took
+                && primary
+                && !mods.shift
+                && !mods.alt
+                && ch.map(|c| c.to_ascii_lowercase()) == Some('v')
+            {
                 let weak = Rc::downgrade(&inner);
-                inner.picture.clipboard().read_text_async(None::<&gtk::gio::Cancellable>, move |text| {
-                    if let (Some(inner), Ok(Some(text))) = (weak.upgrade(), text) {
-                        inner.with(|p| p.paste(&text));
-                    }
-                });
+                inner.picture.clipboard().read_text_async(
+                    None::<&gtk::gio::Cancellable>,
+                    move |text| {
+                        if let (Some(inner), Ok(Some(text))) = (weak.upgrade(), text) {
+                            inner.with(|p| p.paste(&text));
+                        }
+                    },
+                );
             }
             if took {
                 glib::Propagation::Stop
@@ -622,7 +635,11 @@ impl Inner {
                 .margin_bottom(2)
                 .build();
             let title = gtk::Label::builder()
-                .label(if item.title.is_empty() { &item.url } else { &item.title })
+                .label(if item.title.is_empty() {
+                    &item.url
+                } else {
+                    &item.title
+                })
                 .xalign(0.)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .build();
@@ -651,7 +668,8 @@ impl Inner {
         if got.is_empty() {
             self.drop.popdown();
         } else {
-            self.drop.set_size_request(self.address.width().max(300), -1);
+            self.drop
+                .set_size_request(self.address.width().max(300), -1);
             self.drop.popup();
         }
     }
@@ -680,7 +698,9 @@ impl Inner {
     /// The page drawn again from its Pane.
     fn draw(self: &Rc<Self>) {
         let pane_ref = self.pane.borrow();
-        let Some(pane) = pane_ref.as_ref() else { return };
+        let Some(pane) = pane_ref.as_ref() else {
+            return;
+        };
         self.setting.set(true);
         let has = pane.whose.is_some();
         let out = pane.is_out();
@@ -766,7 +786,10 @@ impl Inner {
         }
         // (a new frame drawn; the next asked for once it's on screen)
         match &pane.frame {
-            Some(frame) if self.shown_seq.get() != Some(frame.seq) || self.picture.paintable().is_none() => {
+            Some(frame)
+                if self.shown_seq.get() != Some(frame.seq)
+                    || self.picture.paintable().is_none() =>
+            {
                 if let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from(&frame.jpeg[..])) {
                     self.picture.set_paintable(Some(&texture));
                 }
@@ -822,8 +845,12 @@ impl Inner {
         for (i, t) in tabs.iter().enumerate() {
             let page = self.mirrored.borrow().get(&t.id).cloned();
             let page = page.unwrap_or_else(|| {
-                let page = self.mirror.append(&gtk::Box::new(gtk::Orientation::Vertical, 0));
-                self.mirrored.borrow_mut().insert(t.id.clone(), page.clone());
+                let page = self
+                    .mirror
+                    .append(&gtk::Box::new(gtk::Orientation::Vertical, 0));
+                self.mirrored
+                    .borrow_mut()
+                    .insert(t.id.clone(), page.clone());
                 page
             });
             page.set_title(&t.title);
@@ -925,7 +952,9 @@ impl Inner {
     /// Drawn each frame while the Bot's pointer or glow moves.
     fn kick(self: &Rc<Self>) {
         self.presence.queue_draw();
-        let busy = self.with(|p| p.pointer.busy() && p.presence_wanted()).unwrap_or(false);
+        let busy = self
+            .with(|p| p.pointer.busy() && p.presence_wanted())
+            .unwrap_or(false);
         if !busy || self.ticking.borrow().is_some() || !self.presence.is_mapped() {
             return;
         }
@@ -954,7 +983,9 @@ impl Inner {
             f64::from(accent.blue()),
         );
         let mut pane_ref = self.pane.borrow_mut();
-        let Some(pane) = pane_ref.as_mut() else { return };
+        let Some(pane) = pane_ref.as_mut() else {
+            return;
+        };
         if !pane.presence_wanted() {
             return;
         }
@@ -973,12 +1004,19 @@ impl Inner {
         let k = area.scale_factor().max(1);
         let kf = f64::from(k);
         let (cx, cy) = ((x * kf).round() / kf, (y * kf).round() / kf);
-        let (cw, ch) = (((x + w) * kf).round() / kf - cx, ((y + h) * kf).round() / kf - cy);
+        let (cw, ch) = (
+            ((x + w) * kf).round() / kf - cx,
+            ((y + h) * kf).round() / kf - cy,
+        );
         cr.save().ok();
         cr.rectangle(cx, cy, cw, ch);
         cr.clip();
         if look.glow > 0. {
-            let key = ((cw * kf).round() as i32, (ch * kf).round() as i32, rgb_key(rgb));
+            let key = (
+                (cw * kf).round() as i32,
+                (ch * kf).round() as i32,
+                rgb_key(rgb),
+            );
             if key.0 > 0 && key.1 > 0 {
                 let mut cache = self.glow.borrow_mut();
                 if cache.as_ref().map(|(k, _)| *k) != Some(key) {

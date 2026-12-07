@@ -179,8 +179,10 @@ pub fn release_call(
     let at = press.path[0];
     let (x, y) = to_page(at)?;
     let n = clicks.press(at, now);
-    Some(json!({"op": "click", "tab": tab, "x": x, "y": y, "css": true, "press": n,
-                "button": press.button.name(), "modifiers": press.mods.names()}))
+    Some(
+        json!({"op": "click", "tab": tab, "x": x, "y": y, "css": true, "press": n,
+                "button": press.button.name(), "modifiers": press.mods.names()}),
+    )
 }
 
 /// What a key press on the page is (BrowserPane.keyed).
@@ -327,23 +329,32 @@ mod tests {
     #[test]
     fn keys() {
         let none = Mods::default();
-        let ctrl = Mods {
-            ctrl: true,
-            ..none
-        };
+        let ctrl = Mods { ctrl: true, ..none };
         assert_eq!(key("a", Some('a'), none, false), Key::Text("a".into()));
-        assert_eq!(key("space", Some(' '), none, false), Key::Press("Space".into()));
+        assert_eq!(
+            key("space", Some(' '), none, false),
+            Key::Press("Space".into())
+        );
         assert_eq!(key("space", Some(' '), none, true), Key::Text(" ".into()));
-        assert_eq!(key("Return", Some('\r'), none, false), Key::Press("Enter".into()));
+        assert_eq!(
+            key("Return", Some('\r'), none, false),
+            Key::Press("Enter".into())
+        );
         if !primary_is_cmd() {
             assert_eq!(key("c", Some('c'), ctrl, false), Key::Clipboard('c'));
-            let shifted = Mods { shift: true, ..ctrl };
+            let shifted = Mods {
+                shift: true,
+                ..ctrl
+            };
             assert_eq!(
                 key("C", Some('C'), shifted, false),
                 Key::Press("ctrl+c".into())
             );
         }
-        assert_eq!(key("a", Some('a'), ctrl, false), Key::Press("ctrl+a".into()));
+        assert_eq!(
+            key("a", Some('a'), ctrl, false),
+            Key::Press("ctrl+a".into())
+        );
         assert_eq!(key("F13", None, none, false), Key::Pass);
     }
 

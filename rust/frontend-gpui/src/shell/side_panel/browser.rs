@@ -21,8 +21,9 @@ use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Corners, Entity, FocusHandle,
     Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Render,
-    RenderImage, ScrollDelta, ScrollWheelEvent, StatefulInteractiveElement, Styled, StyledImage, Window,
-    WindowBounds, WindowOptions, canvas, div, img, point, prelude::FluentBuilder, px, size, svg,
+    RenderImage, ScrollDelta, ScrollWheelEvent, StatefulInteractiveElement, Styled, StyledImage,
+    Window, WindowBounds, WindowOptions, canvas, div, img, point, prelude::FluentBuilder, px, size,
+    svg,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, Root, Selectable, Sizable,
@@ -54,7 +55,9 @@ pub fn render(
         .side
         .browser
         .pane
-        .get_or_insert_with(|| cx.new(|cx| BrowserPane::new(network, handle, false, metrics, window, cx)))
+        .get_or_insert_with(|| {
+            cx.new(|cx| BrowserPane::new(network, handle, false, metrics, window, cx))
+        })
         .clone();
     let chat = shell.view.selected_chat.clone();
     let scene = shell.side.scene.clone();
@@ -144,40 +147,43 @@ impl BrowserPane {
             }
         })
         .detach();
-        let address = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(say("browser.address", &[]))
-        });
-        cx.subscribe_in(&address, window, |this, input, event, window, cx| match event {
-            InputEvent::PressEnter { .. } => {
-                let mut text = input.read(cx).value().to_string();
-                if let Some(at) = this.offer_at.filter(|_| !this.offers.is_empty())
-                    && let Some(offer) = this.offers.get(at)
-                {
-                    text = offer.url.clone();
-                }
-                this.offers.clear();
-                this.offer_at = None;
-                this.pane.submit_address(&text);
-                window.focus(&this.focus);
-                cx.notify();
-            }
-            InputEvent::Change => {
-                if this.window_mode && this.address_focused {
-                    let typed = input.read(cx).value().to_string();
-                    if typed != this.address_shown {
-                        this.offers = this.pane.suggest(&typed);
-                        this.offer_at = None;
+        let address =
+            cx.new(|cx| InputState::new(window, cx).placeholder(say("browser.address", &[])));
+        cx.subscribe_in(
+            &address,
+            window,
+            |this, input, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    let mut text = input.read(cx).value().to_string();
+                    if let Some(at) = this.offer_at.filter(|_| !this.offers.is_empty())
+                        && let Some(offer) = this.offers.get(at)
+                    {
+                        text = offer.url.clone();
                     }
+                    this.offers.clear();
+                    this.offer_at = None;
+                    this.pane.submit_address(&text);
+                    window.focus(&this.focus);
+                    cx.notify();
                 }
-                cx.notify();
-            }
-            InputEvent::Focus => this.address_focused = true,
-            InputEvent::Blur => {
-                this.address_focused = false;
-                this.offers.clear();
-                cx.notify();
-            }
-        })
+                InputEvent::Change => {
+                    if this.window_mode && this.address_focused {
+                        let typed = input.read(cx).value().to_string();
+                        if typed != this.address_shown {
+                            this.offers = this.pane.suggest(&typed);
+                            this.offer_at = None;
+                        }
+                    }
+                    cx.notify();
+                }
+                InputEvent::Focus => this.address_focused = true,
+                InputEvent::Blur => {
+                    this.address_focused = false;
+                    this.offers.clear();
+                    cx.notify();
+                }
+            },
+        )
         .detach();
         // (the listing looked at now and then: the glow as the Bot's turn is, its browser on a phone or back)
         cx.spawn(async move |this, cx| {
@@ -238,7 +244,10 @@ impl BrowserPane {
                 let (seq, bytes) = (frame.seq, frame.jpeg.clone());
                 self.decoding = Some(seq);
                 cx.spawn(async move |this, cx| {
-                    let image = cx.background_executor().spawn(async move { decode(&bytes) }).await;
+                    let image = cx
+                        .background_executor()
+                        .spawn(async move { decode(&bytes) })
+                        .await;
                     let _ = this.update(cx, |p, cx| {
                         if p.decoding == Some(seq) {
                             p.decoding = None;
@@ -403,7 +412,11 @@ fn mods(m: &Modifiers) -> Mods {
 }
 
 fn flat_icon(id: &'static str, path: &'static str, tip: String) -> Button {
-    Button::new(id).ghost().small().icon(Icon::empty().path(path)).tooltip(tip)
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(Icon::empty().path(path))
+        .tooltip(tip)
 }
 
 impl Render for BrowserPane {
@@ -412,15 +425,20 @@ impl Render for BrowserPane {
         let metrics = self.metrics.expect("set as it's made");
         // (the picture's size, as it was laid out last: the frames asked for at it)
         let b = self.picture.get();
-        let (pw, ph) = (f64::from(f32::from(b.size.width)), f64::from(f32::from(b.size.height)));
+        let (pw, ph) = (
+            f64::from(f32::from(b.size.width)),
+            f64::from(f32::from(b.size.height)),
+        );
         if pw > 0. && ph > 0. {
-            self.pane.set_picture(pw, ph, f64::from(window.scale_factor()));
+            self.pane
+                .set_picture(pw, ph, f64::from(window.scale_factor()));
         }
         // (the address: the tab in front's, unless something's being typed there)
         if !self.address_focused && self.address_shown != self.pane.address {
             self.address_shown = self.pane.address.clone();
             let text = self.address_shown.clone();
-            self.address.update(cx, |s, cx| s.set_value(text, window, cx));
+            self.address
+                .update(cx, |s, cx| s.set_value(text, window, cx));
         }
         // (the prompt cards made again only when the prompts change: what's typed kept)
         let cards = self.pane.cards();
@@ -433,13 +451,17 @@ impl Render for BrowserPane {
                     let mut fields: Fields = Vec::new();
                     if let Some(default) = &card.text_field {
                         let d = default.clone();
-                        fields.push(("text", cx.new(|cx| InputState::new(window, cx).default_value(d))));
+                        fields.push((
+                            "text",
+                            cx.new(|cx| InputState::new(window, cx).default_value(d)),
+                        ));
                     }
                     if card.sign_in {
                         fields.push((
                             "user",
                             cx.new(|cx| {
-                                InputState::new(window, cx).placeholder(say("browser.user_name", &[]))
+                                InputState::new(window, cx)
+                                    .placeholder(say("browser.user_name", &[]))
                             }),
                         ));
                         fields.push((
@@ -463,12 +485,20 @@ impl Render for BrowserPane {
         let accent = theme.primary;
 
         // ---- the bar
-        let back = flat_icon("b-back", "adwaita/go-previous-symbolic.svg", say("browser.back", &[]))
-            .disabled(!drives)
-            .on_click(cx.listener(|this, _, _, cx| this.act(Pane::back, cx)));
-        let fwd = flat_icon("b-fwd", "adwaita/go-next-symbolic.svg", say("browser.forward", &[]))
-            .disabled(!drives)
-            .on_click(cx.listener(|this, _, _, cx| this.act(Pane::forward, cx)));
+        let back = flat_icon(
+            "b-back",
+            "adwaita/go-previous-symbolic.svg",
+            say("browser.back", &[]),
+        )
+        .disabled(!drives)
+        .on_click(cx.listener(|this, _, _, cx| this.act(Pane::back, cx)));
+        let fwd = flat_icon(
+            "b-fwd",
+            "adwaita/go-next-symbolic.svg",
+            say("browser.forward", &[]),
+        )
+        .disabled(!drives)
+        .on_click(cx.listener(|this, _, _, cx| this.act(Pane::forward, cx)));
         let reload = flat_icon(
             "b-reload",
             if loading {
@@ -490,16 +520,22 @@ impl Render for BrowserPane {
             None
         } else {
             let page_w = f32::from(self.picture.get().size.width);
-            (page_w > 0.).then(|| (page_w + 6. - 12. - buttons as f32 * ICON_W - 2.).max(core::ADDRESS_PX as f32))
+            (page_w > 0.).then(|| {
+                (page_w + 6. - 12. - buttons as f32 * ICON_W - 2.).max(core::ADDRESS_PX as f32)
+            })
         };
         let address = div()
             .flex_1()
             .min_w(px(core::ADDRESS_PX as f32))
             .when_some(room, |el, w| el.w(px(w)).flex_none())
             .child(Input::new(&self.address).small().disabled(!drives));
-        let new = flat_icon("b-new", "adwaita/tab-new-symbolic.svg", say("browser.new_tab", &[]))
-            .disabled(!drives)
-            .on_click(cx.listener(|this, _, _, cx| this.act(Pane::new_tab, cx)));
+        let new = flat_icon(
+            "b-new",
+            "adwaita/tab-new-symbolic.svg",
+            say("browser.new_tab", &[]),
+        )
+        .disabled(!drives)
+        .on_click(cx.listener(|this, _, _, cx| this.act(Pane::new_tab, cx)));
         let lock = flat_icon(
             "b-ro",
             "adwaita/changes-prevent-symbolic.svg",
@@ -507,9 +543,7 @@ impl Render for BrowserPane {
         )
         .selected(read_only)
         .disabled(self.pane.phoned)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.act(|p| p.set_read_only(!read_only), cx)
-        }));
+        .on_click(cx.listener(move |this, _, _, cx| this.act(|p| p.set_read_only(!read_only), cx)));
         let hosts = self.pane.hosts.clone();
         let host_pick = (!out && hosts.len() > 1).then(|| {
             let open = self.host_menu;
@@ -542,12 +576,16 @@ impl Render for BrowserPane {
             div()
                 .relative()
                 .child(
-                    flat_icon("b-host", "adwaita/network-server-symbolic.svg", self.pane.host_tip())
-                        .disabled(!drives)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.host_menu = !this.host_menu;
-                            cx.notify();
-                        })),
+                    flat_icon(
+                        "b-host",
+                        "adwaita/network-server-symbolic.svg",
+                        self.pane.host_tip(),
+                    )
+                    .disabled(!drives)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.host_menu = !this.host_menu;
+                        cx.notify();
+                    })),
                 )
                 .when(open, |el| el.child(gpui::deferred(menu)))
         });
@@ -586,7 +624,9 @@ impl Render for BrowserPane {
                 .px(px(6.))
                 .py(px(4.))
                 .gap(px(2.))
-                .when(!out, |el| el.child(back).child(fwd).child(reload).child(address))
+                .when(!out, |el| {
+                    el.child(back).child(fwd).child(reload).child(address)
+                })
                 .when(out, |el| el.child(div().flex_1()))
                 .children(host_pick)
                 .when(!out, |el| el.child(new))
@@ -613,7 +653,9 @@ impl Render for BrowserPane {
                         .justify_center()
                         .rounded(px(6.))
                         .when(selected, |el| el.bg(theme.foreground.opacity(0.1)))
-                        .when(!selected, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.05))))
+                        .when(!selected, |el| {
+                            el.hover(|s| s.bg(theme.foreground.opacity(0.05)))
+                        })
                         .when(t.acting, |el| {
                             el.border_1()
                                 .border_color(accent.opacity(0.45))
@@ -671,23 +713,30 @@ impl Render for BrowserPane {
                     .bg(theme.list)
                     .child(div().px(px(8.)).pt(px(6.)).child(card.text.clone()));
                 for (_, f) in fields {
-                    boxed = boxed.child(div().px(px(8.)).child(Input::new(f).small().disabled(!drives)));
+                    boxed = boxed.child(
+                        div()
+                            .px(px(8.))
+                            .child(Input::new(f).small().disabled(!drives)),
+                    );
                 }
                 let mut buttons = row().justify_end().gap(px(6.)).px(px(8.)).pb(px(6.));
                 let answer = |accept: bool, label: String, idx: &'static str| {
                     let (id, fields) = (card.id.clone(), fields.clone());
-                    let mut b = Button::new((idx, card.id.len() + id.chars().map(|c| c as usize).sum::<usize>()))
-                        .small()
-                        .label(label)
-                        .disabled(!drives || (accept && card.ok_disabled))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let values: Vec<(&str, String)> = fields
-                                .iter()
-                                .map(|(k, f)| (*k, f.read(cx).value().to_string()))
-                                .collect();
-                            let id = id.clone();
-                            this.act(|p| p.answer_prompt(&id, accept, &values), cx);
-                        }));
+                    let mut b = Button::new((
+                        idx,
+                        card.id.len() + id.chars().map(|c| c as usize).sum::<usize>(),
+                    ))
+                    .small()
+                    .label(label)
+                    .disabled(!drives || (accept && card.ok_disabled))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let values: Vec<(&str, String)> = fields
+                            .iter()
+                            .map(|(k, f)| (*k, f.read(cx).value().to_string()))
+                            .collect();
+                        let id = id.clone();
+                        this.act(|p| p.answer_prompt(&id, accept, &values), cx);
+                    }));
                     if accept {
                         b = b.primary();
                     }
@@ -740,10 +789,8 @@ impl Render for BrowserPane {
                         p[3] = (f64::from(a) * alpha).round() as u8;
                     }
                     if let Some(buf) = image::RgbaImage::from_raw(gw, gh, px) {
-                        self.glow = Some((
-                            key,
-                            Arc::new(RenderImage::new([image::Frame::new(buf)])),
-                        ));
+                        self.glow =
+                            Some((key, Arc::new(RenderImage::new([image::Frame::new(buf)]))));
                     }
                 }
                 self.glow.as_ref().map(|(_, i)| i.clone())
@@ -824,15 +871,24 @@ impl Render for BrowserPane {
                     .overflow_hidden()
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_page_key))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, w, cx| {
-                        press(this, e, MouseKind::Left, w, cx)
-                    }))
-                    .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, w, cx| {
-                        press(this, e, MouseKind::Right, w, cx)
-                    }))
-                    .on_mouse_down(MouseButton::Middle, cx.listener(|this, e: &MouseDownEvent, w, cx| {
-                        press(this, e, MouseKind::Middle, w, cx)
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                            press(this, e, MouseKind::Left, w, cx)
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                            press(this, e, MouseKind::Right, w, cx)
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                            press(this, e, MouseKind::Middle, w, cx)
+                        }),
+                    )
                     .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, _| {
                         let at = this.local(e.position);
                         this.pane.moved(at);
@@ -844,7 +900,9 @@ impl Render for BrowserPane {
                         let at = this.local(e.position);
                         this.pane.moved(at);
                         match e.delta {
-                            ScrollDelta::Lines(d) => this.pane.scrolled(-f64::from(d.x), -f64::from(d.y), true),
+                            ScrollDelta::Lines(d) => {
+                                this.pane.scrolled(-f64::from(d.x), -f64::from(d.y), true)
+                            }
                             ScrollDelta::Pixels(d) => this.pane.scrolled(
                                 -f64::from(f32::from(d.x)),
                                 -f64::from(f32::from(d.y)),
@@ -869,7 +927,10 @@ impl Render for BrowserPane {
         // (set into the panel as its other pages are: the inside's colour, frosted over a theme's scene)
         let inside = match &self.skin {
             Some(skin) => super::lists::inside(skin, &theme),
-            None => column().border_1().border_color(theme.border).bg(theme.list),
+            None => column()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.list),
         }
         .flex_1()
         .min_h_0()
@@ -883,57 +944,66 @@ impl Render for BrowserPane {
                 .pt(px(2.))
                 .text_color(theme.muted_foreground)
                 .child(said.text.clone())
-                .when_some(said.tip.clone(), |el, tip| el.tooltip(move |w, cx| {
-                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
-                }))
+                .when_some(said.tip.clone(), |el, tip| {
+                    el.tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                    })
+                })
         });
-        let offers = (self.window_mode && self.address_focused && !self.offers.is_empty()).then(|| {
-            let mut list = column()
-                .absolute()
-                .top(px(metrics.bar))
-                .left(px(120.))
-                .w(px(360.))
-                .p(px(4.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .shadow_md();
-            for (i, offer) in self.offers.iter().enumerate() {
-                let url = offer.url.clone();
-                list = list.child(
-                    column()
-                        .id(("b-offer", i))
-                        .px(px(8.))
-                        .py(px(2.))
-                        .rounded(px(4.))
-                        .when(self.offer_at == Some(i), |el| el.bg(theme.accent))
-                        .hover(|s| s.bg(theme.accent))
-                        .child(
-                            div()
-                                .truncate()
-                                .when(!offer.title.is_empty(), |el| el.font_weight(gpui::FontWeight::BOLD))
-                                .child(if offer.title.is_empty() { offer.url.clone() } else { offer.title.clone() }),
-                        )
-                        .when(!offer.title.is_empty(), |el| {
-                            el.child(
+        let offers =
+            (self.window_mode && self.address_focused && !self.offers.is_empty()).then(|| {
+                let mut list = column()
+                    .absolute()
+                    .top(px(metrics.bar))
+                    .left(px(120.))
+                    .w(px(360.))
+                    .p(px(4.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    .shadow_md();
+                for (i, offer) in self.offers.iter().enumerate() {
+                    let url = offer.url.clone();
+                    list = list.child(
+                        column()
+                            .id(("b-offer", i))
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .when(self.offer_at == Some(i), |el| el.bg(theme.accent))
+                            .hover(|s| s.bg(theme.accent))
+                            .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(metrics.caption))
-                                    .text_color(theme.muted_foreground)
-                                    .child(domain(&offer.url)),
+                                    .when(!offer.title.is_empty(), |el| {
+                                        el.font_weight(gpui::FontWeight::BOLD)
+                                    })
+                                    .child(if offer.title.is_empty() {
+                                        offer.url.clone()
+                                    } else {
+                                        offer.title.clone()
+                                    }),
                             )
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.offers.clear();
-                            this.pane.submit_address(&url);
-                            window.focus(&this.focus);
-                            cx.notify();
-                        })),
-                );
-            }
-            gpui::deferred(list)
-        });
+                            .when(!offer.title.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(metrics.caption))
+                                        .text_color(theme.muted_foreground)
+                                        .child(domain(&offer.url)),
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.offers.clear();
+                                this.pane.submit_address(&url);
+                                window.focus(&this.focus);
+                                cx.notify();
+                            })),
+                    );
+                }
+                gpui::deferred(list)
+            });
         if self.window_mode {
             let title = self.pane.window_title();
             window.set_window_title(&title);
@@ -961,13 +1031,24 @@ impl Render for BrowserPane {
     }
 }
 
-fn press(this: &mut BrowserPane, e: &MouseDownEvent, kind: MouseKind, window: &mut Window, _cx: &mut Context<BrowserPane>) {
+fn press(
+    this: &mut BrowserPane,
+    e: &MouseDownEvent,
+    kind: MouseKind,
+    window: &mut Window,
+    _cx: &mut Context<BrowserPane>,
+) {
     window.focus(&this.focus);
     let at = this.local(e.position);
     this.pane.pressed(at, kind, mods(&e.modifiers));
 }
 
-fn release(this: &mut BrowserPane, _e: &MouseUpEvent, _w: &mut Window, cx: &mut Context<BrowserPane>) {
+fn release(
+    this: &mut BrowserPane,
+    _e: &MouseUpEvent,
+    _w: &mut Window,
+    cx: &mut Context<BrowserPane>,
+) {
     this.pane.released();
     this.after(cx);
 }
@@ -1054,7 +1135,11 @@ fn paint_pointer(
             b.close();
             b.build().ok()
         };
-        if let Some(p) = arrow(tx + t.arrow_shadow.0, ty + t.arrow_shadow.1, PathBuilder::fill()) {
+        if let Some(p) = arrow(
+            tx + t.arrow_shadow.0,
+            ty + t.arrow_shadow.1,
+            PathBuilder::fill(),
+        ) {
             window.paint_path(p, color((0., 0., 0.), 0.28 * a));
         }
         if let Some(p) = arrow(tx, ty, PathBuilder::fill()) {

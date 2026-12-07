@@ -181,8 +181,7 @@ impl Card {
         Self {
             id: id_of(&p["id"]),
             text,
-            text_field: (kind == "prompt")
-                .then(|| p["default"].as_str().unwrap_or("").to_owned()),
+            text_field: (kind == "prompt").then(|| p["default"].as_str().unwrap_or("").to_owned()),
             sign_in: kind == "sign_in",
             cancel: kind != "alert",
             ok_disabled: kind == "files",
@@ -405,10 +404,7 @@ impl Pane {
         self.remote = chat.as_ref().map(|c| c.host.clone());
         self.chat = chat;
         self.whose = whose;
-        self.read_only = self
-            .whose
-            .as_ref()
-            .is_some_and(|w| read_only_held(&w.id));
+        self.read_only = self.whose.as_ref().is_some_and(|w| read_only_held(&w.id));
         self.said = None;
         self.list_hosts();
         self.set_state(json!({}));
@@ -497,10 +493,7 @@ impl Pane {
             set_out(&whose.id, on);
         }
         if !on {
-            self.read_only = self
-                .whose
-                .as_ref()
-                .is_some_and(|w| read_only_held(&w.id));
+            self.read_only = self.whose.as_ref().is_some_and(|w| read_only_held(&w.id));
         }
         self.show_out();
         self.watch_if_shown();
@@ -511,7 +504,13 @@ impl Pane {
     pub fn window_title(&self) -> String {
         let now = self.selected();
         let title = now
-            .map(|t| if t.title.is_empty() { t.url.clone() } else { t.title.clone() })
+            .map(|t| {
+                if t.title.is_empty() {
+                    t.url.clone()
+                } else {
+                    t.title.clone()
+                }
+            })
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "Emission".into());
         let name = self.whose.as_ref().map_or("Bot", |w| w.name.as_str());
@@ -556,9 +555,7 @@ impl Pane {
     fn on_phone(&self) -> bool {
         self.whose.is_some()
             && self.remote.as_ref() == self.chat.as_ref().map(|c| &c.host)
-            && self
-                .listing()
-                .is_some_and(|s| s.on_phone.unwrap_or(false))
+            && self.listing().is_some_and(|s| s.on_phone.unwrap_or(false))
     }
 
     fn watch_if_shown(&mut self) {
@@ -573,7 +570,10 @@ impl Pane {
             return self.show_phone();
         }
         let Some(endpoint) = self.endpoint() else {
-            self.status(say("bot_browser.couldnt_open", &[]), say("bot_browser.cant_connect", &[]));
+            self.status(
+                say("bot_browser.couldnt_open", &[]),
+                say("bot_browser.cant_connect", &[]),
+            );
             return;
         };
         self.status(say("bot_browser.connecting", &[]), String::new());
@@ -705,13 +705,15 @@ impl Pane {
             self.network
                 .read(|app| app.hosts.remotes.get(&c.host).is_some_and(|r| r.alive()))
         });
-        let acting = listed.as_ref().is_some_and(|s| {
-            s.acting.unwrap_or(false) && s.state == Some(SessionState::Working)
-        }) && !self.is_out()
+        let acting = listed
+            .as_ref()
+            .is_some_and(|s| s.acting.unwrap_or(false) && s.state == Some(SessionState::Working))
+            && !self.is_out()
             && alive
             || self.scene_acting;
         self.acting = acting;
-        self.pointer.set_acting(acting && (self.watch.is_some() || self.scene_acting));
+        self.pointer
+            .set_acting(acting && (self.watch.is_some() || self.scene_acting));
     }
 
     // ----------------------------------------------------------------------------------------- what comes --
@@ -793,7 +795,10 @@ impl Pane {
                 self.fit_page();
             }
         }
-        let log = self.state["pointer"].as_array().cloned().unwrap_or_default();
+        let log = self.state["pointer"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         self.play_pointer(&log);
         if let Some(now) = self.selected() {
             self.address = now.url;
@@ -1141,8 +1146,16 @@ impl Pane {
     }
 
     fn wanted_size(&self) -> (u32, u32) {
-        let w = if self.picture.0 > 0. { self.picture.0 } else { 800. };
-        let h = if self.picture.1 > 0. { self.picture.1 } else { 600. };
+        let w = if self.picture.0 > 0. {
+            self.picture.0
+        } else {
+            800.
+        };
+        let h = if self.picture.1 > 0. {
+            self.picture.1
+        } else {
+            600.
+        };
         (
             ((w * self.scale) as u32).max(200),
             ((h * self.scale) as u32).max(200),

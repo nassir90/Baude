@@ -593,16 +593,27 @@ fn picture_widget(
 ) -> gtk::Widget {
     let (w, h) = (texture.width().max(1), texture.height().max(1));
     let scale = (480.0 / w.max(h) as f64).min(1.0);
+    let (w, h) = ((w as f64 * scale) as i32, (h as f64 * scale) as i32);
     let view = gtk::Picture::builder()
         .paintable(texture)
         .can_shrink(true)
         .content_fit(gtk::ContentFit::Contain)
-        .halign(gtk::Align::Start)
-        .width_request((w as f64 * scale) as i32)
-        .height_request((h as f64 * scale) as i32)
         .css_classes(["md-image"])
         .overflow(gtk::Overflow::Hidden)
         .build();
+    // (its size fixed, as imageviews.FixedPicture's: a bare Picture grows with the width it's given, height for
+    // width; over a stand-in that measures w×h, which an overlay doesn't change)
+    let frame = gtk::Overlay::builder()
+        .child(
+            &gtk::DrawingArea::builder()
+                .content_width(w)
+                .content_height(h)
+                .build(),
+        )
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Start)
+        .build();
+    frame.add_overlay(&view);
     view.set_cursor_from_name(Some("zoom-in"));
     let name = if name.is_empty() {
         say("images.unnamed", &[])
@@ -618,7 +629,7 @@ fn picture_widget(
         }
     });
     view.add_controller(click);
-    view.upcast()
+    frame.upcast()
 }
 
 fn texture_of(picture: &Picture) -> Option<gdk::Texture> {

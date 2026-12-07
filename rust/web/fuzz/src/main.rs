@@ -362,6 +362,25 @@ async fn main() -> ExitCode {
                     .await
                 {
                     walk.shot("inbox-pictures").await;
+                    let _ = chrome
+                        .eval("document.querySelector('.ask-picture .picture-button')?.click()")
+                        .await;
+                    if walk
+                        .step(
+                            "large view",
+                            chrome
+                                .wait_for(
+                                    "!!document.querySelector('.lightbox img')",
+                                    "the large view",
+                                )
+                                .await,
+                        )
+                        .await
+                    {
+                        walk.shot("lightbox").await;
+                        walk.check("lightbox").await;
+                        let _ = chrome.eval("document.querySelector('.lightbox')?.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))").await;
+                    }
                     let _ = chrome.eval(&click_text("Pictures")).await;
                     if walk
                         .step(

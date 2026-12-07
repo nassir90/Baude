@@ -277,6 +277,8 @@ pub fn AskView(ask: AskRef, cut: bool, #[prop(optional)] version: Option<usize>)
                 <span class="twins" class:hidden=move || !tasting.get()>{preview_row}</span>
         </div>
         {proposal_view}
+        // (the form and buttons: in a footer below the scrolling body where the ask has a tab of its own)
+        <div class="ask-footer">
         {(!fields.is_empty()).then(|| view! {
             <div class="boxed-list ask-form">
                 {fields.into_iter().map(|f| view! { <FieldRow field=f values=values disabled=off/> }).collect_view()}
@@ -289,6 +291,7 @@ pub fn AskView(ask: AskRef, cut: bool, #[prop(optional)] version: Option<usize>)
             {(!stopped).then(|| view! { <Forward ask=ask.clone() error=error/> })}
         </div>
         <p class="error" role="alert" hidden=move || error.get().is_none()>{move || error.get()}</p>
+        </div>
     }
 }
 

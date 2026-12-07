@@ -453,6 +453,18 @@ pub async fn seed_inbox(socket: &Path) -> Result<(), String> {
                "body": "Stripe charges 1.4% here, the bank's terminal a flat 20c. Most orders are under €15.",
                "buttons": [{"label": "Stripe"}, {"label": "The bank's"}]}),
     ]).await?;
+    // An ask with a picture in its body and a picture button (Baude's own screenshot of its Tasks page).
+    let shot = std::fs::read(checkout().join("docs/screenshots/bot-tasks-light.png"))
+        .map_err(|e| e.to_string())?;
+    let shot = {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(shot)
+    };
+    host_says(socket, chat, &[json!({"op": "inbox_raise", "session": chat, "title": "Keep this layout?",
+        "body": "The tasks page as it is now:\n\n![The tasks page](tasks.png)\n\nKeep it, or try the compact one?",
+        "pictures": [{"name": "tasks.png", "mime": "image/png", "data": shot}],
+        "buttons": [{"label": "Keep it", "picture": "tasks.png", "style": "primary"}, {"label": "Try compact"}]})])
+    .await?;
     let raised = host_says(
         socket,
         chat,

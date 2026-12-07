@@ -92,13 +92,20 @@ pub fn AskView(ask: AskRef, cut: bool, #[prop(optional)] version: Option<usize>)
     };
     provide_context(source.clone());
     let more = RwSignal::new(!cut);
-    let long = RwSignal::new(false);
+    // (an ask with pictures is always cut in the list: its pictures are previewed till it's opened)
+    let previews = shown
+        .as_ref()
+        .map(client_core::inboxask::previewed)
+        .unwrap_or_default();
+    let long = RwSignal::new(cut && !previews.is_empty());
     let body_ref = NodeRef::<leptos::html::Div>::new();
     if cut {
         // (cut only when it's taller than the cut: measured once it's drawn)
         Effect::new(move |_| {
             if let Some(body) = body_ref.get() {
-                request_animation_frame(move || long.set(body.scroll_height() > CUT));
+                request_animation_frame(move || {
+                    long.update(|l| *l = *l || body.scroll_height() > CUT)
+                });
             }
         });
     }
@@ -151,6 +158,56 @@ pub fn AskView(ask: AskRef, cut: bool, #[prop(optional)] version: Option<usize>)
             }
         }
     });
+    let tasting = Signal::derive(move || cut && long.get() && !more.get());
+    let plain_body = shown
+        .as_ref()
+        .map(|v| client_core::inboxask::without_pictures(&body, v))
+        .unwrap_or_else(|| body.clone());
+    // (while it's cut: a row of small previews by More, a picture button's numbered as its plain twin is)
+    let preview_row = (!previews.is_empty()).then(|| {
+        let all_portrait = previews.iter().all(|p| matches!((p.width, p.height), (Some(w), Some(h)) if h > w));
+        let most = if all_portrait { 4 } else { 3 };
+        let source = source.clone();
+        view! {
+            <div class="ask-previews">
+                {previews.iter().take(most).map(|p| {
+                    let shape = match (p.width, p.height) {
+                        (Some(w), Some(h)) if h > 0 => (w as f64 / h as f64).clamp(0.6, 1.6),
+                        _ => 1.6,
+                    };
+                    view! {
+                        <span class="ask-preview" style:width=format!("{}px", (88.0 * shape).round())>
+                            <AskPicture source=source.clone() name=p.name.clone() alt=p.alt.clone()/>
+                            {p.number.map(|n| view! { <span class="ask-number" aria-hidden="true">{n}</span> })}
+                        </span>
+                    }
+                }).collect_view()}
+            </div>
+        }
+    });
+    let numbers = shown
+        .as_ref()
+        .map(client_core::inboxask::numbered)
+        .unwrap_or_default();
+    let twins = buttons
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| {
+            let name = b
+                .picture
+                .clone()
+                .flatten()
+                .filter(|name| source.meta(name).is_some())?;
+            let n = numbers.iter().find(|(p, _)| *p == name).map(|(_, n)| *n);
+            let (act, label) = (act.clone(), b.label.clone());
+            Some(view! {
+                <button type="button" disabled=off on:click=move |_| act(Action::Press(i))>
+                    {n.map(|n| view! { <span class="ask-number" aria-hidden="true">{n}</span> })}
+                    {label}
+                </button>
+            })
+        })
+        .collect_view();
     // (picture buttons first, each its picture large enough to judge, over a button with its label)
     let picture_buttons = buttons
         .iter()
@@ -208,22 +265,25 @@ pub fn AskView(ask: AskRef, cut: bool, #[prop(optional)] version: Option<usize>)
         view! { <button type="button" class="flat" on:click=move |_| act(Action::Remove)>{say("common.remove", &[])}</button> }
     });
     view! {
-        <div class="ask-body" class:cut=move || long.get() && !more.get() node_ref=body_ref>
-            <Markdown source=body.clone()/>
+        <div class="ask-body" class:cut=move || tasting.get() node_ref=body_ref>
+            <Show when=move || tasting.get() fallback={let body = body.clone(); move || view! { <Markdown source=body.clone()/> }}>
+                <Markdown source=plain_body.clone()/>
+            </Show>
         </div>
-        <Show when=move || cut && long.get()>
-            <button type="button" class="flat ask-more" aria-expanded=move || more.get().to_string() on:click=move |_| more.update(|m| *m = !*m)>
-                {move || say(if more.get() { "inbox.show_less" } else { "inbox.more" }, &[])}
-            </button>
-        </Show>
+        <div class="ask-more-row" class:hidden=move || !(cut && long.get())>
+                <button type="button" class="flat ask-more" aria-expanded=move || more.get().to_string() on:click=move |_| more.update(|m| *m = !*m)>
+                    {move || say(if more.get() { "inbox.show_less" } else { "inbox.more" }, &[])}
+                </button>
+                <span class="twins" class:hidden=move || !tasting.get()>{preview_row}</span>
+        </div>
         {proposal_view}
         {(!fields.is_empty()).then(|| view! {
             <div class="boxed-list ask-form">
                 {fields.into_iter().map(|f| view! { <FieldRow field=f values=values disabled=off/> }).collect_view()}
             </div>
         })}
-        {(!picture_buttons.is_empty()).then(|| view! { <div class="picture-grid">{picture_buttons}</div> })}
-        <div class="ask-buttons">{buttons_view}{dismiss}{remove}</div>
+        {(!picture_buttons.is_empty()).then(|| view! { <div class="picture-grid" class:hidden=move || tasting.get()>{picture_buttons}</div> })}
+        <div class="ask-buttons"><span class="twins" class:hidden=move || !tasting.get()>{twins}</span>{buttons_view}{dismiss}{remove}</div>
         <p class="error" role="alert" hidden=move || error.get().is_none()>{move || error.get()}</p>
     }
 }

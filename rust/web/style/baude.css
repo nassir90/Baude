@@ -283,6 +283,19 @@ input[role=switch]:checked::after { left: 20px; }
 /* pictures: as wide as the text, at their shape, rounded; picture buttons as many to a row as fit, 240px at least */
 .ask-picture { display: block; max-width: 100%; border-radius: var(--radius-card); overflow: hidden;
     background: var(--baude-raised); margin: 4px 0; }
+.markdown .ask-picture .picture-button img { object-fit: contain; }
+/* a picture button's picture at most 1.25 times as tall as it's wide (PICTURE_TALL), cropped */
+.picture-unit .ask-picture { aspect-ratio: 4 / 5 !important; max-height: none; }
+.ask-more-row { display: flex; align-items: center; gap: 10px; }
+.ask-previews { display: flex; gap: 8px; overflow: hidden; }
+.ask-preview { position: relative; height: 88px; flex: none; }
+.ask-preview .ask-picture { height: 100%; aspect-ratio: auto !important; margin: 0; }
+.ask-number { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px;
+    border-radius: 10px; font-size: var(--font-caption); font-weight: 700; margin-right: 6px;
+    background: var(--libadwaita-accent_color); color: var(--libadwaita-accent_fg_color); }
+.ask-preview .ask-number { position: absolute; left: 4px; top: 4px; }
+.twins { display: contents; }
+.hidden { display: none !important; }
 .picture-button { all: unset; display: block; width: 100%; height: 100%; cursor: zoom-in; }
 .picture-button img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .picture-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }

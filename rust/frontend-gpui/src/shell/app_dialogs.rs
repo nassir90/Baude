@@ -881,28 +881,12 @@ impl Shell {
             })
         });
         let chat = chat.filter(|p| std::path::Path::new(p).exists());
-        if client_core::record_launch::hand_over(chat.as_deref()).is_some() {
-            return;
-        }
-        match client_core::record_launch::start(chat.as_deref()) {
-            Err(why) => self.toast(why, cx),
-            Ok(mut child) => {
-                cx.spawn(async move |weak, cx| {
-                    for _ in 0..client_core::record_launch::RECORD_DIED_S * 2 {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(500))
-                            .await;
-                        if child.try_wait().ok().flatten().is_some() {
-                            if let Some(said) = client_core::record_launch::died(&mut child) {
-                                let _ = weak.update(cx, |this, cx| this.toast(said, cx));
-                            }
-                            break;
-                        }
-                    }
-                })
-                .detach();
-            }
-        }
+        launch_record(
+            self,
+            client_core::record_launch::Open::chat(chat.as_deref()),
+            cx,
+            |this, said, cx| this.toast(said, cx),
+        );
     }
 
     /// Whether the open chat is read-only: chosen, or archived (☰'s item checked and greyed).
@@ -2639,4 +2623,34 @@ impl Shell {
 fn look_accent(look: Look) -> [f32; 3] {
     let rgba = gpui::Rgba::from(look.accent);
     [rgba.r, rgba.g, rgba.b]
+}
+
+/// Record opened on what (the one running here handed it, else one started); why it couldn't be, or that it went as
+/// it started, said with toast on this.
+pub(super) fn launch_record<T: 'static>(
+    this: &mut T,
+    what: client_core::record_launch::Open,
+    cx: &mut Context<T>,
+    toast: fn(&mut T, String, &mut Context<T>),
+) {
+    match client_core::record_launch::open(what) {
+        Err(why) => toast(this, why, cx),
+        Ok(None) => {}
+        Ok(Some(mut child)) => {
+            cx.spawn(async move |weak, cx| {
+                for _ in 0..client_core::record_launch::RECORD_DIED_S * 2 {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(500))
+                        .await;
+                    if child.try_wait().ok().flatten().is_some() {
+                        if let Some(said) = client_core::record_launch::died(&mut child) {
+                            let _ = weak.update(cx, |this, cx| toast(this, said, cx));
+                        }
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+    }
 }

@@ -21,7 +21,7 @@ use client_core::{
     markdown_page::{LinkTo, short_page},
     network::Network,
 };
-use gtk::{gdk, glib, graphene, pango};
+use gtk::{glib, graphene, pango};
 use gtk4 as gtk;
 use libadwaita as adw;
 
@@ -467,16 +467,14 @@ impl DocsPane {
         let Some(target) = self.core.borrow().target().cloned() else {
             return;
         };
-        let record = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../record.py");
-        let _ = std::process::Command::new("python3")
-            .arg(record)
-            .args([
-                "--host",
-                &target.host,
-                "--notebook",
-                &format!("bot:{}", target.session),
-            ])
-            .spawn();
+        let notebook = format!("bot:{}", target.session);
+        crate::dialogs::launch_record(
+            self.root.upcast_ref(),
+            client_core::record_launch::Open::Notebook {
+                host: &target.host,
+                notebook: &notebook,
+            },
+        );
     }
 
     /// The save timer set for when the next is due.

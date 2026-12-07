@@ -122,7 +122,10 @@ impl NotesView {
             if *kind == Drawn::Rule {
                 let y = (r.y() + r.height() / 2) as f32;
                 let w = (self.width() - self.right_margin() - r.x()).max(0) as f32;
-                snapshot.append_color(&self.faded(0.3), &graphene::Rect::new(r.x() as f32, y, w, 1.0));
+                snapshot.append_color(
+                    &self.faded(0.3),
+                    &graphene::Rect::new(r.x() as f32, y, w, 1.0),
+                );
                 continue;
             }
             let bullet = matches!(kind, Drawn::Bullet | Drawn::Hollow);
@@ -139,10 +142,21 @@ impl NotesView {
                 layout.set_attributes(Some(&attrs));
             }
             let (_, logical) = layout.pixel_extents();
-            let color = if bullet { self.faded(markdown::MARKER_ALPHA as f32) } else { gdk::RGBA::parse("#4f8a7c").unwrap() };
-            let x = if bullet { r.x() as f32 + col - logical.width() as f32 - logical.x() as f32 } else { r.x() as f32 };
+            let color = if bullet {
+                self.faded(markdown::MARKER_ALPHA as f32)
+            } else {
+                gdk::RGBA::parse("#4f8a7c").unwrap()
+            };
+            let x = if bullet {
+                r.x() as f32 + col - logical.width() as f32 - logical.x() as f32
+            } else {
+                r.x() as f32
+            };
             snapshot.save();
-            snapshot.translate(&graphene::Point::new(x, r.y() as f32 + (r.height() - logical.height()) as f32 / 2.0));
+            snapshot.translate(&graphene::Point::new(
+                x,
+                r.y() as f32 + (r.height() - logical.height()) as f32 / 2.0,
+            ));
             snapshot.append_layout(&layout, &color);
             snapshot.restore();
         }
@@ -150,12 +164,23 @@ impl NotesView {
 
     fn draw_below(&self, snapshot: &gtk::Snapshot) {
         let buf = self.buffer();
-        let (left, width) = (self.left_margin() as f32, (self.width() - self.left_margin() - self.right_margin()).max(0) as f32);
+        let (left, width) = (
+            self.left_margin() as f32,
+            (self.width() - self.left_margin() - self.right_margin()).max(0) as f32,
+        );
         for (first, last) in self.imp().blocks.borrow().iter() {
-            let (Some(a), Some(b)) = (buf.iter_at_line(*first as i32), buf.iter_at_line(*last as i32)) else { continue };
+            let (Some(a), Some(b)) = (
+                buf.iter_at_line(*first as i32),
+                buf.iter_at_line(*last as i32),
+            ) else {
+                continue;
+            };
             let (top, _) = self.line_yrange(&a);
             let (y, h) = self.line_yrange(&b);
-            let card = gsk::RoundedRect::from_rect(graphene::Rect::new(left, top as f32, width, (y + h - top) as f32), 8.0);
+            let card = gsk::RoundedRect::from_rect(
+                graphene::Rect::new(left, top as f32, width, (y + h - top) as f32),
+                8.0,
+            );
             snapshot.push_rounded_clip(&card);
             snapshot.append_color(&self.faded(0.06), card.bounds());
             snapshot.pop();
@@ -163,10 +188,18 @@ impl NotesView {
             snapshot.append_border(&card, &[1.0; 4], &[rule; 4]);
         }
         for (first, last) in self.imp().quotes.borrow().iter() {
-            let (Some(a), Some(b)) = (buf.iter_at_line(*first as i32), buf.iter_at_line(*last as i32)) else { continue };
+            let (Some(a), Some(b)) = (
+                buf.iter_at_line(*first as i32),
+                buf.iter_at_line(*last as i32),
+            ) else {
+                continue;
+            };
             let (top, _) = self.line_yrange(&a);
             let (y, h) = self.line_yrange(&b);
-            snapshot.append_color(&self.faded(0.25), &graphene::Rect::new(left + 2.0, top as f32 + 3.0, 3.0, (y + h - top - 3) as f32));
+            snapshot.append_color(
+                &self.faded(0.25),
+                &graphene::Rect::new(left + 2.0, top as f32 + 3.0, 3.0, (y + h - top - 3) as f32),
+            );
         }
     }
 }
@@ -212,13 +245,27 @@ impl Editor {
             .margin_top(8)
             .margin_bottom(2)
             .build();
-        let title = gtk::Entry::builder().has_frame(false).hexpand(true).css_classes(["diary-title"]).build();
+        let title = gtk::Entry::builder()
+            .has_frame(false)
+            .hexpand(true)
+            .css_classes(["diary-title"])
+            .build();
         head.append(&title);
         let view = NotesView::new();
-        let clamp = libadwaita::ClampScrollable::builder().maximum_size(if full_width { i32::MAX / 2 } else { WIDTH }).child(&view).build();
-        let scroll = gtk::ScrolledWindow::builder().vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build();
+        let clamp = libadwaita::ClampScrollable::builder()
+            .maximum_size(if full_width { i32::MAX / 2 } else { WIDTH })
+            .child(&view)
+            .build();
+        let scroll = gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&clamp)
+            .build();
         // (the title over the text, both in the column)
-        let column = libadwaita::Clamp::builder().maximum_size(if full_width { i32::MAX / 2 } else { WIDTH }).child(&head).build();
+        let column = libadwaita::Clamp::builder()
+            .maximum_size(if full_width { i32::MAX / 2 } else { WIDTH })
+            .child(&head)
+            .build();
         root.append(&column);
         root.append(&scroll);
         let me = Rc::new(Self {
@@ -280,7 +327,8 @@ impl Editor {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(&me);
         keys.connect_key_pressed(move |_, key, _, state| {
-            weak.upgrade().map_or(glib::Propagation::Proceed, |me| me.key(key, state))
+            weak.upgrade()
+                .map_or(glib::Propagation::Proceed, |me| me.key(key, state))
         });
         me.view.add_controller(keys);
         // (the title: Enter or leaving it renames; Escape puts the name back)
@@ -306,8 +354,16 @@ impl Editor {
         title_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(&me);
         title_keys.connect_key_pressed(move |_, key, _, state| {
-            let Some(me) = weak.upgrade() else { return glib::Propagation::Proceed };
-            if key == gdk::Key::Escape && !state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::ALT_MASK) {
+            let Some(me) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if key == gdk::Key::Escape
+                && !state.intersects(
+                    gdk::ModifierType::CONTROL_MASK
+                        | gdk::ModifierType::SHIFT_MASK
+                        | gdk::ModifierType::ALT_MASK,
+                )
+            {
                 me.title.set_text(short_page(&me.page.borrow()));
                 me.view.grab_focus();
                 return glib::Propagation::Stop;
@@ -325,38 +381,108 @@ impl Editor {
     fn make_tags(&self) {
         let buf = self.view.buffer();
         for (level, (weight, scale)) in markdown::HEADING_LOOK.iter().enumerate() {
-            let tag = gtk::TextTag::builder().name(format!("h{}", level + 1)).weight(*weight as i32).build();
+            let tag = gtk::TextTag::builder()
+                .name(format!("h{}", level + 1))
+                .weight(*weight as i32)
+                .build();
             if (*scale - 1.0).abs() > 0.001 {
                 tag.set_scale(*scale);
             }
             buf.tag_table().add(&tag);
-            buf.tag_table().add(&gtk::TextTag::builder().name(format!("after-h{}", level + 1)).build());
+            buf.tag_table().add(
+                &gtk::TextTag::builder()
+                    .name(format!("after-h{}", level + 1))
+                    .build(),
+            );
         }
         let table = buf.tag_table();
         let add = |tag: gtk::TextTag| {
             table.add(&tag);
         };
-        add(gtk::TextTag::builder().name("mark").foreground("#8a8a8a").build());
+        add(gtk::TextTag::builder()
+            .name("mark")
+            .foreground("#8a8a8a")
+            .build());
         add(gtk::TextTag::builder().name("bold").weight(700).build());
-        add(gtk::TextTag::builder().name("italic").style(pango::Style::Italic).build());
-        add(gtk::TextTag::builder().name("highlight").background_rgba(&gdk::RGBA::new(246.0 / 255.0, 211.0 / 255.0, 45.0 / 255.0, 0.35)).build());
-        add(gtk::TextTag::builder().name("strike").strikethrough(true).build());
-        add(gtk::TextTag::builder().name("verbatim").family("monospace").background_rgba(&gdk::RGBA::new(0.5, 0.5, 0.5, 0.16)).build());
-        add(gtk::TextTag::builder().name("pre").family("monospace").left_margin(34).right_margin(34).pixels_above_lines(0).build());
-        add(gtk::TextTag::builder().name("quote").left_margin(markdown::MARGIN as i32 + 3 + 10).build());
-        add(gtk::TextTag::builder().name("link").underline(pango::Underline::Single).build());
-        add(gtk::TextTag::builder().name("newlink").foreground("#8a8a8a").underline(pango::Underline::Single).style(pango::Style::Italic).build());
-        add(gtk::TextTag::builder().name("hidden").invisible(true).build());
-        add(gtk::TextTag::builder().name("drawn").foreground_rgba(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.002)).build());
-        add(gtk::TextTag::builder().name("ref").foreground("#2f8f72").weight(600).background_rgba(&gdk::RGBA::new(79.0 / 255.0, 138.0 / 255.0, 124.0 / 255.0, 0.14)).build());
+        add(gtk::TextTag::builder()
+            .name("italic")
+            .style(pango::Style::Italic)
+            .build());
+        add(gtk::TextTag::builder()
+            .name("highlight")
+            .background_rgba(&gdk::RGBA::new(
+                246.0 / 255.0,
+                211.0 / 255.0,
+                45.0 / 255.0,
+                0.35,
+            ))
+            .build());
+        add(gtk::TextTag::builder()
+            .name("strike")
+            .strikethrough(true)
+            .build());
+        add(gtk::TextTag::builder()
+            .name("verbatim")
+            .family("monospace")
+            .background_rgba(&gdk::RGBA::new(0.5, 0.5, 0.5, 0.16))
+            .build());
+        add(gtk::TextTag::builder()
+            .name("pre")
+            .family("monospace")
+            .left_margin(34)
+            .right_margin(34)
+            .pixels_above_lines(0)
+            .build());
+        add(gtk::TextTag::builder()
+            .name("quote")
+            .left_margin(markdown::MARGIN as i32 + 3 + 10)
+            .build());
+        add(gtk::TextTag::builder()
+            .name("link")
+            .underline(pango::Underline::Single)
+            .build());
+        add(gtk::TextTag::builder()
+            .name("newlink")
+            .foreground("#8a8a8a")
+            .underline(pango::Underline::Single)
+            .style(pango::Style::Italic)
+            .build());
+        add(gtk::TextTag::builder()
+            .name("hidden")
+            .invisible(true)
+            .build());
+        add(gtk::TextTag::builder()
+            .name("drawn")
+            .foreground_rgba(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.002))
+            .build());
+        add(gtk::TextTag::builder()
+            .name("ref")
+            .foreground("#2f8f72")
+            .weight(600)
+            .background_rgba(&gdk::RGBA::new(
+                79.0 / 255.0,
+                138.0 / 255.0,
+                124.0 / 255.0,
+                0.14,
+            ))
+            .build());
         add(gtk::TextTag::builder().name("bullet").weight(700).build());
         self.heading_looks();
     }
 
     /// The headings' space above and below for the text's size now, the deeper ones' grey of its colour now.
     fn heading_looks(&self) {
-        let font = self.view.pango_context().font_description().unwrap_or_default();
-        let px = font.size() as f64 / pango::SCALE as f64 * if font.is_size_absolute() { 1.0 } else { 96.0 / 72.0 };
+        let font = self
+            .view
+            .pango_context()
+            .font_description()
+            .unwrap_or_default();
+        let px = font.size() as f64 / pango::SCALE as f64
+            * if font.is_size_absolute() {
+                1.0
+            } else {
+                96.0 / 72.0
+            };
         let ink = self.view.color();
         let key = ((px * 100.0) as i32, ink.to_string());
         if self.drawn_for.borrow().as_ref() == Some(&key) {
@@ -370,11 +496,18 @@ impl Editor {
                 tag.set_pixels_above_lines((*above as f64 / 11.0 * px).round() as i32);
                 let grey = markdown::heading_ink(level);
                 if grey < 1.0 {
-                    tag.set_foreground_rgba(Some(&gdk::RGBA::new(ink.red(), ink.green(), ink.blue(), ink.alpha() * grey as f32)));
+                    tag.set_foreground_rgba(Some(&gdk::RGBA::new(
+                        ink.red(),
+                        ink.green(),
+                        ink.blue(),
+                        ink.alpha() * grey as f32,
+                    )));
                 }
             }
             if let Some(tag) = table.lookup(&format!("after-h{level}")) {
-                tag.set_pixels_above_lines((*below as f64 / 11.0 * px).round() as i32 + self.view.pixels_above_lines());
+                tag.set_pixels_above_lines(
+                    (*below as f64 / 11.0 * px).round() as i32 + self.view.pixels_above_lines(),
+                );
             }
         }
         if let Some(link) = table.lookup("link") {
@@ -411,9 +544,25 @@ impl Editor {
             let table = self.view.buffer().tag_table();
             if table.lookup(&name).is_none() {
                 let tag = match look {
-                    Look::Hung(from, px) => Some(gtk::TextTag::builder().name(&name).left_margin(from as i32).indent(from as i32 - px as i32).build()),
-                    Look::Hang(px) => Some(gtk::TextTag::builder().name(&name).left_margin(px as i32).build()),
-                    Look::Spaced(px) => Some(gtk::TextTag::builder().name(&name).letter_spacing(px as i32 * pango::SCALE).build()),
+                    Look::Hung(from, px) => Some(
+                        gtk::TextTag::builder()
+                            .name(&name)
+                            .left_margin(from as i32)
+                            .indent(from as i32 - px as i32)
+                            .build(),
+                    ),
+                    Look::Hang(px) => Some(
+                        gtk::TextTag::builder()
+                            .name(&name)
+                            .left_margin(px as i32)
+                            .build(),
+                    ),
+                    Look::Spaced(px) => Some(
+                        gtk::TextTag::builder()
+                            .name(&name)
+                            .letter_spacing(px as i32 * pango::SCALE)
+                            .build(),
+                    ),
                     _ => None,
                 };
                 if let Some(tag) = tag {
@@ -434,7 +583,8 @@ impl Editor {
         self.loading.set(false);
         let page = self.page.borrow().clone();
         self.title.set_text(short_page(&page));
-        self.title.set_tooltip_text(page.contains(':').then_some(page.as_str()));
+        self.title
+            .set_tooltip_text(page.contains(':').then_some(page.as_str()));
         self.title.set_editable(page != HOME);
         self.title.set_can_focus(page != HOME);
         self.highlight();
@@ -463,14 +613,29 @@ impl Editor {
         let page = self.page.borrow().clone();
         let names = self.host.page_names();
         let host = Rc::clone(&self.host);
-        let has_words = move |target: &str| host.has_words(&pages::page_target(&page, target, &names));
+        let has_words =
+            move |target: &str| host.has_words(&pages::page_target(&page, target, &names));
         let view = self.view.clone();
         let width_of = move |s: &str| view.width_of(s);
-        let metrics = markdown::Metrics { margin: markdown::MARGIN, marker_col: self.view.marker_col(), width_of: &width_of };
-        let drawing = markdown::draw(&text, self.caret_lines(), self.host.markup(), &metrics, &has_words);
+        let metrics = markdown::Metrics {
+            margin: markdown::MARGIN,
+            marker_col: self.view.marker_col(),
+            width_of: &width_of,
+        };
+        let drawing = markdown::draw(
+            &text,
+            self.caret_lines(),
+            self.host.markup(),
+            &metrics,
+            &has_words,
+        );
         for (a, b, look) in &drawing.looks {
             let name = self.tag_named(*look);
-            buf.apply_tag_by_name(&name, &buf.iter_at_offset(*a as i32), &buf.iter_at_offset(*b as i32));
+            buf.apply_tag_by_name(
+                &name,
+                &buf.iter_at_offset(*a as i32),
+                &buf.iter_at_offset(*b as i32),
+            );
         }
         let imp = self.view.imp();
         *imp.marks.borrow_mut() = drawing.marks;
@@ -481,7 +646,9 @@ impl Editor {
 
     /// The [[link]], [text](address) or address at a place in the view, if there's one.
     fn link_at(&self, x: f64, y: f64) -> Option<String> {
-        let (bx, by) = self.view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+        let (bx, by) =
+            self.view
+                .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
         let it = self.view.iter_at_location(bx, by)?;
         let buf = self.view.buffer();
         let mut line_start = it;
@@ -491,7 +658,10 @@ impl Editor {
             line_end.forward_to_line_end();
         }
         let line = buf.text(&line_start, &line_end, true).to_string();
-        let at = line.char_indices().nth(it.line_offset() as usize).map_or(line.len(), |(i, _)| i);
+        let at = line
+            .char_indices()
+            .nth(it.line_offset() as usize)
+            .map_or(line.len(), |(i, _)| i);
         for m in LINK_RE.captures_iter(&line) {
             let whole = m.get(0).unwrap();
             if (whole.start()..whole.end()).contains(&at) && !m[1].trim_start().starts_with('@') {
@@ -513,7 +683,9 @@ impl Editor {
     }
 
     fn click(&self, x: f64, y: f64) {
-        let Some(link) = self.link_at(x, y) else { return };
+        let Some(link) = self.link_at(x, y) else {
+            return;
+        };
         match link.strip_prefix("page:") {
             Some(target) => {
                 let to = pages::page_target(&self.page.borrow(), target, &self.host.page_names());
@@ -522,9 +694,19 @@ impl Editor {
             None => {
                 // ([text](Other.md): a page of this notebook, as the docs' pages link to each other)
                 if !link.contains("://") && link.to_lowercase().ends_with(".md") {
-                    let folder = self.page.borrow().rsplit_once(':').map(|(a, _)| a.replace(':', "/")).unwrap_or_default();
-                    let joined = if folder.is_empty() { link[..link.len() - 3].to_string() } else { format!("{folder}/{}", &link[..link.len() - 3]) };
-                    self.host.follow(&pages::resolve_page(&joined, &self.host.page_names()));
+                    let folder = self
+                        .page
+                        .borrow()
+                        .rsplit_once(':')
+                        .map(|(a, _)| a.replace(':', "/"))
+                        .unwrap_or_default();
+                    let joined = if folder.is_empty() {
+                        link[..link.len() - 3].to_string()
+                    } else {
+                        format!("{folder}/{}", &link[..link.len() - 3])
+                    };
+                    self.host
+                        .follow(&pages::resolve_page(&joined, &self.host.page_names()));
                 } else {
                     self.host.open_uri(&link);
                 }
@@ -534,7 +716,12 @@ impl Editor {
 
     fn key(&self, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         let buf = self.view.buffer();
-        let plain = !state.intersects(gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::META_MASK);
+        let plain = !state.intersects(
+            gdk::ModifierType::SHIFT_MASK
+                | gdk::ModifierType::CONTROL_MASK
+                | gdk::ModifierType::ALT_MASK
+                | gdk::ModifierType::META_MASK,
+        );
         // (Up on the first line: into the title, at the letter nearest straight above the caret)
         if key == gdk::Key::Up && plain && self.title.is_editable() {
             let ins = buf.iter_at_mark(&buf.get_insert());
@@ -548,12 +735,17 @@ impl Editor {
             }
         }
         // (Alt+Up / Alt+Down on a heading: it and all under it swapped with its sibling, as Org's M-up and M-down)
-        if (key == gdk::Key::Up || key == gdk::Key::Down) && state.contains(gdk::ModifierType::ALT_MASK) {
-            let text = buf.text(&buf.start_iter(), &buf.end_iter(), true).to_string();
+        if (key == gdk::Key::Up || key == gdk::Key::Down)
+            && state.contains(gdk::ModifierType::ALT_MASK)
+        {
+            let text = buf
+                .text(&buf.start_iter(), &buf.end_iter(), true)
+                .to_string();
             let lines: Vec<&str> = text.split('\n').collect();
             let at = buf.iter_at_mark(&buf.get_insert()).line() as usize;
             if pages::heading_levels(&lines).get(at).copied().unwrap_or(0) > 0
-                && let Some((new, from, to, moved)) = pages::swap_with_sibling(&lines, at, if key == gdk::Key::Up { -1 } else { 1 })
+                && let Some((new, from, to, moved)) =
+                    pages::swap_with_sibling(&lines, at, if key == gdk::Key::Up { -1 } else { 1 })
             {
                 let mut out: Vec<String> = lines[..from].iter().map(|s| s.to_string()).collect();
                 out.extend(new);
@@ -570,7 +762,12 @@ impl Editor {
 
     /// The title's character nearest x (the view's coordinates).
     fn title_offset_at(&self, x: f64) -> i32 {
-        let Some(point) = self.view.compute_point(&self.title, &gtk::graphene::Point::new(x as f32, 0.0)) else { return -1 };
+        let Some(point) = self
+            .view
+            .compute_point(&self.title, &gtk::graphene::Point::new(x as f32, 0.0))
+        else {
+            return -1;
+        };
         let tx = point.x() as f64;
         let layout = self.title.create_pango_layout(Some(&self.title.text()));
         let (inside, index, trailing) = layout.xy_to_index((tx * pango::SCALE as f64) as i32, 0);
@@ -614,7 +811,8 @@ impl Editor {
     }
 
     pub fn set_full_width(&self, on: bool) {
-        self.clamp.set_maximum_size(if on { i32::MAX / 2 } else { WIDTH });
+        self.clamp
+            .set_maximum_size(if on { i32::MAX / 2 } else { WIDTH });
         if let Some(column) = self.root.first_child().and_downcast::<libadwaita::Clamp>() {
             column.set_maximum_size(if on { i32::MAX / 2 } else { WIDTH });
         }
@@ -622,7 +820,8 @@ impl Editor {
 
     pub fn text(&self) -> String {
         let buf = self.view.buffer();
-        buf.text(&buf.start_iter(), &buf.end_iter(), true).to_string()
+        buf.text(&buf.start_iter(), &buf.end_iter(), true)
+            .to_string()
     }
 }
 
@@ -634,6 +833,8 @@ impl NamedColor for NotesView {
     /// A named colour of the theme (accent_color), else the text's.
     #[allow(deprecated)]
     fn style_context_color_named(&self, name: &str) -> gdk::RGBA {
-        self.style_context().lookup_color(name).unwrap_or_else(|| self.color())
+        self.style_context()
+            .lookup_color(name)
+            .unwrap_or_else(|| self.color())
     }
 }

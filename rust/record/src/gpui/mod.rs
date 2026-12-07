@@ -4,7 +4,12 @@
 //! Markdown while it's read and is its plain text while it's typed in (gpui-component's editor colours text but can't
 //! size or hide it: the gtk-rs page draws the markup on the caret's line only).
 
-use std::{borrow::Cow, path::{Path, PathBuf}, process::ExitCode, time::Duration};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
 
 use baude_theme::Theme;
 use client_core::{
@@ -16,14 +21,17 @@ use client_core::{
         short_dir,
         store::{Notebook, OpenChat, Store},
         time_ago,
-        transcripts::{Reader as Records, Recent, Said, chat_text, recent_sessions, rename_chat, session_facts},
+        transcripts::{
+            Reader as Records, Recent, Said, chat_text, recent_sessions, rename_chat, session_facts,
+        },
     },
     wire::constants,
 };
 use frontend_gpui::{assets::Assets, theme as gpui_theme};
 use gpui::{
-    App, AppContext, Application, Bounds, ClickEvent, Context, Entity, Hsla, Render, SharedString, Subscription, Window,
-    WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::*, px, size,
+    App, AppContext, Application, Bounds, ClickEvent, Context, Entity, Hsla, Render, SharedString,
+    Subscription, Window, WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::*,
+    px, size,
 };
 use gpui_component::{
     ActiveTheme, IconName, Root, Sizable, ThemeMode, TitleBar, WindowExt,
@@ -46,48 +54,68 @@ pub fn run(launch: Launch) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    Application::new().with_assets(Assets).run(move |cx: &mut App| {
-        gpui_component::init(cx);
-        let fonts: Vec<Cow<'static, [u8]>> = client_core::fonts::BUNDLED.iter().map(|(_, bytes)| Cow::Borrowed(*bytes)).collect();
-        if let Err(error) = cx.text_system().add_fonts(fonts) {
-            eprintln!("record: the bundled fonts: {error}");
-        }
-        let mode = if launch.dark { ThemeMode::Dark } else { ThemeMode::Light };
-        if let Err(error) = gpui_theme::apply(&package, mode, None, cx) {
-            eprintln!("record: the theme {}: {error}", package.name);
-        }
-        let dress = frontend_gpui::scene::dress(&package, launch.theme.as_deref(), cx);
-        let (w, h) = launch.size.map(|(w, h)| (w as f32, h as f32)).unwrap_or((1320., 860.));
-        let bounds = match launch.size {
-            Some(_) => Bounds { origin: point(px(0.), px(0.)), size: size(px(w), px(h)) },
-            None => Bounds::centered(None, size(px(w), px(h)), cx),
-        };
-        let launch = launch.clone();
-        let opened = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitleBar::title_bar_options()),
-                window_decorations: Some(WindowDecorations::Client),
-                app_id: Some(crate::APP_ID.into()),
-                ..Default::default()
-            },
-            move |window, cx| {
-                window.set_window_title("Record");
-                let view = cx.new(|cx| Record::new(launch.clone(), dress.clone(), window, cx));
-                cx.new(|cx| Root::new(view, window, cx))
-            },
-        );
-        if let Err(error) = opened {
-            eprintln!("record: the window: {error}");
-            cx.quit();
-        }
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
+    Application::new()
+        .with_assets(Assets)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            let fonts: Vec<Cow<'static, [u8]>> = client_core::fonts::BUNDLED
+                .iter()
+                .map(|(_, bytes)| Cow::Borrowed(*bytes))
+                .collect();
+            if let Err(error) = cx.text_system().add_fonts(fonts) {
+                eprintln!("record: the bundled fonts: {error}");
             }
-        })
-        .detach();
-    });
+            let mode = if launch.dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            };
+            if let Err(error) = gpui_theme::apply(&package, mode, None, cx) {
+                eprintln!("record: the theme {}: {error}", package.name);
+            }
+            let dress = frontend_gpui::scene::dress(&package, launch.theme.as_deref(), cx);
+            let (w, h) = launch
+                .size
+                .map(|(w, h)| (w as f32, h as f32))
+                .unwrap_or((1320., 860.));
+            let bounds = match launch.size {
+                Some(_) => Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: size(px(w), px(h)),
+                },
+                None => Bounds::centered(None, size(px(w), px(h)), cx),
+            };
+            let launch = launch.clone();
+            // (opened once the app's running, as Multiplex's: an X11 window opened before that is never drawn)
+            cx.spawn(async move |cx| {
+                let opened = cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        titlebar: Some(TitleBar::title_bar_options()),
+                        window_decorations: Some(WindowDecorations::Client),
+                        app_id: Some(crate::APP_ID.into()),
+                        ..Default::default()
+                    },
+                    move |window, cx| {
+                        window.set_window_title("Record");
+                        let view =
+                            cx.new(|cx| Record::new(launch.clone(), dress.clone(), window, cx));
+                        cx.new(|cx| Root::new(view, window, cx))
+                    },
+                );
+                if let Err(error) = opened {
+                    eprintln!("record: the window: {error}");
+                    let _ = cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+        });
     ExitCode::SUCCESS
 }
 
@@ -129,11 +157,17 @@ pub struct Record {
     frame: Option<std::sync::Arc<gpui::RenderImage>>,
     saving: bool,
     zipping: bool,
+    titled: String,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Record {
-    fn new(launch: Launch, dress: frontend_gpui::scene::Dress, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        launch: Launch,
+        dress: frontend_gpui::scene::Dress,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let store = Store::open();
         let mut me = Self {
             store,
@@ -146,6 +180,7 @@ impl Record {
             frame: None,
             saving: false,
             zipping: false,
+            titled: String::new(),
             _subscriptions: Vec::new(),
         };
         if let Some(path) = me.dress.scene.clone() {
@@ -154,10 +189,13 @@ impl Record {
             cx.spawn(async move |this, cx| {
                 use futures_util::StreamExt;
                 while let Some(frame) = frames.next().await {
-                    if this.update(cx, |this, cx| {
-                        this.frame = Some(frame);
-                        cx.notify();
-                    }).is_err() {
+                    if this
+                        .update(cx, |this, cx| {
+                            this.frame = Some(frame);
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -166,9 +204,18 @@ impl Record {
         }
         let chats = me.store.chats.clone();
         let wanted = launch.notebook.as_ref().and_then(|name| {
-            me.store.notebooks.iter().find(|n| n.full_name().to_lowercase() == name.to_lowercase()).map(|n| n.id.clone())
+            me.store
+                .notebooks
+                .iter()
+                .find(|n| n.full_name().to_lowercase() == name.to_lowercase())
+                .map(|n| n.id.clone())
         });
-        let open = me.store.extra("open").and_then(|v| v.as_str()).map(String::from).filter(|id| me.store.find(id).is_some());
+        let open = me
+            .store
+            .extra("open")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .filter(|id| me.store.find(id).is_some());
         let first = me.store.notebooks.first().map(|n| n.id.clone());
         if let Some(id) = wanted.or(open).or(first) {
             me.show(Some(&id), window, cx);
@@ -181,7 +228,9 @@ impl Record {
         // (the notebooks rolled into the one zip every 10 minutes, if they've changed)
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_secs(BACKUP_EVERY_S)).await;
+                cx.background_executor()
+                    .timer(Duration::from_secs(BACKUP_EVERY_S))
+                    .await;
                 if this.update(cx, |this, cx| this.roll_backup(cx)).is_err() {
                     break;
                 }
@@ -212,7 +261,9 @@ impl Record {
         }
         self.saving = true;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(SAVE_MS)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(SAVE_MS))
+                .await;
             let _ = this.update(cx, |this, _| this.save_now());
         })
         .detach();
@@ -226,14 +277,20 @@ impl Record {
     }
 
     fn roll_backup(&mut self, cx: &mut Context<Self>) {
-        let written = self.store.notebooks.iter().any(|n| n.pages.values().any(|t| !t.trim().is_empty()));
+        let written = self
+            .store
+            .notebooks
+            .iter()
+            .any(|n| n.pages.values().any(|t| !t.trim().is_empty()));
         if !written || !(self.store.unzipped || self.store.backup_all) || self.zipping {
             return;
         }
         self.zipping = true;
         self.store.unzipped = false;
         let (notebooks, all) = (self.store.notebooks.clone(), self.store.backup_all);
-        let task = cx.background_executor().spawn(async move { export_zip(&backup_zip(), &notebooks, all).map_err(|e| e.to_string()) });
+        let task = cx.background_executor().spawn(async move {
+            export_zip(&backup_zip(), &notebooks, all).map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |this, _| {
@@ -261,13 +318,31 @@ impl Record {
             self.store.delete(was);
         }
         self.current = id.map(String::from);
-        self.store.set_extra("open", id.map_or(serde_json::Value::Null, |i| serde_json::json!(i)));
+        self.store.set_extra(
+            "open",
+            id.map_or(serde_json::Value::Null, |i| serde_json::json!(i)),
+        );
         if changed {
             self.tabs.retain(|t| matches!(t, Tab::Chat(_)));
             self.selected = 0;
             if let Some(n) = self.notebook() {
-                let shown = n.rest.get("page").and_then(|v| v.as_str()).filter(|p| n.pages.contains_key(*p)).unwrap_or(HOME).to_string();
-                let open: Vec<String> = n.rest.get("open").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str()).filter(|p| n.pages.contains_key(*p) && *p != shown).map(String::from).collect();
+                let shown = n
+                    .rest
+                    .get("page")
+                    .and_then(|v| v.as_str())
+                    .filter(|p| n.pages.contains_key(*p))
+                    .unwrap_or(HOME)
+                    .to_string();
+                let open: Vec<String> = n
+                    .rest
+                    .get("open")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str())
+                    .filter(|p| n.pages.contains_key(*p) && *p != shown)
+                    .map(String::from)
+                    .collect();
                 for name in open {
                     self.open_note(&name, false, window, cx);
                 }
@@ -278,7 +353,12 @@ impl Record {
     }
 
     fn free_name(&self) -> String {
-        let used: std::collections::BTreeSet<String> = self.store.notebooks.iter().map(|n| n.full_name().to_lowercase()).collect();
+        let used: std::collections::BTreeSet<String> = self
+            .store
+            .notebooks
+            .iter()
+            .map(|n| n.full_name().to_lowercase())
+            .collect();
         let (mut name, mut n) = ("Untitled".to_string(), 2);
         while used.contains(&name.to_lowercase()) {
             name = format!("Untitled {n}");
@@ -298,7 +378,12 @@ impl Record {
             }
         };
         self.show(Some(&id), window, cx);
-        self.ask_rename(&format!("New {}", book(false)), &say("common.create", &[]), window, cx);
+        self.ask_rename(
+            &format!("New {}", book(false)),
+            &say("common.create", &[]),
+            window,
+            cx,
+        );
     }
 
     /// A name asked for in a dialog: heading, the text it starts with, its button; done(what's typed).
@@ -319,9 +404,20 @@ impl Record {
             let (entry2, me, done) = (entry.clone(), me.clone(), done.clone());
             dialog
                 .title(heading.clone())
-                .child(div().flex().flex_col().gap_2().when(!body.is_empty(), |el| el.child(body.clone())).child(Input::new(&entry)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .when(!body.is_empty(), |el| el.child(body.clone()))
+                        .child(Input::new(&entry)),
+                )
                 .confirm()
-                .button_props(gpui_component::dialog::DialogButtonProps::default().ok_text(doing.clone()).cancel_text(say("common.cancel", &[])))
+                .button_props(
+                    gpui_component::dialog::DialogButtonProps::default()
+                        .ok_text(doing.clone())
+                        .cancel_text(say("common.cancel", &[])),
+                )
                 .on_ok(move |_, window, cx| {
                     let typed = entry2.read(cx).value().to_string();
                     let done = done.clone();
@@ -332,7 +428,14 @@ impl Record {
     }
 
     /// Something that can't be undone, asked first.
-    fn ask_sure(heading: String, body: String, doing: String, window: &mut Window, cx: &mut Context<Self>, done: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) {
+    fn ask_sure(
+        heading: String,
+        body: String,
+        doing: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let me = cx.entity().downgrade();
         let done = std::rc::Rc::new(done);
         window.open_dialog(cx, move |dialog, _, _| {
@@ -355,39 +458,87 @@ impl Record {
         });
     }
 
-    fn ask_rename(&mut self, heading: &str, doing: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, name)) = self.notebook().map(|n| (n.id.clone(), client_core::record::base_name(&n.name))) else { return };
-        Self::ask_text(heading.into(), String::new(), name, doing.into(), window, cx, move |this, typed, _, cx| {
-            let typed = client_core::record::base_name(&typed);
-            if typed.is_empty() {
-                return;
-            }
-            if let Some(n) = this.store.find_mut(&id) {
-                n.name = typed;
-                n.fresh = false;
-            }
-            this.save_now();
-            cx.notify();
-        });
+    fn ask_rename(
+        &mut self,
+        heading: &str,
+        doing: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((id, name)) = self
+            .notebook()
+            .map(|n| (n.id.clone(), client_core::record::base_name(&n.name)))
+        else {
+            return;
+        };
+        Self::ask_text(
+            heading.into(),
+            String::new(),
+            name,
+            doing.into(),
+            window,
+            cx,
+            move |this, typed, _, cx| {
+                let typed = client_core::record::base_name(&typed);
+                if typed.is_empty() {
+                    return;
+                }
+                if let Some(n) = this.store.find_mut(&id) {
+                    n.name = typed;
+                    n.fresh = false;
+                }
+                this.save_now();
+                cx.notify();
+            },
+        );
     }
 
     fn ask_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, name, n)) = self.notebook().map(|n| (n.id.clone(), n.full_name(), n.pages.len())) else { return };
-        Self::ask_sure(format!("Delete {name}?"), format!("Its notes ({n} pages) go with it."), say("common.delete", &[]), window, cx, move |this, window, cx| {
-            this.store.delete(&id);
-            this.current = None;
-            this.save_now();
-            let first = this.store.notebooks.first().map(|n| n.id.clone());
-            this.show(first.as_deref(), window, cx);
-        });
+        let Some((id, name, n)) = self
+            .notebook()
+            .map(|n| (n.id.clone(), n.full_name(), n.pages.len()))
+        else {
+            return;
+        };
+        Self::ask_sure(
+            format!("Delete {name}?"),
+            format!("Its notes ({n} pages) go with it."),
+            say("common.delete", &[]),
+            window,
+            cx,
+            move |this, window, cx| {
+                this.store.delete(&id);
+                this.current = None;
+                this.save_now();
+                let first = this.store.notebooks.first().map(|n| n.id.clone());
+                this.show(first.as_deref(), window, cx);
+            },
+        );
     }
 
     // ---- pages
 
     fn page_rows(&self) -> (Vec<String>, std::collections::BTreeSet<String>) {
-        let open: Vec<String> = self.tabs.iter().filter_map(|t| if let Tab::Note(n) = t { Some(n.page.clone()) } else { None }).collect();
-        let Some(n) = self.notebook() else { return Default::default() };
-        let mut names: std::collections::BTreeSet<String> = n.pages.iter().filter(|(_, t)| !t.trim().is_empty()).map(|(k, _)| k.clone()).collect();
+        let open: Vec<String> = self
+            .tabs
+            .iter()
+            .filter_map(|t| {
+                if let Tab::Note(n) = t {
+                    Some(n.page.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let Some(n) = self.notebook() else {
+            return Default::default();
+        };
+        let mut names: std::collections::BTreeSet<String> = n
+            .pages
+            .iter()
+            .filter(|(_, t)| !t.trim().is_empty())
+            .map(|(k, _)| k.clone())
+            .collect();
         names.insert(HOME.into());
         names.extend(open);
         let all = n.page_names();
@@ -405,9 +556,18 @@ impl Record {
                 n = parent;
             }
         }
-        let grey = names.iter().filter(|p| *p != HOME && n.pages.get(*p).is_none_or(|t| t.trim().is_empty())).cloned().collect();
+        let grey = names
+            .iter()
+            .filter(|p| *p != HOME && n.pages.get(*p).is_none_or(|t| t.trim().is_empty()))
+            .cloned()
+            .collect();
         let mut order: Vec<String> = names.into_iter().collect();
-        order.sort_by_key(|p| (p.split(':').next() != Some(HOME), p.split(':').map(str::to_lowercase).collect::<Vec<_>>()));
+        order.sort_by_key(|p| {
+            (
+                p.split(':').next() != Some(HOME),
+                p.split(':').map(str::to_lowercase).collect::<Vec<_>>(),
+            )
+        });
         (order, grey)
     }
 
@@ -415,52 +575,102 @@ impl Record {
         let Some(n) = self.notebook_mut() else { return };
         let name = resolve_page(name, &n.page_names());
         let text = n.pages.entry(name.clone()).or_default().clone();
-        if let Some(at) = self.tabs.iter().position(|t| matches!(t, Tab::Note(x) if x.page == name)) {
+        if let Some(at) = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t, Tab::Note(x) if x.page == name))
+        {
             if select {
                 self.selected = at;
             }
             cx.notify();
             return;
         }
-        let title = cx.new(|cx| InputState::new(window, cx).default_value(short_page(&name).to_string()));
-        let body = cx.new(|cx| InputState::new(window, cx).multi_line(true).soft_wrap(true).default_value(text));
-        let sub = cx.subscribe_in(&body, window, move |this, input, event: &InputEvent, _window, cx| match event {
-            InputEvent::Change => {
-                let text = input.read(cx).value().to_string();
-                let page = this.tabs.iter().find_map(|t| if let Tab::Note(n) = t && n.text == *input { Some(n.page.clone()) } else { None });
-                if let (Some(page), Some(n)) = (page, this.notebook_mut()) {
-                    n.pages.insert(page, text.clone());
-                    n.fresh = n.fresh && text.trim().is_empty();
-                }
-                this.save_soon(cx);
-            }
-            InputEvent::Blur => {
-                if let Some(Tab::Note(n)) = this.tabs.iter_mut().find(|t| matches!(t, Tab::Note(n) if n.text == *input)) {
-                    n.editing = false;
-                }
-                cx.notify();
-            }
-            _ => {}
+        let title =
+            cx.new(|cx| InputState::new(window, cx).default_value(short_page(&name).to_string()));
+        let body = cx.new(|cx| {
+            InputState::new(window, cx)
+                .multi_line(true)
+                .soft_wrap(true)
+                .default_value(text)
         });
+        let sub = cx.subscribe_in(
+            &body,
+            window,
+            move |this, input, event: &InputEvent, _window, cx| match event {
+                InputEvent::Change => {
+                    let text = input.read(cx).value().to_string();
+                    let page = this.tabs.iter().find_map(|t| {
+                        if let Tab::Note(n) = t
+                            && n.text == *input
+                        {
+                            Some(n.page.clone())
+                        } else {
+                            None
+                        }
+                    });
+                    if let (Some(page), Some(n)) = (page, this.notebook_mut()) {
+                        n.pages.insert(page, text.clone());
+                        n.fresh = n.fresh && text.trim().is_empty();
+                    }
+                    this.save_soon(cx);
+                }
+                InputEvent::Blur => {
+                    if let Some(Tab::Note(n)) = this
+                        .tabs
+                        .iter_mut()
+                        .find(|t| matches!(t, Tab::Note(n) if n.text == *input))
+                    {
+                        n.editing = false;
+                    }
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
         self._subscriptions.push(sub);
-        let renamed = cx.subscribe_in(&title, window, move |this, input, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                let typed = input.read(cx).value().trim().to_string();
-                let page = this.tabs.iter().find_map(|t| if let Tab::Note(n) = t && n.title == *input { Some(n.page.clone()) } else { None });
-                if let Some(page) = page {
-                    this.rename_from_title(&page, &typed, input.clone(), window, cx);
+        let renamed = cx.subscribe_in(
+            &title,
+            window,
+            move |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    let typed = input.read(cx).value().trim().to_string();
+                    let page = this.tabs.iter().find_map(|t| {
+                        if let Tab::Note(n) = t
+                            && n.title == *input
+                        {
+                            Some(n.page.clone())
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(page) = page {
+                        this.rename_from_title(&page, &typed, input.clone(), window, cx);
+                    }
                 }
-            }
-        });
+            },
+        );
         self._subscriptions.push(renamed);
-        self.tabs.push(Tab::Note(Note { page: name, title, text: body, editing: false }));
+        self.tabs.push(Tab::Note(Note {
+            page: name,
+            title,
+            text: body,
+            editing: false,
+        }));
         if select {
             self.selected = self.tabs.len() - 1;
         }
         self.keep_open(cx);
     }
 
-    fn rename_from_title(&mut self, page: &str, typed: &str, title: Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
+    fn rename_from_title(
+        &mut self,
+        page: &str,
+        typed: &str,
+        title: Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let own = short_page(page).to_string();
         if page == HOME || typed.is_empty() || typed == own {
             title.update(cx, |t, cx| t.set_value(own, window, cx));
@@ -499,33 +709,69 @@ impl Record {
         if self.current.is_none() {
             return;
         }
-        let body = under.as_ref().map(|u| format!("Under {u}")).unwrap_or_default();
-        Self::ask_text("New page".into(), body, String::new(), say("common.add", &[]), window, cx, move |this, typed, window, cx| {
-            let typed = typed.trim().to_string();
-            if !typed.is_empty() {
-                this.open_note(&under.as_ref().map_or(typed.clone(), |u| format!("{u}:{typed}")), true, window, cx);
-            }
-        });
+        let body = under
+            .as_ref()
+            .map(|u| format!("Under {u}"))
+            .unwrap_or_default();
+        Self::ask_text(
+            "New page".into(),
+            body,
+            String::new(),
+            say("common.add", &[]),
+            window,
+            cx,
+            move |this, typed, window, cx| {
+                let typed = typed.trim().to_string();
+                if !typed.is_empty() {
+                    this.open_note(
+                        &under
+                            .as_ref()
+                            .map_or(typed.clone(), |u| format!("{u}:{typed}")),
+                        true,
+                        window,
+                        cx,
+                    );
+                }
+            },
+        );
     }
 
     fn ask_delete_page(&mut self, page: String, window: &mut Window, cx: &mut Context<Self>) {
         if page == HOME {
             return;
         }
-        Self::ask_sure(format!("Delete {}?", short_page(&page)), String::new(), say("common.delete", &[]), window, cx, move |this, _, cx| {
-            this.tabs.retain(|t| !matches!(t, Tab::Note(n) if n.page == page));
-            this.selected = this.selected.min(this.tabs.len().saturating_sub(1));
-            if let Some(n) = this.notebook_mut() {
-                n.delete_page(&page);
-            }
-            this.save_now();
-            this.keep_open(cx);
-        });
+        Self::ask_sure(
+            format!("Delete {}?", short_page(&page)),
+            String::new(),
+            say("common.delete", &[]),
+            window,
+            cx,
+            move |this, _, cx| {
+                this.tabs
+                    .retain(|t| !matches!(t, Tab::Note(n) if n.page == page));
+                this.selected = this.selected.min(this.tabs.len().saturating_sub(1));
+                if let Some(n) = this.notebook_mut() {
+                    n.delete_page(&page);
+                }
+                this.save_now();
+                this.keep_open(cx);
+            },
+        );
     }
 
     /// What's typed in each page's editor, kept.
     fn take_typed(&mut self, cx: &mut Context<Self>) {
-        let typed: Vec<(String, String)> = self.tabs.iter().filter_map(|t| if let Tab::Note(n) = t { Some((n.page.clone(), n.text.read(cx).value().to_string())) } else { None }).collect();
+        let typed: Vec<(String, String)> = self
+            .tabs
+            .iter()
+            .filter_map(|t| {
+                if let Tab::Note(n) = t {
+                    Some((n.page.clone(), n.text.read(cx).value().to_string()))
+                } else {
+                    None
+                }
+            })
+            .collect();
         if let Some(n) = self.notebook_mut() {
             for (page, text) in typed {
                 n.pages.insert(page, text);
@@ -536,8 +782,14 @@ impl Record {
     // ---- chats
 
     fn open_chat(&mut self, path: &str, select: bool, cx: &mut Context<Self>) {
-        let path = std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string());
-        if let Some(at) = self.tabs.iter().position(|t| matches!(t, Tab::Chat(c) if c.chat.path == path)) {
+        let path = std::fs::canonicalize(path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| path.to_string());
+        if let Some(at) = self
+            .tabs
+            .iter()
+            .position(|t| matches!(t, Tab::Chat(c) if c.chat.path == path))
+        {
             if select {
                 self.selected = at;
             }
@@ -545,10 +797,21 @@ impl Record {
             return;
         }
         let (title, cwd, _) = session_facts(Path::new(&path));
-        let chat = OpenChat { path: path.clone(), title: if title.is_empty() { "Untitled chat".into() } else { title }, cwd };
+        let chat = OpenChat {
+            path: path.clone(),
+            title: if title.is_empty() {
+                "Untitled chat".into()
+            } else {
+                title
+            },
+            cwd,
+        };
         let mut records = Records::default();
         records.read_on(Path::new(&path));
-        self.tabs.push(Tab::Chat(Chat { chat: chat.clone(), records }));
+        self.tabs.push(Tab::Chat(Chat {
+            chat: chat.clone(),
+            records,
+        }));
         if select {
             self.selected = self.tabs.len() - 1;
             self.store.reading = Some(chat);
@@ -559,7 +822,13 @@ impl Record {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let Ok(open) = this.update(cx, |this, cx| {
-                    let Some(Tab::Chat(c)) = this.tabs.iter_mut().find(|t| matches!(t, Tab::Chat(c) if c.chat.path == watched)) else { return false };
+                    let Some(Tab::Chat(c)) = this
+                        .tabs
+                        .iter_mut()
+                        .find(|t| matches!(t, Tab::Chat(c) if c.chat.path == watched))
+                    else {
+                        return false;
+                    };
                     if c.records.read_on(Path::new(&watched)) {
                         cx.notify();
                     }
@@ -581,7 +850,9 @@ impl Record {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats"));
         let found: Entity<Vec<Recent>> = cx.new(|_| Vec::new());
         let f = found.clone();
-        let task = cx.background_executor().spawn(async move { recent_sessions(80) });
+        let task = cx
+            .background_executor()
+            .spawn(async move { recent_sessions(80) });
         cx.spawn(async move |_, cx| {
             let got = task.await;
             let _ = f.update(cx, |list, cx| {
@@ -593,11 +864,17 @@ impl Record {
         let me = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
             let q = search.read(cx).value().to_lowercase();
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64());
             let rows: Vec<_> = found
                 .read(cx)
                 .iter()
-                .filter(|s| q.trim().is_empty() || s.title.to_lowercase().contains(q.trim()) || s.cwd.to_lowercase().contains(q.trim()))
+                .filter(|s| {
+                    q.trim().is_empty()
+                        || s.title.to_lowercase().contains(q.trim())
+                        || s.cwd.to_lowercase().contains(q.trim())
+                })
                 .enumerate()
                 .map(|(i, s)| {
                     let (path, me) = (s.path.clone(), me.clone());
@@ -614,9 +891,20 @@ impl Record {
                                 .flex_1()
                                 .min_w_0()
                                 .child(div().truncate().child(s.title.clone()))
-                                .child(div().text_sm().text_color(cx.theme().muted_foreground).child(format!("{} · {}", short_dir(&s.cwd), time_ago(s.used)))),
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!(
+                                            "{} · {}",
+                                            short_dir(&s.cwd),
+                                            time_ago(s.used)
+                                        )),
+                                ),
                         )
-                        .when(now - s.mtime < 180.0, |el| el.child(div().text_xs().text_color(cx.theme().success).child("live")))
+                        .when(now - s.mtime < 180.0, |el| {
+                            el.child(div().text_xs().text_color(cx.theme().success).child("live"))
+                        })
                         .on_click(move |_, window, cx| {
                             let path = path.to_string_lossy().into_owned();
                             let _ = me.update(cx, |this, cx| this.open_chat(&path, true, cx));
@@ -624,41 +912,85 @@ impl Record {
                         })
                 })
                 .collect();
-            dialog
-                .title("Open a chat")
-                .w(px(560.))
-                .child(div().flex().flex_col().gap_2().child(Input::new(&search)).child(div().id("chats").max_h(px(520.)).overflow_y_scroll().children(rows)))
+            dialog.title("Open a chat").w(px(560.)).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(Input::new(&search))
+                    .child(
+                        div()
+                            .id("chats")
+                            .max_h(px(520.))
+                            .overflow_y_scroll()
+                            .children(rows),
+                    ),
+            )
         });
     }
 
     fn ask_rename_chat(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Tab::Chat(c)) = self.tabs.get(at) else { return };
+        let Some(Tab::Chat(c)) = self.tabs.get(at) else {
+            return;
+        };
         let (path, title) = (c.chat.path.clone(), c.chat.title.clone());
-        Self::ask_text("Rename chat".into(), String::new(), title.clone(), say("common.rename", &[]), window, cx, move |this, typed, window, cx| {
-            let typed = typed.split_whitespace().collect::<Vec<_>>().join(" ");
-            if typed.is_empty() || typed == title {
-                return;
-            }
-            if let Err(e) = rename_chat(Path::new(&path), &typed) {
-                this.toast(format!("Couldn't rename the chat: {e}"), window, cx);
-                return;
-            }
-            if let Some(Tab::Chat(c)) = this.tabs.iter_mut().find(|t| matches!(t, Tab::Chat(c) if c.chat.path == path)) {
-                c.chat.title = typed;
-            }
-            this.keep_open(cx);
-        });
+        Self::ask_text(
+            "Rename chat".into(),
+            String::new(),
+            title.clone(),
+            say("common.rename", &[]),
+            window,
+            cx,
+            move |this, typed, window, cx| {
+                let typed = typed.split_whitespace().collect::<Vec<_>>().join(" ");
+                if typed.is_empty() || typed == title {
+                    return;
+                }
+                if let Err(e) = rename_chat(Path::new(&path), &typed) {
+                    this.toast(format!("Couldn't rename the chat: {e}"), window, cx);
+                    return;
+                }
+                if let Some(Tab::Chat(c)) = this
+                    .tabs
+                    .iter_mut()
+                    .find(|t| matches!(t, Tab::Chat(c) if c.chat.path == path))
+                {
+                    c.chat.title = typed;
+                }
+                this.keep_open(cx);
+            },
+        );
     }
 
     // ---- tabs
 
     fn keep_open(&mut self, cx: &mut Context<Self>) {
-        let pages: Vec<String> = self.tabs.iter().filter_map(|t| if let Tab::Note(n) = t { Some(n.page.clone()) } else { None }).collect();
+        let pages: Vec<String> = self
+            .tabs
+            .iter()
+            .filter_map(|t| {
+                if let Tab::Note(n) = t {
+                    Some(n.page.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
         let shown = match self.tabs.get(self.selected) {
             Some(Tab::Note(n)) => Some(n.page.clone()),
             _ => None,
         };
-        let chats: Vec<OpenChat> = self.tabs.iter().filter_map(|t| if let Tab::Chat(c) = t { Some(c.chat.clone()) } else { None }).collect();
+        let chats: Vec<OpenChat> = self
+            .tabs
+            .iter()
+            .filter_map(|t| {
+                if let Tab::Chat(c) = t {
+                    Some(c.chat.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
         if let Some(n) = self.notebook_mut() {
             n.rest.insert("open".into(), serde_json::json!(pages));
             if let Some(shown) = shown {
@@ -687,7 +1019,9 @@ impl Record {
         match self.tabs.get(at)? {
             Tab::Note(n) => {
                 let (id, page) = (self.current.clone()?, n.page.clone());
-                self.store.page_file(&id, &page).map(|p| p.to_string_lossy().into_owned())
+                self.store
+                    .page_file(&id, &page)
+                    .map(|p| p.to_string_lossy().into_owned())
             }
             Tab::Chat(c) => Some(c.chat.path.clone()),
         }
@@ -735,7 +1069,8 @@ impl Record {
         let me = cx.entity().downgrade();
         let heading = format!("Export {name}");
         window.open_dialog(cx, move |dialog, _, cx| {
-            let (extras2, notebooks, name, me) = (extras.clone(), notebooks.clone(), name.clone(), me.clone());
+            let (extras2, notebooks, name, me) =
+                (extras.clone(), notebooks.clone(), name.clone(), me.clone());
             let on = *extras.read(cx);
             let toggled = extras.clone();
             dialog
@@ -744,29 +1079,50 @@ impl Record {
                     gpui_component::checkbox::Checkbox::new("extras")
                         .label("Include glossary and chats")
                         .checked(on)
-                        .on_click(move |v, _, cx| toggled.update(cx, |x, cx| {
-                            *x = *v;
-                            cx.notify();
-                        })),
+                        .on_click(move |v, _, cx| {
+                            toggled.update(cx, |x, cx| {
+                                *x = *v;
+                                cx.notify();
+                            })
+                        }),
                 )
                 .confirm()
-                .button_props(gpui_component::dialog::DialogButtonProps::default().ok_text("Export…").cancel_text(say("common.cancel", &[])))
+                .button_props(
+                    gpui_component::dialog::DialogButtonProps::default()
+                        .ok_text("Export…")
+                        .cancel_text(say("common.cancel", &[])),
+                )
                 .on_ok(move |_, _, cx| {
                     let with = *extras2.read(cx);
                     let (notebooks, name, me) = (notebooks.clone(), name.clone(), me.clone());
                     let dir = client_core::terminal::pty::home();
-                    let chosen = cx.prompt_for_new_path(&dir, Some(&format!("{}.zip", client_core::record::pages::file_part(&name))));
+                    let chosen = cx.prompt_for_new_path(
+                        &dir,
+                        Some(&format!(
+                            "{}.zip",
+                            client_core::record::pages::file_part(&name)
+                        )),
+                    );
                     cx.spawn(async move |cx| {
-                        let Ok(Ok(Some(path))) = chosen.await else { return };
+                        let Ok(Ok(Some(path))) = chosen.await else {
+                            return;
+                        };
                         let shown = path.display().to_string();
-                        let r = cx.background_executor().spawn(async move { export_zip(&path, &notebooks, with).map_err(|e| e.to_string()) }).await;
+                        let r = cx
+                            .background_executor()
+                            .spawn(async move {
+                                export_zip(&path, &notebooks, with).map_err(|e| e.to_string())
+                            })
+                            .await;
                         let said = match r {
                             Ok(()) => format!("Exported to {shown}"),
                             Err(e) => format!("Couldn't export: {e}"),
                         };
                         let _ = me.update(cx, |_, cx| {
                             if let Some(w) = cx.windows().first() {
-                                let _ = w.update(cx, |_, window, cx| window.push_notification(Notification::new().message(said), cx));
+                                let _ = w.update(cx, |_, window, cx| {
+                                    window.push_notification(Notification::new().message(said), cx)
+                                });
                             }
                         });
                     })
@@ -781,11 +1137,17 @@ impl Record {
         let sizes: Entity<Option<String>> = cx.new(|_| None);
         let notebooks = self.store.notebooks.clone();
         let s = sizes.clone();
-        let task = cx.background_executor().spawn(async move { zip_sizes(&notebooks) });
+        let task = cx
+            .background_executor()
+            .spawn(async move { zip_sizes(&notebooks) });
         cx.spawn(async move |_, cx| {
             let (alone, whole) = task.await;
             let said = match whole {
-                Some(whole) => format!("{}, or {} with glossary and chats", size_text(alone), size_text(whole)),
+                Some(whole) => format!(
+                    "{}, or {} with glossary and chats",
+                    size_text(alone),
+                    size_text(whole)
+                ),
                 None => format!("{}; with glossary and chats, not known", size_text(alone)),
             };
             let _ = s.update(cx, |x, cx| {
@@ -795,10 +1157,16 @@ impl Record {
         })
         .detach();
         window.open_dialog(cx, move |dialog, _, cx| {
-            let Some(this) = me.upgrade() else { return dialog };
+            let Some(this) = me.upgrade() else {
+                return dialog;
+            };
             let (full, backup_all, markup) = {
                 let r = this.read(cx);
-                (r.store.full_width, r.store.backup_all, r.store.markup.clone())
+                (
+                    r.store.full_width,
+                    r.store.backup_all,
+                    r.store.markup.clone(),
+                )
             };
             let row = |title: SharedString, sub: Option<String>, end: gpui::AnyElement| {
                 div()
@@ -806,40 +1174,78 @@ impl Record {
                     .items_center()
                     .gap_3()
                     .py_2()
-                    .child(div().flex_1().child(title).children(sub.map(|s| div().text_sm().text_color(cx.theme().muted_foreground).child(s))))
+                    .child(div().flex_1().child(title).children(sub.map(|s| {
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(s)
+                    })))
                     .child(end)
             };
             let t1 = this.clone();
             let t2 = this.clone();
-            let marks = client_core::record::store::MARKUP_MODES.iter().map(|(key, said)| {
-                let t = this.clone();
-                let key = key.to_string();
-                Button::new(SharedString::from(format!("markup-{key}")))
-                    .label(*said)
-                    .small()
-                    .when(markup == key, |b| b.primary())
-                    .on_click(move |_, _, cx| t.update(cx, |this, cx| {
-                        this.store.markup = key.clone();
-                        this.save_now();
-                        cx.notify();
-                    }))
-            });
-            let sizes_said = sizes.read(cx).clone().unwrap_or_else(|| "Working out size…".into());
+            let marks = client_core::record::store::MARKUP_MODES
+                .iter()
+                .map(|(key, said)| {
+                    let t = this.clone();
+                    let key = key.to_string();
+                    Button::new(SharedString::from(format!("markup-{key}")))
+                        .label(*said)
+                        .small()
+                        .when(markup == key, |b| b.primary())
+                        .on_click(move |_, _, cx| {
+                            t.update(cx, |this, cx| {
+                                this.store.markup = key.clone();
+                                this.save_now();
+                                cx.notify();
+                            })
+                        })
+                });
+            let sizes_said = sizes
+                .read(cx)
+                .clone()
+                .unwrap_or_else(|| "Working out size…".into());
             dialog
                 .title(say("window.settings_title", &[]))
                 .w(px(820.))
-                .child(row(say("meta_settings.full_width", &[]).into(), None, Switch::new("full").checked(full).on_click(move |v, _, cx| t1.update(cx, |this, cx| {
-                    this.store.full_width = *v;
-                    this.save_now();
-                    cx.notify();
-                })).into_any_element()))
-                .child(row("Markup visibility".into(), None, div().flex().gap_1().children(marks).into_any_element()))
-                .child(row("Include glossary and chats in backup".into(), Some(short_dir(&backup_zip().to_string_lossy())), Switch::new("backup").checked(backup_all).on_click(move |v, _, cx| t2.update(cx, |this, cx| {
-                    this.store.backup_all = *v;
-                    this.save_now();
-                    cx.notify();
-                })).into_any_element()))
-                .child(row(format!("Export All {}…", book(true)).into(), Some(sizes_said), div().into_any_element()))
+                .child(row(
+                    say("meta_settings.full_width", &[]).into(),
+                    None,
+                    Switch::new("full")
+                        .checked(full)
+                        .on_click(move |v, _, cx| {
+                            t1.update(cx, |this, cx| {
+                                this.store.full_width = *v;
+                                this.save_now();
+                                cx.notify();
+                            })
+                        })
+                        .into_any_element(),
+                ))
+                .child(row(
+                    "Markup visibility".into(),
+                    None,
+                    div().flex().gap_1().children(marks).into_any_element(),
+                ))
+                .child(row(
+                    "Include glossary and chats in backup".into(),
+                    Some(short_dir(&backup_zip().to_string_lossy())),
+                    Switch::new("backup")
+                        .checked(backup_all)
+                        .on_click(move |v, _, cx| {
+                            t2.update(cx, |this, cx| {
+                                this.store.backup_all = *v;
+                                this.save_now();
+                                cx.notify();
+                            })
+                        })
+                        .into_any_element(),
+                ))
+                .child(row(
+                    format!("Export All {}…", book(true)).into(),
+                    Some(sizes_said),
+                    div().into_any_element(),
+                ))
         });
     }
 
@@ -853,18 +1259,38 @@ impl Record {
             Some(Tab::Note(n)) => Some(n.page.clone()),
             _ => None,
         };
-        let header = |label: SharedString, id: &'static str, on_plus: Box<dyn Fn(&mut Window, &mut App)>| {
-            div()
-                .flex()
-                .items_center()
-                .px(px(12.))
-                .pt(px(10.))
-                .pb(px(2.))
-                .child(div().flex_1().text_xs().font_weight(gpui::FontWeight::BOLD).text_color(theme.muted_foreground).child(label))
-                .child(Button::new(id).ghost().xsmall().icon(IconName::Plus).on_click(move |_, window, cx| on_plus(window, cx)))
-        };
+        let header =
+            |label: SharedString, id: &'static str, on_plus: Box<dyn Fn(&mut Window, &mut App)>| {
+                div()
+                    .flex()
+                    .items_center()
+                    .px(px(12.))
+                    .pt(px(10.))
+                    .pb(px(2.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme.muted_foreground)
+                            .child(label),
+                    )
+                    .child(
+                        Button::new(id)
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Plus)
+                            .on_click(move |_, window, cx| on_plus(window, cx)),
+                    )
+            };
         let m = me.clone();
-        let pages_head = header("Pages".into(), "new-page", Box::new(move |window, cx| m.update(cx, |this, cx| this.ask_new_page(None, window, cx))));
+        let pages_head = header(
+            "Pages".into(),
+            "new-page",
+            Box::new(move |window, cx| {
+                m.update(cx, |this, cx| this.ask_new_page(None, window, cx))
+            }),
+        );
         let rows = order.into_iter().enumerate().map(|(i, name)| {
             let depth = name.matches(':').count() as f32;
             let picked = shown.as_deref() == Some(name.as_str());
@@ -878,28 +1304,52 @@ impl Record {
                 .rounded(px(6.))
                 .when(picked, |el| el.bg(theme.foreground.opacity(0.1)))
                 .hover(|el| el.bg(theme.foreground.opacity(0.06)))
-                .when(grey.contains(&name), |el| el.text_color(theme.muted_foreground).italic())
+                .when(grey.contains(&name), |el| {
+                    el.text_color(theme.muted_foreground).italic()
+                })
                 .child(div().truncate().child(short_page(&name).to_string()))
-                .on_click(move |_, window, cx| m.update(cx, |this, cx| this.open_note(&open, true, window, cx)))
+                .on_click(move |_, window, cx| {
+                    m.update(cx, |this, cx| this.open_note(&open, true, window, cx))
+                })
                 .context_menu(move |menu, _, _| {
                     let (a, b, c) = (me2.clone(), me2.clone(), me2.clone());
                     let (p1, p2, p3) = (menu_page.clone(), menu_page.clone(), menu_page.clone());
-                    let menu = menu.item(PopupMenuItem::new("New Page…").on_click(move |_, window, cx| a.update(cx, |this, cx| this.ask_new_page(Some(p1.clone()), window, cx))));
+                    let menu = menu.item(PopupMenuItem::new("New Page…").on_click(
+                        move |_, window, cx| {
+                            a.update(cx, |this, cx| {
+                                this.ask_new_page(Some(p1.clone()), window, cx)
+                            })
+                        },
+                    ));
                     if menu_page == HOME {
                         return menu;
                     }
                     menu.separator()
-                        .item(PopupMenuItem::new(say("common.rename", &[])).on_click(move |_, window, cx| b.update(cx, |this, cx| {
-                            this.open_note(&p2, true, window, cx);
-                            if let Some(Tab::Note(n)) = this.tabs.get(this.selected) {
-                                n.title.update(cx, |t, cx| t.focus(window, cx));
-                            }
-                        })))
-                        .item(PopupMenuItem::new(say("common.delete", &[])).on_click(move |_, window, cx| c.update(cx, |this, cx| this.ask_delete_page(p3.clone(), window, cx))))
+                        .item(PopupMenuItem::new(say("common.rename", &[])).on_click(
+                            move |_, window, cx| {
+                                b.update(cx, |this, cx| {
+                                    this.open_note(&p2, true, window, cx);
+                                    if let Some(Tab::Note(n)) = this.tabs.get(this.selected) {
+                                        n.title.update(cx, |t, cx| t.focus(window, cx));
+                                    }
+                                })
+                            },
+                        ))
+                        .item(PopupMenuItem::new(say("common.delete", &[])).on_click(
+                            move |_, window, cx| {
+                                c.update(cx, |this, cx| {
+                                    this.ask_delete_page(p3.clone(), window, cx)
+                                })
+                            },
+                        ))
                 })
         });
         let m = me.clone();
-        let books_head = header(book(true).into(), "new-book", Box::new(move |window, cx| m.update(cx, |this, cx| this.new_notebook(window, cx))));
+        let books_head = header(
+            book(true).into(),
+            "new-book",
+            Box::new(move |window, cx| m.update(cx, |this, cx| this.new_notebook(window, cx))),
+        );
         let current = self.current.clone();
         let books = self.store.notebooks.iter().enumerate().map(|(i, n)| {
             let (id, me2, m) = (n.id.clone(), me.clone(), me.clone());
@@ -914,18 +1364,35 @@ impl Record {
                 .when(picked, |el| el.bg(theme.foreground.opacity(0.1)))
                 .hover(|el| el.bg(theme.foreground.opacity(0.06)))
                 .child(div().truncate().child(n.full_name()))
-                .on_click(move |_, window, cx| m.update(cx, |this, cx| this.show(Some(&id), window, cx)))
+                .on_click(move |_, window, cx| {
+                    m.update(cx, |this, cx| this.show(Some(&id), window, cx))
+                })
                 .context_menu(move |menu, _, _| {
                     let (a, b) = (me2.clone(), me2.clone());
                     let (i1, i2) = (menu_id.clone(), menu_id.clone());
-                    menu.item(PopupMenuItem::new(say("common.rename", &[])).on_click(move |_, window, cx| a.update(cx, |this, cx| {
-                        this.show(Some(&i1), window, cx);
-                        this.ask_rename(&say("common.rename", &[]), &say("common.rename", &[]), window, cx);
-                    })))
-                    .item(PopupMenuItem::new(say("common.delete", &[])).on_click(move |_, window, cx| b.update(cx, |this, cx| {
-                        this.show(Some(&i2), window, cx);
-                        this.ask_delete(window, cx);
-                    })))
+                    menu.item(PopupMenuItem::new(say("common.rename", &[])).on_click(
+                        move |_, window, cx| {
+                            a.update(cx, |this, cx| {
+                                this.show(Some(&i1), window, cx);
+                                this.ask_rename(
+                                    &say("common.rename", &[]),
+                                    &say("common.rename", &[]),
+                                    window,
+                                    cx,
+                                );
+                            })
+                        },
+                    ))
+                    .item(
+                        PopupMenuItem::new(say("common.delete", &[])).on_click(
+                            move |_, window, cx| {
+                                b.update(cx, |this, cx| {
+                                    this.show(Some(&i2), window, cx);
+                                    this.ask_delete(window, cx);
+                                })
+                            },
+                        ),
+                    )
                 })
         });
         div()
@@ -935,8 +1402,20 @@ impl Record {
             .flex_col()
             .text_size(px(14.))
             .child(pages_head)
-            .child(div().id("pages").flex_1().min_h_0().overflow_y_scroll().children(rows))
-            .child(div().border_t_1().border_color(theme.border.opacity(0.5)).child(books_head))
+            .child(
+                div()
+                    .id("pages")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(theme.border.opacity(0.5))
+                    .child(books_head),
+            )
             .child(div().id("books").pb(px(6.)).children(books))
             .into_any_element()
     }
@@ -945,7 +1424,13 @@ impl Record {
         let theme = cx.theme().clone();
         let ink = theme.foreground;
         let me = cx.entity();
-        let mut strip = div().flex().flex_row().w_full().h(px(36.)).gap(px(2.)).p(px(3.));
+        let mut strip = div()
+            .flex()
+            .flex_row()
+            .w_full()
+            .h(px(36.))
+            .gap(px(2.))
+            .p(px(3.));
         for (i, tab) in self.tabs.iter().enumerate() {
             let (label, icon): (String, IconName) = match tab {
                 Tab::Note(n) => (short_page(&n.page).to_string(), IconName::BookOpen),
@@ -991,14 +1476,26 @@ impl Record {
                                 }),
                         )
                     })
-                    .on_click(move |_, _, cx| pick.update(cx, |this, cx| {
-                        this.selected = i;
-                        this.keep_open(cx);
-                    }))
+                    .on_click(move |_, _, cx| {
+                        pick.update(cx, |this, cx| {
+                            this.selected = i;
+                            this.keep_open(cx);
+                        })
+                    })
                     .context_menu(move |m, _, _| {
                         let (a, b) = (menu.clone(), menu.clone());
-                        m.item(PopupMenuItem::new("Copy Link").on_click(move |_, window, cx| a.update(cx, |this, cx| this.copy_link(i, window, cx))))
-                            .item(PopupMenuItem::new(say("common.rename", &[])).disabled(!chat).on_click(move |_, window, cx| b.update(cx, |this, cx| this.ask_rename_chat(i, window, cx))))
+                        m.item(
+                            PopupMenuItem::new("Copy Link").on_click(move |_, window, cx| {
+                                a.update(cx, |this, cx| this.copy_link(i, window, cx))
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::new(say("common.rename", &[]))
+                                .disabled(!chat)
+                                .on_click(move |_, window, cx| {
+                                    b.update(cx, |this, cx| this.ask_rename_chat(i, window, cx))
+                                }),
+                        )
                     }),
             );
         }
@@ -1009,12 +1506,22 @@ impl Record {
         let theme = cx.theme().clone();
         let full = self.store.full_width;
         let me = cx.entity();
-        let width = |el: gpui::Div, max: f32| if full { el.w_full() } else { el.w_full().max_w(px(max)).mx_auto() };
+        let width = |el: gpui::Div, max: f32| {
+            if full {
+                el.w_full()
+            } else {
+                el.w_full().max_w(px(max)).mx_auto()
+            }
+        };
         match self.tabs.get(self.selected) {
             Some(Tab::Note(n)) => {
-                let (title, text, editing, page) = (n.title.clone(), n.text.clone(), n.editing, n.page.clone());
+                let (title, text, editing, page) =
+                    (n.title.clone(), n.text.clone(), n.editing, n.page.clone());
                 let body: gpui::AnyElement = if editing {
-                    Input::new(&text).appearance(false).h_full().into_any_element()
+                    Input::new(&text)
+                        .appearance(false)
+                        .h_full()
+                        .into_any_element()
                 } else {
                     let source = text.read(cx).value().to_string();
                     // ([[Page]] as a link to it, read as Markdown: a click on one opens it)
@@ -1028,7 +1535,15 @@ impl Record {
                         .id("read")
                         .size_full()
                         .cursor_text()
-                        .child(TextView::markdown(SharedString::from(format!("page-{page}")), shown.into_owned(), window, cx).selectable(true))
+                        .child(
+                            TextView::markdown(
+                                SharedString::from(format!("page-{page}")),
+                                shown.into_owned(),
+                                window,
+                                cx,
+                            )
+                            .selectable(true),
+                        )
                         .on_click(move |_, window, cx| {
                             editor.update(cx, |this, cx| {
                                 if let Some(Tab::Note(n)) = this.tabs.get_mut(this.selected) {
@@ -1051,7 +1566,14 @@ impl Record {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .child(div().text_size(px(26.)).font_weight(gpui::FontWeight::EXTRA_BOLD).child(Input::new(&title).appearance(false).disabled(page == HOME)))
+                            .child(
+                                div()
+                                    .text_size(px(26.))
+                                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                    .child(
+                                        Input::new(&title).appearance(false).disabled(page == HOME),
+                                    ),
+                            )
                             .child(div().min_h(px(400.)).child(body)),
                     )
                     .into_any_element()
@@ -1066,26 +1588,72 @@ impl Record {
                         Said::User { text, .. } => div()
                             .flex()
                             .justify_end()
-                            .child(div().max_w(px(560.)).px_3().py_2().rounded(px(14.)).bg(theme.foreground.opacity(0.06)).child(TextView::markdown(("said", i), text.clone(), window, cx).selectable(true)))
+                            .child(
+                                div()
+                                    .max_w(px(560.))
+                                    .px_3()
+                                    .py_2()
+                                    .rounded(px(14.))
+                                    .bg(theme.foreground.opacity(0.06))
+                                    .child(
+                                        TextView::markdown(("said", i), text.clone(), window, cx)
+                                            .selectable(true),
+                                    ),
+                            )
                             .into_any_element(),
-                        Said::Assistant { text, .. } | Said::Start { text, .. } => div().px(px(2.)).py_1().child(TextView::markdown(("said", i), text.clone(), window, cx).selectable(true)).into_any_element(),
-                        Said::Note { text, failed, .. } => div().text_sm().text_color(if *failed { theme.danger } else { theme.muted_foreground }).child(text.clone()).into_any_element(),
-                        Said::Compact { text, .. } => div().text_sm().text_center().text_color(theme.muted_foreground).child(text.clone()).into_any_element(),
+                        Said::Assistant { text, .. } | Said::Start { text, .. } => div()
+                            .px(px(2.))
+                            .py_1()
+                            .child(
+                                TextView::markdown(("said", i), text.clone(), window, cx)
+                                    .selectable(true),
+                            )
+                            .into_any_element(),
+                        Said::Note { text, failed, .. } => div()
+                            .text_sm()
+                            .text_color(if *failed {
+                                theme.danger
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .child(text.clone())
+                            .into_any_element(),
+                        Said::Compact { text, .. } => div()
+                            .text_sm()
+                            .text_center()
+                            .text_color(theme.muted_foreground)
+                            .child(text.clone())
+                            .into_any_element(),
                     })
                     .collect();
                 div()
                     .id("chat")
                     .size_full()
                     .overflow_y_scroll()
-                    .child(width(div(), 760.).px(px(20.)).pt(px(16.)).pb(px(32.)).flex().flex_col().gap(px(14.)).children(items))
+                    .child(
+                        width(div(), 760.)
+                            .px(px(20.))
+                            .pt(px(16.))
+                            .pb(px(32.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.))
+                            .children(items),
+                    )
                     .into_any_element()
             }
-            None => div().size_full().flex().items_center().justify_center().text_color(theme.muted_foreground).child(if self.current.is_none() {
-                format!("Make a {}", book(false))
-            } else {
-                String::new()
-            })
-            .into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.muted_foreground)
+                .child(if self.current.is_none() {
+                    format!("Make a {}", book(false))
+                } else {
+                    String::new()
+                })
+                .into_any_element(),
         }
     }
 }
@@ -1097,60 +1665,120 @@ impl Render for Record {
         let bar_h = 40.;
         if let Some(b) = self.backdrop.as_mut() {
             b.show(frontend_gpui::scene::View {
-                size: (f32::from(viewport.width).max(1.) as u32, f32::from(viewport.height).max(1.) as u32),
+                size: (
+                    f32::from(viewport.width).max(1.) as u32,
+                    f32::from(viewport.height).max(1.) as u32,
+                ),
                 shot: baude_scene::Shot::Chat,
-                stage: Some(baude_scene::Rect { x: 206., y: bar_h, width: f32::from(viewport.width) - 212., height: f32::from(viewport.height) - bar_h - 6. }),
+                stage: Some(baude_scene::Rect {
+                    x: 206.,
+                    y: bar_h,
+                    width: f32::from(viewport.width) - 212.,
+                    height: f32::from(viewport.height) - bar_h - 6.,
+                }),
                 frost: Vec::new(),
                 items: Vec::new(),
             });
         }
         let ink = theme.foreground;
         let head_ink = self.dress.header_ink.unwrap_or(ink);
-        let name = self.notebook().map(|n| n.full_name()).unwrap_or_else(|| "Record".into());
-        window.set_window_title(&name);
+        let name = self
+            .notebook()
+            .map(|n| n.full_name())
+            .unwrap_or_else(|| "Record".into());
+        if self.titled != name {
+            window.set_window_title(&name);
+            self.titled = name.clone();
+        }
         let me = cx.entity();
         let m = me.clone();
-        let toggle = Button::new("side").ghost().icon(IconName::PanelLeft).on_click(move |_, _, cx| m.update(cx, |this, cx| {
-            this.side = !this.side;
-            cx.notify();
-        }));
-        // (dimmed, as there's no other host to pick)
-        let host = div().px_2().flex().items_center().gap_1().opacity(0.55).text_sm().child(say("senders.local", &[])).child(gpui_component::Icon::new(IconName::ChevronDown).size(px(12.)));
-        let menu_me = me.clone();
-        let menu = Button::new("menu").ghost().icon(IconName::Menu).dropdown_menu(move |menu, _, _| {
-            let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 7] = [
-                ("Open a Chat…", |r, w, cx| r.choose_chat(w, cx)),
-                ("Copy Link to This Page", |r, w, cx| {
-                    let at = r.selected;
-                    r.copy_link(at, w, cx)
-                }),
-                ("Copy Transcript for an Issue", |r, w, cx| r.copy_transcript(w, cx)),
-                ("Full-width text", |r, _, cx| {
-                    r.store.full_width = !r.store.full_width;
-                    r.save_now();
+        let toggle = Button::new("side")
+            .ghost()
+            .icon(IconName::PanelLeft)
+            .on_click(move |_, _, cx| {
+                m.update(cx, |this, cx| {
+                    this.side = !this.side;
                     cx.notify();
-                }),
-                ("Export Notebook…", |r, w, cx| r.ask_export(false, w, cx)),
-                ("Export All Notebooks…", |r, w, cx| r.ask_export(true, w, cx)),
-                ("Settings…", |r, w, cx| r.settings(w, cx)),
-            ];
-            let mut menu = menu;
-            for (i, (label, f)) in items.into_iter().enumerate() {
-                if matches!(i, 3 | 4 | 6) {
-                    menu = menu.separator();
+                })
+            });
+        // (dimmed, as there's no other host to pick)
+        let host = div()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .opacity(0.55)
+            .text_sm()
+            .child(say("senders.local", &[]))
+            .child(gpui_component::Icon::new(IconName::ChevronDown).size(px(12.)));
+        let menu_me = me.clone();
+        let menu = Button::new("menu")
+            .ghost()
+            .icon(IconName::Menu)
+            .dropdown_menu(move |menu, _, _| {
+                let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 7] = [
+                    ("Open a Chat…", |r, w, cx| r.choose_chat(w, cx)),
+                    ("Copy Link to This Page", |r, w, cx| {
+                        let at = r.selected;
+                        r.copy_link(at, w, cx)
+                    }),
+                    ("Copy Transcript for an Issue", |r, w, cx| {
+                        r.copy_transcript(w, cx)
+                    }),
+                    ("Full-width text", |r, _, cx| {
+                        r.store.full_width = !r.store.full_width;
+                        r.save_now();
+                        cx.notify();
+                    }),
+                    ("Export Notebook…", |r, w, cx| r.ask_export(false, w, cx)),
+                    ("Export All Notebooks…", |r, w, cx| {
+                        r.ask_export(true, w, cx)
+                    }),
+                    ("Settings…", |r, w, cx| r.settings(w, cx)),
+                ];
+                let mut menu = menu;
+                for (i, (label, f)) in items.into_iter().enumerate() {
+                    if matches!(i, 3 | 4 | 6) {
+                        menu = menu.separator();
+                    }
+                    let me = menu_me.clone();
+                    let label = if label == "Copy Transcript for an Issue" {
+                        say("window.copy_transcript", &[])
+                    } else if label == "Full-width text" {
+                        say("meta_settings.full_width", &[])
+                    } else if label == "Settings…" {
+                        say("window.settings_title", &[])
+                    } else {
+                        label.to_string()
+                    };
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        me.update(cx, |this, cx| f(this, window, cx))
+                    }));
                 }
-                let me = menu_me.clone();
-                let label = if label == "Copy Transcript for an Issue" { say("window.copy_transcript", &[]) } else if label == "Full-width text" { say("meta_settings.full_width", &[]) } else if label == "Settings…" { say("window.settings_title", &[]) } else { label.to_string() };
-                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| me.update(cx, |this, cx| f(this, window, cx))));
-            }
-            menu
-        });
+                menu
+            });
         let title = match &self.dress.title_font {
-            Some(font) => div().text_color(head_ink).font_family(font.clone()).text_size(px(21.)).child(name.clone()),
-            None => div().text_color(head_ink).font_weight(gpui::FontWeight::BOLD).text_size(px(14.)).child(name.clone()),
+            Some(font) => div()
+                .text_color(head_ink)
+                .font_family(font.clone())
+                .text_size(px(21.))
+                .child(name.clone()),
+            None => div()
+                .text_color(head_ink)
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_size(px(14.))
+                .child(name.clone()),
         };
-        let bar = frontend_gpui::header::Header::new().start(toggle).start(host).title(title).end(menu);
-        let side = if self.side { Some(self.side_bar(cx)) } else { None };
+        let bar = frontend_gpui::header::Header::new()
+            .start(toggle)
+            .start(host)
+            .title(title)
+            .end(menu);
+        let side = if self.side {
+            Some(self.side_bar(cx))
+        } else {
+            None
+        };
         let strip = self.tab_strip(cx);
         let page = self.page_view(window, cx);
         let inside: Hsla = theme.list;
@@ -1161,7 +1789,13 @@ impl Render for Record {
             .flex_col()
             .when(self.frame.is_none(), |el| el.bg(theme.background))
             .text_color(ink)
-            .children(self.frame.clone().map(|f| gpui::img(gpui::ImageSource::Render(f)).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Fill)))
+            .children(self.frame.clone().map(|f| {
+                gpui::img(gpui::ImageSource::Render(f))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Fill)
+            }))
             .child(bar)
             .child(
                 div()

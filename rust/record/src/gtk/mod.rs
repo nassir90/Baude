@@ -106,7 +106,10 @@ pub struct Win {
 }
 
 pub fn run(launch: Launch) -> ExitCode {
-    let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
     let held: Rc<RefCell<Option<(Rc<Win>, Option<Style>)>>> = Rc::default();
     {
         let held = Rc::clone(&held);
@@ -122,9 +125,20 @@ pub fn run(launch: Launch) -> ExitCode {
             if let Some(display) = gdk::Display::default() {
                 let css = gtk::CssProvider::new();
                 css.load_from_string(CSS);
-                gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+                gtk::style_context_add_provider_for_display(
+                    &display,
+                    &css,
+                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                );
                 frontend_gtk::widgets::baude_icons(&display);
-                frontend_gtk::widgets::app_icon(&display, APP_ID, &[("scalable", include_str!("../../../../schema/icons/apps/record.svg"))]);
+                frontend_gtk::widgets::app_icon(
+                    &display,
+                    APP_ID,
+                    &[(
+                        "scalable",
+                        include_str!("../../../../schema/icons/apps/record.svg"),
+                    )],
+                );
             }
             let win = Win::new(app, &launch);
             win.window.present();
@@ -135,7 +149,11 @@ pub fn run(launch: Launch) -> ExitCode {
     if let Some((win, _)) = held.borrow().as_ref() {
         win.save_now();
     }
-    if code == glib::ExitCode::SUCCESS { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    if code == glib::ExitCode::SUCCESS {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 /// A page's host: the window, as its pages ask it things.
@@ -143,11 +161,19 @@ struct Host(Weak<Win>);
 
 impl Pages for Host {
     fn page_names(&self) -> Vec<String> {
-        self.0.upgrade().and_then(|w| w.with_current(|n| n.page_names())).unwrap_or_default()
+        self.0
+            .upgrade()
+            .and_then(|w| w.with_current(|n| n.page_names()))
+            .unwrap_or_default()
     }
 
     fn has_words(&self, page: &str) -> bool {
-        self.0.upgrade().and_then(|w| w.with_current(|n| n.pages.get(page).is_some_and(|t| !t.trim().is_empty()))).unwrap_or(false)
+        self.0
+            .upgrade()
+            .and_then(|w| {
+                w.with_current(|n| n.pages.get(page).is_some_and(|t| !t.trim().is_empty()))
+            })
+            .unwrap_or(false)
     }
 
     fn write(&self, page: &str, text: &str) {
@@ -174,7 +200,9 @@ impl Pages for Host {
     }
 
     fn markup(&self) -> Markup {
-        self.0.upgrade().map_or(Markup::Line, |w| Markup::from_key(&w.store.borrow().markup))
+        self.0
+            .upgrade()
+            .map_or(Markup::Line, |w| Markup::from_key(&w.store.borrow().markup))
     }
 }
 
@@ -182,10 +210,21 @@ impl Pages for Host {
 /// folds it, a + at its end.
 fn group_header(label: &str, plus_tip: &str) -> (gtk::Box, gtk::Button, gtk::Button) {
     let px = frontend_gtk::widgets::px;
-    let head = gtk::Box::builder().spacing(2).css_classes(["sidebar-header"]).build();
-    let name = gtk::Label::builder().label(label).xalign(0.0).css_classes(["sidebar-folder"]).build();
+    let head = gtk::Box::builder()
+        .spacing(2)
+        .css_classes(["sidebar-header"])
+        .build();
+    let name = gtk::Label::builder()
+        .label(label)
+        .xalign(0.0)
+        .css_classes(["sidebar-folder"])
+        .build();
     head.append(&name);
-    let arrow = gtk::Button::builder().valign(gtk::Align::Center).icon_name("pan-down-symbolic").css_classes(["flat", "folder-arrow"]).build();
+    let arrow = gtk::Button::builder()
+        .valign(gtk::Align::Center)
+        .icon_name("pan-down-symbolic")
+        .css_classes(["flat", "folder-arrow"])
+        .build();
     head.append(&arrow);
     head.append(&gtk::Box::builder().hexpand(true).build());
     let near = gtk::EventControllerMotion::new();
@@ -194,7 +233,12 @@ fn group_header(label: &str, plus_tip: &str) -> (gtk::Box, gtk::Button, gtk::But
     let h = head.clone();
     near.connect_leave(move |_| h.remove_css_class("hover"));
     head.add_controller(near);
-    let plus = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text(plus_tip).valign(gtk::Align::Center).css_classes(["flat", "sidebar-plus"]).build();
+    let plus = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text(plus_tip)
+        .valign(gtk::Align::Center)
+        .css_classes(["flat", "sidebar-plus"])
+        .build();
     head.append(&plus);
     // (as a header in Baude's sessions list: pickers.headed)
     head.set_margin_start(px("rows.margin") + px("rows.pad-h") + px("rows.header-start"));
@@ -207,17 +251,32 @@ fn group_header(label: &str, plus_tip: &str) -> (gtk::Box, gtk::Button, gtk::But
 impl Win {
     fn new(app: &adw::Application, launch: &Launch) -> Rc<Self> {
         let (w, h) = launch.size.unwrap_or((1320, 860));
-        let window = adw::ApplicationWindow::builder().application(app).title("Record").default_width(w).default_height(h).build();
+        let window = adw::ApplicationWindow::builder()
+            .application(app)
+            .title("Record")
+            .default_width(w)
+            .default_height(h)
+            .build();
         let store = Store::open();
         // ---- the left bar: the pages, and under them the notebooks
         let books = gtk::Box::new(gtk::Orientation::Vertical, 0);
         books.add_css_class("session-sidebar");
         let pages_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let (pages_head, pages_arrow, pages_plus) = group_header("Pages", "New page (+Name in a page makes one under it)");
+        let (pages_head, pages_arrow, pages_plus) =
+            group_header("Pages", "New page (+Name in a page makes one under it)");
         pages_box.append(&pages_head);
-        let pages_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).css_classes(["navigation-sidebar", "headed"]).build();
+        let pages_list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::Single)
+            .css_classes(["navigation-sidebar", "headed"])
+            .build();
         let pages_reveal = gtk::Revealer::builder()
-            .child(&gtk::ScrolledWindow::builder().vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).child(&pages_list).build())
+            .child(
+                &gtk::ScrolledWindow::builder()
+                    .vexpand(true)
+                    .hscrollbar_policy(gtk::PolicyType::Never)
+                    .child(&pages_list)
+                    .build(),
+            )
             .transition_type(gtk::RevealerTransitionType::SlideDown)
             .transition_duration(0)
             .reveal_child(!store.pages_folded)
@@ -226,11 +285,22 @@ impl Win {
         pages_box.append(&pages_reveal);
         pages_box.set_vexpand(!store.pages_folded);
         books.append(&pages_box);
-        let books_head = gtk::Box::builder().spacing(2).css_classes(["sidebar-header", "books-tabs"]).build();
-        let books_arrow = gtk::Button::builder().valign(gtk::Align::Center).css_classes(["flat", "folder-arrow"]).build();
+        let books_head = gtk::Box::builder()
+            .spacing(2)
+            .css_classes(["sidebar-header", "books-tabs"])
+            .build();
+        let books_arrow = gtk::Button::builder()
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "folder-arrow"])
+            .build();
         books_head.append(&books_arrow);
         let books_tab = gtk::Button::builder()
-            .child(&gtk::Label::builder().label(book(true)).ellipsize(gtk::pango::EllipsizeMode::End).build())
+            .child(
+                &gtk::Label::builder()
+                    .label(book(true))
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .build(),
+            )
             .valign(gtk::Align::Center)
             .tooltip_text(book(true))
             .css_classes(["flat", "books-tab", "solo"])
@@ -246,21 +316,34 @@ impl Win {
         books_head.append(&books_plus);
         {
             let px = frontend_gtk::widgets::px;
-            books_head.set_margin_start((px("rows.margin") + px("rows.pad-h") + px("rows.header-start") - 10).max(4));
+            books_head.set_margin_start(
+                (px("rows.margin") + px("rows.pad-h") + px("rows.header-start") - 10).max(4),
+            );
             books_head.set_margin_end(px("rows.margin") + px("rows.pad-h"));
             books_head.set_margin_top(px("rows.space") + px("rows.pad") + px("rows.header-top"));
             books_head.set_margin_bottom(px("rows.pad"));
         }
         books.append(&books_head);
-        let notebook_list = gtk::ListBox::builder().css_classes(["navigation-sidebar", "notebook-sidebar", "headed"]).build();
+        let notebook_list = gtk::ListBox::builder()
+            .css_classes(["navigation-sidebar", "notebook-sidebar", "headed"])
+            .build();
         let books_reveal = gtk::Revealer::builder()
-            .child(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).child(&notebook_list).build())
+            .child(
+                &gtk::ScrolledWindow::builder()
+                    .hscrollbar_policy(gtk::PolicyType::Never)
+                    .propagate_natural_height(true)
+                    .child(&notebook_list)
+                    .build(),
+            )
             .transition_type(gtk::RevealerTransitionType::SlideDown)
             .transition_duration(0)
             .reveal_child(!store.books_folded)
             .build();
         books.append(&books_reveal);
-        let side = adw::ToolbarView::builder().top_bar_style(adw::ToolbarStyle::Flat).content(&books).build();
+        let side = adw::ToolbarView::builder()
+            .top_bar_style(adw::ToolbarStyle::Flat)
+            .content(&books)
+            .build();
         for class in ["record-books", "baude-frame", "baude-sidebar"] {
             side.add_css_class(class);
         }
@@ -274,8 +357,15 @@ impl Win {
         tab_box.append(&tab_bar);
         tab_box.append(&tabs);
         let content = gtk::Stack::new();
-        let none = adw::StatusPage::builder().icon_name("system-users-symbolic").title(format!("Make a {}", book(false))).build();
-        let make = gtk::Button::builder().label(format!("New {}", book(false))).halign(gtk::Align::Center).css_classes(["pill", "suggested-action"]).build();
+        let none = adw::StatusPage::builder()
+            .icon_name("system-users-symbolic")
+            .title(format!("Make a {}", book(false)))
+            .build();
+        let make = gtk::Button::builder()
+            .label(format!("New {}", book(false)))
+            .halign(gtk::Align::Center)
+            .css_classes(["pill", "suggested-action"])
+            .build();
         none.set_child(Some(&make));
         let inside_none = gtk::Box::new(gtk::Orientation::Vertical, 0);
         inside_none.append(&none);
@@ -284,40 +374,74 @@ impl Win {
         frontend_gtk::widgets::inside(&tab_box);
         content.add_named(&inside_none, Some("none"));
         content.add_named(&tab_box, Some("tabs"));
-        let main = adw::ToolbarView::builder().top_bar_style(adw::ToolbarStyle::Flat).hexpand(true).content(&content).build();
+        let main = adw::ToolbarView::builder()
+            .top_bar_style(adw::ToolbarStyle::Flat)
+            .hexpand(true)
+            .content(&content)
+            .build();
         main.add_css_class("record-content");
         main.add_css_class("baude-frame");
         // ---- the window's bar
         let head = adw::HeaderBar::new();
-        let side_toggle = gtk::ToggleButton::builder().icon_name("sidebar-show-symbolic").active(true).tooltip_text("Notebooks and pages (Ctrl+B)").build();
+        let side_toggle = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-symbolic")
+            .active(true)
+            .tooltip_text("Notebooks and pages (Ctrl+B)")
+            .build();
         head.pack_start(&side_toggle);
         let here = say("senders.local", &[]);
         let host = gtk::DropDown::from_strings(&[here.as_str()]);
-        host.set_tooltip_text(Some(&format!("The host whose {} are listed", book(true).to_lowercase())));
+        host.set_tooltip_text(Some(&format!(
+            "The host whose {} are listed",
+            book(true).to_lowercase()
+        )));
         host.add_css_class("flat");
         host.add_css_class("notes-host");
         host.add_css_class("one-provider"); // (dimmed: no other host to pick)
         host.set_valign(gtk::Align::Center);
         head.pack_start(&host);
-        let title = gtk::Label::builder().max_width_chars(48).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["title", "baude-title"]).build();
+        let title = gtk::Label::builder()
+            .max_width_chars(48)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["title", "baude-title"])
+            .build();
         head.set_title_widget(Some(&title));
         let menu = gio::Menu::new();
         menu.append(Some("Open a Chat…"), Some("win.openchat"));
         menu.append(Some("Copy Link to This Page"), Some("win.copylink"));
-        menu.append(Some(&say("window.copy_transcript", &[])), Some("win.copyreport"));
+        menu.append(
+            Some(&say("window.copy_transcript", &[])),
+            Some("win.copyreport"),
+        );
         let view = gio::Menu::new();
-        view.append(Some(&say("meta_settings.full_width", &[])), Some("win.fullwidth"));
+        view.append(
+            Some(&say("meta_settings.full_width", &[])),
+            Some("win.fullwidth"),
+        );
         menu.append_section(None, &view);
         let notebooks = gio::Menu::new();
-        notebooks.append(Some(&format!("Export {}…", book(false))), Some("win.export"));
-        notebooks.append(Some(&format!("Export All {}…", book(true))), Some("win.exportall"));
+        notebooks.append(
+            Some(&format!("Export {}…", book(false))),
+            Some("win.export"),
+        );
+        notebooks.append(
+            Some(&format!("Export All {}…", book(true))),
+            Some("win.exportall"),
+        );
         menu.append_section(None, &notebooks);
         let app_menu = gio::Menu::new();
-        let settings = gio::MenuItem::new(Some(&say("window.settings_title", &[])), Some("win.settings"));
+        let settings = gio::MenuItem::new(
+            Some(&say("window.settings_title", &[])),
+            Some("win.settings"),
+        );
         settings.set_attribute_value("accel", Some(&"<primary>comma".to_variant()));
         app_menu.append_item(&settings);
         menu.append_section(None, &app_menu);
-        let menu_button = gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).tooltip_text(say("chat_header.menu", &[])).build();
+        let menu_button = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .menu_model(&menu)
+            .tooltip_text(say("chat_header.menu", &[]))
+            .build();
         head.pack_end(&menu_button);
         let split = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         split.append(&side);
@@ -467,9 +591,24 @@ impl Win {
         let chats = me.store.borrow().chats.clone();
         let first = me.store.borrow().notebooks.first().map(|n| n.id.clone());
         let wanted = launch.notebook.as_ref().and_then(|name| {
-            me.store.borrow().notebooks.iter().find(|n| n.full_name().to_lowercase() == name.to_lowercase()).map(|n| n.id.clone())
+            me.store
+                .borrow()
+                .notebooks
+                .iter()
+                .find(|n| n.full_name().to_lowercase() == name.to_lowercase())
+                .map(|n| n.id.clone())
         });
-        match wanted.or_else(|| me.store.borrow().extra("open").and_then(|v| v.as_str()).map(String::from).filter(|id| me.store.borrow().find(id).is_some())).or(first) {
+        match wanted
+            .or_else(|| {
+                me.store
+                    .borrow()
+                    .extra("open")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .filter(|id| me.store.borrow().find(id).is_some())
+            })
+            .or(first)
+        {
             Some(id) => me.select(&id),
             None => me.show(None),
         }
@@ -494,7 +633,10 @@ impl Win {
         self.me.borrow().clone()
     }
 
-    fn with_current<T>(&self, f: impl FnOnce(&client_core::record::store::Notebook) -> T) -> Option<T> {
+    fn with_current<T>(
+        &self,
+        f: impl FnOnce(&client_core::record::store::Notebook) -> T,
+    ) -> Option<T> {
         let id = self.current.borrow().clone()?;
         self.store.borrow().find(&id).map(f)
     }
@@ -516,17 +658,27 @@ impl Win {
         add("rename", Box::new(|me| me.ask_rename()));
         add("delete", Box::new(|me| me.ask_delete()));
         add("new", Box::new(|me| me.new_notebook()));
-        add("export", Box::new(|me| {
-            if let Some(n) = me.with_current(|n| n.clone()) {
-                dialogs::ask_export(me, vec![n.clone()], &n.full_name());
-            }
-        }));
-        add("exportall", Box::new(|me| {
-            let all = me.store.borrow().notebooks.clone();
-            dialogs::ask_export(me, all, &book(true));
-        }));
+        add(
+            "export",
+            Box::new(|me| {
+                if let Some(n) = me.with_current(|n| n.clone()) {
+                    dialogs::ask_export(me, vec![n.clone()], &n.full_name());
+                }
+            }),
+        );
+        add(
+            "exportall",
+            Box::new(|me| {
+                let all = me.store.borrow().notebooks.clone();
+                dialogs::ask_export(me, all, &book(true));
+            }),
+        );
         add("settings", Box::new(|me| dialogs::settings(me)));
-        let wide = gio::SimpleAction::new_stateful("fullwidth", None, &self.store.borrow().full_width.to_variant());
+        let wide = gio::SimpleAction::new_stateful(
+            "fullwidth",
+            None,
+            &self.store.borrow().full_width.to_variant(),
+        );
         let weak = Rc::downgrade(self);
         wide.connect_change_state(move |a, v| {
             if let (Some(me), Some(v)) = (weak.upgrade(), v.and_then(|v| v.get::<bool>())) {
@@ -543,7 +695,13 @@ impl Win {
             a.connect_activate(move |_, _| {
                 if let Some(me) = weak.upgrade() {
                     let page = me.menu_page.borrow().clone();
-                    let tab = page.and_then(|p| me.open.borrow().iter().find(|(q, _)| *q == p).map(|(_, t)| t.clone()));
+                    let tab = page.and_then(|p| {
+                        me.open
+                            .borrow()
+                            .iter()
+                            .find(|(q, _)| *q == p)
+                            .map(|(_, t)| t.clone())
+                    });
                     if let Some(tab) = tab {
                         if name == "copylink" {
                             me.copy_link(Some(&tab));
@@ -583,11 +741,24 @@ impl Win {
             self.notebook_list.remove(&row);
         }
         let current = self.current.borrow().clone();
-        let names: Vec<(String, String)> = self.store.borrow().notebooks.iter().map(|n| (n.id.clone(), n.full_name())).collect();
+        let names: Vec<(String, String)> = self
+            .store
+            .borrow()
+            .notebooks
+            .iter()
+            .map(|n| (n.id.clone(), n.full_name()))
+            .collect();
         for (id, name) in names {
-            let label = gtk::Label::builder().label(&name).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
+            let label = gtk::Label::builder()
+                .label(&name)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .build();
             let row = gtk::ListBoxRow::builder().child(&label).name(&id).build();
-            let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+            let click = gtk::GestureClick::builder()
+                .button(gdk::BUTTON_SECONDARY)
+                .build();
             let weak = self.weak();
             let r = row.clone();
             click.connect_pressed(move |_, _, x, y| {
@@ -642,11 +813,19 @@ impl Win {
             });
         }
         *self.current.borrow_mut() = id.map(String::from);
-        self.store.borrow_mut().set_extra("open", id.map_or(serde_json::Value::Null, |i| json!(i)));
+        self.store
+            .borrow_mut()
+            .set_extra("open", id.map_or(serde_json::Value::Null, |i| json!(i)));
         self.show_title();
         if changed {
             self.switching.set(true);
-            let notes: Vec<adw::TabPage> = self.open.borrow().iter().filter(|(_, t)| matches!(t, Tab::Note(_))).map(|(p, _)| p.clone()).collect();
+            let notes: Vec<adw::TabPage> = self
+                .open
+                .borrow()
+                .iter()
+                .filter(|(_, t)| matches!(t, Tab::Note(_)))
+                .map(|(p, _)| p.clone())
+                .collect();
             for page in notes {
                 self.open.borrow_mut().retain(|(p, _)| *p != page);
                 self.tabs.close_page(&page);
@@ -665,8 +844,23 @@ impl Win {
                 .borrow()
                 .find(id)
                 .map(|n| {
-                    let shown = n.rest.get("page").and_then(|v| v.as_str()).filter(|p| n.pages.contains_key(*p)).unwrap_or(HOME).to_string();
-                    let open: Vec<String> = n.rest.get("open").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str()).filter(|p| n.pages.contains_key(*p) && *p != shown).map(String::from).collect();
+                    let shown = n
+                        .rest
+                        .get("page")
+                        .and_then(|v| v.as_str())
+                        .filter(|p| n.pages.contains_key(*p))
+                        .unwrap_or(HOME)
+                        .to_string();
+                    let open: Vec<String> = n
+                        .rest
+                        .get("open")
+                        .and_then(|v| v.as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str())
+                        .filter(|p| n.pages.contains_key(*p) && *p != shown)
+                        .map(String::from)
+                        .collect();
                     (open, shown)
                 })
                 .unwrap_or_default();
@@ -679,14 +873,22 @@ impl Win {
     }
 
     fn show_title(&self) {
-        let name = self.with_current(|n| n.full_name()).unwrap_or_else(|| "Record".into());
+        let name = self
+            .with_current(|n| n.full_name())
+            .unwrap_or_else(|| "Record".into());
         self.title.set_label(&name);
         self.window.set_title(Some(&name));
     }
 
     /// A notebook's name: the first free one of "Untitled", "Untitled 2"…
     fn free_name(&self) -> String {
-        let used: BTreeSet<String> = self.store.borrow().notebooks.iter().map(|n| n.full_name().to_lowercase()).collect();
+        let used: BTreeSet<String> = self
+            .store
+            .borrow()
+            .notebooks
+            .iter()
+            .map(|n| n.full_name().to_lowercase())
+            .collect();
         let (mut name, mut n) = ("Untitled".to_string(), 2);
         while used.contains(&name.to_lowercase()) {
             name = format!("Untitled {n}");
@@ -697,7 +899,13 @@ impl Win {
 
     /// New Notebook (Ctrl+N): a new one, to name; while one made with New is still blank, that one again.
     fn new_notebook(&self) {
-        let blank = self.store.borrow().notebooks.iter().find(|n| n.is_blank()).map(|n| n.id.clone());
+        let blank = self
+            .store
+            .borrow()
+            .notebooks
+            .iter()
+            .find(|n| n.is_blank())
+            .map(|n| n.id.clone());
         let id = match blank {
             Some(id) => id,
             None => {
@@ -719,7 +927,11 @@ impl Win {
 
     /// Rename (F2, right-click, New): its name typed; blank changes nothing.
     fn ask_rename_with(&self, heading: &str, doing: &str) {
-        let Some((id, name)) = self.with_current(|n| (n.id.clone(), client_core::record::base_name(&n.name))) else { return };
+        let Some((id, name)) =
+            self.with_current(|n| (n.id.clone(), client_core::record::base_name(&n.name)))
+        else {
+            return;
+        };
         let weak = self.weak();
         dialogs::ask_text(&self.window, heading, "", &name, doing, move |typed| {
             let Some(me) = weak.upgrade() else { return };
@@ -739,27 +951,45 @@ impl Win {
 
     /// Delete {name}?: its notes go with it; then the first notebook or none opens.
     fn ask_delete(&self) {
-        let Some((id, name, n)) = self.with_current(|n| (n.id.clone(), n.full_name(), n.pages.len())) else { return };
+        let Some((id, name, n)) =
+            self.with_current(|n| (n.id.clone(), n.full_name(), n.pages.len()))
+        else {
+            return;
+        };
         let weak = self.weak();
-        dialogs::ask_sure(&self.window, &format!("Delete {name}?"), &format!("Its notes ({n} pages) go with it."), &say("common.delete", &[]), move || {
-            let Some(me) = weak.upgrade() else { return };
-            me.store.borrow_mut().delete(&id);
-            *me.current.borrow_mut() = None;
-            me.save_now();
-            me.fill_sidebar();
-            let first = me.store.borrow().notebooks.first().map(|n| n.id.clone());
-            match first {
-                Some(first) => me.select(&first),
-                None => me.show(None),
-            }
-        });
+        dialogs::ask_sure(
+            &self.window,
+            &format!("Delete {name}?"),
+            &format!("Its notes ({n} pages) go with it."),
+            &say("common.delete", &[]),
+            move || {
+                let Some(me) = weak.upgrade() else { return };
+                me.store.borrow_mut().delete(&id);
+                *me.current.borrow_mut() = None;
+                me.save_now();
+                me.fill_sidebar();
+                let first = me.store.borrow().notebooks.first().map(|n| n.id.clone());
+                match first {
+                    Some(first) => me.select(&first),
+                    None => me.show(None),
+                }
+            },
+        );
     }
 
     fn sync_arrows(&self) {
         let books = self.books_reveal.reveals_child();
-        self.books_arrow.set_icon_name(if books { "pan-down-symbolic" } else { "pan-end-symbolic" });
+        self.books_arrow.set_icon_name(if books {
+            "pan-down-symbolic"
+        } else {
+            "pan-end-symbolic"
+        });
         let pages = self.pages_reveal.reveals_child();
-        self.pages_arrow.set_icon_name(if pages { "pan-down-symbolic" } else { "pan-end-symbolic" });
+        self.pages_arrow.set_icon_name(if pages {
+            "pan-down-symbolic"
+        } else {
+            "pan-end-symbolic"
+        });
         if pages {
             self.pages_arrow.remove_css_class("collapsed");
         } else {
@@ -790,7 +1020,12 @@ impl Win {
     fn page_rows(&self) -> (Vec<String>, BTreeSet<String>) {
         let open = self.open_pages();
         self.with_current(|n| {
-            let mut names: BTreeSet<String> = n.pages.iter().filter(|(_, t)| !t.trim().is_empty()).map(|(k, _)| k.clone()).collect();
+            let mut names: BTreeSet<String> = n
+                .pages
+                .iter()
+                .filter(|(_, t)| !t.trim().is_empty())
+                .map(|(k, _)| k.clone())
+                .collect();
             names.insert(HOME.into());
             names.extend(open.iter().cloned());
             let all = n.page_names();
@@ -808,9 +1043,18 @@ impl Win {
                     n = parent;
                 }
             }
-            let grey: BTreeSet<String> = names.iter().filter(|p| *p != HOME && n.pages.get(*p).is_none_or(|t| t.trim().is_empty())).cloned().collect();
+            let grey: BTreeSet<String> = names
+                .iter()
+                .filter(|p| *p != HOME && n.pages.get(*p).is_none_or(|t| t.trim().is_empty()))
+                .cloned()
+                .collect();
             let mut order: Vec<String> = names.into_iter().collect();
-            order.sort_by_key(|p| (p.split(':').next() != Some(HOME), p.split(':').map(str::to_lowercase).collect::<Vec<_>>()));
+            order.sort_by_key(|p| {
+                (
+                    p.split(':').next() != Some(HOME),
+                    p.split(':').map(str::to_lowercase).collect::<Vec<_>>(),
+                )
+            });
             (order, grey)
         })
         .unwrap_or_default()
@@ -825,7 +1069,13 @@ impl Win {
         let indent = frontend_gtk::widgets::px("rows.indent").max(12);
         for name in order {
             let depth = name.matches(':').count() as i32;
-            let label = gtk::Label::builder().label(short_page(&name)).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).margin_start(depth * indent).build();
+            let label = gtk::Label::builder()
+                .label(short_page(&name))
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .margin_start(depth * indent)
+                .build();
             if grey.contains(&name) {
                 label.add_css_class("dim-label");
                 label.add_css_class("page-placeholder");
@@ -834,7 +1084,9 @@ impl Win {
             if depth > 0 {
                 row.set_tooltip_text(Some(&name));
             }
-            let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+            let click = gtk::GestureClick::builder()
+                .button(gdk::BUTTON_SECONDARY)
+                .build();
             let weak = self.weak();
             let (r, page) = (row.clone(), name.clone());
             click.connect_pressed(move |_, _, x, y| {
@@ -893,14 +1145,29 @@ impl Win {
         }
         let weak = self.weak();
         let under = under.map(String::from);
-        dialogs::ask_text(&self.window, "New page", &under.as_ref().map(|u| format!("Under {u}")).unwrap_or_default(), "", &say("common.add", &[]), move |typed| {
-            let typed = typed.trim().to_string();
-            if let Some(me) = weak.upgrade()
-                && !typed.is_empty()
-            {
-                me.open_note(&under.as_ref().map_or(typed.clone(), |u| format!("{u}:{typed}")), true);
-            }
-        });
+        dialogs::ask_text(
+            &self.window,
+            "New page",
+            &under
+                .as_ref()
+                .map(|u| format!("Under {u}"))
+                .unwrap_or_default(),
+            "",
+            &say("common.add", &[]),
+            move |typed| {
+                let typed = typed.trim().to_string();
+                if let Some(me) = weak.upgrade()
+                    && !typed.is_empty()
+                {
+                    me.open_note(
+                        &under
+                            .as_ref()
+                            .map_or(typed.clone(), |u| format!("{u}:{typed}")),
+                        true,
+                    );
+                }
+            },
+        );
     }
 
     /// Delete {page}?: its tab closed; links to it stay and make it again when followed.
@@ -910,28 +1177,64 @@ impl Win {
         }
         let weak = self.weak();
         let page = page.to_string();
-        dialogs::ask_sure(&self.window, &format!("Delete {}?", short_page(&page)), "", &say("common.delete", &[]), move || {
-            let Some(me) = weak.upgrade() else { return };
-            let tab = me.open.borrow().iter().find(|(_, t)| matches!(t, Tab::Note(e) if *e.page.borrow() == page)).map(|(p, _)| p.clone());
-            if let Some(tab) = tab {
-                me.tabs.close_page(&tab);
-            }
-            let id = me.current.borrow().clone();
-            if let Some(n) = id.and_then(|id| me.store.borrow_mut().find_mut(&id).map(|n| n.delete_page(&page))) {
-                let _ = n;
-            }
-            me.save_now();
-            me.fill_pages();
-        });
+        dialogs::ask_sure(
+            &self.window,
+            &format!("Delete {}?", short_page(&page)),
+            "",
+            &say("common.delete", &[]),
+            move || {
+                let Some(me) = weak.upgrade() else { return };
+                let tab = me
+                    .open
+                    .borrow()
+                    .iter()
+                    .find(|(_, t)| matches!(t, Tab::Note(e) if *e.page.borrow() == page))
+                    .map(|(p, _)| p.clone());
+                if let Some(tab) = tab {
+                    me.tabs.close_page(&tab);
+                }
+                let id = me.current.borrow().clone();
+                if let Some(n) = id.and_then(|id| {
+                    me.store
+                        .borrow_mut()
+                        .find_mut(&id)
+                        .map(|n| n.delete_page(&page))
+                }) {
+                    let _ = n;
+                }
+                me.save_now();
+                me.fill_pages();
+            },
+        );
     }
 
     fn open_pages(&self) -> Vec<String> {
-        self.open.borrow().iter().filter_map(|(_, t)| if let Tab::Note(e) = t { Some(e.page.borrow().clone()) } else { None }).collect()
+        self.open
+            .borrow()
+            .iter()
+            .filter_map(|(_, t)| {
+                if let Tab::Note(e) = t {
+                    Some(e.page.borrow().clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     fn shown_editor(&self) -> Option<Rc<Editor>> {
         let page = self.tabs.selected_page()?;
-        self.open.borrow().iter().find(|(p, _)| *p == page).and_then(|(_, t)| if let Tab::Note(e) = t { Some(Rc::clone(e)) } else { None })
+        self.open
+            .borrow()
+            .iter()
+            .find(|(p, _)| *p == page)
+            .and_then(|(_, t)| {
+                if let Tab::Note(e) = t {
+                    Some(Rc::clone(e))
+                } else {
+                    None
+                }
+            })
     }
 
     /// A page of the notebook's (made if there's none yet) in a tab of its own, shown (select); one open, shown.
@@ -944,20 +1247,32 @@ impl Win {
             n.pages.entry(name.clone()).or_default();
             name
         };
-        let open = self.open.borrow().iter().find(|(_, t)| matches!(t, Tab::Note(e) if *e.page.borrow() == name)).map(|(p, t)| (p.clone(), t.clone()));
+        let open = self
+            .open
+            .borrow()
+            .iter()
+            .find(|(_, t)| matches!(t, Tab::Note(e) if *e.page.borrow() == name))
+            .map(|(p, t)| (p.clone(), t.clone()));
         if let Some((page, Tab::Note(editor))) = open {
             if select {
                 self.tabs.set_selected_page(&page);
             }
             return Some(editor);
         }
-        let text = self.store.borrow().find(&id).and_then(|n| n.pages.get(&name).cloned()).unwrap_or_default();
+        let text = self
+            .store
+            .borrow()
+            .find(&id)
+            .and_then(|n| n.pages.get(&name).cloned())
+            .unwrap_or_default();
         let full = self.store.borrow().full_width;
         let editor = Editor::new(Rc::new(Host(self.weak())), &name, &text, full);
         let tab = Tab::Note(Rc::clone(&editor));
         let page = self.tabs.append(&tab.widget());
         page.set_title(short_page(&name));
-        page.set_icon(Some(&gio::ThemedIcon::new("accessories-dictionary-symbolic")));
+        page.set_icon(Some(&gio::ThemedIcon::new(
+            "accessories-dictionary-symbolic",
+        )));
         page.set_tooltip(&name);
         self.open.borrow_mut().push((page.clone(), tab));
         if select {
@@ -971,7 +1286,9 @@ impl Win {
 
     /// A page typed in: kept, saved in a moment; the pages' list again if what it lists changed.
     fn write_page(&self, page: &str, text: &str) {
-        let Some(id) = self.current.borrow().clone() else { return };
+        let Some(id) = self.current.borrow().clone() else {
+            return;
+        };
         let before = self.page_rows();
         if let Some(n) = self.store.borrow_mut().find_mut(&id) {
             n.pages.insert(page.into(), text.into());
@@ -1009,7 +1326,12 @@ impl Win {
                 }
                 // (its links renamed too)
                 let page = e.page.borrow().clone();
-                let text = self.store.borrow().find(&id).and_then(|n| n.pages.get(&page).cloned()).unwrap_or_default();
+                let text = self
+                    .store
+                    .borrow()
+                    .find(&id)
+                    .and_then(|n| n.pages.get(&page).cloned())
+                    .unwrap_or_default();
                 if text != e.text() {
                     e.load(&text);
                 }
@@ -1025,8 +1347,15 @@ impl Win {
 
     /// A chat to read, in a tab of its own, whichever notebook's open; kept open for the next start.
     fn open_chat(&self, path: &str, select: bool) -> Rc<Reader> {
-        let path = std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string());
-        let open = self.open.borrow().iter().find(|(_, t)| matches!(t, Tab::Chat(r) if r.chat.borrow().path == path)).map(|(p, t)| (p.clone(), t.clone()));
+        let path = std::fs::canonicalize(path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| path.to_string());
+        let open = self
+            .open
+            .borrow()
+            .iter()
+            .find(|(_, t)| matches!(t, Tab::Chat(r) if r.chat.borrow().path == path))
+            .map(|(p, t)| (p.clone(), t.clone()));
         if let Some((page, Tab::Chat(r))) = open {
             if select {
                 self.tabs.set_selected_page(&page);
@@ -1034,7 +1363,15 @@ impl Win {
             return r;
         }
         let (title, cwd, _) = session_facts(Path::new(&path));
-        let chat = OpenChat { path: path.clone(), title: if title.is_empty() { "Untitled chat".into() } else { title }, cwd };
+        let chat = OpenChat {
+            path: path.clone(),
+            title: if title.is_empty() {
+                "Untitled chat".into()
+            } else {
+                title
+            },
+            cwd,
+        };
         let reader = Reader::new(chat.clone(), self.store.borrow().full_width);
         let weak = self.weak();
         *reader.copied.borrow_mut() = Some(Box::new(move |said: &str| {
@@ -1046,7 +1383,15 @@ impl Win {
         let page = self.tabs.append(&tab.widget());
         page.set_title(&chat.title);
         page.set_icon(Some(&gio::ThemedIcon::new("baude-claude-symbolic")));
-        page.set_tooltip(&format!("{} · {}", chat.title, client_core::record::short_dir(if chat.cwd.is_empty() { &chat.path } else { &chat.cwd })));
+        page.set_tooltip(&format!(
+            "{} · {}",
+            chat.title,
+            client_core::record::short_dir(if chat.cwd.is_empty() {
+                &chat.path
+            } else {
+                &chat.cwd
+            })
+        ));
         self.open.borrow_mut().push((page.clone(), tab));
         if select {
             self.tabs.set_selected_page(&page);
@@ -1074,22 +1419,34 @@ impl Win {
         let weak = self.weak();
         let r = Rc::clone(reader);
         let title = reader.chat.borrow().title.clone();
-        dialogs::ask_text(&self.window, "Rename chat", "", &title, &say("common.rename", &[]), move |typed| {
-            let typed = typed.split_whitespace().collect::<Vec<_>>().join(" ");
-            let Some(me) = weak.upgrade() else { return };
-            if typed.is_empty() || typed == r.chat.borrow().title {
-                return;
-            }
-            if let Err(e) = client_core::record::transcripts::rename_chat(&r.path(), &typed) {
-                me.toast(&format!("Couldn't rename the chat: {e}"), 4);
-                return;
-            }
-            r.chat.borrow_mut().title = typed.clone();
-            if let Some((page, _)) = me.open.borrow().iter().find(|(_, t)| matches!(t, Tab::Chat(x) if Rc::ptr_eq(x, &r))) {
-                page.set_title(&typed);
-            }
-            me.keep_open();
-        });
+        dialogs::ask_text(
+            &self.window,
+            "Rename chat",
+            "",
+            &title,
+            &say("common.rename", &[]),
+            move |typed| {
+                let typed = typed.split_whitespace().collect::<Vec<_>>().join(" ");
+                let Some(me) = weak.upgrade() else { return };
+                if typed.is_empty() || typed == r.chat.borrow().title {
+                    return;
+                }
+                if let Err(e) = client_core::record::transcripts::rename_chat(&r.path(), &typed) {
+                    me.toast(&format!("Couldn't rename the chat: {e}"), 4);
+                    return;
+                }
+                r.chat.borrow_mut().title = typed.clone();
+                if let Some((page, _)) = me
+                    .open
+                    .borrow()
+                    .iter()
+                    .find(|(_, t)| matches!(t, Tab::Chat(x) if Rc::ptr_eq(x, &r)))
+                {
+                    page.set_title(&typed);
+                }
+                me.keep_open();
+            },
+        );
     }
 
     // ---- tabs
@@ -1119,11 +1476,33 @@ impl Win {
         let order: Vec<Tab> = (0..self.tabs.n_pages())
             .filter_map(|i| {
                 let page = self.tabs.nth_page(i);
-                self.open.borrow().iter().find(|(p, _)| *p == page).map(|(_, t)| t.clone())
+                self.open
+                    .borrow()
+                    .iter()
+                    .find(|(p, _)| *p == page)
+                    .map(|(_, t)| t.clone())
             })
             .collect();
-        let pages: Vec<String> = order.iter().filter_map(|t| if let Tab::Note(e) = t { Some(e.page.borrow().clone()) } else { None }).collect();
-        let chats: Vec<OpenChat> = order.iter().filter_map(|t| if let Tab::Chat(r) = t { Some(r.chat.borrow().clone()) } else { None }).collect();
+        let pages: Vec<String> = order
+            .iter()
+            .filter_map(|t| {
+                if let Tab::Note(e) = t {
+                    Some(e.page.borrow().clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let chats: Vec<OpenChat> = order
+            .iter()
+            .filter_map(|t| {
+                if let Tab::Chat(r) = t {
+                    Some(r.chat.borrow().clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
         let id = self.current.borrow().clone();
         let mut store = self.store.borrow_mut();
         if let Some(n) = id.and_then(|id| store.find_mut(&id)) {
@@ -1136,8 +1515,20 @@ impl Win {
 
     fn tab_menu_for(&self, page: Option<&adw::TabPage>) {
         *self.menu_page.borrow_mut() = page.cloned();
-        let chat = page.and_then(|p| self.open.borrow().iter().find(|(q, _)| q == p).map(|(_, t)| matches!(t, Tab::Chat(_)))).unwrap_or(false);
-        if let Some(a) = self.tab_actions.lookup_action("rename").and_downcast::<gio::SimpleAction>() {
+        let chat = page
+            .and_then(|p| {
+                self.open
+                    .borrow()
+                    .iter()
+                    .find(|(q, _)| q == p)
+                    .map(|(_, t)| matches!(t, Tab::Chat(_)))
+            })
+            .unwrap_or(false);
+        if let Some(a) = self
+            .tab_actions
+            .lookup_action("rename")
+            .and_downcast::<gio::SimpleAction>()
+        {
             a.set_enabled(chat);
         }
     }
@@ -1146,13 +1537,18 @@ impl Win {
     fn copy_link(&self, tab: Option<&Tab>) {
         let tab = tab.cloned().or_else(|| {
             let page = self.tabs.selected_page()?;
-            self.open.borrow().iter().find(|(p, _)| *p == page).map(|(_, t)| t.clone())
+            self.open
+                .borrow()
+                .iter()
+                .find(|(p, _)| *p == page)
+                .map(|(_, t)| t.clone())
         });
         let link = match tab {
             Some(Tab::Note(e)) => {
                 let id = self.current.borrow().clone();
                 let page = e.page.borrow().clone();
-                id.and_then(|id| self.store.borrow_mut().page_file(&id, &page)).map(|p| p.to_string_lossy().into_owned())
+                id.and_then(|id| self.store.borrow_mut().page_file(&id, &page))
+                    .map(|p| p.to_string_lossy().into_owned())
             }
             Some(Tab::Chat(r)) => Some(r.chat.borrow().path.clone()),
             None => None,
@@ -1169,7 +1565,17 @@ impl Win {
     /// Copy Transcript for an Issue: the chat being read, with a header.
     fn copy_transcript(&self) {
         let reader = self.tabs.selected_page().and_then(|page| {
-            self.open.borrow().iter().find(|(p, _)| *p == page).and_then(|(_, t)| if let Tab::Chat(r) = t { Some(Rc::clone(r)) } else { None })
+            self.open
+                .borrow()
+                .iter()
+                .find(|(p, _)| *p == page)
+                .and_then(|(_, t)| {
+                    if let Tab::Chat(r) = t {
+                        Some(Rc::clone(r))
+                    } else {
+                        None
+                    }
+                })
         });
         let Some(r) = reader else {
             self.toast("No chat open", 4);
@@ -1177,8 +1583,15 @@ impl Win {
         };
         let chat = r.chat.borrow().clone();
         let when = jiff::Zoned::now().strftime("%Y-%m-%d %H:%M").to_string();
-        let head = format!("App: Record\nChat: {}\nFolder: {}\nTime: {when}\n\n", chat.title, chat.cwd);
-        let text = client_core::record::transcripts::chat_text(Path::new(&chat.path), &chat.title, &chat.cwd);
+        let head = format!(
+            "App: Record\nChat: {}\nFolder: {}\nTime: {when}\n\n",
+            chat.title, chat.cwd
+        );
+        let text = client_core::record::transcripts::chat_text(
+            Path::new(&chat.path),
+            &chat.title,
+            &chat.cwd,
+        );
         self.window.clipboard().set_text(&(head + &text));
         self.toast("Transcript copied", 4);
     }
@@ -1192,7 +1605,11 @@ impl Win {
                 Tab::Chat(r) => r.set_full_width(on),
             }
         }
-        if let Some(a) = self.window.lookup_action("fullwidth").and_downcast::<gio::SimpleAction>() {
+        if let Some(a) = self
+            .window
+            .lookup_action("fullwidth")
+            .and_downcast::<gio::SimpleAction>()
+        {
             a.set_state(&on.to_variant());
         }
     }
@@ -1214,12 +1631,15 @@ impl Win {
             return;
         }
         let weak = self.weak();
-        *self.saving.borrow_mut() = Some(glib::timeout_add_local_once(Duration::from_millis(SAVE_MS), move || {
-            if let Some(me) = weak.upgrade() {
-                me.saving.borrow_mut().take();
-                me.save_now();
-            }
-        }));
+        *self.saving.borrow_mut() = Some(glib::timeout_add_local_once(
+            Duration::from_millis(SAVE_MS),
+            move || {
+                if let Some(me) = weak.upgrade() {
+                    me.saving.borrow_mut().take();
+                    me.save_now();
+                }
+            },
+        ));
     }
 
     fn save_now(&self) {
@@ -1236,7 +1656,13 @@ impl Win {
     fn roll_backup(&self) {
         let (written, changed, all) = {
             let s = self.store.borrow();
-            (s.notebooks.iter().any(|n| n.pages.values().any(|t| !t.trim().is_empty())), s.unzipped || s.backup_all, s.backup_all)
+            (
+                s.notebooks
+                    .iter()
+                    .any(|n| n.pages.values().any(|t| !t.trim().is_empty())),
+                s.unzipped || s.backup_all,
+                s.backup_all,
+            )
         };
         if !written || !changed || self.zipping.get() {
             return;
@@ -1245,19 +1671,28 @@ impl Win {
         self.store.borrow_mut().unzipped = false;
         let notebooks = self.store.borrow().notebooks.clone();
         let weak = self.weak();
-        dialogs::off_main(move || client_core::record::export::export_zip(&backup_zip(), &notebooks, all).map_err(|e| e.to_string()), move |r| {
-            if let Some(me) = weak.upgrade() {
-                me.zipping.set(false);
-                if let Err(e) = r {
-                    me.store.borrow_mut().unzipped = true;
-                    eprintln!("Record: the backup: {e}");
+        dialogs::off_main(
+            move || {
+                client_core::record::export::export_zip(&backup_zip(), &notebooks, all)
+                    .map_err(|e| e.to_string())
+            },
+            move |r| {
+                if let Some(me) = weak.upgrade() {
+                    me.zipping.set(false);
+                    if let Err(e) = r {
+                        me.store.borrow_mut().unzipped = true;
+                        eprintln!("Record: the backup: {e}");
+                    }
                 }
-            }
-        });
+            },
+        );
     }
 
     pub fn toast(&self, title: &str, seconds: u32) {
-        let toast = adw::Toast::builder().title(glib::markup_escape_text(title)).timeout(seconds).build();
+        let toast = adw::Toast::builder()
+            .title(glib::markup_escape_text(title))
+            .timeout(seconds)
+            .build();
         self.toasts.add_toast(toast);
     }
 }

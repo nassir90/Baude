@@ -81,7 +81,11 @@ fn main() -> ExitCode {
         }
     };
     let frontend = launch.frontend.clone().unwrap_or_else(|| {
-        if cfg!(all(feature = "gtk", target_os = "linux")) || !cfg!(feature = "gpui") { "gtk".into() } else { "gpui".into() }
+        if cfg!(all(feature = "gtk", target_os = "linux")) || !cfg!(feature = "gpui") {
+            "gtk".into()
+        } else {
+            "gpui".into()
+        }
     });
     match frontend.as_str() {
         #[cfg(feature = "gtk")]
@@ -89,7 +93,9 @@ fn main() -> ExitCode {
         #[cfg(feature = "gpui")]
         "gpui" => gpui::run(launch),
         other => {
-            eprintln!("Record wasn't built with the {other} frontend here (cargo build --features {other})");
+            eprintln!(
+                "Record wasn't built with the {other} frontend here (cargo build --features {other})"
+            );
             ExitCode::FAILURE
         }
     }

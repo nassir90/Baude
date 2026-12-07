@@ -44,8 +44,15 @@ impl Reader {
             .margin_start(20)
             .margin_end(20)
             .build();
-        let clamp = adw::Clamp::builder().maximum_size(if full_width { i32::MAX / 2 } else { WIDTH }).child(&column).build();
-        let scroll = gtk::ScrolledWindow::builder().vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).build();
+        let clamp = adw::Clamp::builder()
+            .maximum_size(if full_width { i32::MAX / 2 } else { WIDTH })
+            .child(&column)
+            .build();
+        let scroll = gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&clamp)
+            .build();
         root.append(&scroll);
         let me = Rc::new(Self {
             root,
@@ -63,7 +70,8 @@ impl Reader {
         let weak = Rc::downgrade(&me);
         me.scroll.vadjustment().connect_value_changed(move |adj| {
             if let Some(me) = weak.upgrade() {
-                me.at_end.set(adj.value() + adj.page_size() >= adj.upper() - 4.0);
+                me.at_end
+                    .set(adj.value() + adj.page_size() >= adj.upper() - 4.0);
             }
         });
         let weak = Rc::downgrade(&me);
@@ -87,8 +95,11 @@ impl Reader {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(&me);
         keys.connect_key_pressed(move |_, key, _, state| {
-            let primary = state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK);
-            if primary && state.contains(gdk::ModifierType::SHIFT_MASK) && (key == gdk::Key::C || key == gdk::Key::c)
+            let primary =
+                state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK);
+            if primary
+                && state.contains(gdk::ModifierType::SHIFT_MASK)
+                && (key == gdk::Key::C || key == gdk::Key::c)
                 && let Some(me) = weak.upgrade()
             {
                 me.copy_citation();
@@ -144,26 +155,49 @@ impl Reader {
         let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
         match it {
             Said::Note { text, failed, .. } => {
-                let line = gtk::Label::builder().label(text).xalign(0.0).wrap(true).selectable(true).build();
+                let line = gtk::Label::builder()
+                    .label(text)
+                    .xalign(0.0)
+                    .wrap(true)
+                    .selectable(true)
+                    .build();
                 line.add_css_class(if *failed { "error" } else { "dim-label" });
                 row.add_css_class("reader-note");
                 row.append(&line);
             }
             Said::Compact { text, summary, .. } => {
-                let line = gtk::Label::builder().label(text).xalign(0.5).wrap(true).css_classes(["dim-label", "caption"]).build();
+                let line = gtk::Label::builder()
+                    .label(text)
+                    .xalign(0.5)
+                    .wrap(true)
+                    .css_classes(["dim-label", "caption"])
+                    .build();
                 row.append(&line);
                 if let Some(summary) = summary.as_deref().filter(|s| !s.is_empty()) {
-                    let more = gtk::Expander::builder().label("Summary of the earlier conversation").child(&frontend_gtk::chat::markdown(summary)).build();
+                    let more = gtk::Expander::builder()
+                        .label("Summary of the earlier conversation")
+                        .child(&frontend_gtk::chat::markdown(summary))
+                        .build();
                     row.append(&more);
                 }
             }
             Said::Start { text, .. } => {
                 row.add_css_class("reader-start");
-                row.append(&gtk::Label::builder().label("Started with").xalign(0.0).css_classes(["dim-label", "caption"]).build());
+                row.append(
+                    &gtk::Label::builder()
+                        .label("Started with")
+                        .xalign(0.0)
+                        .css_classes(["dim-label", "caption"])
+                        .build(),
+                );
                 row.append(&frontend_gtk::chat::markdown(text));
             }
             Said::User { text, .. } => {
-                let shown = if text.chars().count() < 1200 { text.clone() } else { text.chars().take(1200).collect::<String>() + "…" };
+                let shown = if text.chars().count() < 1200 {
+                    text.clone()
+                } else {
+                    text.chars().take(1200).collect::<String>() + "…"
+                };
                 let prose = frontend_gtk::chat::markdown(&shown);
                 prose.add_css_class("prose");
                 row.add_css_class("reader-user");
@@ -177,7 +211,11 @@ impl Reader {
                 row.append(&prose);
             }
         }
-        self.ids.borrow_mut().push((row.clone().upcast(), it.id().map(String::from), it.text().to_string()));
+        self.ids.borrow_mut().push((
+            row.clone().upcast(),
+            it.id().map(String::from),
+            it.text().to_string(),
+        ));
         self.column.append(&row);
     }
 
@@ -195,9 +233,22 @@ impl Reader {
                     let chars: Vec<char> = shown.chars().collect();
                     let passage: String = chars[a as usize..b as usize].iter().collect();
                     let before_label: String = chars[..a as usize].iter().collect();
-                    let before = text.find(passage.trim()).map(|at| text[..at].to_string()).unwrap_or(before_label);
-                    let session = self.path().file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
-                    let link = citation_link(&session, id.as_deref().unwrap_or(""), &before, passage.trim());
+                    let before = text
+                        .find(passage.trim())
+                        .map(|at| text[..at].to_string())
+                        .unwrap_or(before_label);
+                    let session = self
+                        .path()
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let link = citation_link(
+                        &session,
+                        id.as_deref().unwrap_or(""),
+                        &before,
+                        passage.trim(),
+                    );
                     self.root.clipboard().set_text(&link);
                     if let Some(said) = &*self.copied.borrow() {
                         said("Citation link copied");
@@ -217,6 +268,7 @@ impl Reader {
     }
 
     pub fn set_full_width(&self, on: bool) {
-        self.clamp.set_maximum_size(if on { i32::MAX / 2 } else { WIDTH });
+        self.clamp
+            .set_maximum_size(if on { i32::MAX / 2 } else { WIDTH });
     }
 }

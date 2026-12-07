@@ -332,18 +332,19 @@ fn now() -> f64 {
 
 fn refresh_banner(shell: &Rc<Shell>) {
     let chrome = &shell.chrome;
-    let inputs = {
+    let mut inputs = {
         let mut watch = chrome.watch.borrow_mut();
         shell
             .network
             .read(|app| banners::inputs_for(app, &mut watch, "Baude", now()))
     };
+    inputs.read_only = shell.open_read_only();
     let banner = banners::chat_banner(&inputs);
     let gates = banners::gates(&inputs);
     if !shell.changed("chrome-banner", format!("{banner:?}{gates:?}")) {
         return;
     }
-    // the box: send off while what it'd go to isn't there, hidden while another program writes the chat
+    // the box: send off while what it'd go to isn't there, hidden while it's read-only or another program writes it
     shell.chat.send.set_sensitive(!gates.send_off);
     if let Some(composer) = shell.chat.input.ancestor(gtk::Overlay::static_type()) {
         composer.set_visible(!gates.composer_hidden);

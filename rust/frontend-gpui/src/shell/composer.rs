@@ -920,7 +920,8 @@ impl Shell {
     }
 
     /// What the chat's agent is asked once it's attached: its models, settings, context (ChatAsked).
-    pub(super) fn ask_chat(&mut self, chat: HostItem, cx: &mut Context<Self>) {
+    /// reads_only: its attach said this head may only read it.
+    pub(super) fn ask_chat(&mut self, chat: HostItem, reads_only: bool, cx: &mut Context<Self>) {
         if self.composer.asked.contains_key(&chat) {
             return;
         }
@@ -930,7 +931,7 @@ impl Shell {
         cx.spawn(async move |weak, cx| {
             if let Ok(Ok(asked)) = task.await {
                 let _ = weak.update(cx, |this, cx| {
-                    this.composer.asked.insert(chat, asked);
+                    this.composer.asked.insert(chat, ChatAsked { reads_only, ..asked });
                     this.refresh_composer(cx);
                     cx.notify();
                 });

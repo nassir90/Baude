@@ -2115,6 +2115,7 @@ dependencies = [
  "baude-accounts",
  "baude-glossary",
  "baude-wire",
+ "glob",
  "hex",
  "jiff 0.2.46",
  "libc",
@@ -2133,6 +2134,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "which",
  "zip 2.6.1",
 ]
 

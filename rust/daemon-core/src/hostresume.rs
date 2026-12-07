@@ -251,25 +251,35 @@ pub(crate) fn switched(server: &mut Server) {
     server.dirty = true;
 }
 
-/// Each subscription that disabled itself enabled again as its limit's reset, then each chat whose resume's due sent
-/// MESSAGE; the seconds till the next of either, or None.
-pub(crate) fn due(server: &mut Server) -> Option<f64> {
-    if server.stopped {
-        return None;
-    }
+/// Each subscription that disabled itself enabled again as its limit's reset (the accounts store read and written, so
+/// not under the server's lock): (the seconds till the next of those, or None; whether one was).
+fn reenable() -> (Option<f64>, bool) {
     let t = now();
-    let mut waits = vec![];
+    let mut wait: Option<f64> = None;
     let mut enabled = false;
     for (key, until) in store::auto_off() {
         let Some(until) = until else { continue };
         if until > t {
-            waits.push(until - t);
+            wait = Some(wait.map_or(until - t, |w| w.min(until - t)));
             continue;
         }
         let _ = store::set_switch(&key, Some(false), None);
         log("a subscription's usage limit has reset: enabled again");
         enabled = true;
     }
+    // (the switches read again now, off the lock, so wanted() under it finds them in the store's cache)
+    let _ = store::auto_resume();
+    (wait, enabled)
+}
+
+/// After reenable() (enabled: whether it enabled one), each chat whose resume's due sent MESSAGE; the seconds till the
+/// next, or None.
+fn due(server: &mut Server, enabled: bool) -> Option<f64> {
+    if server.stopped {
+        return None;
+    }
+    let t = now();
+    let mut waits = vec![];
     if enabled {
         switched(server);
     }
@@ -332,13 +342,17 @@ pub(crate) fn watch(host: &Host) {
     let weak = std::sync::Arc::downgrade(host);
     tokio::spawn(async move {
         loop {
+            if weak.upgrade().is_none_or(|host| host.lock().unwrap().stopped) {
+                return;
+            }
+            let (store_wait, enabled) = tokio::task::spawn_blocking(reenable).await.unwrap_or((None, false));
             let wait = {
                 let Some(host) = weak.upgrade() else { return };
                 let mut server = host.lock().unwrap();
                 if server.stopped {
                     return;
                 }
-                due(&mut server)
+                [due(&mut server, enabled), store_wait].into_iter().flatten().reduce(f64::min)
             };
             let wait = wait.map_or(30.0, |w| w.clamp(1.0, 30.0));
             tokio::time::sleep(Duration::from_secs_f64(wait)).await;

@@ -87,16 +87,9 @@ fn normpath(p: &str) -> String {
 
 /// Python's fnmatch.fnmatch (case-sensitive here, as on macOS and Linux Python's normcase leaves it).
 fn fnmatch(name: &str, pattern: &str) -> bool {
-    let mut rx = String::from("^");
-    for c in pattern.chars() {
-        match c {
-            '*' => rx.push_str(".*"),
-            '?' => rx.push('.'),
-            _ => rx.push_str(&regex::escape(&c.to_string())),
-        }
-    }
-    rx.push('$');
-    Regex::new(&rx).is_ok_and(|r| r.is_match(name))
+    // (* and ? match / too, and a leading dot, as fnmatch's do; a pattern glob can't read is taken as itself)
+    let options = glob::MatchOptions { case_sensitive: true, require_literal_separator: false, require_literal_leading_dot: false };
+    glob::Pattern::new(pattern).map_or(name == pattern, |p| p.matches_with(name, options))
 }
 
 // ---- where a folder's names are kept

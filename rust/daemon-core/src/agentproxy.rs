@@ -10,8 +10,9 @@ use std::{
     path::{Path, PathBuf},
     process::{ChildStdin, Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU64, Ordering},
+        mpsc,
     },
     time::Duration,
 };
@@ -38,7 +39,9 @@ pub(crate) struct Run {
     tx: Sender,
     token: String,
     pid: i32,
-    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    /// Lines for its program's stdin, written by a thread of the run's own (as Python writes from the run's thread), so
+    /// a program that isn't reading never holds the server. Dropped: its stdin closed once what's queued is written.
+    stdin: Option<mpsc::Sender<String>>,
     folder: PathBuf,
     /// Its MCP servers' relays: number -> the relay's connection.
     relays: BTreeMap<u64, u64>,
@@ -208,7 +211,7 @@ pub(crate) fn start(host: &Host, server: &mut Server, conn: u64, socket: &Path, 
         }
     };
     let tx = server.connections[&conn].tx.clone();
-    let stdin = Arc::new(Mutex::new(child.stdin.take()));
+    let stdin = child.stdin.take().map(writer);
     let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let pid = child.id() as i32;
     {
@@ -251,6 +254,19 @@ fn tempfile_dir() -> std::io::Result<PathBuf> {
     Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
 }
 
+/// A program's stdin written from a thread of its own: the lines sent, in order, until the sender's dropped or a write fails.
+fn writer(mut pipe: ChildStdin) -> mpsc::Sender<String> {
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in rx {
+            if pipe.write_all(line.as_bytes()).and_then(|()| pipe.flush()).is_err() {
+                break;
+            }
+        }
+    });
+    tx
+}
+
 fn read(stream: impl std::io::Read, op: &str, tx: &Sender) {
     let mut reader = BufReader::new(stream);
     let mut buf = Vec::new();
@@ -275,14 +291,14 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) {
     match op {
         "in" => {
             if let (Some(line), Some(run)) = (msg["line"].as_str(), server.setup.agents.runs.get(&id))
-                && let Some(stdin) = run.stdin.lock().unwrap().as_mut()
+                && let Some(stdin) = &run.stdin
             {
-                let _ = stdin.write_all(format!("{line}\n").as_bytes()).and_then(|()| stdin.flush());
+                let _ = stdin.send(format!("{line}\n"));
             }
         }
         "close" => {
-            if let Some(run) = server.setup.agents.runs.get(&id) {
-                run.stdin.lock().unwrap().take();
+            if let Some(run) = server.setup.agents.runs.get_mut(&id) {
+                run.stdin = None;
             }
         }
         "kill" => end(server, &id),
@@ -348,9 +364,9 @@ pub(crate) fn connection_gone(server: &mut Server, conn: u64) {
 
 /// A run stopped, and its folder and relays let go of.
 pub(crate) fn end(server: &mut Server, id: &str) {
-    let Some(run) = server.setup.agents.runs.remove(id) else { return };
+    let Some(mut run) = server.setup.agents.runs.remove(id) else { return };
     server.setup.agents.by_conn.retain(|_, r| r != id);
-    run.stdin.lock().unwrap().take();
+    run.stdin = None;
     // SAFETY: signals to the run's own program, which this host started.
     unsafe { libc::kill(run.pid, libc::SIGTERM) };
     let pid = run.pid;

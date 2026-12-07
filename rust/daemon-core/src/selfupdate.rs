@@ -19,6 +19,8 @@ use crate::server::{Host, Sender, Server, error, reply};
 
 const CHECK_S: u64 = 30;
 const READY_S: u64 = 2;
+/// How long a build of an update may take before it's given up on (its processes stopped) as one that won't build.
+const BUILD_S: u64 = 30 * 60;
 
 static BROKEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static RESTART_EXE: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -122,20 +124,23 @@ pub(crate) fn check(started: Option<&str>, root: &Path, follow: bool) -> (Option
 fn builds(root: &Path) -> bool {
     let rust = root.join("rust");
     let release = std::env::current_exe().ok().is_some_and(|e| e.components().any(|c| c.as_os_str() == "release"));
-    let status = match std::env::var("BAUDE_BUILD").ok().filter(|b| !b.is_empty()) {
-        Some(cmd) => Command::new("/bin/sh").arg("-c").arg(cmd).current_dir(root).stdin(Stdio::null()).status(),
+    let mut cmd = match std::env::var("BAUDE_BUILD").ok().filter(|b| !b.is_empty()) {
+        Some(build) => {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.arg("-c").arg(build).current_dir(root);
+            cmd
+        }
         None => {
             let mut cmd = Command::new("cargo");
-            cmd.args(["build", "--quiet", "-p", "baude-daemon"]).current_dir(&rust).stdin(Stdio::null())
+            cmd.args(["build", "--quiet", "-p", "baude-daemon"]).current_dir(&rust)
                 .env("CARGO_BUILD_JOBS", "3").env("CARGO_INCREMENTAL", "0");
             if release {
                 cmd.arg("--release");
             }
-            cmd.status()
+            cmd
         }
     };
-    let ok = status.is_ok_and(|s| s.success());
-    if !ok {
+    if !built_in(&mut cmd, Duration::from_secs(BUILD_S)) {
         log("update: not restarting onto a version that won't build");
         return false;
     }
@@ -145,6 +150,27 @@ fn builds(root: &Path) -> bool {
         *RESTART_EXE.lock().unwrap() = Some(built);
     }
     true
+}
+
+/// Whether cmd ran to a clean exit within timeout. Run in a process group of its own, so a build that hangs has every
+/// process it started (rustc, the linker, a BAUDE_BUILD script's) stopped with it.
+fn built_in(cmd: &mut Command, timeout: Duration) -> bool {
+    use std::os::unix::process::CommandExt;
+    let Ok(mut child) = cmd.stdin(Stdio::null()).process_group(0).spawn() else { return false };
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(200)),
+            _ => {
+                log("update: its build took too long, stopped");
+                // SAFETY: the build's own process group, which this started.
+                unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 /// How many commits new has that old hadn't (0 if it can't say).

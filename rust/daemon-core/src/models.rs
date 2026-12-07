@@ -369,7 +369,7 @@ pub(crate) fn mlx_port() -> u16 {
 }
 
 fn which(name: &str) -> Option<PathBuf> {
-    crate::agent::executable(Path::new(name))
+    which::which(name).ok()
 }
 
 /// mlx-vlm's server, which pi-claude serves MLX models with; None if it isn't installed.

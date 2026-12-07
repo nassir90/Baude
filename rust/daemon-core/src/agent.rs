@@ -1,6 +1,6 @@
 use std::{
     env, fs, io,
-    os::unix::{fs::PermissionsExt, process::ExitStatusExt},
+    os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -381,17 +381,9 @@ fn signal_group(pid: u32, signal: i32) {
     unsafe { libc::kill(-(pid as i32), signal) };
 }
 
+/// shutil.which: name found on PATH (a path: itself), if it's a runnable file.
 pub(crate) fn executable(name: &Path) -> Option<PathBuf> {
-    let executable = |path: &Path| {
-        fs::metadata(path).is_ok_and(|st| st.is_file() && st.permissions().mode() & 0o111 != 0)
-    };
-    if name.components().count() > 1 {
-        return executable(name).then(|| name.to_owned());
-    }
-    let path = env::var_os("PATH").unwrap_or_default();
-    env::split_paths(&path)
-        .map(|p| p.join(name))
-        .find(|p| executable(p))
+    which::which(name).ok()
 }
 
 /// Does this claude know flag (an option of a newer one: --chrome)? Its file is searched for it, never run, once per

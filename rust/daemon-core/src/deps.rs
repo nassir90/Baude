@@ -43,24 +43,7 @@ fn table() -> &'static HashMap<String, Value> {
 
 /// Python's shutil.which: a runnable file of that name on PATH (a path with a slash: itself, if runnable).
 pub(crate) fn which(name: &str) -> Option<PathBuf> {
-    let runnable = |p: &Path| {
-        p.metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
-    if name.contains('/') {
-        let p = PathBuf::from(name);
-        return runnable(&p).then_some(p);
-    }
-    env::split_paths(&env::var_os("PATH")?)
-        .map(|dir| {
-            if dir.as_os_str().is_empty() {
-                PathBuf::from(".")
-            } else {
-                dir
-            }
-            .join(name)
-        })
-        .find(|p| runnable(p))
+    which::which(name).ok()
 }
 
 fn hidden() -> Vec<String> {
@@ -73,34 +56,12 @@ fn hidden() -> Vec<String> {
         .collect()
 }
 
+/// The first runnable path (sorted, os.access X_OK, as Python's: a folder counts) that pattern, its ~ expanded, names.
 fn glob_first(pattern: &str) -> Option<PathBuf> {
-    // (the table's globs have their pattern only in the last part, if at all)
     let path = expand(pattern);
-    let (dir, name) = (
-        path.parent()?,
-        path.file_name()?.to_string_lossy().into_owned(),
-    );
-    if !name.contains(['*', '?', '[']) {
-        return path
-            .metadata()
-            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0 && !m.is_dir())
-            .then_some(path.clone());
-    }
-    let (head, tail) = name.split_once('*').unwrap_or((&name, ""));
-    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            let n = p.file_name().unwrap_or_default().to_string_lossy();
-            n.starts_with(head) && n.ends_with(tail) && n.len() >= head.len() + tail.len()
-        })
-        .collect();
+    let mut found: Vec<PathBuf> = glob::glob(&path.to_string_lossy()).ok()?.filter_map(Result::ok).collect();
     found.sort();
-    found.into_iter().find(|p| {
-        p.metadata()
-            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
-    })
+    found.into_iter().find(|p| p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0))
 }
 
 fn path_of(way: &Value) -> Option<PathBuf> {

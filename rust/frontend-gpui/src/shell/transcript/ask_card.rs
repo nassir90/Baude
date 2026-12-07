@@ -11,7 +11,7 @@ use client_core::{
     copy::say,
 };
 use gpui::{
-    AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, AppContext, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder, px,
 };

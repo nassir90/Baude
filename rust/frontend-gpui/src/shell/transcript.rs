@@ -35,7 +35,8 @@ use gpui::{
 use gpui_component::{Disableable, Sizable};
 
 mod ask_card;
-pub use ask_card::{prepare as prepare_ask, prepare_all as prepare_asks_all, reply_bar, replying, set_replying};
+#[allow(unused_imports)]
+pub use ask_card::{reply_bar, replying, set_replying};
 
 // ------------------------------------------------------------------------------------------------ look
 
@@ -189,6 +190,12 @@ impl Ctx {
 
 fn column() -> Div {
     div().flex().flex_col().min_w_0()
+}
+
+/// At its column's start, not stretched across it (CSS align-self: flex-start).
+fn self_start(mut el: Div) -> Div {
+    el.style().align_self = Some(gpui::AlignSelf::FlexStart);
+    el
 }
 
 fn row_box() -> Div {
@@ -1590,9 +1597,8 @@ fn mesh_card(
             .and_then(|(_, l)| l.bot.as_ref())
             .map(|_| head.title.clone());
         // (an AgentBubble, outgoing: grey as another's message is, at the left, who it went to at its top)
-        let bubble = column()
+        let bubble = self_start(column())
             .max_w(relative(0.86))
-            .self_start()
             .rounded(px(look.bubble_radius))
             .px(px(12.))
             .py(px(8.))

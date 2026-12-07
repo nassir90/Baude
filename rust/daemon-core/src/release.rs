@@ -30,6 +30,10 @@ static BROKEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// Held for a whole check: a head's update and the updater's never overlap (each would download into the same
 /// folder, and the second could keep the first's new binary as the one to roll back to).
 static CHECKING: Mutex<()> = Mutex::new(());
+/// Downloads of each release that didn't match its checksum: a cut-off download is tried again, MISMATCHES times.
+static MISMATCHED: Mutex<std::collections::BTreeMap<String, u32>> =
+    Mutex::new(std::collections::BTreeMap::new());
+const MISMATCHES: u32 = 3;
 
 /// "0.1.12" as (0, 1, 12), for ordering; None if it isn't one.
 fn version(v: &str) -> Option<(u64, u64, u64)> {
@@ -164,7 +168,15 @@ fn fetch(found: &Found, folder: &Path) -> Fetched {
         return Fetched::NotNow;
     }
     if sha256_of(&tarball).ok().as_deref() != Some(want.as_str()) {
-        return Fetched::Broken;
+        // (a download cut short reads as one: tried again at the next looks, then taken as not the release's)
+        let mut mismatched = MISMATCHED.lock().unwrap();
+        let n = mismatched.entry(version.clone()).or_default();
+        *n += 1;
+        return if *n >= MISMATCHES {
+            Fetched::Broken
+        } else {
+            Fetched::NotNow
+        };
     }
     let unpacked = Command::new("tar")
         .arg("-xzf")
@@ -352,7 +364,9 @@ fn runs(exe: &Path) -> bool {
 /// One look: (the release to restart onto, its binary put in place), or (None, why) as selfupdate::check says it:
 /// "broken" if the newest won't run, (None, None) if there's nothing newer (or releases can't be read now).
 pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
-    let _one = CHECKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = CHECKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(found) = newest() else {
         return (None, None);
     };
@@ -374,7 +388,10 @@ pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
             BROKEN.lock().unwrap().insert(newest);
             return (None, Some("broken"));
         }
-        Fetched::NotNow => return (None, None),
+        Fetched::NotNow => {
+            let _ = std::fs::remove_dir_all(folder.join(format!("new-{newest}")));
+            return (None, None);
+        }
     };
     let to = folder.join("baude-daemon");
     // (the one it replaces kept, to roll back to)
@@ -526,7 +543,7 @@ mod tests {
         assert_eq!(check(), (None, Some("broken")));
         assert_eq!(std::fs::read(folder.join("baude-daemon")).unwrap(), b"old");
 
-        // (one whose tarball isn't what its digest says: broken)
+        // (one whose tarball isn't what its digest says: tried again (a download cut short), then broken)
         let mut files3 = files.clone();
         files3.insert(
             "/r".into(),
@@ -538,6 +555,9 @@ mod tests {
         );
         let at3 = serve_files(files3);
         unsafe { std::env::set_var("BAUDE_RELEASES", format!("{at3}/r")) };
+        for _ in 1..MISMATCHES {
+            assert_eq!(check(), (None, None));
+        }
         assert_eq!(check(), (None, Some("broken")));
         assert_eq!(std::fs::read(folder.join("baude-daemon")).unwrap(), b"old");
 

@@ -3,7 +3,7 @@
 list of messages as claude sends them, with every kind of turn element in it: thoughts, a run of tool calls (a file
 read, an edit, a failed command, a search), a reply with headings, lists, a table, code, a file link and a pull
 request's pill; a compaction and its summary, a message from a Bot, a picture a call gave back, an MCP call, a long
-table, a background task's end, an API error. Fixture names only.
+table, mesh calls (a chat started, one messaged), a background task's end, an API error. Fixture names only.
 
     transcript_tour.py PROJECT_FOLDER OUT.json   (also writes the project's files the replies link to)
 """
@@ -146,6 +146,14 @@ script = {
         call("t7", "mcp__github__create_pull_request", {"title": "Treat a broken settings file as missing",
                                                         "head": "fix/broken-settings", "base": "main"}),
         result("t7", "Created pull request #42"),
+        call("t10", "mcp__mesh__start_session", {"title": "Write the migration note", "host": "studio",
+                                                  "model": "claude-opus-5-5",
+                                                  "prompt": "Write the migration note for the settings change."}),
+        result("t10", json.dumps({"session": "00000000-0000-4000-8000-0000000000a1", "host_name": "studio",
+                                  "answer": "The note is in docs/migration.md."})),
+        call("t11", "mcp__mesh__message_chat", {"session": "00000000-0000-4000-8000-0000000000b2",
+                                                "text": "Is the changelog done?"}),
+        result("t11", json.dumps({"still_working": True, "said_so_far": "Two of the three entries are written."})),
         text(LONG_TABLE, mid="m8"),
         {"_record": {"type": "user", "message": {"role": "user", "content":
             "<task-notification><task-id>b7</task-id><status>completed</status><summary>Background command "

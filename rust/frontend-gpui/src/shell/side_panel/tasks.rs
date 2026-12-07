@@ -141,10 +141,11 @@ fn status_icon(status: Option<&str>, theme: &gpui_component::Theme) -> AnyElemen
                 }
                 .into_boxed_str(),
             );
+            let said = core::status_said(status);
             div()
                 .id(SharedString::from(format!("status:{status}")))
                 .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(core::status_said(status)).build(window, cx)
+                    gpui_component::tooltip::Tooltip::new(said.clone()).build(window, cx)
                 })
                 .child(icon(path).text_color(color))
                 .into_any_element()
@@ -189,7 +190,12 @@ pub fn render(
     let bot = chat
         .as_ref()
         .and_then(|c| c.bot.clone().flatten())
-        .map(|b| serde_json::to_value(b).unwrap_or_default()["name"].as_str().unwrap_or("").to_owned());
+        .map(|b| {
+            serde_json::to_value(b).unwrap_or_default()["name"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned()
+        });
     let target = match (&item, bot.is_some()) {
         (Some(item), true) => Some((item.host.clone(), item.id.clone())),
         _ => None,
@@ -212,7 +218,11 @@ pub fn render(
                 .side
                 .scene
                 .iter()
-                .filter(|a| ["task:", "run:", "bind:", "dialog:"].iter().any(|p| a.starts_with(p)))
+                .filter(|a| {
+                    ["task:", "run:", "bind:", "dialog:"]
+                        .iter()
+                        .any(|p| a.starts_with(p))
+                })
                 .cloned()
                 .collect(),
         );
@@ -232,7 +242,9 @@ pub fn render(
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let gone = this
                     .update(cx, |shell, cx| {
-                        if shell.view.side_panel_open && shell.side.page == client_core::side_panel::Page::Tasks {
+                        if shell.view.side_panel_open
+                            && shell.side.page == client_core::side_panel::Page::Tasks
+                        {
                             let now = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .map_or(0., |d| d.as_secs_f64());
@@ -272,12 +284,23 @@ pub fn render(
 
 /// What the scenes ask, once the data it needs is in.
 fn act_scene(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
-    let Some(ask) = shell.side.tasks.scene.as_ref().and_then(|s| s.first().cloned()) else {
+    let Some(ask) = shell
+        .side
+        .tasks
+        .scene
+        .as_ref()
+        .and_then(|s| s.first().cloned())
+    else {
         return;
     };
     let v = &mut shell.side.tasks.view;
     let (ok, asks) = if let Some(name) = ask.strip_prefix("task:") {
-        match v.tasks.iter().find(|t| t.name == name).map(|t| t.id.clone()) {
+        match v
+            .tasks
+            .iter()
+            .find(|t| t.name == name)
+            .map(|t| t.id.clone())
+        {
             Some(id) => (true, v.open_task(&id)),
             None => (false, Vec::new()),
         }
@@ -287,13 +310,21 @@ fn act_scene(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
             .iter()
             .find(|t| t.name == name)
             .and_then(|t| t.last.clone())
-            .or_else(|| v.inline.iter().find(|r| r.name.as_deref() == Some(name)).cloned());
+            .or_else(|| {
+                v.inline
+                    .iter()
+                    .find(|r| r.name.as_deref() == Some(name))
+                    .cloned()
+            });
         match run {
             Some(run) => (true, v.open_run(run)),
             None => (false, Vec::new()),
         }
     } else {
-        (v.task.is_some() && (!v.runs.is_empty() || ask.starts_with("dialog:run")), Vec::new())
+        (
+            v.task.is_some() && (!v.runs.is_empty() || ask.starts_with("dialog:run")),
+            Vec::new(),
+        )
     };
     if !ok {
         return;
@@ -310,7 +341,13 @@ fn act_scene(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     }
 }
 
-fn open_dialog(shell: &mut Shell, kind: &str, task: Task, window: &mut Window, cx: &mut Context<Shell>) {
+fn open_dialog(
+    shell: &mut Shell,
+    kind: &str,
+    task: Task,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) {
     let input = |text: &str, placeholder: String, window: &mut Window, cx: &mut Context<Shell>| {
         let text = text.to_owned();
         cx.new(|cx| {
@@ -349,7 +386,12 @@ fn open_dialog(shell: &mut Shell, kind: &str, task: Task, window: &mut Window, c
             let fills = task
                 .form()
                 .iter()
-                .map(|f| core::payload("schedule").iter().position(|k| *k == f.name).map_or(0, |i| i + 1))
+                .map(|f| {
+                    core::payload("schedule")
+                        .iter()
+                        .position(|k| *k == f.name)
+                        .map_or(0, |i| i + 1)
+                })
                 .collect();
             Dialog::Trigger(Box::new(TriggerForm {
                 amount: input("1", String::new(), window, cx),
@@ -388,13 +430,20 @@ fn input_row(f: Option<&core::Field>, window: &mut Window, cx: &mut Context<Shel
         })
     };
     InputRow {
-        name: make(f.map(|f| f.name.clone()).unwrap_or_default(), say("common.name", &[]), window, cx),
+        name: make(
+            f.map(|f| f.name.clone()).unwrap_or_default(),
+            say("common.name", &[]),
+            window,
+            cx,
+        ),
         kind: core::field_types()
             .iter()
             .position(|(k, _)| Some(*k) == f.map(|f| f.kind.as_str()))
             .unwrap_or(0),
         choices: make(
-            f.and_then(|f| f.choices.clone()).unwrap_or_default().join(", "),
+            f.and_then(|f| f.choices.clone())
+                .unwrap_or_default()
+                .join(", "),
             say("tasks.choices", &[]),
             window,
             cx,
@@ -408,27 +457,45 @@ fn input_row(f: Option<&core::Field>, window: &mut Window, cx: &mut Context<Shel
     }
 }
 
-fn open_bind(shell: &mut Shell, task: Task, var: core::Variable, window: &mut Window, cx: &mut Context<Shell>) {
+fn open_bind(
+    shell: &mut Shell,
+    task: Task,
+    var: core::Variable,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) {
     let bound = task.raw["bindings"][&var.name].clone();
-    let shown = if bound.is_null() { String::new() } else { core::bound_label(&bound) };
+    let shown = if bound.is_null() {
+        String::new()
+    } else {
+        core::bound_label(&bound)
+    };
     let entry = cx.new(|cx| {
         let mut s = InputState::new(window, cx).placeholder(core::variable_type(&var.kind));
         s.set_value(shown, window, cx);
         s
     });
-    cx.subscribe_in(&entry, window, |shell, input, e: &InputEvent, window, cx| match e {
-        InputEvent::Change => {
-            if let Some(Dialog::Bind(form)) = &mut shell.side.tasks.dialog {
-                let text = input.read(cx).value().to_string();
-                if form.picked.as_ref().is_some_and(|p| core::bound_label(p) != text) {
-                    form.picked = None;
+    cx.subscribe_in(
+        &entry,
+        window,
+        |shell, input, e: &InputEvent, window, cx| match e {
+            InputEvent::Change => {
+                if let Some(Dialog::Bind(form)) = &mut shell.side.tasks.dialog {
+                    let text = input.read(cx).value().to_string();
+                    if form
+                        .picked
+                        .as_ref()
+                        .is_some_and(|p| core::bound_label(p) != text)
+                    {
+                        form.picked = None;
+                    }
                 }
+                cx.notify();
             }
-            cx.notify();
-        }
-        InputEvent::PressEnter { .. } => respond(shell, "save", window, cx),
-        _ => {}
-    })
+            InputEvent::PressEnter { .. } => respond(shell, "save", window, cx),
+            _ => {}
+        },
+    )
     .detach();
     let effort = bound["effort"].as_str().map(str::to_owned);
     let asks = shell.side.tasks.view.choices_for(&var.kind);
@@ -444,7 +511,12 @@ fn open_bind(shell: &mut Shell, task: Task, var: core::Variable, window: &mut Wi
     cx.notify();
 }
 
-fn list(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Context<Shell>) -> AnyElement {
+fn list(
+    shell: &mut Shell,
+    skin: &Rc<Skin>,
+    metrics: Metrics,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let theme = cx.theme().clone();
     let v = &shell.side.tasks.view;
     let mut card = widgets::boxed_list(skin, metrics, &theme);
@@ -464,13 +536,20 @@ fn list(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Context<S
         card = card.child(
             list_row(SharedString::from(format!("task:{}", t.id)), false)
                 .cursor_pointer()
-                .child(status_icon(t.last.as_ref().map(|r| r.status.as_str()), &theme))
+                .child(status_icon(
+                    t.last.as_ref().map(|r| r.status.as_str()),
+                    &theme,
+                ))
                 .child(div().flex_1().min_w_0().truncate().child(t.title()))
                 .children(t.warnings_said().map(|tip| {
                     div()
                         .id(SharedString::from(format!("warn:{}", t.id)))
-                        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                        .child(icon("adwaita/dialog-warning-symbolic.svg").text_color(theme.warning))
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                        })
+                        .child(
+                            icon("adwaita/dialog-warning-symbolic.svg").text_color(theme.warning),
+                        )
                 }))
                 .child(
                     Switch::new(SharedString::from(format!("on:{}", t.id)))
@@ -478,7 +557,11 @@ fn list(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Context<S
                         .tooltip(say("tasks.turn_off", &[]))
                         .on_click(move |on, _, cx| {
                             let _ = w.update(cx, |shell, cx| {
-                                let asks = shell.side.tasks.view.save(&task, &[("paused", json!(!*on))]);
+                                let asks = shell
+                                    .side
+                                    .tasks
+                                    .view
+                                    .save(&task, &[("paused", json!(!*on))]);
                                 send(shell, asks, cx);
                             });
                         }),
@@ -486,9 +569,13 @@ fn list(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Context<S
                 .child(
                     flat(SharedString::from(format!("run:{}", t.id)))
                         .tooltip(say("tasks.run", &[]))
-                        .child(icon("adwaita/media-playback-start-symbolic.svg").text_color(theme.foreground))
+                        .child(
+                            icon("adwaita/media-playback-start-symbolic.svg")
+                                .text_color(theme.foreground),
+                        )
                         .on_click(move |_, window, cx| {
-                            let _ = w2.update(cx, |shell, cx| start(shell, task2.clone(), window, cx));
+                            let _ =
+                                w2.update(cx, |shell, cx| start(shell, task2.clone(), window, cx));
                         }),
                 )
                 .on_click(cx.listener(move |shell, _, _, cx| {
@@ -517,11 +604,11 @@ fn list(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Context<S
                             .unwrap_or_else(|| say("tasks.inline_name", &[])),
                     ),
                 )
-                .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child(core::ran_at(r, v.clock.as_ref(), true)),
-                )
+                .child(div().text_color(theme.muted_foreground).child(core::ran_at(
+                    r,
+                    v.clock.as_ref(),
+                    true,
+                )))
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     let asks = shell.side.tasks.view.open_run(run.clone());
                     send(shell, asks, cx);
@@ -546,7 +633,12 @@ fn start(shell: &mut Shell, task: Task, window: &mut Window, cx: &mut Context<Sh
 }
 
 /// A detail page's header: back, its title, its buttons.
-fn header(title: String, back_tip: String, buttons: Vec<AnyElement>, cx: &mut Context<Shell>) -> AnyElement {
+fn header(
+    title: String,
+    back_tip: String,
+    buttons: Vec<AnyElement>,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let theme = cx.theme().clone();
     row()
         .gap(px(4.))
@@ -600,7 +692,12 @@ fn icon_button(
         .child(icon(path).text_color(theme.foreground))
 }
 
-fn task_page(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Context<Shell>) -> AnyElement {
+fn task_page(
+    shell: &mut Shell,
+    skin: &Rc<Skin>,
+    metrics: Metrics,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let theme = cx.theme().clone();
     let v = &shell.side.tasks.view;
     let Some(t) = v.task.clone() else {
@@ -622,16 +719,39 @@ fn task_page(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Cont
             .into_any_element()
     };
     let buttons = vec![
-        action("task-run", "adwaita/media-playback-start-symbolic.svg", say("tasks.run", &[]), "run"),
-        action("task-change", "adwaita/document-edit-symbolic.svg", say("tasks.change", &[]), "change"),
-        action("task-delete", "adwaita/user-trash-symbolic.svg", say("common.delete", &[]), "delete"),
+        action(
+            "task-run",
+            "adwaita/media-playback-start-symbolic.svg",
+            say("tasks.run", &[]),
+            "run",
+        ),
+        action(
+            "task-change",
+            "adwaita/document-edit-symbolic.svg",
+            say("tasks.change", &[]),
+            "change",
+        ),
+        action(
+            "task-delete",
+            "adwaita/user-trash-symbolic.svg",
+            say("common.delete", &[]),
+            "delete",
+        ),
     ];
     let mut body = column().gap(px(14.)).px(px(10.)).pb(px(12.));
     if t.runtime != "bot" {
         let mut card = widgets::boxed_list(skin, metrics, &theme).mt(px(2.));
         for (n, (key, title, active)) in [
-            ("notify_failure", say("tasks.notify_failure", &[]), t.notify_failure.unwrap_or(true)),
-            ("notify_exit", say("tasks.notify_exit", &[]), t.notify_exit.unwrap_or(false)),
+            (
+                "notify_failure",
+                say("tasks.notify_failure", &[]),
+                t.notify_failure.unwrap_or(true),
+            ),
+            (
+                "notify_exit",
+                say("tasks.notify_exit", &[]),
+                t.notify_exit.unwrap_or(false),
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -643,14 +763,17 @@ fn task_page(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Cont
             card = card.child(
                 list_row(SharedString::from(key), false)
                     .child(div().flex_1().child(title))
-                    .child(Switch::new(SharedString::from(format!("sw:{key}"))).checked(active).on_click(
-                        move |on, _, cx| {
-                            let _ = w.update(cx, |shell, cx| {
-                                let asks = shell.side.tasks.view.save(&task, &[(key, json!(*on))]);
-                                send(shell, asks, cx);
-                            });
-                        },
-                    )),
+                    .child(
+                        Switch::new(SharedString::from(format!("sw:{key}")))
+                            .checked(active)
+                            .on_click(move |on, _, cx| {
+                                let _ = w.update(cx, |shell, cx| {
+                                    let asks =
+                                        shell.side.tasks.view.save(&task, &[(key, json!(*on))]);
+                                    send(shell, asks, cx);
+                                });
+                            }),
+                    ),
             );
         }
         body = body.child(card);
@@ -665,11 +788,22 @@ fn task_page(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Cont
         }
         card.into_any_element()
     };
-    let dim = |text: String| div().text_color(theme.muted_foreground).child(text).into_any_element();
+    let dim = |text: String| {
+        div()
+            .text_color(theme.muted_foreground)
+            .child(text)
+            .into_any_element()
+    };
     // triggers
-    let home = shell
-        .network
-        .read(|app| app.hosts.remotes.get(&v.target()?.0)?.info.as_ref()?.home.clone());
+    let home = shell.network.read(|app| {
+        app.hosts
+            .remotes
+            .get(&v.target()?.0)?
+            .info
+            .as_ref()?
+            .home
+            .clone()
+    });
     let triggers = if t.triggers().is_empty() {
         dim(say("tasks.by_hand", &[]))
     } else {
@@ -679,13 +813,25 @@ fn task_page(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Cont
             .map(|tr| {
                 let (w, task, id) = (weak.clone(), t.clone(), tr.id.clone());
                 list_row(SharedString::from(format!("trigger:{}", tr.id)), true)
-                    .children(kind_icon_path(&tr.kind).map(|p| icon(p).text_color(theme.foreground)))
-                    .child(div().flex_1().min_w_0().child(core::trigger_said(tr, home.as_deref())))
+                    .children(
+                        kind_icon_path(&tr.kind).map(|p| icon(p).text_color(theme.foreground)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(core::trigger_said(tr, home.as_deref())),
+                    )
                     .children(tr.error.clone().map(|e| {
                         div()
                             .id(SharedString::from(format!("tw:{}", tr.id)))
-                            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(e.clone()).build(window, cx))
-                            .child(icon("adwaita/dialog-warning-symbolic.svg").text_color(theme.warning))
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(e.clone()).build(window, cx)
+                            })
+                            .child(
+                                icon("adwaita/dialog-warning-symbolic.svg")
+                                    .text_color(theme.warning),
+                            )
                     }))
                     .child(
                         icon_button(
@@ -703,7 +849,11 @@ fn task_page(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Cont
                                     .filter(|x| x["id"].as_str() != Some(id.as_str()))
                                     .cloned()
                                     .collect();
-                                let asks = shell.side.tasks.view.save(&task, &[("triggers", json!(left))]);
+                                let asks = shell
+                                    .side
+                                    .tasks
+                                    .view
+                                    .save(&task, &[("triggers", json!(left))]);
                                 send(shell, asks, cx);
                             });
                         }),
@@ -717,11 +867,18 @@ fn task_page(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Cont
     body = body.child(group(
         say("tasks.triggers", &[]),
         Some(
-            icon_button("add-trigger", "adwaita/list-add-symbolic.svg", say("tasks.add_trigger", &[]), &theme)
-                .on_click(move |_, window, cx| {
-                    let _ = w.update(cx, |shell, cx| open_dialog(shell, "trigger", task.clone(), window, cx));
-                })
-                .into_any_element(),
+            icon_button(
+                "add-trigger",
+                "adwaita/list-add-symbolic.svg",
+                say("tasks.add_trigger", &[]),
+                &theme,
+            )
+            .on_click(move |_, window, cx| {
+                let _ = w.update(cx, |shell, cx| {
+                    open_dialog(shell, "trigger", task.clone(), window, cx)
+                });
+            })
+            .into_any_element(),
         ),
         triggers,
     ));
@@ -735,7 +892,11 @@ fn task_page(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Cont
             .map(|f| {
                 list_row(SharedString::from(format!("input:{}", f.name)), true)
                     .child(div().flex_1().min_w_0().child(f.title().to_owned()))
-                    .child(div().text_color(theme.muted_foreground).child(core::field_type(&f.kind)))
+                    .child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .child(core::field_type(&f.kind)),
+                    )
                     .into_any_element()
             })
             .collect();
@@ -745,11 +906,18 @@ fn task_page(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Cont
     body = body.child(group(
         say("signal_card.inputs", &[]),
         Some(
-            icon_button("edit-inputs", "adwaita/document-edit-symbolic.svg", say("tasks.change", &[]), &theme)
-                .on_click(move |_, window, cx| {
-                    let _ = w.update(cx, |shell, cx| open_dialog(shell, "inputs", task.clone(), window, cx));
-                })
-                .into_any_element(),
+            icon_button(
+                "edit-inputs",
+                "adwaita/document-edit-symbolic.svg",
+                say("tasks.change", &[]),
+                &theme,
+            )
+            .on_click(move |_, window, cx| {
+                let _ = w.update(cx, |shell, cx| {
+                    open_dialog(shell, "inputs", task.clone(), window, cx)
+                });
+            })
+            .into_any_element(),
         ),
         inputs,
     ));
@@ -769,9 +937,13 @@ fn task_page(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Cont
                         div()
                             .id(SharedString::from(format!("vw:{}", var.name)))
                             .tooltip(move |window, cx| {
-                                gpui_component::tooltip::Tooltip::new(warning.clone()).build(window, cx)
+                                gpui_component::tooltip::Tooltip::new(warning.clone())
+                                    .build(window, cx)
                             })
-                            .child(icon("adwaita/dialog-warning-symbolic.svg").text_color(theme.warning))
+                            .child(
+                                icon("adwaita/dialog-warning-symbolic.svg")
+                                    .text_color(theme.warning),
+                            )
                     }))
                     .child(
                         div()
@@ -781,12 +953,18 @@ fn task_page(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Cont
                             .child(core::bound_text(b)),
                     )
                     .on_click(move |_, window, cx| {
-                        let _ = w.update(cx, |shell, cx| open_bind(shell, task.clone(), var2.clone(), window, cx));
+                        let _ = w.update(cx, |shell, cx| {
+                            open_bind(shell, task.clone(), var2.clone(), window, cx)
+                        });
                     })
                     .into_any_element()
             })
             .collect();
-        body = body.child(group(say("tasks.variables", &[]), None, dense(rows, &theme)));
+        body = body.child(group(
+            say("tasks.variables", &[]),
+            None,
+            dense(rows, &theme),
+        ));
     }
     // runs
     let runs = if v.runs.is_empty() {
@@ -800,7 +978,12 @@ fn task_page(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Cont
                 list_row(SharedString::from(format!("taskrun:{}", r.id)), true)
                     .cursor_pointer()
                     .child(status_icon(Some(&r.status), &theme))
-                    .child(div().flex_1().min_w_0().child(core::ran_at(r, v.clock.as_ref(), true)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(core::ran_at(r, v.clock.as_ref(), true)),
+                    )
                     .children(kind_icon_path(&r.kind).map(|p| icon(p).text_color(theme.foreground)))
                     .child(
                         div()
@@ -822,14 +1005,27 @@ fn task_page(shell: &mut Shell, skin: &Rc<Skin>, metrics: Metrics, cx: &mut Cont
     column()
         .size_full()
         .child(header(t.title(), say("tasks.title", &[]), buttons, cx))
-        .child(div().id("task-page").flex_1().min_h_0().overflow_y_scroll().child(body))
+        .child(
+            div()
+                .id("task-page")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(body),
+        )
         .into_any_element()
 }
 
 fn chat_of(shell: &Shell, id: &str) -> Option<(String, Dot)> {
     let host = shell.side.tasks.view.target()?.0.clone();
     shell.network.read(|app| {
-        let chat = app.hosts.remotes.get(&host)?.chats.iter().find(|c| c.id == id)?;
+        let chat = app
+            .hosts
+            .remotes
+            .get(&host)?
+            .chats
+            .iter()
+            .find(|c| c.id == id)?;
         let dot = match Dot::of(chat, false) {
             Dot::Working => Dot::Working,
             Dot::Waiting => Dot::Waiting,
@@ -879,12 +1075,17 @@ fn run_page(
     if core::going(&r.status) {
         let run = r.clone();
         buttons.push(
-            icon_button("run-stop", "adwaita/media-playback-stop-symbolic.svg", say("common.stop", &[]), &theme)
-                .on_click(cx.listener(move |shell, _, _, cx| {
-                    let asks = shell.side.tasks.view.stop(&run);
-                    send(shell, asks, cx);
-                }))
-                .into_any_element(),
+            icon_button(
+                "run-stop",
+                "adwaita/media-playback-stop-symbolic.svg",
+                say("common.stop", &[]),
+                &theme,
+            )
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                let asks = shell.side.tasks.view.stop(&run);
+                send(shell, asks, cx);
+            }))
+            .into_any_element(),
         );
     }
     let title = format!("{name} · {}", core::ran_at(&r, v.clock.as_ref(), false));
@@ -896,10 +1097,17 @@ fn run_page(
             .gap(px(6.))
             .items_start()
             .when(!version.is_empty(), |el| {
-                el.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(version.clone()).build(window, cx))
+                el.tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(version.clone()).build(window, cx)
+                })
             })
             .child(status_icon(Some(&r.status), &theme))
-            .child(div().flex_1().text_color(theme.muted_foreground).child(core::run_facts(&r))),
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(theme.muted_foreground)
+                    .child(core::run_facts(&r)),
+            ),
     );
     let chats: Vec<(String, String, Dot)> = r
         .chats
@@ -922,7 +1130,13 @@ fn run_page(
                 Dot::Waiting => theme.warning,
                 _ => theme.info,
             };
-            let host = shell.side.tasks.view.target().map(|t| t.0.clone()).unwrap_or_default();
+            let host = shell
+                .side
+                .tasks
+                .view
+                .target()
+                .map(|t| t.0.clone())
+                .unwrap_or_default();
             card = card.child(
                 list_row(SharedString::from(format!("started:{id}")), true)
                     .cursor_pointer()
@@ -930,11 +1144,22 @@ fn run_page(
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .child(icon("adwaita/go-next-symbolic.svg").text_color(theme.foreground))
                     .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.open_chat(HostItem { host: host.clone(), id: id.clone() }, window, cx);
+                        shell.open_chat(
+                            HostItem {
+                                host: host.clone(),
+                                id: id.clone(),
+                            },
+                            window,
+                            cx,
+                        );
                     })),
             );
         }
-        body = body.child(group(say("tasks.started_chats", &[]), None, card.into_any_element()));
+        body = body.child(group(
+            say("tasks.started_chats", &[]),
+            None,
+            card.into_any_element(),
+        ));
     }
     let names = |id: &str| chat_of(shell, id).map(|(t, _)| t);
     let (parts, output) = core::log_parts(&v.log, v.bot.as_deref(), &names);
@@ -966,7 +1191,11 @@ fn run_page(
         body = body.child(el);
     }
     if output.lines > 0 {
-        let by_hand = v.output_set.as_ref().filter(|(id, _)| *id == r.id).map(|(_, o)| *o);
+        let by_hand = v
+            .output_set
+            .as_ref()
+            .filter(|(id, _)| *id == r.id)
+            .map(|(_, o)| *o);
         let open = core::output_open(&r, spoke, by_hand);
         let id = r.id.clone();
         let mut fold = column().gap(px(6.)).child(
@@ -1008,7 +1237,14 @@ fn run_page(
     column()
         .size_full()
         .child(header(title, name, buttons, cx))
-        .child(div().id("run-page").flex_1().min_h_0().overflow_y_scroll().child(body))
+        .child(
+            div()
+                .id("run-page")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(body),
+        )
         .into_any_element()
 }
 
@@ -1074,7 +1310,9 @@ fn dropdown(
                     })),
             );
         }
-        el = el.child(deferred(anchored().offset(point(px(0.), px(36.))).child(menu)));
+        el = el.child(deferred(
+            anchored().offset(point(px(0.), px(36.))).child(menu),
+        ));
     }
     el.into_any_element()
 }
@@ -1083,20 +1321,36 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
     let theme = cx.theme().clone();
     let menu = shell.side.tasks.menu.clone();
     let choices = shell.side.tasks.view.choices.clone();
-    let clock_zone = shell.side.tasks.view.clock.as_ref().and_then(|c| c.zone.clone());
+    let clock_zone = shell
+        .side
+        .tasks
+        .view
+        .clock
+        .as_ref()
+        .and_then(|c| c.zone.clone());
     let d = shell.side.tasks.dialog.as_ref()?;
     let field = |input: &Entity<InputState>| Input::new(input).into_any_element();
     let label = |text: String| div().child(text).into_any_element();
-    let (heading, content, responses): (String, Vec<AnyElement>, Vec<(&'static str, String, bool, bool)>) = match d {
+    let (heading, content, responses): (
+        String,
+        Vec<AnyElement>,
+        Vec<(&'static str, String, bool, bool)>,
+    ) = match d {
         Dialog::Change(_, name) => (
             say("tasks.change_heading", &[]),
             vec![field(name)],
-            vec![("cancel", say("common.cancel", &[]), false, true), ("save", say("common.save", &[]), true, true)],
+            vec![
+                ("cancel", say("common.cancel", &[]), false, true),
+                ("save", say("common.save", &[]), true, true),
+            ],
         ),
         Dialog::Delete(t) => (
             say("tasks.delete_heading", &[("name", t.title().into())]),
             Vec::new(),
-            vec![("cancel", say("common.cancel", &[]), false, true), ("delete", say("common.delete", &[]), false, true)],
+            vec![
+                ("cancel", say("common.cancel", &[]), false, true),
+                ("delete", say("common.delete", &[]), false, true),
+            ],
         ),
         Dialog::Run(t, values, inputs) => {
             let mut card = column()
@@ -1121,17 +1375,23 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                             .min_h(px(50.))
                             .px(px(12.))
                             .gap(px(10.))
-                            .child(Checkbox::new(SharedString::from(format!("chk:{i}"))).checked(on).on_click({
-                                let w = cx.entity().downgrade();
-                                move |on, _, cx| {
-                                    let _ = w.update(cx, |shell, cx| {
-                                        if let Some(Dialog::Run(_, values, _)) = &mut shell.side.tasks.dialog {
-                                            values[i] = FormValue::Bool(*on);
+                            .child(
+                                Checkbox::new(SharedString::from(format!("chk:{i}")))
+                                    .checked(on)
+                                    .on_click({
+                                        let w = cx.entity().downgrade();
+                                        move |on, _, cx| {
+                                            let _ = w.update(cx, |shell, cx| {
+                                                if let Some(Dialog::Run(_, values, _)) =
+                                                    &mut shell.side.tasks.dialog
+                                                {
+                                                    values[i] = FormValue::Bool(*on);
+                                                }
+                                                cx.notify();
+                                            });
                                         }
-                                        cx.notify();
-                                    });
-                                }
-                            }))
+                                    }),
+                            )
                             .child(div().flex_1().child(f.title().to_owned()))
                             .into_any_element()
                     }
@@ -1149,11 +1409,23 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                             .px(px(12.))
                             .gap(px(10.))
                             .child(div().flex_1().child(f.title().to_owned()))
-                            .child(dropdown(key, list, at, open, &theme, cx, move |shell, pick| {
-                                if let Some(Dialog::Run(_, values, _)) = &mut shell.side.tasks.dialog {
-                                    values[i] = FormValue::Choice(l2.get(pick).cloned().unwrap_or_default());
-                                }
-                            }))
+                            .child(dropdown(
+                                key,
+                                list,
+                                at,
+                                open,
+                                &theme,
+                                cx,
+                                move |shell, pick| {
+                                    if let Some(Dialog::Run(_, values, _)) =
+                                        &mut shell.side.tasks.dialog
+                                    {
+                                        values[i] = FormValue::Choice(
+                                            l2.get(pick).cloned().unwrap_or_default(),
+                                        );
+                                    }
+                                },
+                            ))
                             .into_any_element()
                     }
                     _ => {
@@ -1180,37 +1452,69 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
             (
                 say("tasks.run_heading", &[("name", t.name.as_str().into())]),
                 vec![card.into_any_element()],
-                vec![("cancel", say("common.cancel", &[]), false, true), ("run", say("tasks.run", &[]), true, ok)],
+                vec![
+                    ("cancel", say("common.cancel", &[]), false, true),
+                    ("run", say("tasks.run", &[]), true, ok),
+                ],
             )
         }
         Dialog::Trigger(form) => {
             let mut c = Vec::new();
             let kinds = vec![say("tasks.schedule", &[]), say("tasks.git_push", &[])];
-            c.push(dropdown("kind".into(), kinds, usize::from(form.push), menu.as_deref() == Some("kind"), &theme, cx, |shell, i| {
-                if let Some(Dialog::Trigger(f)) = &mut shell.side.tasks.dialog {
-                    f.push = i == 1;
-                    let keys = core::payload(if f.push { "git_push" } else { "schedule" });
-                    f.fills = f.task.form().iter().map(|x| keys.iter().position(|k| *k == x.name).map_or(0, |i| i + 1)).collect();
-                }
-            }));
+            c.push(dropdown(
+                "kind".into(),
+                kinds,
+                usize::from(form.push),
+                menu.as_deref() == Some("kind"),
+                &theme,
+                cx,
+                |shell, i| {
+                    if let Some(Dialog::Trigger(f)) = &mut shell.side.tasks.dialog {
+                        f.push = i == 1;
+                        let keys = core::payload(if f.push { "git_push" } else { "schedule" });
+                        f.fills = f
+                            .task
+                            .form()
+                            .iter()
+                            .map(|x| keys.iter().position(|k| *k == x.name).map_or(0, |i| i + 1))
+                            .collect();
+                    }
+                },
+            ));
             if !form.push {
                 let hows = vec![say("tasks.every", &[]), say("tasks.at_a_time", &[])];
-                c.push(dropdown("how".into(), hows, usize::from(form.at_time), menu.as_deref() == Some("how"), &theme, cx, |shell, i| {
-                    if let Some(Dialog::Trigger(f)) = &mut shell.side.tasks.dialog {
-                        f.at_time = i == 1;
-                    }
-                }));
+                c.push(dropdown(
+                    "how".into(),
+                    hows,
+                    usize::from(form.at_time),
+                    menu.as_deref() == Some("how"),
+                    &theme,
+                    cx,
+                    |shell, i| {
+                        if let Some(Dialog::Trigger(f)) = &mut shell.side.tasks.dialog {
+                            f.at_time = i == 1;
+                        }
+                    },
+                ));
                 if !form.at_time {
                     let units = vec![say("tasks.minutes", &[]), say("tasks.hours", &[])];
                     c.push(
                         row()
                             .gap(px(6.))
                             .child(div().w(px(90.)).child(Input::new(&form.amount)))
-                            .child(dropdown("unit".into(), units, usize::from(form.hours), menu.as_deref() == Some("unit"), &theme, cx, |shell, i| {
-                                if let Some(Dialog::Trigger(f)) = &mut shell.side.tasks.dialog {
-                                    f.hours = i == 1;
-                                }
-                            }))
+                            .child(dropdown(
+                                "unit".into(),
+                                units,
+                                usize::from(form.hours),
+                                menu.as_deref() == Some("unit"),
+                                &theme,
+                                cx,
+                                |shell, i| {
+                                    if let Some(Dialog::Trigger(f)) = &mut shell.side.tasks.dialog {
+                                        f.hours = i == 1;
+                                    }
+                                },
+                            ))
                             .into_any_element(),
                     );
                 } else {
@@ -1218,7 +1522,12 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                         Some(z) => say("tasks.times_in", &[("zone", z.as_str().into())]),
                         None => say("tasks.host_clock", &[]),
                     }));
-                    c.push(div().w(px(90.)).child(Input::new(&form.at)).into_any_element());
+                    c.push(
+                        div()
+                            .w(px(90.))
+                            .child(Input::new(&form.at))
+                            .into_any_element(),
+                    );
                     let mut days = row().gap(px(2.));
                     for (i, d) in core::day_names().into_iter().enumerate() {
                         days = days.child(
@@ -1243,7 +1552,12 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                 c.push(field(&form.branch));
             }
             if !form.task.form().is_empty() {
-                c.push(div().font_weight(FontWeight::BOLD).child(say("tasks.fills", &[])).into_any_element());
+                c.push(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .child(say("tasks.fills", &[]))
+                        .into_any_element(),
+                );
                 let keys = core::payload(if form.push { "git_push" } else { "schedule" });
                 for (i, f) in form.task.form().iter().enumerate() {
                     let mut names = vec![say("tasks.nothing", &[])];
@@ -1253,14 +1567,27 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                     c.push(
                         row()
                             .gap(px(8.))
-                            .child(div().flex_1().child(say("tasks.fills_field", &[("field", f.title().into())])))
-                            .child(dropdown(key, names, form.fills.get(i).copied().unwrap_or(0), open, &theme, cx, move |shell, pick| {
-                                if let Some(Dialog::Trigger(f)) = &mut shell.side.tasks.dialog
-                                    && let Some(x) = f.fills.get_mut(i)
-                                {
-                                    *x = pick;
-                                }
-                            }))
+                            .child(
+                                div().flex_1().child(say(
+                                    "tasks.fills_field",
+                                    &[("field", f.title().into())],
+                                )),
+                            )
+                            .child(dropdown(
+                                key,
+                                names,
+                                form.fills.get(i).copied().unwrap_or(0),
+                                open,
+                                &theme,
+                                cx,
+                                move |shell, pick| {
+                                    if let Some(Dialog::Trigger(f)) = &mut shell.side.tasks.dialog
+                                        && let Some(x) = f.fills.get_mut(i)
+                                    {
+                                        *x = pick;
+                                    }
+                                },
+                            ))
                             .into_any_element(),
                     );
                 }
@@ -1268,7 +1595,10 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
             (
                 say("tasks.trigger_heading", &[]),
                 c,
-                vec![("cancel", say("common.cancel", &[]), false, true), ("save", say("common.save", &[]), true, true)],
+                vec![
+                    ("cancel", say("common.cancel", &[]), false, true),
+                    ("save", say("common.save", &[]), true, true),
+                ],
             )
         }
         Dialog::Inputs(_, rows) => {
@@ -1282,23 +1612,39 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                     row()
                         .gap(px(6.))
                         .child(div().flex_1().child(Input::new(&r.name)))
-                        .child(dropdown(key, names.clone(), r.kind, open, &theme, cx, move |shell, pick| {
-                            if let Some(Dialog::Inputs(_, rows)) = &mut shell.side.tasks.dialog
-                                && let Some(r) = rows.get_mut(i)
-                            {
-                                r.kind = pick;
-                            }
-                        }))
+                        .child(dropdown(
+                            key,
+                            names.clone(),
+                            r.kind,
+                            open,
+                            &theme,
+                            cx,
+                            move |shell, pick| {
+                                if let Some(Dialog::Inputs(_, rows)) = &mut shell.side.tasks.dialog
+                                    && let Some(r) = rows.get_mut(i)
+                                {
+                                    r.kind = pick;
+                                }
+                            },
+                        ))
                         .child(
-                            icon_button(format!("rmin:{i}"), "adwaita/list-remove-symbolic.svg", say("tasks.remove_input", &[]), &theme)
-                                .on_click(cx.listener(move |shell, _, _, cx| {
-                                    if let Some(Dialog::Inputs(_, rows)) = &mut shell.side.tasks.dialog
+                            icon_button(
+                                format!("rmin:{i}"),
+                                "adwaita/list-remove-symbolic.svg",
+                                say("tasks.remove_input", &[]),
+                                &theme,
+                            )
+                            .on_click(cx.listener(
+                                move |shell, _, _, cx| {
+                                    if let Some(Dialog::Inputs(_, rows)) =
+                                        &mut shell.side.tasks.dialog
                                         && i < rows.len()
                                     {
                                         rows.remove(i);
                                     }
                                     cx.notify();
-                                })),
+                                },
+                            )),
                         ),
                 );
                 if r.kind == 3 {
@@ -1314,7 +1660,8 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                             .label(say("tasks.add_input", &[]))
                             .on_click(cx.listener(|shell, _, window, cx| {
                                 let row = input_row(None, window, cx);
-                                if let Some(Dialog::Inputs(_, rows)) = &mut shell.side.tasks.dialog {
+                                if let Some(Dialog::Inputs(_, rows)) = &mut shell.side.tasks.dialog
+                                {
                                     rows.push(row);
                                 }
                                 cx.notify();
@@ -1325,20 +1672,37 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
             (
                 say("tasks.inputs_heading", &[]),
                 c,
-                vec![("cancel", say("common.cancel", &[]), false, true), ("save", say("common.save", &[]), true, true)],
+                vec![
+                    ("cancel", say("common.cancel", &[]), false, true),
+                    ("save", say("common.save", &[]), true, true),
+                ],
             )
         }
         Dialog::Bind(form) => {
             let mut c = vec![field(&form.entry)];
             let text = form.entry.read(cx).value().to_string();
-            let mut words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_owned).collect();
-            if form.picked.as_ref().is_some_and(|p| core::bound_label(p) == text) {
+            let mut words: Vec<String> = text
+                .to_lowercase()
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect();
+            if form
+                .picked
+                .as_ref()
+                .is_some_and(|p| core::bound_label(p) == text)
+            {
                 words.clear();
             }
             let hits: Vec<core::Choice> = choices
                 .as_ref()
                 .filter(|(k, _)| *k == form.var.kind)
-                .map(|(_, c)| c.iter().filter(|c| core::matches(c, &words)).take(100).cloned().collect())
+                .map(|(_, c)| {
+                    c.iter()
+                        .filter(|c| core::matches(c, &words))
+                        .take(100)
+                        .cloned()
+                        .collect()
+                })
                 .unwrap_or_default();
             if !hits.is_empty() {
                 let mut card = column()
@@ -1350,15 +1714,27 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                     if i > 0 {
                         card = card.child(sep(&theme));
                     }
-                    let on = form.picked.as_ref().is_some_and(|p| p["value"] == h.binding["value"]);
+                    let on = form
+                        .picked
+                        .as_ref()
+                        .is_some_and(|p| p["value"] == h.binding["value"]);
                     let h2 = h.clone();
                     card = card.child(
                         list_row(SharedString::from(format!("choice:{i}")), true)
                             .cursor_pointer()
                             .child(div().flex_1().min_w_0().truncate().child(h.shown()))
-                            .when(on, |el| el.child(icon("adwaita/object-select-symbolic.svg").text_color(theme.foreground)))
+                            .when(on, |el| {
+                                el.child(
+                                    icon("adwaita/object-select-symbolic.svg")
+                                        .text_color(theme.foreground),
+                                )
+                            })
                             .children(h.detail.clone().map(|d| {
-                                div().max_w(px(180.)).truncate().text_color(theme.muted_foreground).child(d)
+                                div()
+                                    .max_w(px(180.))
+                                    .truncate()
+                                    .text_color(theme.muted_foreground)
+                                    .child(d)
                             }))
                             .on_click(cx.listener(move |shell, _, window, cx| {
                                 if let Some(Dialog::Bind(f)) = &mut shell.side.tasks.dialog {
@@ -1372,7 +1748,14 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                             })),
                     );
                 }
-                c.push(div().id("bind-choices").max_h(px(260.)).overflow_y_scroll().child(card).into_any_element());
+                c.push(
+                    div()
+                        .id("bind-choices")
+                        .max_h(px(260.))
+                        .overflow_y_scroll()
+                        .child(card)
+                        .into_any_element(),
+                );
             }
             if form.var.kind == "model" {
                 let mut names = vec![say("meta_settings.effort_default", &[])];
@@ -1382,11 +1765,19 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                     row()
                         .gap(px(8.))
                         .child(div().flex_1().child(say("meta_settings.effort", &[])))
-                        .child(dropdown("effort".into(), names, form.effort, open, &theme, cx, |shell, i| {
-                            if let Some(Dialog::Bind(f)) = &mut shell.side.tasks.dialog {
-                                f.effort = i;
-                            }
-                        }))
+                        .child(dropdown(
+                            "effort".into(),
+                            names,
+                            form.effort,
+                            open,
+                            &theme,
+                            cx,
+                            |shell, i| {
+                                if let Some(Dialog::Bind(f)) = &mut shell.side.tasks.dialog {
+                                    f.effort = i;
+                                }
+                            },
+                        ))
                         .into_any_element(),
                 );
             }
@@ -1395,7 +1786,14 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                 responses.push(("clear", say("common.clear", &[]), false, true));
             }
             responses.push(("save", say("common.save", &[]), true, true));
-            (say("tasks.bind_heading", &[("name", form.var.name.as_str().into())]), c, responses)
+            (
+                say(
+                    "tasks.bind_heading",
+                    &[("name", form.var.name.as_str().into())],
+                ),
+                c,
+                responses,
+            )
         }
     };
     let destructive = matches!(d, Dialog::Delete(_));
@@ -1410,7 +1808,9 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
         } else {
             b
         };
-        buttons = buttons.child(b.on_click(cx.listener(move |shell, _, window, cx| respond(shell, id, window, cx))));
+        buttons = buttons.child(
+            b.on_click(cx.listener(move |shell, _, window, cx| respond(shell, id, window, cx))),
+        );
     }
     let card = column()
         .w(px(420.))
@@ -1422,8 +1822,22 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
         .border_1()
         .border_color(theme.border)
         .shadow_lg()
-        .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(heading))
-        .child(div().id("dialog-body").flex().flex_col().gap(px(8.)).overflow_y_scroll().children(content))
+        .child(
+            div()
+                .text_size(px(18.))
+                .font_weight(FontWeight::BOLD)
+                .text_center()
+                .child(heading),
+        )
+        .child(
+            div()
+                .id("dialog-body")
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .overflow_y_scroll()
+                .children(content),
+        )
         .child(buttons);
     Some(
         deferred(
@@ -1457,7 +1871,9 @@ impl Lossy for gpui::Pixels {
 
 /// A dialog's button pressed: what it sends sent, the dialog closed.
 fn respond(shell: &mut Shell, id: &str, _window: &mut Window, cx: &mut Context<Shell>) {
-    let Some(d) = shell.side.tasks.dialog.take() else { return };
+    let Some(d) = shell.side.tasks.dialog.take() else {
+        return;
+    };
     shell.side.tasks.menu = None;
     cx.notify();
     if id == "cancel" {
@@ -1508,7 +1924,10 @@ fn respond(shell: &mut Shell, id: &str, _window: &mut Window, cx: &mut Context<S
                 .filter(|(_, k)| **k > 0)
                 .map(|(field, k)| (field.name.clone(), keys[*k - 1].to_owned()))
                 .collect();
-            let mut all: Vec<Value> = f.task.raw["triggers"].as_array().cloned().unwrap_or_default();
+            let mut all: Vec<Value> = f.task.raw["triggers"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             all.push(core::trigger_value(&new, &fills));
             v.save(&f.task, &[("triggers", json!(all))])
         }
@@ -1531,10 +1950,22 @@ fn respond(shell: &mut Shell, id: &str, _window: &mut Window, cx: &mut Context<S
             let binding = if id == "clear" {
                 Value::Null
             } else {
-                let choices = v.choices.as_ref().map(|(_, c)| c.clone()).unwrap_or_default();
-                let level = (f.effort > 0).then(|| f.efforts.get(f.effort - 1).cloned()).flatten();
+                let choices = v
+                    .choices
+                    .as_ref()
+                    .map(|(_, c)| c.clone())
+                    .unwrap_or_default();
+                let level = (f.effort > 0)
+                    .then(|| f.efforts.get(f.effort - 1).cloned())
+                    .flatten();
                 let typed = f.entry.read(cx).value().to_string();
-                core::binding_for(&typed, f.picked.as_ref(), &choices, level.as_deref(), f.var.kind == "model")
+                core::binding_for(
+                    &typed,
+                    f.picked.as_ref(),
+                    &choices,
+                    level.as_deref(),
+                    f.var.kind == "model",
+                )
             };
             v.bind(&f.task, &f.var.name, binding)
         }

@@ -45,7 +45,10 @@ pub struct Field {
 
 impl Field {
     pub fn title(&self) -> &str {
-        self.label.as_deref().filter(|l| !l.is_empty()).unwrap_or(&self.name)
+        self.label
+            .as_deref()
+            .filter(|l| !l.is_empty())
+            .unwrap_or(&self.name)
     }
 }
 
@@ -159,7 +162,10 @@ impl Task {
                 .map(|(name, warning)| {
                     say(
                         "tasks.variable_warning",
-                        &[("name", name.as_str().into()), ("warning", warning.as_str().into())],
+                        &[
+                            ("name", name.as_str().into()),
+                            ("warning", warning.as_str().into()),
+                        ],
                     )
                 })
                 .collect::<Vec<_>>()
@@ -182,7 +188,10 @@ impl Task {
             "timeout_s",
             "paused",
         ] {
-            out.insert(key.into(), self.raw.get(key).cloned().unwrap_or(Value::Null));
+            out.insert(
+                key.into(),
+                self.raw.get(key).cloned().unwrap_or(Value::Null),
+            );
         }
         for (key, value) in changed {
             out.insert((*key).into(), value.clone());
@@ -237,7 +246,9 @@ pub fn trigger_said(t: &Trigger, home: Option<&str>) -> String {
     if t.kind == "git_push" {
         let repo = t.repo.clone().unwrap_or_default();
         let repo = match home {
-            Some(home) if !home.is_empty() && repo.starts_with(home) => format!("~{}", &repo[home.len()..]),
+            Some(home) if !home.is_empty() && repo.starts_with(home) => {
+                format!("~{}", &repo[home.len()..])
+            }
             _ => repo,
         };
         return say(
@@ -306,7 +317,11 @@ pub fn stamp(t: f64, offset: Option<i64>, short: bool) -> String {
 
 /// When a run started, as its host's clock had it then (its own offset), else as it has it now.
 pub fn ran_at(run: &Run, clock: Option<&Clock>, short: bool) -> String {
-    stamp(run.started, run.offset.or(clock.and_then(|c| c.offset)), short)
+    stamp(
+        run.started,
+        run.offset.or(clock.and_then(|c| c.offset)),
+        short,
+    )
 }
 
 /// How a run is, as its state's icon: (icon name, its colour class: error, success, warning; None), or a spinner
@@ -348,7 +363,11 @@ pub fn bound_text(b: Option<&Binding>) -> String {
     match b {
         None => say("tasks.not_bound", &[]),
         Some(b) => {
-            let shown = b.label.clone().filter(|l| !l.is_empty()).unwrap_or(b.value.clone());
+            let shown = b
+                .label
+                .clone()
+                .filter(|l| !l.is_empty())
+                .unwrap_or(b.value.clone());
             match &b.effort {
                 Some(e) if !e.is_empty() => format!("{shown} · {e}"),
                 _ => shown,
@@ -400,7 +419,9 @@ pub fn field_types() -> Vec<(&'static str, String)> {
 /// A trigger's payload keys, which can fill its task's inputs (PAYLOAD).
 pub fn payload(kind: &str) -> &'static [&'static str] {
     match kind {
-        "git_push" => &["repo", "branch", "before", "after", "commit", "message", "author"],
+        "git_push" => &[
+            "repo", "branch", "before", "after", "commit", "message", "author",
+        ],
         _ => &["time"],
     }
 }
@@ -491,7 +512,11 @@ pub fn form_start(fields: &[Field]) -> Vec<FormValue> {
     fields
         .iter()
         .map(|f| match f.kind.as_str() {
-            "bool" => FormValue::Bool(f.default.as_ref().is_some_and(|d| d.as_bool() == Some(true))),
+            "bool" => FormValue::Bool(
+                f.default
+                    .as_ref()
+                    .is_some_and(|d| d.as_bool() == Some(true)),
+            ),
             "choice" => {
                 let choices = f.choices.clone().unwrap_or_default();
                 let d = default_text(f);
@@ -508,10 +533,13 @@ pub fn form_start(fields: &[Field]) -> Vec<FormValue> {
 
 /// Whether the run form can run: every number a number.
 pub fn form_valid(fields: &[Field], values: &[FormValue]) -> bool {
-    fields.iter().zip(values).all(|(f, v)| match (f.kind.as_str(), v) {
-        ("number", FormValue::Text(t)) => number_valid(f, t),
-        _ => true,
-    })
+    fields
+        .iter()
+        .zip(values)
+        .all(|(f, v)| match (f.kind.as_str(), v) {
+            ("number", FormValue::Text(t)) => number_valid(f, t),
+            _ => true,
+        })
 }
 
 /// A trigger as Add Trigger makes it: a schedule every so many minutes or at a time on some days, or a git push.
@@ -560,7 +588,13 @@ pub fn form_value(rows: &[(String, String, String, String)]) -> Value {
 
 /// The binding Bind saves (taskspage.bind's done): what's picked, if what's typed is still what it shows; else a
 /// choice whose label or value is what's typed; else what's typed; a model's effort beside it.
-pub fn binding_for(typed: &str, picked: Option<&Value>, choices: &[Choice], effort: Option<&str>, model: bool) -> Value {
+pub fn binding_for(
+    typed: &str,
+    picked: Option<&Value>,
+    choices: &[Choice],
+    effort: Option<&str>,
+    model: bool,
+) -> Value {
     let text = typed.trim();
     let mut binding = match picked {
         Some(p) if bound_label(p) == typed => Some(p.clone()),
@@ -569,8 +603,12 @@ pub fn binding_for(typed: &str, picked: Option<&Value>, choices: &[Choice], effo
             .iter()
             .find(|c| {
                 let low = text.to_lowercase();
-                c.binding["label"].as_str().is_some_and(|l| l.to_lowercase() == low)
-                    || c.binding["value"].as_str().is_some_and(|v| v.to_lowercase() == low)
+                c.binding["label"]
+                    .as_str()
+                    .is_some_and(|l| l.to_lowercase() == low)
+                    || c.binding["value"]
+                        .as_str()
+                        .is_some_and(|v| v.to_lowercase() == low)
             })
             .map(|c| c.binding.clone())
             .or_else(|| Some(json!({"value": text}))),
@@ -711,7 +749,10 @@ pub fn span(seconds: f64) -> String {
     if s >= 3600 {
         say(
             "time.hours_minutes",
-            &[("hours", (s / 3600).into()), ("minutes", (s % 3600 / 60).into())],
+            &[
+                ("hours", (s / 3600).into()),
+                ("minutes", (s % 3600 / 60).into()),
+            ],
         )
     } else if s >= 60 {
         say(
@@ -828,7 +869,10 @@ impl TasksView {
 
     /// What's shown read again: the list, and the task or run open.
     pub fn refresh(&mut self) -> Vec<Ask> {
-        let mut asks: Vec<Ask> = self.ask(json!({"op": "tasks"}), "load").into_iter().collect();
+        let mut asks: Vec<Ask> = self
+            .ask(json!({"op": "tasks"}), "load")
+            .into_iter()
+            .collect();
         if self.shown == Shown::Task
             && let Some(t) = &self.task
         {
@@ -883,7 +927,9 @@ impl TasksView {
         self.task = self.tasks.iter().find(|t| t.id == id).cloned();
         self.runs.clear();
         self.shown = Shown::Task;
-        self.ask(json!({"op": "task", "id": id}), "load").into_iter().collect()
+        self.ask(json!({"op": "task", "id": id}), "load")
+            .into_iter()
+            .collect()
     }
 
     /// A run's page opened.
@@ -892,7 +938,9 @@ impl TasksView {
         self.run = Some(run);
         self.log.clear();
         self.shown = Shown::Run;
-        self.ask(json!({"op": "task_run", "run": id}), "load").into_iter().collect()
+        self.ask(json!({"op": "task_run", "run": id}), "load")
+            .into_iter()
+            .collect()
     }
 
     /// Back: from a run to its task (to the list for a script run once), from a task to the list.
@@ -909,14 +957,22 @@ impl TasksView {
         if !task.form().is_empty() {
             return (true, Vec::new());
         }
-        (false, self.ask(json!({"op": "run_task", "id": task.id}), "run").into_iter().collect())
+        (
+            false,
+            self.ask(json!({"op": "run_task", "id": task.id}), "run")
+                .into_iter()
+                .collect(),
+        )
     }
 
     /// The task run with its form filled.
     pub fn run_with(&mut self, task: &Task, inputs: Value) -> Vec<Ask> {
-        self.ask(json!({"op": "run_task", "id": task.id, "inputs": inputs}), "run")
-            .into_iter()
-            .collect()
+        self.ask(
+            json!({"op": "run_task", "id": task.id, "inputs": inputs}),
+            "run",
+        )
+        .into_iter()
+        .collect()
     }
 
     /// The task set again as changed (its script left as it is).
@@ -968,12 +1024,18 @@ impl TasksView {
         let r = match reply {
             Ok(r) if r["op"] != "error" && r["op"] != "refused" => r,
             Ok(r) => {
-                let why = r["error"].as_str().or(r["message"].as_str()).map(str::to_owned);
+                let why = r["error"]
+                    .as_str()
+                    .or(r["message"].as_str())
+                    .map(str::to_owned);
                 self.said = Some((say("tasks.couldnt", &[("doing", token.doing.into())]), why));
                 return Vec::new();
             }
             Err(why) => {
-                self.said = Some((say("tasks.couldnt", &[("doing", token.doing.into())]), Some(why)));
+                self.said = Some((
+                    say("tasks.couldnt", &[("doing", token.doing.into())]),
+                    Some(why),
+                ));
                 return Vec::new();
             }
         };
@@ -1028,7 +1090,9 @@ impl TasksView {
                 }
             }
             Some("task_started") => {
-                self.run = serde_json::from_value(r["run"].clone()).ok().or(self.run.take());
+                self.run = serde_json::from_value(r["run"].clone())
+                    .ok()
+                    .or(self.run.take());
                 asks.extend(self.ask(json!({"op": "tasks"}), "load"));
                 if let Some(t) = &self.task {
                     asks.extend(self.ask(json!({"op": "task", "id": t.id}), "load"));
@@ -1053,9 +1117,20 @@ mod tests {
     fn triggers_said() {
         let t = |v: Value| serde_json::from_value::<Trigger>(v).unwrap();
         assert!(trigger_said(&t(json!({"kind": "schedule", "every": 120})), None).contains('2'));
-        assert!(!trigger_said(&t(json!({"kind": "schedule", "at": "09:00", "days": [0,1,2,3,4]})), None).is_empty());
-        assert!(trigger_said(&t(json!({"kind": "git_push", "repo": "/home/a/site", "branch": "main"})), Some("/home/a"))
-            .contains("~/site"));
+        assert!(
+            !trigger_said(
+                &t(json!({"kind": "schedule", "at": "09:00", "days": [0,1,2,3,4]})),
+                None
+            )
+            .is_empty()
+        );
+        assert!(
+            trigger_said(
+                &t(json!({"kind": "git_push", "repo": "/home/a/site", "branch": "main"})),
+                Some("/home/a")
+            )
+            .contains("~/site")
+        );
     }
 
     #[test]
@@ -1070,7 +1145,10 @@ mod tests {
             ..Default::default()
         };
         assert!(!form_valid(&[f.clone()], &[FormValue::Text("x".into())]));
-        assert_eq!(form_inputs(&[f], &[FormValue::Text("2.5".into())]), json!({"n": 2.5}));
+        assert_eq!(
+            form_inputs(&[f], &[FormValue::Text("2.5".into())]),
+            json!({"n": 2.5})
+        );
     }
 
     #[test]
@@ -1081,7 +1159,12 @@ mod tests {
             ..Default::default()
         };
         let (parts, out) = log_parts(
-            &[line("out", "a"), line("out", "b"), line("err", "c"), line("say", "**hi**")],
+            &[
+                line("out", "a"),
+                line("out", "b"),
+                line("err", "c"),
+                line("say", "**hi**"),
+            ],
             Some("Juniper"),
             &|_| None,
         );
@@ -1097,7 +1180,10 @@ mod tests {
             ..Default::default()
         }];
         let b = binding_for("sonnet 5.5", None, &choices, Some("low"), true);
-        assert_eq!(b, json!({"value": "sonnet", "label": "Sonnet 5.5", "effort": "low"}));
+        assert_eq!(
+            b,
+            json!({"value": "sonnet", "label": "Sonnet 5.5", "effort": "low"})
+        );
         assert_eq!(binding_for("", None, &choices, None, false), Value::Null);
     }
 }

@@ -77,10 +77,7 @@ fn dim(text: &str) -> gtk::Label {
 /// A run's state as its icon: a spinner while it's running, the hourglass in the warning colour while it waits.
 fn status_icon(status: Option<&str>) -> gtk::Widget {
     let Some(status) = status else {
-        return gtk::Box::builder()
-            .width_request(16)
-            .build()
-            .upcast();
+        return gtk::Box::builder().width_request(16).build().upcast();
     };
     let w: gtk::Widget = match core::status_icon(status) {
         None => gtk::Spinner::builder()
@@ -294,7 +291,12 @@ impl PanelPage for View {
         let bot = chat
             .as_ref()
             .and_then(|c| c.bot.clone().flatten())
-            .map(|b| serde_json::to_value(b).unwrap_or_default()["name"].as_str().unwrap_or("").to_owned());
+            .map(|b| {
+                serde_json::to_value(b).unwrap_or_default()["name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned()
+            });
         let target = match (&item, bot.is_some()) {
             (Some(item), true) => Some((item.host.clone(), item.id.clone())),
             _ => None,
@@ -338,7 +340,13 @@ impl Inner {
         let shell = self.shell()?;
         let host = self.view.borrow().target()?.0.clone();
         shell.network.read(|app| {
-            let chat = app.hosts.remotes.get(&host)?.chats.iter().find(|c| c.id == id)?;
+            let chat = app
+                .hosts
+                .remotes
+                .get(&host)?
+                .chats
+                .iter()
+                .find(|c| c.id == id)?;
             let dot = match Dot::of(chat, false) {
                 Dot::Working => Dot::Working,
                 Dot::Waiting => Dot::Waiting,
@@ -401,7 +409,12 @@ impl Inner {
         let (ok, asks) = {
             let mut v = self.view.borrow_mut();
             if let Some(name) = ask.strip_prefix("task:") {
-                match v.tasks.iter().find(|t| t.name == name).map(|t| t.id.clone()) {
+                match v
+                    .tasks
+                    .iter()
+                    .find(|t| t.name == name)
+                    .map(|t| t.id.clone())
+                {
                     Some(id) => (true, v.open_task(&id)),
                     None => (false, Vec::new()),
                 }
@@ -411,12 +424,19 @@ impl Inner {
                     .iter()
                     .find(|t| t.name == name)
                     .and_then(|t| t.last.clone())
-                    .or_else(|| v.inline.iter().find(|r| r.name.as_deref() == Some(name)).cloned());
+                    .or_else(|| {
+                        v.inline
+                            .iter()
+                            .find(|r| r.name.as_deref() == Some(name))
+                            .cloned()
+                    });
                 match run {
                     Some(run) => (true, v.open_run(run)),
                     None => (false, Vec::new()),
                 }
-            } else if v.task.is_some() && (v.shown == Shown::Task) && !v.runs.is_empty() || ask.starts_with("dialog:run") && v.task.is_some() {
+            } else if v.task.is_some() && (v.shown == Shown::Task) && !v.runs.is_empty()
+                || ask.starts_with("dialog:run") && v.task.is_some()
+            {
                 (true, Vec::new())
             } else {
                 (false, Vec::new())
@@ -554,7 +574,8 @@ impl Inner {
         let v = self.view.borrow();
         let Some(t) = v.task.clone() else { return };
         self.task_title.set_label(&t.title());
-        self.task_back.set_tooltip_text(Some(&say("tasks.title", &[])));
+        self.task_back
+            .set_tooltip_text(Some(&say("tasks.title", &[])));
         let button = |icon: &str, tip: &str, f: fn(&Rc<Inner>, &Task)| {
             let b = flat(icon, tip);
             let (weak, task) = (Rc::downgrade(self), t.clone());
@@ -565,16 +586,34 @@ impl Inner {
             });
             self.task_head.append(&b);
         };
-        button("media-playback-start-symbolic", &say("tasks.run", &[]), |i, t| i.start(t));
-        button("document-edit-symbolic", &say("tasks.change", &[]), |i, t| i.change(t));
-        button("user-trash-symbolic", &say("common.delete", &[]), |i, t| i.delete(t));
+        button(
+            "media-playback-start-symbolic",
+            &say("tasks.run", &[]),
+            |i, t| i.start(t),
+        );
+        button(
+            "document-edit-symbolic",
+            &say("tasks.change", &[]),
+            |i, t| i.change(t),
+        );
+        button("user-trash-symbolic", &say("common.delete", &[]), |i, t| {
+            i.delete(t)
+        });
         // (notify: none for a task given to its Bot as a turn)
         if t.runtime != "bot" {
             let lb = listbox();
             lb.set_margin_top(2);
             for (key, title, active) in [
-                ("notify_failure", say("tasks.notify_failure", &[]), t.notify_failure.unwrap_or(true)),
-                ("notify_exit", say("tasks.notify_exit", &[]), t.notify_exit.unwrap_or(false)),
+                (
+                    "notify_failure",
+                    say("tasks.notify_failure", &[]),
+                    t.notify_failure.unwrap_or(true),
+                ),
+                (
+                    "notify_exit",
+                    say("tasks.notify_exit", &[]),
+                    t.notify_exit.unwrap_or(false),
+                ),
             ] {
                 let row = adw::SwitchRow::builder()
                     .title(title)
@@ -584,7 +623,10 @@ impl Inner {
                 let (weak, task) = (Rc::downgrade(self), t.clone());
                 row.connect_active_notify(move |r| {
                     if let Some(inner) = weak.upgrade() {
-                        let asks = inner.view.borrow_mut().save(&task, &[(key, json!(r.is_active()))]);
+                        let asks = inner
+                            .view
+                            .borrow_mut()
+                            .save(&task, &[(key, json!(r.is_active()))]);
                         inner.send(asks);
                     }
                 });
@@ -603,7 +645,8 @@ impl Inner {
         let g = self.group(&say("tasks.triggers", &[]), Some(add));
         let home = self.shell().and_then(|s| {
             let host = v.target()?.0.clone();
-            s.network.read(|app| app.hosts.remotes.get(&host)?.info.as_ref()?.home.clone())
+            s.network
+                .read(|app| app.hosts.remotes.get(&host)?.info.as_ref()?.home.clone())
         });
         if t.triggers().is_empty() {
             g.append(&dim(&say("tasks.by_hand", &[])));
@@ -638,7 +681,10 @@ impl Inner {
                             .filter(|x| x["id"].as_str() != Some(id.as_str()))
                             .cloned()
                             .collect();
-                        let asks = inner.view.borrow_mut().save(&task, &[("triggers", json!(left))]);
+                        let asks = inner
+                            .view
+                            .borrow_mut()
+                            .save(&task, &[("triggers", json!(left))]);
                         inner.send(asks);
                     }
                 });
@@ -759,8 +805,10 @@ impl Inner {
             .clone()
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| say("tasks.task", &[]));
-        self.run_title
-            .set_label(&format!("{name} · {}", core::ran_at(&r, v.clock.as_ref(), false)));
+        self.run_title.set_label(&format!(
+            "{name} · {}",
+            core::ran_at(&r, v.clock.as_ref(), false)
+        ));
         self.run_back.set_tooltip_text(Some(&name));
         let wrap = gtk::ToggleButton::builder()
             .icon_name("baude-wrap-symbolic")
@@ -953,7 +1001,12 @@ impl Inner {
 
     // ---- dialogs
 
-    fn alert(&self, heading: &str, child: &impl IsA<gtk::Widget>, responses: &[(&str, String, bool)]) -> adw::AlertDialog {
+    fn alert(
+        &self,
+        heading: &str,
+        child: &impl IsA<gtk::Widget>,
+        responses: &[(&str, String, bool)],
+    ) -> adw::AlertDialog {
         let fits = gtk::ScrolledWindow::builder()
             .child(child)
             .propagate_natural_height(true)
@@ -988,14 +1041,20 @@ impl Inner {
         let dlg = self.alert(
             &say("tasks.change_heading", &[]),
             &name,
-            &[("cancel", say("common.cancel", &[]), false), ("save", say("common.save", &[]), true)],
+            &[
+                ("cancel", say("common.cancel", &[]), false),
+                ("save", say("common.save", &[]), true),
+            ],
         );
         let (weak, task) = (Rc::downgrade(self), t.clone());
         dlg.connect_response(None, move |_, r| {
             if r == "save"
                 && let Some(inner) = weak.upgrade()
             {
-                let asks = inner.view.borrow_mut().save(&task, &[("name", json!(name.text().as_str()))]);
+                let asks = inner
+                    .view
+                    .borrow_mut()
+                    .save(&task, &[("name", json!(name.text().as_str()))]);
                 inner.send(asks);
             }
         });
@@ -1055,12 +1114,16 @@ impl Inner {
                         .build();
                     row.add_prefix(&check);
                     let values = values.clone();
-                    check.connect_toggled(move |c| values.borrow_mut()[i] = FormValue::Bool(c.is_active()));
+                    check.connect_toggled(move |c| {
+                        values.borrow_mut()[i] = FormValue::Bool(c.is_active())
+                    });
                     group.add(&row);
                 }
                 "choice" => {
                     let choices = f.choices.clone().unwrap_or_default();
-                    let model = gtk::StringList::new(&choices.iter().map(String::as_str).collect::<Vec<_>>());
+                    let model = gtk::StringList::new(
+                        &choices.iter().map(String::as_str).collect::<Vec<_>>(),
+                    );
                     let row = adw::ComboRow::builder()
                         .title(f.title())
                         .use_markup(false)
@@ -1073,8 +1136,12 @@ impl Inner {
                     }
                     let values = values.clone();
                     row.connect_selected_notify(move |r| {
-                        values.borrow_mut()[i] =
-                            FormValue::Choice(choices.get(r.selected() as usize).cloned().unwrap_or_default());
+                        values.borrow_mut()[i] = FormValue::Choice(
+                            choices
+                                .get(r.selected() as usize)
+                                .cloned()
+                                .unwrap_or_default(),
+                        );
                     });
                     group.add(&row);
                 }
@@ -1120,7 +1187,10 @@ impl Inner {
         let dlg = self.alert(
             &say("tasks.run_heading", &[("name", t.name.as_str().into())]),
             &group,
-            &[("cancel", say("common.cancel", &[]), false), ("run", say("tasks.run", &[]), true)],
+            &[
+                ("cancel", say("common.cancel", &[]), false),
+                ("run", say("tasks.run", &[]), true),
+            ],
         );
         dlg.set_size_request(420, -1);
         *dlg_cell.borrow_mut() = Some(dlg.clone());
@@ -1140,7 +1210,12 @@ impl Inner {
             }
         });
         for entry in entries.borrow().iter() {
-            let (r, v, check, d) = (run.clone(), values.clone(), check_valid.clone(), dlg.clone());
+            let (r, v, check, d) = (
+                run.clone(),
+                values.clone(),
+                check_valid.clone(),
+                dlg.clone(),
+            );
             entry.connect_activate(move |_| {
                 if check() {
                     d.close();
@@ -1153,15 +1228,20 @@ impl Inner {
     /// A trigger added to t: a schedule or a git push, and which of its payload's keys fills each input.
     fn add_trigger(self: &Rc<Self>, t: &Task) {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        let kind = gtk::DropDown::from_strings(&[&say("tasks.schedule", &[]), &say("tasks.git_push", &[])]);
+        let kind = gtk::DropDown::from_strings(&[
+            &say("tasks.schedule", &[]),
+            &say("tasks.git_push", &[]),
+        ]);
         column.append(&kind);
         let sched = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        let how = gtk::DropDown::from_strings(&[&say("tasks.every", &[]), &say("tasks.at_a_time", &[])]);
+        let how =
+            gtk::DropDown::from_strings(&[&say("tasks.every", &[]), &say("tasks.at_a_time", &[])]);
         sched.append(&how);
         let every = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let amount = gtk::SpinButton::with_range(1., (core::MAX_EVERY / 60) as f64, 1.);
         amount.set_value(1.);
-        let unit = gtk::DropDown::from_strings(&[&say("tasks.minutes", &[]), &say("tasks.hours", &[])]);
+        let unit =
+            gtk::DropDown::from_strings(&[&say("tasks.minutes", &[]), &say("tasks.hours", &[])]);
         unit.set_selected(1);
         let a = amount.clone();
         unit.connect_selected_notify(move |u| {
@@ -1175,7 +1255,12 @@ impl Inner {
         every.append(&unit);
         sched.append(&every);
         let daily = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        let zone = self.view.borrow().clock.as_ref().and_then(|c| c.zone.clone());
+        let zone = self
+            .view
+            .borrow()
+            .clock
+            .as_ref()
+            .and_then(|c| c.zone.clone());
         daily.append(
             &gtk::Label::builder()
                 .label(match zone {
@@ -1205,19 +1290,32 @@ impl Inner {
         sched.append(&daily);
         column.append(&sched);
         let push = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        let repo = gtk::Entry::builder().placeholder_text(say("tasks.repo", &[])).build();
+        let repo = gtk::Entry::builder()
+            .placeholder_text(say("tasks.repo", &[]))
+            .build();
         let branch = gtk::Entry::builder()
             .placeholder_text(say("lookup.branch", &[]))
             .text("main")
             .build();
-        push.append(&gtk::Label::builder().label(say("tasks.repo", &[])).xalign(0.).build());
+        push.append(
+            &gtk::Label::builder()
+                .label(say("tasks.repo", &[]))
+                .xalign(0.)
+                .build(),
+        );
         push.append(&repo);
-        push.append(&gtk::Label::builder().label(say("lookup.branch", &[])).xalign(0.).build());
+        push.append(
+            &gtk::Label::builder()
+                .label(say("lookup.branch", &[]))
+                .xalign(0.)
+                .build(),
+        );
         push.append(&branch);
         column.append(&push);
         let fills_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
         column.append(&fills_box);
-        let fills: Rc<RefCell<Vec<(String, gtk::DropDown, &'static [&'static str])>>> = Rc::default();
+        let fills: Rc<RefCell<Vec<(String, gtk::DropDown, &'static [&'static str])>>> =
+            Rc::default();
         let form = t.form().to_vec();
         let shown = {
             let (kind, how, sched, push, every, daily, fills_box, fills) = (
@@ -1231,7 +1329,11 @@ impl Inner {
                 fills.clone(),
             );
             Rc::new(move || {
-                let k = if kind.selected() == 1 { "git_push" } else { "schedule" };
+                let k = if kind.selected() == 1 {
+                    "git_push"
+                } else {
+                    "schedule"
+                };
                 sched.set_visible(k == "schedule");
                 push.set_visible(k == "git_push");
                 every.set_visible(how.selected() == 0);
@@ -1259,7 +1361,9 @@ impl Inner {
                     );
                     let mut names = vec![say("tasks.nothing", &[])];
                     names.extend(keys.iter().map(|k| k.to_string()));
-                    let dd = gtk::DropDown::from_strings(&names.iter().map(String::as_str).collect::<Vec<_>>());
+                    let dd = gtk::DropDown::from_strings(
+                        &names.iter().map(String::as_str).collect::<Vec<_>>(),
+                    );
                     if let Some(at) = keys.iter().position(|k| *k == f.name) {
                         dd.set_selected(at as u32 + 1);
                     }
@@ -1277,7 +1381,10 @@ impl Inner {
         let dlg = self.alert(
             &say("tasks.trigger_heading", &[]),
             &column,
-            &[("cancel", say("common.cancel", &[]), false), ("save", say("common.save", &[]), true)],
+            &[
+                ("cancel", say("common.cancel", &[]), false),
+                ("save", say("common.save", &[]), true),
+            ],
         );
         let (weak, task) = (Rc::downgrade(self), t.clone());
         dlg.connect_response(None, move |_, r| {
@@ -1311,7 +1418,10 @@ impl Inner {
                 .collect();
             let mut all: Vec<Value> = task.raw["triggers"].as_array().cloned().unwrap_or_default();
             all.push(core::trigger_value(&new, &map));
-            let asks = inner.view.borrow_mut().save(&task, &[("triggers", json!(all))]);
+            let asks = inner
+                .view
+                .borrow_mut()
+                .save(&task, &[("triggers", json!(all))]);
             inner.send(asks);
         });
     }
@@ -1334,7 +1444,9 @@ impl Inner {
                     .text(f.map_or("", |f| f.name.as_str()))
                     .hexpand(true)
                     .build();
-                let kind = gtk::DropDown::from_strings(&types.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>());
+                let kind = gtk::DropDown::from_strings(
+                    &types.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(),
+                );
                 let at = types
                     .iter()
                     .position(|(k, _)| Some(*k) == f.map(|f| f.kind.as_str()))
@@ -1344,7 +1456,11 @@ impl Inner {
                 line.append(&kind);
                 let choices = gtk::Entry::builder()
                     .placeholder_text(say("tasks.choices", &[]))
-                    .text(f.and_then(|f| f.choices.clone()).unwrap_or_default().join(", "))
+                    .text(
+                        f.and_then(|f| f.choices.clone())
+                            .unwrap_or_default()
+                            .join(", "),
+                    )
                     .build();
                 let default = gtk::Entry::builder()
                     .placeholder_text(say("meta_settings.effort_default", &[]))
@@ -1380,7 +1496,10 @@ impl Inner {
         let dlg = self.alert(
             &say("tasks.inputs_heading", &[]),
             &column,
-            &[("cancel", say("common.cancel", &[]), false), ("save", say("common.save", &[]), true)],
+            &[
+                ("cancel", say("common.cancel", &[]), false),
+                ("save", say("common.save", &[]), true),
+            ],
         );
         let (weak, task) = (Rc::downgrade(self), t.clone());
         dlg.connect_response(None, move |_, r| {
@@ -1400,7 +1519,10 @@ impl Inner {
                     )
                 })
                 .collect();
-            let asks = inner.view.borrow_mut().save(&task, &[("form", core::form_value(&given))]);
+            let asks = inner
+                .view
+                .borrow_mut()
+                .save(&task, &[("form", core::form_value(&given))]);
             inner.send(asks);
         });
     }
@@ -1414,7 +1536,17 @@ impl Inner {
         let entry = gtk::Entry::builder()
             .placeholder_text(core::variable_type(&var.kind))
             .hexpand(true)
-            .text(bound.as_ref().map(|b| core::bound_text(Some(&core::Binding { effort: None, ..b.clone() }))).unwrap_or_default())
+            .text(
+                bound
+                    .as_ref()
+                    .map(|b| {
+                        core::bound_text(Some(&core::Binding {
+                            effort: None,
+                            ..b.clone()
+                        }))
+                    })
+                    .unwrap_or_default(),
+            )
             .build();
         column.append(&entry);
         let listed = listbox();
@@ -1426,7 +1558,10 @@ impl Inner {
             .visible(false)
             .build();
         column.append(&scroll);
-        let effort_row = gtk::Box::builder().spacing(8).visible(var.kind == "model").build();
+        let effort_row = gtk::Box::builder()
+            .spacing(8)
+            .visible(var.kind == "model")
+            .build();
         effort_row.append(
             &gtk::Label::builder()
                 .label(say("meta_settings.effort", &[]))
@@ -1437,14 +1572,18 @@ impl Inner {
         let effort = gtk::DropDown::from_strings(&[&say("meta_settings.effort_default", &[])]);
         effort_row.append(&effort);
         column.append(&effort_row);
-        let picked: Rc<RefCell<Option<Value>>> =
-            Rc::new(RefCell::new((!bound_value.is_null()).then_some(bound_value.clone())));
+        let picked: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(
+            (!bound_value.is_null()).then_some(bound_value.clone()),
+        ));
         let efforts: Rc<RefCell<Vec<String>>> = Rc::default();
         let set_efforts = {
             let (efforts, effort, picked) = (efforts.clone(), effort.clone(), picked.clone());
             Rc::new(move |levels: Vec<String>| {
                 let mut levels = levels;
-                let have = picked.borrow().as_ref().and_then(|p| p["effort"].as_str().map(str::to_owned));
+                let have = picked
+                    .borrow()
+                    .as_ref()
+                    .and_then(|p| p["effort"].as_str().map(str::to_owned));
                 if let Some(h) = &have
                     && !levels.contains(h)
                 {
@@ -1478,9 +1617,16 @@ impl Inner {
                 let Some(inner) = inner.upgrade() else { return };
                 widgets::clear(&listed);
                 let text = entry.text().to_string();
-                let mut words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_owned).collect();
+                let mut words: Vec<String> = text
+                    .to_lowercase()
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect();
                 let picked_now = picked.borrow().clone();
-                if picked_now.as_ref().is_some_and(|p| core::bound_label(p) == text) {
+                if picked_now
+                    .as_ref()
+                    .is_some_and(|p| core::bound_label(p) == text)
+                {
                     words.clear();
                 }
                 let choices = inner
@@ -1490,7 +1636,11 @@ impl Inner {
                     .as_ref()
                     .map(|(_, c)| c.clone())
                     .unwrap_or_default();
-                let hits: Vec<core::Choice> = choices.into_iter().filter(|c| core::matches(c, &words)).take(100).collect();
+                let hits: Vec<core::Choice> = choices
+                    .into_iter()
+                    .filter(|c| core::matches(c, &words))
+                    .take(100)
+                    .collect();
                 for c in &hits {
                     let row = adw::ActionRow::builder()
                         .title(c.shown())
@@ -1509,8 +1659,13 @@ impl Inner {
                         l.set_max_width_chars(24);
                         row.add_suffix(&l);
                     }
-                    let (picked, entry, c2, fill_ref, set_efforts) =
-                        (picked.clone(), entry.clone(), c.clone(), fill_ref.clone(), set_efforts.clone());
+                    let (picked, entry, c2, fill_ref, set_efforts) = (
+                        picked.clone(),
+                        entry.clone(),
+                        c.clone(),
+                        fill_ref.clone(),
+                        set_efforts.clone(),
+                    );
                     row.connect_activated(move |_| {
                         *picked.borrow_mut() = Some(c2.binding.clone());
                         entry.set_text(&c2.shown());
@@ -1551,7 +1706,9 @@ impl Inner {
                 if let Some(inner) = weak.upgrade() {
                     inner.view.borrow_mut().took(token, reply);
                     let hit = inner.view.borrow().choices.as_ref().and_then(|(_, c)| {
-                        c.iter().find(|c| c.binding["value"] == bound_value["value"]).cloned()
+                        c.iter()
+                            .find(|c| c.binding["value"] == bound_value["value"])
+                            .cloned()
                     });
                     set_efforts(hit.and_then(|h| h.efforts).unwrap_or_default());
                     f3();
@@ -1563,11 +1720,25 @@ impl Inner {
             responses.push(("clear", say("common.clear", &[]), false));
         }
         responses.push(("save", say("common.save", &[]), true));
-        let dlg = self.alert(&say("tasks.bind_heading", &[("name", var.name.as_str().into())]), &column, &responses);
+        let dlg = self.alert(
+            &say("tasks.bind_heading", &[("name", var.name.as_str().into())]),
+            &column,
+            &responses,
+        );
         dlg.set_size_request(420, -1);
         let done = {
-            let (weak, task, name, model) = (Rc::downgrade(self), t.clone(), var.name.clone(), var.kind == "model");
-            let (entry, picked, effort, efforts) = (entry.clone(), picked.clone(), effort.clone(), efforts.clone());
+            let (weak, task, name, model) = (
+                Rc::downgrade(self),
+                t.clone(),
+                var.name.clone(),
+                var.kind == "model",
+            );
+            let (entry, picked, effort, efforts) = (
+                entry.clone(),
+                picked.clone(),
+                effort.clone(),
+                efforts.clone(),
+            );
             Rc::new(move |r: &str| {
                 let Some(inner) = weak.upgrade() else { return };
                 let binding = if r == "clear" {
@@ -1581,8 +1752,16 @@ impl Inner {
                         .map(|(_, c)| c.clone())
                         .unwrap_or_default();
                     let e = effort.selected();
-                    let level = (e > 0).then(|| efforts.borrow().get(e as usize - 1).cloned()).flatten();
-                    core::binding_for(&entry.text(), picked.borrow().as_ref(), &choices, level.as_deref(), model)
+                    let level = (e > 0)
+                        .then(|| efforts.borrow().get(e as usize - 1).cloned())
+                        .flatten();
+                    core::binding_for(
+                        &entry.text(),
+                        picked.borrow().as_ref(),
+                        &choices,
+                        level.as_deref(),
+                        model,
+                    )
                 };
                 let asks = inner.view.borrow_mut().bind(&task, &name, binding);
                 inner.send(asks);

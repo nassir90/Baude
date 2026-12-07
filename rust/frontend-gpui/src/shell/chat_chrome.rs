@@ -52,7 +52,7 @@ pub(super) struct Toast {
 }
 
 #[derive(Clone)]
-enum ToastDoes {
+pub(super) enum ToastDoes {
     WaitingFor(String),
     Undo(groups::GroupState),
     RestartDaemon,

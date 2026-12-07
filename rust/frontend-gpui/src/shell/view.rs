@@ -5,10 +5,8 @@
 use std::rc::Rc;
 
 use client_core::{
-    chat::{self, ChatSetting},
     copy::say,
     desktop::{self, Dot},
-    wire::types::SessionState,
 };
 use gpui::{
     AnyElement, ClickEvent, Context, Corner, Div, FontWeight, Hsla, InteractiveElement,
@@ -351,7 +349,7 @@ impl Shell {
         });
     }
 
-    fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+    pub(super) fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
         self.menu = if self.menu == Some(menu) {
             None
         } else {
@@ -987,9 +985,6 @@ impl Shell {
         .min_h_0()
         .w_full()
         .pt(px(8.));
-        let working = self
-            .current()
-            .is_some_and(|chat| chat.state == Some(SessionState::Working));
         let border = theme.border;
         let glass = skin.look.glass.filter(|_| skin.scened());
         // (as themeskin's scene-home rules: while the chat's empty the inside's left clear, a stage for the tree, and
@@ -1011,7 +1006,7 @@ impl Shell {
             Some(glass) => (hsla(glass.edge), hsla(glass.fill)),
             None => (theme.input, theme.list),
         };
-        let composer = self.composer_box(metrics, box_border, box_fill, cx);
+        let composer = self.composer_box(metrics, box_border, box_fill, &queue_ctx.look, cx);
         let step = (std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() / client_core::model_menus::DOTS_MS as u128)
@@ -1283,14 +1278,6 @@ fn clamp_width(width: f32, max: f32, tighten: f32) -> f32 {
     }
     let progress = ((width - lower) / (4. * amplitude)).clamp(0., 1.);
     lower + amplitude * (1. - (1. - progress).powi(3))
-}
-
-fn tokens(count: f64) -> String {
-    if count >= 1000. {
-        format!("{}k", (count / 1000.).round() as i64)
-    } else {
-        format!("{count:.0}")
-    }
 }
 
 fn filter_label(label: &str, count: usize) -> String {

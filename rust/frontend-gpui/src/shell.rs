@@ -1,7 +1,7 @@
 //! The Baude window: its state, what it does, and the network it shows. Drawing is in view.rs; a theme's skin in
 //! skin.rs.
 
-use std::{collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use baude_theme::Theme;
 use client_core::{
@@ -16,7 +16,7 @@ use client_core::{
 };
 use gpui::{
     App, AppContext, Application, Bounds, Context, Entity, ListAlignment, ListState,
-    PathPromptOptions, SharedString, Window, WindowBounds, WindowDecorations, WindowOptions, point,
+    PathPromptOptions, Window, WindowBounds, WindowDecorations, WindowOptions, point,
     px, size,
 };
 use gpui_component::{
@@ -502,9 +502,8 @@ impl Shell {
                 let grew = Rc::make_mut(&mut self.history).update(transcript);
                 Some((fresh, grew))
             });
-            (frame, taken, (before, settled, rebuilds))
+            (frame, taken, before)
         });
-        let (before, settled, rebuilds) = before;
         self.frame = frame;
         // one the host doesn't list: read from its file on disk, again when it changes
         let taken = taken.or_else(|| self.from_disk());

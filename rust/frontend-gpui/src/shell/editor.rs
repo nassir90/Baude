@@ -59,6 +59,7 @@ impl Default for Look {
 }
 
 /// One source line as drawn: its text less the marks hidden, the map back, its shaped lines.
+#[derive(Clone)]
 struct Para {
     /// The line's bytes in the text (its break not included).
     src: Range<usize>,
@@ -70,7 +71,6 @@ struct Para {
     height: Pixels,
     line_height: Pixels,
     left: Pixels,
-    kind: LineKind,
 }
 
 impl Para {
@@ -123,6 +123,20 @@ pub struct Editor {
     /// Code blocks' and quotes' lines (for their shades and bars).
     code_blocks: Vec<(usize, usize)>,
     quotes: Vec<(usize, usize)>,
+}
+
+/// What a frame paints, copied out of the editor (painting needs the app's context to itself).
+struct Drawn {
+    paras: Vec<Para>,
+    code_blocks: Vec<(usize, usize)>,
+    quotes: Vec<(usize, usize)>,
+    selected: Range<usize>,
+    content_empty: bool,
+    placeholder: SharedString,
+    pad: Pixels,
+    right: Pixels,
+    caret: usize,
+    caret_at: Option<Point<Pixels>>,
 }
 
 impl Focusable for Editor {
@@ -610,7 +624,7 @@ impl Editor {
                     .and_then(|mut l| (!l.is_empty()).then(|| l.remove(0)))
             };
             let height = lines.as_ref().map_or(line_height, |l| l.size(line_height).height.max(line_height));
-            paras.push(Para { src, map, shown_len, lines, top, height, line_height, left, kind });
+            paras.push(Para { src, map, shown_len, lines, top, height, line_height, left });
             top += height;
             start += line.len() + 1;
         }
@@ -868,9 +882,21 @@ impl Element for EditorElement {
     ) {
         let focus = self.editor.read(cx).focus.clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.editor.clone()), cx);
-        let editor = self.editor.read(cx);
-        let look = editor.look.clone();
-        let scroll = editor.scroll;
+        let source = self.editor.read(cx);
+        let look = source.look.clone();
+        let scroll = source.scroll;
+        let editor = Drawn {
+            paras: source.paras.clone(),
+            code_blocks: source.code_blocks.clone(),
+            quotes: source.quotes.clone(),
+            selected: source.selected.clone(),
+            content_empty: source.content.is_empty(),
+            placeholder: source.placeholder.clone(),
+            pad: source.pad,
+            right: source.right,
+            caret: source.caret_byte(),
+            caret_at: source.position_for(source.caret_byte()),
+        };
         let origin = point(bounds.left(), bounds.top() - scroll);
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             // code blocks' one rounded shade, quotes' bars
@@ -927,7 +953,7 @@ impl Element for EditorElement {
                 }
             }
             // the text
-            if editor.content.is_empty() && !editor.placeholder.is_empty() {
+            if editor.content_empty && !editor.placeholder.is_empty() {
                 let run = TextRun {
                     len: editor.placeholder.len(),
                     font: gpui::font(look.font.clone()),
@@ -957,12 +983,12 @@ impl Element for EditorElement {
             // the caret
             if focus.is_focused(window)
                 && editor.selected.is_empty()
-                && let Some(p) = editor.position_for(editor.caret_byte())
+                && let Some(p) = editor.caret_at
             {
                 let lh = editor
                     .paras
                     .iter()
-                    .find(|q| q.src.start <= editor.caret_byte() && editor.caret_byte() <= q.src.end)
+                    .find(|q| q.src.start <= editor.caret && editor.caret <= q.src.end)
                     .map_or(look.size * look.line, |q| q.line_height);
                 window.paint_quad(fill(
                     Bounds::new(point(origin.x + p.x, origin.y + p.y), size(px(1.5), lh)),

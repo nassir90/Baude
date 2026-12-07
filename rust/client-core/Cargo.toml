@@ -23,6 +23,7 @@ notify-debouncer-mini = "0.8"
 tempfile = "3"
 sha1 = "0.11"
 regex = "1"
+portable-pty.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "termios", "system"] }

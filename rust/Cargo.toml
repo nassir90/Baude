@@ -10,6 +10,7 @@ members = [
     "git",
     "kube",
     "mcp",
+    "multiplex",
     "providers",
     "scene",
     "telemetry",

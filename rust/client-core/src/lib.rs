@@ -5,11 +5,14 @@ pub mod connection;
 pub mod copy;
 pub mod desktop;
 pub mod disk;
+pub mod fonts;
 mod files;
+pub mod glow;
 pub mod history;
 pub mod hosts;
 pub mod models;
 pub mod network;
 pub mod state;
+pub mod terminal;
 
 pub use baude_wire as wire;

@@ -682,13 +682,14 @@ impl ChatWatch {
         }
     }
 
+    /// Its host has no such chat, and taking it up again there failed: why, as it said (missing_because).
+    pub fn take_up_failed(&mut self, why: &str) {
+        self.missing = Some(Some(why.to_owned()));
+    }
+
     /// An attach failed: its host doesn't have the chat, or another error (send gated).
     pub fn attach_failed(&mut self, error: &str) {
-        let lower = error.to_lowercase();
-        if lower.contains("no such session")
-            || lower.contains("no session")
-            || lower.contains("unknown session")
-        {
+        if says_missing(error) {
             self.missing = Some(None);
         } else {
             self.host_error = Some(HostError {
@@ -698,6 +699,12 @@ impl ChatWatch {
             });
         }
     }
+}
+
+/// Whether a refused attach says its host has no such chat (session_missing's).
+pub fn says_missing(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    lower.contains("no such session") || lower.contains("no session") || lower.contains("unknown session")
 }
 
 /// The banner's inputs for the chat a window shows, from the network's state and what the window keeps (update_banner).

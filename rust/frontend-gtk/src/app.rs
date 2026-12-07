@@ -194,6 +194,8 @@ pub struct Shell {
     drafts: RefCell<client_core::composer::Drafts>,
     /// The open chat's transcript as it's been taken in (History::update), and the chat it's of.
     history: RefCell<(Option<HostItem>, History)>,
+    /// The chat this window last took up again for its host (session_missing: once).
+    retaken: RefCell<Option<String>>,
     /// The transcript drawn, and what's been opened in it (a card's toggles, a group), kept as it's drawn again.
     transcript_view: Rc<TranscriptView>,
     opened: Rc<RefCell<HashSet<String>>>,
@@ -407,6 +409,7 @@ impl Shell {
                 client_core::composer::Drafts::default_path(),
             )),
             history: RefCell::default(),
+            retaken: RefCell::default(),
             transcript_view: TranscriptView::new(
                 chat.transcript.clone(),
                 chat.scroller.clone(),
@@ -1576,12 +1579,58 @@ impl Shell {
                     shell.asked.borrow_mut().insert(item, asked);
                 }
                 Ok(Ok(None)) => {}
+                Ok(Err(error))
+                    if attach
+                        && client_core::banners::says_missing(&error.to_string())
+                        && shell.view.borrow().selected_chat.as_ref() == Some(&item) =>
+                {
+                    shell.chat_missing(item, error.to_string());
+                }
                 Ok(Err(error)) => {
                     crate::chat_chrome::attach_failed(&shell, &item, &error.to_string())
                 }
                 Err(error) => shell.failed(error.to_string()),
             }
         });
+    }
+
+    /// The open chat's host has no session for it (session_missing): a chat that shows nothing becomes a new one, the
+    /// box as it is; one this machine has a Claude transcript of is taken up again (once); else it's said once in the
+    /// banner and not tried again.
+    fn chat_missing(self: &Rc<Self>, item: HostItem, error: String) {
+        let mine = self.here().as_deref() == Some(item.host.as_str());
+        let shows_anything = {
+            let history = self.history.borrow();
+            history.0.as_ref() == Some(&item) && !history.1.items.is_empty()
+        };
+        let retaken = self.retaken.borrow().as_deref() == Some(item.id.as_str());
+        match client_core::chat::missing(&item.id, mine, shows_anything, retaken) {
+            client_core::chat::Missing::NewChat => {
+                let text = self.chat.composer.text();
+                let cwd = self.cwd.borrow().clone();
+                self.new_chat(cwd);
+                self.chat.composer.put(&text, None);
+            }
+            client_core::chat::Missing::TakeUp { cwd } => {
+                *self.retaken.borrow_mut() = Some(item.id.clone());
+                let Some(client) = self.network.client(&item.host) else {
+                    return;
+                };
+                let options = self.options.borrow().clone();
+                let id = item.id.clone();
+                let task = tokio::spawn(async move { client.adopt_chat(&id, &cwd, &options).await });
+                let weak = Rc::downgrade(self);
+                glib::spawn_future_local(async move {
+                    let Some(shell) = weak.upgrade() else { return };
+                    match task.await {
+                        Ok(Ok(_)) => shell.fetch(item, true),
+                        Ok(Err(why)) => crate::chat_chrome::take_up_failed(&shell, &item, &why.to_string()),
+                        Err(why) => shell.failed(why.to_string()),
+                    }
+                });
+            }
+            client_core::chat::Missing::Say => crate::chat_chrome::attach_failed(self, &item, &error),
+        }
     }
 
     fn is_busy(&self) -> bool {

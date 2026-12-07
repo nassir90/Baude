@@ -308,3 +308,8 @@ pub(crate) fn say(dep: &Value, feature: &str) -> String {
         &[("feature", json!(name)), ("dep", json!(depname))],
     )
 }
+
+/// Is it hidden (BAUDE_HIDE_DEPS: fault injection, as if it weren't there)?
+pub(crate) fn hidden_has(key: &str) -> bool {
+    hidden().iter().any(|h| h == key)
+}

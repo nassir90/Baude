@@ -4,7 +4,7 @@
 //! (kube); a pod's log followed, a kind's list watched and the kubeconfig's contexts as they change (kube_follow).
 //! Secrets' values are never read, and kubectl is only ever given the arguments these build.
 
-mod kubeconfig;
+pub(crate) mod kubeconfig;
 mod kubedata;
 mod py;
 

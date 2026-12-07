@@ -2,20 +2,14 @@
 
 use std::{
     collections::HashMap,
-    env, fs, io,
-    path::{Path, PathBuf},
-    process::Stdio,
+    io,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicI64, Ordering},
     },
     time::Duration,
 };
-
-#[cfg(unix)]
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
-#[cfg(unix)]
-use tokio::net::UnixStream;
 
 use backon::{BackoffBuilder, ExponentialBuilder};
 use baude_wire::{
@@ -24,19 +18,17 @@ use baude_wire::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite},
-    process::{Child, Command},
-    sync::{mpsc, watch},
-    task::JoinHandle,
-    time::{self, MissedTickBehavior},
-};
-use tokio_util::codec::{Framed, LinesCodec};
+use tokio::sync::{mpsc, watch};
 
-const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::reach::{runtime_dir, socket_path};
+use crate::{
+    reach::{self, Channel, Diagnostics},
+    rt::{self, Instant, Interval, Task},
+};
+
+pub(crate) const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-// Transcript replies can carry a 64 MiB JSONL line, plus one final read and base64 expansion.
-const MAX_LINE: usize = 128 * 1024 * 1024;
 const QUEUE_SIZE: usize = 256;
 
 #[derive(Clone, Debug)]
@@ -51,12 +43,18 @@ pub enum Endpoint {
         member: String,
         socket: Option<PathBuf>,
     },
+    /// A host that dials out to a Baude server, reached through it. `url` is the server's address; empty in
+    /// the browser, for the server the page came from.
+    Server {
+        url: String,
+        host: String,
+    },
 }
 
 impl Endpoint {
     /// Delays for reconnecting after failure. Start a new iterator after a healthy connection.
     pub fn reconnect_delays(&self) -> impl Iterator<Item = Duration> + use<> {
-        let minimum = if matches!(self, Self::Ssh { .. }) {
+        let minimum = if matches!(self, Self::Ssh { .. } | Self::Server { .. }) {
             3
         } else {
             1
@@ -89,6 +87,13 @@ impl TryFrom<Where> for Endpoint {
                     .ok_or_else(|| missing("a valid host id"))?,
                 socket: address.path.map(PathBuf::from),
             },
+            WhereVia::Server => Self::Server {
+                url: address.url.unwrap_or_default(),
+                host: address
+                    .host
+                    .filter(|id| valid_id(id))
+                    .ok_or_else(|| missing("a valid host id"))?,
+            },
         })
     }
 }
@@ -109,6 +114,10 @@ impl Default for Identity {
     fn default() -> Self {
         Self {
             client: "baude".into(),
+            // (the commit this app's code is, as every head tells its host: ☰ → Mesh shows it)
+            #[cfg(not(target_arch = "wasm32"))]
+            commit: crate::prefs::started(),
+            #[cfg(target_arch = "wasm32")]
             commit: None,
             as_chat: None,
             as_meta: false,
@@ -124,7 +133,7 @@ pub enum Error {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error("invalid wire frame: {0}")]
-    Frame(#[from] tokio_util::codec::LinesCodecError),
+    Frame(String),
     #[error("the host did not answer in time")]
     Timeout,
     #[error("the host connection closed")]
@@ -133,9 +142,6 @@ pub enum Error {
     Protocol(String),
 }
 
-trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
-type Channel = Framed<Box<dyn Transport>, LinesCodec>;
 type Pending = Arc<Mutex<HashMap<i64, mpsc::Sender<Value>>>>;
 
 /// Maintains the connection until dropped. Dropping it closes only this connection.
@@ -146,49 +152,16 @@ pub struct Connection {
     pub updates: mpsc::Receiver<Value>,
     /// Becomes Some when the connection ends. Cached state can remain visible.
     pub disconnected: watch::Receiver<Option<String>>,
-    worker: JoinHandle<()>,
-}
-
-impl Drop for Connection {
-    fn drop(&mut self) {
-        self.worker.abort();
-    }
+    _worker: Task,
 }
 
 impl Connection {
     pub async fn connect(endpoint: &Endpoint, identity: &Identity) -> Result<Self, Error> {
-        let (transport, mut child): (Box<dyn Transport>, Option<Child>) = match endpoint {
-            Endpoint::Local => (local(&socket_path()?).await?, None),
-            Endpoint::Unix(path) => (local(path).await?, None),
-            Endpoint::Mesh { socket, .. } => {
-                let path = match socket {
-                    Some(path) => path.clone(),
-                    None => socket_path()?,
-                };
-                (local(&path).await?, None)
-            }
-            Endpoint::Ssh {
-                destination,
-                strict,
-            } => ssh(destination, *strict)?,
-        };
-        let stderr = child.as_mut().and_then(|child| child.stderr.take());
-        let diagnostics = Arc::new(Mutex::new(Vec::new()));
-        let stderr_task = stderr.map(|mut stderr| {
-            let diagnostics = Arc::clone(&diagnostics);
-            let task = tokio::spawn(async move {
-                let mut chunk = [0; 1024];
-                while let Ok(count @ 1..) = stderr.read(&mut chunk).await {
-                    let mut tail = diagnostics.lock().unwrap();
-                    tail.extend_from_slice(&chunk[..count]);
-                    let excess = tail.len().saturating_sub(4096);
-                    tail.drain(..excess);
-                }
-            });
-            AbortOnDrop(task)
-        });
-
-        let mut channel = Framed::new(transport, LinesCodec::new_with_max_length(MAX_LINE));
+        let reach::Opened {
+            mut channel,
+            diagnostics,
+            keep,
+        } = reach::open(endpoint).await?;
         if let Endpoint::Mesh { member, .. } = endpoint {
             if !valid_id(member) {
                 return Err(Error::Protocol("invalid mesh member id".into()));
@@ -244,8 +217,8 @@ impl Connection {
         let (status, disconnected) = watch::channel(None);
         let pending = Pending::default();
         let worker_pending = ClearPending(Arc::clone(&pending));
-        let worker = tokio::spawn(async move {
-            let (_child, _stderr_task) = (child, stderr_task);
+        let worker = rt::spawn(async move {
+            let _keep = keep;
             let error = run(channel, writes, &update_tx, &worker_pending.0).await;
             let _ = status.send(Some(with_diagnostics(error, &diagnostics).to_string()));
             drop(worker_pending);
@@ -260,7 +233,7 @@ impl Connection {
             client,
             updates,
             disconnected,
-            worker,
+            _worker: worker,
         })
     }
 }
@@ -269,7 +242,7 @@ impl Connection {
 /// Each connection supplies its own Client; requests are never replayed after losing a socket.
 pub struct DesktopSubscription {
     pub events: mpsc::Receiver<DesktopEvent>,
-    _worker: AbortOnDrop,
+    _worker: Task,
 }
 
 pub enum DesktopEvent {
@@ -287,11 +260,11 @@ pub enum DesktopEvent {
 impl DesktopSubscription {
     pub fn spawn(endpoint: Endpoint, identity: Identity) -> Self {
         let (events_tx, events) = mpsc::channel(QUEUE_SIZE);
-        let worker = tokio::spawn(async move {
+        let worker = rt::spawn(async move {
             let mut delays = endpoint.reconnect_delays();
             let mut host = None;
             loop {
-                let since = time::Instant::now();
+                let since = Instant::now();
                 let reason = match Connection::connect(&endpoint, &identity).await {
                     Ok(mut connection) => {
                         host = Some(connection.server.id.clone());
@@ -337,13 +310,13 @@ impl DesktopSubscription {
                     delays = endpoint.reconnect_delays();
                 }
                 if let Some(delay) = delays.next() {
-                    time::sleep(delay).await;
+                    rt::sleep(delay).await;
                 }
             }
         });
         Self {
             events,
-            _worker: AbortOnDrop(worker),
+            _worker: worker,
         }
     }
 }
@@ -355,14 +328,7 @@ impl Drop for ClearPending {
     }
 }
 
-pub(crate) struct AbortOnDrop(pub(crate) JoinHandle<()>);
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-fn with_diagnostics(error: Error, diagnostics: &Mutex<Vec<u8>>) -> Error {
+fn with_diagnostics(error: Error, diagnostics: &Diagnostics) -> Error {
     let tail = diagnostics.lock().unwrap();
     let text = String::from_utf8_lossy(&tail);
     if text.trim().is_empty() {
@@ -395,7 +361,7 @@ async fn exchange(
     expected: &str,
     wait: Duration,
 ) -> Result<Value, Error> {
-    time::timeout(wait, async {
+    rt::timeout(wait, async {
         channel.send(message.to_string()).await?;
         loop {
             let reply = read(channel).await?;
@@ -431,7 +397,7 @@ async fn run(
     // Keep write and read futures separate so a blocked socket write cannot stall reads.
     let read_frames = async {
         loop {
-            let packet = time::timeout(Duration::from_secs(constants::SILENT_S as u64), async {
+            let packet = rt::timeout(Duration::from_secs(constants::SILENT_S as u64), async {
                 loop {
                     let line = reader.next().await.ok_or(Error::Closed)??;
                     if !line.trim().is_empty() {
@@ -486,16 +452,14 @@ async fn run(
     };
     let write_frames = async {
         let mut writer = writer;
-        let mut ping = time::interval(Duration::from_secs(constants::PING_S as u64));
-        ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        ping.tick().await;
+        let mut ping = Interval::new(Duration::from_secs(constants::PING_S as u64));
         loop {
             let line = tokio::select! {
                 _ = ping.tick() => r#"{"op":"ping"}"#.into(),
                 next = writes.recv() => match next { Some(line) => line, None => return Error::Closed },
             };
             if let Err(error) = writer.send(line).await {
-                return error.into();
+                return error;
             }
         }
     };
@@ -557,7 +521,7 @@ impl Client {
                 "call expects a request type and a reply type".into(),
             ));
         }
-        time::timeout(REQUEST_TIMEOUT, async {
+        rt::timeout(REQUEST_TIMEOUT, async {
             let mut replies = self.request(serde_json::to_value(request)?).await?;
             let reply = replies.recv().await?;
             if reply["op"] != R::OP {
@@ -595,6 +559,11 @@ pub struct Replies {
 }
 
 impl Replies {
+    /// The request's number, which its answers carry back (another message on the same request sends it too).
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+
     pub async fn recv(&mut self) -> Result<Value, Error> {
         self.rx.recv().await.ok_or(Error::Closed)
     }
@@ -604,180 +573,4 @@ impl Drop for Replies {
     fn drop(&mut self) {
         self.pending.lock().unwrap().remove(&self.id);
     }
-}
-
-/// Resolve the same local socket name as the Python desktop without creating directories.
-#[cfg(unix)]
-pub fn socket_path() -> io::Result<PathBuf> {
-    Ok(runtime_dir()?.join("host.sock"))
-}
-
-/// Where the host process listens and ssh keeps its shared connections, as `wire.runtime_dir` has it.
-#[cfg(unix)]
-pub fn runtime_dir() -> io::Result<PathBuf> {
-    fn configured(key: &str) -> Option<PathBuf> {
-        env::var_os(key)
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-    }
-    if let Some(path) = configured("BAUDE_RUNTIME_DIR") {
-        return Ok(path);
-    }
-    if let Some(path) = configured("XDG_RUNTIME_DIR") {
-        return Ok(path.join("baude"));
-    }
-    let state = configured("XDG_STATE_HOME")
-        .or_else(|| configured("HOME").map(|home| home.join(".local/state")))
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "no Baude state directory configured",
-            )
-        })?;
-    let run = state.join("baude/run");
-    Ok(
-        if run
-            .join("host.sock.lock")
-            .as_os_str()
-            .as_encoded_bytes()
-            .len()
-            <= 100
-        {
-            run
-        } else {
-            PathBuf::from(format!("/tmp/baude-{}", rustix::process::getuid().as_raw()))
-        },
-    )
-}
-
-#[cfg(unix)]
-async fn local(path: &Path) -> Result<Box<dyn Transport>, Error> {
-    let uid = rustix::process::getuid().as_raw();
-    let parent = path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let folder = parent.symlink_metadata()?;
-    let socket = path.symlink_metadata()?;
-    if !folder.is_dir()
-        || folder.uid() != uid
-        || folder.mode() & 0o022 != 0
-        || !socket.file_type().is_socket()
-        || socket.uid() != uid
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the Baude socket is not owned by this user in a private directory",
-        )
-        .into());
-    }
-    let socket = time::timeout(HELLO_TIMEOUT, UnixStream::connect(path))
-        .await
-        .map_err(|_| Error::Timeout)??;
-    Ok(Box::new(socket))
-}
-
-#[cfg(not(unix))]
-pub fn socket_path() -> io::Result<PathBuf> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "local Baude connections require Unix sockets",
-    ))
-}
-
-#[cfg(not(unix))]
-fn control_path(_destination: &str) -> Option<PathBuf> {
-    None
-}
-
-#[cfg(not(unix))]
-async fn local(_path: &Path) -> Result<Box<dyn Transport>, Error> {
-    Err(socket_path().unwrap_err().into())
-}
-
-/// Where ssh keeps its shared connection to a destination, as `wire.control_path` has it: short enough for the
-/// socket ssh makes beside it, in a folder only this user can use. None if no folder has room.
-#[cfg(unix)]
-fn control_path(destination: &str) -> Option<PathBuf> {
-    use sha1::{Digest, Sha1};
-    const SOCKET_PATH_ROOM: usize = 104;
-    let hash = Sha1::digest(destination.as_bytes());
-    let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
-    let name = format!("c-{}", &hex[..12]);
-    let uid = rustix::process::getuid().as_raw();
-    [
-        runtime_dir().ok(),
-        Some(PathBuf::from(format!("/tmp/baude-{uid}"))),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|folder| folder.join(&name))
-    .find(|path| {
-        path.as_os_str().as_encoded_bytes().len() + 17 < SOCKET_PATH_ROOM
-            && path.parent().is_some_and(own_folder)
-    })
-}
-
-#[cfg(unix)]
-fn own_folder(path: &Path) -> bool {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    if fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .is_err()
-    {
-        return false;
-    }
-    let Ok(meta) = path.symlink_metadata() else {
-        return false;
-    };
-    if !meta.is_dir() || meta.uid() != rustix::process::getuid().as_raw() {
-        return false;
-    }
-    meta.mode() & 0o077 == 0 || fs::set_permissions(path, fs::Permissions::from_mode(0o700)).is_ok()
-}
-
-fn ssh(destination: &str, strict: bool) -> Result<(Box<dyn Transport>, Option<Child>), Error> {
-    if !valid_destination(destination) {
-        return Err(Error::Protocol("invalid SSH destination".into()));
-    }
-    let binary = env::var_os("BAUDE_SSH")
-        .filter(|path| !path.is_empty())
-        .unwrap_or_else(|| "ssh".into());
-    let mut command = Command::new(binary);
-    command.args([
-        "-T",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ConnectTimeout=10",
-        "-o",
-        "ServerAliveInterval=15",
-        "-o",
-        "ServerAliveCountMax=3",
-    ]);
-    match control_path(destination) {
-        Some(path) => command
-            .args(["-o", "ControlMaster=auto", "-o"])
-            .arg(format!("ControlPath={}", path.display()))
-            .args(["-o", "ControlPersist=60"]),
-        None => command.args(["-o", "ControlMaster=no", "-o", "ControlPath=none"]),
-    };
-    if strict {
-        command.args(["-o", "StrictHostKeyChecking=yes"]);
-    }
-    let mut child = command
-        .args([
-            "--",
-            destination,
-            &format!("{} connect", constants::HOST_COMMAND),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
-    let transport = tokio::io::join(child.stdout.take().unwrap(), child.stdin.take().unwrap());
-    Ok((Box::new(transport), Some(child)))
 }

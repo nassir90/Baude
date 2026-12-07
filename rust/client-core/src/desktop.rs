@@ -15,7 +15,7 @@ use crate::{
 /// One group of the sessions sidebar, as `SessionSidebar.groups` lists them: Bots first with no heading, Claude
 /// Desktop's chats, then each folder (the window's own first, then by when each was last used), a folder on another
 /// host with that host's name, and Archived last.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SidebarGroup {
     pub key: String,
     pub title: String,
@@ -30,7 +30,7 @@ pub struct SidebarGroup {
     pub start_in: Option<(String, String)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SidebarRow {
     pub host: String,
     pub chat: Session,
@@ -413,5 +413,53 @@ mod tests {
         assert_eq!(picks.iter().collect::<Vec<_>>(), ["b"]);
         pick_filter(&mut picks, "b", false);
         assert!(picks.is_empty());
+    }
+}
+
+/// Which of the 14 avatar colours (schema/tokens avatar.1 … avatar.14) a name is drawn in, as Adw.Avatar picks
+/// it: GLib's string hash of the name, modulo 14, plus one.
+pub fn avatar_colour(name: &str) -> usize {
+    // (g_str_hash: djb2 over the bytes, each as a signed char)
+    let hash = name.bytes().fold(5381u32, |h, b| {
+        h.wrapping_mul(33).wrapping_add(b as i8 as i32 as u32)
+    });
+    (hash % 14) as usize + 1
+}
+
+/// A name's initials as Adw.Avatar shows them: the first letter of its first word, and of its last when it has
+/// more than one, upper case.
+pub fn initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let first = |w: &str| {
+        w.chars()
+            .next()
+            .map(|c| c.to_uppercase().collect::<String>())
+            .unwrap_or_default()
+    };
+    match words.as_slice() {
+        [] => String::new(),
+        [one] => first(one),
+        [one, .., last] => first(one) + &first(last),
+    }
+}
+
+impl crate::connection::Client {
+    /// A Bot's picture as its host keeps it (a PNG), or None when it has none.
+    pub async fn bot_picture(
+        &self,
+        session: &str,
+    ) -> Result<Option<Vec<u8>>, crate::connection::Error> {
+        use base64::Engine;
+        let reply = self
+            .call::<_, baude_wire::types::BotPictureReply>(&serde_json::from_value::<
+                baude_wire::types::BotPicture,
+            >(
+                serde_json::json!({"op": "bot_picture", "session": session}),
+            )?)
+            .await?;
+        Ok(reply
+            .picture
+            .flatten()
+            .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok()))
     }
 }

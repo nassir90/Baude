@@ -1,0 +1,1237 @@
+//! The Browser page (schema/ui/Browser.panel.json, browserpane.BrowserPane): the open chat's browser streamed from its
+//! host, drawn and driven here. What it is and does is client_core::side_panel::browser::Pane's; BrowserPane draws it
+//! (the bar, Emission's tab strip while there are two tabs or more, the prompt cards, the page with the Bot's pointer
+//! and glow over it, the line under it), as the side panel's page and in a window of its own when the browser's moved
+//! out (BrowserWindow: Emission's bar over the same page).
+
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+
+use client_core::{
+    copy::say,
+    network::Network,
+    side_panel::browser::{
+        self as core, Body, Card, Pane,
+        history::{Offer, domain},
+        input::{Button as MouseKind, Mods},
+        pointer,
+    },
+    state::HostItem,
+};
+use gpui::{
+    AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Corners, Entity, FocusHandle,
+    Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Render,
+    RenderImage, ScrollDelta, ScrollWheelEvent, StatefulInteractiveElement, Styled, StyledImage,
+    Window, WindowBounds, WindowOptions, canvas, div, img, point, prelude::FluentBuilder, px, size,
+    svg,
+};
+use gpui_component::{
+    ActiveTheme, Disableable, Icon, Root, Selectable, Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
+};
+
+use super::super::{
+    Shell,
+    skin::{Skin, decode},
+    view::{Metrics, column, row},
+};
+
+/// What the page keeps while another is shown: its pane.
+#[derive(Default)]
+pub struct State {
+    pane: Option<Entity<BrowserPane>>,
+}
+
+pub fn render(
+    shell: &mut Shell,
+    skin: &Rc<Skin>,
+    metrics: Metrics,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let (network, handle) = (shell.network.clone(), shell.runtime.handle().clone());
+    let pane = shell
+        .side
+        .browser
+        .pane
+        .get_or_insert_with(|| {
+            cx.new(|cx| BrowserPane::new(network, handle, false, metrics, window, cx))
+        })
+        .clone();
+    let chat = shell.view.selected_chat.clone();
+    let scene = shell.side.scene.clone();
+    let skin = skin.clone();
+    pane.update(cx, |pane, cx| {
+        pane.skin = Some(skin);
+        pane.metrics = Some(metrics);
+        pane.pane.show_chat(chat);
+        pane.pane.set_shown(true);
+        pane.tick(cx);
+        if !pane.scened && pane.pane.whose.is_some() {
+            pane.scened = true;
+            for ask in &scene {
+                pane.pane.scene(ask);
+            }
+            if scene.iter().any(|s| s == "browser-window") {
+                // (over the main window, where it is and as big: the shots' crop sees it)
+                pane.window_at = Some(window.bounds());
+                pane.disembody(true, window, cx);
+            }
+        }
+        pane.after(cx);
+    });
+    div().size_full().child(pane).into_any_element()
+}
+
+/// The page shown or not (the panel shut, or another page shown): watched only while it is (#304).
+pub fn visible(shell: &mut Shell, on: bool, cx: &mut Context<Shell>) {
+    if on {
+        return;
+    }
+    if let Some(pane) = &shell.side.browser.pane {
+        pane.update(cx, |pane, _| pane.pane.set_shown(false));
+    }
+}
+
+type Fields = Vec<(&'static str, Entity<InputState>)>;
+
+/// A small flat icon button's width in the panel's bar, with its gap; the bar's height.
+const ICON_W: f32 = 25.;
+const BAR_H: f32 = 32.;
+
+/// One Browser page: its Pane, drawn.
+pub struct BrowserPane {
+    pane: Pane,
+    window_mode: bool,
+    network: Network,
+    handle: tokio::runtime::Handle,
+    address: Entity<InputState>,
+    address_shown: String,
+    /// The listing's looked at every second, while the page is shown.
+    ticking: bool,
+    address_focused: bool,
+    focus: FocusHandle,
+    image: Option<(i64, Arc<RenderImage>)>,
+    decoding: Option<i64>,
+    prompts: Vec<(Card, Fields)>,
+    prompt_ids: Option<Vec<String>>,
+    picture: Rc<Cell<Bounds<Pixels>>>,
+    glow: Option<((u32, u32, u32, u8), Arc<RenderImage>)>,
+    host_menu: bool,
+    offers: Vec<Offer>,
+    offer_at: Option<usize>,
+    skin: Option<Rc<Skin>>,
+    metrics: Option<Metrics>,
+    scened: bool,
+    /// A window's: the panel's page it came out of.
+    panel: Option<gpui::WeakEntity<BrowserPane>>,
+    /// The panel's: the window it's out in.
+    out_window: Option<gpui::AnyWindowHandle>,
+    /// Where the window it's moved out into opens (a scene's: over the main window), else centred.
+    window_at: Option<Bounds<Pixels>>,
+}
+
+impl BrowserPane {
+    /// The listing looked at every second while the page is shown (the glow as the Bot's turn is, its browser on a
+    /// phone or back); stopped once it's hidden, started again as it's shown.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.ticking, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let going = this.update(cx, |p, cx| {
+                    if !p.pane.shown() {
+                        p.ticking = false;
+                        return false;
+                    }
+                    p.pane.presence_check();
+                    cx.notify();
+                    true
+                });
+                if !matches!(going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn new(
+        network: Network,
+        handle: tokio::runtime::Handle,
+        window_mode: bool,
+        metrics: Metrics,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (pane, mut events) = Pane::new(handle.clone(), network.clone(), window_mode);
+        cx.spawn(async move |this, cx| {
+            while let Some(event) = events.recv().await {
+                let gone = this
+                    .update(cx, |p, cx| {
+                        if p.pane.handle(event) {
+                            p.after(cx);
+                            cx.notify();
+                        }
+                    })
+                    .is_err();
+                if gone {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let address =
+            cx.new(|cx| InputState::new(window, cx).placeholder(say("browser.address", &[])));
+        cx.subscribe_in(
+            &address,
+            window,
+            |this, input, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    let mut text = input.read(cx).value().to_string();
+                    if let Some(at) = this.offer_at.filter(|_| !this.offers.is_empty())
+                        && let Some(offer) = this.offers.get(at)
+                    {
+                        text = offer.url.clone();
+                    }
+                    this.offers.clear();
+                    this.offer_at = None;
+                    this.pane.submit_address(&text);
+                    window.focus(&this.focus);
+                    cx.notify();
+                }
+                InputEvent::Change => {
+                    if this.window_mode && this.address_focused {
+                        let typed = input.read(cx).value().to_string();
+                        if typed != this.address_shown {
+                            this.offers = this.pane.suggest(&typed);
+                            this.offer_at = None;
+                        }
+                    }
+                    cx.notify();
+                }
+                InputEvent::Focus => this.address_focused = true,
+                InputEvent::Blur => {
+                    this.address_focused = false;
+                    this.offers.clear();
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        Self {
+            ticking: false,
+            pane,
+            window_mode,
+            network,
+            handle,
+            address,
+            address_shown: String::new(),
+            address_focused: false,
+            focus: cx.focus_handle(),
+            image: None,
+            decoding: None,
+            prompts: Vec::new(),
+            prompt_ids: None,
+            picture: Rc::new(Cell::new(Bounds::default())),
+            glow: None,
+            host_menu: false,
+            offers: Vec::new(),
+            offer_at: None,
+            skin: None,
+            metrics: Some(metrics),
+            scened: false,
+            panel: None,
+            out_window: None,
+            window_at: None,
+        }
+    }
+
+    /// After the Pane changed: a new frame decoded (and acked once it's in), the clipboard written.
+    fn after(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.pane.clipboard.take() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        match &self.pane.frame {
+            None => {
+                self.image = None;
+                self.decoding = None;
+            }
+            Some(frame)
+                if self.image.as_ref().map(|(s, _)| *s) != Some(frame.seq)
+                    && self.decoding != Some(frame.seq) =>
+            {
+                let (seq, bytes) = (frame.seq, frame.jpeg.clone());
+                self.decoding = Some(seq);
+                cx.spawn(async move |this, cx| {
+                    let image = cx
+                        .background_executor()
+                        .spawn(async move { decode(&bytes) })
+                        .await;
+                    let _ = this.update(cx, |p, cx| {
+                        if p.decoding == Some(seq) {
+                            p.decoding = None;
+                            if let Some(image) = image {
+                                p.image = Some((seq, image));
+                            }
+                            p.pane.frame_shown(seq);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+            _ => {}
+        }
+    }
+
+    fn act(&mut self, f: impl FnOnce(&mut Pane), cx: &mut Context<Self>) {
+        f(&mut self.pane);
+        self.after(cx);
+        cx.notify();
+    }
+
+    /// Its browser out in a window of its own (on), or back in the panel.
+    fn disembody(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !on {
+            if let Some(handle) = self.out_window.take() {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+            self.pane.set_out(false);
+            cx.notify();
+            return;
+        }
+        let Some(chat) = self.pane.chat.clone() else {
+            return;
+        };
+        self.pane.set_out(true);
+        let me = cx.entity().downgrade();
+        let (network, handle, skin, metrics) = (
+            self.network.clone(),
+            self.handle.clone(),
+            self.skin.clone(),
+            self.metrics.expect("set as it's made"),
+        );
+        let _ = window;
+        // (opened once this frame's drawn: a window opened while one draws leaves its elements behind)
+        let at = self.window_at;
+        let back = me.clone();
+        cx.defer(move |cx| {
+            let handle = open_window(chat, network, handle, skin, metrics, me, at, cx);
+            if let Some(pane) = back.upgrade() {
+                pane.update(cx, |p, cx| {
+                    p.out_window = handle;
+                    cx.notify();
+                });
+            }
+        });
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        let m = mods(&k.modifiers);
+        // (Cmd+L / Ctrl+L: the address; a window's Ctrl/Cmd+T, W, R)
+        if (m.ctrl || m.cmd) && !m.shift && !m.alt {
+            match k.key.as_str() {
+                "l" => {
+                    self.address.update(cx, |s, cx| s.focus(window, cx));
+                    cx.stop_propagation();
+                    return;
+                }
+                "t" if self.window_mode => {
+                    self.act(Pane::new_tab, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "w" if self.window_mode => {
+                    self.act(
+                        |p| {
+                            if let Some(t) = p.selected() {
+                                p.close_tab(&t.id);
+                            }
+                        },
+                        cx,
+                    );
+                    cx.stop_propagation();
+                    return;
+                }
+                "r" if self.window_mode => {
+                    self.act(Pane::reload, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        // (Up and Down over what a window's address offers)
+        if self.address_focused && !self.offers.is_empty() {
+            let n = self.offers.len();
+            match k.key.as_str() {
+                "down" => {
+                    self.offer_at = Some(self.offer_at.map_or(0, |i| (i + 1).min(n - 1)));
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "up" => {
+                    self.offer_at = self.offer_at.and_then(|i| i.checked_sub(1));
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "escape" => {
+                    self.offers.clear();
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn on_page_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        let m = mods(&k.modifiers);
+        let ch = k.key_char.as_ref().and_then(|s| {
+            let mut chars = s.chars();
+            let c = chars.next()?;
+            chars.next().is_none().then_some(c)
+        });
+        let ch = ch.or_else(|| {
+            let mut chars = k.key.chars();
+            let c = chars.next()?;
+            chars.next().is_none().then_some(c)
+        });
+        let took = self.pane.key(&k.key, ch, m);
+        let primary = if core::input::primary_is_cmd() {
+            m.cmd && !m.ctrl
+        } else {
+            m.ctrl && !m.cmd
+        };
+        if took && primary && !m.shift && !m.alt && k.key == "v" {
+            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                self.pane.paste(&text);
+            }
+        }
+        if took {
+            self.after(cx);
+            cx.stop_propagation();
+        }
+    }
+
+    fn local(&self, at: gpui::Point<Pixels>) -> (f64, f64) {
+        let b = self.picture.get();
+        (
+            f64::from(f32::from(at.x - b.origin.x)),
+            f64::from(f32::from(at.y - b.origin.y)),
+        )
+    }
+}
+
+impl Focusable for BrowserPane {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+fn mods(m: &Modifiers) -> Mods {
+    Mods {
+        shift: m.shift,
+        ctrl: m.control,
+        alt: m.alt,
+        cmd: m.platform,
+    }
+}
+
+fn flat_icon(id: &'static str, path: &'static str, tip: String) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(Icon::empty().path(path))
+        .tooltip(tip)
+}
+
+impl Render for BrowserPane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let metrics = self.metrics.expect("set as it's made");
+        // (the picture's size, as it was laid out last: the frames asked for at it)
+        let b = self.picture.get();
+        let (pw, ph) = (
+            f64::from(f32::from(b.size.width)),
+            f64::from(f32::from(b.size.height)),
+        );
+        if pw > 0. && ph > 0. {
+            self.pane
+                .set_picture(pw, ph, f64::from(window.scale_factor()));
+        }
+        // (the address: the tab in front's, unless something's being typed there)
+        if !self.address_focused && self.address_shown != self.pane.address {
+            self.address_shown = self.pane.address.clone();
+            let text = self.address_shown.clone();
+            self.address
+                .update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        // (the prompt cards made again only when the prompts change: what's typed kept)
+        let cards = self.pane.cards();
+        let ids: Vec<String> = cards.iter().map(|c| c.id.clone()).collect();
+        if self.prompt_ids.as_ref() != Some(&ids) {
+            self.prompt_ids = Some(ids);
+            self.prompts = cards
+                .into_iter()
+                .map(|card| {
+                    let mut fields: Fields = Vec::new();
+                    if let Some(default) = &card.text_field {
+                        let d = default.clone();
+                        fields.push((
+                            "text",
+                            cx.new(|cx| InputState::new(window, cx).default_value(d)),
+                        ));
+                    }
+                    if card.sign_in {
+                        fields.push((
+                            "user",
+                            cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .placeholder(say("browser.user_name", &[]))
+                            }),
+                        ));
+                        fields.push((
+                            "password",
+                            cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .placeholder(say("browser.password", &[]))
+                                    .masked(true)
+                            }),
+                        ));
+                    }
+                    (card, fields)
+                })
+                .collect();
+        }
+        let out = self.pane.is_out();
+        let drives = self.pane.drives();
+        let has = self.pane.whose.is_some();
+        let loading = self.pane.loading();
+        let read_only = self.pane.read_only;
+        let accent = theme.primary;
+
+        // ---- the bar
+        let back = flat_icon(
+            "b-back",
+            "adwaita/go-previous-symbolic.svg",
+            say("browser.back", &[]),
+        )
+        .disabled(!drives)
+        .on_click(cx.listener(|this, _, _, cx| this.act(Pane::back, cx)));
+        let fwd = flat_icon(
+            "b-fwd",
+            "adwaita/go-next-symbolic.svg",
+            say("browser.forward", &[]),
+        )
+        .disabled(!drives)
+        .on_click(cx.listener(|this, _, _, cx| this.act(Pane::forward, cx)));
+        let reload = flat_icon(
+            "b-reload",
+            if loading {
+                "adwaita/process-stop-symbolic.svg"
+            } else {
+                "adwaita/view-refresh-symbolic.svg"
+            },
+            say("browser.reload", &[]),
+        )
+        .disabled(!drives)
+        .on_click(cx.listener(|this, _, _, cx| this.act(Pane::reload, cx)));
+        // (the bar's spare room: as the composer's field takes its row's)
+        // (the bar's spare room, at least ADDRESS_PX: the page's width less the bar's buttons, set on the field itself,
+        // whose wrapper follows it: a row's flex alone leaves gpui-component's field as wide as its text)
+        let buttons = 4
+            + usize::from(self.pane.hosts.len() > 1)
+            + usize::from(!self.window_mode && has)
+            + usize::from(!self.window_mode);
+        let page_w = f32::from(self.picture.get().size.width);
+        let room = (!self.window_mode && page_w > 0.).then(|| {
+            (page_w + 6. - 12. - buttons as f32 * ICON_W - 2.).max(core::ADDRESS_PX as f32)
+        });
+        let address = div().flex_1().min_w(px(core::ADDRESS_PX as f32)).child(
+            Input::new(&self.address)
+                .small()
+                .disabled(!drives)
+                .when_some(room, |el, w| el.w(px(w))),
+        );
+        let new = flat_icon(
+            "b-new",
+            "adwaita/tab-new-symbolic.svg",
+            say("browser.new_tab", &[]),
+        )
+        .disabled(!drives)
+        .on_click(cx.listener(|this, _, _, cx| this.act(Pane::new_tab, cx)));
+        let lock = flat_icon(
+            "b-ro",
+            "adwaita/changes-prevent-symbolic.svg",
+            say("bot_browser.read_only", &[]),
+        )
+        .selected(read_only)
+        .disabled(self.pane.phoned)
+        .on_click(cx.listener(move |this, _, _, cx| this.act(|p| p.set_read_only(!read_only), cx)));
+        let hosts = self.pane.hosts.clone();
+        let host_pick = (!out && hosts.len() > 1).then(|| {
+            let open = self.host_menu;
+            let mut menu = column()
+                .absolute()
+                .top(px(30.))
+                .right_0()
+                .min_w(px(160.))
+                .p(px(4.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .shadow_md();
+            for (i, (_, name)) in hosts.iter().enumerate() {
+                menu = menu.child(
+                    div()
+                        .id(("b-host", i))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(4.))
+                        .hover(|s| s.bg(theme.accent))
+                        .child(name.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.host_menu = false;
+                            this.act(|p| p.pick_host(i), cx);
+                        })),
+                );
+            }
+            div()
+                .relative()
+                .child(
+                    flat_icon(
+                        "b-host",
+                        "adwaita/network-server-symbolic.svg",
+                        self.pane.host_tip(),
+                    )
+                    .disabled(!drives)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.host_menu = !this.host_menu;
+                        cx.notify();
+                    })),
+                )
+                .when(open, |el| el.child(gpui::deferred(menu)))
+        });
+        let out_toggle = (!self.window_mode && has).then(|| {
+            flat_icon(
+                "b-out",
+                "adwaita/window-new-symbolic.svg",
+                (if out { core::PUT_BACK } else { core::MOVE_OUT }).to_owned(),
+            )
+            .selected(out)
+            .on_click(cx.listener(move |this, _, window, cx| this.disembody(!out, window, cx)))
+        });
+        let bar = if self.window_mode {
+            row()
+                .w_full()
+                .h(px(metrics.bar))
+                .px(px(6.))
+                .gap(px(2.))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(back)
+                .child(fwd)
+                .child(reload)
+                .child(address)
+                .child(new)
+                .child(
+                    div()
+                        .px(px(6.))
+                        .text_color(theme.muted_foreground)
+                        .child(self.pane.profile()),
+                )
+                .child(lock)
+        } else {
+            row()
+                .w_full()
+                .h(px(BAR_H))
+                .px(px(6.))
+                .gap(px(2.))
+                .when(!out, |el| {
+                    el.child(back).child(fwd).child(reload).child(address)
+                })
+                .when(out, |el| el.child(div().flex_1()))
+                .children(host_pick)
+                .when(!out, |el| el.child(new))
+                .children(out_toggle)
+                .when(!out, |el| el.child(lock))
+        };
+
+        // ---- the tab strip: only while there's more than one tab
+        let tabs = if out { Vec::new() } else { self.pane.tabs() };
+        let strip = (tabs.len() > 1).then(|| {
+            // (greyed while it can't be driven: read-only, or on a phone)
+            let mut strip = row()
+                .w_full()
+                .px(px(6.))
+                .pb(px(4.))
+                .gap(px(2.))
+                .when(!drives, |el| el.opacity(0.5));
+            for (i, t) in tabs.iter().enumerate() {
+                let id = t.id.clone();
+                let close_id = t.id.clone();
+                let selected = t.selected;
+                strip = strip.child(
+                    row()
+                        .id(("b-tab", i))
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(30.))
+                        .px(px(8.))
+                        .gap(px(4.))
+                        .justify_center()
+                        .rounded(px(6.))
+                        .when(selected, |el| el.bg(theme.foreground.opacity(0.1)))
+                        .when(!selected, |el| {
+                            el.hover(|s| s.bg(theme.foreground.opacity(0.05)))
+                        })
+                        .when(t.acting, |el| {
+                            el.border_1()
+                                .border_color(accent.opacity(0.45))
+                                .bg(accent.opacity(0.12))
+                        })
+                        .when(t.loading, |el| {
+                            el.child(
+                                gpui_component::spinner::Spinner::new()
+                                    .with_size(gpui_component::Size::XSmall),
+                            )
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(metrics.caption + 0.5))
+                                .when(selected, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
+                                .child(t.title.clone()),
+                        )
+                        .when(selected, |el| {
+                            el.child(
+                                Button::new(("b-close", i))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::empty().path("adwaita/window-close-symbolic.svg"))
+                                    .tooltip(say("bot_browser.close_tab", &[]))
+                                    .disabled(!drives)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let id = close_id.clone();
+                                        this.act(|p| p.close_tab(&id), cx);
+                                    })),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if drives {
+                                let id = id.clone();
+                                this.act(|p| p.select_tab(&id), cx);
+                            }
+                        })),
+                );
+            }
+            strip
+        });
+
+        // ---- the prompt cards
+        let mut cards = column().px(px(6.)).gap(px(4.));
+        if !out {
+            for (card, fields) in &self.prompts {
+                let mut boxed = column()
+                    .mt(px(4.))
+                    .gap(px(4.))
+                    .rounded(px(metrics.card + 4.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.list)
+                    .child(div().px(px(8.)).pt(px(6.)).child(card.text.clone()));
+                for (_, f) in fields {
+                    boxed = boxed.child(
+                        div()
+                            .px(px(8.))
+                            .child(Input::new(f).small().disabled(!drives)),
+                    );
+                }
+                let mut buttons = row().justify_end().gap(px(6.)).px(px(8.)).pb(px(6.));
+                let answer = |accept: bool, label: String, idx: &'static str| {
+                    let (id, fields) = (card.id.clone(), fields.clone());
+                    let mut b = Button::new((
+                        idx,
+                        card.id.len() + id.chars().map(|c| c as usize).sum::<usize>(),
+                    ))
+                    .small()
+                    .label(label)
+                    .disabled(!drives || (accept && card.ok_disabled))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let values: Vec<(&str, String)> = fields
+                            .iter()
+                            .map(|(k, f)| (*k, f.read(cx).value().to_string()))
+                            .collect();
+                        let id = id.clone();
+                        this.act(|p| p.answer_prompt(&id, accept, &values), cx);
+                    }));
+                    if accept {
+                        b = b.primary();
+                    }
+                    b
+                };
+                if card.cancel {
+                    buttons = buttons.child(answer(false, say("common.cancel", &[]), "b-cancel"));
+                }
+                buttons = buttons.child(answer(true, say("common.ok", &[]), "b-ok"));
+                cards = cards.child(boxed.child(buttons));
+            }
+        }
+
+        // ---- the page
+        let look = if self.pane.presence_wanted() {
+            let look = self.pane.pointer.look();
+            if self.pane.pointer.busy() {
+                window.request_animation_frame();
+            }
+            Some(look)
+        } else {
+            None
+        };
+        let rect = self.pane.frame_rect();
+        let rgb = {
+            let c = accent.to_rgb();
+            (c.r as f64, c.g as f64, c.b as f64)
+        };
+        let glow = match (&look, rect) {
+            (Some(look), Some((_, _, w, h, _, _))) if look.glow > 0. => {
+                let k = window.scale_factor() as f64;
+                let (gw, gh) = ((w * k).round() as u32, (h * k).round() as u32);
+                let bucket = (look.glow * 16.).round() as u8;
+                let key = (gw, gh, rgb_key(rgb), bucket);
+                if self.glow.as_ref().map(|(k, _)| *k) != Some(key) && gw > 0 && gh > 0 {
+                    let mut px = pointer::glow_frame(gw as usize, gh as usize, rgb, k);
+                    let alpha = f64::from(bucket) / 16.;
+                    // (premultiplied RGBA made straight BGRA, the glow's fade in it)
+                    for p in px.chunks_exact_mut(4) {
+                        let a = p[3];
+                        let (r, g, b) = if a > 0 {
+                            let un = |c: u8| ((u32::from(c) * 255) / u32::from(a)).min(255) as u8;
+                            (un(p[0]), un(p[1]), un(p[2]))
+                        } else {
+                            (0, 0, 0)
+                        };
+                        p[0] = b;
+                        p[1] = g;
+                        p[2] = r;
+                        p[3] = (f64::from(a) * alpha).round() as u8;
+                    }
+                    if let Some(buf) = image::RgbaImage::from_raw(gw, gh, px) {
+                        self.glow =
+                            Some((key, Arc::new(RenderImage::new([image::Frame::new(buf)]))));
+                    }
+                }
+                self.glow.as_ref().map(|(_, i)| i.clone())
+            }
+            _ => None,
+        };
+        let picture_cell = self.picture.clone();
+        let presence = canvas(
+            move |bounds, _, _| {
+                picture_cell.set(bounds);
+                bounds
+            },
+            move |_, bounds, window, _| {
+                let (Some(look), Some((x, y, w, h, sx, sy))) = (look, rect) else {
+                    return;
+                };
+                let o = bounds.origin;
+                let at = |px_: f64, py_: f64| point(o.x + px(px_ as f32), o.y + px(py_ as f32));
+                let frame = Bounds {
+                    origin: at(x, y),
+                    size: size(px(w as f32), px(h as f32)),
+                };
+                window.with_content_mask(Some(gpui::ContentMask { bounds: frame }), |window| {
+                    if let Some(glow) = glow {
+                        let _ = window.paint_image(frame, Corners::default(), glow, 0, false);
+                    }
+                    paint_pointer(window, &look, rgb, &at, x, y, sx, sy);
+                });
+            },
+        )
+        .absolute()
+        .size_full();
+        let body: AnyElement = match &self.pane.body {
+            Body::Status { title, text } => column()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .px(px(12.))
+                .child(
+                    svg()
+                        .path("adwaita/web-browser-symbolic.svg")
+                        .size(px(128.))
+                        .text_color(theme.foreground.opacity(0.5)),
+                )
+                .child(
+                    div()
+                        .text_size(px(26.))
+                        .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                        .text_center()
+                        .child(title.clone()),
+                )
+                .when(!text.is_empty(), |el| {
+                    el.child(div().text_center().child(text.clone()))
+                })
+                .child(presence)
+                .into_any_element(),
+            Body::Out => column()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(core::DISEMBODIED),
+                )
+                .child(presence)
+                .into_any_element(),
+            Body::Page => {
+                let mut page = div()
+                    .id("b-page")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .size_full()
+                    .overflow_hidden()
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::on_page_key))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                            press(this, e, MouseKind::Left, w, cx)
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                            press(this, e, MouseKind::Right, w, cx)
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                            press(this, e, MouseKind::Middle, w, cx)
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, _| {
+                        let at = this.local(e.position);
+                        this.pane.moved(at);
+                    }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(release))
+                    .on_mouse_up(MouseButton::Right, cx.listener(release))
+                    .on_mouse_up(MouseButton::Middle, cx.listener(release))
+                    .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, _| {
+                        let at = this.local(e.position);
+                        this.pane.moved(at);
+                        match e.delta {
+                            ScrollDelta::Lines(d) => {
+                                this.pane.scrolled(-f64::from(d.x), -f64::from(d.y), true)
+                            }
+                            ScrollDelta::Pixels(d) => this.pane.scrolled(
+                                -f64::from(f32::from(d.x)),
+                                -f64::from(f32::from(d.y)),
+                                false,
+                            ),
+                        }
+                    }));
+                if let Some((_, image)) = &self.image {
+                    // (laid over the page's whole area, kept in proportion, centred: whatever's above it takes)
+                    page = page.child(
+                        img(image.clone())
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Contain),
+                    );
+                }
+                page.child(presence).into_any_element()
+            }
+        };
+        // (set into the panel as its other pages are: the inside's colour, frosted over a theme's scene)
+        let inside = match &self.skin {
+            Some(skin) => super::lists::inside(skin, &theme),
+            None => column()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.list),
+        }
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(body);
+        let said = self.pane.said.clone().filter(|_| !out).map(|said| {
+            div()
+                .id("b-said")
+                .px(px(8.))
+                .pb(px(4.))
+                .pt(px(2.))
+                .text_color(theme.muted_foreground)
+                .child(said.text.clone())
+                .when_some(said.tip.clone(), |el, tip| {
+                    el.tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                    })
+                })
+        });
+        let offers =
+            (self.window_mode && self.address_focused && !self.offers.is_empty()).then(|| {
+                let mut list = column()
+                    .absolute()
+                    .top(px(metrics.bar))
+                    .left(px(120.))
+                    .w(px(360.))
+                    .p(px(4.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    .shadow_md();
+                for (i, offer) in self.offers.iter().enumerate() {
+                    let url = offer.url.clone();
+                    list = list.child(
+                        column()
+                            .id(("b-offer", i))
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .when(self.offer_at == Some(i), |el| el.bg(theme.accent))
+                            .hover(|s| s.bg(theme.accent))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .when(!offer.title.is_empty(), |el| {
+                                        el.font_weight(gpui::FontWeight::BOLD)
+                                    })
+                                    .child(if offer.title.is_empty() {
+                                        offer.url.clone()
+                                    } else {
+                                        offer.title.clone()
+                                    }),
+                            )
+                            .when(!offer.title.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(metrics.caption))
+                                        .text_color(theme.muted_foreground)
+                                        .child(domain(&offer.url)),
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.offers.clear();
+                                this.pane.submit_address(&url);
+                                window.focus(&this.focus);
+                                cx.notify();
+                            })),
+                    );
+                }
+                gpui::deferred(list)
+            });
+        if self.window_mode {
+            let title = self.pane.window_title();
+            window.set_window_title(&title);
+        }
+        column()
+            .id("browser")
+            .size_full()
+            .relative()
+            .on_key_down(cx.listener(Self::on_key))
+            .child(bar)
+            .children(strip)
+            .child(cards)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .when(!self.window_mode, |el| el.pr(px(6.)))
+                    .when(self.window_mode, |el| el.px(px(6.)).pb(px(6.)))
+                    .child(inside),
+            )
+            .children(said)
+            .children(offers)
+    }
+}
+
+fn press(
+    this: &mut BrowserPane,
+    e: &MouseDownEvent,
+    kind: MouseKind,
+    window: &mut Window,
+    _cx: &mut Context<BrowserPane>,
+) {
+    window.focus(&this.focus);
+    let at = this.local(e.position);
+    this.pane.pressed(at, kind, mods(&e.modifiers));
+}
+
+fn release(
+    this: &mut BrowserPane,
+    _e: &MouseUpEvent,
+    _w: &mut Window,
+    cx: &mut Context<BrowserPane>,
+) {
+    this.pane.released();
+    this.after(cx);
+}
+
+fn rgb_key(rgb: (f64, f64, f64)) -> u32 {
+    ((rgb.0 * 255.) as u32) << 16 | ((rgb.1 * 255.) as u32) << 8 | (rgb.2 * 255.) as u32
+}
+
+/// The rings, chevrons and the Bot's pointer (emissionpointer's shapes) over the page.
+#[allow(clippy::too_many_arguments)]
+fn paint_pointer(
+    window: &mut Window,
+    look: &pointer::Look,
+    rgb: (f64, f64, f64),
+    at: &dyn Fn(f64, f64) -> gpui::Point<Pixels>,
+    ox: f64,
+    oy: f64,
+    sx: f64,
+    sy: f64,
+) {
+    let t = pointer::tokens();
+    let a = look.alpha;
+    let color = |c: (f64, f64, f64), alpha: f64| -> Hsla {
+        gpui::Rgba {
+            r: c.0 as f32,
+            g: c.1 as f32,
+            b: c.2 as f32,
+            a: alpha.clamp(0., 1.) as f32,
+        }
+        .into()
+    };
+    let circle = |cx_: f64, cy_: f64, r: f64, b: &mut PathBuilder| {
+        for i in 0..=32 {
+            let th = std::f64::consts::TAU * f64::from(i) / 32.;
+            let p = at(cx_ + r * th.cos(), cy_ + r * th.sin());
+            if i == 0 {
+                b.move_to(p);
+            } else {
+                b.line_to(p);
+            }
+        }
+        b.close();
+    };
+    for &(x, y, r, ra) in &look.rings {
+        let (cx_, cy_) = (ox + x * sx, oy + y * sy);
+        let mut fill = PathBuilder::fill();
+        circle(cx_, cy_, r, &mut fill);
+        if let Ok(path) = fill.build() {
+            window.paint_path(path, color(rgb, 0.22 * ra * a));
+        }
+        let mut stroke = PathBuilder::stroke(px(t.ring_edge as f32));
+        circle(cx_, cy_, r, &mut stroke);
+        if let Ok(path) = stroke.build() {
+            window.paint_path(path, color(rgb, ra * a));
+        }
+    }
+    for &(x, y, dx, dy, k, ha) in &look.hints {
+        let ((ux, uy), (cx_, cy_)) = pointer::hint_at(ox + x * sx, oy + y * sy, dx, dy, k);
+        let lines = pointer::chevrons(cx_, cy_, ux, uy);
+        for (width, c) in [(t.hint_halo, (1., 1., 1.)), (t.hint_edge, rgb)] {
+            let mut b = PathBuilder::stroke(px(width as f32));
+            for line in &lines {
+                b.move_to(at(line[0].0, line[0].1));
+                b.line_to(at(line[1].0, line[1].1));
+                b.line_to(at(line[2].0, line[2].1));
+            }
+            if let Ok(path) = b.build() {
+                window.paint_path(path, color(c, ha * a));
+            }
+        }
+    }
+    if let Some((px_, py_)) = look.at
+        && a > 0.
+    {
+        let (tx, ty) = (ox + px_ * sx, oy + py_ * sy);
+        let arrow = |x: f64, y: f64, mut b: PathBuilder| {
+            for (i, (qx, qy)) in pointer::arrow_at(x, y, look.scale).into_iter().enumerate() {
+                if i == 0 {
+                    b.move_to(at(qx, qy));
+                } else {
+                    b.line_to(at(qx, qy));
+                }
+            }
+            b.close();
+            b.build().ok()
+        };
+        if let Some(p) = arrow(
+            tx + t.arrow_shadow.0,
+            ty + t.arrow_shadow.1,
+            PathBuilder::fill(),
+        ) {
+            window.paint_path(p, color((0., 0., 0.), 0.28 * a));
+        }
+        if let Some(p) = arrow(tx, ty, PathBuilder::fill()) {
+            window.paint_path(p, color(rgb, a));
+        }
+        if let Some(p) = arrow(tx, ty, PathBuilder::stroke(px(t.arrow_edge as f32))) {
+            window.paint_path(p, color((1., 1., 1.), a));
+        }
+    }
+}
+
+/// The browser out in a window of its own (BrowserWindow): Emission's bar over the same page, 1180 by 820, titled
+/// "<page> — <Bot>"; closed, its browser back in the panel.
+#[allow(clippy::too_many_arguments)]
+fn open_window(
+    chat: HostItem,
+    network: Network,
+    handle: tokio::runtime::Handle,
+    skin: Option<Rc<Skin>>,
+    metrics: Metrics,
+    panel: gpui::WeakEntity<BrowserPane>,
+    at: Option<Bounds<Pixels>>,
+    cx: &mut App,
+) -> Option<gpui::AnyWindowHandle> {
+    let bounds = at.unwrap_or_else(|| Bounds::centered(None, size(px(1180.), px(820.)), cx));
+    let opened = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            app_id: Some("baude".into()),
+            ..Default::default()
+        },
+        move |window, cx| {
+            let pane = cx.new(|cx| {
+                let mut pane = BrowserPane::new(network, handle, true, metrics, window, cx);
+                pane.skin = skin;
+                pane.panel = Some(panel.clone());
+                pane.pane.show_chat(Some(chat));
+                pane.pane.set_shown(true);
+                pane.tick(cx);
+                pane
+            });
+            let back = panel.clone();
+            window.on_window_should_close(cx, move |_, cx| {
+                if let Some(panel) = back.upgrade() {
+                    panel.update(cx, |p, cx| {
+                        p.out_window = None;
+                        p.pane.set_out(false);
+                        cx.notify();
+                    });
+                }
+                true
+            });
+            cx.new(|cx| Root::new(pane, window, cx))
+        },
+    );
+    opened.ok().map(|w| w.into())
+}

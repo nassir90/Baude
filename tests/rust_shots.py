@@ -14,6 +14,7 @@ import argparse
 import html
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -111,8 +112,19 @@ def nudge():
     """An event for the Rust window: gpui reads X events when its socket is readable, and those x11rb already read
     while the window was made (MapNotify, Expose) wait until another comes; on an idle Xvfb none does, so it never
     draws. Xvfb's own pointer is moved in and out (this display's, not anyone's mouse)."""
-    for x, y in ((SIZE[0] // 2, 8), (SIZE[0] + 200, SIZE[1] + 100)):
-        subprocess.run(["xdotool", "mousemove", str(x), str(y)], check=False)
+    points = ((SIZE[0] // 2, 8), (SIZE[0] + 200, SIZE[1] + 100))
+    if shutil.which("xdotool"):
+        for x, y in points:
+            subprocess.run(["xdotool", "mousemove", str(x), str(y)], check=False)
+        return
+    from Xlib import display  # (python-xlib, where there's no xdotool: the core protocol's pointer warp)
+    d = display.Display(os.environ["DISPLAY"])
+    try:
+        for x, y in points:
+            d.screen().root.warp_pointer(x, y)
+            d.sync()
+    finally:
+        d.close()
 
 
 def rust_shot(binary, chat, panel, scheme, theme, path):

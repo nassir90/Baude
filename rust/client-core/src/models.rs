@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeSet, sync::OnceLock};
 
-use regex::Regex;
+use regex_lite::Regex;
 use serde_json::{Value, json};
 
 use crate::state::AppState;
@@ -190,7 +190,7 @@ fn families() -> &'static Families {
 }
 
 /// The program a model runs on as its value says (models.model_program, without the scan for MLX's downloads).
-fn program(value: &str) -> &'static str {
+pub fn program(value: &str) -> &'static str {
     if value.starts_with("codex/") {
         "codex"
     } else if value.starts_with("antigravity/") {

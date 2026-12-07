@@ -1,0 +1,156 @@
+//! Text at every weight in variable fonts. gpui on Linux picks a face by the weights fontdb lists, and a variable
+//! font is one face at its default weight, drawn at its default instance: bold (Markdown's, a heading's) came out
+//! regular. Static faces are made of each variable font's weight axis (allsorts) at the weights the app asks for,
+//! and added beside it under the same family, as a theme package ships static weights. macOS draws a variable
+//! font's weights itself.
+//!
+//! The desktop's fonts are GTK's (org.gnome.desktop.interface), the ones the Python app's text is in.
+
+use std::borrow::Cow;
+
+use allsorts::{
+    binary::read::ReadScope,
+    font_data::FontData,
+    tables::{Fixed, FontTableProvider, variable_fonts::fvar::FvarTable},
+    tag,
+};
+
+/// The weights asked for: medium, semibold, bold, extra bold (the regular is the font's own default).
+const WEIGHTS: [f32; 4] = [500., 600., 700., 800.];
+
+/// Static faces of the font in `bytes` (each face of a collection) at WEIGHTS, where it has a weight axis that
+/// reaches them and its default isn't that weight already. None where it's static, or can't be read.
+pub fn instances(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let Ok(data) = ReadScope::new(bytes).read::<FontData<'_>>() else {
+        return Vec::new();
+    };
+    let faces = match &data {
+        FontData::OpenType(font) => match &font.data {
+            allsorts::tables::OpenTypeData::Collection(ttc) => ttc.offset_tables.len(),
+            allsorts::tables::OpenTypeData::Single(_) => 1,
+        },
+        _ => 1,
+    };
+    let mut out = Vec::new();
+    for index in 0..faces {
+        let Ok(provider) = data.table_provider(index) else {
+            continue;
+        };
+        let Ok(Some(fvar)) = provider.table_data(tag::FVAR) else {
+            continue;
+        };
+        let Ok(fvar) = ReadScope::new(&fvar).read::<FvarTable<'_>>() else {
+            continue;
+        };
+        let axes: Vec<_> = fvar.axes().collect();
+        let Some(wght) = axes.iter().find(|axis| axis.axis_tag == tag::WGHT) else {
+            continue;
+        };
+        let (low, default, high) = (
+            f32::from(wght.min_value),
+            f32::from(wght.default_value),
+            f32::from(wght.max_value),
+        );
+        for weight in WEIGHTS {
+            if weight < low || weight > high || weight == default {
+                continue;
+            }
+            let at: Vec<Fixed> = axes
+                .iter()
+                .map(|axis| {
+                    if axis.axis_tag == tag::WGHT {
+                        Fixed::from(weight)
+                    } else {
+                        axis.default_value
+                    }
+                })
+                .collect();
+            if let Ok((font, _)) = allsorts::variations::instance(&provider, &at) {
+                out.push(font);
+            }
+        }
+    }
+    out
+}
+
+/// The desktop's interface and monospace families (GTK's settings, their sizes dropped); None where there's no
+/// GNOME setting to read (and on macOS, whose own system font gpui knows).
+pub fn desktop_families() -> (Option<String>, Option<String>) {
+    if !cfg!(target_os = "linux") {
+        return (None, None);
+    }
+    let read = |key: &str| -> Option<String> {
+        let out = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", key])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())?;
+        family_of(String::from_utf8_lossy(&out.stdout).trim())
+    };
+    (read("font-name"), read("monospace-font-name"))
+}
+
+/// A Pango font description's family: `'Adwaita Sans 11'` → `Adwaita Sans` (its size and any style words after
+/// the comma dropped).
+fn family_of(setting: &str) -> Option<String> {
+    let text = setting.trim_matches(|c| c == '\'' || c == '"').trim();
+    let text = text.split(',').next().unwrap_or(text).trim();
+    let text = match text.rsplit_once(' ') {
+        Some((family, size)) if size.parse::<f32>().is_ok() => family,
+        _ => text,
+    };
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// Static weights of the system's variable faces in `families`, to add before anything's drawn in them (gpui keeps
+/// a family's faces once it's looked them up). Linux only: elsewhere none are needed.
+pub fn system_instances(families: &[&str]) -> Vec<Cow<'static, [u8]>> {
+    if !cfg!(target_os = "linux") || families.is_empty() {
+        return Vec::new();
+    }
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    let mut files = std::collections::BTreeSet::new();
+    for face in db.faces() {
+        if face
+            .families
+            .iter()
+            .any(|(name, _)| families.contains(&name.as_str()))
+            && let fontdb::Source::File(path) = &face.source
+        {
+            files.insert(path.clone());
+        }
+    }
+    files
+        .iter()
+        .filter_map(|path| std::fs::read(path).ok())
+        .flat_map(|bytes| instances(&bytes))
+        .map(Cow::Owned)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gtk_font_setting_names_its_family() {
+        assert_eq!(
+            family_of("'Adwaita Sans 11'").as_deref(),
+            Some("Adwaita Sans")
+        );
+        assert_eq!(family_of("'Cantarell 11'").as_deref(), Some("Cantarell"));
+        assert_eq!(
+            family_of("'Noto Sans, Bold 10.5'").as_deref(),
+            Some("Noto Sans")
+        );
+        assert_eq!(family_of("'Inter'").as_deref(), Some("Inter"));
+        assert_eq!(family_of("''"), None);
+    }
+
+    #[test]
+    fn a_static_font_has_no_instances() {
+        assert!(instances(b"not a font").is_empty());
+    }
+}

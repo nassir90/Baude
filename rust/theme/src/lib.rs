@@ -4,6 +4,12 @@ mod look;
 mod package;
 mod palette;
 mod presentation;
+/// A theme's shelf presents, drawn (both desktops' side panel switcher).
+#[cfg(feature = "presents")]
+pub mod presents;
+#[cfg(feature = "presents")]
+pub use image;
+pub mod stylesheet;
 
 use std::path::Path;
 

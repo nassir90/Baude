@@ -1,0 +1,1516 @@
+//! The Browser page (browserpane.BrowserPane, schema/ui/Browser.panel.json): the browser the open chat's tools drive
+//! (a Bot's own, its Bot's, or the chats' shared one: whose_for), on its chat's host or another it uses, watched while
+//! the page is shown and driven with the same input the Bot's tools use. Every frontend draws the frames streamed from
+//! its host (emission_watch), the tab strip, the bar, the prompts a page waits on and the Bot's pointer and glow; what
+//! happens (frames, state, answers, the page's timers) comes back through Pane's events, handled in order.
+//!
+//! Pane holds everything a page needs; a frontend makes one per page (the side panel's, and one in each window a
+//! Bot's browser is moved out into), drains its events into handle(), and draws it again after each.
+
+pub mod history;
+pub mod input;
+pub mod pointer;
+pub mod watch;
+
+use std::{
+    collections::BTreeSet,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use serde_json::{Map, Value, json};
+use tokio::{runtime::Handle, sync::mpsc};
+
+use crate::{
+    connection::Endpoint,
+    copy::say,
+    network::Network,
+    state::{HostItem, Settings},
+    wire::types::{Session, SessionState},
+};
+use input::{Button, Clicks, Key, Mods, Press, Scroll};
+pub use watch::Whose;
+use watch::{Asks, Ended, Frame, Said, Watch};
+
+/// The side panel's address at its narrowest: the bar, every button shown, fits the panel.
+pub const ADDRESS_PX: i32 = 74;
+/// A browser not started as it'd be a blank page: looked at again this often while it's shown (#484).
+pub const IDLE_S: u64 = 5;
+/// A window's browser that stopped, the window in front: watched again after this long.
+pub const RETRY_S: u64 = 3;
+/// What the Python's bar says where schema/copy has no words for it (browserpane's own).
+pub const MOVE_OUT: &str = "Move to Its Own Window";
+pub const PUT_BACK: &str = "Put Back in the Side Panel";
+pub const DISEMBODIED: &str = "Currently disembodied";
+pub const HOST: &str = "Host";
+
+/// The settings key read-only is kept under, for each browser's id.
+const READ_ONLY_KEY: &str = "browser_read_only";
+
+/// The browsers out in windows of their own (this process's), by their id: the side panel's page says so instead.
+static OUT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+pub fn is_out(id: &str) -> bool {
+    OUT.lock().unwrap().contains(id)
+}
+
+pub fn set_out(id: &str, out: bool) {
+    let mut set = OUT.lock().unwrap();
+    if out {
+        set.insert(id.to_owned());
+    } else {
+        set.remove(id);
+    }
+}
+
+/// The browser a chat has: a Bot's own; else the profile its host says its tools drive (a named one, its Bot's, the
+/// chats' shared one); else, from a host that doesn't say, the chats' shared one (whose_for).
+pub fn whose_for(chat: &Session) -> Whose {
+    if let Some(Some(bot)) = &chat.bot {
+        let name = if bot.name.is_empty() {
+            "Bot".to_owned()
+        } else {
+            bot.name.clone()
+        };
+        return Whose {
+            id: chat.id.clone(),
+            name,
+            default: false,
+        };
+    }
+    if let Some(Some(browser)) = &chat.browser
+        && !browser.id.is_empty()
+    {
+        return Whose {
+            id: browser.id.clone(),
+            name: browser
+                .name
+                .clone()
+                .flatten()
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| browser.id.clone()),
+            default: false,
+        };
+    }
+    Whose {
+        id: "chats".into(),
+        name: "Chats".into(),
+        default: false,
+    }
+}
+
+/// Whether read-only is kept on for browser id (settings.json's browser_read_only).
+pub fn read_only_held(id: &str) -> bool {
+    Settings::load_default()
+        .ok()
+        .and_then(|s| s.0.get(READ_ONLY_KEY)?.get(id)?.as_bool())
+        .unwrap_or(false)
+}
+
+fn keep_read_only(id: &str, on: bool) {
+    let Ok(path) = Settings::default_path() else {
+        return;
+    };
+    let Ok(mut settings) = Settings::load(&path) else {
+        return;
+    };
+    let mut held = settings
+        .0
+        .get(READ_ONLY_KEY)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if held.get(id).and_then(Value::as_bool).unwrap_or(false) == on {
+        return;
+    }
+    if on {
+        held.insert(id.to_owned(), Value::Bool(true));
+    } else {
+        held.remove(id);
+    }
+    settings.0.insert(READ_ONLY_KEY.into(), Value::Object(held));
+    let _ = settings.save(&path);
+}
+
+/// A tab as the strip shows it.
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub struct Tab {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub loading: bool,
+    pub selected: bool,
+    /// Glowing inside its edge in the accent: the tab the Bot's at, while it's at its tools (#483).
+    pub acting: bool,
+}
+
+/// What a prompt card shows (show_prompts): its text, its fields, its buttons.
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub struct Card {
+    pub id: String,
+    pub text: String,
+    /// A prompt's text field and its default.
+    pub text_field: Option<String>,
+    /// A sign-in's user name and password.
+    pub sign_in: bool,
+    /// Cancel (only an alert has none).
+    pub cancel: bool,
+    /// OK takes nothing here (a file upload: files are the Bot's to give, from its host).
+    pub ok_disabled: bool,
+}
+
+impl Card {
+    pub fn of(p: &Value) -> Self {
+        let kind = p["kind"].as_str().unwrap_or("");
+        let host = p["host"]
+            .as_str()
+            .filter(|h| !h.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| say("browser.a_site", &[]));
+        let text = match kind {
+            "sign_in" => match p["realm"].as_str().filter(|r| !r.is_empty()) {
+                Some(realm) => say(
+                    "browser.sign_in_realm",
+                    &[("host", host.into()), ("realm", realm.into())],
+                ),
+                None => say("browser.sign_in", &[("host", host.into())]),
+            },
+            "files" => say("bot_browser.asks_for_files", &[]),
+            _ => p["message"].as_str().unwrap_or("").to_owned(),
+        };
+        Self {
+            id: id_of(&p["id"]),
+            text,
+            text_field: (kind == "prompt").then(|| p["default"].as_str().unwrap_or("").to_owned()),
+            sign_in: kind == "sign_in",
+            cancel: kind != "alert",
+            ok_disabled: kind == "files",
+        }
+    }
+}
+
+fn id_of(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// What the page's body shows.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Body {
+    /// The centred placeholder: a title and a line under it.
+    Status { title: String, text: String },
+    /// The page's frames.
+    Page,
+    /// Out in a window of its own.
+    Out,
+}
+
+/// The dim line under the page.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SaidLine {
+    pub text: String,
+    pub tip: Option<String>,
+    stopped: bool,
+}
+
+/// What comes back to a pane, handled in order by handle().
+pub enum Event {
+    Watch(u64, Said),
+    Answered {
+        generation: u64,
+        op: String,
+        then: Then,
+        got: Result<Value, String>,
+    },
+    Timer(Timer, u64),
+}
+
+/// What's done once an ask is answered.
+pub enum Then {
+    Nothing,
+    /// Copy or cut: what's selected put on this machine's clipboard, or (Ctrl+C with nothing) the key sent.
+    Copied(char),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Timer {
+    Hover,
+    Typing,
+    Scroll,
+    Size,
+    Idle,
+    Woken,
+    Retry,
+    Scene,
+}
+
+/// One Browser page (the side panel's, or a window's).
+pub struct Pane {
+    runtime: Handle,
+    network: Network,
+    asks: Asks,
+    events: mpsc::UnboundedSender<Event>,
+    watch_out: mpsc::UnboundedSender<(u64, Said)>,
+    /// A window's (bound to one browser, whatever chat's open), not the side panel's.
+    pub window: bool,
+    /// The chat whose browser it is, and the browser.
+    pub chat: Option<HostItem>,
+    pub whose: Option<Whose>,
+    /// The host it's watched on (the chat's to begin with).
+    pub remote: Option<String>,
+    /// The hosts there are (key, name), the chat's first.
+    pub hosts: Vec<(String, String)>,
+    pub body: Body,
+    pub state: Value,
+    pub frame: Option<Frame>,
+    /// The page's size, CSS pixels.
+    pub view_size: Option<(f64, f64)>,
+    pub said: Option<SaidLine>,
+    pub read_only: bool,
+    /// Its browser's on a phone (its host's listing): not watched here.
+    pub phoned: bool,
+    /// Started though it'd be blank (an address typed): #484.
+    woken: bool,
+    idle: bool,
+    /// The Bot's turn is at Emission's tools: the glow and pointer drawn.
+    pub acting: bool,
+    pub pointer: pointer::BotPointer,
+    pointer_seen: Option<i64>,
+    watch: Option<Watch>,
+    /// Counts each watch and each browser shown: what a stale one says is let be.
+    generation: u64,
+    shown: bool,
+    /// The picture's size (CSS pixels) and the display's scale.
+    picture: (f64, f64),
+    scale: f64,
+    sized_to: Option<(i64, i64)>,
+    size_due: bool,
+    /// A scene's state or frame shown: not watched (what it'd say would put them out).
+    still: bool,
+    /// A scene's state set: what the watch says of it let be.
+    scene_state: bool,
+    /// A scene's Bot at its tools (browser-acting).
+    scene_acting: bool,
+    /// A scene's steps (go to an address, click, type), done in turn once real frames come.
+    scene_steps: std::collections::VecDeque<String>,
+    scene_stepping: bool,
+    /// A scene waits for a real frame (browser-live), and for its steps to be done and drawn.
+    scene_live: bool,
+    scene_done: Option<Instant>,
+    scroll_due: bool,
+    press: Option<Press>,
+    clicks: Clicks,
+    typed: String,
+    scroll: Scroll,
+    pointer_at: Option<(f64, f64)>,
+    timers: [u64; 8],
+    born: Instant,
+    /// What's to go on this machine's clipboard (taken by the frontend).
+    pub clipboard: Option<String>,
+    /// The address bar's text is to be the selected tab's (not while it's being typed in: the frontend says).
+    pub address: String,
+}
+
+impl Pane {
+    /// A pane and the events its frontend drains into handle().
+    pub fn new(
+        runtime: Handle,
+        network: Network,
+        window: bool,
+    ) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        let (events, rx) = mpsc::unbounded_channel();
+        let (watch_out, mut watch_rx) = mpsc::unbounded_channel::<(u64, Said)>();
+        let forward = events.clone();
+        runtime.spawn(async move {
+            while let Some((generation, said)) = watch_rx.recv().await {
+                if forward.send(Event::Watch(generation, said)).is_err() {
+                    break;
+                }
+            }
+        });
+        let asks = Asks::new(&runtime);
+        let pane = Self {
+            runtime,
+            network,
+            asks,
+            events,
+            watch_out,
+            window,
+            chat: None,
+            whose: None,
+            remote: None,
+            hosts: Vec::new(),
+            body: Body::Status {
+                title: say("bot_browser.no_pages", &[]),
+                text: String::new(),
+            },
+            state: json!({}),
+            frame: None,
+            view_size: None,
+            said: None,
+            read_only: false,
+            phoned: false,
+            woken: false,
+            idle: false,
+            acting: false,
+            pointer: pointer::BotPointer::default(),
+            pointer_seen: None,
+            watch: None,
+            generation: 0,
+            shown: false,
+            picture: (0., 0.),
+            scale: 1.,
+            sized_to: None,
+            size_due: false,
+            still: false,
+            scene_state: false,
+            scene_acting: false,
+            scene_steps: std::collections::VecDeque::new(),
+            scene_stepping: false,
+            scene_live: false,
+            scene_done: None,
+            scroll_due: false,
+            press: None,
+            clicks: Clicks::default(),
+            typed: String::new(),
+            scroll: Scroll::default(),
+            pointer_at: None,
+            timers: [0; 8],
+            born: Instant::now(),
+            clipboard: None,
+            address: String::new(),
+        };
+        (pane, rx)
+    }
+
+    // ------------------------------------------------------------------------------------ whose browser, where --
+
+    /// The open chat (None: none, or not a host's): its browser watched while the page is shown, on its chat's host
+    /// to begin with (BrowserPane.show).
+    pub fn show_chat(&mut self, chat: Option<HostItem>) {
+        let session = chat
+            .as_ref()
+            .and_then(|item| self.network.read(|app| app.session(item).cloned()));
+        let whose = session.as_ref().map(whose_for);
+        let chat = chat.filter(|_| whose.is_some());
+        if whose.as_ref().map(|w| &w.id) == self.whose.as_ref().map(|w| &w.id)
+            && chat.as_ref().map(|c| &c.host) == self.chat.as_ref().map(|c| &c.host)
+        {
+            self.chat = chat.or(self.chat.take());
+            self.presence_check();
+            return;
+        }
+        self.stop(false);
+        self.stop_idle();
+        self.woken = false;
+        self.phoned = false;
+        self.still = false;
+        self.scene_state = false;
+        self.pointer = pointer::BotPointer::default();
+        self.pointer_seen = None;
+        self.generation += 1;
+        self.remote = chat.as_ref().map(|c| c.host.clone());
+        self.chat = chat;
+        self.whose = whose;
+        self.read_only = self.whose.as_ref().is_some_and(|w| read_only_held(&w.id));
+        self.said = None;
+        self.list_hosts();
+        self.set_state(json!({}));
+        self.show_out();
+        self.watch_if_shown();
+        self.presence_check();
+    }
+
+    /// The hosts that are there (the chat's first): the Bot has a browser of its own on each it's used.
+    fn list_hosts(&mut self) {
+        let Some(home) = self.chat.as_ref().map(|c| c.host.clone()) else {
+            self.hosts.clear();
+            return;
+        };
+        self.hosts = self.network.read(|app| {
+            let name = |key: &str| {
+                app.hosts
+                    .remotes
+                    .get(key)
+                    .and_then(|r| r.label().map(str::to_owned))
+                    .unwrap_or_else(|| key.to_owned())
+            };
+            let mut hosts = vec![(home.clone(), name(&home))];
+            for (key, remote) in &app.hosts.remotes {
+                if *key != home && remote.alive() && !remote.phone() {
+                    hosts.push((key.clone(), name(key)));
+                }
+            }
+            hosts
+        });
+    }
+
+    /// The host picker's tooltip.
+    pub fn host_tip(&self) -> String {
+        let name = self
+            .remote
+            .as_ref()
+            .and_then(|r| self.hosts.iter().find(|(k, _)| k == r))
+            .map(|(_, n)| n.clone());
+        match name {
+            Some(name) => format!("{HOST}: {name}"),
+            None => HOST.into(),
+        }
+    }
+
+    /// Another host's browser of this Bot watched instead.
+    pub fn pick_host(&mut self, index: usize) {
+        let Some((key, _)) = self.hosts.get(index).cloned() else {
+            return;
+        };
+        if self.whose.is_none() || self.remote.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.stop(false);
+        self.generation += 1;
+        self.remote = Some(key);
+        self.set_state(json!({}));
+        self.watch_if_shown();
+    }
+
+    /// Out in a window of its own (the side panel's page: not here, then).
+    pub fn is_out(&self) -> bool {
+        !self.window && self.whose.as_ref().is_some_and(|w| is_out(&w.id))
+    }
+
+    /// The side panel's page as its browser is: out in a window (it says so, and only that), or here.
+    pub fn show_out(&mut self) {
+        if self.window {
+            return;
+        }
+        if self.is_out() {
+            self.stop(false);
+            self.body = Body::Out;
+        } else if self.body == Body::Out {
+            self.body = Body::Status {
+                title: say("bot_browser.no_pages", &[]),
+                text: String::new(),
+            };
+        }
+    }
+
+    /// Its browser out in a window of its own (on), or back here: the frontend opens or closes the window, then calls
+    /// this.
+    pub fn set_out(&mut self, on: bool) {
+        if let Some(whose) = &self.whose {
+            set_out(&whose.id, on);
+        }
+        if !on {
+            self.read_only = self.whose.as_ref().is_some_and(|w| read_only_held(&w.id));
+        }
+        self.show_out();
+        self.watch_if_shown();
+        self.presence_check();
+    }
+
+    /// The window's title: "<page title or address> — <Bot name>".
+    pub fn window_title(&self) -> String {
+        let now = self.selected();
+        let title = now
+            .map(|t| {
+                if t.title.is_empty() {
+                    t.url.clone()
+                } else {
+                    t.title.clone()
+                }
+            })
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "Emission".into());
+        let name = self.whose.as_ref().map_or("Bot", |w| w.name.as_str());
+        format!("{title} — {name}")
+    }
+
+    /// The profile's name (a window's bar shows it greyed).
+    pub fn profile(&self) -> String {
+        self.state["profile"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| self.whose.as_ref().map(|w| w.name.clone()))
+            .unwrap_or_default()
+    }
+
+    // --------------------------------------------------------------------------------------------- watching --
+
+    /// The page shown or hidden: watched while it's shown, let go of while it isn't (#304).
+    pub fn set_shown(&mut self, shown: bool) {
+        if shown == self.shown {
+            return;
+        }
+        self.shown = shown;
+        if shown {
+            self.watch_if_shown();
+            self.presence_check();
+        } else {
+            self.stop(true);
+        }
+    }
+
+    pub fn shown(&self) -> bool {
+        self.shown
+    }
+
+    fn listing(&self) -> Option<Session> {
+        let chat = self.chat.as_ref()?;
+        self.network.read(|app| app.session(chat).cloned())
+    }
+
+    /// Whether the browser is on a phone now (its host's listing).
+    fn on_phone(&self) -> bool {
+        self.whose.is_some()
+            && self.remote.as_ref() == self.chat.as_ref().map(|c| &c.host)
+            && self.listing().is_some_and(|s| s.on_phone.unwrap_or(false))
+    }
+
+    fn watch_if_shown(&mut self) {
+        if !self.shown {
+            self.stop(true);
+            return;
+        }
+        if self.whose.is_none() || self.watch.is_some() || self.is_out() || self.still {
+            return;
+        }
+        if self.on_phone() {
+            return self.show_phone();
+        }
+        let Some(endpoint) = self.endpoint() else {
+            self.status(
+                say("bot_browser.couldnt_open", &[]),
+                say("bot_browser.cant_connect", &[]),
+            );
+            return;
+        };
+        self.status(say("bot_browser.connecting", &[]), String::new());
+        self.pointer_seen = None;
+        self.generation += 1;
+        self.watch = Some(Watch::start(
+            &self.runtime,
+            endpoint,
+            self.whose.clone().unwrap(),
+            self.wanted_size(),
+            !self.woken,
+            self.generation,
+            self.watch_out.clone(),
+        ));
+    }
+
+    fn endpoint(&self) -> Option<Endpoint> {
+        let key = self.remote.as_ref()?;
+        let address = self
+            .network
+            .read(|app| app.hosts.remotes.get(key).map(|r| r.address.clone()))?;
+        Endpoint::try_from(address).ok()
+    }
+
+    fn show_phone(&mut self) {
+        self.stop(true);
+        self.phoned = true;
+        self.body = Body::Status {
+            title: say("bot_browser.on_phone", &[]),
+            text: String::new(),
+        };
+    }
+
+    /// No more watching (keep: the same browser's, watched again once the page is shown again).
+    fn stop(&mut self, keep: bool) {
+        self.sized_to = None;
+        self.watch = None;
+        self.stop_idle();
+        if !keep {
+            self.frame = None;
+            if self.body == Body::Page {
+                self.body = Body::Status {
+                    title: say("bot_browser.no_pages", &[]),
+                    text: String::new(),
+                };
+            }
+        }
+    }
+
+    /// Not started, as it'd only be a blank page (#484): said quietly, the address there to type in (which starts
+    /// it), looked at again every IDLE_S while it's shown.
+    fn show_idle(&mut self) {
+        self.frame = None;
+        self.said = None;
+        self.body = Body::Status {
+            title: say("bot_browser.not_started", &[]),
+            text: say("bot_browser.not_started_tip", &[]),
+        };
+        self.idle = true;
+        self.later(Timer::Idle, Duration::from_secs(IDLE_S));
+        if self.scene_live
+            && !self.scene_stepping
+            && self
+                .scene_steps
+                .front()
+                .is_some_and(|s| s.starts_with("browser-go:"))
+        {
+            self.scene_stepping = true;
+            self.later(Timer::Scene, Duration::from_millis(500));
+        }
+    }
+
+    fn stop_idle(&mut self) {
+        self.idle = false;
+        self.timers[Timer::Idle as usize] += 1;
+    }
+
+    fn status(&mut self, title: String, text: String) {
+        if self.frame.is_none() {
+            self.body = Body::Status { title, text };
+        } else if let Body::Status { .. } = self.body {
+            self.body = Body::Page;
+        }
+    }
+
+    fn ended(&mut self, why: Ended) {
+        self.watch = None;
+        let why = match why {
+            Ended::Idle => return self.show_idle(),
+            Ended::Stopped(why) => why,
+        };
+        let again = if self.window {
+            say("bot_browser.restarts_soon", &[])
+        } else {
+            say("bot_browser.restarts_on_open", &[])
+        };
+        if self.window {
+            self.later(Timer::Retry, Duration::from_secs(RETRY_S));
+        }
+        match (&why, &self.frame) {
+            (Some(why), None) => {
+                self.body = Body::Status {
+                    title: say("bot_browser.couldnt_open", &[]),
+                    text: why.clone(),
+                }
+            }
+            _ => {
+                if self.frame.is_none() {
+                    self.body = Body::Status {
+                        title: say("bot_browser.stopped", &[]),
+                        text: again.clone(),
+                    };
+                }
+            }
+        }
+        self.said = self.frame.is_some().then(|| SaidLine {
+            text: say("bot_browser.stopped_again", &[("again", again.into())]),
+            tip: why,
+            stopped: true,
+        });
+    }
+
+    /// The glow as the Bot's turn is (its host's listing: acting, at Emission's tools, working), and its browser on a
+    /// phone or back (presence_check). Called as listings change.
+    pub fn presence_check(&mut self) {
+        if self.whose.is_none() || !self.shown {
+            return;
+        }
+        if self.on_phone() != self.phoned {
+            if self.phoned {
+                self.phoned = false;
+                self.watch_if_shown();
+            } else {
+                self.show_phone();
+            }
+        }
+        let listed = self.listing();
+        let alive = self.chat.as_ref().is_some_and(|c| {
+            self.network
+                .read(|app| app.hosts.remotes.get(&c.host).is_some_and(|r| r.alive()))
+        });
+        let acting = listed
+            .as_ref()
+            .is_some_and(|s| s.acting.unwrap_or(false) && s.state == Some(SessionState::Working))
+            && !self.is_out()
+            && alive
+            || self.scene_acting;
+        self.acting = acting;
+        self.pointer
+            .set_acting(acting && (self.watch.is_some() || self.scene_acting));
+    }
+
+    // ----------------------------------------------------------------------------------------- what comes --
+
+    /// One event (from the receiver new gave): true when the page is to be drawn again.
+    pub fn handle(&mut self, event: Event) -> bool {
+        match event {
+            Event::Watch(generation, said) => {
+                if generation != self.generation {
+                    return false;
+                }
+                match said {
+                    Said::Frame(frame) => self.got_frame(frame),
+                    Said::State(state) if !self.scene_state => self.set_state(state),
+                    Said::State(_) => {}
+                    Said::Ended(why) => self.ended(why),
+                }
+                true
+            }
+            Event::Answered {
+                generation,
+                op,
+                then,
+                got,
+            } => {
+                if generation != self.generation && !matches!(then, Then::Copied(_)) {
+                    return false;
+                }
+                self.answered(&op, then, got);
+                true
+            }
+            Event::Timer(timer, n) => {
+                if self.timers[timer as usize] != n {
+                    return false;
+                }
+                self.timer(timer)
+            }
+        }
+    }
+
+    fn got_frame(&mut self, frame: Frame) {
+        let first = self.frame.is_none();
+        if !self.scene_stepping && !self.scene_steps.is_empty() {
+            self.scene_stepping = true;
+            self.later(Timer::Scene, Duration::from_millis(1500));
+        }
+        if let Some((w, h)) = frame.view
+            && w > 0
+            && h > 0
+        {
+            self.view_size = Some((w as f64, h as f64));
+        }
+        self.frame = Some(frame);
+        if first {
+            self.presence_check();
+        }
+        self.body = Body::Page;
+        if self.said.as_ref().is_some_and(|s| s.stopped) {
+            self.said = None;
+        }
+    }
+
+    /// The frame seq is on screen (decoded and drawn): the next may come.
+    pub fn frame_shown(&self, seq: i64) {
+        if let Some(watch) = &self.watch {
+            watch.ack(seq);
+        }
+    }
+
+    /// The browser's state, as its watch says it (or a scene sets it).
+    pub fn set_state(&mut self, state: Value) {
+        self.state = if state.is_object() { state } else { json!({}) };
+        if let Some(view) = self.state["view"].as_array()
+            && let (Some(w), Some(h)) = (
+                view.first().and_then(Value::as_f64),
+                view.get(1).and_then(Value::as_f64),
+            )
+            && w > 0.
+            && h > 0.
+        {
+            self.view_size = Some((w, h));
+            if self.watch.is_some() && self.agent() {
+                self.fit_page();
+            }
+        }
+        let log = self.state["pointer"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        self.play_pointer(&log);
+        if let Some(now) = self.selected() {
+            self.address = now.url;
+        }
+    }
+
+    fn agent(&self) -> bool {
+        self.state["agent"].as_bool().unwrap_or(false)
+    }
+
+    fn play_pointer(&mut self, log: &[Value]) {
+        if self.watch.is_none() {
+            return;
+        }
+        let seq = |e: &Value| e["seq"].as_i64().unwrap_or(0);
+        let top = log.iter().map(seq).max().unwrap_or(0);
+        match self.pointer_seen {
+            Some(seen) if top >= seen => {
+                let mut log: Vec<&Value> = log.iter().filter(|e| seq(e) > seen).collect();
+                log.sort_by_key(|e| seq(e));
+                for ev in log {
+                    self.pointer.play(ev);
+                }
+            }
+            _ => {}
+        }
+        self.pointer_seen = Some(top);
+    }
+
+    /// Its tabs, in order, as the strip shows them.
+    pub fn tabs(&self) -> Vec<Tab> {
+        self.state["tabs"]
+            .as_array()
+            .map(|tabs| {
+                tabs.iter()
+                    .map(|t| {
+                        let url = t["url"].as_str().unwrap_or("").to_owned();
+                        let title = t["title"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                if url.is_empty() {
+                                    say("browser.untitled_tab", &[])
+                                } else {
+                                    url.clone()
+                                }
+                            });
+                        Tab {
+                            id: id_of(&t["tab"]),
+                            title,
+                            url,
+                            loading: t["loading"].as_bool().unwrap_or(false),
+                            selected: t["selected"].as_bool().unwrap_or(false),
+                            acting: t["acting"].as_bool().unwrap_or(false)
+                                || (t["acted"].as_bool().unwrap_or(false) && self.acting),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The tab in front.
+    pub fn selected(&self) -> Option<Tab> {
+        self.tabs().into_iter().find(|t| t.selected)
+    }
+
+    fn tab(&self) -> Option<String> {
+        self.state["selected"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| self.selected().map(|t| t.id))
+    }
+
+    /// Whether the tab in front is loading (Reload is a stop button then).
+    pub fn loading(&self) -> bool {
+        self.selected().is_some_and(|t| t.loading)
+    }
+
+    /// What the pages wait on, each a card.
+    pub fn cards(&self) -> Vec<Card> {
+        self.state["prompts"]
+            .as_array()
+            .map(|p| p.iter().map(Card::of).collect())
+            .unwrap_or_default()
+    }
+
+    /// Whether the bar, tabs and prompts can be used (not read-only, not on a phone).
+    pub fn drives(&self) -> bool {
+        !self.read_only && !self.phoned
+    }
+
+    /// Whether the glow and pointer are drawn over the page now.
+    pub fn presence_shown(&self) -> bool {
+        self.watch.is_some() && self.body == Body::Page
+    }
+
+    // ---------------------------------------------------------------------------------- what's done here --
+
+    fn later(&mut self, timer: Timer, after: Duration) {
+        let slot = timer as usize;
+        self.timers[slot] += 1;
+        let (n, events) = (self.timers[slot], self.events.clone());
+        self.runtime.spawn(async move {
+            tokio::time::sleep(after).await;
+            let _ = events.send(Event::Timer(timer, n));
+        });
+    }
+
+    fn timer(&mut self, timer: Timer) -> bool {
+        match timer {
+            Timer::Hover => {
+                if self.watch.is_none() || self.press.is_some() || self.asks.pending() > 0 {
+                    return false;
+                }
+                if let Some(at) = self.pointer_at.and_then(|p| self.to_page(p)) {
+                    let tab = self.tab();
+                    self.ask(json!({"op": "hover", "tab": tab, "x": at.0, "y": at.1, "css": true}));
+                }
+                false
+            }
+            Timer::Typing => {
+                self.flush_typing();
+                false
+            }
+            Timer::Scroll => {
+                self.scroll_due = false;
+                let at = self.pointer_at.and_then(|p| self.to_page(p));
+                if let Some(call) = self.scroll.take(self.tab().as_deref(), at) {
+                    self.ask(call);
+                }
+                false
+            }
+            Timer::Size => {
+                self.size_due = false;
+                let want = self.wanted_size();
+                if let Some(watch) = &mut self.watch
+                    && watch.size != want
+                {
+                    watch.resize(want);
+                }
+                if self.agent() {
+                    self.fit_page();
+                }
+                false
+            }
+            Timer::Idle => {
+                if !self.shown || !self.idle || self.watch.is_some() || self.woken {
+                    return false;
+                }
+                self.idle = false;
+                self.watch_if_shown();
+                true
+            }
+            Timer::Woken => {
+                self.watch_if_shown();
+                true
+            }
+            Timer::Scene => {
+                if let Some(step) = self.scene_steps.pop_front() {
+                    self.scene_step(&step);
+                    self.later(Timer::Scene, Duration::from_millis(1500));
+                } else {
+                    self.scene_done = Some(Instant::now());
+                }
+                true
+            }
+            Timer::Retry => {
+                if self.shown && self.watch.is_none() {
+                    self.watch_if_shown();
+                    return true;
+                }
+                false
+            }
+        }
+    }
+
+    /// call to the browser (as its tools' are: real input there), after what was asked before it. Nothing while it's
+    /// read-only.
+    pub fn ask(&mut self, call: Value) {
+        self.ask_then(call, Then::Nothing);
+    }
+
+    fn ask_then(&mut self, mut call: Value, then: Then) {
+        if self.read_only || self.phoned {
+            return;
+        }
+        let (Some(whose), Some(remote)) = (self.whose.clone(), self.remote.clone()) else {
+            return;
+        };
+        let Some(client) = self.network.client(&remote) else {
+            self.said = Some(SaidLine {
+                text: say("bot_browser.cant_connect", &[]),
+                tip: None,
+                stopped: false,
+            });
+            return;
+        };
+        call["from_pane"] = json!(true);
+        let op = call["op"].as_str().unwrap_or("").to_owned();
+        let answer = self.asks.put(client, whose, call);
+        let (events, generation) = (self.events.clone(), self.generation);
+        self.runtime.spawn(async move {
+            let got = answer
+                .await
+                .unwrap_or_else(|_| Err("the server's gone".into()));
+            let _ = events.send(Event::Answered {
+                generation,
+                op,
+                then,
+                got,
+            });
+        });
+    }
+
+    fn answered(&mut self, op: &str, then: Then, got: Result<Value, String>) {
+        match &got {
+            Err(why) if op != "resize" => {
+                self.said = Some(SaidLine {
+                    text: if watch::unreached(why) {
+                        say("bot_browser.cant_connect", &[])
+                    } else {
+                        say("bot_browser.couldnt_do", &[("op", op.into())])
+                    },
+                    tip: Some(why.clone()),
+                    stopped: false,
+                });
+            }
+            Ok(_) if !self.said.as_ref().is_some_and(|s| s.stopped) => self.said = None,
+            _ => {}
+        }
+        if let (Then::Copied(key), Ok(r)) = (then, got) {
+            if let Some(text) = r["text"].as_str().filter(|t| !t.is_empty()) {
+                self.clipboard = Some(text.to_owned());
+            } else if key == 'c' && !input::primary_is_cmd() && r["handled"] != json!(true) {
+                let tab = self.tab();
+                self.ask(json!({"op": "key", "tab": tab, "keys": "ctrl+c"}));
+            }
+        }
+    }
+
+    pub fn back(&mut self) {
+        let tab = self.tab();
+        self.ask(json!({"op": "navigate", "url": "back", "tab": tab}));
+    }
+
+    pub fn forward(&mut self) {
+        let tab = self.tab();
+        self.ask(json!({"op": "navigate", "url": "forward", "tab": tab}));
+    }
+
+    pub fn reload(&mut self) {
+        let tab = self.tab();
+        self.ask(json!({"op": "navigate", "url": "reload", "tab": tab}));
+    }
+
+    pub fn new_tab(&mut self) {
+        self.ask(json!({"op": "new_tab", "url": "about:blank"}));
+    }
+
+    pub fn select_tab(&mut self, id: &str) {
+        if self.tab().as_deref() != Some(id) {
+            self.ask(json!({"op": "select_tab", "tab": id}));
+        }
+    }
+
+    pub fn close_tab(&mut self, id: &str) {
+        self.ask(json!({"op": "close_tab", "tab": id}));
+    }
+
+    /// An address typed and Enter pressed: opened in the tab in front (blank: nothing). A browser not started is
+    /// started by it (#484).
+    pub fn submit_address(&mut self, text: &str) {
+        let url = text.trim();
+        if url.is_empty() {
+            return;
+        }
+        if !self.woken {
+            self.woken = true;
+            self.stop_idle();
+            if self.watch.is_none() {
+                self.later(Timer::Woken, Duration::from_millis(500));
+            }
+        }
+        let tab = self.tab();
+        self.ask(json!({"op": "navigate", "url": url, "tab": tab}));
+    }
+
+    /// A prompt answered: OK (accept) or Cancel, with what its fields have.
+    pub fn answer_prompt(&mut self, id: &str, accept: bool, fields: &[(&str, String)]) {
+        let mut call = json!({"op": "answer_prompt", "id": id, "accept": accept});
+        for (k, v) in fields {
+            call[*k] = json!(v);
+        }
+        self.ask(call);
+    }
+
+    /// Read-only on or off: kept for the browser; a streamed Bot's page fitted to the panel again, or its own size.
+    pub fn set_read_only(&mut self, on: bool) {
+        if on == self.read_only {
+            return;
+        }
+        if self.watch.is_some() && self.agent() {
+            self.sized_to = None;
+            if on {
+                self.view_size = None;
+                self.read_only = false;
+                self.ask(json!({"op": "resize", "restore": true}));
+            }
+        }
+        self.read_only = on;
+        if !on && self.watch.is_some() && self.agent() {
+            self.fit_page();
+        }
+        if let Some(whose) = &self.whose {
+            keep_read_only(&whose.id, on);
+        }
+    }
+
+    /// Suggestions for an address typed: the browser's history, where it keeps it on this machine.
+    pub fn suggest(&self, typed: &str) -> Vec<history::Offer> {
+        let (Some(whose), Some(remote)) = (&self.whose, &self.remote) else {
+            return Vec::new();
+        };
+        let mine = self
+            .network
+            .read(|app| app.hosts.remotes.get(remote).is_some_and(|r| r.mine()));
+        if !mine {
+            return Vec::new();
+        }
+        let pid = if whose.default {
+            "default".to_owned()
+        } else {
+            history::bot_profile_id(&whose.id)
+        };
+        history::suggest(&pid, typed)
+    }
+
+    // -------------------------------------------------------------------------------------- the page itself --
+
+    /// The picture's size (CSS pixels) and the display's scale, as it's laid out: frames asked for at it once it
+    /// settles (SIZE_MS after).
+    pub fn set_picture(&mut self, w: f64, h: f64, scale: f64) {
+        if (w, h, scale) == (self.picture.0, self.picture.1, self.scale) {
+            return;
+        }
+        self.picture = (w, h);
+        self.scale = if scale > 0. { scale } else { 1. };
+        if self.watch.is_some() && !self.size_due {
+            self.size_due = true;
+            self.later(Timer::Size, Duration::from_millis(input::SIZE_MS));
+        }
+    }
+
+    fn wanted_size(&self) -> (u32, u32) {
+        let w = if self.picture.0 > 0. {
+            self.picture.0
+        } else {
+            800.
+        };
+        let h = if self.picture.1 > 0. {
+            self.picture.1
+        } else {
+            600.
+        };
+        (
+            ((w * self.scale) as u32).max(200),
+            ((h * self.scale) as u32).max(200),
+        )
+    }
+
+    fn page_size(&self) -> (i64, i64) {
+        (
+            (self.picture.0 as i64).max(200),
+            (self.picture.1 as i64).max(200),
+        )
+    }
+
+    /// A streamed Bot's page laid out at the panel's shape, once for each size it's shown at; not while read-only.
+    fn fit_page(&mut self) {
+        if self.read_only {
+            return;
+        }
+        let size = self.page_size();
+        if Some(size) == self.sized_to {
+            return;
+        }
+        self.sized_to = Some(size);
+        if self.view_size == Some((size.0 as f64, size.1 as f64)) {
+            return;
+        }
+        self.ask(json!({"op": "resize", "width": size.0, "height": size.1, "fit": true}));
+    }
+
+    /// Where the frame's drawn in the picture: (x, y, width, height) and its CSS pixels' scale (sx, sy).
+    pub fn frame_rect(&self) -> Option<(f64, f64, f64, f64, f64, f64)> {
+        let frame = self.frame.as_ref()?;
+        let (fw, fh) = (frame.w as f64, frame.h as f64);
+        let (ox, oy, s) = input::fit((fw, fh), self.picture)?;
+        let (vw, vh) = self.view_size.unwrap_or((fw, fh));
+        Some((ox, oy, fw * s, fh * s, fw * s / vw, fh * s / vh))
+    }
+
+    fn to_page(&self, at: (f64, f64)) -> Option<(f64, f64)> {
+        let frame = self.frame.as_ref()?;
+        input::to_page(
+            at,
+            (frame.w as f64, frame.h as f64),
+            self.picture,
+            self.view_size,
+        )
+    }
+
+    fn now(&self) -> f64 {
+        self.born.elapsed().as_secs_f64()
+    }
+
+    /// A press on the picture at (its point).
+    pub fn pressed(&mut self, at: (f64, f64), button: Button, mods: Mods) {
+        self.press = Some(Press::new(at, button, mods));
+    }
+
+    /// The pointer moved to at (pressed or not): a drag's path, or (still for HOVER_MS) a hover.
+    pub fn moved(&mut self, at: (f64, f64)) {
+        self.pointer_at = Some(at);
+        if let Some(press) = &mut self.press {
+            press.moved(at);
+        }
+        self.later(Timer::Hover, Duration::from_millis(input::HOVER_MS));
+    }
+
+    /// The press let go: a click (counted) or a drag.
+    pub fn released(&mut self) {
+        let Some(press) = self.press.take() else {
+            return;
+        };
+        self.flush_typing();
+        let now = self.now();
+        let tab = self.tab();
+        let frame = self.frame.as_ref().map(|f| (f.w as f64, f.h as f64));
+        let (picture, view) = (self.picture, self.view_size);
+        let to_page = |p| input::to_page(p, frame?, picture, view);
+        if let Some(call) =
+            input::release_call(&press, &mut self.clicks, now, tab.as_deref(), to_page)
+        {
+            self.ask(call);
+        }
+    }
+
+    /// A wheel's or trackpad's turn at the pointer: merged with those close by.
+    pub fn scrolled(&mut self, dx: f64, dy: f64, wheel: bool) {
+        self.scroll.add(dx, dy, wheel);
+        if !self.scroll_due {
+            self.scroll_due = true;
+            self.later(Timer::Scroll, Duration::from_millis(input::SCROLL_MS));
+        }
+    }
+
+    /// A key on the page: whether it was the page's (else it goes on to the window).
+    pub fn key(&mut self, name: &str, ch: Option<char>, mods: Mods) -> bool {
+        match input::key(name, ch, mods, !self.typed.is_empty()) {
+            Key::Text(text) => {
+                self.typed.push_str(&text);
+                self.later(Timer::Typing, Duration::from_millis(input::TYPE_MS));
+                true
+            }
+            Key::Pass => false,
+            Key::Clipboard(c) => {
+                self.flush_typing();
+                if c != 'v' {
+                    let tab = self.tab();
+                    self.ask_then(
+                        json!({"op": "copy", "tab": tab, "cut": c == 'x'}),
+                        Then::Copied(c),
+                    );
+                }
+                // (paste: the frontend reads this machine's clipboard and calls paste)
+                true
+            }
+            Key::Press(combo) => {
+                self.flush_typing();
+                let tab = self.tab();
+                self.ask(json!({"op": "key", "tab": tab, "keys": combo}));
+                true
+            }
+        }
+    }
+
+    /// This machine's clipboard's text pasted into the page.
+    pub fn paste(&mut self, text: &str) {
+        if !text.is_empty() {
+            let tab = self.tab();
+            self.ask(json!({"op": "paste", "tab": tab, "text": text}));
+        }
+    }
+
+    fn flush_typing(&mut self) {
+        self.timers[Timer::Typing as usize] += 1;
+        if !self.typed.is_empty() {
+            let text = std::mem::take(&mut self.typed);
+            let tab = self.tab();
+            self.ask(json!({"op": "type", "tab": tab, "text": text, "anywhere": true}));
+        }
+    }
+
+    /// A --scene ask for this page: `browser-state:<json>` (its state, as the Python scenes set it),
+    /// `browser-frame:<path>` (a picture shown as its page), `browser-acting` (the Bot at its tools: glow and
+    /// pointer), `browser-read-only` (watched only), `browser-out` (out in a window of its own). True when it was one.
+    pub fn scene(&mut self, ask: &str) -> bool {
+        if ask == "browser-live" {
+            self.scene_live = true;
+            return true;
+        }
+        if ["browser-go:", "browser-click:", "browser-type:"]
+            .iter()
+            .any(|p| ask.starts_with(p))
+        {
+            self.scene_steps.push_back(ask.to_owned());
+            return true;
+        }
+        if let Some(state) = ask.strip_prefix("browser-state:") {
+            if let Ok(state) = serde_json::from_str::<Value>(state) {
+                self.scene_state = true;
+                self.set_state(state);
+            }
+            return true;
+        }
+        if let Some(path) = ask.strip_prefix("browser-frame:") {
+            if let Ok(bytes) = std::fs::read(path) {
+                let (w, h) = jpeg_size(&bytes).unwrap_or((1280, 800));
+                self.still = true;
+                self.watch = None;
+                self.frame = Some(Frame {
+                    seq: 0,
+                    w,
+                    h,
+                    jpeg: std::sync::Arc::new(bytes),
+                    view: None,
+                });
+                self.body = Body::Page;
+            }
+            return true;
+        }
+        if ask == "browser-acting" {
+            self.scene_acting = true;
+            self.acting = true;
+            self.pointer.set_acting(true);
+            self.pointer
+                .play(&json!({"seq": 1, "kind": "hover", "x": 240, "y": 180}));
+            return true;
+        }
+        if ask == "browser-read-only" {
+            self.read_only = true;
+            return true;
+        }
+        if ask == "browser-out" {
+            if let Some(whose) = &self.whose {
+                set_out(&whose.id, true);
+            }
+            self.show_out();
+            return true;
+        }
+        false
+    }
+
+    /// Whether the glow and pointer are drawn for a scene's frame too (browser-acting).
+    pub fn presence_wanted(&self) -> bool {
+        (self.watch.is_some() || self.acting) && self.body == Body::Page
+    }
+
+    /// Settings each tab's state keeps between scenes (only the scene asks need it).
+    pub fn state_fields(&self) -> Map<String, Value> {
+        self.state.as_object().cloned().unwrap_or_default()
+    }
+}
+
+impl Pane {
+    /// Whether what a scene asked of the page is drawn: its real frame in (browser-live), its steps done and what
+    /// they changed come back (3 s after the last). A shot waits for it.
+    pub fn scene_settled(&self) -> bool {
+        if self.scene_live && self.frame.is_none() {
+            return false;
+        }
+        if self.scene_stepping {
+            return self
+                .scene_done
+                .is_some_and(|at| at.elapsed() > Duration::from_secs(3));
+        }
+        !(self.scene_live && !self.scene_steps.is_empty())
+    }
+
+    /// One of a scene's steps, done as a person would: an address typed and Enter pressed (`browser-go:URL`), a
+    /// click at a point of the page, CSS pixels (`browser-click:X,Y`: pressed and let go on the picture where that
+    /// point is drawn), text typed on the page (`browser-type:TEXT`: key by key).
+    fn scene_step(&mut self, step: &str) {
+        if let Some(url) = step.strip_prefix("browser-go:") {
+            self.submit_address(url);
+        } else if let Some(at) = step.strip_prefix("browser-click:") {
+            let mut xy = at.split(',').filter_map(|v| v.trim().parse::<f64>().ok());
+            if let (Some(cx), Some(cy), Some((x, y, _, _, sx, sy))) =
+                (xy.next(), xy.next(), self.frame_rect())
+            {
+                let at = (x + cx * sx, y + cy * sy);
+                self.moved(at);
+                self.pressed(at, Button::Left, Mods::default());
+                self.released();
+            }
+        } else if let Some(text) = step.strip_prefix("browser-type:") {
+            for c in text.chars() {
+                let name = if c == ' ' {
+                    "space".to_owned()
+                } else {
+                    c.to_string()
+                };
+                self.key(&name, Some(c), Mods::default());
+            }
+        }
+    }
+}
+
+/// A picture's size from its header (PNG or JPEG), for a scene's frame.
+fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.starts_with(b"\x89PNG") && bytes.len() > 24 {
+        let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+        let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+        return Some((w, h));
+    }
+    let mut i = 2;
+    while i + 9 < bytes.len() {
+        if bytes[i] != 0xFF {
+            return None;
+        }
+        let marker = bytes[i + 1];
+        let len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
+        if (0xC0..=0xCF).contains(&marker) && ![0xC4, 0xC8, 0xCC].contains(&marker) {
+            let h = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+            let w = u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]) as u32;
+            return Some((w, h));
+        }
+        i += 2 + len;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cards() {
+        let card = Card::of(&json!({"id": 3, "kind": "sign_in", "host": "", "realm": "r"}));
+        assert!(card.sign_in && card.cancel && !card.ok_disabled);
+        assert_eq!(card.id, "3");
+        let alert = Card::of(&json!({"id": "a", "kind": "alert", "message": "hi"}));
+        assert!(!alert.cancel);
+        assert_eq!(alert.text, "hi");
+        assert!(Card::of(&json!({"id": "f", "kind": "files"})).ok_disabled);
+        assert_eq!(
+            Card::of(&json!({"id": "p", "kind": "prompt", "default": "x"})).text_field,
+            Some("x".into())
+        );
+    }
+
+    #[test]
+    fn png_size() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&640u32.to_be_bytes());
+        png.extend_from_slice(&480u32.to_be_bytes());
+        png.extend_from_slice(&[0; 8]);
+        assert_eq!(jpeg_size(&png), Some((640, 480)));
+    }
+
+    #[test]
+    fn submit_address_wakes_idle_browser() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let net = Network::start(crate::network::NetworkOptions::default()).unwrap();
+        let (mut pane, _rx) = Pane::new(rt.handle().clone(), net, false);
+        pane.show_idle();
+        assert!(pane.idle);
+        assert!(!pane.woken);
+        pane.submit_address("https://example.com");
+        assert!(pane.woken);
+        assert!(!pane.idle);
+    }
+}

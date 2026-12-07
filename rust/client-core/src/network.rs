@@ -1,23 +1,23 @@
 //! Every host Baude knows, kept connected: one desktop subscription per host, the list saved to servers.json,
 //! and this machine's host process told of what is linked, deactivated and removed. The equivalent of
-//! `client.Network`.
+//! `client.Network`. In the browser there is no servers.json or host process here: the hosts are the ones the
+//! Baude server lists (`Network::listed`).
 
 use std::{
     collections::HashMap,
-    fs, io,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, Weak},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
-use baude_wire::types::{Member, OutLink, Where, WhereVia};
-use etcetera::BaseStrategy;
+use baude_wire::types::{Member, OutLink, ServerHost, Where, WhereVia};
 use serde_json::{Value, json};
-use tokio::{sync::watch, time};
+use tokio::sync::watch;
 
 use crate::{
-    connection::{AbortOnDrop, Client, DesktopEvent, DesktopSubscription, Endpoint, Identity},
+    connection::{Client, DesktopEvent, DesktopSubscription, Endpoint, Identity},
     hosts::{File, FoundBy, HostBook, Unlink, valid_where},
+    rt::{self, Instant, Interval, Task, now},
     state::AppState,
 };
 
@@ -38,15 +38,17 @@ pub struct NetworkOptions {
 }
 
 /// Where the Python desktop keeps servers.json.
-pub fn default_home() -> io::Result<PathBuf> {
-    let strategy = etcetera::choose_base_strategy().map_err(io::Error::other)?;
+#[cfg(not(target_arch = "wasm32"))]
+pub fn default_home() -> std::io::Result<PathBuf> {
+    use etcetera::BaseStrategy;
+    let strategy = etcetera::choose_base_strategy().map_err(std::io::Error::other)?;
     Ok(strategy.data_dir().join("baude/network"))
 }
 
 struct Inner {
     state: AppState,
     /// One running subscription for each host, by slot.
-    running: HashMap<u64, AbortOnDrop>,
+    running: HashMap<u64, Task>,
     saved_at: Option<Instant>,
     looked_at: Option<Instant>,
 }
@@ -54,7 +56,8 @@ struct Inner {
 struct Shared {
     inner: Mutex<Inner>,
     revision: watch::Sender<u64>,
-    file: PathBuf,
+    /// servers.json; none in the browser.
+    file: Option<PathBuf>,
     readonly: bool,
     identity: Identity,
 }
@@ -63,19 +66,33 @@ struct Shared {
 #[derive(Clone)]
 pub struct Network {
     shared: Arc<Shared>,
-    _tick: Arc<AbortOnDrop>,
+    _tick: Arc<Task>,
 }
 
 impl Network {
-    /// Starts reaching every host known. Needs a Tokio runtime.
-    pub fn start(options: NetworkOptions) -> io::Result<Self> {
-        let home = match options.home {
+    /// Starts reaching every host known. Natively it needs a Tokio runtime.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn start(options: NetworkOptions) -> std::io::Result<Self> {
+        let home = match options.home.clone() {
             Some(home) => home,
             None => default_home()?,
         };
-        let file = home.join("servers.json");
-        let now = now();
-        let book = HostBook::load(&read_file(&file), &options.destinations, now);
+        Ok(Self::with_file(Some(home.join("servers.json")), options))
+    }
+
+    /// Starts with no host but those a Baude server lists, and no file: the browser's.
+    pub fn in_browser(identity: Identity) -> Self {
+        Self::with_file(
+            None,
+            NetworkOptions {
+                identity,
+                ..NetworkOptions::default()
+            },
+        )
+    }
+
+    fn with_file(file: Option<PathBuf>, options: NetworkOptions) -> Self {
+        let book = HostBook::load(&read_file(file.as_ref()), &options.destinations, now());
         let (revision, _) = watch::channel(0);
         let shared = Arc::new(Shared {
             inner: Mutex::new(Inner {
@@ -97,11 +114,11 @@ impl Network {
             inner.state.hosts.here_if_socket();
             shared.reconcile(&mut inner);
         }
-        let tick = tokio::spawn(tick(Arc::downgrade(&shared)));
-        Ok(Self {
+        let tick = rt::spawn(tick(Arc::downgrade(&shared)));
+        Self {
             shared,
-            _tick: Arc::new(AbortOnDrop(tick)),
-        })
+            _tick: Arc::new(tick),
+        }
     }
 
     /// Reads the state. Keep this short: connections wait on it.
@@ -184,6 +201,16 @@ impl Network {
         self.shared.reconcile(&mut inner);
     }
 
+    /// The hosts a Baude server at `url` lists now, its own and the account's: each reached through it, and
+    /// any it listed before and no longer does let go of.
+    pub fn listed(&self, url: &str, hosts: &[ServerHost]) {
+        let mut inner = self.shared.lock();
+        if inner.state.hosts.listed(url, hosts) {
+            self.shared.reconcile(&mut inner);
+            self.shared.changed(&mut inner);
+        }
+    }
+
     /// The connection to a host, for requests.
     pub fn client(&self, key: &str) -> Option<Client> {
         self.read(|state| state.hosts.remotes.get(key)?.client.clone())
@@ -253,8 +280,8 @@ impl Shared {
                 remote.tried = Some(Instant::now());
             }
             let subscription = DesktopSubscription::spawn(endpoint, self.identity.clone());
-            let task = tokio::spawn(pump(Arc::downgrade(self), slot, subscription));
-            inner.running.insert(slot, AbortOnDrop(task));
+            let task = rt::spawn(pump(Arc::downgrade(self), slot, subscription));
+            inner.running.insert(slot, task);
         }
     }
 
@@ -368,10 +395,13 @@ impl Shared {
     /// change. Only one host's entry when the list is read-only here (only: its key).
     fn save(&self, inner: &mut Inner, force: bool, only: Option<&str>) {
         inner.saved_at = Some(Instant::now());
+        let Some(file) = &self.file else {
+            return;
+        };
         if self.readonly && !force {
             return;
         }
-        let on_disk = read_file(&self.file);
+        let on_disk = read_file(Some(file));
         let data = if self.readonly {
             inner.state.hosts.to_file_one(only, &on_disk)
         } else {
@@ -381,28 +411,29 @@ impl Shared {
             && let Ok(mut bytes) = serde_json::to_vec_pretty(&data.to_value())
         {
             bytes.push(b'\n');
-            let _ = crate::files::write_atomic(&self.file, &bytes);
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = crate::files::write_atomic(file, &bytes);
         }
     }
 }
 
 fn send(client: Client, message: Value) {
-    tokio::spawn(async move {
+    rt::detach(async move {
         let _ = client.request(message).await;
     });
 }
 
-fn now() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |elapsed| elapsed.as_secs_f64())
-}
-
-fn read_file(path: &PathBuf) -> File {
-    let value = fs::read(path)
-        .ok()
+fn read_file(path: Option<&PathBuf>) -> File {
+    #[cfg(not(target_arch = "wasm32"))]
+    let value = path
+        .and_then(|path| std::fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or(Value::Null);
+    #[cfg(target_arch = "wasm32")]
+    let value = {
+        let _ = path;
+        Value::Null
+    };
     File::parse(&value)
 }
 
@@ -418,14 +449,16 @@ async fn pump(shared: Weak<Shared>, slot: u64, mut subscription: DesktopSubscrip
 
 /// Every few seconds: this machine's host process looked for, and servers.json taken up as it is edited.
 async fn tick(shared: Weak<Shared>) {
-    let mut interval = time::interval(TICK);
-    interval.tick().await;
+    let mut interval = Interval::new(TICK);
     loop {
         interval.tick().await;
         let Some(shared) = shared.upgrade() else {
             return;
         };
-        let on_disk = read_file(&shared.file);
+        if shared.file.is_none() {
+            continue;
+        }
+        let on_disk = read_file(shared.file.as_ref());
         let mut inner = shared.lock();
         let hosts = &mut inner.state.hosts;
         let changed = [

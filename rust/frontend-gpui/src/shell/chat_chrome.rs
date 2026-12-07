@@ -346,6 +346,8 @@ impl Shell {
             }
             "groups" => self.menu = Some(super::Menu::Groups),
             "zoom" => {
+                // (from the default: the zoom's kept in settings, so a run before this one's would add to it)
+                self.chrome.zoom.key(Shortcut::ZoomReset);
                 for _ in 0..2 {
                     self.chrome.zoom.key(Shortcut::ZoomIn);
                 }
@@ -1461,7 +1463,8 @@ impl Shell {
                 });
                 Some(session_menu::row_menu(&RowInfo {
                     chat: Some(chat),
-                    remote: !remote.mine(),
+                    // (on a host: one its host lists, not one only read from this machine's disk)
+                    remote: remote.chats.iter().any(|c| c.id == chat.id),
                     host_alive: remote.alive(),
                     host_deactivated: remote.deactivated,
                     dead: !remote.alive(),

@@ -233,7 +233,8 @@ fn show_menu(shell: &Rc<Shell>, row: &gtk::ListBoxRow, at: Option<(f64, f64)>) {
             });
             let info = RowInfo {
                 chat: Some(chat),
-                remote: !remote.mine(),
+                // (listed by its host: every chat this app lists is on one, this machine's own host process's too)
+                remote: true,
                 host_alive: remote.alive(),
                 host_deactivated: remote.deactivated,
                 dead: !remote.alive(),

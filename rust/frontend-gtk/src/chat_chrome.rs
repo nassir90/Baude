@@ -2088,6 +2088,9 @@ fn scene(shell: &Rc<Shell>, name: String) {
             "menu" | "rename" | "trash" => crate::chrome_menus::scene(&shell, &name),
             "groups" => shell.sidebar.groups_menu().popup(),
             "zoom" => {
+                // (from the default: the zoom's kept in settings, so a run before this one's would add to it; the Python
+                // scene sets 1.2)
+                shell.chrome.zoom.borrow_mut().key(Shortcut::ZoomReset);
                 for _ in 0..2 {
                     shell.chrome.zoom.borrow_mut().key(Shortcut::ZoomIn);
                 }

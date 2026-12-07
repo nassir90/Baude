@@ -270,7 +270,7 @@ impl Web for GtkWeb {
         let op = webkit6::PrintOperation::new(&view);
         let settings = gtk::PrintSettings::new();
         // (the file printer's name, as GTK has it here)
-        settings.set_printer(Some(&glib::dgettext(Some("gtk40"), "Print to File")));
+        settings.set_printer(&glib::dgettext(Some("gtk40"), "Print to File"));
         settings.set(gtk::PRINT_SETTINGS_OUTPUT_FILE_FORMAT, Some("pdf"));
         settings.set(gtk::PRINT_SETTINGS_OUTPUT_URI, glib::filename_to_uri(&path, None).ok().as_deref());
         op.set_print_settings(&settings);
@@ -347,7 +347,8 @@ impl Web for GtkWeb {
         }
         let Some(shift) = xt.shifted(ch) else { return false };
         self.focus();
-        let _held = xt.hold(if shift { &["shift".to_string()][..] } else { &[] });
+        let shifted = ["shift".to_string()];
+        let _held = xt.hold(if shift { &shifted[..] } else { &[] });
         xt.key(&ch.to_string()).is_ok()
     }
 

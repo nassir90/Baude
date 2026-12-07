@@ -3,6 +3,7 @@
 //! Record's frontends draw.
 
 pub mod export;
+pub mod markdown;
 pub mod pages;
 pub mod store;
 pub mod transcripts;

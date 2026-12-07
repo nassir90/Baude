@@ -124,7 +124,7 @@ pub fn run(launch: Launch) -> ExitCode {
     }
     let status = app.run_with_args::<&str>(&[]);
     drop(style);
-    ExitCode::from(status.value() as u8)
+    if status == glib::ExitCode::SUCCESS { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 impl Window {
@@ -715,9 +715,12 @@ impl Window {
             me.give_back(&pid);
         };
         match web::forget_session(&pid).and_then(|net| net.website_data_manager()) {
-            Some(data) => data.clear(webkit6::WebsiteDataTypes::ALL, glib::TimeSpan(0), None::<&gio::Cancellable>, move |r| {
-                wipe(r.err().map(|e| e.message().to_string()))
-            }),
+            Some(data) => {
+                let wipe = glib::thread_guard::ThreadGuard::new(wipe); // (called back on this thread: GLib's main loop)
+                data.clear(webkit6::WebsiteDataTypes::ALL, glib::TimeSpan(0), None::<&gio::Cancellable>, move |r| {
+                    (wipe.into_inner())(r.err().map(|e| e.message().to_string()))
+                })
+            }
             None => wipe(None),
         }
     }
@@ -879,7 +882,7 @@ impl Window {
     }
 
     /// A download finished (or why it didn't): said in the banner, and kept for the tools.
-    fn saved(&self, path: &std::path::Path, why: Option<String>) {
+    fn saved(self: &Rc<Self>, path: &std::path::Path, why: Option<String>) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut d = json!({"name": name, "path": if why.is_some() { Value::Null } else { json!(path) }});
         if let Some(why) = &why {
@@ -1229,7 +1232,8 @@ impl Browser for Window {
                     .iter()
                     .map(|c| {
                         let mut c = c.clone();
-                        json!({"name": c.name(), "value": c.value(), "domain": c.domain(), "path": c.path(),
+                        let text = |s: Option<glib::GString>| s.map(|s| s.to_string());
+                        json!({"name": text(c.name()), "value": text(c.value()), "domain": text(c.domain()), "path": text(c.path()),
                                "secure": c.is_secure(), "http_only": c.is_http_only()})
                     })
                     .collect()

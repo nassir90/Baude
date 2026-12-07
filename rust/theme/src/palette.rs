@@ -252,7 +252,10 @@ fn colors(
     flat.iter()
         .filter(|(path, token)| {
             token.kind == Some("color")
-                && (path.starts_with("libadwaita.") || path.starts_with("baude."))
+                && (path.starts_with("libadwaita.")
+                    || path.starts_with("baude.")
+                    // (the accent palette: an ask's buttons' colours, as inboxview's color_hex reads them)
+                    || path.starts_with("accent."))
         })
         .map(|(path, token)| {
             let made = token

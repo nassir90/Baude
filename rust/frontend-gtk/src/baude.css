@@ -426,35 +426,8 @@ headerbar .title.baude-title { padding-left: 0; padding-right: 0; font-weight: i
 .side-question-ask textview, .side-question-ask textview > text, .side-question-ask .composer-head {
   background-color: transparent; }
 
-/* An Inbox ask as a card (inboxview.css): its buttons in the accent palette's colours; in its chat drawn as a tool call
+/* An Inbox ask as a card (inboxview.css; its buttons' colours: style.rs's ask_colours): in its chat drawn as a tool call
    is, the inside's colour in it and the rule's border (inboxview.AskInChat); the call it takes the place of borderless */
-button.ask-blue { background-color: {accent.blue}; color: white; }
-button.ask-blue:hover { background-image: image(alpha(currentColor, 0.1)); }
-button.ask-blue:active { background-image: image(alpha(black, 0.12)); }
-button.ask-teal { background-color: {accent.teal}; color: white; }
-button.ask-teal:hover { background-image: image(alpha(currentColor, 0.1)); }
-button.ask-teal:active { background-image: image(alpha(black, 0.12)); }
-button.ask-green { background-color: {accent.green}; color: white; }
-button.ask-green:hover { background-image: image(alpha(currentColor, 0.1)); }
-button.ask-green:active { background-image: image(alpha(black, 0.12)); }
-button.ask-yellow { background-color: {accent.yellow}; color: rgba(0, 0, 0, 0.8); }
-button.ask-yellow:hover { background-image: image(alpha(currentColor, 0.1)); }
-button.ask-yellow:active { background-image: image(alpha(black, 0.12)); }
-button.ask-orange { background-color: {accent.orange}; color: white; }
-button.ask-orange:hover { background-image: image(alpha(currentColor, 0.1)); }
-button.ask-orange:active { background-image: image(alpha(black, 0.12)); }
-button.ask-red { background-color: {accent.red}; color: white; }
-button.ask-red:hover { background-image: image(alpha(currentColor, 0.1)); }
-button.ask-red:active { background-image: image(alpha(black, 0.12)); }
-button.ask-pink { background-color: {accent.pink}; color: white; }
-button.ask-pink:hover { background-image: image(alpha(currentColor, 0.1)); }
-button.ask-pink:active { background-image: image(alpha(black, 0.12)); }
-button.ask-purple { background-color: {accent.purple}; color: white; }
-button.ask-purple:hover { background-image: image(alpha(currentColor, 0.1)); }
-button.ask-purple:active { background-image: image(alpha(black, 0.12)); }
-button.ask-slate { background-color: {accent.slate}; color: white; }
-button.ask-slate:hover { background-image: image(alpha(currentColor, 0.1)); }
-button.ask-slate:active { background-image: image(alpha(black, 0.12)); }
 .ask-card { padding: 14px 16px 16px 16px; }
 .ask-in-chat > .ask-card { background: none; box-shadow: none; border: 1px solid @baude_rule; border-radius: {radius.card}; }
 .tool-card.ask-call { border: none; padding: 0; }

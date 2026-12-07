@@ -11,6 +11,11 @@ use baude_wire::types::{Member, OutLink, Session, Where, WhereVia};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+/// Does a host take op, as its hello says (wire.takes): no only for one that lists the ops it takes without it.
+pub fn takes(info: &Value, op: &str) -> bool {
+    info["ops"].as_array().is_none_or(|ops| ops.iter().any(|o| o == op))
+}
+
 use crate::{
     connection::{Client, valid_destination, valid_id},
     state::{HostState, LinkState},

@@ -241,8 +241,8 @@ fn show_menu(shell: &Rc<Shell>, row: &gtk::ListBoxRow, at: Option<(f64, f64)>) {
                 host_ops: remote
                     .info
                     .as_ref()
-                    .map(|i| i.ops.iter().flatten().cloned().collect())
-                    .unwrap_or_default(),
+                    .and_then(|i| i.ops.as_ref())
+                    .map(|ops| ops.iter().cloned().collect()),
                 top: chat.spawned_by.as_ref().is_none_or(Option::is_none),
                 unsaved: false,
                 archived: chat.archived == Some(true),

@@ -87,7 +87,8 @@ pub struct RowInfo<'a> {
     /// Its host's gone.
     pub dead: bool,
     /// Ops the host takes (info's ops): bot, rotate, nest.
-    pub host_ops: BTreeSet<String>,
+    /// The ops its host's hello lists; None: it lists none, and so takes them all (wire.takes).
+    pub host_ops: Option<BTreeSet<String>>,
     /// A top-level row (not nested under another, not a fork).
     pub top: bool,
     /// The open chat not saved yet, or a ghost row.
@@ -105,29 +106,16 @@ pub struct RowInfo<'a> {
 }
 
 fn takes(info: &RowInfo, op: &str) -> bool {
-    info.host_ops.contains(op)
+    info.host_ops.as_ref().is_none_or(|ops| ops.contains(op))
 }
 
 fn is_bot(chat: &Session) -> bool {
     chat.bot.as_ref().is_some_and(Option::is_some)
 }
 
+/// The program a chat's model runs on (models.model_program; no model: claude's own default).
 fn program(model: Option<&str>) -> &'static str {
-    let model = model.unwrap_or("").to_lowercase();
-    if model.starts_with("gpt")
-        || model.contains("codex")
-        || model.starts_with('o') && model[1..].starts_with(char::is_numeric)
-    {
-        "codex"
-    } else if model.starts_with("pi:") || model.starts_with("pi/") {
-        "pi"
-    } else if model.starts_with("gemini") || model.starts_with("antigravity") {
-        "antigravity"
-    } else if model.contains(':') || model.starts_with("apple") {
-        "other"
-    } else {
-        "claude"
-    }
+    crate::model_menus::program(model.unwrap_or_default())
 }
 
 /// On Codex's model (its trash alert says Codex keeps its own copy).
@@ -596,7 +584,7 @@ mod tests {
             chat: Some(c),
             remote: true,
             host_alive: true,
-            host_ops: ["bot", "rotate", "nest"].map(String::from).into(),
+            host_ops: Some(["bot", "rotate", "nest"].map(String::from).into()),
             top: true,
             groups: vec![
                 ("Work".into(), "Work".into()),

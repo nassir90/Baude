@@ -971,9 +971,7 @@ impl HostModels {
                 })
                 .unwrap_or_default(),
             mesh,
-            takes_modes: list(&info["ops"])
-                .iter()
-                .any(|o| o == "set_permission_mode"),
+            takes_modes: crate::hosts::takes(&info, "set_permission_mode"),
         }
     }
 

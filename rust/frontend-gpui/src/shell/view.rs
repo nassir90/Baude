@@ -1312,11 +1312,14 @@ impl Shell {
             act: Rc::new(move |act, window, cx| {
                 let _ = entity.update(cx, |this, cx| this.act(act, window, cx));
             }),
-            look: super::transcript::Look::of(
-                &self.package,
-                &theme,
-                code_max,
-            ),
+            // (the chat's zoom on its text, as the Python chat's .zoomable font size: the conversation and queue)
+            look: {
+                let mut look = super::transcript::Look::of(&self.package, &theme, code_max);
+                let zoom = self.chrome.zoom.zoom as f32;
+                look.body *= zoom;
+                look.mono_size *= zoom;
+                look
+            },
             claude: chat
                 .as_ref()
                 .and_then(|c| c.model.clone().flatten())

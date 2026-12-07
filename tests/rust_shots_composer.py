@@ -4,7 +4,7 @@ BAUDE_SCENE (frontend-gtk/src/composer/scene.rs, frontend-gpui's shell/composer.
 the Python app's side. The text and files are the same for all three (TYPED, QUEUED, FILES below, which the Rust
 scenes say again).
 
-    name: the chat to open ("chat", or None for a new one)
+    name: the chat to open ("chat"; "busy": a fresh copy of it left asking, one for each app; None for a new one)
 """
 import os
 
@@ -13,7 +13,7 @@ SCENES = {
     "slash": "chat",      # "/" typed: the / list
     "mention": "chat",    # "@" typed: the @ list (the folder's files)
     "attached": "chat",   # a picture and a file attached: the strip over the text
-    "queued": "chat",     # a message queued under the conversation
+    "queued": "busy",     # a message queued under the conversation (a chat whose turn is running: each app's own)
     "model": "chat",      # the model palette open
     "effort": "chat",     # the Effort menu open
     "mode": "chat",       # the Mode menu open

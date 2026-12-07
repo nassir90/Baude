@@ -25,18 +25,26 @@ chrome_shot() {  # scene theme mode
     base="$out/$scene-$theme-$mode"
     chat=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import rust_shots_chrome as c, rust_shots_composer as m
 print({**c.SCENES, **m.SCENES}[sys.argv[2]])' "$root/tests" "$scene")
-    local both=(--size "$size" --cwd "$proj")
+    local both=(--size "$size" --cwd "$proj") python_chat=() rust_chat=()
     case $chat in
         chat) both+=(--session "$(id login)") ;;
         long) both+=(--session "$(id long)") ;;
         missing) both+=(--session 00000000-0000-4000-8000-00000000dead) ;;
+        busy)  # (a chat of each app's own, asking (its turn running) as the scene starts: one app's queue isn't the other's)
+            local fresh
+            fresh=$(python3 "$here/seed.py" "$root" "$BAUDE_RUNTIME_DIR/host.sock" <(python3 -c 'import json, sys
+d = json.load(open(sys.argv[1])); login = next(c for c in d["chats"] if c["key"] == "login")
+busy = {**login, "allow": False, "ask": True}
+print(json.dumps({**d, "chats": [{**busy, "key": "python"}, {**busy, "key": "rust"}]}))' "$here/fixture.json"))
+            python_chat=(--session "$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["python"])' "$fresh")")
+            rust_chat=(--session "$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["rust"])' "$fresh")") ;;
     esac
     [ "$mode" = dark ] && both+=(--dark)
     [ "$theme" != default ] && both+=(--theme "$package")
     setsid dbus-run-session -- python3 "$here/python_shot.py" "$root" "$base-python.unused.png" "${both[@]}" \
-        --scene "$scene" --ready "$base.python.ready" >"$base-python.log" 2>&1 </dev/null &
+        --scene "$scene" --ready "$base.python.ready" "${python_chat[@]}" >"$base-python.log" 2>&1 </dev/null &
     chrome_grab "$base.python.ready" "$base-python.png" $!
-    BAUDE_SCENE=$scene BAUDE_READY_FILE=$base.rust.ready setsid dbus-run-session -- "$bin" "${both[@]}" \
+    BAUDE_SCENE=$scene BAUDE_READY_FILE=$base.rust.ready setsid dbus-run-session -- "$bin" "${both[@]}" "${rust_chat[@]}" \
         >"$base-rust.log" 2>&1 </dev/null &
     chrome_grab "$base.rust.ready" "$base-rust.png" $!
     [ -f "$base-python.png" ] && [ -f "$base-rust.png" ] && python3 "$here/pair.py" "$base-python.png" "$base-rust.png" "$base.png" "$scene · $theme · $mode"
@@ -44,7 +52,7 @@ print({**c.SCENES, **m.SCENES}[sys.argv[2]])' "$root/tests" "$scene")
 }
 
 # (and the composer's: tests/rust_shots_composer.py, its files made in the project folder first)
-chrome_scenes=${CHROME_SCENES:-find menu rename trash groups zoom tiles missing typed slash mention attached queued model effort mode}
+chrome_scenes=${CHROME_SCENES:-find menu rename trash groups zoom tiles missing typed slash mention attached model effort mode queued}
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import rust_shots_composer as m; m.files(sys.argv[2])' "$root/tests" "$proj"
 package=
 for mode in light dark; do

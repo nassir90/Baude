@@ -85,7 +85,7 @@ def fixtures():
 SCENES = [("chat", TURN, True, None), ("empty", None, False, None), ("long", LONG, False, None)] + [
     (name, {"chat": TURN, "long": LONG, "missing": CHROME.MISSING}[chat], False, name)
     for name, chat in CHROME.SCENES.items()] + [
-    (name, {"chat": TURN}.get(chat), False, name) for name, chat in COMPOSER.SCENES.items()] + [
+    (name, {"chat": TURN, "busy": TURN}.get(chat), False, name) for name, chat in COMPOSER.SCENES.items()] + [
     (name, chat, False, name) for name, (chat, _where, _opened) in TRANSCRIPT.SCENES.items()]
 
 

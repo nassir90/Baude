@@ -20,5 +20,5 @@ wasm-bindgen-futures = "0.4"
 gloo-net = { version = "0.6", default-features = false, features = ["http", "json", "websocket"] }
 futures-util = "0.3"
 pulldown-cmark = { version = "0.13", default-features = false }
-web-sys = { version = "0.3", features = ["Window", "Location", "Document", "HtmlElement", "HtmlHeadElement", "Element", "Navigator", "Node", "MediaQueryList", "KeyboardEvent", "MouseEvent", "Storage"] }
+web-sys = { version = "0.3", features = ["Window", "Location", "Document", "HtmlElement", "HtmlHeadElement", "Element", "Navigator", "Node", "Clipboard", "MediaQueryList", "KeyboardEvent", "MouseEvent", "Storage"] }
 console_error_panic_hook = "0.1"

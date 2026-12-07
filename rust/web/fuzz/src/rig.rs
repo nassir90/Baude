@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 
 pub const ACCOUNT: &str = "fixture";
+/// How many steps the long chat's streamed turn has (the fake claude's STEPS), each FAKE_STEP_S apart.
+pub const STEPS: usize = 300;
 pub const PASSWORD: &str = "fixture password";
 
 pub struct Rig {
@@ -207,6 +209,8 @@ impl Rig {
             ),
             ("FAKE_CLAUDE_SESSION_IDS".into(), "1".into()),
             ("FAKE_CLAUDE_TRANSCRIPTS".into(), "1".into()),
+            ("FAKE_STEPS".into(), STEPS.to_string()),
+            ("FAKE_STEP_S".into(), "0.01".into()),
             (
                 "KUBECONFIG".into(),
                 root.join("no-kubeconfig").display().to_string(),

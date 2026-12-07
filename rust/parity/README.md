@@ -63,3 +63,15 @@ It reads the merged PRs' bodies with `gh` (or `--prs-json FILE`, gh's JSON with 
 ids that aren't in the ledger, about ticks on overridden rows, and when it read no PR bodies at all. An unknown
 `--area` is an error (exit 2). It exits 0 once every counted row is ticked, so CI can gate the last Python removal
 on it.
+
+## The Web column
+
+Baude for the Web (`rust/web`) is measured against the same ledger. A web PR ticks the rows it covers with `Web:`
+lines, written as `Parity:` lines are. Its rows are the live rows of the areas a browser head must have: `desktop`,
+`Record`, `Emission`, `Multiplex` and `theme` (the daemon's rows are the host's, the phone's own are the phone's).
+Tick a row only when the web does everything the row says, at desktop and phone width.
+
+```
+python3 rust/parity/coverage.py --web             # web rows no merged PR has ticked, then a count per area
+python3 rust/parity/coverage.py --web --summary
+```

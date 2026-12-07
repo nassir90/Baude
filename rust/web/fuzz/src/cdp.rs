@@ -210,9 +210,14 @@ impl Chrome {
         Ok(result["result"]["value"].clone())
     }
 
-    /// Waits until script gives back something truthy.
+    /// Waits until script gives back something truthy, ten seconds at most.
     pub async fn wait_for(&self, script: &str, what: &str) -> Result<(), String> {
-        for _ in 0..200 {
+        self.wait_longer(script, what, 200).await
+    }
+
+    /// Waits until script gives back something truthy, for this many 50 ms tries.
+    pub async fn wait_longer(&self, script: &str, what: &str, tries: usize) -> Result<(), String> {
+        for _ in 0..tries {
             if self.eval(script).await?.as_bool() == Some(true) {
                 return Ok(());
             }

@@ -2,8 +2,11 @@
 //! emphasis, built as DOM elements, never as HTML text, so a transcript can't put markup or script on the page.
 //! Raw HTML in the source is shown as the text it is.
 
+use client_core::copy::say;
 use leptos::prelude::*;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+
+use crate::widgets::IconButton;
 
 enum Node {
     Text(String),
@@ -176,11 +179,29 @@ fn draw_one(node: Node, top: usize) -> AnyView {
     }
 }
 
-/// A block of code (widgets.CodeBlock): monospace, scrolling sideways, its language named for screen readers.
+/// A block of code (widgets.CodeBlock): monospace, scrolling sideways, its language and a copy button in its
+/// corner.
 pub fn code_block(language: &str, code: String) -> impl IntoView {
-    let label = (!language.is_empty()).then(|| language.to_owned());
+    let language = (!language.is_empty()).then(|| language.to_owned());
+    let label = language.clone();
+    let text = code.clone();
+    let copy = move || {
+        if let Some(window) = web_sys::window() {
+            let written = window.navigator().clipboard().write_text(&text);
+            // (refused when the page isn't focused: nothing to say, as on the desktop)
+            leptos::task::spawn_local(async move {
+                let _ = wasm_bindgen_futures::JsFuture::from(written).await;
+            });
+        }
+    };
     view! {
-        <pre class="code-block" aria-label=label tabindex="0"><code>{code}</code></pre>
+        <div class="code-wrap">
+            <pre class="code-block" aria-label=label tabindex="0"><code>{code}</code></pre>
+            <div class="code-tools">
+                {language.map(|language| view! { <span class="code-language" aria-hidden="true">{language}</span> })}
+                <IconButton icon="edit-copy-symbolic" tip=say("common.copy", &[]) on_click=copy/>
+            </div>
+        </div>
     }
 }
 

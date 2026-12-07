@@ -163,7 +163,13 @@ async fn axe_source(cache: &Path) -> Result<String, String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().map(String::as_str) == Some("fixtures") {
+        // The fixture chats alone, for desktop_shots.py to open in the Python desktop.
+        let dir = args.nth(1).map(PathBuf::from).unwrap_or_else(|| "web-fixtures".into());
+        let made = rig::write_chats(&dir.join("claude-config"), &dir.join("home"), &dir.join("kept"), 1500);
+        return if made.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
     let mut out = PathBuf::from("web-shots");
     let mut long_turns = 1500;
     while let Some(arg) = args.next() {
@@ -315,6 +321,28 @@ async fn main() -> ExitCode {
                     .await
                     .unwrap_or_default();
                 report.push(json!({"walk": walk.name, "long_chat_messages": expected, "drawn_ms": took.as_millis(), "scroll_frame_ms": frames}));
+                // Streaming in: a turn of the host's claude streaming STEPS (a message and a Bash call each) into
+                // the open long chat, sent from the composer; how long until the last is drawn, and the frames meanwhile.
+                let count = "document.querySelectorAll('.chat-column .message').length";
+                let before = chrome.eval(count).await.unwrap_or_default().as_u64().unwrap_or(0);
+                let _ = chrome.eval("(() => { window.__frames = []; let last = performance.now();
+                    const tick = now => { window.__frames.push(now - last); last = now; if (window.__frames.length < 100000) requestAnimationFrame(tick); };
+                    requestAnimationFrame(tick); return true; })()").await;
+                let streamed = std::time::Instant::now();
+                let _ = chrome.eval("(() => { const t = document.querySelector('.composer textarea'); t.value = 'STEPS';
+                    t.dispatchEvent(new Event('input', {bubbles: true})); document.querySelector('.composer .send').click(); return true; })()").await;
+                let caught_up = chrome
+                    .wait_longer(&format!("{count} >= {}", before + 2 * rig::STEPS as u64), "the streamed steps", 1600)
+                    .await;
+                let took = streamed.elapsed();
+                let stream_frames = chrome
+                    .eval("(() => { const t = window.__frames.slice(1).sort((a, b) => a - b); window.__frames = [1e9];
+                        return {frames: t.length, median: t[t.length >> 1], p95: t[Math.floor(t.length * 0.95)], worst: t[t.length - 1]}; })()")
+                    .await
+                    .unwrap_or_default();
+                if walk.step("streaming", caught_up).await {
+                    report.push(json!({"walk": walk.name, "streamed_steps": rig::STEPS, "all_drawn_ms": took.as_millis(), "frame_ms_while_streaming": stream_frames}));
+                }
                 walk.shot("long-chat").await;
                 walk.problems("long chat");
             }

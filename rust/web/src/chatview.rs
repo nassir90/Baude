@@ -219,8 +219,8 @@ fn Composer() -> impl IntoView {
                 on:input=move |e| text.set(event_target_value(&e))
                 on:keydown=on_key
             ></textarea>
-            <button type="submit" class="suggested-action circular send" title=send_tip.clone() aria-label=send_tip>
-                <crate::widgets::Icon name="go-up-symbolic"/>
+            <button type="submit" class="send" title=send_tip.clone() aria-label=send_tip>
+                <crate::widgets::Icon name="baude-return-symbolic"/>
             </button>
         </form>
     }

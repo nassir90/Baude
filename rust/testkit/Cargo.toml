@@ -14,3 +14,7 @@ path = "src/bin/fake-claude.rs"
 serde_json.workspace = true
 jiff.workspace = true
 uuid = { version = "1", features = ["v4"] }
+
+[[bin]]
+name = "seed-scenes"
+path = "src/bin/seed-scenes.rs"

@@ -11,6 +11,7 @@ pub(crate) mod host;
 pub(crate) mod mcp;
 pub(crate) mod mesh;
 pub(crate) mod multiplex;
+pub(crate) mod notebooks;
 
 /// Each server's tools/list, as Python's servers list them (tools/*.json, written by tools/generate.py).
 pub(crate) mod lists {
@@ -18,6 +19,7 @@ pub(crate) mod lists {
     pub(crate) const MESH: &str = include_str!("../../tools/mesh.json");
     pub(crate) const EMISSION: &str = include_str!("../../tools/emission.json");
     pub(crate) const MULTIPLEX: &str = include_str!("../../tools/multiplex.json");
+    pub(crate) const NOTEBOOKS: &str = include_str!("../../tools/notebooks.json");
 }
 
 use std::path::PathBuf;
@@ -77,6 +79,23 @@ pub fn run(args: &[String]) -> Option<i32> {
             return Some(2);
         };
         host::serve(&cwd, only);
+        return Some(0);
+    }
+    if args.first().is_some_and(|a| a == "mcp") {
+        // (baude-mcp: the mesh's tools and Record's notebooks for any agent, outside the apps)
+        let (mut socket, mut by) = (None, None);
+        let mut rest = args[1..].iter();
+        while let Some(arg) = rest.next() {
+            match arg.as_str() {
+                "--socket" => socket = rest.next().map(PathBuf::from),
+                "--name" => by = rest.next().cloned(),
+                _ => {
+                    eprintln!("baude-mcp: unrecognized argument: {arg}");
+                    return Some(2);
+                }
+            }
+        }
+        mesh::serve_outside(socket, by.unwrap_or_else(|| "baude-mcp".into()));
         return Some(0);
     }
     let name = match args.first().map(String::as_str)? {

@@ -960,6 +960,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "baude-testkit"
+version = "0.1.0"
+dependencies = [
+ "jiff 0.2.46",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "baude-theme"
 version = "0.1.0"
 dependencies = [

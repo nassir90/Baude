@@ -20,7 +20,7 @@
     "sidepanel.py:SidePanel.bot_changed",
     "taskspage.py:TasksPage.bind",
     "baudelib/taskvars.py",
-    "baudelib/script/_baudetask_vars.py"
+    "sdk/python/_baudetask_vars.py"
   ],
   "copy": [
     "tasks",

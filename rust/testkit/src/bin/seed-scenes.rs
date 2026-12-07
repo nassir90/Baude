@@ -1,0 +1,205 @@
+//! Seeds a sandboxed host process with the scenes' chats (frontend-gtk/scenes/scenes.sh runs it in its throwaway
+//! HOME): each chat in fixture.json started through the host as a window would, its prompts sent one turn at a time
+//! to the fake claude (its answers fixture.json's), a Bash call allowed where a chat says so. Prints {key: chat id}.
+//!
+//!     seed-scenes SOCKET FIXTURE            # the chats seeded: {key: id}
+//!     seed-scenes --answers FIXTURE         # fixture.json's answers, as FAKE_ANSWERS takes them
+//!     seed-scenes --account SOCKET          # a fixture subscription (a token account) beside the CLI default
+
+use std::{
+    collections::BTreeMap,
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+
+struct Host {
+    read: BufReader<UnixStream>,
+    write: UnixStream,
+    req: u64,
+    chats: BTreeMap<String, Value>,
+}
+
+impl Host {
+    fn open(socket: &str) -> Self {
+        let stream = UnixStream::connect(socket)
+            .unwrap_or_else(|e| die(&format!("can't reach the host at {socket}: {e}")));
+        stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+        let mut host = Host {
+            read: BufReader::new(stream.try_clone().unwrap()),
+            write: stream,
+            req: 0,
+            chats: BTreeMap::new(),
+        };
+        host.send(json!({"op": "hello", "client": "seed-scenes", "req": 0}));
+        host.send(json!({"op": "subscribe", "req": 1}));
+        host.req = 10;
+        host
+    }
+
+    fn send(&mut self, msg: Value) {
+        writeln!(self.write, "{msg}")
+            .and_then(|()| self.write.flush())
+            .unwrap_or_else(|e| die(&format!("the host went: {e}")));
+    }
+
+    /// Messages read till until says one's it, the chat listings kept as they come.
+    fn pump(
+        &mut self,
+        timeout: Duration,
+        mut until: impl FnMut(&Value, &BTreeMap<String, Value>) -> bool,
+    ) -> Value {
+        let end = Instant::now() + timeout;
+        let mut line = String::new();
+        while Instant::now() < end {
+            line.clear();
+            match self.read.read_line(&mut line) {
+                Ok(0) => die("the host closed the connection"),
+                Ok(_) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue;
+                }
+                Err(e) => die(&format!("reading from the host: {e}")),
+            }
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if msg["op"] == "sessions"
+                && let Some(list) = msg["sessions"].as_array()
+            {
+                for s in list {
+                    if let Some(id) = s["id"].as_str() {
+                        self.chats.insert(id.to_owned(), s.clone());
+                    }
+                }
+            }
+            if until(&msg, &self.chats) {
+                return msg;
+            }
+        }
+        die("timed out waiting on the host")
+    }
+
+    fn request(&mut self, mut msg: Value) -> Value {
+        self.req += 1;
+        let req = self.req;
+        msg["req"] = json!(req);
+        let op = msg["op"].clone();
+        self.send(msg);
+        let reply = self.pump(Duration::from_secs(60), |m, _| m["req"] == req);
+        if reply["op"] == "error" || reply["op"] == "refused" {
+            die(&format!("{op}: {reply}"));
+        }
+        reply
+    }
+}
+
+fn die(text: &str) -> ! {
+    eprintln!("seed-scenes: {text}");
+    std::process::exit(1)
+}
+
+fn fixture(path: &str) -> Value {
+    let text = std::fs::read(path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
+    serde_json::from_slice(&text).unwrap_or_else(|e| die(&format!("{path}: {e}")))
+}
+
+fn seed(socket: &str, fixture_path: &str) {
+    let fixture = fixture(fixture_path);
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| die("no HOME"));
+    let mut host = Host::open(socket);
+    let mut ids = serde_json::Map::new();
+    for chat in fixture["chats"].as_array().cloned().unwrap_or_default() {
+        let folder_key = chat["folder"].as_str().unwrap_or_default();
+        let folder = home.join(fixture["folders"][folder_key].as_str().unwrap_or_default());
+        std::fs::create_dir_all(&folder).ok();
+        let prompts: Vec<String> = chat["prompts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.as_str().map(str::to_owned))
+            .collect();
+        let mut start = json!({"op": "start", "cwd": folder.display().to_string(), "title": chat["title"],
+                               "prompt": prompts.first().cloned().unwrap_or_default(), "attach": true,
+                               "answers": true, "mode": "default"});
+        if let Some(bot) = chat["bot"].as_str() {
+            start["bot"] = json!({"name": bot});
+        }
+        let started = host.request(start);
+        let sid = started["session"]["id"]
+            .as_str()
+            .unwrap_or_else(|| die("a start answered with no chat"))
+            .to_owned();
+        ids.insert(
+            chat["key"].as_str().unwrap_or_default().to_owned(),
+            json!(sid),
+        );
+        for (n, prompt) in prompts.iter().enumerate() {
+            if n > 0 {
+                host.request(json!({"op": "input", "session": sid,
+                    "msg": {"type": "user", "message": {"role": "user", "content": prompt}}}));
+            }
+            if chat["allow"] == true {
+                let s = sid.clone();
+                let asked = host.pump(Duration::from_secs(60), |m, _| {
+                    m["op"] == "claude"
+                        && m["session"] == s.as_str()
+                        && m["msg"]["type"] == "control_request"
+                });
+                let request = &asked["msg"];
+                host.request(json!({"op": "input", "session": sid, "msg": {"type": "control_response", "response": {
+                    "subtype": "success", "request_id": request["request_id"],
+                    "response": {"behavior": "allow", "updatedInput": request["request"]["input"]}}}}));
+            }
+            let (s, want) = (sid.clone(), n as u64 + 1);
+            host.pump(Duration::from_secs(90), |_, chats| {
+                chats.get(&s).is_some_and(|c| {
+                    matches!(c["state"].as_str(), Some("idle" | "stopped"))
+                        && c["prompts"].as_u64().unwrap_or(0) >= want
+                })
+            });
+        }
+        // (each a little later than the last: the sidebar's order is when each was last used)
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    println!("{}", Value::Object(ids));
+}
+
+fn account(socket: &str) {
+    let mut host = Host::open(socket);
+    host.req = 1;
+    host.send(
+        json!({"op": "accounts", "what": "add", "provider": "claude", "name": "Work",
+                     "token": "sk-ant-oat01-fixture-token", "req": 2}),
+    );
+    let got = host.pump(Duration::from_secs(30), |m, _| m["req"] == 2);
+    println!(
+        "fixture account: {}",
+        got["error"].as_str().unwrap_or("added")
+    );
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["--answers", path] => println!("{}", fixture(path)["answers"]),
+        ["--account", socket] => account(socket),
+        [socket, path] => seed(socket, path),
+        _ => die("usage: seed-scenes SOCKET FIXTURE | --answers FIXTURE | --account SOCKET"),
+    }
+}

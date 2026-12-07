@@ -1,5 +1,5 @@
-//! The rig a walk runs against: a throwaway home with fixture chats, the real Python host process on it (with
-//! tests/fake_claude.py for claude), a Baude server in this process serving Baude for the Web, and the host
+//! The rig a walk runs against: a throwaway home with fixture chats, the Rust daemon as its host (with
+//! rust/testkit's fake-claude for claude), a Baude server in this process serving Baude for the Web, and the host
 //! paired with an account and dialled in, as a real host is. Nothing outside the temp folders is touched.
 
 use std::{
@@ -208,7 +208,12 @@ impl Rig {
             ("BAUDE_GH".into(), String::new()),
             (
                 "BAUDE_CLAUDE".into(),
-                repo.join("tests/fake_claude.py").display().to_string(),
+                // (rust/testkit's: BAUDE_FAKE_CLAUDE, else beside the daemon this rig runs)
+                std::env::var("BAUDE_FAKE_CLAUDE").unwrap_or_else(|_| {
+                    repo.join("rust/target/debug/fake-claude")
+                        .display()
+                        .to_string()
+                }),
             ),
             ("FAKE_CLAUDE_SESSION_IDS".into(), "1".into()),
             ("FAKE_CLAUDE_TRANSCRIPTS".into(), "1".into()),
@@ -230,10 +235,13 @@ impl Rig {
                     .into_owned(),
             ),
         ];
-        let python = std::env::var("BAUDE_PYTHON").unwrap_or_else(|_| "python3".into());
-        let headless = repo.join("baude_headless.py");
-        let host = Command::new(&python)
-            .arg(&headless)
+        // (the Rust daemon: BAUDE_DAEMON_BIN, else the one built beside this rig)
+        let daemon = std::env::var("BAUDE_DAEMON_BIN").unwrap_or_else(|_| {
+            repo.join("rust/target/debug/baude-daemon")
+                .display()
+                .to_string()
+        });
+        let host = Command::new(&daemon)
             .arg("serve")
             .env_clear()
             .envs(env.iter().cloned())
@@ -263,7 +271,7 @@ impl Rig {
         for (key, value) in &env {
             script.push_str(&format!(" {key}='{}'", value.replace('\'', "'\\''")));
         }
-        script.push_str(&format!(" '{python}' '{}' \"$@\"\n", headless.display()));
+        script.push_str(&format!(" '{daemon}' \"$@\"\n"));
         std::fs::write(&command, script).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {

@@ -82,16 +82,25 @@ const APPS: [App; 4] = [
     },
 ];
 
-/// The commands bins writes: name → (module, started by importing it).
-const BINS: [(&str, &str, bool); 7] = [
-    ("baude", "baude", true),
-    ("record", "record", false),
-    ("emission", "emission", false),
-    ("multiplex", "multiplex", false),
-    ("baude-headless", "baude_headless", false),
-    ("baude-oneshot", "baude_oneshot", false),
-    ("baude-mcp", "baude_mcp", false),
+/// What each command in ~/.local/bin runs: the app itself (this binary), a companion app's binary beside it, or a
+/// subcommand of the daemon. baude-headless is `baude-daemon install`'s own.
+enum Runs {
+    This,
+    Beside(&'static str),
+    Daemon(&'static str),
+}
+
+const BINS: [(&str, Runs); 6] = [
+    ("baude", Runs::This),
+    ("record", Runs::Beside("record")),
+    ("emission", Runs::Beside("emission")),
+    ("multiplex", Runs::Beside("multiplex")),
+    ("baude-oneshot", Runs::Daemon("oneshot")),
+    ("baude-mcp", Runs::Daemon("mcp")),
 ];
+
+/// The first line of a command Baude wrote (Python's wrote "#!/bin/sh\nroot=" ones: also Baude's, rewritten).
+const MARK: &str = "#!/bin/sh\n# baude:";
 
 const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
@@ -287,10 +296,6 @@ fn bins_folder() -> PathBuf {
         .unwrap_or_else(|| home().join(".local/bin"))
 }
 
-fn python() -> String {
-    which("python3").map_or_else(|| "python3".to_owned(), |p| p.display().to_string())
-}
-
 fn which(name: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
@@ -299,37 +304,45 @@ fn which(name: &str) -> Option<PathBuf> {
     })
 }
 
-/// The commands written for the checkout (bins.install): a file there Baude didn't write is left, and a git worktree
-/// writes none unless BAUDE_BINS names another folder.
+/// The commands written (bins.install), each running a Rust binary: a file there Baude didn't write is left, a
+/// companion app or the daemon that isn't there isn't written, and a git worktree writes none unless BAUDE_BINS
+/// names another folder.
 fn install_bins() -> io::Result<Vec<PathBuf>> {
     let root = prefs::checkout();
     let root = root.canonicalize().unwrap_or(root);
     if root.join(".git").is_file() && std::env::var_os("BAUDE_BINS").is_none() {
         return Ok(vec![]);
     }
+    let me = std::env::current_exe()?;
+    let here = me.parent().map(Path::to_path_buf).unwrap_or_default();
+    let exe = |name: &str| Some(here.join(name)).filter(|p| p.is_file());
+    let daemon = exe("baude-daemon").or_else(|| which("baude-daemon"));
     let folder = bins_folder();
     fs::create_dir_all(&folder)?;
-    let python = shell_quote(&python());
     let mut written = vec![];
-    for (name, module, boot) in BINS {
+    for (name, runs) in BINS {
         let path = folder.join(name);
         if let Ok(text) = fs::read_to_string(&path)
+            && !text.starts_with(MARK)
             && !text.starts_with("#!/bin/sh\nroot=")
         {
             continue;
         }
-        let run = if boot {
-            let code = format!(
-                "import sys; sys.dont_write_bytecode = False; sys.path.insert(0, sys.argv.pop(1)); import {module}; sys.exit({module}.main())"
-            );
-            format!("exec {python} -c {} \"$root\" \"$@\"", shell_quote(&code))
-        } else {
-            format!("exec {python} \"$root/{module}.py\" \"$@\"")
+        let run = match runs {
+            Runs::This => format!("exec {} \"$@\"", shell_quote(&me.display().to_string())),
+            Runs::Beside(bin) => match exe(bin) {
+                Some(p) => format!("exec {} \"$@\"", shell_quote(&p.display().to_string())),
+                None => continue,
+            },
+            Runs::Daemon(sub) => match &daemon {
+                Some(d) => format!(
+                    "exec {} {sub} \"$@\"",
+                    shell_quote(&d.display().to_string())
+                ),
+                None => continue,
+            },
         };
-        let text = format!(
-            "#!/bin/sh\nroot={}\n{run}\n",
-            shell_quote(&root.display().to_string())
-        );
+        let text = format!("{MARK} {name}\n{run}\n");
         write_mode(&path, text.as_bytes(), 0o755)?;
         written.push(path);
     }

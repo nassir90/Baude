@@ -90,7 +90,7 @@ use crate::{models, wording::say};
 
 pub(crate) const OLLAMA_PORT: u16 = 11434;
 const MAX_AGE: Duration = Duration::from_secs(15);
-const TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(2);
 const WAIT: Duration = Duration::from_secs(4);
 pub(crate) const DEFAULT_WINDOW: i64 = 32768;
 const OLLAMA_WINDOW: i64 = 4096;
@@ -345,7 +345,7 @@ pub(crate) fn ollama_show(url: &str, name: &str, digest: Option<&str>, timeout: 
     shown
 }
 
-fn ollama_loaded(url: &str, timeout: Duration) -> Map<String, Value> {
+pub(crate) fn ollama_loaded(url: &str, timeout: Duration) -> Map<String, Value> {
     let Ok(ps) = fetch(&format!("{url}/api/ps"), None, timeout, None, None) else {
         return Map::new();
     };
@@ -391,7 +391,12 @@ fn ollama_window(shown: &Value, loaded: &Value) -> i64 {
         .map_or(window, |t| window.min(t))
 }
 
-fn ollama_entry(name: &str, shown: &Value, loaded: &Value, size: &Value) -> Option<Value> {
+pub(crate) fn ollama_entry(
+    name: &str,
+    shown: &Value,
+    loaded: &Value,
+    size: &Value,
+) -> Option<Value> {
     let caps: Vec<&str> = shown["capabilities"]
         .as_array()
         .filter(|c| !c.is_empty())
@@ -484,7 +489,7 @@ fn endpoint_window(listed: &Value, ep: &Value, props: &Value) -> i64 {
         .unwrap_or(DEFAULT_WINDOW)
 }
 
-fn endpoint(ep: &Value, timeout: Duration) -> Value {
+pub(crate) fn endpoint(ep: &Value, timeout: Duration) -> Value {
     let pid = format!("openai/{}", ep["id"].as_str().unwrap_or(""));
     let url = ep["url"].as_str().unwrap_or("");
     let mut out = json!({"id": pid, "name": ep["name"], "url": url, "models": [], "error": null});
@@ -826,4 +831,308 @@ pub(crate) fn read_chunk(reader: &mut impl Read, size: usize) -> std::io::Result
     let n = reader.read(&mut buf)?;
     buf.truncate(n);
     Ok(buf)
+}
+
+// ---- a served model, as pi-claude runs it
+
+/// What serves a model pi-claude runs that isn't MLX's: Ollama, or an OpenAI-compatible endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Served {
+    Ollama,
+    OpenAi,
+}
+
+/// How pi-claude runs a model of Ollama's or an endpoint's (resolve): the id its server knows it by (repo), what it
+/// can do, its server (url; base_url, its /v1) and key; error where its server isn't there, or hasn't it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Resolved {
+    pub value: String,
+    pub repo: String,
+    pub display_name: String,
+    pub input: Vec<String>,
+    pub thinking: bool,
+    pub tools: bool,
+    pub window: i64,
+    pub provider: String,
+    pub kind: Served,
+    pub url: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub error: Option<String>,
+}
+
+/// Another member's provider that serves HTTP, as an endpoint here (its host process's proxy), as the host process
+/// tells what runs here of them in mesh-endpoints.json.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct MeshEndpoint {
+    pub id: String,
+    pub name: Option<String>,
+    pub provider_name: Option<String>,
+    pub host_name: Option<String>,
+    pub url: String,
+    pub key: Option<String>,
+    pub models: Vec<MeshModel>,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct MeshModel {
+    pub id: Option<String>,
+    pub value: Option<String>,
+    pub window: Option<i64>,
+    pub tools: Option<bool>,
+    pub input: Option<Vec<String>>,
+    pub thinking: Option<Value>,
+}
+
+/// Another member's provider that serves no API (Apple's), its models run there as agents.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct MeshAgents {
+    pub provider: Option<String>,
+    pub provider_name: Option<String>,
+    pub host: String,
+    pub host_name: Option<String>,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct MeshKept {
+    pid: Option<i32>,
+    endpoints: Vec<Value>,
+    agents: Vec<Value>,
+}
+
+/// mesh-endpoints.json in this machine's runtime folder, while the host process that keeps it is alive.
+fn mesh_kept() -> MeshKept {
+    let path = std::env::var_os("BAUDE_SOCKET")
+        .map(std::path::PathBuf::from)
+        .and_then(|s| s.parent().map(Path::to_owned))
+        .unwrap_or_else(crate::state::runtime_dir)
+        .join("mesh-endpoints.json");
+    let kept: MeshKept = std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    if kept.pid.is_some_and(crate::mlxserver::pid_alive) {
+        kept
+    } else {
+        MeshKept::default()
+    }
+}
+
+/// The mesh's endpoints here (Python's mesh_endpoints): those with an id and an http(s) url.
+pub(crate) fn mesh_endpoints() -> Vec<MeshEndpoint> {
+    let id_re = re(r"^[a-z0-9][a-z0-9_-]{0,30}$");
+    mesh_kept()
+        .endpoints
+        .into_iter()
+        .filter_map(|e| serde_json::from_value::<MeshEndpoint>(e).ok())
+        .filter(|e| {
+            id_re.is_match(&e.id) && (e.url.starts_with("http://") || e.url.starts_with("https://"))
+        })
+        .map(|mut e| {
+            if e.provider_name.as_deref().is_none_or(str::is_empty)
+                || e.host_name.as_deref().is_none_or(str::is_empty)
+            {
+                // (a host process that names them only as "Ollama on studio")
+                let said = e.name.clone().unwrap_or_else(|| e.id.clone());
+                let (p, h) = said.rsplit_once(" on ").unwrap_or(("", &said));
+                e.provider_name = Some(p.to_owned());
+                e.host_name = Some(h.to_owned());
+            }
+            e.url = e.url.trim_end_matches('/').to_owned();
+            e.models.retain(|m| m.id.is_some());
+            e
+        })
+        .collect()
+}
+
+fn mesh_agents() -> Vec<MeshAgents> {
+    mesh_kept()
+        .agents
+        .into_iter()
+        .filter_map(|a| serde_json::from_value(a).ok())
+        .collect()
+}
+
+fn provider_names(inner: &str) -> &str {
+    match inner {
+        "apple" => "Apple",
+        "mlx" => "MLX",
+        "ollama" => "Ollama",
+        other => other,
+    }
+}
+
+/// (its host's name, None for this machine; its own name) of a provider: ("studio", "Ollama") for another host's in
+/// the mesh, (None, "MLX") for this machine's.
+pub(crate) fn where_is(pid: &str) -> (Option<String>, String) {
+    if let Some(rest) = pid.strip_prefix(models::AGENT) {
+        let (member, inner) = rest.split_once('/').unwrap_or((rest, ""));
+        let host = mesh_agents()
+            .into_iter()
+            .find(|a| a.provider.as_deref() == Some(pid))
+            .map(|a| a.host_name.unwrap_or(a.host))
+            .unwrap_or_else(|| member.chars().take(8).collect());
+        return (Some(host), provider_names(inner).to_owned());
+    }
+    if let Some(eid) = pid.strip_prefix("openai/") {
+        if let Some(ep) = mesh_endpoints().into_iter().find(|e| e.id == eid) {
+            let host = ep.host_name.unwrap_or_default();
+            let name = ep
+                .provider_name
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| host.clone());
+            return (Some(host), name);
+        }
+        if let Some(c) = re(r"^mesh-([a-z0-9]+)-(.+)$").captures(eid) {
+            return (Some(c[1].to_owned()), c[2].to_owned());
+        }
+        let name = endpoints(&settings())
+            .into_iter()
+            .find(|e| e["id"] == eid)
+            .map_or_else(|| eid.to_owned(), |e| crate::text::str_of(&e["name"]));
+        return (None, name);
+    }
+    (None, provider_names(pid).to_owned())
+}
+
+/// How pi-claude runs a model of Ollama's (ollama/<name>) or an endpoint's (openai/<endpoint>/<id>), its server
+/// asked now; None for any other model.
+pub(crate) fn resolve(value: &str, timeout: Duration) -> Option<Resolved> {
+    if let Some(name) = value.strip_prefix("ollama/") {
+        let url = ollama_url(&settings());
+        let mut out = Resolved {
+            value: value.to_owned(),
+            repo: name.to_owned(),
+            display_name: name.to_owned(),
+            input: vec!["text".into()],
+            thinking: false,
+            tools: true,
+            window: OLLAMA_WINDOW,
+            provider: "ollama".into(),
+            kind: Served::Ollama,
+            base_url: format!("{url}/v1"),
+            url: url.clone(),
+            api_key: "ollama".into(),
+            error: None,
+        };
+        let shown = match fetch(
+            &format!("{url}/api/show"),
+            Some(&json!({"model": name})),
+            timeout,
+            None,
+            None,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                let lacks = matches!(&e, Fetch::Os(t) if t.contains("not found"));
+                out.error = Some(if lacks {
+                    say("model_providers.ollama_lacks", &[("name", json!(name))])
+                } else {
+                    say(
+                        "model_providers.ollama_unreachable",
+                        &[("why", json!(unreachable(&url, &e)))],
+                    )
+                });
+                return Some(out);
+            }
+        };
+        let shown = if shown.is_object() { shown } else { json!({}) };
+        let loaded = ollama_loaded(&url, timeout);
+        let Some(entry) = ollama_entry(
+            name,
+            &shown,
+            loaded.get(name).unwrap_or(&Value::Null),
+            &Value::Null,
+        ) else {
+            out.error = Some(say("model_providers.only_embeds", &[("name", json!(name))]));
+            return Some(out);
+        };
+        out.input = strings(&entry["input"]);
+        out.tools = entry["tools"].as_bool().unwrap_or(true);
+        out.window = entry["window"].as_i64().unwrap_or(OLLAMA_WINDOW);
+        out.thinking = models::truthy(&entry["thinking"]);
+        return Some(out);
+    }
+    let rest = value.strip_prefix("openai/")?;
+    let (eid, mid) = rest.split_once('/')?;
+    let pid = format!("openai/{eid}");
+    let mut out = Resolved {
+        value: value.to_owned(),
+        repo: mid.to_owned(),
+        display_name: mid.to_owned(),
+        input: vec!["text".into()],
+        thinking: false,
+        tools: true,
+        window: DEFAULT_WINDOW,
+        provider: pid,
+        kind: Served::OpenAi,
+        url: String::new(),
+        base_url: String::new(),
+        api_key: "none".into(),
+        error: None,
+    };
+    let local = endpoints(&settings()).into_iter().find(|e| e["id"] == eid);
+    let mesh = || mesh_endpoints().into_iter().find(|e| e.id == eid);
+    if let Some(ep) = local {
+        let there = endpoint(&ep, timeout);
+        let listed = there["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| m["resolvedModel"] == mid)
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let input = strings(&listed["input"]);
+        if !input.is_empty() {
+            out.input = input;
+        }
+        out.thinking = listed["thinking"] == json!(true);
+        out.tools = listed["tools"].as_bool().unwrap_or(true);
+        out.window = int(&listed["window"])
+            .filter(|w| *w != 0)
+            .or_else(|| int(&ep["window"]).filter(|w| *w != 0))
+            .unwrap_or(DEFAULT_WINDOW);
+        out.url = crate::text::str_of(&ep["url"]);
+        out.base_url = out.url.clone();
+        out.api_key = key_of(&ep).unwrap_or_else(|| "none".into());
+        out.error = there["error"]
+            .as_str()
+            .filter(|e| !e.is_empty())
+            .map(|e| format!("{} {e}", crate::text::str_of(&ep["name"])));
+    } else if let Some(ep) = mesh() {
+        // (another host's, in the mesh: what it said of the model, its server asked there)
+        let listed = ep.models.iter().find(|m| m.id.as_deref() == Some(mid));
+        if let Some(m) = listed {
+            if let Some(i) = m.input.clone().filter(|i| !i.is_empty()) {
+                out.input = i;
+            }
+            out.thinking = m.thinking == Some(json!(true));
+            out.tools = m.tools.unwrap_or(true);
+            out.window = m.window.filter(|w| *w != 0).unwrap_or(DEFAULT_WINDOW);
+        }
+        out.url = ep.url.clone();
+        out.base_url = ep.url.clone();
+        out.api_key = ep
+            .key
+            .filter(|k| !k.is_empty())
+            .unwrap_or_else(|| "none".into());
+    } else {
+        out.error = Some(say(
+            "model_providers.no_endpoint",
+            &[("endpoint", json!(eid))],
+        ));
+    }
+    Some(out)
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_owned))
+        .collect()
 }

@@ -1096,3 +1096,16 @@ pub(crate) fn read_subagents(path: Option<&Path>, have: &Value, limit: &Value) -
     }
     json!({"files": files, "more": more})
 }
+
+/// This program's binary to start again (an MCP relay, pi-claude): the one an update put in place, else this
+/// process's own (on Linux, a replaced one reads "… (deleted)": the path it was at is the new one).
+pub(crate) fn own_exe() -> PathBuf {
+    if let Some(exe) = crate::selfupdate::restart_exe() {
+        return exe;
+    }
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("baude-daemon"));
+    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(was) => PathBuf::from(was),
+        None => exe,
+    }
+}

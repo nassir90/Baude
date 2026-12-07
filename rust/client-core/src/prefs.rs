@@ -246,15 +246,16 @@ pub fn updates_allowed() -> bool {
     std::env::var("BAUDE_UPDATE").map_or(true, |v| v != "0")
 }
 
-/// The Baude checkout this app runs from: BAUDE_ROOT, else the first folder above the binary with schema/ and .git,
-/// else the one it was built in.
+/// The Baude checkout this app runs from: BAUDE_ROOT, else the first folder above the binary with schema/ and
+/// rust/Cargo.toml, else the one it was built in.
 pub fn checkout() -> PathBuf {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
         if let Some(root) = std::env::var_os("BAUDE_ROOT") {
             return root.into();
         }
-        let is_checkout = |dir: &Path| dir.join("schema").is_dir() && dir.join("baude.py").exists();
+        let is_checkout =
+            |dir: &Path| dir.join("schema").is_dir() && dir.join("rust/Cargo.toml").is_file();
         if let Ok(exe) = std::env::current_exe()
             && let Some(dir) = exe.ancestors().find(|dir| is_checkout(dir))
         {

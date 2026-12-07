@@ -94,6 +94,7 @@
     "bot_tasks",
     "inbox_chat_asks",
     "interrupt_and_held",
+    "mesh_mixed",
     "question_ask",
     "resume_after_restart"
    ],
@@ -173,6 +174,7 @@
     "interrupt_and_held",
     "join_as_host",
     "login_flow",
+    "mesh_mixed",
     "mesh_two_hosts",
     "notes_shared",
     "question_ask",
@@ -195,6 +197,7 @@
     "inbox_chat_asks",
     "interrupt_and_held",
     "join_as_host",
+    "mesh_mixed",
     "mesh_two_hosts",
     "question_ask",
     "resume_after_restart"
@@ -386,6 +389,137 @@
    ]
   },
   {
+   "path": "$STATE/bots/Mesh Bot/.git",
+   "format": "git repository",
+   "by": [
+    "mesh_mixed"
+   ],
+   "named_at": [
+    "baudelib/bins.py:81",
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverrun.py:2050",
+    "baudelib/serverrun.py:2054",
+    "baudelib/serverstate.py:658"
+   ]
+  },
+  {
+   "path": "$STATE/bots/Mesh Bot/docs.seen.json",
+   "format": "json",
+   "by": [
+    "mesh_mixed"
+   ],
+   "keys": [],
+   "named_at": [
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverrun.py:2033",
+    "baudelib/serverrun.py:2081",
+    "baudelib/serverrun.py:40",
+    "baudelib/serversessions.py:1771"
+   ]
+  },
+  {
+   "path": "$STATE/bots/Mesh Bot/docs/Home.md",
+   "format": "empty",
+   "by": [
+    "mesh_mixed"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverrun.py:2033",
+    "baudelib/serverrun.py:2081",
+    "baudelib/serverrun.py:40",
+    "baudelib/serversessions.py:1771"
+   ]
+  },
+  {
+   "path": "$STATE/bots/Mesh Bot/memory.seen.md",
+   "format": "empty",
+   "by": [
+    "mesh_mixed"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:1690",
+    "baudelib/serverrun.py:1691",
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverrun.py:2017",
+    "baudelib/serverstate.py:658"
+   ]
+  },
+  {
+   "path": "$STATE/bots/Mesh Bot/tasks/runs/<id>.json",
+   "format": "json",
+   "by": [
+    "mesh_mixed"
+   ],
+   "keys": [
+    "asks",
+    "command",
+    "ended",
+    "exit",
+    "id",
+    "inputs",
+    "kind",
+    "name",
+    "offset",
+    "payload",
+    "pgid",
+    "pid",
+    "seconds",
+    "started",
+    "status",
+    "task",
+    "trigger",
+    "version"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverstate.py:658",
+    "baudelib/tasks.py:469",
+    "baudelib/tasks.py:510",
+    "baudelib/tasks.py:524"
+   ]
+  },
+  {
+   "path": "$STATE/bots/Mesh Bot/tasks/runs/<id>.log",
+   "format": "jsonl",
+   "by": [
+    "mesh_mixed"
+   ],
+   "keys": [
+    "at",
+    "kind",
+    "text"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverstate.py:658",
+    "baudelib/tasks.py:469",
+    "baudelib/tasks.py:510",
+    "baudelib/tasks.py:524"
+   ]
+  },
+  {
+   "path": "$STATE/bots/Mesh Bot/tasks/scripts/<version>.py",
+   "format": "python script",
+   "by": [
+    "mesh_mixed"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverstate.py:658",
+    "baudelib/tasks.py:440",
+    "baudelib/tasks.py:486",
+    "baudelib/tasks.py:582"
+   ]
+  },
+  {
    "path": "$STATE/heartbeat.json",
    "format": "json",
    "by": [
@@ -401,6 +535,7 @@
     "interrupt_and_held",
     "join_as_host",
     "login_flow",
+    "mesh_mixed",
     "mesh_two_hosts",
     "notes_shared",
     "question_ask",
@@ -433,6 +568,7 @@
     "interrupt_and_held",
     "join_as_host",
     "login_flow",
+    "mesh_mixed",
     "mesh_two_hosts",
     "notes_shared",
     "question_ask",
@@ -469,6 +605,7 @@
    "path": "$STATE/links.json",
    "format": "json",
    "by": [
+    "mesh_mixed",
     "mesh_two_hosts"
    ],
    "keys": [
@@ -495,6 +632,7 @@
     "interrupt_and_held",
     "join_as_host",
     "login_flow",
+    "mesh_mixed",
     "mesh_two_hosts",
     "notes_shared",
     "question_ask",
@@ -512,6 +650,7 @@
    "path": "$STATE/mesh-pins.json",
    "format": "json",
    "by": [
+    "mesh_mixed",
     "mesh_two_hosts"
    ],
    "keys": [
@@ -526,7 +665,8 @@
    "format": "json",
    "by": [
     "bot_tasks",
-    "inbox_chat_asks"
+    "inbox_chat_asks",
+    "mesh_mixed"
    ],
    "keys": [
     "<uuid>"
@@ -551,6 +691,7 @@
     "interrupt_and_held",
     "join_as_host",
     "login_flow",
+    "mesh_mixed",
     "mesh_two_hosts",
     "notes_shared",
     "question_ask",
@@ -587,6 +728,7 @@
     "host_reads",
     "inbox_chat_asks",
     "interrupt_and_held",
+    "mesh_mixed",
     "mesh_two_hosts",
     "question_ask",
     "resume_after_restart"
@@ -655,6 +797,7 @@
     "interrupt_and_held",
     "join_as_host",
     "login_flow",
+    "mesh_mixed",
     "mesh_two_hosts",
     "notes_shared",
     "question_ask",
@@ -773,6 +916,7 @@
     "core_chat",
     "inbox_chat_asks",
     "interrupt_and_held",
+    "mesh_mixed",
     "question_ask",
     "resume_after_restart"
    ],
@@ -803,6 +947,7 @@
     "host_reads",
     "infer_ollama",
     "login_flow",
+    "mesh_mixed",
     "refusals",
     "themes_files"
    ],
@@ -830,6 +975,7 @@
     "host_reads",
     "infer_ollama",
     "login_flow",
+    "mesh_mixed",
     "refusals",
     "themes_files"
    ],
@@ -892,6 +1038,7 @@
     "core_chat",
     "inbox_chat_asks",
     "interrupt_and_held",
+    "mesh_mixed",
     "question_ask",
     "resume_after_restart"
    ],

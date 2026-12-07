@@ -749,6 +749,7 @@
    "cases": [
     "core_chat",
     "interrupt_and_held",
+    "mesh_mixed",
     "question_ask",
     "refusals",
     "resume_after_restart"
@@ -884,6 +885,7 @@
    "cases": [
     "bot_tasks",
     "bots_nest_and_tools",
+    "mesh_mixed",
     "refusals"
    ],
    "access": "as the chat's found (its own rules first)"
@@ -3344,6 +3346,7 @@
     "interrupt_and_held",
     "join_as_host",
     "login_flow",
+    "mesh_mixed",
     "mesh_two_hosts",
     "notes_shared",
     "question_ask",
@@ -3431,6 +3434,7 @@
    "cases": [
     "bot_tasks",
     "inbox_chat_asks",
+    "mesh_mixed",
     "refusals"
    ],
    "access": null
@@ -4479,6 +4483,7 @@
    "cases": [
     "core_chat",
     "interrupt_and_held",
+    "mesh_mixed",
     "question_ask",
     "refusals",
     "resume_after_restart"
@@ -4918,6 +4923,7 @@
     "linking"
    ],
    "cases": [
+    "mesh_mixed",
     "mesh_two_hosts",
     "refusals"
    ],
@@ -5926,6 +5932,7 @@
     "relayed"
    ],
    "cases": [
+    "mesh_mixed",
     "mesh_two_hosts",
     "refusals"
    ],
@@ -6289,6 +6296,7 @@
    ],
    "cases": [
     "bot_tasks",
+    "mesh_mixed",
     "refusals"
    ],
    "access": "as the chat's found (its own rules first)"
@@ -6886,6 +6894,7 @@
     "host_reads",
     "inbox_chat_asks",
     "interrupt_and_held",
+    "mesh_mixed",
     "mesh_two_hosts",
     "question_ask",
     "refusals",
@@ -7580,6 +7589,7 @@
    ],
    "cases": [
     "bot_tasks",
+    "mesh_mixed",
     "refusals"
    ],
    "access": "as the chat's found (its own rules first)"
@@ -8758,6 +8768,7 @@
     "unlinked"
    ],
    "cases": [
+    "mesh_mixed",
     "mesh_two_hosts",
     "refusals"
    ],

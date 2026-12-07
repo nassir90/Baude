@@ -718,9 +718,69 @@ pub(crate) fn archive_children(server: &mut Server) {
     }
 }
 
-/// (not under the lock) A remote Bot's Home.md fetched before a chat's agent is started for msg (an input, or a held
-/// message sent), for its child (or its sub-Bot) to be told it (Python's prefetch_bot_memory, remote_bot_memory).
-pub(crate) async fn prefetch(host: &crate::server::Host, msg: &Value) {
+/// (not under the lock) A Bot's Home.md fetched over the mesh from the host the Bot lives on (bot: {id, host}), or ""
+/// (Python's remote_bot_memory).
+async fn remote_memory(socket: &Path, bot: &Value) -> String {
+    let (Some(member), bot_id) = (bot["host"].as_str(), bot["id"].clone()) else {
+        return String::new();
+    };
+    let fetch = async {
+        let (mut r, mut w, _) = crate::proxied::reach(socket, member).await.ok()?;
+        baude_wire::write_line(
+            &mut w,
+            &json!({"op": "bot_docs", "session": bot_id, "action": "read", "path": "Home.md", "req": 1}),
+        )
+        .await
+        .ok()?;
+        loop {
+            let got = tokio::time::timeout(std::time::Duration::from_secs(5), r.read())
+                .await
+                .ok()?
+                .ok()??;
+            if got["req"] != 1 {
+                continue;
+            }
+            return Some(if got["op"] == "bot_docs" {
+                got["text"].as_str().unwrap_or_default().to_owned()
+            } else {
+                String::new()
+            });
+        }
+    };
+    fetch.await.unwrap_or_default()
+}
+
+/// (not under the lock) A remote Bot's Home.md fetched before a chat's agent is started for msg, for its child (or
+/// its sub-Bot) to be told it: an input or a held message sent (Python's prefetch_bot_memory), or a chat started with
+/// a prompt under a Bot elsewhere (start's prefetched_memory: kept for conn's start, Server.prefetched).
+pub(crate) async fn prefetch(host: &crate::server::Host, conn: u64, msg: &Value) {
+    if msg["op"] == "start" {
+        if msg["ephemeral"] == true || msg["prompt"].as_str().is_none_or(|p| p.trim().is_empty()) {
+            return;
+        }
+        let (bot, socket) = {
+            let server = host.lock().unwrap();
+            let origin =
+                crate::state::id(&msg["fork_from"]).and_then(|sid| server.sessions.get(sid));
+            let spawned_by = crate::state::id(&msg["spawned_by"]);
+            let parent = origin.or_else(|| spawned_by.and_then(|sid| server.sessions.get(sid)));
+            let bot = clean_bot_of(&msg["bot_of"], "").or_else(|| {
+                parent
+                    .filter(|_| spawned_by.is_some() || origin.is_some())
+                    .and_then(|p| bot_of(&server, p))
+            });
+            let Some(bot) = bot.filter(|b| b["host"].as_str().is_some_and(|h| h != server.id()))
+            else {
+                return;
+            };
+            (bot, server.setup.socket.clone())
+        };
+        let text = remote_memory(&socket, &bot).await;
+        if !text.is_empty() {
+            host.lock().unwrap().prefetched = Some((conn, text));
+        }
+        return;
+    }
     if !(msg["op"] == "input" || msg["op"] == "held" && truthy(&msg["send"])) {
         return;
     }
@@ -752,31 +812,7 @@ pub(crate) async fn prefetch(host: &crate::server::Host, msg: &Value) {
         };
         (bot, server.setup.socket.clone())
     };
-    let (member, bot_id) = (bot["host"].as_str().unwrap().to_owned(), bot["id"].clone());
-    let fetch = async {
-        let (mut r, mut w, _) = crate::proxied::reach(&socket, &member).await.ok()?;
-        baude_wire::write_line(
-            &mut w,
-            &json!({"op": "bot_docs", "session": bot_id, "action": "read", "path": "Home.md", "req": 1}),
-        )
-        .await
-        .ok()?;
-        loop {
-            let got = tokio::time::timeout(std::time::Duration::from_secs(5), r.read())
-                .await
-                .ok()?
-                .ok()??;
-            if got["req"] != 1 {
-                continue;
-            }
-            return Some(if got["op"] == "bot_docs" {
-                got["text"].as_str().unwrap_or_default().to_owned()
-            } else {
-                String::new()
-            });
-        }
-    };
-    let text = fetch.await.unwrap_or_default();
+    let text = remote_memory(&socket, &bot).await;
     if !text.is_empty()
         && let Some(s) = host.lock().unwrap().sessions.get_mut(sid)
     {

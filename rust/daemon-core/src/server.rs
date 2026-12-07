@@ -150,6 +150,8 @@ pub(crate) struct Server {
     pub notes: crate::notes::Notes,
     /// peek's, by chat: shared by every head that asks within PEEK_FRESH, one fetch at a time (sessions::peek_cached).
     pub peeked: std::collections::HashMap<String, crate::sessions::Peeked>,
+    /// A remote Bot's memory fetched for the chat a connection's start makes (bot::prefetch: (conn, its text)).
+    pub prefetched: Option<(u64, String)>,
     pub usage_alerts: crate::usagealerts::UsageAlerts,
     pub deciders: std::sync::Arc<crate::deciders::Deciders>,
     pub updated: BTreeMap<String, Instant>,
@@ -1147,8 +1149,9 @@ where
                 let Ok(Some(message)) = message else { break };
                 silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
                 asked.asking(&message);
-                crate::bot::prefetch(&host, &message).await; // (a remote Bot's memory, for its child: not under the lock)
+                crate::bot::prefetch(&host, conn, &message).await; // (a remote Bot's memory, for its child: not under the lock)
                 let mut next = dispatch(&host, conn, message);
+                host.lock().unwrap().prefetched = None;
                 while let Dispatch::Restore(msg, cwd, transcript) = next {
                     // (this connection waits, as Python's thread for it did; the others and the lock don't)
                     let at = cwd.clone();
@@ -1276,6 +1279,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         shared: crate::shared::Shared::default(),
         notes: crate::notes::Notes::new(),
         peeked: std::collections::HashMap::new(),
+        prefetched: None,
         usage_alerts: crate::usagealerts::UsageAlerts::load(&options.state),
         deciders: crate::deciders::Deciders::load(&options.state),
         checkout,

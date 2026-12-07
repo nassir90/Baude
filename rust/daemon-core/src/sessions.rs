@@ -521,6 +521,9 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
         environment: environment(&msg["env"]),
         ..Session::default()
     };
+    if let Some((_, text)) = server.prefetched.take_if(|(c, _)| *c == conn) {
+        session.remote_bot_memory = Some(text);
+    }
     if msg["attach"] == true {
         session.viewers.insert(conn, true);
         if msg["answers"] != false {

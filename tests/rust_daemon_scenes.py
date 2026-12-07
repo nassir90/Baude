@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""tests/screenshots.py's scenes, unchanged, with this machine's host process the Rust daemon instead of the Python one
+in this process: what shows Baude's desktop app works against it (BaudeInternal#612). Run it and screenshots.py into
+two folders and compare them (tests/rust_daemon_compare.py).
+
+    BAUDE_RUST_DAEMON=rust/target/debug/baude-daemon xvfb-run python3 tests/rust_daemon_scenes.py [-k NAME] --out DIR
+
+Everything's test_baude's throwaway setup (temp HOME, XDG and runtime folders, the fake claude, no ssh); the daemon is
+started on that setup's socket and state folder, in a process group of its own, and stopped as this ends. The few
+scenes that reach into the Python host process's own objects (hosts._HERE: a restart held, its blockers) have nothing
+to reach here, and are said to be so."""
+import atexit
+import os
+import signal
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(HERE))
+
+import screenshots  # noqa: E402  (test_baude's throwaway environment, set as it's imported)
+from baudelib import hosts, serverstate, wire  # noqa: E402
+
+EXE = os.path.abspath(os.environ["BAUDE_RUST_DAEMON"])
+STARTED = []
+
+
+def _stop():
+    for p in STARTED:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+            p.wait(10)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+def _rust_daemon(path, wait):
+    """hosts._in_process's stand-in: the Rust daemon started on path (once), with this process's environment."""
+    if not wire.wait_for_socket(path, 0.1):
+        os.makedirs(serverstate.state_home(), exist_ok=True)
+        log = open(os.path.join(serverstate.state_home(), "rust-daemon.log"), "ab")
+        STARTED.append(subprocess.Popen(
+            [EXE, "serve", "--socket", path, "--state", serverstate.state_home(), "--no-menu-bar",
+             "--exit-after-hours", "0"], env=dict(os.environ), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            start_new_session=True))
+    return wire.wait_for_socket(path, wait)
+
+
+hosts._in_process = _rust_daemon
+atexit.register(_stop)
+
+if __name__ == "__main__":
+    try:
+        screenshots.main()
+    finally:
+        _stop()

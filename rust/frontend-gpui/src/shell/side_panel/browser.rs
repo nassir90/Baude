@@ -72,6 +72,11 @@ pub fn render(
             for ask in &scene {
                 pane.pane.scene(ask);
             }
+            if scene.iter().any(|s| s == "browser-window") {
+                // (over the main window, where it is and as big: the shots' crop sees it)
+                pane.window_at = Some(window.bounds());
+                pane.disembody(true, window, cx);
+            }
         }
         pane.after(cx);
     });
@@ -120,6 +125,8 @@ pub struct BrowserPane {
     panel: Option<gpui::WeakEntity<BrowserPane>>,
     /// The panel's: the window it's out in.
     out_window: Option<gpui::AnyWindowHandle>,
+    /// Where the window it's moved out into opens (a scene's: over the main window), else centred.
+    window_at: Option<Bounds<Pixels>>,
 }
 
 impl BrowserPane {
@@ -225,6 +232,7 @@ impl BrowserPane {
             scened: false,
             panel: None,
             out_window: None,
+            window_at: None,
         }
     }
 
@@ -294,7 +302,7 @@ impl BrowserPane {
             self.metrics.expect("set as it's made"),
         );
         let _ = window;
-        self.out_window = open_window(chat, network, handle, skin, metrics, me, cx);
+        self.out_window = open_window(chat, network, handle, skin, metrics, me, self.window_at, cx);
         cx.notify();
     }
 
@@ -1158,6 +1166,7 @@ fn paint_pointer(
 
 /// The browser out in a window of its own (BrowserWindow): Emission's bar over the same page, 1180 by 820, titled
 /// "<page> — <Bot>"; closed, its browser back in the panel.
+#[allow(clippy::too_many_arguments)]
 fn open_window(
     chat: HostItem,
     network: Network,
@@ -1165,9 +1174,10 @@ fn open_window(
     skin: Option<Rc<Skin>>,
     metrics: Metrics,
     panel: gpui::WeakEntity<BrowserPane>,
+    at: Option<Bounds<Pixels>>,
     cx: &mut App,
 ) -> Option<gpui::AnyWindowHandle> {
-    let bounds = Bounds::centered(None, size(px(1180.), px(820.)), cx);
+    let bounds = at.unwrap_or_else(|| Bounds::centered(None, size(px(1180.), px(820.)), cx));
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

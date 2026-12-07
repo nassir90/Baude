@@ -1487,14 +1487,27 @@ impl Shell {
                 quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
                 return glib::ControlFlow::Continue;
             }
-            let window = &shell.window;
+            // (the Browser page's scenes: its live page settled, or the browser's own window drawn instead)
+            let own = shell.scene.iter().any(|s| s == "browser-window");
+            let browser = own.then(crate::side_panel::browser::window_shown).flatten();
+            if start.elapsed() < Duration::from_secs(45)
+                && ((own && browser.is_none()) || !shell.panel.pages.browser.scene_settled())
+            {
+                return glib::ControlFlow::Continue;
+            }
+            let window: gtk::Window = browser
+                .clone()
+                .unwrap_or_else(|| shell.window.clone().upcast());
+            let window = &window;
             let shot = gtk::Snapshot::new();
             gtk::WidgetPaintable::new(Some(window)).snapshot(
                 &shot,
                 f64::from(window.width()),
                 f64::from(window.height()),
             );
-            snapshot_popovers(window, &shot);
+            if browser.is_none() {
+                snapshot_popovers(&shell.window, &shot);
+            }
             let saved = shot
                 .to_node()
                 .zip(window.renderer())
@@ -1508,7 +1521,7 @@ impl Shell {
                 eprintln!("Could not render {}", path.display());
                 result.set(ExitCode::FAILURE);
             }
-            window.close();
+            shell.window.close();
             app.quit();
             glib::ControlFlow::Break
         });

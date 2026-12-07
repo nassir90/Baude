@@ -1147,6 +1147,7 @@ fn open_window(shell: &Rc<Shell>, chat: HostItem, panel: Weak<Inner>) -> (adw::W
     *inner.shell.borrow_mut() = Rc::downgrade(shell);
     inner.with(|p| p.show_chat(Some(chat)));
     let window = adw::Window::builder()
+        .name("browser-window")
         .default_width(1180)
         .default_height(820)
         .content(&inner.root)
@@ -1207,6 +1208,28 @@ fn open_window(shell: &Rc<Shell>, chat: HostItem, panel: Weak<Inner>) -> (adw::W
     (window, inner)
 }
 
+impl View {
+    /// Whether what the scenes asked of the page is drawn (Pane::scene_settled), for --snapshot.
+    pub fn scene_settled(&self) -> bool {
+        let inner = &self.inner;
+        let panel = inner.with(|p| p.scene_settled()).unwrap_or(true);
+        let window = inner
+            .out_window
+            .borrow()
+            .as_ref()
+            .is_none_or(|(_, pane)| pane.with(|p| p.scene_settled()).unwrap_or(true));
+        panel && window
+    }
+}
+
+/// The browser's own window, if one's shown (--snapshot draws it for the scenes that ask: browser-window).
+pub fn window_shown() -> Option<gtk::Window> {
+    gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Window>().ok())
+        .find(|w| w.widget_name() == "browser-window" && w.is_mapped())
+}
+
 impl PanelPage for View {
     fn root(&self) -> gtk::Widget {
         self.inner.root.clone().upcast()
@@ -1250,6 +1273,9 @@ impl PanelPage for View {
             inner.scened.set(true);
             for ask in &shell.scene {
                 inner.with(|p| p.scene(ask));
+            }
+            if shell.scene.iter().any(|s| s == "browser-window") {
+                inner.disembody(true);
             }
         }
         inner.draw();

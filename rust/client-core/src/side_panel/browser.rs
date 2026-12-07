@@ -244,6 +244,7 @@ pub enum Timer {
     Idle,
     Woken,
     Retry,
+    Scene,
 }
 
 /// One Browser page (the side panel's, or a window's).
@@ -293,13 +294,19 @@ pub struct Pane {
     scene_state: bool,
     /// A scene's Bot at its tools (browser-acting).
     scene_acting: bool,
+    /// A scene's steps (go to an address, click, type), done in turn once real frames come.
+    scene_steps: std::collections::VecDeque<String>,
+    scene_stepping: bool,
+    /// A scene waits for a real frame (browser-live), and for its steps to be done and drawn.
+    scene_live: bool,
+    scene_done: Option<Instant>,
     scroll_due: bool,
     press: Option<Press>,
     clicks: Clicks,
     typed: String,
     scroll: Scroll,
     pointer_at: Option<(f64, f64)>,
-    timers: [u64; 7],
+    timers: [u64; 8],
     born: Instant,
     /// What's to go on this machine's clipboard (taken by the frontend).
     pub clipboard: Option<String>,
@@ -361,13 +368,17 @@ impl Pane {
             still: false,
             scene_state: false,
             scene_acting: false,
+            scene_steps: std::collections::VecDeque::new(),
+            scene_stepping: false,
+            scene_live: false,
+            scene_done: None,
             scroll_due: false,
             press: None,
             clicks: Clicks::default(),
             typed: String::new(),
             scroll: Scroll::default(),
             pointer_at: None,
-            timers: [0; 7],
+            timers: [0; 8],
             born: Instant::now(),
             clipboard: None,
             address: String::new(),
@@ -756,6 +767,10 @@ impl Pane {
 
     fn got_frame(&mut self, frame: Frame) {
         let first = self.frame.is_none();
+        if !self.scene_stepping && !self.scene_steps.is_empty() {
+            self.scene_stepping = true;
+            self.later(Timer::Scene, Duration::from_millis(1500));
+        }
         if let Some((w, h)) = frame.view
             && w > 0
             && h > 0
@@ -956,6 +971,15 @@ impl Pane {
             }
             Timer::Woken => {
                 self.watch_if_shown();
+                true
+            }
+            Timer::Scene => {
+                if let Some(step) = self.scene_steps.pop_front() {
+                    self.scene_step(&step);
+                    self.later(Timer::Scene, Duration::from_millis(1500));
+                } else {
+                    self.scene_done = Some(Instant::now());
+                }
                 true
             }
             Timer::Retry => {
@@ -1300,6 +1324,17 @@ impl Pane {
     /// `browser-frame:<path>` (a picture shown as its page), `browser-acting` (the Bot at its tools: glow and
     /// pointer), `browser-read-only` (watched only), `browser-out` (out in a window of its own). True when it was one.
     pub fn scene(&mut self, ask: &str) -> bool {
+        if ask == "browser-live" {
+            self.scene_live = true;
+            return true;
+        }
+        if ["browser-go:", "browser-click:", "browser-type:"]
+            .iter()
+            .any(|p| ask.starts_with(p))
+        {
+            self.scene_steps.push_back(ask.to_owned());
+            return true;
+        }
         if let Some(state) = ask.strip_prefix("browser-state:") {
             if let Ok(state) = serde_json::from_str::<Value>(state) {
                 self.scene_state = true;
@@ -1353,6 +1388,50 @@ impl Pane {
     /// Settings each tab's state keeps between scenes (only the scene asks need it).
     pub fn state_fields(&self) -> Map<String, Value> {
         self.state.as_object().cloned().unwrap_or_default()
+    }
+}
+
+impl Pane {
+    /// Whether what a scene asked of the page is drawn: its real frame in (browser-live), its steps done and what
+    /// they changed come back (3 s after the last). A shot waits for it.
+    pub fn scene_settled(&self) -> bool {
+        if self.scene_live && self.frame.is_none() {
+            return false;
+        }
+        if self.scene_stepping {
+            return self
+                .scene_done
+                .is_some_and(|at| at.elapsed() > Duration::from_secs(3));
+        }
+        !(self.scene_live && !self.scene_steps.is_empty())
+    }
+
+    /// One of a scene's steps, done as a person would: an address typed and Enter pressed (`browser-go:URL`), a
+    /// click at a point of the page, CSS pixels (`browser-click:X,Y`: pressed and let go on the picture where that
+    /// point is drawn), text typed on the page (`browser-type:TEXT`: key by key).
+    fn scene_step(&mut self, step: &str) {
+        if let Some(url) = step.strip_prefix("browser-go:") {
+            self.submit_address(url);
+        } else if let Some(at) = step.strip_prefix("browser-click:") {
+            let mut xy = at.split(',').filter_map(|v| v.trim().parse::<f64>().ok());
+            if let (Some(cx), Some(cy), Some((x, y, _, _, sx, sy))) =
+                (xy.next(), xy.next(), self.frame_rect())
+            {
+                let at = (x + cx * sx, y + cy * sy);
+                self.moved(at);
+                self.pressed(at, Button::Left, Mods::default());
+                self.released();
+            }
+        } else if let Some(text) = step.strip_prefix("browser-type:") {
+            for c in text.chars() {
+                let name = if c == ' ' {
+                    "space".to_owned()
+                } else {
+                    c.to_string()
+                };
+                self.key(&name, Some(c), Mods::default());
+            }
+        }
     }
 }
 

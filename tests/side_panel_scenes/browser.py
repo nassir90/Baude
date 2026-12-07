@@ -7,6 +7,14 @@ What the page is asked (--scene):
   browser-frame:PATH   a picture shown as its page: not watched after
   browser-acting       the Bot at its tools: the glow round the page and its pointer over it
   browser-out          its browser out in a window of its own: the page says so
+  browser-live         a real frame waited for before the shot (the Bot's Emission started on the test page)
+  browser-go:URL       an address typed in the bar and Enter pressed, once frames come
+  browser-click:X,Y    a click on the page at X,Y (its CSS pixels), pressed and let go where it's drawn
+  browser-type:TEXT    text typed on the page, key by key
+  browser-window       its browser moved out into its own window; the shot is of that window
+
+The live scenes run a real Emission (emission.py, WebKitGTK) that the sandboxed host starts for the Bot's profile, on
+TEST_PAGE (a file the scenes write): a button that says Clicked once clicked, a field that echoes what's typed.
 """
 import json
 import os
@@ -52,6 +60,81 @@ def page_picture():
         d.text((110, 1142), "Publish notes", fill="white")
         im.save(path)
     return path
+
+
+TEST_PAGE = os.path.join(T.TMP, "browser-live.html")
+TEST_URL = "file://" + TEST_PAGE
+BUTTON = (150, 110)  # (the test page's button, its middle: CSS pixels)
+FIELD = (190, 190)  # (its text field)
+TYPED = "hello"
+
+
+def test_page():
+    with open(TEST_PAGE, "w") as f:
+        f.write("""<!doctype html><title>Emission test page</title>
+<body style="margin:0;font:18px sans-serif;background:#fff;color:#1f2328">
+<h1 style="position:absolute;left:40px;top:16px;margin:0;font-size:26px">Emission test page</h1>
+<button id=b style="position:absolute;left:40px;top:80px;width:220px;height:60px;font-size:20px"
+ onclick="this.textContent='Clicked'">Click me</button>
+<input id=t style="position:absolute;left:40px;top:170px;width:300px;height:40px;font-size:20px"
+ oninput="document.getElementById('echo').textContent='Typed: '+this.value">
+<div id=echo style="position:absolute;left:40px;top:230px">Typed:</div>
+</body>""")
+    return TEST_URL
+
+
+def live(host):
+    """The Bot (Juniper) with its real Emission started by the host (as its tools start it), on the test page."""
+    sid = bot(host)
+    test_page()
+    got = host.request({"op": "emission", "bot": {"id": sid, "name": "Juniper"},
+                        "call": {"op": "navigate", "url": TEST_URL}}, timeout=150)
+    if (got.get("result") or {}).get("error"):
+        raise RuntimeError(f"the Bot's Emission: {got['result']['error']}")
+    return sid
+
+
+def rust_live(*asks):
+    return lambda host: {"session": live(host), "scene": ["browser-live", *asks]}
+
+
+def py_live(steps=False, window=False):
+    """The Python window on the sandboxed host, the Bot open, its Browser page streaming the real Emission; steps:
+    the test page loaded again, the button clicked and text typed through the page (BrowserPane.ask, as its own
+    input sends them); window: moved out into its own window (BrowserWindow), which is what's shot."""
+    def build(app):
+        import browserpane
+        import scenes_panels as P
+        from scenelib import opts
+        sid = BOTS["Juniper"]
+        win = app.window(opts())
+        T.wait_for(lambda: P.session_row(win, sid) is not None, "the Bot's row", 30)
+        win.sidebar.on_activate(win.sidebar.list, P.session_row(win, sid))
+        T.wait_for(lambda: win.session_id == sid, "the Bot open")
+        win.show_panel(True, "browser")
+        pane = win.panel.browser
+        T.wait_for(lambda: pane.picture.get_paintable() is not None, "its first frame", 60)
+        if steps:
+            def tab():
+                return pane.tab()
+            pane.ask({"op": "navigate", "url": TEST_URL, "tab": tab()})
+            T.pump(1.5)
+            for x, y in (BUTTON, FIELD):
+                pane.ask({"op": "click", "tab": tab(), "x": x, "y": y, "css": True, "press": 1, "button": "left",
+                          "modifiers": []})
+                T.pump(1.5)
+            pane.ask({"op": "type", "tab": tab(), "text": TYPED, "anywhere": True})
+            T.pump(3)
+        if window:
+            pane.disembody(True)
+            T.wait_for(lambda: sid in browserpane.DISEMBODIED, "its own window")
+            out = browserpane.DISEMBODIED[sid]
+            T.wait_for(lambda: out.pane.picture.get_paintable() is not None, "the window's first frame", 60)
+            T.pump(1.5)
+            return out
+        T.pump(1)
+        return win
+    return build
 
 
 def bot(host):
@@ -173,4 +256,15 @@ SCENES = [
           py_build=py_page(read_only=True, tabs=TABS)),
     # out in a window of its own: the page says so, the bar only its toggle
     Scene("browser-out", "browser", rust("browser-out"), py_build=py_out),
+    # the Bot's real Emission, streamed: the test page as its host's frames draw it
+    Scene("browser-live", "browser", rust_live(), py_build=py_live(), settle=8),
+    # the same, after the page was driven through the Browser page: the test page loaded again from the address
+    # bar, its button clicked (it says Clicked), its field clicked and typed in (it echoes what's typed)
+    Scene("browser-live-input", "browser",
+          rust_live("browser-go:" + TEST_URL, "browser-click:%d,%d" % BUTTON, "browser-click:%d,%d" % FIELD,
+                    "browser-type:" + TYPED),
+          py_build=py_live(steps=True), settle=16),
+    # moved out into its own window (P322): Emission's bar over the same page, the window shot
+    Scene("browser-window", "browser", rust_live("browser-window"), py_build=py_live(window=True),
+          size=(1180, 760), settle=10),
 ]

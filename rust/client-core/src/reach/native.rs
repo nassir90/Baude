@@ -1,12 +1,14 @@
 //! Native ways to a host: this machine's socket, another one, or ssh running the host command there.
 
 use std::{
-    env, fs, io,
+    env, io,
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
 };
 
+#[cfg(unix)]
+use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 #[cfg(unix)]
@@ -148,11 +150,123 @@ async fn local(path: &Path) -> Result<Box<dyn Transport>, Error> {
     Ok(Box::new(socket))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn sanitized_user() -> String {
+    let raw = env::var("USERNAME").unwrap_or_default();
+    let user: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .take(48)
+        .collect();
+    if user.is_empty() {
+        "user".to_owned()
+    } else {
+        user
+    }
+}
+
+#[cfg(windows)]
+fn is_pipe_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.starts_with(r"\\.\pipe\") || s.starts_with("//./pipe/")
+}
+
+#[cfg(windows)]
+fn pipe_hash(bytes: &[u8]) -> String {
+    use sha1::{Digest, Sha1};
+    let hash = Sha1::digest(bytes);
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    hex[..12].to_owned()
+}
+
+/// Where the host process keeps runtime state on Windows: `BAUDE_RUNTIME_DIR`, else `%LOCALAPPDATA%\Baude\run`.
+#[cfg(windows)]
+pub fn runtime_dir() -> io::Result<PathBuf> {
+    if let Some(path) = env::var_os("BAUDE_RUNTIME_DIR").filter(|p| !p.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    let base = env::var_os("LOCALAPPDATA")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            use etcetera::BaseStrategy;
+            etcetera::choose_base_strategy()
+                .ok()
+                .map(|s| s.data_dir())
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "no Baude local data directory configured",
+            )
+        })?;
+    Ok(base.join("Baude").join("run"))
+}
+
+/// The per-user named pipe the native Windows daemon listens on (`\\.\pipe\baude-<user>-host`).
+#[cfg(windows)]
+pub fn socket_path() -> io::Result<PathBuf> {
+    let user = sanitized_user();
+    if let Some(dir) = env::var_os("BAUDE_RUNTIME_DIR").filter(|p| !p.is_empty()) {
+        let p = PathBuf::from(&dir);
+        if is_pipe_path(&p) {
+            return Ok(p);
+        }
+        let h = pipe_hash(dir.as_encoded_bytes());
+        return Ok(PathBuf::from(format!(r"\\.\pipe\baude-{user}-{h}-host")));
+    }
+    Ok(PathBuf::from(format!(r"\\.\pipe\baude-{user}-host")))
+}
+
+#[cfg(windows)]
+async fn local(path: &Path) -> Result<Box<dyn Transport>, Error> {
+    use std::time::Duration;
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let pipe = if is_pipe_path(path) {
+        path.to_path_buf()
+    } else {
+        PathBuf::from(format!(
+            r"\\.\pipe\baude-path-{}",
+            pipe_hash(path.as_os_str().as_encoded_bytes())
+        ))
+    };
+    let client = rt::timeout(HELLO_TIMEOUT, async {
+        loop {
+            match ClientOptions::new().open(&pipe) {
+                Ok(client) => return Ok(client),
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    })
+    .await
+    .map_err(|_| Error::Timeout)??;
+    Ok(Box::new(client))
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn runtime_dir() -> io::Result<PathBuf> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "local Baude runtime directory is not supported on this platform",
+    ))
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn socket_path() -> io::Result<PathBuf> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "local Baude connections require Unix sockets",
+        "local Baude connections are not supported on this platform",
     ))
 }
 
@@ -161,7 +275,7 @@ fn control_path(_destination: &str) -> Option<PathBuf> {
     None
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 async fn local(_path: &Path) -> Result<Box<dyn Transport>, Error> {
     Err(socket_path().unwrap_err().into())
 }

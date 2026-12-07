@@ -217,7 +217,7 @@ run_scenes() {  # theme
 }
 
 package=
-run_scenes default
+[ -z "${NO_DEFAULT:-}" ] && run_scenes default  # (NO_DEFAULT: only the theme packages given)
 for package in "${packages[@]}"; do
     name=$(basename "$package" .baudetheme)
     run_scenes "${name%%-*}"

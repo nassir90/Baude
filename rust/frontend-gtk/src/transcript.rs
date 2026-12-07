@@ -46,6 +46,16 @@ pub trait Actions {
     /// A passing word (a mesh card whose chat isn't listed here).
     fn toast(&self, _text: &str) {}
     fn sign_in(&self) {}
+    /// Something done to an Inbox ask from its card (a button pressed, Dismiss, Forward…), on its host.
+    fn ask(&self, _host: &str, _ask: &str, _act: client_core::ask_card::Act) {}
+    /// An ask answered in words from the chat's box (its card's Reply).
+    fn reply(&self, _to: client_core::ask_card::Replying) {}
+    /// An ask opened as the Inbox opens it (its card's title).
+    fn open_ask(&self, _host: &str, _ask: &str) {}
+    /// The Bots an ask can be forwarded to.
+    fn bots(&self) -> Vec<client_core::ask_card::Bot> {
+        Vec::new()
+    }
     fn view_images(&self, pictures: Vec<Picture>, at: usize, from: &gtk::Widget);
     fn open_subagent(&self, _tool_id: &str) {}
 }
@@ -1201,6 +1211,14 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
         }
         grid.attach(&media, 0, 3, 1, 1);
     }
+    if let (Some(shown), Some(_)) = (&call.inbox, &call.ask) {
+        // (its ask in the call's place while it's in the Inbox, drawn as a call is: inboxview.AskInChat)
+        line.set_visible(false);
+        card.add_css_class("ask-call");
+        grid.attach(&crate::ask_card::in_chat(shown, ctx), 0, 5, 1, 1);
+    } else if call.ask.is_some() && call.inbox_seen {
+        grid.attach(&crate::ask_card::answered(), 0, 5, 1, 1);
+    }
     if call.asking.is_some() {
         let buttons = ask_buttons(call, ctx);
         if call.is_mesh() {
@@ -1472,6 +1490,12 @@ fn artifact_line(
 /// Allow / Always allow <tool> / Deny under a card asking (PermissionPrompt), or AskUserQuestion's form.
 fn ask_buttons(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
     if call.base() == "AskUserQuestion" {
+        // (its host's ask of it, as the Inbox shows it, in the form's place once it's there: one form, #477)
+        if let Some(shown) = &call.inbox {
+            let card = crate::ask_card::in_chat(shown, ctx);
+            card.set_margin_top(8);
+            return card;
+        }
         return question_form(call, ctx);
     }
     let row = gtk::Box::builder().spacing(6).margin_top(8).build();

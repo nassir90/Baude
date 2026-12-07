@@ -3,6 +3,8 @@
 #[cfg(feature = "gtk")]
 mod app;
 #[cfg(feature = "gtk")]
+mod ask_card;
+#[cfg(feature = "gtk")]
 mod chat_chrome;
 #[cfg(feature = "gtk")]
 mod chrome_menus;
@@ -38,6 +40,7 @@ mod tests {
         let sources = [
             include_str!("app.rs"),
             include_str!("lightbox.rs"),
+            include_str!("ask_card.rs"),
             include_str!("transcript.rs"),
             include_str!("sidebar.rs"),
             include_str!("widgets.rs"),

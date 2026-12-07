@@ -740,6 +740,89 @@ impl Replying {
     }
 }
 
+/// What's done to an ask from its card, on its host (`run`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    /// A button pressed, with the form's values (Forms::values).
+    Press { button: usize, values: BTreeMap<String, Value>, version: Option<i64> },
+    /// Dismiss (Dismiss Without Telling: quiet).
+    Dismiss { quiet: bool },
+    /// A model's answer dismissed.
+    Unroute,
+    /// A queued comment sent to its model now.
+    SendNow { comment: String },
+    /// Forwarded to a Bot, with a message.
+    Forward { bot: Bot, note: String },
+}
+
+/// An act done on the ask (of `host`, by id): Err, its host's words to say (a toast).
+pub async fn run(network: &crate::network::Network, host: &str, ask: &str, act: Act) -> Result<(), String> {
+    let client = network.client(host).ok_or_else(|| crate::connection::Error::Closed.to_string())?;
+    let said = |r: Result<(), crate::connection::Error>| r.map_err(|e| e.to_string());
+    match act {
+        Act::Press { button, values, version } => said(act::press(&client, ask, button, values, version).await),
+        Act::Dismiss { quiet } => said(act::dismiss(&client, ask, quiet).await),
+        Act::Unroute => said(act::unroute(&client, ask).await),
+        Act::SendNow { comment } => said(act::send_now(&client, ask, &comment).await),
+        Act::Forward { bot, note } => {
+            let bot_client = network.client(&bot.host);
+            act::forward(&client, host, ask, &bot, bot_client.as_ref(), &note).await
+        }
+    }
+}
+
+/// What's been put in asks' forms, by ask, kept as their cards are drawn again (AskView.values/fill): and which model's
+/// answer each was last filled from, and which are opened (Show more).
+#[derive(Clone, Debug, Default)]
+pub struct Forms {
+    typed: std::collections::HashMap<String, BTreeMap<String, Typed>>,
+    filled: std::collections::HashMap<String, String>,
+    opened: std::collections::HashSet<String>,
+}
+
+impl Forms {
+    /// A field's content: what's been put in it, else its default.
+    pub fn typed(&self, ask: &str, field: &Field) -> Typed {
+        self.typed.get(ask).and_then(|f| f.get(&field.name)).cloned().unwrap_or_else(|| field.default_typed())
+    }
+
+    pub fn put(&mut self, ask: &str, field: &str, typed: Typed) {
+        self.typed.entry(ask.to_owned()).or_default().insert(field.to_owned(), typed);
+    }
+
+    /// A ready model's answer's values put in the form, once (what's typed after it kept). Whether they were.
+    pub fn fill(&mut self, shown: &Shown) -> bool {
+        let Some((key, values)) = shown.proposal_values() else { return false };
+        if self.filled.get(&shown.ask.id) == Some(&key) {
+            return false;
+        }
+        self.filled.insert(shown.ask.id.clone(), key);
+        for f in shown.fields() {
+            if let Some(typed) = values.get(&f.name).and_then(|v| f.typed_of(v)) {
+                self.put(&shown.ask.id, &f.name, typed);
+            }
+        }
+        true
+    }
+
+    /// The form's values, as a press sends them.
+    pub fn values(&self, shown: &Shown) -> BTreeMap<String, Value> {
+        shown.fields().iter().map(|f| (f.name.clone(), f.value(&self.typed(&shown.ask.id, f)))).collect()
+    }
+
+    pub fn opened(&self, ask: &str) -> bool {
+        self.opened.contains(ask)
+    }
+
+    pub fn set_opened(&mut self, ask: &str, on: bool) {
+        if on {
+            self.opened.insert(ask.to_owned());
+        } else {
+            self.opened.remove(ask);
+        }
+    }
+}
+
 /// The ops an ask is answered with; each said back as inbox_done (or an error, its words to show).
 pub mod act {
     use std::collections::BTreeMap;

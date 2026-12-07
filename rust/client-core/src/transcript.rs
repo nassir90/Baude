@@ -1693,7 +1693,7 @@ impl History {
                 .collect::<Vec<_>>()
     }
 
-    fn tool_calls(&self) -> impl Iterator<Item = &ToolCall> {
+    pub fn tool_calls(&self) -> impl Iterator<Item = &ToolCall> {
         self.items.iter().filter_map(|i| match i {
             Item::Tool(c) => Some(c),
             _ => None,

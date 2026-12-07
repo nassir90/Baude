@@ -934,20 +934,38 @@ impl Shell {
                 .network
                 .read(|app| history.1.set_meshes(app, me.as_deref()));
             let asked = history.1.set_asks(&asks) || meshed;
+            let inboxed = item.as_ref().is_some_and(|item| {
+                self.network
+                    .read(|app| history.1.set_inbox(app, &item.host, &item.id))
+            });
+            let asked = asked || inboxed;
             if found && !chat.as_ref().is_some_and(busy) {
                 history.1.settle();
             }
             asked
         };
-        let (known, reverting) = {
+        let (known, reverting, calls) = {
             let history = self.history.borrow();
-            (history.1.senders.len(), history.1.reverting.as_ref().map(|r| r.uuid.clone()))
+            // (what each call waits on, and its ask as the Inbox has it: drawn again as either changes)
+            let calls: Vec<(Option<String>, String, bool)> = history
+                .1
+                .tool_calls()
+                .filter(|c| c.asking.is_some() || c.ask.is_some())
+                .map(|c| (c.asking.clone(), format!("{:?}", c.inbox), c.inbox_seen))
+                .collect();
+            (history.1.senders.len(), history.1.reverting.as_ref().map(|r| r.uuid.clone()), calls)
         };
-        if !self.changed("transcript", (&item, key, asked, known, reverting)) && !reset {
+        if !self.changed("transcript", (&item, key, asked, known, reverting, calls)) && !reset {
             return;
         }
         if reset {
             self.opened.borrow_mut().clear();
+        }
+        // (the ask replied to answered elsewhere meanwhile, or another chat opened: the box the chat's again)
+        if let Some(to) = crate::ask_card::replying()
+            && (reset || !self.network.read(|app| to.still(app)))
+        {
+            crate::ask_card::set_replying(None);
         }
         let history = self.history.borrow().1.clone();
         let folder = chat
@@ -2242,6 +2260,54 @@ impl ShellActions {
 }
 
 impl Shell {
+    /// An ask of the chat's replied to from its box (AskCard's Reply; windowproc.reply_to_ask): the bar over the box
+    /// says so, and what's sent next goes to the ask (send_reply), not the chat.
+    pub fn reply_to(self: &Rc<Self>, to: Option<client_core::ask_card::Replying>) {
+        let focus = to.is_some();
+        crate::ask_card::set_replying(to);
+        if focus {
+            self.chat.composer.view.grab_focus();
+        }
+    }
+
+    /// What's written sent to the ask being replied to (windowproc.send_reply), if one is and it's for it (not one of
+    /// Baude's /commands): put back, and said, if its host won't take it. Whether it took it (send does nothing more).
+    pub fn send_reply(self: &Rc<Self>, text: &str) -> bool {
+        use client_core::ask_card::{Replying, act};
+        let Some(to) = crate::ask_card::replying() else { return false };
+        let composer = Rc::clone(&self.chat.composer);
+        let kept = composer.state.borrow().atts.clone();
+        if !Replying::takes(text, kept.len()) {
+            return false;
+        }
+        let Some(client) = self.network.client(&to.host) else { return false };
+        let blocks: Vec<Value> = kept.iter().filter_map(|a| a.block()).collect();
+        composer.put("", None);
+        composer.state.borrow_mut().atts.clear();
+        composer.draw_attachments();
+        composer.typed();
+        crate::ask_card::set_replying(None);
+        let (typed, ask) = (text.trim().to_owned(), to.ask.clone());
+        let said = typed.clone();
+        let task = tokio::spawn(async move { act::say(&client, &ask, &said, blocks).await });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Ok(Err(error)) = task.await else { return };
+            let Some(shell) = weak.upgrade() else { return };
+            let composer = Rc::clone(&shell.chat.composer);
+            if shell.draft().is_empty() {
+                // (what's been written since is kept)
+                composer.put(&typed, None);
+            }
+            if composer.state.borrow().atts.is_empty() {
+                composer.state.borrow_mut().atts = kept;
+                composer.draw_attachments();
+            }
+            shell.failed(error.to_string());
+        });
+        true
+    }
+
     /// Esc on a revert not sent (windowdrafts.cancel_revert): what it hid shown again and the box as it was before.
     /// False: none pending.
     pub fn cancel_revert(self: &Rc<Self>) -> bool {
@@ -2279,6 +2345,41 @@ impl Shell {
 }
 
 impl Actions for ShellActions {
+    fn ask(&self, host: &str, ask: &str, act: client_core::ask_card::Act) {
+        let Some(shell) = self.0.upgrade() else { return };
+        let (network, host, ask) = (shell.network.clone(), host.to_owned(), ask.to_owned());
+        let task = tokio::spawn(async move { client_core::ask_card::run(&network, &host, &ask, act).await });
+        let weak = Rc::downgrade(&shell);
+        glib::spawn_future_local(async move {
+            // (its host's refusal said, as the Inbox says it: a toast)
+            if let Ok(Err(why)) = task.await
+                && let Some(shell) = weak.upgrade()
+            {
+                shell.chrome.toast(&why);
+            }
+        });
+    }
+
+    fn reply(&self, to: client_core::ask_card::Replying) {
+        if let Some(shell) = self.0.upgrade() {
+            shell.reply_to(Some(to));
+        }
+    }
+
+    fn open_ask(&self, host: &str, ask: &str) {
+        if let Some(shell) = self.0.upgrade() {
+            shell.view.borrow_mut().open_ask(HostItem { host: host.to_owned(), id: ask.to_owned() });
+            shell.refresh();
+        }
+    }
+
+    fn bots(&self) -> Vec<client_core::ask_card::Bot> {
+        self.0
+            .upgrade()
+            .map(|shell| shell.network.read(client_core::ask_card::bots))
+            .unwrap_or_default()
+    }
+
     fn open_chat(&self, item: &HostItem) {
         if let Some(shell) = self.0.upgrade() {
             shell.open(item.clone());

@@ -18,7 +18,7 @@ fn main() -> std::process::ExitCode {
 }
 
 /// A macOS package carries GTK's data (GSettings schemas, icon themes) in Contents/Resources/share, which GTK doesn't
-/// look in by itself (rust/packaging/macos-gtk-runtime.sh). On Windows GTK finds the package's ..\\share already.
+/// look in by itself (rust/packaging/macos-gtk-runtime.sh). On Windows GTK finds the package's ..\share already.
 #[cfg(feature = "gtk")]
 fn use_packaged_gtk_data() {
     let Some(share) = std::env::current_exe()

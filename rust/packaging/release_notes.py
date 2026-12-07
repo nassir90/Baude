@@ -94,8 +94,9 @@ def main():
     for path in sorted(glob.glob(os.path.join(args.status, "*.tsv"))):
         with open(path, encoding="utf-8") as f:
             rows += [line.rstrip("\n").split("\t", 2) for line in f if line.strip()]
-    order = list(APPS)
-    rows.sort(key=lambda r: (order.index(r[0]) if r[0] in order else len(order), r[1]))
+    apps, targets = list(APPS), list(TARGETS)
+    rows.sort(key=lambda r: (apps.index(r[0]) if r[0] in apps else len(apps),
+                             targets.index(r[1]) if r[1] in targets else len(targets)))
     out += ["", "## Builds", "", "| App | Target | |", "|---|---|---|"]
     out += [f"| {APPS.get(app, app)} | {TARGETS.get(target, target)} | {result} |" for app, target, result in rows]
     out += ["", "Windows has no native daemon: the Windows apps use the Linux daemon (the Linux x86_64 build) in "

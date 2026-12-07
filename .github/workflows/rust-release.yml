@@ -4,7 +4,7 @@ name: Rust suite
 
 on:
   push:
-    branches: [rust-next, fix/BaudeInternal-605]  # TEMP-605: the first release, before the PR merges
+    branches: [rust-next]
   pull_request:
     branches: [rust-next]
   workflow_dispatch:
@@ -28,7 +28,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       previous: ${{ steps.version.outputs.previous }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - id: version
         name: Next version (one more than the highest rust-v0.1.N tag)
         run: |
@@ -89,7 +89,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive $sudo apt-get install -yq --no-install-recommends \
             build-essential pkg-config curl ca-certificates git python3 xz-utils zstd $extra
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -163,7 +163,7 @@ jobs:
 
       - name: Upload package
         if: steps.package.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.app }}-${{ matrix.target }}
           path: rust/dist/*
@@ -184,7 +184,7 @@ jobs:
 
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: status-${{ matrix.app }}-${{ matrix.target }}
           path: status/*
@@ -193,7 +193,6 @@ jobs:
     needs: [plan, build]
     # Every push to rust-next makes a release with the packages that built; the notes list the ones that didn't.
     if: always() && github.event_name == 'push' && needs.plan.result == 'success'
-      && (github.ref_name == 'rust-next' || needs.build.result == 'success')  # TEMP-605
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -202,15 +201,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           pattern: package-*
           path: dist
           merge-multiple: true
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           pattern: status-*
           path: status

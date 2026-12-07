@@ -65,7 +65,7 @@ fn control(id: &'static str, icon: IconName, area: WindowControlArea, cx: &App, 
             cx.stop_propagation();
             act(window);
         })
-        .child(Icon::new(icon).size(px(12.)).text_color(ink))
+        .child(Icon::new(icon).size(px(16.)).text_color(ink))
 }
 
 impl RenderOnce for Header {

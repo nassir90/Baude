@@ -1400,7 +1400,7 @@ impl Record {
             .h_full()
             .flex()
             .flex_col()
-            .text_size(px(14.))
+            .text_size(theme.font_size)
             .child(pages_head)
             .child(
                 div()
@@ -1771,7 +1771,7 @@ impl Render for Record {
             // (not bold: Record's title is a plain label, as Python's)
             None => div()
                 .text_color(head_ink)
-                .text_size(px(14.))
+                .text_size(theme.font_size)
                 .child(name.clone()),
         };
         let bar = frontend_gpui::header::Header::new()

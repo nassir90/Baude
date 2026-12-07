@@ -522,7 +522,7 @@ impl Render for WindowView {
             .child(match &dress.title_font {
                 // (a theme's title font, over its scene: 1.5em, not bold)
                 Some(font) => div().text_color(head_ink).font_family(font.clone()).text_size(px(21.)).child("Multiplex"),
-                None => div().text_color(head_ink).font_weight(gpui::FontWeight::BOLD).text_size(px(14.)).child("Multiplex"),
+                None => div().text_color(head_ink).font_weight(gpui::FontWeight::BOLD).text_size(theme.font_size).child("Multiplex"),
             })
             .when(!host.is_empty(), |el| {
                 let sub = if dress.header_ink.is_some() { head_ink } else { theme.muted_foreground };
@@ -549,7 +549,7 @@ impl Render for WindowView {
                         .relative()
                         .rounded(px(6.))
                         .px(px(28.))
-                        .text_size(px(if dress.title_font.is_some() { 16.25 } else { 13. }))
+                        .text_size(if dress.title_font.is_some() { px(16.25) } else { theme.font_size })
                         .when_some(dress.title_font.clone(), |el, font| el.font_family(font))
                         .text_color(if picked { ink } else { theme.muted_foreground })
                         .when(picked, |el| el.bg(ink.opacity(0.1)))

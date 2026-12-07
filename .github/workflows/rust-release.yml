@@ -50,11 +50,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The daemon. Windows has none: its apps use the Linux daemon in WSL (see rust/packaging/README.md).
+          # The daemon.
           - { app: daemon, os: macos-15, target: aarch64-apple-darwin }
           - { app: daemon, os: macos-15-intel, target: x86_64-apple-darwin }
           - { app: daemon, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
           - { app: daemon, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { app: daemon, os: windows-2025, target: x86_64-pc-windows-msvc }
           # gtk-rs. It needs GTK 4.16 and libadwaita 1.6: Ubuntu 26.04 has them, 24.04 doesn't.
           - { app: gtk, os: macos-15, target: aarch64-apple-darwin }
           - { app: gtk, os: macos-15-intel, target: x86_64-apple-darwin }
@@ -225,8 +226,8 @@ jobs:
       - name: Publish pre-release
         run: |
           ls dist/* >/dev/null || { echo "::error::No package built"; exit 1; }
-          # (each daemon tarball's SHA-256 beside it: what site/build_shots.py --daemon checks it against before the site publishes it)
-          (cd dist && for f in baude-daemon-*.tar.gz; do [ -e "$f" ] && sha256sum "$f" > "$f.sha256"; done; true)
+          # (each daemon package's SHA-256 beside it: what site/build_shots.py --daemon checks it against before the site publishes it)
+          (cd dist && for f in baude-daemon-*.tar.gz baude-daemon-*.zip; do [ -e "$f" ] && sha256sum "$f" > "$f.sha256"; done; true)
           gh release create "rust-v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --latest=false --title "$(cat title.txt)" --notes-file notes.md
 

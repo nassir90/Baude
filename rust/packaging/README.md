@@ -6,7 +6,7 @@ marked latest).
 
 | App | Crate | macOS arm64, x86_64 | Linux x86_64, arm64 | Windows x86_64 |
 |---|---|---|---|---|
-| Daemon | `baude-daemon --features integrations` | tarball | tarball | none: the Linux daemon in WSL |
+| Daemon | `baude-daemon --features integrations` | tarball | tarball | zip |
 | Baude (gtk-rs) | `frontend-gtk --features gtk` | `Baude GTK.app`, GTK inside | tarball (needs GTK 4.16, libadwaita 1.6) | zip, GTK inside |
 | Baude (GPUI) | `frontend-gpui --features gpui` | `Baude GPUI.app` | tarball | zip |
 
@@ -31,11 +31,9 @@ reason.
 
 ## Windows and the daemon
 
-The daemon isn't built for Windows. The Windows apps reach the Linux daemon running in WSL (the Baude distro of
-#929), started through `wsl.exe` with its stdin and stdout as the connection, the way client-core already
-reaches a remote daemon through `ssh`. The daemon is built on Unix sockets, ptys and Unix process control, and the
-agents it runs expect a Unix machine; a native daemon would mean named pipes, ConPTY and Windows paths through all of
-it, for agents that still want Unix tools.
+Windows runs a native Rust daemon (`baude-daemon.exe`), listening on a per-user named pipe
+(`\\.\pipe\baude-<user>-host`, with state under `%LOCALAPPDATA%\Baude`). Both Windows desktop apps (`frontend-gtk` and
+`frontend-gpui`) connect to it over that named pipe through `client-core`.
 
 ## Not done
 

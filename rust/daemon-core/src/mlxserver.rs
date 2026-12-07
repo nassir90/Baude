@@ -11,8 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::json;
-
 use crate::models;
 
 const START_S: u64 = 300;
@@ -26,29 +24,80 @@ pub(crate) fn base_url() -> String {
     format!("http://127.0.0.1:{}/v1", models::mlx_port())
 }
 
-fn log_path() -> PathBuf {
+pub(crate) fn log_path() -> PathBuf {
     models::pi_dir().join("logs/server.log")
 }
 
-fn pid_alive(pid: i32) -> bool {
+pub(crate) fn pid_alive(pid: i32) -> bool {
     // SAFETY: signal 0 only asks whether the process is there.
     let there = unsafe { libc::kill(pid, 0) } == 0;
     there || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-fn keeper() -> Option<i32> {
-    let v: serde_json::Value =
-        serde_json::from_slice(&fs::read(run_dir().join("server.json")).ok()?).ok()?;
-    v["pid"].as_i64().map(|p| p as i32)
+/// server.json: who keeps the server, on which port (the Python keeper's file too).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept {
+    pid: i32,
+    #[serde(default)]
+    port: Option<u16>,
 }
 
-fn user_file(user: &str) -> PathBuf {
-    run_dir()
-        .join("users")
-        .join(format!("{}-{user}", std::process::id()))
+/// The process keeping the server (pi-claude --serve), as server.json says.
+pub(crate) fn keeper() -> Option<i32> {
+    serde_json::from_slice::<Kept>(&fs::read(run_dir().join("server.json")).ok()?)
+        .ok()
+        .map(|k| k.pid)
 }
 
-fn tilde(p: &std::path::Path) -> String {
+/// server.json removed, if `pid` is still the keeper it names (under the run lock).
+pub(crate) fn forget_keeper(pid: i32) {
+    if keeper() == Some(pid) {
+        let _ = fs::remove_file(run_dir().join("server.json"));
+    }
+}
+
+/// The run lock (run/lock, flock'd), held while the guard lives: what join, the keeper and users() agree under.
+pub(crate) struct RunLock(fs::File);
+
+pub(crate) fn run_lock() -> std::io::Result<RunLock> {
+    fs::create_dir_all(run_dir().join("users"))?;
+    let lock = fs::File::create(run_dir().join("lock"))?;
+    // SAFETY: an exclusive lock on a file this holds, let go of as it's closed.
+    unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+    Ok(RunLock(lock))
+}
+
+impl RunLock {
+    /// How many use the server: users/ files of live processes (the dead ones' cleared).
+    pub(crate) fn users(&self) -> usize {
+        let _ = &self.0;
+        let Ok(dir) = fs::read_dir(run_dir().join("users")) else {
+            return 0;
+        };
+        let mut n = 0;
+        for e in dir.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let pid = name.split('-').next().unwrap_or("");
+            if pid.parse::<i32>().is_ok_and(pid_alive) {
+                n += 1;
+            } else {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+        n
+    }
+}
+
+/// A user's file: <pid>, or <pid>-<its mark> for one of several in a process.
+fn user_file(user: Option<&str>) -> PathBuf {
+    let pid = std::process::id();
+    run_dir().join("users").join(match user {
+        Some(u) => format!("{pid}-{u}"),
+        None => pid.to_string(),
+    })
+}
+
+pub(crate) fn tilde(p: &std::path::Path) -> String {
     let home = crate::state::home();
     match p.strip_prefix(&home) {
         Ok(rest) => format!("~/{}", rest.display()),
@@ -56,18 +105,19 @@ fn tilde(p: &std::path::Path) -> String {
     }
 }
 
-/// A user counted in, the server started if it isn't running, and waited for till it answers. Err says why it
-/// can't be (or once cancelled() says whoever it's for has gone).
-pub(crate) fn join(user: &str, cancelled: impl Fn() -> bool) -> Result<(), String> {
+/// A user counted in (user: its mark within this process; None for the process itself), the server started if it
+/// isn't running (said told so), and waited for till it answers. Err says why it can't be (or once cancelled()
+/// says whoever it's for has gone).
+pub(crate) fn join(
+    user: Option<&str>,
+    said: impl Fn(&str),
+    cancelled: impl Fn() -> bool,
+) -> Result<(), String> {
     if models::mlx_server().is_none() {
         return Err("mlx_vlm.server isn't installed (uv tool install mlx-vlm)".into());
     }
     let pid = {
-        fs::create_dir_all(run_dir().join("users")).map_err(|e| crate::state::os_text(&e, None))?;
-        let lock = fs::File::create(run_dir().join("lock"))
-            .map_err(|e| crate::state::os_text(&e, None))?;
-        // SAFETY: an exclusive lock on a file this holds, let go of as it's closed.
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+        let _lock = run_lock().map_err(|e| crate::state::os_text(&e, None))?;
         fs::write(user_file(user), b"").map_err(|e| crate::state::os_text(&e, None))?;
         match keeper().filter(|p| pid_alive(*p)) {
             Some(p) => p,
@@ -88,8 +138,13 @@ pub(crate) fn join(user: &str, cancelled: impl Fn() -> bool) -> Result<(), Strin
                 });
                 let _ = fs::write(
                     run_dir().join("server.json"),
-                    serde_json::to_vec(&json!({"pid": pid, "port": models::mlx_port()})).unwrap(),
+                    serde_json::to_vec(&Kept {
+                        pid,
+                        port: Some(models::mlx_port()),
+                    })
+                    .unwrap(),
                 );
+                said("starting the MLX server…");
                 pid
             }
         }
@@ -122,6 +177,6 @@ pub(crate) fn join(user: &str, cancelled: impl Fn() -> bool) -> Result<(), Strin
     ))
 }
 
-pub(crate) fn leave(user: &str) {
+pub(crate) fn leave(user: Option<&str>) {
     let _ = fs::remove_file(user_file(user));
 }

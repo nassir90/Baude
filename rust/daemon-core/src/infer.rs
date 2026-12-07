@@ -108,15 +108,15 @@ fn run(tx: &Sender, me: &str, msg: &Value) {
             ));
         }
         let mark = format!("mesh{}", hex::encode(rand_bytes()));
-        if let Err(e) = mlxserver::join(&mark, || tx.is_closed()) {
-            mlxserver::leave(&mark);
+        if let Err(e) = mlxserver::join(Some(&mark), |_| {}, || tx.is_closed()) {
+            mlxserver::leave(Some(&mark));
             return send(error(msg, format!("{name} on {me}: {e}")));
         }
         user = Some(mark);
     }
     forward(tx, msg, p, me, &name, &method, path, body, &headers);
     if let Some(mark) = user {
-        mlxserver::leave(&mark);
+        mlxserver::leave(Some(&mark));
     }
 }
 

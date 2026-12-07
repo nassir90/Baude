@@ -1,0 +1,638 @@
+[
+ {
+  "name": "hosts",
+  "description": "The mesh's hosts (this one first): each one's id, name, whether it's reachable now, and the models it can run (their values are what start_session's model takes).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": []
+  }
+ },
+ {
+  "name": "subscriptions",
+  "description": "The Claude and Codex subscriptions a host's chats run on (every reachable host's if none's given): each one's id (what start_session's account takes; \"\" for its CLI's own sign-in), provider, name, kind, whether it's the one a new chat on that provider's models takes (default), whether it's disabled (a session started on it is refused), the models of that host it runs, and how much of each of its limits is used (usage: each window, five_hour or seven_day, its percent used and when it resets, as last read): before starting sessions or subagents, prefer a subscription with room over one near its limits. A model in no subscription's models runs on none (Ollama's, Apple's, an endpoint's).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "host": {
+     "type": "string",
+     "description": "A host's id or name (hosts)"
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "start_session",
+  "description": "Start a new session on a host: a chat of its own in Baude's left bar, not one of your native subagents (Claude Code's Agent tool, Codex's agents). Do the work in this chat by default. Use a session only when the user asked for one, or for a separate line of work, a cheaper model, another subscription, or a host that stays up longer. To run a command or read a file on another machine, use ssh instead. Give it a prompt (it doesn't see this chat) and, unless wait is false, wait for its answer. With wait false, its answer comes to you as a message from it once its turn ends (or what stopped it, or the permission it waits on). It runs in cwd on that host (its home if none), in Auto mode unless you pick a lower one; permissions it needs wait for its user. Its id and host come back for message_chat. subscriptions shows which account has room (account).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "prompt": {
+     "type": "string",
+     "description": "The task, said in full: it doesn't see this chat"
+    },
+    "host": {
+     "type": "string",
+     "description": "A host's id or name (hosts); this one if none"
+    },
+    "model": {
+     "type": "string",
+     "description": "A model's value on that host (hosts)"
+    },
+    "browser_profile": {
+     "type": "string",
+     "description": "The browser profile its browser tools drive, by name (one of yours for another account, say); none: yours, a Bot's, or the chats' shared one"
+    },
+    "account": {
+     "type": "string",
+     "description": "The subscription it runs on, of those that host has for its model's provider (subscriptions: an id or a name; \"\" for the CLI's own sign-in), in place of the one it'd take (yours, on this host; else that host's default)"
+    },
+    "cwd": {
+     "type": "string",
+     "description": "The folder on that host it works in"
+    },
+    "title": {
+     "type": "string",
+     "description": "Its title in the list"
+    },
+    "mode": {
+     "type": "string",
+     "enum": [
+      "auto",
+      "acceptEdits",
+      "default",
+      "plan"
+     ],
+     "description": "Its permission mode: auto (default), or a lower one. Never above auto; a model with no modes runs in default"
+    },
+    "wait": {
+     "type": "boolean",
+     "description": "Wait for its answer (default true)"
+    },
+    "notify": {
+     "type": "boolean",
+     "description": "With wait false: its answer sent to you as a message from it once its turn ends (default true)"
+    },
+    "timeout_s": {
+     "type": "integer",
+     "description": "Seconds to wait (default 600, at most 3600). If it runs out the session keeps working: read_chat shows it"
+    },
+    "asked": {
+     "type": "boolean",
+     "description": "true only when the user, in their own words, asked for a new session for this. Never set it yourself to skip the question. Otherwise, with someone there to answer, they're asked first; if they pick Do Here, do the work in this chat"
+    }
+   },
+   "required": [
+    "prompt"
+   ]
+  }
+ },
+ {
+  "name": "chats",
+  "description": "The chats on a host (this one if none's given), newest first: each one's id, title, state, and its Bot's name if it's a Bot.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "host": {
+     "type": "string",
+     "description": "A host's id or name"
+    },
+    "bots": {
+     "type": "boolean",
+     "description": "Only Bots"
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "bot_docs",
+  "description": "List your Bot's docs, read one document (path relative to docs/), or write one. Pass session (id or name) to use another Bot's, to learn from it or to merge two Bots. Your memory is Home.md.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is"
+    },
+    "host": {
+     "type": "string",
+     "description": "The Bot's host's id or name; looked for on every host if none"
+    },
+    "action": {
+     "type": "string",
+     "enum": [
+      "list",
+      "read",
+      "write"
+     ]
+    },
+    "path": {
+     "type": "string",
+     "description": "A path relative to the Bot's docs/"
+    },
+    "text": {
+     "type": "string",
+     "description": "The document's new text for write"
+    }
+   },
+   "required": [
+    "action"
+   ]
+  }
+ },
+ {
+  "name": "read_chat",
+  "description": "The last messages of a chat (default 6), or those from a search_chats hit on: who said each, and the text.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "The chat's id (chats, start_session)"
+    },
+    "host": {
+     "type": "string",
+     "description": "Its host's id or name; looked for on every host if none"
+    },
+    "last": {
+     "type": "integer",
+     "description": "How many messages (default 6)"
+    },
+    "offset": {
+     "type": "integer",
+     "description": "A search_chats hit's offset: the messages from it on, in place of the last ones"
+    }
+   },
+   "required": [
+    "session"
+   ]
+  }
+ },
+ {
+  "name": "search_chats",
+  "description": "Search the chats' transcripts, on one host or on every host in the mesh (as chats lists them, archived ones too): the messages that match, the newest first, each with its chat, its host, when, who said it and the text around the match. read_chat with a hit's offset reads on from it.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "The text to look for (any case), or a regular expression if regex is true"
+    },
+    "regex": {
+     "type": "boolean",
+     "description": "Other hosts than this chat's own refuse it (listed in missed): search them for text"
+    },
+    "host": {
+     "type": "string",
+     "description": "A host's id or name; every host if none"
+    },
+    "bots": {
+     "type": "boolean",
+     "description": "Only Bots' chats"
+    },
+    "days": {
+     "type": "number",
+     "description": "Only messages from the last this many days"
+    },
+    "limit": {
+     "type": "integer",
+     "description": "How many hits at most (default 20)"
+    }
+   },
+   "required": [
+    "query"
+   ]
+  }
+ },
+ {
+  "name": "message_chat",
+  "description": "Send a message to another chat or Bot. It sees it marked as from you, not from its user. Waits for its answer unless wait is false; if the wait runs out, it keeps working and read_chat shows it. With wait false, its answer comes to you as a message from it once its turn ends (or what stopped it, or the permission it waits on). Only when the user asked for this.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "The chat's or Bot's session id, or a Bot's name (chats lists them)"
+    },
+    "text": {
+     "type": "string",
+     "description": "What to say, in full: it doesn't see this chat"
+    },
+    "host": {
+     "type": "string",
+     "description": "Its host's id or name; looked for if none"
+    },
+    "wait": {
+     "type": "boolean",
+     "description": "Wait for its answer (default true)"
+    },
+    "notify": {
+     "type": "boolean",
+     "description": "With wait false: its answer sent to you as a message from it once its turn ends (default true)"
+    },
+    "timeout_s": {
+     "type": "integer",
+     "description": "Seconds to wait (default 600, at most 3600)"
+    }
+   },
+   "required": [
+    "session",
+    "text"
+   ]
+  }
+ },
+ {
+  "name": "tasks",
+  "description": "Your tasks (a Bot's; another Bot's, by its session): scripts your host runs, by hand or as a trigger fires (a schedule; a git push to a branch of a repo on the host), each one's triggers, form, last run and version. Their scripts call you mid-run (import baudetask: ask, fallback) when they can't decide or fail: see task for one's script, task_sdk for what a script can call.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is"
+    },
+    "host": {
+     "type": "string",
+     "description": "The Bot's host's id or name; looked for on every host if none"
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "task",
+  "description": "One of your tasks: its script, triggers, form and variables (what each's bound to, and a warning for one bound to what isn't there now), and its latest runs (when, what started each, how long, how it ended, the version it ran).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is"
+    },
+    "host": {
+     "type": "string",
+     "description": "The Bot's host's id or name; looked for on every host if none"
+    },
+    "id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ]
+  }
+ },
+ {
+  "name": "set_task",
+  "description": "Make one of your tasks, or change one (by its id; a field left out kept as it was, but triggers and form, given, are given whole; variables and bindings too). A Python script imports baudetask: its inputs, payload and variables, say, ask (you), inbox (a person), agent, decide, secret, and everything your own tools reach (emission, terminal, kube, docker, db, hosts, sessions); task_sdk gives the whole reference. A shell script gets its inputs as $BAUDE_IN_<FIELD>. A trigger's payload fills a field of the same name, or the one fills maps it to. Saving a new script makes a new version.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is"
+    },
+    "host": {
+     "type": "string",
+     "description": "The Bot's host's id or name; looked for on every host if none"
+    },
+    "id": {
+     "type": "string",
+     "description": "A task's id, to change it"
+    },
+    "name": {
+     "type": "string"
+    },
+    "runtime": {
+     "type": "string",
+     "enum": [
+      "python",
+      "shell",
+      "bot"
+     ],
+     "description": "bot: the script is a prompt you're given as a turn"
+    },
+    "script": {
+     "type": "string"
+    },
+    "form": {
+     "type": "array",
+     "description": "Fields: {name, label?, type: text|number|bool|choice, choices?, default?, required?}: what running it needs, never a free-text note",
+     "items": {
+      "type": "object"
+     }
+    },
+    "triggers": {
+     "type": "array",
+     "description": "{kind: schedule, every (minutes) or at (HH:MM) and days (0 Monday … 6 Sunday)} or {kind: git_push, repo (a folder on the host), branch, poll_s}; each may have fills: {field: payload key}. A git push's payload: repo, branch, before, after, commit, message, author",
+     "items": {
+      "type": "object"
+     }
+    },
+    "variables": {
+     "type": "array",
+     "description": "Variables, each bound once for the task (not per run, as the form is): {name, type: model|decider|host|browser_host|terminal_host|kube_context|pod|container|database|text, description?}",
+     "items": {
+      "type": "object"
+     }
+    },
+    "bindings": {
+     "type": "object",
+     "description": "A variable's name: what it's bound to, {value, effort? (a model's), host? (the host serving a model), model? (a decider's), context?, namespace? (a pod's), container? (a database's)}, or just its value as text; given, given whole. A model's value is as hosts lists it; anything else is taken too. One bound to what isn't there is warned of, and the run starts anyway"
+    },
+    "notify_failure": {
+     "type": "boolean",
+     "description": "A failed run is sent to you (default true)"
+    },
+    "notify_exit": {
+     "type": "boolean",
+     "description": "A run that finishes with exit 0 is told to you, for your information (default false)"
+    },
+    "timeout_s": {
+     "type": "integer"
+    },
+    "paused": {
+     "type": "boolean"
+    },
+    "stop_on": {
+     "type": [
+      "string",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     },
+     "description": "A text, or a list of them: a line of the run's output (printed, or said) with one in it (as given, case and all) stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal"
+    },
+    "delete": {
+     "type": "boolean",
+     "description": "Delete the task (id)"
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "run_task",
+  "description": "Run one of your tasks now, its form filled from inputs (the rest by default). Your own task's run comes back at once, unless wait is true: then it waits until it ends or asks you (you answer once this turn's over). Another Bot's task waits until it ends, unless wait is false. Gives its record and log; task_run reads it again.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is"
+    },
+    "host": {
+     "type": "string",
+     "description": "The Bot's host's id or name; looked for on every host if none"
+    },
+    "id": {
+     "type": "string"
+    },
+    "inputs": {
+     "type": "object"
+    },
+    "stop_on": {
+     "type": [
+      "string",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     },
+     "description": "A text, or a list of them: a line of the run's output (printed, or said) with one in it (as given, case and all) stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal"
+    },
+    "wait": {
+     "type": "boolean",
+     "description": "Wait for the run to end. Default: false for your own task, true for another Bot's"
+    }
+   },
+   "required": [
+    "id"
+   ]
+  }
+ },
+ {
+  "name": "inline_task",
+  "description": "Run a script now, once, as one of your tasks runs, with no task saved (set_task saves one). A Python script imports baudetask: its inputs, payload and variables, say, ask (you), inbox (a person), agent, decide, secret, and everything your own tools reach (emission, terminal, kube, docker, db, hosts, sessions); task_sdk gives the whole reference. Its asks are put to you; what say(text, pictures=) shows comes back to you as images. For waits and fixed sequences, not where you'd look between steps. It waits until the run ends or asks you (you answer once this turn's over), unless wait is false: then you're told as it ends. Gives its record, log and the latest pictures it said; task_run reads it again. Kept in your runs as the task \"inline\".",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is"
+    },
+    "host": {
+     "type": "string",
+     "description": "The Bot's host's id or name; looked for on every host if none"
+    },
+    "script": {
+     "type": "string"
+    },
+    "runtime": {
+     "type": "string",
+     "enum": [
+      "python",
+      "shell",
+      "bot"
+     ],
+     "description": "python if none; bot: the script is a prompt you're given as a turn"
+    },
+    "name": {
+     "type": "string",
+     "description": "What its run is called"
+    },
+    "inputs": {
+     "type": "object"
+    },
+    "timeout_s": {
+     "type": "integer"
+    },
+    "stop_on": {
+     "type": [
+      "string",
+      "array"
+     ],
+     "items": {
+      "type": "string"
+     },
+     "description": "A text, or a list of them: a line of the run's output (printed, or said) with one in it (as given, case and all) stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal"
+    },
+    "wait": {
+     "type": "boolean",
+     "description": "Wait for the run to end. Default: true"
+    }
+   },
+   "required": [
+    "script"
+   ]
+  }
+ },
+ {
+  "name": "task_sdk",
+  "description": "The reference of what a task's Python script can call (import baudetask), as site/docs/tasks.md has it: with no topic, how calls work, the run's own calls (inputs, say, ask, inbox, agent, decide, secret...) and a list of the rest; with a topic (a word of a section's heading, or a call's name: emission, terminal, kube, docker, db, sessions, inbox, decide...), those sections whole.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "topic": {
+     "type": "string",
+     "description": "A word of a section's heading, or a call's name"
+    }
+   },
+   "required": []
+  }
+ },
+ {
+  "name": "task_run",
+  "description": "One run of one of your tasks, and its log.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is"
+    },
+    "host": {
+     "type": "string",
+     "description": "The Bot's host's id or name; looked for on every host if none"
+    },
+    "run": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "run"
+   ]
+  }
+ },
+ {
+  "name": "answer_task",
+  "description": "Answer an ask of one of your tasks' runs whose message says to answer with this tool (mcp__mesh__answer_task); the run's id is in its table. With a form, answer is an object of its fields (the ask lists them); with none, text. Its run goes on as soon as you've answered: what you say besides is only commentary. A wrong answer is refused with what's wrong: call it again. A message from a task that doesn't say to use this tool is answered in your reply, not with it.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is"
+    },
+    "host": {
+     "type": "string",
+     "description": "The Bot's host's id or name; looked for on every host if none"
+    },
+    "run": {
+     "type": "string",
+     "description": "The asking run's id (its table's run)"
+    },
+    "answer": {
+     "type": "object",
+     "description": "The form's fields, by name: each a text, number, true or false, or one of a choice's choices"
+    },
+    "text": {
+     "type": "string",
+     "description": "The answer to an ask with no form"
+    }
+   },
+   "required": [
+    "run"
+   ]
+  }
+ },
+ {
+  "name": "answer_ask",
+  "description": "Answer an ask in a person's Inbox whose message says to answer with this tool (mcp__mesh__answer_ask): press one of its buttons, by its index, with its form's values. An ask sent to you is answered at once: its task is told, and the ask leaves every Inbox. One of your own task's is only proposed: the person sees your answer and confirms it. A wrong answer is refused with what's wrong: call it again.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "ask": {
+     "type": "string",
+     "description": "The ask's id (its message says it)"
+    },
+    "host": {
+     "type": "string",
+     "description": "The ask's host, if its message names one (an ask forwarded to you from another host); this one if none"
+    },
+    "button": {
+     "type": "integer",
+     "description": "The button's index (its message lists them)"
+    },
+    "values": {
+     "type": "object",
+     "description": "The form's fields, by name: each a text, number, true or false, or one of a choice's choices"
+    }
+   },
+   "required": [
+    "ask",
+    "button"
+   ]
+  }
+ },
+ {
+  "name": "revise_ask",
+  "description": "Put a new version of an ask your task raised in a person's Inbox (its message says its id): what it says, its buttons, its form. A field left out stays as it was. The person sees it at once.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "ask": {
+     "type": "string",
+     "description": "The ask's id"
+    },
+    "title": {
+     "type": "string",
+     "description": "What it's called in the Inbox's list"
+    },
+    "body": {
+     "type": "string",
+     "description": "What it says, in Markdown; ![alt](name) shows one of its pictures"
+    },
+    "buttons": {
+     "type": "array",
+     "description": "Its buttons, each {label, style?: primary|secondary|blue|teal|green|yellow|orange|red|pink|purple|slate, picture?: a picture's name}",
+     "items": {
+      "type": "object"
+     }
+    },
+    "form": {
+     "type": "array",
+     "description": "Its form's fields, each {name, type: text|number|bool|choice, label?, choices?, default?, required?}",
+     "items": {
+      "type": "object"
+     }
+    }
+   },
+   "required": [
+    "ask"
+   ]
+  }
+ },
+ {
+  "name": "call_op",
+  "title": "Call operation",
+  "description": "Call one of a host's wire operations (schema/types: one no other tool of these covers), with its arguments: never through Bash. Shown as the operation with its arguments as a table. The host judges it as it would any request of yours (its access rules).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "op": {
+     "type": "string",
+     "description": "The operation's name, as the wire has it (e.g. \"accounts\", \"deps\", \"kube\")"
+    },
+    "args": {
+     "type": "object",
+     "description": "Its arguments, by name (op, req and the like are the tool's)"
+    },
+    "host": {
+     "type": "string",
+     "description": "A host's id or name (hosts); this one if none"
+    },
+    "timeout_s": {
+     "type": "integer",
+     "description": "How long to wait for its answer (default 30)"
+    }
+   },
+   "required": [
+    "op"
+   ]
+  }
+ }
+]

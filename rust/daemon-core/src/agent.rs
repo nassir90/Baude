@@ -42,7 +42,9 @@ impl Agent {
     pub fn spawn(
         session: &Session,
         resumed: bool,
+        told: Option<String>,
         events: mpsc::UnboundedSender<Event>,
+        tools: Option<crate::agenttools::Tools>,
     ) -> io::Result<Self> {
         let exe = claude().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "Claude Code isn't installed")
@@ -91,12 +93,42 @@ impl Agent {
             ("disallowed_tools", "--disallowedTools"),
         ] {
             let option = &session.meta["options"][field];
-            if let Some(arg) = text(option) {
+            // (the host's tool servers' tools never asked about: their rules first, the chat's own after them)
+            if field == "allowed_tools"
+                && let Some(tools) = tools.as_ref().filter(|t| !t.rules.is_empty())
+            {
+                let own: Vec<&str> = text(option).map_or_else(
+                    || {
+                        option
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect()
+                    },
+                    |arg| vec![arg],
+                );
+                command.arg(flag).args(&tools.rules).args(own);
+                continue;
+            }
+            if field == "system"
+                && let Some(told) = &told
+            {
+                // (what the host tells every chat, after its own system prompt)
+                let system = text(option).map_or_else(|| told.clone(), |own| format!("{own}\n\n{told}"));
+                command.args([flag, &system]);
+            } else if let Some(arg) = text(option) {
                 command.args([flag, arg]);
             } else if let Some(list) = option.as_array().filter(|list| !list.is_empty()) {
                 command
                     .arg(flag)
                     .args(list.iter().filter_map(Value::as_str));
+            }
+        }
+        if let Some(tools) = &tools {
+            command.args(["--mcp-config", &baude_wire::py::dumps(&tools.config)]);
+            if let Some(settings) = &tools.settings {
+                command.args(["--settings", &baude_wire::py::dumps(settings)]);
             }
         }
         for (key, _) in env::vars_os() {

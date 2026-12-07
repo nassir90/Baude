@@ -40,8 +40,43 @@ fn quote_rule() -> i32 {
     px("markdown.quote-rule")
 }
 
-/// Code beside prose (widgets.code_scale: the code font matched to the text's).
-const CODE_SCALE: f64 = 0.9;
+/// What code is drawn at beside the prose (widgets.matched_code_scale), measured once: the code font's lowercase as
+/// tall as the prose's and its letters as wide as the prose's on average, met between (a geometric mean weighing the
+/// height twice the width), kept within 0.6 to 1.2.
+pub fn code_scale() -> f64 {
+    thread_local! {
+        static SCALE: std::cell::OnceCell<f64> = const { std::cell::OnceCell::new() };
+    }
+    SCALE.with(|scale| {
+        *scale.get_or_init(|| {
+            const SAMPLE: &str =
+                "The table's built in price_table and cached; check it with the tests, then push the branch.";
+            const HEIGHT_WEIGHT: f64 = 2.0 / 3.0;
+            let ctx = gtk::Label::new(None).pango_context();
+            let measure = |desc: &pango::FontDescription| {
+                let mut desc = desc.clone();
+                desc.set_size(100 * pango::SCALE);
+                let layout = pango::Layout::new(&ctx);
+                layout.set_font_description(Some(&desc));
+                layout.set_text("x");
+                let x = f64::from(layout.extents().0.height());
+                layout.set_text(SAMPLE);
+                let w = f64::from(layout.extents().1.width()) / SAMPLE.chars().count() as f64;
+                (x, w)
+            };
+            let prose = ctx.font_description().unwrap_or_default();
+            let ((px, pw), (mx, mw)) = (
+                measure(&prose),
+                measure(&pango::FontDescription::from_string("monospace")),
+            );
+            if !(px > 0.0 && pw > 0.0 && mx > 0.0 && mw > 0.0) {
+                return 1.0;
+            }
+            let s = (px / mx).powf(HEIGHT_WEIGHT) * (pw / mw).powf(1.0 - HEIGHT_WEIGHT);
+            (s.clamp(0.6, 1.2) * 1000.0).round() / 1000.0
+        })
+    })
+}
 
 mod imp {
     use super::*;
@@ -323,9 +358,14 @@ impl Composer {
         self.select(a.min(n), b.min(n));
         self.putting.set(false);
         self.restyle();
-        // (laid out again once styled: a heading's line drawn first at the text's size left its tops above the
-        // heading)
-        self.view.queue_resize();
+        // (drawn again once it's laid out: a heading's line first drawn with its "# " left a row of its old glyphs
+        // above it)
+        let card = self.card.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(card) = card.upgrade() {
+                card.queue_draw();
+            }
+        });
     }
 
     pub fn select(&self, anchor: usize, caret: usize) {
@@ -644,7 +684,7 @@ impl Composer {
     fn drop_button(self: &Rc<Self>, i: usize) -> gtk::Button {
         let close = gtk::Button::builder()
             .icon_name("window-close-symbolic")
-            .tooltip_text(say("attachments.remove", &[]))
+            .tooltip_text(say("common.remove", &[]))
             .css_classes(["flat", "circular", "attach-remove"])
             .build();
         let weak = Rc::downgrade(self);
@@ -789,7 +829,7 @@ fn tags(buffer: &gtk::TextBuffer, left: i32) {
         Some("code"),
         &[
             ("family", &mono),
-            ("scale", &CODE_SCALE),
+            ("scale", &code_scale()),
             ("left-margin", &(left + 8)),
         ],
     );
@@ -797,7 +837,7 @@ fn tags(buffer: &gtk::TextBuffer, left: i32) {
         Some("fence"),
         &[
             ("family", &mono),
-            ("scale", &CODE_SCALE),
+            ("scale", &code_scale()),
             ("left-margin", &(left + 8)),
         ],
     );
@@ -808,7 +848,7 @@ fn tags(buffer: &gtk::TextBuffer, left: i32) {
             &(left + quote_rule() + px("markdown.quote-pad")),
         )],
     );
-    buffer.create_tag(Some("inline"), &[("family", &mono), ("scale", &CODE_SCALE)]);
+    buffer.create_tag(Some("inline"), &[("family", &mono), ("scale", &code_scale())]);
     buffer.create_tag(
         Some("bold"),
         &[("weight", &(pango::Weight::Bold.into_glib()))],

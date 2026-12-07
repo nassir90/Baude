@@ -91,7 +91,7 @@ pub fn chats(app: &AppState, now: f64) -> Vec<Name> {
                 Some(h) if f.starts_with(h.as_str()) => format!("~{}", &f[h.len()..]),
                 _ => f,
             });
-            let at = s.updated.clone().flatten().and_then(|n| n.as_f64()).unwrap_or(0.0);
+            let at = crate::desktop::last_used(s);
             let item = chat_item(
                 &ChatRef {
                     host: &remote.key,

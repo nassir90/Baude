@@ -1333,7 +1333,11 @@ impl Shell {
             .or_else(|| self.selection_host())
         {
             composer.set_client(self.network.client(&host));
-            composer.fetch_catalogue(self.cwd.borrow().to_string_lossy().into_owned(), host);
+            composer.fetch_catalogue(
+                self.cwd.borrow().to_string_lossy().into_owned(),
+                host,
+                self.network.clone(),
+            );
         }
         let commands = self.network.read(|app| {
             item.and_then(|item| app.session(item))

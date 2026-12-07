@@ -114,7 +114,12 @@ impl Composer {
 
     /// The @ list's catalogue for the chat's folder fetched from its host (catalogue): asked again while it's busy
     /// finding, so the list fills in.
-    pub fn fetch_catalogue(self: &Rc<Self>, cwd: String, host: String) {
+    pub fn fetch_catalogue(
+        self: &Rc<Self>,
+        cwd: String,
+        host: String,
+        network: client_core::network::Network,
+    ) {
         let Some(client) = self.client.borrow().clone() else {
             return;
         };
@@ -122,23 +127,17 @@ impl Composer {
         let message = serde_json::json!({"op": "catalogue", "cwd": cwd, "wait": false});
         ask(client, message, move |reply| {
             let Some(me) = weak.upgrade() else { return };
-            let items: Vec<_> = reply["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(client_core::composer::mentions::RefItem::from_catalogue)
-                .collect();
-            let busy = reply["busy"] == true;
-            if items.is_empty() && reply.is_null() {
-                return;
-            }
+            // (every host's chats, then the folder's names: MetaNames)
+            let (items, busy) = network.read(|app| {
+                client_core::composer::mentions::box_names(app, &reply, client_core::composer::boxed::now())
+            });
             me.state.borrow_mut().space = Some(Space::new(items, Some(host.clone()), busy));
             me.restyle();
             if busy {
                 let weak = Rc::downgrade(&me);
                 glib::timeout_add_local_once(Duration::from_secs(1), move || {
                     if let Some(me) = weak.upgrade() {
-                        me.fetch_catalogue(cwd, host);
+                        me.fetch_catalogue(cwd, host, network);
                     }
                 });
             }

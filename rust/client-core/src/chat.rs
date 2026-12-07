@@ -21,6 +21,11 @@ pub struct ChatOptions {
     pub effort: Option<String>,
     pub mode: Option<String>,
     pub fast: bool,
+    /// The effort was picked in this window (on_effort_changed), not read from the chat's listing: what its agent
+    /// says it has (get_settings: sync_effort) shown over the listing's, never over a pick.
+    pub effort_picked: bool,
+    /// The mode picked in this window, likewise: else what its agent said (initialize: sync_mode).
+    pub mode_picked: bool,
 }
 
 impl ChatOptions {
@@ -38,6 +43,26 @@ impl ChatOptions {
             effort: chat.effort.clone().flatten(),
             mode: chat.mode.clone().flatten(),
             fast: chat.fast.unwrap_or(false),
+            effort_picked: false,
+            mode_picked: false,
+        }
+    }
+
+    /// The mode shown: picked here, else what the chat's agent said, else the listing's.
+    pub fn mode_shown(&self, said: Option<&str>) -> Option<String> {
+        if self.mode_picked {
+            self.mode.clone()
+        } else {
+            said.map(str::to_owned).or_else(|| self.mode.clone())
+        }
+    }
+
+    /// The effort shown: picked here, else what the chat's agent said (said), else the listing's.
+    pub fn effort_shown(&self, said: Option<&str>) -> Option<String> {
+        if self.effort_picked {
+            self.effort.clone()
+        } else {
+            said.map(str::to_owned).or_else(|| self.effort.clone())
         }
     }
 
@@ -47,10 +72,17 @@ impl ChatOptions {
             ChatSetting::Model(value) => {
                 self.model = (value != "default").then_some(value);
                 self.effort = None;
+                self.effort_picked = false;
                 self.fast = false;
             }
-            ChatSetting::Mode(value) => self.mode = Some(value),
-            ChatSetting::Effort(value) => self.effort = Some(value),
+            ChatSetting::Mode(value) => {
+                self.mode = Some(value);
+                self.mode_picked = true;
+            }
+            ChatSetting::Effort(value) => {
+                self.effort = Some(value);
+                self.effort_picked = true;
+            }
             ChatSetting::Fast(value) => self.fast = value,
             ChatSetting::Interrupt => {}
         }

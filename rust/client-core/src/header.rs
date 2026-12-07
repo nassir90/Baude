@@ -65,12 +65,10 @@ pub fn read(
         .map(|row| row.name.clone())
         .unwrap_or_default();
     let info = menu.picked_info().cloned();
-    let effort = options.effort.clone().or_else(|| said.effort.clone());
+    let effort = options.effort_shown(said.effort.as_deref());
     let efforts = EffortMenu::new(info.as_ref(), effort.as_deref(), &name, &value);
     let mode = options
-        .mode
-        .clone()
-        .or_else(|| said.mode.clone())
+        .mode_shown(said.mode.as_deref())
         .unwrap_or_else(|| "default".into());
     let modes = ModeMenu::new(&value, Some(&mode), models.takes_modes);
     let fast = ModelChoices::new(&said.models)

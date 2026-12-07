@@ -280,12 +280,15 @@ impl PickList {
 /// A row as every list of names shows it (widgets.RefRow): its logo, its name, a dim line about it.
 pub(crate) fn ref_row() -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    row.append(
-        &gtk::Image::builder()
-            .pixel_size(16)
-            .valign(gtk::Align::Center)
-            .build(),
-    );
+    let icon = gtk::Image::builder()
+        .pixel_size(16)
+        .valign(gtk::Align::Center)
+        .build();
+    icon.set_widget_name("");
+    icon.connect_map(tint);
+    // (a picked row's colour isn't an unpicked one's)
+    icon.connect_state_flags_changed(|icon, _| tint(icon));
+    row.append(&icon);
     row.append(
         &gtk::Label::builder()
             .xalign(0.0)
@@ -316,13 +319,9 @@ pub(crate) fn show_row(row: &gtk::Box, item: &Row) {
     };
     // (a link's logo drawn in the text's colour, as widgets.RefIcon draws it: GTK's symbolic icons fill a stroked
     // logo's shape, or drop it)
-    match item.icon.as_deref() {
-        Some(key) => match link_logo(key, &name.color()) {
-            Some(logo) => icon.set_paintable(Some(&logo)),
-            None => icon.set_icon_name(Some(key)),
-        },
-        None => icon.set_icon_name(None),
-    }
+    // (its colour once it's shown: a row bound before it's in the list has no style yet)
+    icon.set_widget_name(item.icon.as_deref().unwrap_or(""));
+    tint(&icon);
     let words: Vec<&str> = item
         .words
         .iter()
@@ -367,6 +366,19 @@ fn lit(label: &gtk::Label, text: &str, words: &[&str], letters: bool) {
 
 /// A link's logo as a themed icon (baude-link-<name>-symbolic), drawn in the text's colour as Python draws it: the
 /// links' SVGs copied once under that name into a folder the icon theme searches.
+/// A row's logo (its key the image's name) in its text's colour.
+fn tint(icon: &gtk::Image) {
+    let key = icon.widget_name();
+    if key.is_empty() {
+        icon.set_icon_name(None);
+        return;
+    }
+    match link_logo(&key, &icon.color()) {
+        Some(logo) => icon.set_paintable(Some(&logo)),
+        None => icon.set_icon_name(Some(&key)),
+    }
+}
+
 fn link_logo(key: &str, color: &gdk::RGBA) -> Option<gdk::Texture> {
     thread_local! {
         static LOGOS: RefCell<std::collections::HashMap<(String, String), gdk::Texture>> = RefCell::default();

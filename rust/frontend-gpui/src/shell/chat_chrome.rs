@@ -363,7 +363,7 @@ impl Shell {
                     eprintln!("scene tiles: {error}");
                 }
             }
-            _ => {}
+            other => self.composer_scene(other, cx),
         }
     }
 

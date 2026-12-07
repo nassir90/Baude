@@ -17,9 +17,10 @@ esac
 stem="baude-$app-$version-$target"
 # (the companion apps built beside a desktop: put beside its binary, where Baude and the daemon look for them)
 companions=()
-if [ "$app" != daemon ]; then
-  for c in emission multiplex record; do [ -f "target/release/$c" ] && companions+=("target/release/$c"); done
-fi
+for c in emission multiplex record; do
+  [ "$app" = daemon ] && [ "$c" = record ] && continue
+  [ -f "target/release/$c" ] && companions+=("target/release/$c")
+done
 dist=$PWD/dist stage=$PWD/target/stage/$stem
 rm -rf "$stage" && mkdir -p "$dist" "$stage"
 
@@ -27,6 +28,7 @@ case $target in
   *-apple-darwin)
     if [ -z "$product" ]; then
       cp "target/release/$crate" "$stage/"
+      for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$stage/"; done
       tar -C "$(dirname "$stage")" -czf "$dist/$stem.tar.gz" "$stem"
     else
       cargo packager -p "$crate" --release --formats app --out-dir "$stage"

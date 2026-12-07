@@ -78,8 +78,12 @@ def shoot():
     if args.scene:
         sys.path.insert(0, os.path.join(args.root, "tests"))
         import rust_shots_chrome
+        import rust_shots_composer
         if ticks["n"] == 80:
-            rust_shots_chrome.python_scene(win, args.scene)
+            if args.scene in rust_shots_composer.SCENES:
+                rust_shots_composer.python_scene(win, args.scene, args.cwd)
+            else:
+                rust_shots_chrome.python_scene(win, args.scene)
         if ticks["n"] == 95:
             open(args.ready, "w").close()
         return True

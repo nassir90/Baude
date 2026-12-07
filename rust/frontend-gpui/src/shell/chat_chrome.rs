@@ -308,6 +308,11 @@ impl Shell {
                 .find(|r| r.depth == 0)
                 .map(|r| r.item())
         };
+        eprintln!(
+            "scene {name}: first row {:?}, {} groups",
+            first_row(),
+            self.frame.groups.len()
+        );
         match name {
             "find" => {
                 self.chrome.find_open = true;
@@ -326,6 +331,7 @@ impl Shell {
                 if let Some(item) = first_row() {
                     // (where the Python scene points it: 60 px in, on the first chat row)
                     self.open_row_menu(item, gpui::point(px(70.), px(330.)), cx);
+                    eprintln!("scene menu: open {}", self.chrome.row_menu.is_some());
                 }
             }
             "rename" => {

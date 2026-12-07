@@ -224,3 +224,21 @@ jobs:
           ls dist/* >/dev/null || { echo "::error::No package built"; exit 1; }
           gh release create "rust-v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --latest=false --title "$(cat title.txt)" --notes-file notes.md
+
+  prune-caches:
+    needs: build
+    # One build cache per app and target: older ones (from an earlier Cargo.lock or toolchain) go once a newer is saved.
+    if: always() && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?key=v0-rust-&per_page=100" \
+            --jq '.actions_caches[] | "\(.created_at) \(.id) \(.key)"' | sort -r \
+            | awk '{ build = $3; sub(/-build-.*/, "", build); if (seen[build]++) print $2, $3 }' \
+            | while read -r id key; do
+                echo "Deleting $key"; gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"
+              done

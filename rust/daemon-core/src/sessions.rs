@@ -332,7 +332,7 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
         return Ok(reply(
             msg,
             "started",
-            json!({"session":session.listing(&server.dir)}),
+            json!({"session":crate::bot::listing(server, &server.sessions[sid])}),
         ));
     }
 
@@ -543,7 +543,7 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
             write_json_indented(&senders_path(&server.dir, &sid), &senders)?;
         }
     }
-    let listing = session.listing(&server.dir);
+    let listing = crate::bot::listing(server, &session);
     server.updated.insert(sid.clone(), Instant::now());
     server.sessions.insert(sid.clone(), session);
     if let Some(c) = &came {
@@ -672,7 +672,7 @@ fn session_request(
                 msg,
                 "attached",
                 json!({
-                    "session":session.listing(&server.dir),"asks":session.asks.values().collect::<Vec<_>>(),
+                    "session":crate::bot::listing(server, &session),"asks":session.asks.values().collect::<Vec<_>>(),
                     "writes":writes,"login":crate::accounts::attached(server, conn, session.session_id()),"draft":writes.then(||&session.meta["composer"]),
                     "queue":writes.then(||&session.meta["queue"]),
                 }),
@@ -836,7 +836,7 @@ fn session_request(
             reply(
                 msg,
                 "renamed",
-                json!({"session": session.listing(&server.dir)}),
+                json!({"session": crate::bot::listing(server, &session)}),
             )
         }
         "senders" => {
@@ -907,11 +907,42 @@ fn session_request(
                 json!({"session":sid,"seen":session.meta["seen"]}),
             )
         }
-        "peek" => reply(
-            msg,
-            "peek",
-            json!({"session":sid,"browser":null,"terminal":null}),
-        ),
+        "peek" => {
+            // (what its turn's tools look at, small, for Running's pictures, #492: on a thread of its own)
+            let peeks = if session.busy && session.asks.is_empty() {
+                session.this_turns_peeks()
+            } else {
+                BTreeMap::new()
+            };
+            let shown: BTreeMap<String, Value> =
+                [("browser", "browser_read"), ("terminal", "shell")]
+                    .into_iter()
+                    .filter(|(k, cap)| peeks.contains_key(*k) && server.allowed(conn, cap, None))
+                    .map(|(k, _)| (k.to_owned(), peeks[k].clone()))
+                    .collect();
+            let browser = crate::bot::browser_as(server, session);
+            let (Some(tx), Some(host)) = (
+                server.connections.get(&conn).map(|c| c.tx.clone()),
+                crate::tasks::host_of(server),
+            ) else {
+                return Ok(None);
+            };
+            let (checkout, python) = (server.checkout.clone(), crate::tasks::python_of(server));
+            let request = msg.clone();
+            tokio::task::spawn_blocking(move || {
+                let got = peek_cached(&host, &sid, &shown, &browser, &checkout, &python);
+                let mut out = json!({"session": sid});
+                for k in ["browser", "terminal"] {
+                    out[k] = if shown.contains_key(k) {
+                        got[k].clone()
+                    } else {
+                        Value::Null
+                    };
+                }
+                let _ = tx.send(reply(&request, "peek", out));
+            });
+            return Ok(None);
+        }
         "persist" => {
             reuse(session);
             changed = true;
@@ -1278,13 +1309,26 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
         server.dirty = true;
     }
     let resumed = session.transcript(&server.dir).is_some();
+    // (a new agent, its model's perhaps: how it says what it writes learned again; nothing of the last one's going)
+    session.streamed = false;
+    session.acting = false;
+    session.acting_by.clear();
+    session.doing.clear();
+    session.peeks.clear();
     session.process = Some(if adapter {
         // (Codex's App Server, agy's ACP: hostsetup.rs's adapters, said as claude's stream-json)
         crate::hostsetup::spawn_adapter(server, session).map_err(invalid)?
     } else {
-        let told = crate::shared::told(server).filter(|_| session.meta["ephemeral"] != true);
+        let (told, bot_folder) = crate::bot::told(server, session);
         let tools = crate::agenttools::agent_tools(server, session);
-        Agent::spawn(session, resumed, told, server.agents.clone(), tools)?
+        Agent::spawn(
+            session,
+            resumed,
+            told,
+            bot_folder.as_deref(),
+            server.agents.clone(),
+            tools,
+        )?
     });
     server
         .updated
@@ -1701,6 +1745,23 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     }
                     session.busy = true;
                 }
+                if kind == "stream_event"
+                    && msg["parent_tool_use_id"].as_str().is_none_or(str::is_empty)
+                {
+                    // (its text said as it's written: the same text come whole after is late)
+                    session.streamed = true;
+                }
+                if matches!(kind.as_str(), "stream_event" | "assistant") {
+                    let streamed = session.streamed;
+                    let acting = note_acting(&mut session.acting_by, &msg, streamed);
+                    if acting != session.acting {
+                        session.acting = acting;
+                        server.dirty = true;
+                    }
+                }
+                if kind == "assistant" && msg["parent_tool_use_id"].as_str().is_none() {
+                    server.dirty |= note_doing(&mut session, &msg);
+                }
                 if kind == "assistant" && msg["parent_tool_use_id"].is_null() {
                     let began = session.meta["said"].as_f64();
                     crate::inbox::delivered(server, &sid, None, began);
@@ -1710,6 +1771,8 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     crate::autofix::turn_over(&mut session, now());
                     crate::hostsetup::turn_ended(server, &mut session, &msg);
                     session.busy = false;
+                    session.acting = false;
+                    session.acting_by.clear();
                     crate::inbox::turn_over(server, &session, &msg);
                     asks_gone(server, &mut session);
                     session.ask_due.clear();
@@ -1817,6 +1880,10 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             crate::tasks::agent_gone(server, &sid);
             session.process = None;
             session.busy = false;
+            session.acting = false;
+            session.acting_by.clear();
+            session.doing.clear();
+            session.peeks.clear();
             // Its claude's gone: what it ran with it; heads told of background tasks only for a restart.
             let ended = session.track.forget();
             if restarting && !ended.is_empty() && !server.stopped {
@@ -1994,7 +2061,7 @@ fn finish_rename(server: &mut Server, session: &mut Session, key: &str, by_claud
         Ok(()) => reply(
             &request,
             "renamed",
-            json!({"session": session.listing(&server.dir)}),
+            json!({"session": crate::bot::listing(server, &session)}),
         ),
         Err(issue) => failure(&request, issue.into()),
     };
@@ -2227,6 +2294,252 @@ pub(crate) fn put_queue(
         }
     }
     Ok(())
+}
+
+/// peek's browser frame at most this big, waited for this long; given every head that asks this soon after; its
+/// terminal's last lines, cut to this wide (serverrun's PEEK_*).
+const PEEK_W: u32 = 240;
+const PEEK_H: u32 = 150;
+const PEEK_WAIT: Duration = Duration::from_secs(3);
+const PEEK_FRESH: Duration = Duration::from_millis(2500);
+const PEEK_LINES: usize = 5;
+const PEEK_COLS: usize = 60;
+
+/// A chat's last peek: being fetched, when, of what, and what it was.
+pub(crate) struct Peeked {
+    busy: bool,
+    at: Instant,
+    kinds: BTreeSet<String>,
+    out: Value,
+}
+
+/// peek's, for a chat, shared by every head that asks within PEEK_FRESH, and one at a time: one asked while another's
+/// fetching gets the last there was. Fetched again when it's asked for more than was fetched (peek_cached).
+fn peek_cached(
+    host: &crate::server::Host,
+    sid: &str,
+    peeks: &BTreeMap<String, Value>,
+    browser: &Value,
+    checkout: &Path,
+    python: &str,
+) -> Value {
+    let kinds: BTreeSet<String> = peeks.keys().cloned().collect();
+    {
+        let mut server = host.lock().unwrap();
+        if let Some(had) = server.peeked.get(sid)
+            && (had.busy || had.at.elapsed() < PEEK_FRESH && kinds.is_subset(&had.kinds))
+        {
+            return had.out.clone();
+        }
+        let out = server
+            .peeked
+            .get(sid)
+            .map_or_else(|| json!({}), |had| had.out.clone());
+        server.peeked.insert(
+            sid.to_owned(),
+            Peeked {
+                busy: true,
+                at: Instant::now(),
+                kinds: BTreeSet::new(),
+                out,
+            },
+        );
+    }
+    let out = peek(peeks, browser, checkout, python);
+    let mut server = host.lock().unwrap();
+    server.peeked.insert(
+        sid.to_owned(),
+        Peeked {
+            busy: false,
+            at: Instant::now(),
+            kinds,
+            out: out.clone(),
+        },
+    );
+    server
+        .peeked
+        .retain(|_, v| v.at.elapsed() <= Duration::from_secs(60));
+    out
+}
+
+/// What a chat's turn's tools look at now, small: its browser's page (a frame of its Emission's, if that's running:
+/// never started for this) and the last lines of the terminal it's at. {browser: {jpeg, w, h} or None, terminal:
+/// [lines] or None} (serverrun.peek).
+fn peek(peeks: &BTreeMap<String, Value>, browser: &Value, checkout: &Path, python: &str) -> Value {
+    let mut out = json!({"browser": null, "terminal": null});
+    if peeks.contains_key("browser")
+        && let Some(bid) = browser["id"].as_str()
+        && let Ok(path) = crate::emission::profile_socket(&crate::emission::bot_profile_id(bid))
+    {
+        out["browser"] = watch_frame(&path).unwrap_or(Value::Null);
+    }
+    if let Some(terminal) = peeks.get("terminal").and_then(|t| t["id"].as_str())
+        && let Ok(screen) = crate::multiplex::call(
+            &json!({"op": "read", "terminal": terminal}),
+            Value::Null,
+            checkout,
+            python,
+        )
+    {
+        let text = screen["screen"].as_str().unwrap_or_default();
+        let lines: Vec<String> = baude_wire::py::splitlines(text)
+            .into_iter()
+            .filter(|l| !baude_wire::py::strip(l).is_empty())
+            .map(|l| {
+                l.trim_end_matches(baude_wire::py::is_space)
+                    .chars()
+                    .take(PEEK_COLS)
+                    .collect()
+            })
+            .collect();
+        out["terminal"] = json!(lines[lines.len().saturating_sub(PEEK_LINES)..]);
+    }
+    out
+}
+
+/// The first frame an Emission sends a watcher ({jpeg, w, h}), waited for PEEK_WAIT at most.
+fn watch_frame(path: &Path) -> Option<Value> {
+    use std::io::{BufRead, BufReader, Write};
+    let end = Instant::now() + PEEK_WAIT;
+    let mut sock = std::os::unix::net::UnixStream::connect(path).ok()?;
+    sock.set_write_timeout(Some(PEEK_WAIT)).ok()?;
+    let ask = json!({"op": "watch", "from_pane": false, "max_w": PEEK_W, "max_h": PEEK_H});
+    sock.write_all(format!("{ask}\n").as_bytes()).ok()?;
+    let mut reader = BufReader::new(sock);
+    let mut read = 0usize;
+    let mut line = Vec::new();
+    while read < 8 << 20 {
+        let left = end
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())?;
+        reader.get_ref().set_read_timeout(Some(left)).ok()?;
+        line.clear();
+        let n = reader.read_until(b'\n', &mut line).ok()?;
+        if n == 0 {
+            return None;
+        }
+        read += n;
+        if let Ok(said) = serde_json::from_slice::<Value>(&line)
+            && said["jpeg"].is_string()
+        {
+            let mut frame = json!({});
+            for k in ["jpeg", "w", "h"] {
+                if let Some(v) = said.get(k) {
+                    frame[k] = v.clone();
+                }
+            }
+            return Some(frame);
+        }
+    }
+    None
+}
+
+/// Emission's tools' names, as an agent calls them.
+const EMISSION_TOOL: &str = "mcp__emission__";
+/// Running's lines under a working chat: its latest tool calls (#492).
+const DOING_KEEP: usize = 2;
+
+/// Whether one of a turn's agents is at its browser's tools once msg has come, was being whether it was before: a
+/// call of Emission's begun (its block started, as it's streamed; or come whole), and it is; another tool's call, or
+/// text, begun, and it isn't. streamed: text come whole is what was streamed already, not looked at. Thinking, and the
+/// rest, leave it as it was (serverstate.turn_acting).
+fn turn_acting(msg: &Value, was: bool, streamed: bool) -> bool {
+    let stream = msg["type"] == "stream_event";
+    let blocks: Vec<&Value> = if stream {
+        let event = &msg["event"];
+        if event["type"] != "content_block_start" {
+            return was;
+        }
+        vec![&event["content_block"]]
+    } else {
+        msg["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c.is_object())
+            .collect()
+    };
+    let calls: Vec<&&Value> = blocks
+        .iter()
+        .filter(|b| matches!(b["type"].as_str(), Some("tool_use" | "server_tool_use")))
+        .collect();
+    if !calls.is_empty() {
+        return calls.iter().any(|b| {
+            b["name"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with(EMISSION_TOOL)
+        });
+    }
+    if !stream && streamed {
+        return was;
+    }
+    if blocks.iter().any(|b| b["type"] == "text") {
+        false
+    } else {
+        was
+    }
+}
+
+/// Whether any of a turn's agents (its own, and its subagents: msg's parent_tool_use_id) is at Emission's tools, once
+/// msg has come; by (whose call's begun) kept for it (serverstate.note_acting).
+fn note_acting(by: &mut BTreeMap<Option<String>, bool>, msg: &Value, streamed: bool) -> bool {
+    let who = msg["parent_tool_use_id"]
+        .as_str()
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned);
+    if turn_acting(msg, by.get(&who).copied().unwrap_or(false), streamed) {
+        by.insert(who, true);
+    } else {
+        by.remove(&who);
+    }
+    !by.is_empty()
+}
+
+/// Its turn's own tool calls as Running says them (and what they look at, for peek): whether that's changed.
+fn note_doing(session: &mut Session, msg: &Value) -> bool {
+    let mut changed = false;
+    for c in msg["message"]["content"].as_array().into_iter().flatten() {
+        if c["type"] != "tool_use" || !c["id"].is_string() {
+            continue;
+        }
+        let Some(name) = c["name"].as_str() else {
+            continue;
+        };
+        let inp = if c["input"].is_object() {
+            c["input"].clone()
+        } else {
+            json!({})
+        };
+        let began = session.turn_began.unwrap_or(0.0);
+        if !session.busy
+            || session
+                .doing
+                .last()
+                .is_some_and(|d| d["at"].as_f64().unwrap_or(0.0) < began)
+        {
+            // (a turn before's: gone)
+            session.doing.clear();
+            session.peeks.clear();
+        }
+        if name.starts_with("mcp__emission__") {
+            session.peeks.insert("browser".into(), json!({"at": now()}));
+        } else if name.starts_with("mcp__multiplex__")
+            && let Some(terminal) = inp["terminal"].as_str()
+            && !truthy(&inp["host"])
+        {
+            session
+                .peeks
+                .insert("terminal".into(), json!({"at": now(), "id": terminal}));
+        }
+        session
+            .doing
+            .push(json!({"text": crate::toolnames::doing(name, &inp), "at": now()}));
+        let extra = session.doing.len().saturating_sub(DOING_KEEP);
+        session.doing.drain(..extra);
+        changed = true;
+    }
+    changed
 }
 
 /// Whether anything's queued in it.

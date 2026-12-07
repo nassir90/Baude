@@ -1574,7 +1574,7 @@ pub(crate) fn relay_sender(server: &Server, msg: &Value) -> Value {
         );
     }
     if let Some(source) = source {
-        let listing = source.listing(&server.dir);
+        let listing = crate::bot::listing(server, &source);
         let bot = &listing["bot"]["name"];
         return clean_sender(&json!({"kind":if bot.is_string() {"bot"} else {"chat"},
             "name":text(bot).or_else(||text(&listing["title"])),

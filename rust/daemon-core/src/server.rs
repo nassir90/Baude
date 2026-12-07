@@ -109,6 +109,8 @@ pub(crate) struct Server {
     pub inbox: crate::inbox::Inbox,
     pub shared: crate::shared::Shared,
     pub notes: crate::notes::Notes,
+    /// peek's, by chat: shared by every head that asks within PEEK_FRESH, one fetch at a time (sessions::peek_cached).
+    pub peeked: std::collections::HashMap<String, crate::sessions::Peeked>,
     pub usage_alerts: crate::usagealerts::UsageAlerts,
     pub deciders: std::sync::Arc<crate::deciders::Deciders>,
     pub updated: BTreeMap<String, Instant>,
@@ -165,7 +167,7 @@ impl Server {
             .sessions
             .values()
             .filter(|s| s.meta["ephemeral"] != true && (archived || s.meta["archived"] != true))
-            .map(|s| s.listing(&self.dir))
+            .map(|s| crate::bot::listing(self, s))
             .collect();
         listing.sort_by(|a, b| {
             b["said"]
@@ -1139,6 +1141,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         inbox,
         shared: crate::shared::Shared::default(),
         notes: crate::notes::Notes::new(),
+        peeked: std::collections::HashMap::new(),
         usage_alerts: crate::usagealerts::UsageAlerts::load(&options.state),
         deciders: crate::deciders::Deciders::load(&options.state),
         checkout,
@@ -1183,13 +1186,8 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         io::stdout().flush()?;
     }
     {
-        let mut server = local.lock().unwrap();
-        let dir = server.dir.clone();
-        for session in server.sessions.values_mut() {
-            if let Err(issue) = crate::bot::recover(&dir, session) {
-                eprintln!("baude-server: {issue}");
-            }
-        }
+        // (each Bot's folder by its name, its memory its docs' Home)
+        crate::bot::settle(&mut local.lock().unwrap());
     }
     Mesh::start(&local);
     crate::hostsetup::start(&local, &options.socket);

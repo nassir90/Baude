@@ -429,3 +429,172 @@ pub(crate) fn normalize_call(
     }
     (tool, Value::Object(out))
 }
+
+static UUID: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\A[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\z").unwrap());
+static FROM_WHERE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"^(claude_ai_|plugin_[^_]+_)").unwrap());
+
+/// mcp__<server>__<tool>: (its server's key, its tool's name); None for a tool not an MCP server's. The server's the
+/// longest known key it starts with (a key can have __ in it), else what's before the next __.
+fn split(name: &str) -> Option<(String, String)> {
+    if !name.starts_with("mcp__") || name.matches("__").count() < 2 {
+        return None;
+    }
+    let rest = &name[5..];
+    let mut keys: Vec<&str> = SERVERS.iter().map(|(k, _)| *k).collect();
+    keys.sort_by_key(|k| std::cmp::Reverse(k.len()));
+    for k in keys {
+        if rest.starts_with(&format!("{k}__")) && rest.len() > k.len() + 2 {
+            return Some((k.to_owned(), rest[k.len() + 2..].to_owned()));
+        }
+    }
+    let (server, tool) = rest.split_once("__").unwrap_or((rest, ""));
+    Some((server.to_owned(), tool.to_owned()))
+}
+
+/// Each word's first letter capitalised, as Python's w[:1].upper() + w[1:].
+fn capitalized(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
+
+/// (the server's title, the tool's title) for an MCP server's tool; None for any other.
+fn describe(name: &str) -> Option<(Option<String>, String)> {
+    let (server, mut tool) = split(name)?;
+    let title =
+        if let Some((_, _, title)) = TITLES.iter().find(|(s, t, _)| *s == server && *t == tool) {
+            (*title).to_owned()
+        } else {
+            let bare = FROM_WHERE.replace(&server, "").into_owned();
+            if tool
+                .to_lowercase()
+                .starts_with(&format!("{}_", bare.to_lowercase()))
+            {
+                tool = tool[bare.len() + 1..].to_owned();
+            }
+            let said = capitalized(&humanize(&tool));
+            if said.is_empty() { tool.clone() } else { said }
+        };
+    let source = if let Some((_, title)) = SERVERS.iter().find(|(k, _)| *k == server) {
+        Some((*title).to_owned())
+    } else {
+        let bare = FROM_WHERE.replace(&server, "").into_owned();
+        if UUID.is_match(&bare) {
+            None
+        } else if let Some((_, brand)) = BRANDS.iter().find(|(k, _)| *k == bare.to_lowercase()) {
+            Some((*brand).to_owned())
+        } else {
+            Some(
+                humanize(&bare)
+                    .split_whitespace()
+                    .map(capitalized)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        }
+    };
+    Some((source, title))
+}
+
+/// A tool's name as it's shown: an MCP server's as "Server / Tool" (one known only by an id: "MCP / Tool"), an
+/// Antigravity web search title as "WebSearch", a title cut to its first line, any other as it is.
+fn label(name: &str) -> String {
+    if web_search(name).is_some() {
+        return "WebSearch".into();
+    }
+    if is_title(name, &Map::new()) {
+        return cut_title(name);
+    }
+    match describe(name) {
+        Some((source, title)) => format!(
+            "{} / {title}",
+            source.filter(|s| !s.is_empty()).as_deref().unwrap_or("MCP")
+        ),
+        None => name.to_owned(),
+    }
+}
+
+/// str(v or ""), as Python says a value it was given.
+fn said_or_empty(v: Option<&Value>) -> String {
+    v.filter(|v| crate::state::truthy(v))
+        .map(baude_wire::py::py_str)
+        .unwrap_or_default()
+}
+
+/// What a call of a tool was for, in a line: the file read or changed, the pattern, the command's first line, the
+/// page, the search; any other tool's arguments, joined.
+fn call_summary(name: &str, inp: &Map<String, Value>) -> String {
+    match name {
+        "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
+            let path = said_or_empty(
+                inp.get("file_path")
+                    .filter(|v| crate::state::truthy(v))
+                    .or(inp.get("notebook_path")),
+            );
+            let path = path.trim_end_matches('/');
+            path.rsplit('/').next().unwrap_or_default().to_owned()
+        }
+        "Grep" | "Glob" => said_or_empty(inp.get("pattern")),
+        "Bash" | "PowerShell" => {
+            let text = said_or_empty(inp.get("command"));
+            baude_wire::py::splitlines(&text)
+                .into_iter()
+                .find(|l| !strip(l).is_empty())
+                .unwrap_or_default()
+                .to_owned()
+        }
+        "WebFetch" => said_or_empty(inp.get("url")),
+        "WebSearch" => said_or_empty(inp.get("query")),
+        _ => {
+            let parts: Vec<String> = inp
+                .values()
+                .filter(|v| {
+                    !(v.is_null()
+                        || v.as_str() == Some("")
+                        || v.as_array().is_some_and(Vec::is_empty)
+                        || v.as_object().is_some_and(Map::is_empty))
+                })
+                .map(|v| match v.as_array() {
+                    Some(items) => items
+                        .iter()
+                        .map(baude_wire::py::py_str)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    None => baude_wire::py::py_str(v),
+                })
+                .collect();
+            parts.join(" · ").chars().take(200).collect()
+        }
+    }
+}
+
+/// A call of a tool in plain words, as Inbox Running says what a chat's doing (BaudeInternal#492): its own
+/// description if it has one (a command's), else its tool's name and what it was for.
+pub(crate) fn doing(name: &str, inp: &Value) -> String {
+    let (name, inp) = normalize_call(name, inp, None, None);
+    let inp = inp.as_object().cloned().unwrap_or_default();
+    if let Some(d) = inp
+        .get("description")
+        .and_then(Value::as_str)
+        .filter(|d| !strip(d).is_empty())
+    {
+        return d
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(200)
+            .collect();
+    }
+    let what = call_summary(&name, &inp)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    strip(&format!("{} {what}", label(&name)))
+        .chars()
+        .take(200)
+        .collect()
+}

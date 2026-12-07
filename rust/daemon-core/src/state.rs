@@ -347,6 +347,18 @@ pub(crate) struct Session {
     pub queue_held: bool,
     /// Its queue kept past a turn a revert stopped (hostqueue's queue_left): sent at the next turn's end or a send-now.
     pub queue_left: bool,
+    /// A remote Bot's Home.md, fetched for its child before its agent starts (prefetch_bot_memory).
+    pub remote_bot_memory: Option<String>,
+    /// At its browser's tools now (Emission's: what its browser glows for), and whose call's begun (None: its own,
+    /// else a subagent's Agent call id): serverstate's acting, acting_by.
+    pub acting: bool,
+    pub acting_by: BTreeMap<Option<String>, bool>,
+    /// Its agent streams what it writes (text come whole after is what was streamed already).
+    pub streamed: bool,
+    /// Its turn's latest tool calls in plain words ({text, at}, the newest last): Inbox Running's lines (#492).
+    pub doing: Vec<Value>,
+    /// What its turn's tools looked at: browser, terminal ({at, id?}), Running's pictures (#492).
+    pub peeks: BTreeMap<String, Value>,
     pub scan: TranscriptInfo,
     /// The request id of the host's own get_context_usage still unanswered.
     pub context_route: Option<String>,
@@ -355,6 +367,15 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    /// What its turn's tools looked at, of this turn (peek's).
+    pub fn this_turns_peeks(&self) -> BTreeMap<String, Value> {
+        self.peeks
+            .iter()
+            .filter(|(_, v)| v["at"].as_f64().unwrap_or(0.0) >= self.turn_began.unwrap_or(0.0))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
     pub fn session_id(&self) -> &str {
         self.meta["id"].as_str().expect("validated session ID")
     }
@@ -457,8 +478,14 @@ impl Session {
             "state": if self.process.is_none() {"stopped"} else if !self.asks.is_empty() {"waiting"} else if self.busy {"working"} else {"idle"},
             "prompts": info.prompts, "transcript": path,
             "subagents": subagents(path.as_deref().filter(|_| !self.keeps_transcript())).values().map(|st| mtime_ns(st)).max().unwrap_or(0),
-            "commands": self.running_commands(), "running_tasks": self.track.running_tasks(), "task_asks": listed.0, "task_runs": listed.1, "autofix": crate::autofix::listing(&self.meta["autofix"]), "acting": false,
-            "doing": [], "peeks": [], "on_phone": crate::phones::on_phone(self.session_id()), "elsewhere": false, "account": account.0,
+            "commands": self.running_commands(), "running_tasks": self.track.running_tasks(), "task_asks": listed.0, "task_runs": listed.1, "autofix": crate::autofix::listing(&self.meta["autofix"]),
+            "acting": self.acting && self.busy && self.asks.is_empty(),
+            "doing": if self.busy && self.asks.is_empty() {
+                self.doing.iter().filter(|d| d["at"].as_f64().unwrap_or(0.0) >= self.turn_began.unwrap_or(0.0)).cloned().collect()
+            } else { vec![] },
+            "peeks": if self.busy && self.asks.is_empty() {
+                self.this_turns_peeks().into_keys().collect()
+            } else { vec![] }, "on_phone": crate::phones::on_phone(self.session_id()), "elsewhere": false, "account": account.0,
             "account_gone": account.1, "account_disabled": account.2, "account_exhausted": crate::hostresume::listed(dir, &self.meta).0, "account_resets": crate::hostresume::listed(dir, &self.meta).1,
             "context": context, "bot": bot_name.map(|name| json!({"name": name, "since": bot["since"], "picture": fs::metadata(bot_dir(dir,&self.meta).join("picture")).ok().map(|st| mtime(&st))})),
             "rotated": if bot_name.is_some() {self.meta["rotated"].clone()} else {Value::Null},

@@ -204,7 +204,7 @@ fn rotate(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
     let _ = session.rescan(&server.dir);
     step("read");
     let sid = session.session_id().to_owned();
-    let listed = session.listing(&server.dir);
+    let listed = crate::bot::listing(server, &session);
     let mut meta = session.meta.clone();
     {
         let m = meta.as_object_mut().unwrap();
@@ -467,11 +467,11 @@ pub(crate) fn op(server: &mut Server, session: &mut Session, msg: &Value) -> Val
             server.dirty = true;
             let thread = thread
                 .and_then(|t| server.sessions.get(&t))
-                .map(|t| t.listing(&server.dir));
+                .map(|t| crate::bot::listing(server, &t));
             reply(
                 msg,
                 "rotated",
-                json!({"session": session.listing(&server.dir), "thread": thread}),
+                json!({"session": crate::bot::listing(server, &session), "thread": thread}),
             )
         }
         Err(Refused::Plain(e)) => reply(msg, "error", json!({"error": e, "plain": true})),

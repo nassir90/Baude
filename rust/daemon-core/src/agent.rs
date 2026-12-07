@@ -98,6 +98,7 @@ impl Agent {
         session: &Session,
         resumed: bool,
         told: Option<String>,
+        bot_folder: Option<&std::path::Path>,
         events: mpsc::UnboundedSender<Event>,
         tools: Option<crate::agenttools::Tools>,
     ) -> io::Result<Self> {
@@ -154,9 +155,32 @@ impl Agent {
         ] {
             let option = &session.meta["options"][field];
             // (the host's tool servers' tools never asked about: their rules first, the chat's own after them)
-            if field == "allowed_tools"
-                && let Some(tools) = tools.as_ref().filter(|t| !t.rules.is_empty())
+            // (a Bot's memory folder its to edit, never asked about: serversessions' --add-dir and Edit/Write rules)
+            let bot_rules: Vec<String> = bot_folder
+                .map(|f| {
+                    ["Edit", "Write"]
+                        .iter()
+                        .map(|tool| format!("{tool}(/{}/**)", f.display()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if field == "add_dirs"
+                && let Some(folder) = bot_folder
             {
+                if let Some(arg) = text(option) {
+                    command.args([flag, arg]);
+                } else if let Some(list) = option.as_array().filter(|list| !list.is_empty()) {
+                    command
+                        .arg(flag)
+                        .args(list.iter().filter_map(Value::as_str));
+                }
+                command.arg(flag).arg(folder);
+                continue;
+            }
+            if field == "allowed_tools"
+                && (tools.as_ref().is_some_and(|t| !t.rules.is_empty()) || !bot_rules.is_empty())
+            {
+                let tool_rules: &[String] = tools.as_ref().map_or(&[], |t| &t.rules);
                 let own: Vec<&str> = text(option).map_or_else(
                     || {
                         option
@@ -168,7 +192,11 @@ impl Agent {
                     },
                     |arg| vec![arg],
                 );
-                command.arg(flag).args(&tools.rules).args(own);
+                command
+                    .arg(flag)
+                    .args(tool_rules)
+                    .args(&bot_rules)
+                    .args(own);
                 continue;
             }
             if field == "system"

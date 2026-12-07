@@ -587,7 +587,7 @@ pub(crate) fn spawn_adapter(
                         &crate::agenttools::ASKED,
                     )
                 }),
-                instructions: None,
+                instructions: crate::bot::told(server, session).0,
                 // (a Bot's memory's folder its to edit, as the chat's own is, without asking)
                 writable: if crate::state::truthy(&session.meta["bot"]) {
                     vec![
@@ -618,7 +618,7 @@ pub(crate) fn spawn_adapter(
                 model,
                 resume: crate::state::text(&session.meta["cli_id"]).map(str::to_owned),
                 mode: crate::antigravity::mode(session.meta["mode"].as_str()).to_owned(),
-                instructions: None,
+                instructions: crate::bot::told(server, session).0,
                 profile: crate::accounts::profile(&session.meta),
                 home: None,
                 servers: tools

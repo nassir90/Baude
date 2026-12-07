@@ -1,6 +1,6 @@
 """Settings → Rust daemon: this machine's host process as the Rust daemon (rust/, BaudeInternal#583) or Python's.
 
-On: the Rust daemon already installed here is used, else the newest rust-v* release's daemon for this machine is
+On: the Rust daemon already installed here is used, else the newest rust-* release's daemon for this machine is
 downloaded; `baude-daemon install --follow release --checkout <this checkout>` puts it in ~/.local/bin/baude-headless
 (Python's kept), and the running host process is quit, so the next start (this app's, or ssh's) is the Rust one.
 Off: `baude-daemon uninstall` puts Python's back, then the same quit. Chats, Bots and settings carry over both ways: the
@@ -41,14 +41,14 @@ def on():
 
 
 def _download():
-    """The newest rust-v* release's daemon for this machine, unpacked in a temporary folder: its path."""
+    """The newest rust-* release's daemon for this machine, unpacked in a temporary folder: its path."""
     triple = target()
     if not triple:
         raise RuntimeError(f"no Rust daemon is built for {platform.system()} {platform.machine()}")
     with urllib.request.urlopen(f"https://api.github.com/repos/{REPO}/releases?per_page=30", timeout=30) as r:
         releases = json.load(r)
     for rel in releases:
-        if not rel.get("tag_name", "").startswith("rust-v"):
+        if not rel.get("tag_name", "").startswith("rust-"):
             continue
         for asset in rel.get("assets", []):
             name = asset.get("name", "")

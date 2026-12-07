@@ -33,7 +33,7 @@ if scene in ("meta-main-area", "meta-shell", "meta-shell-working"):
     messages = [user("Which of my chats are still running on lab-mac?", 120),
                 meta("Two: **Speed up the tokenizer's hot loop** and **List the files in the build folder**. Both are "
                      "on Opus 5.5.", 110)]
-elif scene in ("meta-cards", "meta-cards-undone"):
+elif scene in ("meta-cards", "meta-cards-undone", "meta-select"):
     moved = {"id": "a1b2c3", "label": "Moved 2 chats to the group Acme", "kind": "move_chats",
              "undo": {"before": {acme[0]: None, acme[1]: None}, "group": "Acme", "made": True},
              "redo": {"ids": acme, "group": "Acme", "made": True},

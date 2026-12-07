@@ -132,6 +132,7 @@ pub fn run() -> ExitCode {
                     return;
                 }
                 shell.window.present();
+                crate::corners::probe(shell.window.upcast_ref());
                 if let Some(path) = launch.snapshot.clone() {
                     shell.capture(app, path, launch.scroll, Rc::clone(&result));
                 }

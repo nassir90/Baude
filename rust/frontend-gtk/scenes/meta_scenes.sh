@@ -119,6 +119,7 @@ SCENE_LIST=(
     "meta-cards|meta|"
     "meta-cards-undone|meta|"
     "meta-edit|meta|"
+    "meta-select|meta|select-all"
     "meta-form|meta|form:add_host"
     "meta-ask|meta|send:show me the files in this folder"
     "meta-live|meta|send:META TOOL make_group {\"name\": \"Reviews\"} ;; move_chats {\"chats\": [\"Login bug\", \"Refactor settings\"], \"group\": \"Reviews\"}"

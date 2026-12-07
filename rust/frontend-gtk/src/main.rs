@@ -17,6 +17,10 @@ mod ask;
 #[cfg(feature = "gtk")]
 mod chat;
 #[cfg(feature = "gtk")]
+mod chatselect;
+#[cfg(feature = "gtk")]
+mod corners;
+#[cfg(feature = "gtk")]
 mod feedback;
 #[cfg(feature = "gtk")]
 mod inbox;

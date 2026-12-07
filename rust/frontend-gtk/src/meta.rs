@@ -69,6 +69,8 @@ pub struct MetaPage {
     busy: Cell<bool>,
     tick: Cell<u32>,
     syncing: Cell<bool>,
+    /// A selection across the conversation's messages (chatfind.ChatSelection, as the chat's).
+    select: Rc<crate::chatselect::ChatSelection>,
 }
 
 /// A form card's parts that change as it's filled.
@@ -148,6 +150,7 @@ impl MetaPage {
             .valign(gtk::Align::Start)
             .build();
         let over = gtk::Overlay::builder().child(&scroller).vexpand(true).build();
+        let select = crate::chatselect::ChatSelection::install(&transcript, &scroller, &over);
         over.add_overlay(&clamp_pins);
         let find_entry = gtk::SearchEntry::builder().hexpand(true).build();
         let find = gtk::SearchBar::builder().child(&find_entry).show_close_button(true).build();
@@ -303,6 +306,7 @@ impl MetaPage {
             busy: Cell::new(false),
             tick: Cell::new(0),
             syncing: Cell::new(false),
+            select,
         }
     }
 
@@ -530,6 +534,7 @@ impl MetaPage {
             w.remove_css_class("meta-pinned");
         }
         let messages = view::conversation(&core.borrow());
+        self.select.forget();
         while let Some(child) = self.transcript.first_child() {
             self.transcript.remove(&child);
         }
@@ -1430,6 +1435,7 @@ impl MetaPage {
                 pump(shell);
                 idle(shell);
             }
+            "select-all" => self.select.select_all(),
             "send" => {
                 self.input.buffer().set_text(value);
                 submit(shell);
@@ -1510,7 +1516,10 @@ fn install_css() {
     let Some(display) = gdk::Display::default() else { return };
     let provider = gtk::CssProvider::new();
     match baude_theme::css_template(include_str!("meta.css")) {
-        Ok(css) => provider.load_from_string(&css),
+        Ok(css) => {
+            provider.load_from_string(&css);
+            crate::corners::hold(&css);
+        }
         Err(e) => eprintln!("baude: Meta's CSS: {e}"),
     }
     gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);

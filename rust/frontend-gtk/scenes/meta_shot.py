@@ -181,6 +181,8 @@ def act(win, what):
                                   "items": [item]})
         meta.render()
         meta._busy(False)
+    elif name == "select-all":
+        meta.text_selection.select_all()
     elif name == "send":
         meta.composer.get_buffer().set_text(value)
         meta.submit()

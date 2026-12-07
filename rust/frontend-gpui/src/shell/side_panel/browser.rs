@@ -513,11 +513,21 @@ impl Render for BrowserPane {
         .disabled(!drives)
         .on_click(cx.listener(|this, _, _, cx| this.act(Pane::reload, cx)));
         // (the bar's spare room: as the composer's field takes its row's)
-        let address = div()
-            .flex_1()
-            .min_w_0()
-            .w_full()
-            .child(Input::new(&self.address).small().disabled(!drives));
+        // (the bar's spare room, at least ADDRESS_PX: the page's width less the bar's buttons, set on the field itself,
+        // whose wrapper follows it: a row's flex alone leaves gpui-component's field as wide as its text)
+        let buttons = 4
+            + usize::from(self.pane.hosts.len() > 1)
+            + usize::from(!self.window_mode && has)
+            + usize::from(!self.window_mode);
+        let page_w = f32::from(self.picture.get().size.width);
+        let room = (!self.window_mode && page_w > 0.)
+            .then(|| (page_w + 6. - 12. - buttons as f32 * ICON_W - 2.).max(core::ADDRESS_PX as f32));
+        let address = div().flex_1().min_w(px(core::ADDRESS_PX as f32)).child(
+            Input::new(&self.address)
+                .small()
+                .disabled(!drives)
+                .when_some(room, |el, w| el.w(px(w))),
+        );
         let new = flat_icon(
             "b-new",
             "adwaita/tab-new-symbolic.svg",
@@ -608,46 +618,19 @@ impl Render for BrowserPane {
                 )
                 .child(lock)
         } else {
-            // (the buttons held at the bar's ends, the address between them: a row's flex leaves gpui-component's
-            // field only as wide as its text)
-            let right = usize::from(host_pick.is_some())
-                + usize::from(!out) * 2
-                + usize::from(out_toggle.is_some());
-            div()
-                .relative()
+            row()
                 .w_full()
                 .h(px(BAR_H))
-                .child(
-                    row()
-                        .absolute()
-                        .left(px(6.))
-                        .top_0()
-                        .bottom_0()
-                        .gap(px(2.))
-                        .when(!out, |el| el.child(back).child(fwd).child(reload)),
-                )
+                .px(px(6.))
+                .gap(px(2.))
                 .when(!out, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .top(px(4.))
-                            .left(px(6. + 3. * ICON_W))
-                            .right(px(6. + right as f32 * ICON_W))
-                            .child(address),
-                    )
+                    el.child(back).child(fwd).child(reload).child(address)
                 })
-                .child(
-                    row()
-                        .absolute()
-                        .right(px(6.))
-                        .top_0()
-                        .bottom_0()
-                        .gap(px(2.))
-                        .children(host_pick)
-                        .when(!out, |el| el.child(new))
-                        .children(out_toggle)
-                        .when(!out, |el| el.child(lock)),
-                )
+                .when(out, |el| el.child(div().flex_1()))
+                .children(host_pick)
+                .when(!out, |el| el.child(new))
+                .children(out_toggle)
+                .when(!out, |el| el.child(lock))
         };
 
         // ---- the tab strip: only while there's more than one tab

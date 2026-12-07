@@ -73,7 +73,18 @@ fn desktop_font() -> Option<(String, f32)> {
         let size = size.parse::<f32>().ok()?;
         (!family.trim().is_empty()).then(|| (family.trim().to_string(), px(size)))
     });
-    gnome
+    let sans = || run("fc-match", &["-f", "%{family[0]}", "sans"]).filter(|f| !f.is_empty());
+    let (family, size) = gnome
         .or_else(|| run("fc-list", &["Adwaita Sans", "family"]).filter(|f| !f.is_empty()).map(|_| ("Adwaita Sans".to_string(), px(11.))))
-        .or_else(|| run("fc-match", &["-f", "%{family[0]}", "sans"]).filter(|f| !f.is_empty()).map(|f| (f, px(11.))))
+        .or_else(|| sans().map(|f| (f, px(11.))))?;
+    // (a family that's one variable font, as Adwaita Sans: GPUI draws only its regular, so never bold; fontconfig's
+    // sans instead, at the same size, where its bold is a face of its own)
+    let file = |pattern: String| run("fc-match", &["-f", "%{file}", &pattern]);
+    let one_file = |family: &str| file(family.to_string()).is_some_and(|regular| file(format!("{family}:bold")).as_ref() == Some(&regular));
+    if one_file(&family)
+        && let Some(other) = sans().filter(|other| *other != family && !one_file(other))
+    {
+        return Some((other, size));
+    }
+    Some((family, size))
 }

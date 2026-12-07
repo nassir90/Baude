@@ -127,6 +127,9 @@ fn load_theme(path: Option<&Path>) -> Result<Theme, baude_theme::Error> {
     }
 }
 
+/// The left bar's width (the pages and the notebooks).
+const SIDE_WIDTH: f32 = 200.;
+
 /// A page of notes in a tab: its title, its text (an editor, shown while it's typed in).
 struct Note {
     page: String,
@@ -1396,7 +1399,7 @@ impl Record {
                 })
         });
         div()
-            .w(px(200.))
+            .w(px(SIDE_WIDTH))
             .h_full()
             .flex()
             .flex_col()
@@ -1667,21 +1670,26 @@ impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let viewport = window.viewport_size();
-        let bar_h = 40.;
+        let bar_h = frontend_gpui::header::HEIGHT;
+        let (w, h) = (f32::from(viewport.width).max(1.), f32::from(viewport.height).max(1.));
+        let left = if self.side { SIDE_WIDTH } else { 0. };
+        let open = !self.tabs.is_empty();
         if let Some(b) = self.backdrop.as_mut() {
+            // (as recordwindow's scene hook: the inside's the stage, home while nothing's open; on glass the left bar,
+            // and the inside once something's open in it)
+            let stage = baude_scene::Rect { x: left, y: bar_h, width: (w - left - 6.).max(1.), height: (h - bar_h - 6.).max(1.) };
+            let mut frost = Vec::new();
+            if self.side {
+                frost.push(baude_scene::Pane { rect: baude_scene::Rect { x: 0., y: bar_h, width: SIDE_WIDTH, height: h - bar_h }, radius: 0. });
+            }
+            if open {
+                frost.push(baude_scene::Pane { rect: stage, radius: 0. });
+            }
             b.show(frontend_gpui::scene::View {
-                size: (
-                    f32::from(viewport.width).max(1.) as u32,
-                    f32::from(viewport.height).max(1.) as u32,
-                ),
-                shot: baude_scene::Shot::Chat,
-                stage: Some(baude_scene::Rect {
-                    x: 206.,
-                    y: bar_h,
-                    width: f32::from(viewport.width) - 212.,
-                    height: f32::from(viewport.height) - bar_h - 6.,
-                }),
-                frost: Vec::new(),
+                size: (w as u32, h as u32),
+                shot: if open { baude_scene::Shot::Chat } else { baude_scene::Shot::Home },
+                stage: Some(stage),
+                frost,
                 items: Vec::new(),
             });
         }
@@ -1786,7 +1794,13 @@ impl Render for Record {
         };
         let strip = self.tab_strip(cx);
         let page = self.page_view(window, cx);
-        let inside: Hsla = theme.list;
+        // (on glass over a scene: the view colour kept as much as the skin's glass says, its edge round it; left
+        // clear while nothing's open)
+        let (inside, edge): (Hsla, Hsla) = match self.dress.glass {
+            Some(_) if !open => (gpui::transparent_black(), gpui::transparent_black()),
+            Some(glass) => (theme.list.opacity(glass.pane), frontend_gpui::scene::hsla(glass.edge)),
+            None => (theme.list, theme.border),
+        };
         div()
             .size_full()
             .relative()
@@ -1818,7 +1832,7 @@ impl Render for Record {
                             .mr(px(6.))
                             .mb(px(6.))
                             .border_1()
-                            .border_color(theme.border)
+                            .border_color(edge)
                             .bg(inside)
                             .overflow_hidden()
                             .child(strip)

@@ -208,6 +208,7 @@ fn scene_css(artwork: &Artwork) -> String {
         None => "font-weight: bold;".into(),
     };
     let (title_em, tab_em) = if title.is_some() { (1.5, 1.25) } else { (1.1, 1.0) };
+    let folder_em = if title.is_some() { 1.45 } else { 1.2 };
     format!(
         "
 window.scene-on, window.scene-on .baude-frame, window.scene-on .baude-frame headerbar {{ background: none;
@@ -228,6 +229,10 @@ window.scene-on .baude-inside {{ background-color: alpha(@view_bg_color, {pane})
 window.scene-on .baude-inside tabbar, window.scene-on .baude-inside tabbar .box,
 window.scene-on .baude-frame tabbar, window.scene-on .baude-frame tabbar .box {{ background: none;
   box-shadow: none; }}
+window.scene-on .session-sidebar .sidebar-folder {{ {title_font} font-size: {folder_em}em; opacity: 1; color: {h_ink};
+  text-shadow: 0 2px 8px {h_shadow}; }}
+window.scene-on .session-sidebar .sidebar-header button {{ text-shadow: 0 1px 4px {h_shadow};
+  -gtk-icon-shadow: 0 1px 4px {h_shadow}; }}
 window.scene-on .over-scene {{ background-color: @baude_frame; }}
 window.scene-on .over-scene .baude-inside, window.scene-on .baude-inside.over-scene {{
   background-color: @baude_inside; }}

@@ -451,8 +451,19 @@ impl Win {
         framed.add_top_bar(&head);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&framed));
-        // (a theme's scene behind it all, the inside over it: frontend_gtk::scene)
-        let shown = frontend_gtk::scene::window(&window, &toasts, &content);
+        // (a theme's scene behind it all, as recordwindow's themescene hook: the content's its stage, home while no
+        // notebook's open; on glass the left bar, and the content once one is)
+        let shown = {
+            let (side, stage) = (side.downgrade(), content.downgrade());
+            frontend_gtk::scene::window_on_glass(&window, &toasts, &content, move || {
+                let chat = stage.upgrade().is_some_and(|s| s.visible_child_name().as_deref() == Some("tabs"));
+                let mut panes: Vec<gtk::Widget> = side.upgrade().into_iter().map(|w| w.upcast()).collect();
+                if chat {
+                    panes.extend(stage.upgrade().map(|w| w.upcast()));
+                }
+                (if chat { baude_scene::Shot::Chat } else { baude_scene::Shot::Home }, panes)
+            })
+        };
         window.set_content(Some(&shown));
         let me = Rc::new(Self {
             window,

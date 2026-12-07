@@ -316,6 +316,64 @@ def signal_lsp(host):
                                       "signal-card:previous.job_id"]}
 
 
+# ---- the language servers' two other ways (signalcode._lsp_chain, _lsp_bare): Class.member.member through each
+# member's type, and a name only the project's symbols have (a class attribute no pattern takes for a definition)
+
+LSP_CASES = {
+    "chain": ("SIGNAL LSP CHAIN", "It hands the call to `ShellRelay.tools.invoke`, which runs it.", "ShellRelay.tools.invoke",
+              {"relay.py": "from consumer import ToolConsumer\n\n\nclass ShellRelay:\n    def __init__(self):\n"
+                           "        self.tools = ToolConsumer()\n",
+               "consumer.py": "class ToolConsumer:\n    def invoke(self):\n        return 1\n"}),
+    # (a setting in generated code git ignores: no search of the repository sees it, the language server's project does)
+    "symbols": ("SIGNAL LSP SYMBOLS", "It gives up once `retry_budget` runs out.", "retry_budget",
+                {".gitignore": "gen/\n", "gen/__init__.py": "", "gen/settings_gen.py": "retry_budget = 3\n",
+                 "queue.py": "from gen.settings_gen import retry_budget\n\n\ndef claim():\n    return retry_budget\n"}),
+}
+for _key, (_ask, _reply, _name, _files) in LSP_CASES.items():
+    _answer(_ask, _reply)
+
+
+def _lsp_case_repo(key):
+    folder = os.path.join(T.TMP, f"signal-lsp-{key}")
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder)
+    for rel, text in LSP_CASES[key][3].items():
+        os.makedirs(os.path.dirname(os.path.join(folder, rel)), exist_ok=True)
+        with open(os.path.join(folder, rel), "w") as f:
+            f.write(text)
+    import subprocess
+    subprocess.run(["git", "-C", folder, "init", "-q"], check=True)
+    return folder
+
+
+def _lsp_case_py(key):
+    def build(app):
+        from widgets import save_settings
+        folder = _lsp_case_repo(key)
+        _ask, reply, name, _files = LSP_CASES[key]
+        save_settings(signal_lsp=True)
+        win = app.window(opts(cwd=folder))
+        win.connect("destroy", lambda *_: save_settings(signal_lsp=None))
+        win.signal_run.set_active(True)
+        getattr(win.toasts, "dismiss_all", lambda: None)()
+        win.render_assistant([{"type": "text", "text": reply}])
+        T.wait_for(lambda: name in win.signal.refs and win.signal.refs[name].status != "pending", "looked up", 40)
+        win.show_ref(name)
+        win.panel.set_size_request(430, -1)
+        return win
+    return build
+
+
+def _lsp_case(key):
+    def setup(host):
+        folder = _lsp_case_repo(key)
+        ask, _reply, name, _files = LSP_CASES[key]
+        sid = host.start(ask, cwd=folder)
+        return {"session": sid, "scene": ["signal-reader:off", "signal-lsp:on", "signal-on", "panel:430",
+                                          f"signal-card:{name}"]}
+    return setup
+
+
 # ---- the reader given the chat as the Python's part has it: your message, Claude's calls and results, its reply
 
 def signal_reader_input(host):
@@ -397,6 +455,10 @@ SCENES = [
     Scene("signal-db", "refs", signal_db, py_build=signal_db_py, size=(1250 + SIDEBAR, H), settle=5),
     Scene("signal-tool-card", "refs", signal_tool_card, python="38d-tool-card", size=(1250 + SIDEBAR, H), settle=4),
     Scene("signal-lsp", "refs", signal_lsp, py_build=signal_lsp_py, size=(1250 + SIDEBAR, H), settle=5),
+    Scene("signal-lsp-chain", "refs", _lsp_case("chain"), py_build=_lsp_case_py("chain"), size=(1250 + SIDEBAR, H),
+          settle=5),
+    Scene("signal-lsp-symbols", "refs", _lsp_case("symbols"), py_build=_lsp_case_py("symbols"),
+          size=(1250 + SIDEBAR, H), settle=5),
     Scene("signal-reader-input", "refs", signal_reader_input, python="37-signal", size=(1250 + SIDEBAR, H), settle=6),
     Scene("signal-off", "refs", signal_off, py_build=signal_off_py),
     Scene("signal-menu", "refs", signal_menu, py_build=signal_menu_py),

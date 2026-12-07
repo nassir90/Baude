@@ -189,6 +189,14 @@ impl Shell {
         }
     }
 
+    /// The panel's width in the window as it's drawn now (sliding: where the slide's got to; shut: 0), for what's laid
+    /// out around it (the chat's column, the theme's scene framing).
+    pub(super) fn panel_width_now(&self) -> f32 {
+        self.side
+            .frame
+            .drawn(self.view.side_panel_open, Instant::now())
+    }
+
     /// The panel shown on page.
     pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.set_panel(true, cx);

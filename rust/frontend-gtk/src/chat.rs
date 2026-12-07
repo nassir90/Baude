@@ -3,36 +3,32 @@ use std::{
     sync::atomic::{AtomicI32, Ordering},
 };
 
-use client_core::{copy::say, desktop::ChatPart};
+use client_core::{
+    copy::say,
+    history::{ChatBlock, ToolCall, input_word, tool_label},
+};
 use gtk::prelude::*;
 use gtk4 as gtk;
 
 use crate::widgets::*;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use serde_json::Value;
 
-pub fn render(part: &ChatPart) -> gtk::Widget {
-    match part {
-        ChatPart::User(text) => {
+pub fn render(block: &ChatBlock) -> gtk::Widget {
+    match block {
+        ChatBlock::User(text) => {
             let bubble = markdown(text);
             bubble.set_halign(gtk::Align::End);
             bubble.add_css_class("user-bubble");
             bubble.upcast()
         }
-        ChatPart::Markdown(text) => markdown(text).upcast(),
+        ChatBlock::Reply(text) => markdown(text).upcast(),
         // (Claude's summarized narration between steps, in the conversation, dimmed: toolcards.ThinkingView)
-        ChatPart::Thinking(text) => {
+        ChatBlock::Thinking(text) => {
             let view = markdown(text);
             view.add_css_class("thinking");
             view.upcast()
         }
-        ChatPart::Tool {
-            name,
-            input,
-            output,
-            failed,
-            ..
-        } => tool_card(name, input, output.as_deref(), *failed).upcast(),
+        ChatBlock::Tool(tool) => tool_card(tool).upcast(),
     }
 }
 
@@ -361,7 +357,8 @@ pub fn code_block(language: &str, code: &str) -> gtk::Overlay {
 /// A tool call as toolcards.ToolCard draws it: one line, its name in bold, the toggles that open what it was given and
 /// what came back (Output once there's some, Error for a failed one), a line on what it's for (summarize_tool), and a
 /// spinner while it runs; what the toggles open goes under it. A failed one's border is red.
-fn tool_card(name: &str, input: &Value, output: Option<&str>, failed: bool) -> gtk::Box {
+fn tool_card(tool: &ToolCall) -> gtk::Box {
+    let (name, failed) = (tool.name.as_str(), tool.failed);
     let card = column(0);
     card.add_css_class("tool-card");
     if failed {
@@ -383,26 +380,22 @@ fn tool_card(name: &str, input: &Value, output: Option<&str>, failed: bool) -> g
         .hexpand(true)
         .selectable(true)
         .can_focus(false)
-        .label(summarize_tool(name, input))
+        .label(tool.description.as_str())
         .build();
     line.append(&title);
     line.append(&toggles);
     line.append(&header);
     grid.attach(&line, 0, 0, 1, 1);
     card.append(&grid);
-    let body = input["command"]
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| serde_json::to_string_pretty(input).unwrap_or_default());
-    let lang = if is_shell(name) { "bash" } else { "json" };
+    let lang = if tool.is_shell() { "bash" } else { "json" };
     disclosure(
         &toggles,
         &grid,
         1,
         &input_word(name),
-        code_block(lang, &body).upcast(),
+        code_block(lang, &tool.body).upcast(),
     );
-    if let Some(text) = output {
+    if let Some(text) = tool.output.as_deref() {
         let word = say(if failed { "meta.error" } else { "meta.output" }, &[]);
         disclosure(&toggles, &grid, 2, &word, code_block("", text).upcast());
     } else {
@@ -433,86 +426,4 @@ fn disclosure(toggles: &gtk::Box, grid: &gtk::Grid, row: i32, word: &str, child:
         .build();
     grid.attach(&reveal, 0, row, 1, 1);
     button.connect_toggled(move |button| reveal.set_reveal_child(button.is_active()));
-}
-
-fn base(name: &str) -> &str {
-    name.rsplit("__").next().unwrap_or(name)
-}
-
-fn is_shell(name: &str) -> bool {
-    matches!(base(name), "Bash" | "BashOutput" | "PowerShell")
-}
-
-/// What a card's input toggle says (toolcards._input_word): Command, Prompt, Diff or Input.
-fn input_word(name: &str) -> String {
-    let key = match base(name) {
-        "Bash" | "BashOutput" | "PowerShell" => "common.command",
-        "Task" | "Agent" => "common.prompt",
-        "Edit" | "MultiEdit" => "tool_calls.diff",
-        _ => "meta.input",
-    };
-    say(key, &[])
-}
-
-/// A tool's name as it's shown (toolnames.label): an MCP server's tool as "Server / Tool".
-fn tool_label(name: &str) -> String {
-    let Some(rest) = name.strip_prefix("mcp__") else {
-        return name.to_owned();
-    };
-    let Some((server, tool)) = rest.split_once("__") else {
-        return name.to_owned();
-    };
-    let words = |text: &str| text.replace('_', " ");
-    let mut title = words(tool);
-    if let Some(first) = title.get(..1) {
-        title = first.to_uppercase() + &title[1..];
-    }
-    let server = words(server)
-        .split(' ')
-        .map(|word| {
-            let mut chars = word.chars();
-            chars
-                .next()
-                .map(|c| c.to_uppercase().chain(chars).collect::<String>())
-                .unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!("{server} / {title}")
-}
-
-/// One line on what a call is for (toolcards.summarize_tool): Claude's description, or what it touches; a command
-/// without a description gets nothing.
-fn summarize_tool(_name: &str, input: &Value) -> String {
-    let described = input["description"]
-        .as_str()
-        .is_some_and(|text| !text.trim().is_empty());
-    if input["command"].is_string() && !described {
-        return String::new();
-    }
-    [
-        "description",
-        "command",
-        "file_path",
-        "notebook_path",
-        "pattern",
-        "url",
-        "query",
-        "prompt",
-        "path",
-        "skill",
-    ]
-    .into_iter()
-    .filter_map(|key| input[key].as_str())
-    .find(|text| !text.trim().is_empty())
-    .map(|text| {
-        text.trim()
-            .lines()
-            .next()
-            .unwrap_or("")
-            .chars()
-            .take(120)
-            .collect()
-    })
-    .unwrap_or_default()
 }

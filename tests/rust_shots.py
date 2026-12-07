@@ -127,7 +127,14 @@ def nudge():
     while the window was made (MapNotify, Expose) wait until another comes; on an idle Xvfb none does, so it never
     draws. Xvfb's own pointer is moved in and out (this display's, not anyone's mouse)."""
     for x, y in ((SIZE[0] // 2, 8), (SIZE[0] + 200, SIZE[1] + 100)):
-        subprocess.run(["xdotool", "mousemove", str(x), str(y)], check=False)
+        try:
+            subprocess.run(["xdotool", "mousemove", str(x), str(y)], check=False)
+        except FileNotFoundError:  # (no xdotool: python-xlib moves it)
+            from Xlib import display as xdisplay
+            d = xdisplay.Display(os.environ["DISPLAY"])
+            d.screen().root.warp_pointer(x, y)
+            d.sync()
+            d.close()
 
 
 def rust_shot(binary, chat, panel, scheme, theme, path, scene=None):

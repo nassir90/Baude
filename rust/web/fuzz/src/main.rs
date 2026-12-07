@@ -284,6 +284,24 @@ async fn main() -> ExitCode {
             {
                 walk.shot("sessions").await;
                 walk.check("sessions").await;
+                let search = "(v) => { const e = document.querySelector('.sidebar-top input[type=search]'); e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})); return true; }";
+                let _ = chrome.eval(&format!("({search})('checkout')")).await;
+                if walk
+                    .step(
+                        "search",
+                        chrome
+                            .wait_for(
+                                "!!document.querySelector('.sidebar-list mark.find-match')",
+                                "the search's match shaded",
+                            )
+                            .await,
+                    )
+                    .await
+                {
+                    walk.shot("sessions-search").await;
+                    walk.check("sessions-search").await;
+                }
+                let _ = chrome.eval(&format!("({search})('')")).await;
             }
             // The Inbox: the fixture asks, Queued and Dismissed, Pending's chat waiting on Bash.
             let _ = chrome.eval("[...document.querySelectorAll('.sidebar-action')].find(b => b.textContent.includes('Inbox'))?.click()").await;

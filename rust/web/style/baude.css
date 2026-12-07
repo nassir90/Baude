@@ -335,3 +335,4 @@ input[role=switch]:checked::after { left: 20px; }
     .inbox-top .search-entry { order: -2; flex-basis: 100%; }
     .inbox-views button { flex: 1; }
 }
+mark.find-match { background: var(--find-match); color: #1e1e1e; border-radius: 3px; padding: 0 1px; }

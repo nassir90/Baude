@@ -15,7 +15,7 @@ use crate::{
     hostfilter::{HostFilter, Words},
     inboxask::{AskPage, AskView},
     sidebar::open_chat,
-    widgets::{Icon, IconButton},
+    widgets::{Icon, IconButton, Shaded},
 };
 
 /// The Inbox in the main area: its tabs (its list first, pinned, then each ask opened), and the one picked.
@@ -415,7 +415,9 @@ fn ChatRow(row: ChatRef, pending: bool) -> impl IntoView {
         <li class="chat-row">
             <div class="row-line">
                 <button type="button" class="row-button" on:click=open>
-                    <span class="row-title">{title}</span>
+                    <span class="row-title">
+                        <Shaded text=title query=Signal::derive(move || shell().view.with(|v| v.inbox_query.clone()))/>
+                    </span>
                     {(!row.tag.is_empty()).then(|| view! { <span class="row-tag">{row.tag.clone()}</span> })}
                     {model}
                     {(!pending).then(|| view! { <span class="row-tag">{row.host_label.clone()}</span> })}
@@ -465,7 +467,7 @@ fn AskCard(ask: AskRef) -> impl IntoView {
             <header class="ask-head">
                 <h2 class="heading ask-title" class:struck=stopped>
                     <button type="button" class="link-button" on:click=move |_| view.update(|v| v.open_ask(item.clone()))>
-                        {title.clone()}
+                        <Shaded text=title.clone() query=Signal::derive(move || view.with(|v| v.inbox_query.clone()))/>
                     </button>
                 </h2>
                 <span class="dim-label caption">{when}</span>

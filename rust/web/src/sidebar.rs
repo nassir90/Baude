@@ -11,7 +11,7 @@ use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     app::shell,
-    widgets::{Icon, IconButton},
+    widgets::{Icon, IconButton, Shaded},
 };
 
 #[component]
@@ -122,6 +122,7 @@ fn Group(group: SidebarGroup) -> impl IntoView {
 #[component]
 fn ChatRow(row: SidebarRow) -> impl IntoView {
     let shell = shell();
+    let view = shell.view;
     let item = row.item();
     let selected = {
         let item = item.clone();
@@ -141,7 +142,9 @@ fn ChatRow(row: SidebarRow) -> impl IntoView {
                 style:padding-left=format!("calc(var(--rows-start) + {}px)", row.depth * 18)
                 on:click=open
             >
-                <span class="row-title" class:fork-title={row.depth > 0}>{title}</span>
+                <span class="row-title" class:fork-title={row.depth > 0}>
+                    <Shaded text=title query=Signal::derive(move || view.with(|v| v.sidebar_query.clone()))/>
+                </span>
                 {row.dead.then(|| view! {
                     <span class="dim-label" title=say("sidebar.no_connection", &[])>
                         <Icon name="baude-no-connection-symbolic"/>

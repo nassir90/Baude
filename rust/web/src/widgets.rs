@@ -35,3 +35,47 @@ pub fn IconButton(
         </button>
     }
 }
+
+/// Text with every place the search's words are found in it shaded, as the sidebar's search shades them
+/// (chatfind.shade_found): case aside, each word on its own.
+#[component]
+pub fn Shaded(#[prop(into)] text: String, #[prop(into)] query: Signal<String>) -> impl IntoView {
+    move || {
+        let words: Vec<String> = query
+            .get()
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let lower = text.to_lowercase();
+        // (the spans found, merged where they meet; byte offsets in the lowercase text, which match the text's
+        // own only when lowering keeps lengths, so otherwise nothing's shaded)
+        let mut found: Vec<(usize, usize)> = Vec::new();
+        if lower.len() == text.len() {
+            for word in words.iter().filter(|w| !w.is_empty()) {
+                let mut from = 0;
+                while let Some(at) = lower[from..].find(word.as_str()) {
+                    found.push((from + at, from + at + word.len()));
+                    from += at + word.len();
+                }
+            }
+        }
+        found.sort();
+        let mut parts = Vec::new();
+        let mut at = 0;
+        for (start, end) in found {
+            if start < at || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+                continue;
+            }
+            if start > at {
+                parts.push(text[at..start].to_owned().into_any());
+            }
+            parts.push(
+                view! { <mark class="find-match">{text[start..end].to_owned()}</mark> }.into_any(),
+            );
+            at = end;
+        }
+        parts.push(text[at..].to_owned().into_any());
+        parts
+    }
+}

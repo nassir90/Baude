@@ -8,6 +8,7 @@
 
 use std::{
     collections::HashMap,
+    mem::ManuallyDrop,
     ops::{Deref, DerefMut},
     panic::Location,
     path::{Path, PathBuf},
@@ -110,6 +111,9 @@ fn install_panic_hook() {
         let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             before(info);
+            if std::thread::current().name() == Some("telemetry-panic") {
+                return; // (writing one failed: not written again, or each would start another)
+            }
             let err = panic_error(info);
             // (written from another thread, waited for a while: one that holds telemetry's locks can't block here)
             let (tx, rx) = std::sync::mpsc::channel();
@@ -193,9 +197,8 @@ fn running_file(state_dir: &Path) -> PathBuf {
 /// The host started: a crash kept if the last one here didn't shut down; this one marked running.
 pub(crate) fn started(t: &Telemetry, state_dir: &Path) {
     let file = running_file(state_dir);
-    if let Some(was) = crate::state::read_json(&file)
-        && was["pid"].as_u64() != Some(u64::from(std::process::id()))
-    {
+    // (any marker left is a last run's: a restart execs with the same pid, but its stop took the marker away)
+    if let Some(was) = crate::state::read_json(&file) {
         let pid = was["pid"].as_u64().unwrap_or(0);
         let since = was["at"].as_f64().map_or_else(String::new, |at| {
             jiff::Timestamp::from_millisecond((at * 1000.0) as i64)
@@ -258,25 +261,25 @@ fn lock_time(at: &'static Location<'static>, held: bool, d: Duration) {
     got.2 = got.2.max(s);
 }
 
-/// The lock times since last taken, as counts: (kind, name, (count, seconds, longest)).
+/// The lock times since last taken, as counts: (kind, name, (count, seconds, longest)); two places on one line
+/// (columns apart) added up.
 pub(crate) fn take_lock_times() -> Vec<(String, String, (i64, f64, f64))> {
     let times = LOCK_TIMES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
         .unwrap_or_default();
-    times
-        .into_iter()
-        .map(|((at, held), v)| {
-            let what = if held { "held" } else { "waited for" };
-            let file = ours(Path::new(at.file())).unwrap_or_else(|| at.file().to_owned());
-            (
-                "function".to_owned(),
-                format!("server lock {what} at {file}:{}", at.line()),
-                v,
-            )
-        })
-        .collect()
+    let mut by_name: Vec<(String, String, (i64, f64, f64))> = Vec::new();
+    for ((at, held), (c, s, m)) in times {
+        let what = if held { "held" } else { "waited for" };
+        let file = ours(Path::new(at.file())).unwrap_or_else(|| at.file().to_owned());
+        let name = format!("server lock {what} at {file}:{}", at.line());
+        match by_name.iter_mut().find(|(_, n, _)| *n == name) {
+            Some((_, _, got)) => *got = (got.0 + c, got.1 + s, got.2.max(m)),
+            None => by_name.push(("function".to_owned(), name, (c, s, m))),
+        }
+    }
+    by_name
 }
 
 impl ServerLock {
@@ -284,17 +287,17 @@ impl ServerLock {
         Self(Mutex::new(server))
     }
 
-    /// The server, as Mutex::lock: its wait timed now, its hold as it's let go of.
+    /// The server, as Mutex::lock; its wait and hold kept once it's let go of.
     #[track_caller]
     pub(crate) fn lock(&self) -> LockResult<Held<'_>> {
         let at = Location::caller();
         let began = Instant::now();
         let got = self.0.lock();
         let now = Instant::now();
-        lock_time(at, false, now - began);
         let held = |guard| Held {
-            guard,
+            guard: ManuallyDrop::new(guard),
             at,
+            waited: now - began,
             since: now,
         };
         match got {
@@ -304,10 +307,11 @@ impl ServerLock {
     }
 }
 
-/// The server, held; its hold timed as it's let go of.
+/// The server, held; its wait and hold kept as it's let go of.
 pub(crate) struct Held<'a> {
-    guard: MutexGuard<'a, Server>,
+    guard: ManuallyDrop<MutexGuard<'a, Server>>,
     at: &'static Location<'static>,
+    waited: Duration,
     since: Instant,
 }
 
@@ -326,18 +330,29 @@ impl DerefMut for Held<'_> {
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        lock_time(self.at, true, self.since.elapsed());
+        let held = self.since.elapsed();
+        // SAFETY: the guard is dropped once, here, and never used after.
+        unsafe { ManuallyDrop::drop(&mut self.guard) };
+        // (kept with the server let go of: nothing added to its hold, nothing waits on LOCK_TIMES under it)
+        lock_time(self.at, false, self.waited);
+        lock_time(self.at, true, held);
     }
 }
 
 // ---- profiling
 
+#[cfg(unix)]
+type Profiler = (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>);
+#[cfg(unix)]
+static PROFILER: Mutex<Option<Profiler>> = Mutex::new(None);
+
 /// While telemetry and line profiling are on, this process sampled and kept as a profile row every PROFILE_S; a
-/// thread of its own until the telemetry's gone.
+/// thread of its own until the host stops (stop_profiling) or its telemetry's gone.
 #[cfg(unix)]
 pub(crate) fn profile(t: &Arc<Telemetry>) {
     let weak = Arc::downgrade(t);
-    let _ = std::thread::Builder::new()
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::Builder::new()
         .name("telemetry-profile".into())
         .spawn(move || {
             let mut running: Option<(pprof::ProfilerGuard<'static>, f64)> = None;
@@ -353,19 +368,63 @@ pub(crate) fn profile(t: &Arc<Telemetry>) {
                     }
                     running = pprof::ProfilerGuardBuilder::default()
                         .frequency(PROFILE_HZ)
-                        .blocklist(&["libc", "libgcc", "pthread", "vdso"])
+                        .blocklist(&[
+                            // (not sampled inside the allocator, loader or threads: Linux's, then macOS's)
+                            "libc",
+                            "libgcc",
+                            "pthread",
+                            "vdso",
+                            "libsystem_malloc",
+                            "libsystem_pthread",
+                            "libsystem_kernel",
+                            "libdyld",
+                            "dyld",
+                        ])
                         .build()
                         .ok()
                         .map(|g| (g, crate::state::now()));
                 }
                 drop(t);
-                std::thread::sleep(Duration::from_secs(PROFILE_S));
+                // (told to stop, or no one left to: the guard dropped with the thread, its timer off)
+                if !matches!(
+                    rx.recv_timeout(Duration::from_secs(PROFILE_S)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    return;
+                }
             }
         });
+    if let Ok(thread) = thread {
+        let was = PROFILER
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace((tx, thread));
+        if let Some((tx, thread)) = was {
+            let _ = tx.send(());
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The profiler stopped and its SIGPROF timer off, as the host stops: an interval timer outlives the exec a restart
+/// or update makes, and SIGPROF's default action would kill the new process.
+#[cfg(unix)]
+pub(crate) fn stop_profiling() {
+    let got = PROFILER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some((tx, thread)) = got {
+        let _ = tx.send(());
+        let _ = thread.join();
+    }
 }
 
 #[cfg(not(unix))]
 pub(crate) fn profile(_t: &Arc<Telemetry>) {}
+
+#[cfg(not(unix))]
+pub(crate) fn stop_profiling() {}
 
 /// The samples since from as a profile row: each line of this code's (once a sample, with what it called), by how
 /// many samples it was in (hits) and their CPU time (seconds); the most time first.
@@ -440,8 +499,12 @@ mod tests {
         );
     }
 
+    /// The panic hook is global: the tests that set it or need it, one at a time.
+    static HOOK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn a_panic_is_an_error_with_where_it_was() {
+        let _one = HOOK.lock().unwrap_or_else(PoisonError::into_inner);
         let got = std::panic::catch_unwind(|| {
             let hook = std::panic::take_hook();
             let (tx, rx) = std::sync::mpsc::channel();
@@ -466,6 +529,7 @@ mod tests {
 
     #[test]
     fn a_thread_that_panics_is_kept_in_errors_json_at_once() {
+        let _one = HOOK.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = tempfile::tempdir().unwrap();
         let t = Telemetry::new(dir.path(), None);
         attach(&t);

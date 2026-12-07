@@ -14,7 +14,7 @@ use std::{
     fs,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, Weak},
+    sync::{Arc, Condvar, Mutex, PoisonError, Weak},
     time::{Duration, Instant},
 };
 
@@ -1835,7 +1835,7 @@ impl Telemetry {
 
     /// Whether the host's own code is to be profiled now (telemetry and line profiling on): crate::ownwatch's.
     pub(crate) fn profiling_on(&self) -> bool {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         inner.on && inner.profiling
     }
 
@@ -2082,7 +2082,7 @@ impl Telemetry {
 
     /// An error of the host's own, kept as one happening now.
     pub(crate) fn note(&self, err: &Value) {
-        if self.inner.lock().unwrap().on {
+        if self.inner.lock().unwrap_or_else(PoisonError::into_inner).on {
             let now = crate::state::now();
             let mut e = err.clone();
             e["count"] = json!(1);
@@ -2203,7 +2203,7 @@ impl Telemetry {
     }
 
     pub(crate) fn flush_errors(&self) {
-        let mut guard = self.errs.lock().unwrap();
+        let mut guard = self.errs.lock().unwrap_or_else(PoisonError::into_inner);
         guard.due = false;
         let Some(errs) = guard.errs.as_mut() else {
             return;
@@ -2254,15 +2254,20 @@ impl Telemetry {
 
     /// An op of the host's counted (its seconds), kept as a row every minute.
     pub(crate) fn count(&self, kind: &str, name: &str, seconds: f64) {
-        let mut counts = self.counts.lock().unwrap();
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
         let key = (kind.to_owned(), cut(name, NAME_MAX));
+        let room = counts.counts.len() < COUNTS_MAX;
         match counts.counts.iter_mut().find(|(k, _)| *k == key) {
             Some((_, got)) => {
                 got.0 += 1;
                 got.1 += seconds;
                 got.2 = got.2.max(seconds);
             }
-            None => counts.counts.push((key, (1, seconds, seconds))),
+            // (at most COUNTS_MAX names a minute: op names come from the peer)
+            None if room => {
+                counts.counts.push((key, (1, seconds, seconds)))
+            }
+            None => {}
         }
     }
 

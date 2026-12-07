@@ -364,6 +364,7 @@ pub(crate) fn stop(host: &Host) {
         let server = host.lock().unwrap();
         (server.setup.telemetry.clone(), server.dir.clone())
     };
+    crate::ownwatch::stop_profiling();
     if let Some(t) = telemetry {
         t.stop();
     }

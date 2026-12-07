@@ -55,6 +55,8 @@ mod reports;
 mod rotate;
 mod search;
 mod selfupdate;
+pub mod install;
+mod release;
 mod server;
 mod sessions;
 mod shared;

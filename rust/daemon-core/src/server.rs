@@ -1079,14 +1079,18 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     );
     identity.as_object_mut().unwrap().shift_remove("advertise");
     write_json_indented(&me, &identity)?;
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let checkout = checkout.canonicalize().unwrap_or(checkout);
+    // (the checkout it's from: BAUDE_CHECKOUT, install.json's, else the one it was built in; a release built
+    // elsewhere has none, and says the commit it was built from)
+    let checkout = crate::install::checkout().unwrap_or_else(|| {
+        let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        built.canonicalize().unwrap_or(built)
+    });
     let git = |args: &[&str]| {
         let mut full = vec!["-C", checkout.to_str()?];
         full.extend_from_slice(args);
         output("git", &full)
     };
-    let commit = git(&["rev-parse", "HEAD"]);
+    let commit = git(&["rev-parse", "HEAD"]).or_else(|| crate::install::COMMIT.map(str::to_owned));
     let made = git(&["show", "-s", "--format=%ct", "HEAD"]).and_then(|s| s.parse().ok());
     let models = identity["claude_models"]
         .as_array()
@@ -1289,7 +1293,7 @@ fn rebind(path: &Path, listener: &mut UnixListener, inode: &mut u64) {
     }
 }
 
-pub async fn connect(path: &Path) -> io::Result<()> {
+pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
     let stream = match UnixStream::connect(path).await {
         Ok(stream) => stream,
         Err(_) => {
@@ -1304,6 +1308,7 @@ pub async fn connect(path: &Path) -> io::Result<()> {
             command
                 .arg("serve")
                 .arg("--no-menu-bar")
+                .args(auto_update.then_some("--auto-update"))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(log)

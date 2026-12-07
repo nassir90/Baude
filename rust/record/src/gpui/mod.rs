@@ -34,7 +34,7 @@ use gpui::{
     px, size,
 };
 use gpui_component::{
-    ActiveTheme, IconName, Root, Sizable, ThemeMode, TitleBar, WindowExt,
+    ActiveTheme, IconName, Root, Selectable, Sizable, ThemeMode, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
@@ -1282,8 +1282,8 @@ impl Record {
                     .child(
                         Button::new(id)
                             .ghost()
-                            .xsmall()
-                            .icon(IconName::Plus)
+                            .small()
+                            .icon(gpui_component::Icon::empty().path("adwaita/list-add-symbolic.svg").size(px(16.)))
                             .on_click(move |_, window, cx| on_plus(window, cx)),
                     )
             };
@@ -1708,6 +1708,7 @@ impl Render for Record {
         let m = me.clone();
         let toggle = Button::new("side")
             .ghost()
+            .selected(self.side) // (pressed while the bar's shown, as the gtk-rs window's toggle)
             .icon(IconName::PanelLeft)
             .on_click(move |_, _, cx| {
                 m.update(cx, |this, cx| {

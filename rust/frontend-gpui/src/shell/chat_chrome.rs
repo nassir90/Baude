@@ -720,7 +720,9 @@ impl Shell {
     ) -> bool {
         match shortcut {
             Shortcut::Escape => {
-                if self.chrome.dialog.is_some() {
+                if super::glossary::is_open() {
+                    self.close_glossary(cx);
+                } else if self.chrome.dialog.is_some() {
                     self.answer("cancel", cx);
                 } else if self.chrome.row_menu.is_some() {
                     self.chrome.row_menu = None;
@@ -763,6 +765,10 @@ impl Shell {
                 if self.chrome.zoom.key(shortcut) {
                     self.zoom_changed();
                 }
+                true
+            }
+            Shortcut::Palette => {
+                self.open_glossary(window, cx);
                 true
             }
             Shortcut::Rename => {
@@ -1270,6 +1276,7 @@ impl Shell {
         if let Some(dialog) = &self.chrome.dialog {
             out.push(self.dialog_view(dialog, &theme, cx).into_any_element());
         }
+        out.extend(self.glossary_view(cx));
         out
     }
 

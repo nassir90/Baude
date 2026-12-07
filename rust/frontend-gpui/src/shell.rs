@@ -31,6 +31,7 @@ mod chat_chrome;
 mod composer;
 mod composer_view;
 mod editor;
+mod glossary;
 mod presents;
 mod scene;
 mod skin;

@@ -11,6 +11,7 @@ pub mod disk;
 mod files;
 pub mod history;
 pub mod hosts;
+pub mod inbox;
 pub mod models;
 pub mod network;
 pub mod reach;

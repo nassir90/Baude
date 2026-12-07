@@ -1249,6 +1249,58 @@ class Sender(Obj):
     """
 
 
+class ServerAccount(Obj):
+    """Who a Baude server's sign-in is for (GET /api/me).
+
+        name (string):
+    """
+
+
+class ServerHost(Obj):
+    """A host paired with a Baude server, as the server lists it to a signed-in account: the host dials out to the
+    server, and the account's apps reach it through the server.
+
+        id (string): The host's id, as its hello's server info has it.
+        name (string): The name the host was paired under.
+        online (boolean): The host is dialled in to the server now.
+        seen (number): When the host was last dialled in, in seconds since the epoch.
+    """
+
+
+class ServerPair(Obj):
+    """A host pairing itself with a Baude server's account (POST /api/pair): the code the account had made, and the
+    name the host goes by there.
+
+        code (string):
+        name (string):
+    """
+
+
+class ServerPaired(Obj):
+    """A Baude server's answer to a host that paired: its id there, and the token it dials in with from now on (kept by
+    the host; the server keeps only its hash).
+
+        id (string):
+        token (string):
+    """
+
+
+class ServerPairing(Obj):
+    """A code a signed-in account had its Baude server make (POST /api/pairings), for pairing one host with the
+    account: used once, within PAIR_S.
+
+        code (string): XXXX-XXXX; case, dashes and spaces don't matter when it's typed.
+    """
+
+
+class ServerSignIn(Obj):
+    """An account's name and password, posted to a Baude server's /api/login to sign in.
+
+        name (string):
+        password (string):
+    """
+
+
 class Session(Obj):
     """A session as a host lists it.
 
@@ -2299,14 +2351,15 @@ class WatchState(Obj):
 
 
 class Where(Obj):
-    """Somewhere wire.reach can go: this machine's host process, one listening on another socket, one over ssh, or a
-    member of the mesh through this machine's.
+    """Somewhere wire.reach can go: this machine's host process, one listening on another socket, one over ssh, a
+    member of the mesh through this machine's, or a host that dials out to a Baude server, through that server.
 
-        via ('local' | 'unix' | 'ssh' | 'mesh'): How it's reached.
+        via ('local' | 'unix' | 'ssh' | 'mesh' | 'server'): How it's reached.
         path (string): unix: its socket; mesh: the host process it's reached through.
         dest (string): ssh: where (an alias in ~/.ssh/config, a host, user@host); ssh runs HOST_COMMAND there.
         strict (boolean): ssh: its key must be known already.
-        host (string): mesh: the member's id.
+        host (string): mesh: the member's id; server: the host's id on the server.
+        url (string): server: the Baude server's address (https://…).
     """
 
 
@@ -3476,14 +3529,15 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "PageNow": PageNow, "PointerEvent": PointerEvent, "Provider": Provider, "ProviderModel": ProviderModel,
          "Proxy": Proxy, "PullInfo": PullInfo, "PullLink": PullLink, "QueuedMessage": QueuedMessage,
          "Record": Record, "RestartBlocker": RestartBlocker, "RestartState": RestartState, "Running": Running,
-         "Sender": Sender, "Session": Session, "SignalRef": SignalRef, "StoredSender": StoredSender,
-         "SubagentFile": SubagentFile, "Tab": Tab, "Task": Task, "TaskBinding": TaskBinding,
-         "TaskChoice": TaskChoice, "TaskField": TaskField, "TaskLogLine": TaskLogLine, "TaskRun": TaskRun,
-         "TaskRunRef": TaskRunRef, "TaskTrigger": TaskTrigger, "TaskVariable": TaskVariable,
-         "TelemetryCount": TelemetryCount, "TelemetryCounters": TelemetryCounters, "TelemetryCrumb": TelemetryCrumb,
-         "TelemetryDay": TelemetryDay, "TelemetryError": TelemetryError, "TelemetryEvent": TelemetryEvent,
-         "TelemetryFront": TelemetryFront, "TelemetryHeld": TelemetryHeld, "TelemetryLine": TelemetryLine,
-         "TelemetryLink": TelemetryLink, "TelemetryLocalChat": TelemetryLocalChat,
+         "Sender": Sender, "ServerAccount": ServerAccount, "ServerHost": ServerHost, "ServerPair": ServerPair,
+         "ServerPaired": ServerPaired, "ServerPairing": ServerPairing, "ServerSignIn": ServerSignIn,
+         "Session": Session, "SignalRef": SignalRef, "StoredSender": StoredSender, "SubagentFile": SubagentFile,
+         "Tab": Tab, "Task": Task, "TaskBinding": TaskBinding, "TaskChoice": TaskChoice, "TaskField": TaskField,
+         "TaskLogLine": TaskLogLine, "TaskRun": TaskRun, "TaskRunRef": TaskRunRef, "TaskTrigger": TaskTrigger,
+         "TaskVariable": TaskVariable, "TelemetryCount": TelemetryCount, "TelemetryCounters": TelemetryCounters,
+         "TelemetryCrumb": TelemetryCrumb, "TelemetryDay": TelemetryDay, "TelemetryError": TelemetryError,
+         "TelemetryEvent": TelemetryEvent, "TelemetryFront": TelemetryFront, "TelemetryHeld": TelemetryHeld,
+         "TelemetryLine": TelemetryLine, "TelemetryLink": TelemetryLink, "TelemetryLocalChat": TelemetryLocalChat,
          "TelemetryLocalModel": TelemetryLocalModel, "TelemetryMemory": TelemetryMemory,
          "TelemetryModel": TelemetryModel, "TelemetryPick": TelemetryPick, "TelemetryProc": TelemetryProc,
          "TelemetryProfile": TelemetryProfile, "TelemetryProfiling": TelemetryProfiling,

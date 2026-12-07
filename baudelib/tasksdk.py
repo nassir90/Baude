@@ -1,4 +1,4 @@
-"""The task-script SDK's generated half, and its reference: baudelib/script/baudetask_sdk/generated.py and
+"""The task-script SDK's generated half, and its reference: sdk/python/baudetask_sdk/generated.py and
 site/docs/tasks.md, made from schema/types (the wire's requests and answers, the ones the heads use) and the Bot's own
 tools' definitions (baudelib.emissiontools, baudelib.multiplextools), so an op or a tool added there is in the SDK once
 this is run again. The hand-written half (baudetask_sdk/client.py: the wire; baudetask_sdk/__init__.py: typed
@@ -18,7 +18,7 @@ import textwrap
 from baudelib import emissiontools, inbox, multiplextools, wire, wording
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GENERATED = os.path.join(ROOT, "baudelib", "script", "baudetask_sdk", "generated.py")
+GENERATED = os.path.join(ROOT, "sdk", "python", "baudetask_sdk", "generated.py")
 DOCS = os.path.join(ROOT, "site", "docs", "tasks.md")
 
 # Each area: the request whose `what` its methods are (one method a value), or the Bot's tools it drives.
@@ -280,7 +280,7 @@ INTRO = """# Task scripts: the baudetask SDK
 
 Made by `python3 -m baudelib.tasksdk` from `schema/types` (the wire's requests and answers, the ones Baude, Record and \
 the phone use) and the Bot's own tools' definitions (`baudelib/emissiontools.py`, `baudelib/multiplextools.py`). \
-Run it again after changing either: it writes this page and `baudelib/script/baudetask_sdk/generated.py`.
+Run it again after changing either: it writes this page and `sdk/python/baudetask_sdk/generated.py`.
 
 A Bot's task is a script its host runs (see [docs/tasks-design.md](../../docs/tasks-design.md)). Its Python scripts \
 `import baudetask`, and through it reach whatever the Bot itself can: Emission tabs, Multiplex terminals, \
@@ -419,7 +419,7 @@ def _run_area(bt):
 
 def docs():
     """site/docs/tasks.md's text."""
-    sys.path.insert(0, os.path.join(ROOT, "baudelib", "script"))
+    sys.path.insert(0, os.path.join(ROOT, "sdk", "python"))
     import baudetask as bt
     import baudetask_sdk as sdk
     from baudetask_sdk import generated as gen

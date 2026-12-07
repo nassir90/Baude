@@ -1,7 +1,7 @@
 //! A Bot's tasks (baudelib/tasks.py, docs/tasks-design.md): scripts its host keeps and runs, by hand or as one of
 //! their triggers fires (a schedule; a git push to a branch of a repo on the host, seen by polling its head), each run
 //! given its form filled, its Bot asked over the wire when the script can't decide or fails (task_ask), and kept
-//! with its log. Scripts stay Python (baudelib/script/baudetask.py): the daemon starts them.
+//! with its log. Scripts stay Python (sdk/python/baudetask.py): the daemon starts them.
 //!
 //! Kept in the Bot's folder (bot_dir), tasks/: tasks.json, scripts/<version>.<ext>, runs/<id>.json and runs/<id>.log
 //! (JSON lines), the latest RUNS_KEPT of them, as Python keeps them, byte for byte.
@@ -2322,7 +2322,7 @@ async fn run_script(
             .unwrap_or(st_folder);
         let bot = bot_of(&server, &json!({"run": rid, "token": token}));
         let bot_json = dumps(&bot);
-        let script_dir = server.checkout.join("baudelib").join("script");
+        let script_dir = server.checkout.join("sdk").join("python");
         let python_path = match std::env::var("PYTHONPATH").ok().filter(|p| !p.is_empty()) {
             Some(p) => format!("{}:{p}", script_dir.display()),
             None => script_dir.display().to_string(),

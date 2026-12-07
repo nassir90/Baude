@@ -30,7 +30,7 @@ A script runs with the Bot's folder as its working directory (its worktree made 
 gone, as for a message), in a process group of its own, and gets its run in its environment:
 `BAUDE_SOCKET`, `BAUDE_TASK_RUN`, `BAUDE_TASK_TOKEN`, `BAUDE_TASK_INPUTS` (the inputs as filled, JSON),
 `BAUDE_TASK_PAYLOAD` (the trigger's event, JSON) and `BAUDE_IN_<FIELD>` for each input, for shell scripts.
-`baudelib/script/` is on its `PYTHONPATH`, so a Python script does `import baudetask`. `BAUDE_TASK_VARS` has its
+`sdk/python/` is on its `PYTHONPATH`, so a Python script does `import baudetask`. `BAUDE_TASK_VARS` has its
 variables, `{name: {type, binding, warning?}}`.
 
 ## Variables

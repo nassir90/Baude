@@ -1,7 +1,7 @@
 """A Bot's tasks (docs/tasks-design.md): scripts its host keeps and runs, by hand or as one of their triggers fires (a
 schedule; a git push to a branch of a repo on the host, seen by polling its head), each run given its form filled
 (by hand, or from the trigger's payload), its Bot asked over the wire when the script can't decide or fails
-(baudelib/script/baudetask.py: task_ask), and kept with its log: when it started, what started it, how long it took,
+(sdk/python/baudetask.py: task_ask), and kept with its log: when it started, what started it, how long it took,
 how it ended, the version of the script it ran.
 
 Kept in the Bot's folder on its host (serverstate.bot_dir), tasks/: tasks.json (the tasks, each script by its version),
@@ -49,7 +49,7 @@ MIN_EVERY, MAX_EVERY = 5, 60 * 24 * 31  # (a schedule's minutes: no more often t
 POLL_S, POLL_MIN, POLL_MAX = 30, 10, 3600  # (a git push trigger's looks at its branch)
 DAYS = (0, 1, 2, 3, 4, 5, 6)
 EXT = {"python": "py", "shell": "sh", "bot": "md"}
-SCRIPT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "script")  # (baudetask, on a script's path)
+SCRIPT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sdk", "python")  # (baudetask, on a script's path)
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
 INLINE = "inline"  # (the task a script run once is kept under: none of the Bot's tasks, InlineTask)
 _FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,39}")

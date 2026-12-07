@@ -647,10 +647,8 @@ impl DocsPane {
                 .build();
             if !core.has_file(name) {
                 label.add_css_class("dim-label");
+                // (grey, as the Python draws it: its page-placeholder italic isn't in Baude's CSS)
                 label.add_css_class("page-placeholder");
-                let attrs = pango::AttrList::new();
-                attrs.insert(pango::AttrInt::new_style(pango::Style::Italic));
-                label.set_attributes(Some(&attrs));
             }
             line.append(&label);
             let row = gtk::ListBoxRow::builder().child(&line).build();

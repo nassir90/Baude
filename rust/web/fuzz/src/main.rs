@@ -374,6 +374,15 @@ async fn main() -> ExitCode {
                         .await;
                     walk.shot("ask").await;
                     walk.check("ask").await;
+                    // A reload puts the window back as it was: the Inbox, with this ask's tab open.
+                    let _ = chrome.navigate(&rig.url).await;
+                    let back = chrome
+                        .wait_for(
+                            "!!document.querySelector('.ask-page')",
+                            "the ask's tab after a reload",
+                        )
+                        .await;
+                    walk.step("reload", back).await;
                     let _ = chrome
                         .eval("document.querySelector('.tab.pinned')?.click()")
                         .await;

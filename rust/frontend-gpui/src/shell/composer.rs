@@ -11,7 +11,6 @@ use client_core::{
         attach::{self, Attachment, Kind},
         boxed::{self, BoxState, Completion, QueueAct},
         draft::{BoxDraft, Do, DraftBox},
-        mentions::Space,
         queue,
         route, slash,
         text,
@@ -689,10 +688,8 @@ impl Shell {
             let again = weak
                 .update(cx, |this, cx| {
                     // (every host's chats, then the folder's names: MetaNames)
-                    let (items, busy) = this.network.read(|app| {
-                        client_core::composer::mentions::box_names(app, &reply, client_core::composer::boxed::now())
-                    });
-                    this.composer.state.space = Some(Space::new(items, host, busy));
+                    let state = &mut this.composer.state;
+                    this.network.read(|app| state.names_from(app, reply, host));
                     this.complete(cx);
                     cx.notify();
                 })
@@ -711,6 +708,11 @@ impl Shell {
         // (the @ list's catalogue, if its host wasn't reachable yet when the chat was opened)
         if !self.composer.catalogue_asked {
             self.fetch_catalogue(cx);
+        }
+        // (the @ list's chats made again once the hosts have listed theirs)
+        let state = &mut self.composer.state;
+        if self.network.read(|app| state.names_again(app)) {
+            self.complete(cx);
         }
         let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty()) else {
             return;

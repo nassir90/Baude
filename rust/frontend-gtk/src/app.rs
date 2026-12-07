@@ -889,6 +889,11 @@ impl Shell {
             action.set_state(&checked.to_variant());
             action.set_enabled(enabled);
         }
+        // (the @ list's chats made again once the hosts have listed theirs)
+        let again = self.network.read(|app| self.chat.composer.state.borrow_mut().names_again(app));
+        if again {
+            self.chat.composer.restyle();
+        }
         // (claude's commands and skills, as its initialize says them: the / list's)
         if !commands.is_empty() {
             let commands = client_core::composer::slash::commands(&commands);

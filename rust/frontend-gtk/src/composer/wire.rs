@@ -4,7 +4,7 @@
 use std::{rc::Rc, time::Duration};
 
 use client_core::{
-    composer::{draft::Do, mentions::Space},
+    composer::draft::Do,
     connection::Client,
 };
 use gtk::glib;
@@ -128,10 +128,7 @@ impl Composer {
         ask(client, message, move |reply| {
             let Some(me) = weak.upgrade() else { return };
             // (every host's chats, then the folder's names: MetaNames)
-            let (items, busy) = network.read(|app| {
-                client_core::composer::mentions::box_names(app, &reply, client_core::composer::boxed::now())
-            });
-            me.state.borrow_mut().space = Some(Space::new(items, Some(host.clone()), busy));
+            let busy = network.read(|app| me.state.borrow_mut().names_from(app, reply, Some(host.clone())));
             me.restyle();
             if busy {
                 let weak = Rc::downgrade(&me);

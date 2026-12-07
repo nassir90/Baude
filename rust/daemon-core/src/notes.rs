@@ -180,33 +180,43 @@ fn edits_stamp() -> String {
         .unwrap_or_default()
 }
 
-/// The host's look at records.json and Bots' docs (Python's _look): info's notes said anew once they change. The
-/// Bots' folders are listed under the lock, their files walked off it (Python's docs_key); each Bot's memory read
-/// then too, for its chats' starts (bot::look_memories).
-pub(crate) fn look(host: &crate::server::Host) {
-    static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let (dirs, was) = {
-        let server = host.lock().unwrap();
-        (
-            crate::bot::docs_dirs(&server.dir, &server.sessions),
-            server.notes.file.clone(),
-        )
+/// What the host's look at records.json and Bots' docs starts from, taken under the lock: each Bot's docs folder and
+/// what was seen last.
+pub(crate) struct Asked {
+    dirs: Vec<PathBuf>,
+    was: Option<(String, String)>,
+}
+
+pub(crate) fn asked(server: &Server) -> Asked {
+    Asked {
+        dirs: crate::bot::docs_dirs(&server.dir, &server.sessions),
+        was: server.notes.file.clone(),
+    }
+}
+
+/// The look itself, off the lock (Python's _look, docs_key's walk): records.json and the Bots' docs as written now,
+/// and info's notes as they'd say them if that's changed (each Bot's memory read again too, for its chats' starts:
+/// bot::look_memories).
+pub(crate) fn looked(asked: Asked) -> Option<((String, String), String)> {
+    crate::bot::look_memories(&asked.dirs);
+    let written = (file_key(), crate::bot::docs_key(&asked.dirs));
+    if asked.was.as_ref() == Some(&written) {
+        return None;
+    }
+    let seen = format!("{}:{}", stamp(), written.1);
+    Some((written, seen))
+}
+
+/// What looked saw, kept (under the lock): info's notes said anew once they change.
+pub(crate) fn seen(server: &mut Server, looked: Option<((String, String), String)>) {
+    let Some((written, seen)) = looked else {
+        return;
     };
-    let host = host.clone();
-    crate::server::off_lock(&LOOKING, move || {
-        crate::bot::look_memories(&dirs);
-        let written = (file_key(), crate::bot::docs_key(&dirs));
-        if was.as_ref() == Some(&written) {
-            return;
-        }
-        let seen = format!("{}:{}", stamp(), written.1);
-        let mut server = host.lock().unwrap();
-        server.notes.file = Some(written);
-        if seen != server.notes.seen {
-            server.notes.seen = seen;
-            server.tell_info();
-        }
-    });
+    server.notes.file = Some(written);
+    if seen != server.notes.seen {
+        server.notes.seen = seen;
+        server.info_dirty = true;
+    }
 }
 
 fn listing(have: &Value) -> Value {

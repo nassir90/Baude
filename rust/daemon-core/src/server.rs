@@ -29,6 +29,23 @@ use crate::{
 pub(crate) type Sender = mpsc::UnboundedSender<Value>;
 pub(crate) type Host = Arc<Mutex<Server>>;
 
+/// The host's look each WATCH (Python's _look): Bots' docs, records.json and paused queues' subscriptions read off
+/// the lock, then kept and the rest of the look done under it (tick), in that order. One at a time: a look still
+/// reading when the next's due, the next skipped.
+fn look(host: &Host) {
+    static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let (notes, ready) = {
+        let server = host.lock().unwrap();
+        (crate::notes::asked(&server), sessions::ready_asked(&server))
+    };
+    let host = host.clone();
+    off_lock(&LOOKING, move || {
+        let notes = crate::notes::looked(notes);
+        let ready = sessions::ready_back(ready);
+        host.lock().unwrap().tick(notes, ready);
+    });
+}
+
 /// work run on a blocking thread, off the host's lock, unless the last one asked for with the same flag is still
 /// going (then nothing: the next look asks again). The flag's let go even if the work panics.
 pub(crate) fn off_lock(
@@ -386,27 +403,12 @@ impl Server {
         self.dirty |= count != self.sessions.len();
     }
 
-    /// Each head told the host's info, where it's changed since they were last told (the look off the lock's, once
-    /// it's seen something: as the tick tells it, without waiting for the next).
-    pub(crate) fn tell_info(&mut self) {
-        if self.connections.is_empty() {
-            return;
-        }
-        let info = self.info();
-        if info != self.last_info {
-            for (&id, conn) in &self.connections {
-                if conn.subscribed {
-                    self.send(id, json!({"op":"sessions","server":info}));
-                }
-            }
-            self.last_info = info;
-        }
-    }
-
-    fn tick(&mut self) {
+    /// One look (Python's _look, each WATCH): what was looked at off the lock (look) kept, then the rest under it.
+    fn tick(&mut self, notes: Option<((String, String), String)>, ready: Vec<String>) {
         if self.stopped {
             return;
         }
+        crate::notes::seen(self, notes);
         self.expire_drafts();
         sessions::forget_linked(&self.sessions);
         if counted_since() {
@@ -419,6 +421,7 @@ impl Server {
         }
         sessions::rename_overdue(self);
         crate::bot::archive_children(self);
+        sessions::send_ready(self, ready);
         if self.inbox.woken || crate::inbox::due(self) {
             crate::inbox::deliver(self);
         }
@@ -1352,9 +1355,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
             _ = sig_bind.recv() => rebind(&options.socket, &mut listener, &mut inode),
             _ = watch.tick() => {
                 rebind(&options.socket, &mut listener, &mut inode);
-                local.lock().unwrap().tick();
-                sessions::send_ready(&local);
-                crate::notes::look(&local);
+                look(&local);
                 Mesh::discover(&local);
             }
         }

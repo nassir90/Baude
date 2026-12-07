@@ -2750,61 +2750,59 @@ fn wait_or_send(server: &mut Server, session: &mut Session) {
     }
 }
 
-/// Each chat's queue that waited for its subscription sent, now it's back (enabled again, or its window reset): as at
-/// a turn's end, where no turn's going (hostqueue.send_ready, each look). Which subscriptions are back is read (the
-/// accounts file, the exhaustion cache) off the lock.
-pub(crate) fn send_ready(host: &crate::server::Host) {
-    static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    fn waiting(s: &Session) -> bool {
-        s.meta["queue_paused"] == true
-            && queued(s)
-            && !s.busy
-            && s.deleting.is_none()
-            && !s.queue_left
-    }
-    let (dir, asked) = {
-        let server = host.lock().unwrap();
-        let asked: Vec<(String, Option<String>, Value)> = server
-            .sessions
-            .iter()
-            .filter(|(_, s)| waiting(s))
-            .map(|(id, s)| {
-                (
-                    id.clone(),
-                    crate::accounts::subscription(&s.meta),
-                    s.meta["model"].clone(),
-                )
+/// Whether a chat's queue waits for its subscription to be back (send_ready's).
+fn waits_paused(s: &Session) -> bool {
+    s.meta["queue_paused"] == true && queued(s) && !s.busy && s.deleting.is_none() && !s.queue_left
+}
+
+/// The chats whose queues wait for their subscription, with it and their model (under the lock), and the host's
+/// folder: what ready_back looks at off it.
+pub(crate) fn ready_asked(server: &Server) -> (PathBuf, Vec<(String, Option<String>, Value)>) {
+    let asked = server
+        .sessions
+        .iter()
+        .filter(|(_, s)| waits_paused(s))
+        .map(|(id, s)| {
+            (
+                id.clone(),
+                crate::accounts::subscription(&s.meta),
+                s.meta["model"].clone(),
+            )
+        })
+        .collect();
+    (server.dir.clone(), asked)
+}
+
+/// Those of them whose subscription's back (enabled again, or its window reset), read off the lock (the accounts
+/// file, the exhaustion cache).
+pub(crate) fn ready_back(
+    (dir, asked): (PathBuf, Vec<(String, Option<String>, Value)>),
+) -> Vec<String> {
+    asked
+        .into_iter()
+        .filter(|(_, key, model)| {
+            key.as_deref().is_none_or(|key| {
+                !baude_accounts::disabled(key)
+                    && crate::hostresume::exhausted(&dir, key, model).is_none()
             })
-            .collect();
-        (server.dir.clone(), asked)
-    };
-    if asked.is_empty() {
-        return;
-    }
-    let host = host.clone();
-    crate::server::off_lock(&LOOKING, move || {
-        let back: Vec<String> = asked
-            .into_iter()
-            .filter(|(_, key, model)| {
-                key.as_deref().is_none_or(|key| {
-                    !baude_accounts::disabled(key)
-                        && crate::hostresume::exhausted(&dir, key, model).is_none()
-                })
-            })
-            .map(|(id, _, _)| id)
-            .collect();
-        let mut server = host.lock().unwrap();
-        for id in back {
-            let Some(mut s) = server.sessions.remove(&id) else {
-                continue;
-            };
-            if waiting(&s) {
-                s.meta.as_object_mut().unwrap().shift_remove("queue_paused");
-                let _ = send_queue(&mut server, &mut s);
-            }
-            server.sessions.insert(id, s);
+        })
+        .map(|(id, _, _)| id)
+        .collect()
+}
+
+/// Each chat's queue that waited for its subscription sent, now it's back (back: ready_back's): as at a turn's end,
+/// where no turn's going (hostqueue.send_ready, each look).
+pub(crate) fn send_ready(server: &mut Server, back: Vec<String>) {
+    for id in back {
+        let Some(mut s) = server.sessions.remove(&id) else {
+            continue;
+        };
+        if waits_paused(&s) {
+            s.meta.as_object_mut().unwrap().shift_remove("queue_paused");
+            let _ = send_queue(server, &mut s);
         }
-    });
+        server.sessions.insert(id, s);
+    }
 }
 
 /// Each chat's queue a restart cut short sent now, as at a turn's end, where no turn's going (hostqueue.send_left).

@@ -6,6 +6,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -50,6 +51,8 @@ pub struct State {
     pulls: ScrollHandle,
     toasts: Vec<(String, Instant)>,
     scene: Option<Vec<String>>,
+    /// Authors' pictures, decoded once.
+    pictures: std::collections::HashMap<String, Arc<gpui::Image>>,
 }
 
 fn hex(c: &str) -> Hsla {
@@ -208,6 +211,7 @@ pub fn render(
     if !asks.is_empty() {
         send(shell, asks, cx);
     }
+    read_pictures(shell, cx);
     let home = shell.side.git.view.target().and_then(|t| {
         shell
             .network
@@ -530,8 +534,32 @@ fn lane(lane: &LaneRow, cols: usize, chat: bool, dim: bool, mid: f32) -> AnyElem
 
 /// Someone's picture set into the page (shaded_picture): their initials on Adw.Avatar's colour, a shade over it
 /// darker to its rim, clipped round.
-fn avatar(name: &str, size_px: f32) -> AnyElement {
+fn avatar(name: &str, picture: Option<Arc<gpui::Image>>, size_px: f32) -> AnyElement {
     let (top, bottom, ink) = text::avatar_colors(name);
+    let shade = || {
+        div()
+            .absolute()
+            .inset_0()
+            .rounded_full()
+            .border_1()
+            .border_color(gpui::black().opacity(0.11))
+            .bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(gpui::black().opacity(0.2), 0.),
+                gpui::linear_color_stop(gpui::black().opacity(0.), 0.35),
+            ))
+    };
+    if let Some(picture) = picture {
+        return div()
+            .relative()
+            .size(px(size_px))
+            .flex_none()
+            .rounded_full()
+            .overflow_hidden()
+            .child(gpui::img(picture).size_full().rounded_full())
+            .child(shade())
+            .into_any_element();
+    }
     div()
         .relative()
         .size(px(size_px))
@@ -564,6 +592,45 @@ fn avatar(name: &str, size_px: f32) -> AnyElement {
                 )),
         )
         .into_any_element()
+}
+
+/// Someone's picture, if it's been read (decoded once).
+fn picture(state: &mut State, email: &str) -> Option<Arc<gpui::Image>> {
+    let email = email.to_lowercase();
+    if let Some(p) = state.pictures.get(&email) {
+        return Some(Arc::clone(p));
+    }
+    let data = core::avatars::picture_of(&email)?;
+    let format = if data.starts_with(b"\x89PNG") {
+        gpui::ImageFormat::Png
+    } else if data.starts_with(b"GIF8") {
+        gpui::ImageFormat::Gif
+    } else {
+        gpui::ImageFormat::Jpeg
+    };
+    let image = Arc::new(gpui::Image::from_bytes(format, data.to_vec()));
+    state.pictures.insert(email, Arc::clone(&image));
+    Some(image)
+}
+
+/// The authors' pictures not known yet read, off the window's thread; drawn as they come.
+fn read_pictures(shell: &mut Shell, cx: &mut Context<Shell>) {
+    let wanted = shell.side.git.view.pictures_wanted();
+    if wanted.is_empty() {
+        return;
+    }
+    let task = shell.runtime.spawn_blocking(move || {
+        wanted
+            .into_iter()
+            .filter_map(|(email, url)| core::avatars::fetch(&email, &url))
+            .count()
+    });
+    cx.spawn(async move |this, cx| {
+        if task.await.unwrap_or(0) > 0 {
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }
+    })
+    .detach();
 }
 
 /// A pull request's pill on its own (the list at the top's): git's merge logo and its number, in its colour.
@@ -1012,7 +1079,11 @@ fn log(
                     .w(px(core::AVATAR))
                     .pt(px(ink_top))
                     .when(r.dim, |el| el.opacity(0.55))
-                    .child(avatar(&r.commit.author, core::AVATAR)),
+                    .child(avatar(
+                        &r.commit.author,
+                        picture(state, &r.commit.email),
+                        core::AVATAR,
+                    )),
             )
             .child(text_col)
             .on_click(cx.listener(move |shell, _, _, cx| {
@@ -1187,7 +1258,7 @@ fn card_page(
                                     .min_w_0()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .font_family("monospace")
+                                    .font_family(theme.mono_font_family.clone())
                                     .child(start_cut(path, 44)),
                             )
                             .child(
@@ -1220,22 +1291,22 @@ fn card_page(
             }
             let sha = card.sha.clone();
             let mut actions = row().gap(px(6.)).child(
-                gpui_component::button::Button::new("git-open-diff")
-                    .label(say("git.open_diff", &[]))
-                    .tooltip(say("git.open_diff_tip", &[]))
-                    .small()
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        let asks = shell.side.git.view.open_diff(&sha, None);
-                        send(shell, asks, cx);
-                        cx.notify();
-                    })),
+                grey_button(
+                    "git-open-diff",
+                    say("git.open_diff", &[]),
+                    say("git.open_diff_tip", &[]),
+                    theme,
+                )
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    let asks = shell.side.git.view.open_diff(&sha, None);
+                    send(shell, asks, cx);
+                    cx.notify();
+                })),
             );
             if let Some(url) = card.url.clone() {
+                let tip = url.clone();
                 actions = actions.child(
-                    gpui_component::button::Button::new("git-github")
-                        .label(say("git.github_link", &[]))
-                        .tooltip(url.clone())
-                        .small()
+                    grey_button("git-github", say("git.github_link", &[]), tip, theme)
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 );
             }
@@ -1247,6 +1318,26 @@ fn card_page(
         .child(header)
         .child(body)
         .into_any_element()
+}
+
+/// A button as libadwaita's are: its words bold on a faint grey.
+fn grey_button(
+    id: &'static str,
+    label: String,
+    tip: String,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px(px(16.))
+        .py(px(6.))
+        .rounded(px(8.))
+        .bg(theme.foreground.opacity(0.1))
+        .hover(|el| el.bg(theme.foreground.opacity(0.15)))
+        .font_weight(FontWeight::BOLD)
+        .cursor_pointer()
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .child(label)
 }
 
 /// A path cut at its start with … past most characters (its end, the file's name, what tells it apart).
@@ -1326,7 +1417,7 @@ fn diff_page(
                 at += l.len();
             }
             div()
-                .font_family("monospace")
+                .font_family(theme.mono_font_family.clone())
                 .text_size(px(metrics.mono * 0.9))
                 .whitespace_nowrap()
                 .child(StyledText::new(t.clone()).with_highlights(highlights))
@@ -1384,7 +1475,7 @@ fn missing_page(state: &mut State, theme: &Theme, cx: &mut Context<Shell>) -> An
                 .child(say("deps.not_installed", &[("dep", name.as_str().into())])),
         )
         .when(!fix.is_empty(), |el| {
-            el.child(div().font_family("monospace").child(fix))
+            el.child(div().font_family(theme.mono_font_family.clone()).child(fix))
         })
         .child(
             gpui_component::button::Button::new("git-again")

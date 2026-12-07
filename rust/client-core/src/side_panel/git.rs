@@ -3,6 +3,7 @@
 //! chat's host (its git op: hostfiles.git, the whole page as gitread.gather reads it), so a chat on any host reads its
 //! own folder. GitView is the page's state for one window; both frontends draw it and send the Asks it makes.
 
+pub mod avatars;
 pub mod lanes;
 pub mod text;
 
@@ -369,6 +370,8 @@ pub struct GitView {
     pub pulls: Option<Vec<Pull>>,
     /// The branch's own pull request (gh signed in).
     pub pr: Option<Pull>,
+    /// {email: picture URL} the repository's recent commits say (gh signed in).
+    pub people: HashMap<String, String>,
     pub shown: Shown,
     pub card: Option<CardView>,
     pub diff: Option<DiffView>,
@@ -818,6 +821,13 @@ impl GitView {
                     if let Some(pr) = r.get("pr").and_then(pull_of) {
                         self.pr = Some(pr);
                     }
+                    if let Some(people) = r.get("avatars").and_then(Value::as_object) {
+                        self.people.extend(
+                            people.iter().filter_map(|(k, v)| {
+                                Some((k.to_lowercase(), v.as_str()?.to_owned()))
+                            }),
+                        );
+                    }
                 }
                 Vec::new()
             }
@@ -981,7 +991,7 @@ impl GitView {
         }
         let mut asks = Vec::new();
         // GitHub's part: the pull requests as they stand now, and the branch's own (gh signed in)
-        let mut pulls = json!({"what": "pulls", "fresh": fresh});
+        let mut pulls = json!({"what": "pulls", "fresh": fresh, "people": avatars::enabled()});
         if let Some(name) = page.branch.as_ref().and_then(|b| b.name.clone()) {
             pulls["head"] = json!(name);
         }
@@ -1407,6 +1417,21 @@ impl GitView {
                 ]
             })
             .collect()
+    }
+
+    /// The authors of what's shown whose pictures are to be read now: (email, URL), each asked once.
+    pub fn pictures_wanted(&self) -> Vec<(String, String)> {
+        let mut seen = std::collections::HashSet::new();
+        avatars::wanted(
+            self.shown_commits()
+                .into_iter()
+                .filter(|c| !c.email.is_empty() && seen.insert(c.email.to_lowercase()))
+                .map(|c| {
+                    let email = c.email.to_lowercase();
+                    let url = self.people.get(&email).cloned();
+                    (email, url)
+                }),
+        )
     }
 
     /// The commit this chat made, if it made the card's.

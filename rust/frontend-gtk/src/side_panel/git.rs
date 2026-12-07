@@ -212,25 +212,100 @@ fn chip_text(kind: ChipKind) -> String {
     }
 }
 
+mod patched {
+    //! A label with its chips' and pills' patches drawn under it: a widget of one child, the label, measured and
+    //! placed as it is; its snapshot the patches (draw_patches), then the label.
+    use std::cell::RefCell;
+
+    use gtk::{glib, prelude::*, subclass::prelude::*};
+    use gtk4 as gtk;
+
+    #[derive(Default)]
+    pub struct Imp {
+        pub label: RefCell<Option<gtk::Label>>,
+        pub paint: RefCell<Option<Box<dyn Fn(&gtk::Widget, &gtk::Snapshot)>>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Imp {
+        const NAME: &'static str = "BaudeGitPatched";
+        type Type = Patched;
+        type ParentType = gtk::Widget;
+    }
+
+    impl ObjectImpl for Imp {
+        fn dispose(&self) {
+            if let Some(label) = self.label.borrow_mut().take() {
+                label.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for Imp {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            match self.label.borrow().as_ref() {
+                Some(label) => label.measure(orientation, for_size),
+                None => (0, 0, -1, -1),
+            }
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            if let Some(label) = self.label.borrow().as_ref() {
+                label.allocate(width, height, baseline, None);
+            }
+        }
+
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let widget = self.obj();
+            if let Some(paint) = self.paint.borrow().as_ref() {
+                paint(widget.upcast_ref(), snapshot);
+            }
+            if let Some(label) = self.label.borrow().as_ref() {
+                widget.snapshot_child(label, snapshot);
+            }
+        }
+    }
+
+    glib::wrapper! {
+        pub struct Patched(ObjectSubclass<Imp>) @extends gtk::Widget, @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+    }
+
+    impl Patched {
+        pub fn new(
+            label: &gtk::Label,
+            paint: impl Fn(&gtk::Widget, &gtk::Snapshot) + 'static,
+        ) -> Self {
+            let me: Self = glib::Object::new();
+            label.set_parent(&me);
+            *me.imp().label.borrow_mut() = Some(label.clone());
+            *me.imp().paint.borrow_mut() = Some(Box::new(paint));
+            me.set_hexpand(true);
+            me
+        }
+    }
+}
+
 /// A label with chips and pills in its text: their patches drawn behind it, a pill's merge logo at its start
-/// (refkinds.LinkLabel). The overlay's measured by the label; the patches are its child, drawn first.
+/// (refkinds.LinkLabel).
 struct ChipLabel {
-    root: gtk::Overlay,
+    root: patched::Patched,
     label: gtk::Label,
     patches: Rc<RefCell<Vec<(usize, usize, Patch)>>>,
 }
 
 impl ChipLabel {
     fn new(label: gtk::Label) -> Self {
-        let area = gtk::DrawingArea::builder().can_target(false).build();
-        let root = gtk::Overlay::builder().hexpand(true).child(&area).build();
-        root.add_overlay(&label);
-        root.set_measure_overlay(&label, true);
         let patches: Rc<RefCell<Vec<(usize, usize, Patch)>>> = Rc::default();
         let (l, p) = (label.clone(), Rc::clone(&patches));
-        area.set_draw_func(move |area, cr, _, _| draw_patches(area, cr, &l, &p.borrow()));
-        let a = area.clone();
-        label.connect_notify_local(Some("label"), move |_, _| a.queue_draw());
+        let root = patched::Patched::new(&label, move |widget, snapshot| {
+            let (w, h) = (widget.width() as f32, widget.height() as f32);
+            let cr = snapshot.append_cairo(&graphene::Rect::new(0., 0., w, h));
+            draw_patches(widget, &cr, &l, &p.borrow());
+        });
         Self {
             root,
             label,
@@ -246,7 +321,7 @@ impl ChipLabel {
 }
 
 fn draw_patches(
-    area: &gtk::DrawingArea,
+    area: &gtk::Widget,
     cr: &gtk::cairo::Context,
     label: &gtk::Label,
     patches: &[(usize, usize, Patch)],
@@ -492,12 +567,17 @@ fn lane_area(
 
 /// Someone's picture set into the page (imageviews.shaded_picture): their initials on a colour until a picture comes,
 /// a shade over it, clipped round.
-fn shaded_avatar(name: &str) -> gtk::Widget {
+fn shaded_avatar(name: &str, email: &str) -> gtk::Widget {
     let avatar = adw::Avatar::builder()
         .size(core::AVATAR as i32)
         .text(name)
         .show_initials(true)
         .build();
+    if let Some(data) = core::avatars::picture_of(email)
+        && let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from(&data[..]))
+    {
+        avatar.set_custom_image(Some(&texture));
+    }
     let frame = gtk::Overlay::builder()
         .css_classes(["picture-frame"])
         .overflow(gtk::Overflow::Hidden)
@@ -1182,6 +1262,7 @@ impl Inner {
         }
         if drawn[0] != parts[0] {
             self.draw_log(&rows, cols, found.as_deref());
+            self.read_pictures();
         }
         self.light_rows(hover.as_deref());
         if drawn[2] != parts[2]
@@ -1212,6 +1293,29 @@ impl Inner {
             self.view.borrow_mut().scroll_found = false;
             self.scroll_to(sha, 0);
         }
+    }
+
+    /// The authors' pictures not known yet read, off the window's thread; the log drawn again as they come.
+    fn read_pictures(self: &Rc<Self>) {
+        let wanted = self.view.borrow().pictures_wanted();
+        if wanted.is_empty() {
+            return;
+        }
+        let task = tokio::task::spawn_blocking(move || {
+            wanted
+                .into_iter()
+                .filter_map(|(email, url)| core::avatars::fetch(&email, &url))
+                .count()
+        });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            if task.await.unwrap_or(0) > 0
+                && let Some(inner) = weak.upgrade()
+            {
+                inner.drawn.borrow_mut()[0] = 0;
+                inner.draw();
+            }
+        });
     }
 
     /// The log scrolled back to where its chat left it, once it's laid out that far.
@@ -1435,7 +1539,7 @@ impl Inner {
         if r.own {
             label.add_css_class("git-own");
         }
-        let avatar = shaded_avatar(&r.commit.author);
+        let avatar = shaded_avatar(&r.commit.author, &r.commit.email);
         let lane = lane_area(&r.lane, cols, r.made.is_some(), r.dim, &label, &avatar);
         line_box.append(&lane);
         let picture = gtk::Box::builder()

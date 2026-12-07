@@ -154,6 +154,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let skin = self.skin.clone();
+        skin.set_dark(theme.mode.is_dark());
         let metrics = Metrics::of(&self.package);
         let scened = skin.scened();
         // (a theme's ui font; its label font is only for the presents' tags)
@@ -204,9 +205,12 @@ impl Render for Shell {
                         )
                         .on_mouse_up(
                             gpui::MouseButton::Left,
-                            cx.listener(|this, event: &gpui::MouseUpEvent, _, _| {
-                                this.scene_release(event.position)
-                            }),
+                            cx.listener(|this, _: &gpui::MouseUpEvent, _, _| this.scene_release()),
+                        )
+                        // (let go over the window's own: the string's dropped all the same)
+                        .on_mouse_up_out(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _: &gpui::MouseUpEvent, _, _| this.scene_release()),
                         )
                         .child(img(frame).size_full().object_fit(gpui::ObjectFit::Fill)),
                 ),
@@ -250,7 +254,8 @@ fn hang(trigger: impl IntoElement, menu: Option<AnyElement>, right: bool) -> Div
                         Corner::TopLeft
                     })
                     .snap_to_window_with_margin(px(8.))
-                    .child(menu),
+                    // (over the scene: what's under it isn't the scene's to pick: themescene._empty_at)
+                    .child(div().id("hung-menu").occlude().child(menu)),
             )
             .with_priority(1),
         )
@@ -375,6 +380,28 @@ impl Shell {
         }
     }
 
+    /// The chat's mode as its header shows it: its own, the draft's choice, else a new chat's.
+    pub(super) fn chat_mode(&self) -> String {
+        self.current()
+            .and_then(|chat| chat.mode.clone().flatten())
+            .or(self.draft_options.mode.clone())
+            .unwrap_or_else(|| self.new_mode())
+    }
+
+    /// The effort picked for the chat (its own, else the draft's), while its model has levels; None: claude's own.
+    pub(super) fn chat_effort(&self) -> Option<String> {
+        let model = self.model_value();
+        let levels = desktop::model_choice(&self.frame.models.1, model.as_deref())
+            .is_some_and(|m| !m.efforts.is_empty());
+        levels
+            .then(|| {
+                self.current()
+                    .and_then(|chat| chat.effort.clone().flatten())
+                    .or(self.draft_options.effort.clone())
+            })
+            .flatten()
+    }
+
     pub(super) fn model_value(&self) -> Option<String> {
         self.current()
             .and_then(|chat| chat.model.clone().flatten())
@@ -418,11 +445,7 @@ impl Shell {
             // (none said: the picker's first level, as the Python one shows, while the model has levels)
             .or_else(|| selected.and_then(|m| m.efforts.first().cloned()));
         let modes = desktop::permission_modes(model_value.as_deref());
-        let mode = self
-            .current()
-            .and_then(|chat| chat.mode.clone().flatten())
-            .or(self.draft_options.mode.clone())
-            .unwrap_or_else(|| self.new_mode());
+        let mode = self.chat_mode();
         let mode_label = modes
             .iter()
             .find(|(v, _)| *v == mode)
@@ -450,56 +473,144 @@ impl Shell {
                 .map(|(_, element)| element)
         };
         let pressed = theme.foreground.opacity(0.1);
-        // (the package's own CSS on the header's buttons, Aero's glossy pills: GTK's headerbar > button)
-        let button_css = skin.css(&[FRAME, Node::new("headerbar", &[]), Node::new("button", &[])]);
-        let flat = |id: &'static str| skin.dress(flat(id), &button_css);
-        let button_ink = button_css.color.map(hsla).unwrap_or(ink);
-        let dropdown = |id: &'static str, label: String, enabled: bool| {
-            flat(id).child(
+        // (the package's own CSS on the header's buttons, Aero's glossy pills: each as GTK's tree has it, its
+        // classes and states, worn by a box that paints it; the button inside paints nothing)
+        const HEADER: Node = Node::new("headerbar", &[]);
+        const HANDLE: Node = Node::new("windowhandle", &[]);
+        const START: Node = Node::new("box", &["start"]);
+        const END: Node = Node::new("box", &["end"]);
+        const CONTROLS: Node = Node::new("box", &[]);
+        const TOGGLE: &[&str] = &["toggle", "image-button"];
+        const CHECKED: &[&str] = &["checked"];
+        let checked = |on: bool| -> &'static [&'static str] { if on { CHECKED } else { &[] } };
+        let image_toggle = |classes: &'static [&'static str], on: bool| {
+            Node::new("button", classes).with_states(checked(on))
+        };
+        let looks = |path: &[Node<'_>]| skin.look(path);
+        let sidebar_look = looks(&[FRAME, HEADER, HANDLE, START, image_toggle(TOGGLE, self.sidebar)]);
+        let health_look = looks(&[
+            FRAME,
+            HEADER,
+            HANDLE,
+            START,
+            Node::new("menubutton", &["flat"]),
+            image_toggle(TOGGLE, self.menu == Some(Menu::Health)),
+        ]);
+        let fast_look = looks(&[
+            FRAME,
+            HEADER,
+            HANDLE,
+            END,
+            CONTROLS,
+            image_toggle(&["toggle", "image-button", "baude-fast"], fast),
+        ]);
+        let choice = |kind: &'static str, classes: &'static [&'static str], open: bool| {
+            looks(&[
+                FRAME,
+                HEADER,
+                HANDLE,
+                END,
+                CONTROLS,
+                Node::new(kind, classes),
+                Node::new("button", &["toggle"]).with_states(checked(open)),
+            ])
+        };
+        let model_look = choice("menubutton", &["choice", "model-picker"], self.menu == Some(Menu::Model));
+        let effort_look = choice("dropdown", &["choice"], self.menu == Some(Menu::Effort));
+        let mode_look = choice("dropdown", &["choice"], self.menu == Some(Menu::Mode));
+        let panel_look = looks(&[
+            FRAME,
+            HEADER,
+            HANDLE,
+            END,
+            image_toggle(TOGGLE, self.view.side_panel_open),
+        ]);
+        let menu_look = looks(&[
+            FRAME,
+            HEADER,
+            HANDLE,
+            END,
+            Node::new("menubutton", &[]),
+            image_toggle(TOGGLE, self.menu == Some(Menu::Main)),
+        ]);
+        let button_ink = sidebar_look.rest.color.map(hsla).unwrap_or(ink);
+        // (GTK's button: 24px tall inside 5px padding; an icon's square, a label's padded 10px)
+        let clear = gpui_component::button::ButtonCustomVariant::new(cx)
+            .color(gpui::transparent_black())
+            .hover(gpui::transparent_black())
+            .active(gpui::transparent_black())
+            .border(gpui::transparent_black())
+            .foreground(button_ink);
+        let icon_button = |id: &'static str| {
+            Button::new(id)
+                .custom(clear.clone())
+                .size(px(34.))
+        };
+        let label_button = |id: &'static str| {
+            Button::new(id)
+                .custom(clear.clone())
+                .h(px(34.))
+                .px(px(10.))
+        };
+        // (where the package paints none, GTK's flat header button: a shade while it's on)
+        let plain = |look: &super::skin::CssLook, on: bool| !look.rest.has_background() && on;
+        let wear = |id: &'static str, look: &super::skin::CssLook, on: bool, button: Button| {
+            skin.wear(id, look, button)
+                .rounded(theme.radius)
+                .when(plain(look, on), |el| el.bg(pressed))
+                .when(look.rest.radius.is_some(), |el| {
+                    let [tl, tr, br, bl] = look.rest.radius.unwrap_or_default();
+                    el.rounded_tl(px(tl)).rounded_tr(px(tr)).rounded_br(px(br)).rounded_bl(px(bl))
+                })
+        };
+        let ink_of = |look: &super::skin::CssLook| look.rest.color.map(hsla).unwrap_or(button_ink);
+        let dropdown = |id: &'static str, look: &super::skin::CssLook, label: String, enabled: bool| {
+            let ink = if enabled {
+                ink_of(look)
+            } else {
+                ink_of(look).opacity(0.45)
+            };
+            label_button(id).child(
                 row()
                     .gap(px(6.))
-                    .text_color(if enabled {
-                        button_ink
-                    } else {
-                        button_ink.opacity(0.45)
-                    })
+                    .text_color(ink)
                     .child(label)
-                    .child(tinted(
-                        "adwaita/pan-down-symbolic.svg",
-                        if enabled {
-                            button_ink
-                        } else {
-                            button_ink.opacity(0.45)
-                        },
-                    )),
+                    .child(tinted("adwaita/pan-down-symbolic.svg", ink)),
             )
         };
         let title_font = skin.font("title");
         let left = row()
             .gap(px(6.))
             .pl(px(8.))
-            .child(
-                flat("sidebar-toggle")
+            .child(wear(
+                "sidebar-toggle",
+                &sidebar_look,
+                self.sidebar,
+                icon_button("sidebar-toggle-button")
                     .tooltip(say("window.sidebar_tip", &[]))
-                    .when(self.sidebar, |b| b.bg(pressed))
-                    .child(gpui_component::Icon::new(IconName::PanelLeft).text_color(button_ink))
+                    .child(gpui_component::Icon::new(IconName::PanelLeft).text_color(ink_of(&sidebar_look)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sidebar = !this.sidebar;
                         cx.notify();
                     })),
-            )
+            ))
             .child(hang(
-                flat("health-light")
-                    .tooltip(health_tip)
-                    .child(tinted(
-                        if unhealthy {
-                            "adwaita/dialog-warning-symbolic.svg"
-                        } else {
-                            "adwaita/document-open-recent-symbolic.svg"
-                        },
-                        if unhealthy { theme.warning } else { button_ink },
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Health, cx))),
+                wear(
+                    "health-light",
+                    &health_look,
+                    false,
+                    icon_button("health-light-button")
+                        .tooltip(health_tip)
+                        .child(tinted(
+                            if unhealthy {
+                                "adwaita/dialog-warning-symbolic.svg"
+                            } else {
+                                "adwaita/document-open-recent-symbolic.svg"
+                            },
+                            if unhealthy { theme.warning } else { ink_of(&health_look) },
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Health, cx))),
+                ),
                 menu_for(Menu::Health),
                 false,
             ));
@@ -507,83 +618,109 @@ impl Shell {
             .gap(px(4.))
             .pr(px(4.))
             .when(selected.is_some_and(|m| m.fast) || fast, |el| {
-                el.child(
-                    flat("fast")
+                el.child(wear(
+                    "fast",
+                    &fast_look,
+                    false,
+                    icon_button("fast-button")
                         .tooltip(say("chat_header.fast_tip", &[]))
                         .child(tinted(
                             "baude/baude-fast-symbolic.svg",
-                            if fast { theme.warning } else { button_ink },
+                            if fast { theme.warning } else { ink_of(&fast_look) },
                         ))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.setting(ChatSetting::Fast(!fast), cx)
                         })),
-                )
+                ))
             })
             .child(hang(
-                flat("model")
-                    .tooltip(say("common.model", &[]))
-                    .child(
-                        row()
-                            .gap(px(6.))
-                            .text_color(button_ink)
-                            .when(!model_name.is_empty(), |el| {
-                                el.child(tinted("baude/baude-claude-symbolic.svg", button_ink))
-                            })
-                            .child(model_name)
-                            .child(tinted("adwaita/pan-down-symbolic.svg", button_ink)),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_menu(Menu::Model, cx);
-                        if this.menu == Some(Menu::Model) {
-                            this.model_search.update(cx, |input, cx| {
-                                input.set_value("", window, cx);
-                                input.focus(window, cx);
-                            });
-                        }
-                    })),
+                wear(
+                    "model",
+                    &model_look,
+                    false,
+                    label_button("model-button")
+                        .tooltip(say("common.model", &[]))
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .text_color(ink_of(&model_look))
+                                .when(!model_name.is_empty(), |el| {
+                                    el.child(tinted("baude/baude-claude-symbolic.svg", ink_of(&model_look)))
+                                })
+                                .child(model_name)
+                                .child(tinted("adwaita/pan-down-symbolic.svg", ink_of(&model_look))),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_menu(Menu::Model, cx);
+                            if this.menu == Some(Menu::Model) {
+                                this.model_search.update(cx, |input, cx| {
+                                    input.set_value("", window, cx);
+                                    input.focus(window, cx);
+                                });
+                            }
+                        })),
+                ),
                 menu_for(Menu::Model),
                 true,
             ))
             .child(hang(
-                dropdown(
+                wear(
                     "effort",
-                    effort
-                        .as_deref()
-                        .map(desktop::effort_label)
-                        .unwrap_or_else(|| say("meta_settings.effort", &[])),
-                    has_efforts,
-                )
-                .tooltip(say("chat_header.effort_tip", &[]))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if has_efforts {
-                        this.toggle_menu(Menu::Effort, cx)
-                    }
-                })),
+                    &effort_look,
+                    false,
+                    dropdown(
+                        "effort-button",
+                        &effort_look,
+                        effort
+                            .as_deref()
+                            .map(desktop::effort_label)
+                            .unwrap_or_else(|| say("meta_settings.effort", &[])),
+                        has_efforts,
+                    )
+                    .tooltip(say("chat_header.effort_tip", &[]))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if has_efforts {
+                            this.toggle_menu(Menu::Effort, cx)
+                        }
+                    })),
+                ),
                 menu_for(Menu::Effort),
                 true,
             ))
             .child(hang(
-                dropdown("mode", mode_label, true)
-                    .tooltip(say("chat_header.mode_tip", &[]))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Mode, cx))),
+                wear(
+                    "mode",
+                    &mode_look,
+                    false,
+                    dropdown("mode-button", &mode_look, mode_label, true)
+                        .tooltip(say("chat_header.mode_tip", &[]))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Mode, cx))),
+                ),
                 menu_for(Menu::Mode),
                 true,
             ))
-            .child(
-                flat("panel-toggle")
+            .child(wear(
+                "panel-toggle",
+                &panel_look,
+                self.view.side_panel_open,
+                icon_button("panel-toggle-button")
                     .tooltip(say("side_panel.toggle_tip", &[]))
-                    .when(self.view.side_panel_open, |b| b.bg(pressed))
-                    .child(gpui_component::Icon::new(IconName::PanelRight).text_color(button_ink))
+                    .child(gpui_component::Icon::new(IconName::PanelRight).text_color(ink_of(&panel_look)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.view.side_panel_open = !this.view.side_panel_open;
                         cx.notify();
                     })),
-            )
+            ))
             .child(hang(
-                flat("main-menu")
-                    .tooltip(say("window.menu_tip", &[]))
-                    .child(gpui_component::Icon::new(IconName::Menu).text_color(button_ink))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Main, cx))),
+                wear(
+                    "main-menu",
+                    &menu_look,
+                    false,
+                    icon_button("main-menu-button")
+                        .tooltip(say("window.menu_tip", &[]))
+                        .child(gpui_component::Icon::new(IconName::Menu).text_color(ink_of(&menu_look)))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Main, cx))),
+                ),
                 menu_for(Menu::Main),
                 true,
             ));

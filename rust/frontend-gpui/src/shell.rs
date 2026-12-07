@@ -219,7 +219,8 @@ struct Shell {
     scene_open: Option<(baude_scene::Rect, baude_scene::Rect)>,
     /// The present under the pointer (its chat's opened on a click), and where the button went down.
     scene_hovered: Option<String>,
-    scene_down: Option<gpui::Point<gpui::Pixels>>,
+    /// The button went down on the scene (a present may be held).
+    scene_down: bool,
     /// Start a new chat once this machine's host is reached (no chat was asked for).
     start_draft: bool,
     ready_file: Option<PathBuf>,
@@ -333,7 +334,7 @@ impl Shell {
             scene_frame: None,
             scene_open: None,
             scene_hovered: None,
-            scene_down: None,
+            scene_down: false,
             start_draft,
             ready_file: std::env::var_os("BAUDE_READY_FILE").map(PathBuf::from),
             view: ViewState::default(),
@@ -590,12 +591,19 @@ impl Shell {
             .iter()
             .find(|c| c.id == chat.id)
             .and_then(|c| c.cwd.clone().flatten());
-        let mut request =
-            serde_json::json!({"op": "start", "adopt": chat.id, "mode": self.new_mode()});
+        // (as windowproc.take_up sends it: the chat's own model, effort and mode as its header shows them, this
+        // process's environment without the session it may run inside, and in no group, as Baude's own chats are)
+        let mut request = serde_json::json!({
+            "op": "start",
+            "adopt": chat.id,
+            "mode": self.chat_mode(),
+            "env": claude_env(),
+            "group": "",
+        });
         for (key, value) in [
             ("cwd", cwd),
-            ("model", self.draft_options.model.clone()),
-            ("effort", self.draft_options.effort.clone()),
+            ("model", self.model_value()),
+            ("effort", self.chat_effort()),
         ] {
             if let Some(value) = value {
                 request[key] = serde_json::json!(value);
@@ -987,25 +995,31 @@ impl Shell {
     }
 
     pub(super) fn scene_pointer(&mut self, at: gpui::Point<gpui::Pixels>) {
-        if let Some(backdrop) = &self.backdrop {
+        let Some(backdrop) = &self.backdrop else {
+            return;
+        };
+        if self.scene_down {
+            // (a present held: its string follows the pointer wherever it goes)
+            backdrop.drag(f32::from(at.x), f32::from(at.y));
+        } else {
             backdrop.hover(self.scene_at(at));
         }
     }
 
+    /// The button down on the scene where nothing of the window's own is: what's under it held (scenerender.press).
     pub(super) fn scene_press(&mut self, at: gpui::Point<gpui::Pixels>) {
-        self.scene_down = self.scene_at(at).map(|_| at);
+        if let (Some((x, y)), Some(backdrop)) = (self.scene_at(at), &self.backdrop) {
+            self.scene_down = true;
+            backdrop.press(x, y);
+        }
     }
 
-    /// A click: the button up near where it went down (a drag isn't one), over a present.
-    pub(super) fn scene_release(&mut self, at: gpui::Point<gpui::Pixels>) {
-        let Some(down) = self.scene_down.take() else {
-            return;
-        };
-        let moved = f32::from(at.x - down.x).hypot(f32::from(at.y - down.y));
-        if let (true, Some((x, y)), Some(backdrop)) =
-            (moved < 6., self.scene_at(at), &self.backdrop)
+    /// The button up: a press that didn't move taps the present it held, which opens its chat.
+    pub(super) fn scene_release(&mut self) {
+        if std::mem::take(&mut self.scene_down)
+            && let Some(backdrop) = &self.backdrop
         {
-            backdrop.click(x, y);
+            backdrop.release(false);
         }
     }
 
@@ -1019,4 +1033,36 @@ impl Shell {
             Err(error) => self.failure = Some(error.to_string()),
         }
     }
+}
+
+/// What a claude Baude starts inherits of this process's environment (baudelib.claude.claude_env): all but what
+/// would make it take the session Baude runs inside (a terminal's claude, Claude Desktop's) for its own: its
+/// transcript's label, its id, its messaging socket, its login and account, its claude's path, effort and --bare.
+fn claude_env() -> std::collections::BTreeMap<String, String> {
+    const HOST_SESSION_ENV: &[&str] = &[
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_HOST_SESSION_ID",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_PID",
+        "CLAUDE_CODE_DESKTOP_APP_VERSION",
+        "CLAUDE_CODE_SESSION_ATTENDED",
+        "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH",
+        "CLAUDE_CODE_HOST_AUTH_REFRESH_TIMEOUT_MS",
+        "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH",
+        "CLAUDE_CODE_SDK_HAS_SESSIONS_OAUTH_REFRESH",
+        "CLAUDE_CODE_OAUTH_SCOPES",
+        "CLAUDE_CODE_ACCOUNT_UUID",
+        "CLAUDE_CODE_ORGANIZATION_UUID",
+        "CLAUDE_CODE_USER_EMAIL",
+        "CLAUDE_CODE_EXECPATH",
+        "CLAUDE_EFFORT",
+        "CLAUDE_CODE_SIMPLE",
+    ];
+    std::env::vars()
+        .filter(|(key, _)| !HOST_SESSION_ENV.contains(&key.as_str()))
+        .collect()
 }

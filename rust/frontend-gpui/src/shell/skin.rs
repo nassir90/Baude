@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use baude_theme::{
     Color, Look, Paper,
-    stylesheet::{Node, Paint, Style, Stylesheet},
+    stylesheet::{Extent, Node, Paint, Style, Stylesheet},
 };
 use gpui::{
-    AnyElement, Bounds, BoxShadow, Corners, Div, Hsla, IntoElement, ParentElement, RenderImage,
+    AnyElement, Bounds, BoxShadow, Corners, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
+    RenderImage, StatefulInteractiveElement,
     Rgba, Styled, StyledImage, canvas, div, linear_color_stop, linear_gradient, point,
     prelude::FluentBuilder, px, size,
 };
@@ -34,6 +35,9 @@ pub struct Skin {
     pub welcome: Option<Arc<RenderImage>>,
     /// The package's own theme.css (baude_theme::stylesheet), drawn where it styles Baude's widgets.
     css: Stylesheet,
+    css_dark: Stylesheet,
+    /// Whether the window's in its dark mode (set as it's drawn).
+    dark: std::cell::Cell<bool>,
     gradients: std::cell::RefCell<std::collections::BTreeMap<String, Arc<RenderImage>>>,
 }
 
@@ -74,11 +78,9 @@ impl Skin {
             wood,
             welcome,
             look,
-            css: theme
-                .gtk_css
-                .as_deref()
-                .map(Stylesheet::parse)
-                .unwrap_or_default(),
+            css: Stylesheet::of_theme(theme, baude_theme::Mode::Light),
+            css_dark: Stylesheet::of_theme(theme, baude_theme::Mode::Dark),
+            dark: Default::default(),
             gradients: Default::default(),
         }
     }
@@ -142,30 +144,125 @@ impl Skin {
     }
 
     /// What the package's own CSS paints on the widget at the end of `path` (from under the window, as GTK's
-    /// widget tree in the Python app has it); empty where it says nothing.
+    /// widget tree in the Python app has it), in the window's light or dark; empty where it says nothing.
     pub fn css(&self, path: &[Node<'_>]) -> Style {
-        if self.css.is_empty() {
+        let sheet = if self.dark.get() { &self.css_dark } else { &self.css };
+        if sheet.is_empty() {
             return Style::default();
         }
         let mut full = Vec::with_capacity(path.len() + 1);
         full.push(self.window_node());
         full.extend_from_slice(path);
-        self.css.style(&full)
+        sheet.style(&full)
     }
 
-    /// `el` painted as `style` says: its background (a gradient drawn as a picture behind what's in it, so call
-    /// this before adding children), border, corners, text colour, outer shadows and opacity. GPUI has no inset
-    /// shadows or text shadows: those are left out.
+    /// Which of the package's stylesheets (its light or its dark palette's colours) `css` reads.
+    pub fn set_dark(&self, dark: bool) {
+        self.dark.set(dark);
+    }
+
+    /// The widget at the end of `path` at rest, and what hovering and pressing it change (GTK's :hover, :active).
+    pub fn look(&self, path: &[Node<'_>]) -> CssLook {
+        let rest = self.css(path);
+        let Some((last, up)) = path.split_last() else {
+            return CssLook::default();
+        };
+        let with = |state: &str| {
+            let mut states: Vec<&str> = last.states.to_vec();
+            states.push(state);
+            let mut full = up.to_vec();
+            full.push(last.with_states(&states));
+            rest.changed_by(&self.css(&full))
+        };
+        CssLook {
+            hover: with("hover"),
+            active: with("active"),
+            rest,
+        }
+    }
+
+    /// `inner` (a widget that paints nothing of its own) worn in `look`: a box painted as its rest style, changing
+    /// as it's hovered and pressed.
+    pub fn wear(
+        &self,
+        id: &'static str,
+        look: &CssLook,
+        inner: impl IntoElement,
+    ) -> gpui::Stateful<Div> {
+        let group = gpui::SharedString::from(format!("css-{id}"));
+        let border = look.rest.border_width.unwrap_or(0.);
+        let radius = look.rest.radius.unwrap_or_default();
+        let mut el = div()
+            .id(id)
+            .group(group.clone())
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0();
+        el = self.dress(el, &look.rest);
+        // (a state's gradient layers lie hidden over the rest's till it's in that state; the rest's hide under them)
+        let rest_layers = look.rest.background_image.as_deref().unwrap_or_default();
+        let (hover_layers, active_layers) = (
+            look.hover.background_image.as_deref(),
+            look.active.background_image.as_deref(),
+        );
+        if !rest_layers.is_empty() && (hover_layers.is_some() || active_layers.is_some()) {
+            // (dress drew the rest's; drawn again here they'd double: instead the rest's are hidden in a state)
+            el = el.child(
+                self.layers(div().absolute().inset_0(), rest_layers, radius, border)
+                    .id(gpui::SharedString::from(format!("css-{id}-rest")))
+                    .when(hover_layers.is_some(), |el| {
+                        el.group_hover(group.clone(), |s| s.invisible())
+                    })
+                    .when(active_layers.is_some(), |el| {
+                        el.group_active(group.clone(), |s| s.invisible())
+                    }),
+            );
+        }
+        if let Some(layers) = hover_layers.filter(|layers| !layers.is_empty()) {
+            el = el.child(
+                self.layers(div().absolute().inset_0().invisible(), layers, radius, border)
+                    .group_hover(group.clone(), |s| s.visible()),
+            );
+        }
+        if let Some(layers) = active_layers.filter(|layers| !layers.is_empty()) {
+            el = el.child(
+                self.layers(div().absolute().inset_0().invisible(), layers, radius, border)
+                    .id(gpui::SharedString::from(format!("css-{id}-active")))
+                    .group_active(group.clone(), |s| s.visible()),
+            );
+        }
+        let (hover, active) = (look.hover.clone(), look.active.clone());
+        el.hover(move |s| refine(s, &hover))
+            .active(move |s| refine(s, &active))
+            .child(inner)
+    }
+
+    /// `el` painted as `style` says: its background colour under its gradient layers (drawn as pictures behind
+    /// what's in it, so call this before adding children), inset shadows over them, its border (each side its own
+    /// colour), corners, text colour, outer shadows and opacity. (text-shadow: GPUI's text has none.)
     pub fn dress<E: Styled + ParentElement>(&self, mut el: E, style: &Style) -> E {
-        let radius = style.radius.unwrap_or(0.);
+        let radius = style.radius.unwrap_or_default();
+        let border = style.border_width.unwrap_or(0.);
+        let ink = style.color.map(hsla).unwrap_or(gpui::black());
         if let Some(width) = style.border_width {
             el = el.border(px(width));
         }
-        if let Some(color) = style.border_color {
-            el = el.border_color(hsla(color));
+        let sides = style.border_color.filter(|[top, rest @ ..]| rest.iter().any(|c| c != top));
+        if let Some([top, ..]) = style.border_color {
+            el = el.border_color(if sides.is_some() {
+                gpui::transparent_black()
+            } else {
+                hsla(top)
+            });
         }
         if style.radius.is_some() {
-            el = el.rounded(px(radius));
+            let [tl, tr, br, bl] = radius;
+            el = el
+                .rounded_tl(px(tl))
+                .rounded_tr(px(tr))
+                .rounded_br(px(br))
+                .rounded_bl(px(bl));
         }
         if let Some(color) = style.color {
             el = el.text_color(hsla(color));
@@ -173,13 +270,14 @@ impl Skin {
         if let Some(opacity) = style.opacity {
             el = el.opacity(opacity);
         }
-        if let Some(shadows) = &style.shadows {
+        let shadows = style.shadows.as_deref().unwrap_or_default();
+        if style.shadows.is_some() {
             el = el.shadow(
                 shadows
                     .iter()
                     .filter(|shadow| !shadow.inset)
                     .map(|shadow| BoxShadow {
-                        color: hsla(shadow.color),
+                        color: shadow.color.map(hsla).unwrap_or(ink),
                         offset: point(px(shadow.x), px(shadow.y)),
                         blur_radius: px(shadow.blur),
                         spread_radius: px(shadow.spread),
@@ -187,22 +285,65 @@ impl Skin {
                     .collect(),
             );
         }
-        match &style.background {
-            Some(None) => el.bg(gpui::transparent_black()),
-            Some(Some(Paint::Solid(color))) => el.bg(hsla(*color)),
-            Some(Some(paint)) => {
-                let inner = (radius - style.border_width.unwrap_or(0.)).max(0.);
-                el.relative().child(
-                    gpui::img(self.gradient(paint))
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .rounded(px(inner))
-                        .object_fit(gpui::ObjectFit::Fill),
-                )
-            }
-            None => el,
+        if let Some(color) = style.background_color {
+            el = el.bg(hsla(color));
+        } else if style.background_image.as_ref().is_some_and(Vec::is_empty) {
+            el = el.bg(gpui::transparent_black());
         }
+        let layers = style.background_image.as_deref().unwrap_or_default();
+        let insets: Vec<_> = shadows.iter().filter(|shadow| shadow.inset).collect();
+        if layers.is_empty() && insets.is_empty() && sides.is_none() {
+            return el;
+        }
+        el = el.relative();
+        if !layers.is_empty() {
+            el = el.child(self.layers(div().absolute().inset_0(), layers, radius, border));
+        }
+        if !insets.is_empty() {
+            el = el.child(inset_shadows(&insets, radius, border, ink));
+        }
+        if let Some([top, right, bottom, left]) = sides {
+            // (GPUI draws one border colour: each side drawn alone over a transparent border)
+            let side = |el: Div| {
+                let [tl, tr, br, bl] = radius;
+                el.absolute()
+                    .top(px(-border))
+                    .left(px(-border))
+                    .right(px(-border))
+                    .bottom(px(-border))
+                    .rounded_tl(px(tl))
+                    .rounded_tr(px(tr))
+                    .rounded_br(px(br))
+                    .rounded_bl(px(bl))
+            };
+            for (el_side, color) in [
+                (side(div()).border_t(px(border)), top),
+                (side(div()).border_r(px(border)), right),
+                (side(div()).border_b(px(border)), bottom),
+                (side(div()).border_l(px(border)), left),
+            ] {
+                el = el.child(el_side.border_color(hsla(color)));
+            }
+        }
+        el
+    }
+
+    /// `holder` (an absolute box over the padding) holding gradient `layers`, the top one last.
+    fn layers(&self, holder: Div, layers: &[Paint], radius: [f32; 4], border: f32) -> Div {
+        let [tl, tr, br, bl] = radius.map(|r| px((r - border).max(0.)));
+        layers.iter().rev().fold(holder, |holder, paint| {
+            holder.child(
+                gpui::img(self.gradient(paint))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .rounded_tl(tl)
+                    .rounded_tr(tr)
+                    .rounded_br(br)
+                    .rounded_bl(bl)
+                    .object_fit(gpui::ObjectFit::Fill),
+            )
+        })
     }
 
     /// A gradient drawn once (and kept) as a small picture, stretched over the box it fills.
@@ -603,8 +744,69 @@ pub fn render_image(mut rgba: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([Frame::new(rgba)]))
 }
 
+/// A widget's look from its package's CSS: at rest, and what hovering and pressing it change.
+#[derive(Clone, Debug, Default)]
+pub struct CssLook {
+    pub rest: Style,
+    pub hover: Style,
+    pub active: Style,
+}
+
+/// A state's changes as a refinement over the rest: colours, border colour, text colour, opacity (its gradient
+/// layers are drawn by `wear`).
+fn refine(mut s: gpui::StyleRefinement, change: &Style) -> gpui::StyleRefinement {
+    if let Some(color) = change.background_color {
+        s = s.bg(hsla(color));
+    }
+    if let Some([top, ..]) = change.border_color {
+        s = s.border_color(hsla(top));
+    }
+    if let Some(color) = change.color {
+        s = s.text_color(hsla(color));
+    }
+    if let Some(opacity) = change.opacity {
+        s = s.opacity(opacity);
+    }
+    s
+}
+
+/// Inset shadows, as GPUI has none: the box's outside cast inwards. A strip outside each side (clipped to the
+/// box, and kept off its rounded corners) casts the shadow's outer shadow, offset, blurred and spread as given,
+/// over the padding.
+fn inset_shadows(
+    shadows: &[&baude_theme::stylesheet::Shadow],
+    radius: [f32; 4],
+    border: f32,
+    ink: Hsla,
+) -> Div {
+    let mut holder = div()
+        .absolute()
+        .top(px(border))
+        .left(px(border))
+        .right(px(border))
+        .bottom(px(border))
+        .overflow_hidden();
+    let [tl, tr, br, bl] = radius.map(|r| (r - border).max(0.));
+    for shadow in shadows {
+        let reach = shadow.blur * 2. + shadow.spread.abs() + shadow.x.abs() + shadow.y.abs() + 2.;
+        let cast = vec![BoxShadow {
+            color: shadow.color.map(hsla).unwrap_or(ink),
+            offset: point(px(shadow.x), px(shadow.y)),
+            blur_radius: px(shadow.blur),
+            spread_radius: px(shadow.spread),
+        }];
+        let strip = || div().absolute().shadow(cast.clone());
+        holder = holder
+            .child(strip().top(px(-reach)).h(px(reach)).left(px(tl)).right(px(tr)))
+            .child(strip().bottom(px(-reach)).h(px(reach)).left(px(bl)).right(px(br)))
+            .child(strip().left(px(-reach)).w(px(reach)).top(px(tl)).bottom(px(bl)))
+            .child(strip().right(px(-reach)).w(px(reach)).top(px(tr)).bottom(px(br)));
+    }
+    holder
+}
+
 /// A CSS gradient over a `side`-square picture: linear along its angle (the line through the box's corners, as
-/// CSS's), radial about its centre out to the farthest corner.
+/// CSS's), radial about its centre out to its extent.
 fn gradient_image(paint: &Paint, side: u32) -> RgbaImage {
     use resvg::tiny_skia::{
         self, GradientStop, LinearGradient, Pixmap, Point, RadialGradient, Rect, SpreadMode,
@@ -633,24 +835,32 @@ fn gradient_image(paint: &Paint, side: u32) -> RgbaImage {
                 Transform::identity(),
             )
         }
-        Paint::Radial { center, stops: s_ } => {
+        Paint::Radial {
+            center,
+            extent,
+            stops: s_,
+        } => {
             let (cx, cy) = (center.0 * s, center.1 * s);
-            let far = [(0., 0.), (s, 0.), (0., s), (s, s)]
-                .iter()
-                .map(|(x, y)| ((x - cx) * (x - cx) + (y - cy) * (y - cy)).sqrt())
-                .fold(1., f32::max);
+            let corners = [(0., 0.), (s, 0.), (0., s), (s, s)]
+                .map(|(x, y): (f32, f32)| ((x - cx) * (x - cx) + (y - cy) * (y - cy)).sqrt());
+            let sides = [cx, s - cx, cy, s - cy];
+            let reach = match extent {
+                Extent::ClosestSide => sides.into_iter().fold(f32::MAX, f32::min),
+                Extent::FarthestSide => sides.into_iter().fold(0., f32::max),
+                Extent::ClosestCorner => corners.into_iter().fold(f32::MAX, f32::min),
+                Extent::FarthestCorner => corners.into_iter().fold(0., f32::max),
+                Extent::Px(px) => *px,
+            }
+            .max(1.);
             RadialGradient::new(
                 Point::from_xy(cx, cy),
                 Point::from_xy(cx, cy),
-                far,
+                reach,
                 stops(s_),
                 SpreadMode::Pad,
                 Transform::identity(),
             )
         }
-        Paint::Solid(Color([r, g, b, a])) => Some(tiny_skia::Shader::SolidColor(
-            tiny_skia::Color::from_rgba8(*r, *g, *b, *a),
-        )),
     };
     if let Some(shader) = shader {
         let paint = tiny_skia::Paint {

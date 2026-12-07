@@ -1,19 +1,41 @@
 //! A package's own theme.css, read for the renderers that aren't GTK (the GPUI frontend): its rules matched against
-//! a path of Baude's widgets (GTK's node names and style classes, as the Python app's are), the cascade by
-//! specificity and order, and what they paint (backgrounds and gradients, borders, corners, text colour, shadows,
-//! opacity) as values. GTK CSS is read as far as packages use it: type, class and pseudo-class selectors, `:not()`,
-//! the descendant and child combinators; @-statements are skipped. (simplecss, the small crate for this, has no
-//! `:not()` or GTK's states.)
+//! a path of Baude's widgets (GTK's node names, style classes and states, as the Python app's are), the cascade by
+//! specificity and order, and what they paint (background colour under gradient layers, borders, corners, text
+//! colour, shadows, opacity) as values. servo's cssparser tokenises and splits rules and declarations; its selectors
+//! crate parses, matches and weighs the selectors. GTK's own colour syntax (`@define-color`, `@name`, `shade()`,
+//! `alpha()`, `mix()`, `lighter()`, `darker()`) is resolved here, against the theme's palette.
 
-use crate::Color;
+use std::collections::BTreeMap;
+use std::fmt;
+
+use cssparser::{
+    AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserState,
+    QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, ToCss, Token,
+};
+use selectors::{
+    OpaqueElement, SelectorList,
+    attr::{AttrSelectorOperation, CaseSensitivity, NamespaceConstraint},
+    bloom::BloomFilter,
+    context::{
+        MatchingContext, MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, QuirksMode,
+        SelectorCaches,
+    },
+    matching::{ElementSelectorFlags, matches_selector},
+    parser::{ParseRelative, Selector, SelectorParseErrorKind},
+};
+
+use crate::{Color, Mode, Theme};
 
 /// One widget on the path to the one styled: its GTK node name (`window`, `box`, `row`, `button`…), its style
-/// classes, and its states (`hover`, `selected`, `checked`, `active`, `focus-within`…).
+/// classes, its states (`hover`, `selected`, `checked`, `active`, `backdrop`…), and whether it's its parent's first
+/// and last child (`:first-child`, `:last-child`; an only child by default).
 #[derive(Clone, Copy, Debug)]
 pub struct Node<'a> {
     pub name: &'a str,
     pub classes: &'a [&'a str],
     pub states: &'a [&'a str],
+    pub first: bool,
+    pub last: bool,
 }
 
 impl<'a> Node<'a> {
@@ -22,22 +44,37 @@ impl<'a> Node<'a> {
             name,
             classes,
             states: &[],
+            first: true,
+            last: true,
         }
     }
 
     pub const fn with_states(self, states: &'a [&'a str]) -> Self {
         Self { states, ..self }
     }
+
+    /// Its place among its siblings.
+    pub const fn at(self, first: bool, last: bool) -> Self {
+        Self {
+            first,
+            last,
+            ..self
+        }
+    }
 }
 
 /// What the matching rules paint, cascaded. A field's None: no rule said (the renderer's own look stands).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Style {
-    /// Some(None): `background: none` (nothing painted); Some(Some(paint)): that.
-    pub background: Option<Option<Paint>>,
+    /// Painted under the image layers.
+    pub background_color: Option<Color>,
+    /// The gradient layers, the top one first; Some(empty): `background-image: none`.
+    pub background_image: Option<Vec<Paint>>,
     pub border_width: Option<f32>,
-    pub border_color: Option<Color>,
-    pub radius: Option<f32>,
+    /// Top, right, bottom, left.
+    pub border_color: Option<[Color; 4]>,
+    /// Top-left, top-right, bottom-right, bottom-left.
+    pub radius: Option<[f32; 4]>,
     pub color: Option<Color>,
     /// Some(empty): `box-shadow: none`.
     pub shadows: Option<Vec<Shadow>>,
@@ -48,21 +85,50 @@ impl Style {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+
+    /// Whether it paints a background of its own (a colour or a gradient), or clears one.
+    pub fn has_background(&self) -> bool {
+        self.background_color.is_some() || self.background_image.is_some()
+    }
+
+    /// What `over` changes on this one: the fields `over` sets that differ.
+    pub fn changed_by(&self, over: &Style) -> Style {
+        fn pick<T: Clone + PartialEq>(base: &Option<T>, over: &Option<T>) -> Option<T> {
+            over.clone().filter(|value| base.as_ref() != Some(value))
+        }
+        Style {
+            background_color: pick(&self.background_color, &over.background_color),
+            background_image: pick(&self.background_image, &over.background_image),
+            border_width: pick(&self.border_width, &over.border_width),
+            border_color: pick(&self.border_color, &over.border_color),
+            radius: pick(&self.radius, &over.radius),
+            color: pick(&self.color, &over.color),
+            shadows: pick(&self.shadows, &over.shadows),
+            opacity: pick(&self.opacity, &over.opacity),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Paint {
-    Solid(Color),
-    /// CSS's angle (180: top to bottom), its stops at 0..1.
-    Linear {
-        angle: f32,
-        stops: Vec<(f32, Color)>,
-    },
-    /// A circle about `center` (0..1 of the box) reaching its farthest corner.
+    /// CSS's angle in degrees (180: top to bottom; a corner keyword's as on a square box), its stops at 0..1.
+    Linear { angle: f32, stops: Vec<(f32, Color)> },
+    /// About `center` (0..1 of the box), out to `extent`.
     Radial {
         center: (f32, f32),
+        extent: Extent,
         stops: Vec<(f32, Color)>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Extent {
+    ClosestSide,
+    ClosestCorner,
+    FarthestSide,
+    FarthestCorner,
+    /// A length in px.
+    Px(f32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,7 +138,8 @@ pub struct Shadow {
     pub y: f32,
     pub blur: f32,
     pub spread: f32,
-    pub color: Color,
+    /// None: the text colour (`currentColor`).
+    pub color: Option<Color>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -82,69 +149,53 @@ pub struct Stylesheet {
 
 #[derive(Clone, Debug)]
 struct Rule {
-    selector: Selector,
-    specificity: (u16, u16, u16),
-    declarations: Vec<(String, String)>,
+    selector: Selector<Gtk>,
+    declarations: std::rc::Rc<Vec<Declaration>>,
 }
 
-#[derive(Clone, Debug)]
-struct Selector {
-    /// The subject last; each with the combinator joining it to the one before.
-    parts: Vec<(Combinator, Compound)>,
+#[derive(Clone, Debug, PartialEq)]
+enum Declaration {
+    BackgroundColor(Color),
+    BackgroundImage(Vec<Paint>),
+    BorderWidth(f32),
+    BorderColor([Color; 4]),
+    Radius([Option<f32>; 4]),
+    Color(Color),
+    Shadows(Vec<Shadow>),
+    Opacity(f32),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Combinator {
-    Descendant,
-    Child,
-}
-
-#[derive(Clone, Debug, Default)]
-struct Compound {
-    name: Option<String>,
-    classes: Vec<String>,
-    states: Vec<String>,
-    not: Vec<Compound>,
-}
+/// GTK's named colours, as @define-color and the palette name them.
+pub type Names = BTreeMap<String, Color>;
 
 impl Stylesheet {
-    pub fn parse(css: &str) -> Self {
-        let text = strip_comments(css);
-        let mut rules = Vec::new();
-        let mut rest = text.as_str();
-        while let Some(start) = rest.find(|c: char| !c.is_whitespace()) {
-            rest = &rest[start..];
-            if rest.starts_with('@') {
-                // (@define-color, @import: to their `;`, or a block's end)
-                let end = top_level(rest, &[';', '{']).unwrap_or(rest.len());
-                if rest[end..].starts_with('{') {
-                    let close = matching_brace(rest, end).unwrap_or(rest.len());
-                    rest = rest.get(close + 1..).unwrap_or("");
-                } else {
-                    rest = rest.get(end + 1..).unwrap_or("");
-                }
-                continue;
-            }
-            let Some(open) = top_level(rest, &['{']) else {
-                break;
+    /// The theme's stylesheet in `mode`: its palette's colours named as GTK names them (`window_bg_color`,
+    /// `baude_raised`…), then its `gtk_stylesheet` (the palette's overrides and the package's theme.css).
+    pub fn of_theme(theme: &Theme, mode: Mode) -> Self {
+        let mut names = Names::new();
+        for (path, color) in &theme.palette(mode).colors {
+            match path.split_once('.') {
+                Some(("libadwaita", name)) => names.insert(name.to_owned(), *color),
+                Some((group, name)) => names.insert(format!("{group}_{name}"), *color),
+                None => names.insert(path.clone(), *color),
             };
-            let close = matching_brace(rest, open).unwrap_or(rest.len());
-            let selectors = &rest[..open];
-            let body = rest.get(open + 1..close).unwrap_or("");
-            let declarations = declarations(body);
-            for text in split_top(selectors, ',') {
-                if let Some(selector) = Selector::parse(text.trim()) {
-                    let specificity = selector.specificity();
-                    rules.push(Rule {
-                        selector,
-                        specificity,
-                        declarations: declarations.clone(),
-                    });
-                }
-            }
-            rest = rest.get(close + 1..).unwrap_or("");
         }
-        Self { rules }
+        Self::parse_with(&theme.gtk_stylesheet(mode), names)
+    }
+
+    /// `css` with no colours named but its own.
+    pub fn parse(css: &str) -> Self {
+        Self::parse_with(css, Names::new())
+    }
+
+    pub fn parse_with(css: &str, names: Names) -> Self {
+        let mut parser = Parser::new(css);
+        let mut top = Top {
+            names,
+            rules: Vec::new(),
+        };
+        for _ in StyleSheetParser::new(&mut parser, &mut top) {}
+        Self { rules: top.rules }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -153,295 +204,670 @@ impl Stylesheet {
 
     /// The style of the last node of `path` (the window first), as the cascade leaves it.
     pub fn style(&self, path: &[Node<'_>]) -> Style {
-        let mut matched: Vec<(usize, &Rule)> = self
+        let Some(index) = path.len().checked_sub(1) else {
+            return Style::default();
+        };
+        let element = At {
+            path,
+            index,
+            sibling: None,
+        };
+        let mut caches = SelectorCaches::default();
+        let mut context = MatchingContext::new(
+            MatchingMode::Normal,
+            None,
+            &mut caches,
+            QuirksMode::NoQuirks,
+            NeedsSelectorFlags::No,
+            MatchingForInvalidation::No,
+        );
+        let mut matched: Vec<(u32, usize, &Rule)> = self
             .rules
             .iter()
             .enumerate()
-            .filter(|(_, rule)| rule.selector.matches(path))
+            .filter(|(_, rule)| matches_selector(&rule.selector, 0, None, element, &mut context))
+            .map(|(order, rule)| (rule.selector.specificity(), order, rule))
             .collect();
-        matched.sort_by_key(|(order, rule)| (rule.specificity, *order));
+        matched.sort_by_key(|(specificity, order, _)| (*specificity, *order));
         let mut style = Style::default();
-        for (_, rule) in matched {
-            for (property, value) in &rule.declarations {
-                apply(&mut style, property, value);
+        for (_, _, rule) in matched {
+            for declaration in rule.declarations.iter() {
+                declaration.apply(&mut style);
             }
         }
         style
     }
 }
 
-impl Selector {
-    fn parse(text: &str) -> Option<Self> {
-        let mut parts = Vec::new();
-        let mut combinator = Combinator::Descendant;
-        let mut chars = text.char_indices().peekable();
-        let mut start = None;
-        let mut depth = 0;
-        let mut flush = |end: usize, start: &mut Option<usize>, combinator: &mut Combinator| {
-            if let Some(from) = start.take() {
-                parts.push((*combinator, Compound::parse(&text[from..end])?));
-                *combinator = Combinator::Descendant;
-            }
-            Some(())
-        };
-        while let Some((i, c)) = chars.next() {
-            match c {
-                '(' => depth += 1,
-                ')' => depth -= 1,
-                _ if depth > 0 => {}
-                c if c.is_whitespace() => flush(i, &mut start, &mut combinator)?,
-                '>' => {
-                    flush(i, &mut start, &mut combinator)?;
-                    combinator = Combinator::Child;
-                    continue;
-                }
-                '+' | '~' => return None,
-                _ => {}
-            }
-            if depth > 0 || !c.is_whitespace() {
-                start.get_or_insert(i);
-            }
-        }
-        flush(text.len(), &mut start, &mut combinator)?;
-        (!parts.is_empty()).then_some(Self { parts })
-    }
-
-    fn specificity(&self) -> (u16, u16, u16) {
-        self.parts
-            .iter()
-            .fold((0, 0, 0), |(a, b, c), (_, compound)| {
-                let (x, y, z) = compound.specificity();
-                (a + x, b + y, c + z)
-            })
-    }
-
-    fn matches(&self, path: &[Node<'_>]) -> bool {
-        let Some((subject, ancestors)) = path.split_last() else {
-            return false;
-        };
-        let Some(((_, last), rest)) = self.parts.split_last() else {
-            return false;
-        };
-        last.matches(subject) && matches_up(rest, self.parts.last().unwrap().0, ancestors)
-    }
-}
-
-/// Whether `parts` (the selector short of what's matched, its last joined by `joined` to that) match up the path.
-fn matches_up(
-    parts: &[(Combinator, Compound)],
-    joined: Combinator,
-    ancestors: &[Node<'_>],
-) -> bool {
-    let Some(((next_joined, compound), rest)) = parts.split_last() else {
-        return true;
-    };
-    match joined {
-        Combinator::Child => ancestors.split_last().is_some_and(|(parent, up)| {
-            compound.matches(parent) && matches_up(rest, *next_joined, up)
-        }),
-        Combinator::Descendant => (0..ancestors.len()).rev().any(|i| {
-            compound.matches(&ancestors[i]) && matches_up(rest, *next_joined, &ancestors[..i])
-        }),
-    }
-}
-
-impl Compound {
-    fn parse(text: &str) -> Option<Self> {
-        let mut compound = Self::default();
-        let mut rest = text;
-        let ident = |s: &str| -> usize {
-            s.find(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
-                .unwrap_or(s.len())
-        };
-        if rest.starts_with('*') {
-            rest = &rest[1..];
-        } else {
-            let n = ident(rest);
-            if n > 0 {
-                compound.name = Some(rest[..n].to_owned());
-                rest = &rest[n..];
-            }
-        }
-        while !rest.is_empty() {
-            if let Some(after) = rest.strip_prefix('.') {
-                let n = ident(after);
-                compound.classes.push(after[..n].to_owned());
-                rest = &after[n..];
-            } else if let Some(after) = rest.strip_prefix(":not(") {
-                let close = after.find(')')?;
-                for inner in after[..close].split(',') {
-                    compound.not.push(Compound::parse(inner.trim())?);
-                }
-                rest = &after[close + 1..];
-            } else if let Some(after) = rest.strip_prefix(':') {
-                let n = ident(after);
-                if n == 0 || after[n..].starts_with('(') {
-                    return None; // (:nth-child() and the like: no widget here says)
-                }
-                compound.states.push(after[..n].to_owned());
-                rest = &after[n..];
-            } else {
-                return None; // (#ids, [attributes])
-            }
-        }
-        Some(compound)
-    }
-
-    fn specificity(&self) -> (u16, u16, u16) {
-        let mut out = (
-            0,
-            (self.classes.len() + self.states.len()) as u16,
-            u16::from(self.name.is_some()),
-        );
-        for not in &self.not {
-            let (a, b, c) = not.specificity();
-            out = (out.0 + a, out.1 + b, out.2 + c);
-        }
-        out
-    }
-
-    fn matches(&self, node: &Node<'_>) -> bool {
-        self.name.as_deref().is_none_or(|name| name == node.name)
-            && self
-                .classes
-                .iter()
-                .all(|c| node.classes.contains(&c.as_str()))
-            && self
-                .states
-                .iter()
-                .all(|s| node.states.contains(&s.as_str()))
-            && !self.not.iter().any(|not| not.matches(node))
-    }
-}
-
-fn apply(style: &mut Style, property: &str, value: &str) {
-    let value = value.trim().trim_end_matches("!important").trim();
-    match property {
-        "background" | "background-image" | "background-color" => {
-            if value == "none" {
-                if property != "background-color" {
-                    style.background = Some(None);
-                }
-            } else if let Some(paint) = paint(value) {
-                style.background = Some(Some(paint));
-            }
-        }
-        "border" => {
-            if value == "none" {
-                style.border_width = Some(0.);
-            } else {
-                for word in split_top(value, ' ').into_iter().filter(|w| !w.is_empty()) {
-                    if let Some(width) = length(word) {
-                        style.border_width = Some(width);
-                    } else if let Some(color) = color(word) {
-                        style.border_color = Some(color);
+impl Declaration {
+    fn apply(&self, style: &mut Style) {
+        match self {
+            Self::BackgroundColor(color) => style.background_color = Some(*color),
+            Self::BackgroundImage(layers) => style.background_image = Some(layers.clone()),
+            Self::BorderWidth(width) => style.border_width = Some(*width),
+            Self::BorderColor(color) => style.border_color = Some(*color),
+            Self::Radius(corners) => {
+                let mut radius = style.radius.unwrap_or_default();
+                for (to, from) in radius.iter_mut().zip(corners) {
+                    if let Some(from) = from {
+                        *to = *from;
                     }
                 }
+                style.radius = Some(radius);
             }
+            Self::Color(color) => style.color = Some(*color),
+            Self::Shadows(shadows) => style.shadows = Some(shadows.clone()),
+            Self::Opacity(opacity) => style.opacity = Some(*opacity),
         }
-        "border-color" => style.border_color = color(value).or(style.border_color),
-        "border-width" => style.border_width = length(value).or(style.border_width),
-        "border-radius" => {
-            style.radius = split_top(value, ' ')
-                .first()
-                .and_then(|r| length(r))
-                .or(style.radius)
+    }
+}
+
+// ----- rules and declarations (cssparser) -----
+
+type Error = ParseError<SelectorParseErrorKind>;
+
+struct Top {
+    names: Names,
+    rules: Vec<Rule>,
+}
+
+impl<'i> AtRuleParser<'i> for Top {
+    type Prelude = ();
+    type AtRule = ();
+    type Error = SelectorParseErrorKind;
+
+    /// `@define-color name <colour>;` (its colour resolved now, as GTK does, so later ones may use it); every
+    /// other @-rule is passed over.
+    fn parse_prelude(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+    ) -> Result<(), Error> {
+        if !name.eq_ignore_ascii_case("define-color") {
+            return Err(ParseError::from_basic_kind(cssparser::BasicParseErrorKind::AtRuleInvalid));
         }
-        "color" => style.color = color(value).or(style.color),
-        "opacity" => style.opacity = value.parse().ok().or(style.opacity),
-        "box-shadow" => {
-            style.shadows = Some(if value == "none" {
-                Vec::new()
-            } else {
-                split_top(value, ',')
-                    .into_iter()
-                    .filter_map(shadow)
-                    .collect()
-            })
+        let key = input.expect_ident()?.to_string();
+        let color = color(input, &self.names)?;
+        input.expect_exhausted()?;
+        self.names.insert(key, color);
+        Ok(())
+    }
+
+    fn rule_without_block(&mut self, _: (), _: &ParserState) -> Result<(), ()> {
+        Ok(())
+    }
+}
+
+impl<'i> QualifiedRuleParser<'i> for Top {
+    type Prelude = SelectorList<Gtk>;
+    type QualifiedRule = ();
+    type Error = SelectorParseErrorKind;
+
+    fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Result<Self::Prelude, Error> {
+        SelectorList::parse(&GtkSelectors, input, ParseRelative::No)
+    }
+
+    fn parse_block(
+        &mut self,
+        selectors: Self::Prelude,
+        _: &ParserState,
+        input: &mut Parser<'i>,
+    ) -> Result<(), Error> {
+        let mut body = Body { names: &self.names };
+        let mut declarations = Vec::new();
+        for parsed in RuleBodyParser::new(input, &mut body).flatten() {
+            declarations.extend(parsed);
+        }
+        let declarations = std::rc::Rc::new(declarations);
+        for selector in selectors.slice() {
+            self.rules.push(Rule {
+                selector: selector.clone(),
+                declarations: declarations.clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
+struct Body<'n> {
+    names: &'n Names,
+}
+
+impl<'i> DeclarationParser<'i> for Body<'_> {
+    type Declaration = Vec<Declaration>;
+    type Error = SelectorParseErrorKind;
+
+    /// One declaration; one that can't be read (a colour that isn't named, a value not understood) is dropped alone.
+    fn parse_value(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+        _: &ParserState,
+    ) -> Result<Vec<Declaration>, Error> {
+        let names = self.names;
+        let out = match &*name.to_ascii_lowercase() {
+            "background" => background(input, names)?,
+            "background-color" => vec![Declaration::BackgroundColor(color(input, names)?)],
+            "background-image" => vec![Declaration::BackgroundImage(layers(input, names)?)],
+            "border" => border(input, names)?,
+            "border-width" => vec![Declaration::BorderWidth(sides(input, length)?)],
+            "border-color" => vec![Declaration::BorderColor(four(input, |i| color(i, names))?)],
+            "border-style" => match sides(input, |i| Ok(i.expect_ident()?.to_ascii_lowercase()))?
+                .as_str()
+            {
+                "none" | "hidden" => vec![Declaration::BorderWidth(0.)],
+                _ => Vec::new(),
+            },
+            "border-radius" => vec![Declaration::Radius(radius(input)?.map(Some))],
+            corner @ ("border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-right-radius"
+            | "border-bottom-left-radius") => {
+                let at = [
+                    "border-top-left-radius",
+                    "border-top-right-radius",
+                    "border-bottom-right-radius",
+                    "border-bottom-left-radius",
+                ]
+                .iter()
+                .position(|c| *c == corner)
+                .unwrap_or(0);
+                let value = corner_length(input)?;
+                let _ = input.try_parse(corner_length);
+                let mut corners = [None; 4];
+                corners[at] = Some(value);
+                vec![Declaration::Radius(corners)]
+            }
+            "color" => vec![Declaration::Color(color(input, names)?)],
+            "opacity" => vec![Declaration::Opacity(match input.next()? {
+                Token::Number { value, .. } => value.clamp(0., 1.),
+                Token::Percentage { unit_value, .. } => unit_value.clamp(0., 1.),
+                _ => return Err(ParseError::unexpected_token()),
+            })],
+            "box-shadow" => vec![Declaration::Shadows(shadows(input, names)?)],
+            _ => Vec::new(),
+        };
+        let _ = input.try_parse(cssparser::parse_important);
+        if out.is_empty() {
+            // (a property not drawn here: its value isn't read)
+            while input.next().is_ok() {}
+        }
+        input.expect_exhausted()?;
+        Ok(out)
+    }
+}
+
+impl<'i> AtRuleParser<'i> for Body<'_> {
+    type Prelude = ();
+    type AtRule = Vec<Declaration>;
+    type Error = SelectorParseErrorKind;
+}
+
+impl<'i> QualifiedRuleParser<'i> for Body<'_> {
+    type Prelude = ();
+    type QualifiedRule = Vec<Declaration>;
+    type Error = SelectorParseErrorKind;
+}
+
+impl<'i> RuleBodyItemParser<'i, Vec<Declaration>, SelectorParseErrorKind> for Body<'_> {
+    fn parse_declarations(&self) -> bool {
+        true
+    }
+
+    fn parse_qualified(&self) -> bool {
+        false
+    }
+}
+
+// ----- values -----
+
+/// A GTK colour: a named one (`@name`), GTK's `shade()`, `alpha()`, `mix()`, `lighter()`, `darker()`, or a CSS
+/// colour (csscolorparser reads it: names, hex, `rgb()`/`rgba()`, `hsl()`…).
+fn color<'i>(input: &mut Parser<'i>, names: &Names) -> Result<Color, Error> {
+    let start = input.state();
+    let token = input.next()?.clone();
+    match &token {
+        Token::AtKeyword(name) => {
+            return names
+                .get(&**name)
+                .copied()
+                .ok_or_else(|| ParseError::unexpected_token());
+        }
+        Token::Function(name) => {
+            let gtk = match &*name.to_ascii_lowercase() {
+                "shade" => Some(GtkFn::Shade),
+                "alpha" => Some(GtkFn::Alpha),
+                "mix" => Some(GtkFn::Mix),
+                "lighter" => Some(GtkFn::Lighter),
+                "darker" => Some(GtkFn::Darker),
+                _ => None,
+            };
+            if let Some(gtk) = gtk {
+                return input.parse_nested_block(|args| gtk_color(gtk, args, names));
+            }
+            input.parse_nested_block(|args| {
+                while args.next().is_ok() {}
+                Ok::<_, Error>(())
+            })?;
         }
         _ => {}
     }
+    let text = input.slice_from(start.position());
+    csscolorparser::parse(text.trim())
+        .map(|parsed| Color(parsed.to_rgba8()))
+        .map_err(|_| ParseError::unexpected_token())
 }
 
-/// The first layer a background names that's paintable: a gradient or a colour (url() pictures aren't).
-fn paint(value: &str) -> Option<Paint> {
-    for layer in split_top(value, ',') {
-        let layer = layer.trim();
-        if let Some(args) = function(layer, "linear-gradient") {
-            let mut parts = split_top(args, ',');
-            let mut angle = 180.;
-            if let Some(first) = parts.first() {
-                let first = first.trim();
-                if let Some(deg) = first
-                    .strip_suffix("deg")
-                    .and_then(|d| d.trim().parse().ok())
-                {
-                    angle = deg;
-                    parts.remove(0);
-                } else if let Some(side) = first.strip_prefix("to ") {
-                    angle = match side.trim() {
-                        "top" => 0.,
-                        "right" => 90.,
-                        "left" => 270.,
-                        _ => 180.,
-                    };
-                    parts.remove(0);
-                }
-            }
-            return Some(Paint::Linear {
-                angle,
-                stops: stops(&parts)?,
-            });
+enum GtkFn {
+    Shade,
+    Alpha,
+    Mix,
+    Lighter,
+    Darker,
+}
+
+fn gtk_color<'i>(gtk: GtkFn, args: &mut Parser<'i>, names: &Names) -> Result<Color, Error> {
+    let first = color(args, names)?;
+    let out = match gtk {
+        GtkFn::Lighter => shade(first, 1.3),
+        GtkFn::Darker => shade(first, 0.7),
+        GtkFn::Shade => {
+            args.expect_comma()?;
+            shade(first, args.expect_number()?)
         }
-        if let Some(args) = function(layer, "radial-gradient") {
-            let mut parts = split_top(args, ',');
-            let mut center = (0.5, 0.5);
-            if let Some(first) = parts.first()
-                && color(split_top(first.trim(), ' ')[0]).is_none()
-            {
-                if let Some((_, at)) = first.split_once("at ") {
-                    let xy: Vec<f32> = at
-                        .split_whitespace()
-                        .filter_map(|p| p.strip_suffix('%')?.parse::<f32>().ok())
-                        .map(|p| p / 100.)
-                        .collect();
-                    if xy.len() == 2 {
-                        center = (xy[0], xy[1]);
-                    }
-                }
-                parts.remove(0);
-            }
-            return Some(Paint::Radial {
-                center,
-                stops: stops(&parts)?,
-            });
+        GtkFn::Alpha => {
+            args.expect_comma()?;
+            let factor = args.expect_number()?;
+            let Color([r, g, b, a]) = first;
+            Color([r, g, b, (f32::from(a) * factor).round().clamp(0., 255.) as u8])
         }
-        if let Some(color) = color(layer) {
-            return Some(Paint::Solid(color));
+        GtkFn::Mix => {
+            args.expect_comma()?;
+            let second = color(args, names)?;
+            args.expect_comma()?;
+            let factor = args.expect_number()?.clamp(0., 1.);
+            let (Color(a), Color(b)) = (first, second);
+            Color(std::array::from_fn(|i| {
+                (f32::from(a[i]) * (1. - factor) + f32::from(b[i]) * factor).round() as u8
+            }))
+        }
+    };
+    args.expect_exhausted()?;
+    Ok(out)
+}
+
+/// GTK's shade(): lightness and saturation (HLS) scaled by `factor`, each kept in 0..1.
+fn shade(Color([r, g, b, a]): Color, factor: f32) -> Color {
+    let [r, g, b] = [r, g, b].map(|c| f32::from(c) / 255.);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let mut l = (max + min) / 2.;
+    let mut s = if max == min {
+        0.
+    } else if l <= 0.5 {
+        (max - min) / (max + min)
+    } else {
+        (max - min) / (2. - max - min)
+    };
+    let h = if max == min {
+        0.
+    } else if max == r {
+        60. * (((g - b) / (max - min)).rem_euclid(6.))
+    } else if max == g {
+        60. * ((b - r) / (max - min) + 2.)
+    } else {
+        60. * ((r - g) / (max - min) + 4.)
+    };
+    l = (l * factor).clamp(0., 1.);
+    s = (s * factor).clamp(0., 1.);
+    let c = (1. - (2. * l - 1.).abs()) * s;
+    let x = c * (1. - ((h / 60.).rem_euclid(2.) - 1.).abs());
+    let m = l - c / 2.;
+    let (r, g, b) = match (h / 60.) as u32 {
+        0 => (c, x, 0.),
+        1 => (x, c, 0.),
+        2 => (0., c, x),
+        3 => (0., x, c),
+        4 => (x, 0., c),
+        _ => (c, 0., x),
+    };
+    let byte = |v: f32| ((v + m) * 255.).round().clamp(0., 255.) as u8;
+    Color([byte(r), byte(g), byte(b), a])
+}
+
+/// A length in px (`0` bare); GTK's sizes `thin`, `medium`, `thick` too.
+fn length<'i>(input: &mut Parser<'i>) -> Result<f32, Error> {
+    let token = input.next()?.clone();
+    match &token {
+        Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => Ok(*value),
+        Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("pt") => {
+            Ok(*value * 4. / 3.)
+        }
+        Token::Number { value, .. } if *value == 0. => Ok(0.),
+        Token::Ident(word) => match &*word.to_ascii_lowercase() {
+            "thin" => Ok(1.),
+            "medium" => Ok(3.),
+            "thick" => Ok(5.),
+            _ => Err(ParseError::unexpected_token()),
+        },
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+/// A corner's radius: a length, or a percentage of the box (50% and over: a pill, as far as it'll round).
+fn corner_length<'i>(input: &mut Parser<'i>) -> Result<f32, Error> {
+    if let Ok(percent) = input.try_parse(|i| -> Result<f32, Error> {
+        match i.next()? {
+            Token::Percentage { unit_value, .. } => Ok(*unit_value),
+            _ => Err(ParseError::unexpected_token()),
+        }
+    }) {
+        return Ok(if percent >= 0.5 { 9999. } else { percent * 64. });
+    }
+    length(input)
+}
+
+/// `border-radius`: one to four corners (CSS's order and repetition); an elliptical `/ …` part is passed over.
+fn radius<'i>(input: &mut Parser<'i>) -> Result<[f32; 4], Error> {
+    let mut values = Vec::new();
+    while let Ok(value) = input.try_parse(corner_length) {
+        values.push(value);
+    }
+    if input.try_parse(|i| i.expect_delim('/')).is_ok() {
+        while input.try_parse(corner_length).is_ok() {}
+    }
+    Ok(match values[..] {
+        [a] => [a; 4],
+        [a, b] => [a, b, a, b],
+        [a, b, c] => [a, b, c, b],
+        [a, b, c, d] => [a, b, c, d],
+        _ => return Err(ParseError::unexpected_token()),
+    })
+}
+
+/// A 1–4 side value (`border-width`): the top's, as one width is drawn all round.
+fn sides<'i, T>(
+    input: &mut Parser<'i>,
+    mut one: impl FnMut(&mut Parser<'i>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let first = one(input)?;
+    for _ in 0..3 {
+        if input.try_parse(&mut one).is_err() {
+            break;
         }
     }
-    None
+    Ok(first)
 }
 
-/// Gradient stops, those without a position spread evenly between those with one.
-fn stops(parts: &[&str]) -> Option<Vec<(f32, Color)>> {
+/// A 1–4 side value per side (top, right, bottom, left), repeated as CSS repeats it.
+fn four<'i, T: Copy>(
+    input: &mut Parser<'i>,
+    mut one: impl FnMut(&mut Parser<'i>) -> Result<T, Error>,
+) -> Result<[T; 4], Error> {
+    let mut values = vec![one(input)?];
+    while values.len() < 4 {
+        match input.try_parse(&mut one) {
+            Ok(value) => values.push(value),
+            Err(_) => break,
+        }
+    }
+    Ok(match values[..] {
+        [a] => [a; 4],
+        [a, b] => [a, b, a, b],
+        [a, b, c] => [a, b, c, b],
+        [a, b, c, d] => [a, b, c, d],
+        _ => unreachable!(),
+    })
+}
+
+fn border<'i>(input: &mut Parser<'i>, names: &Names) -> Result<Vec<Declaration>, Error> {
+    let mut out = Vec::new();
+    let mut width = None;
+    let mut none = false;
+    while !input.is_exhausted() {
+        if input.try_parse(cssparser::parse_important).is_ok() {
+            break;
+        }
+        if let Ok(w) = input.try_parse(length) {
+            width = Some(w);
+        } else if let Ok(c) = input.try_parse(|i| color(i, names)) {
+            out.push(Declaration::BorderColor([c; 4]));
+        } else {
+            let style = input.expect_ident()?.to_ascii_lowercase();
+            none |= style == "none" || style == "hidden";
+        }
+    }
+    // (GTK's initial width is medium, its style none: a border names its style to show)
+    out.push(Declaration::BorderWidth(if none {
+        0.
+    } else {
+        width.unwrap_or(3.)
+    }));
+    Ok(out)
+}
+
+/// `background`: its colour (the last layer's) and its gradient layers; positions, sizes, repeats and pictures
+/// are passed over. Unset parts reset, as the shorthand does.
+fn background<'i>(
+    input: &mut Parser<'i>,
+    names: &Names,
+) -> Result<Vec<Declaration>, Error> {
+    let mut color_seen = None;
+    let mut paints = Vec::new();
+    input.parse_comma_separated(|layer| {
+        while !layer.is_exhausted() {
+            if layer.try_parse(cssparser::parse_important).is_ok() {
+                break;
+            }
+            if let Ok(paint) = layer.try_parse(|i| gradient(i, names)) {
+                paints.push(paint);
+            } else if let Ok(c) = layer.try_parse(|i| color(i, names)) {
+                color_seen = Some(c);
+            } else {
+                layer.next()?;
+            }
+        }
+        Ok::<_, Error>(())
+    })?;
+    Ok(vec![
+        Declaration::BackgroundColor(color_seen.unwrap_or(Color([0, 0, 0, 0]))),
+        Declaration::BackgroundImage(paints),
+    ])
+}
+
+/// `background-image`: its gradient layers, the top first (`none`, `url()` and GTK's picture functions paint
+/// nothing here).
+fn layers<'i>(input: &mut Parser<'i>, names: &Names) -> Result<Vec<Paint>, Error> {
+    let layers = input.parse_comma_separated(|layer| {
+        if let Ok(paint) = layer.try_parse(|i| gradient(i, names)) {
+            return Ok(Some(paint));
+        }
+        let token = layer.next()?.clone();
+        match &token {
+            Token::Ident(word) if word.eq_ignore_ascii_case("none") => Ok(None),
+            Token::UnquotedUrl(_) => Ok(None),
+            Token::Function(name)
+                if matches!(
+                    &*name.to_ascii_lowercase(),
+                    "url" | "-gtk-scaled" | "-gtk-icontheme" | "image" | "cross-fade"
+                ) =>
+            {
+                layer.parse_nested_block(|args| {
+                    while args.next().is_ok() {}
+                    Ok::<_, Error>(())
+                })?;
+                Ok(None)
+            }
+            _ => Err(ParseError::unexpected_token()),
+        }
+    })?;
+    Ok(layers.into_iter().flatten().collect())
+}
+
+fn gradient<'i>(input: &mut Parser<'i>, names: &Names) -> Result<Paint, Error> {
+    let name = input.expect_function()?.to_ascii_lowercase();
+    match name.as_str() {
+        "linear-gradient" => input.parse_nested_block(|args| {
+            let angle = args
+                .try_parse(|i| {
+                    let a = angle(i)?;
+                    i.expect_comma()?;
+                    Ok::<_, Error>(a)
+                })
+                .or_else(|_| {
+                    args.try_parse(|i| {
+                        i.expect_ident_matching("to")?;
+                        let mut x = 0.;
+                        let mut y = 0.;
+                        while let Ok(word) = i.try_parse(|i| i.expect_ident_cloned()) {
+                            match &*word.to_ascii_lowercase() {
+                                "top" => y = -1.,
+                                "bottom" => y = 1.,
+                                "left" => x = -1.,
+                                "right" => x = 1.,
+                                _ => return Err(ParseError::unexpected_token()),
+                            }
+                        }
+                        i.expect_comma()?;
+                        // (towards that side or corner, 0 up, clockwise)
+                        Ok::<_, Error>((f32::atan2(x, -y).to_degrees() + 360.) % 360.)
+                    })
+                })
+                .unwrap_or(180.);
+            Ok(Paint::Linear {
+                angle,
+                stops: stops(args, names)?,
+            })
+        }),
+        "radial-gradient" => input.parse_nested_block(|args| {
+            let (center, extent) = args
+                .try_parse(|i| {
+                    let mut center = (0.5, 0.5);
+                    let mut extent = Extent::FarthestCorner;
+                    let mut any = false;
+                    loop {
+                        if let Ok(word) = i.try_parse(|i| i.expect_ident_cloned()) {
+                            any = true;
+                            match &*word.to_ascii_lowercase() {
+                                "circle" | "ellipse" => {}
+                                "closest-side" => extent = Extent::ClosestSide,
+                                "closest-corner" => extent = Extent::ClosestCorner,
+                                "farthest-side" => extent = Extent::FarthestSide,
+                                "farthest-corner" => extent = Extent::FarthestCorner,
+                                "at" => center = position(i)?,
+                                _ => return Err(ParseError::unexpected_token()),
+                            }
+                        } else if let Ok(px) = i.try_parse(length) {
+                            any = true;
+                            extent = Extent::Px(px);
+                        } else {
+                            break;
+                        }
+                    }
+                    if !any {
+                        return Err(ParseError::unexpected_token());
+                    }
+                    i.expect_comma()?;
+                    Ok::<_, Error>((center, extent))
+                })
+                .unwrap_or(((0.5, 0.5), Extent::FarthestCorner));
+            Ok(Paint::Radial {
+                center,
+                extent,
+                stops: stops(args, names)?,
+            })
+        }),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+fn angle<'i>(input: &mut Parser<'i>) -> Result<f32, Error> {
+    let token = input.next()?.clone();
+    if let Token::Dimension { value, unit, .. } = &token {
+        let degrees = match &*unit.to_ascii_lowercase() {
+            "deg" => Some(*value),
+            "grad" => Some(*value * 0.9),
+            "rad" => Some(value.to_degrees()),
+            "turn" => Some(*value * 360.),
+            _ => None,
+        };
+        if let Some(degrees) = degrees {
+            return Ok(degrees);
+        }
+    }
+    Err(ParseError::unexpected_token())
+}
+
+/// `at <x> <y>`: keywords or percentages (0..1 of the box); one value centres the other.
+fn position<'i>(input: &mut Parser<'i>) -> Result<(f32, f32), Error> {
+    let mut x = None;
+    let mut y = None;
+    let mut loose = Vec::new();
+    for _ in 0..2 {
+        let Ok(token) = input.try_parse(|i| -> Result<Token<'i>, Error> {
+            match i.next()? {
+                Token::Comma => Err(ParseError::unexpected_token()),
+                token => Ok(token.clone()),
+            }
+        }) else {
+            break;
+        };
+        match &token {
+            Token::Ident(word) => match &*word.to_ascii_lowercase() {
+                "left" => x = Some(0.),
+                "right" => x = Some(1.),
+                "top" => y = Some(0.),
+                "bottom" => y = Some(1.),
+                "center" => loose.push(0.5),
+                _ => return Err(ParseError::unexpected_token()),
+            },
+            Token::Percentage { unit_value, .. } => loose.push(*unit_value),
+            _ => loose.push(0.5),
+        }
+    }
+    let mut loose = loose.into_iter();
+    let x = x.or_else(|| loose.next()).unwrap_or(0.5);
+    let y = y.or_else(|| loose.next()).unwrap_or(0.5);
+    Ok((x, y))
+}
+
+/// Gradient stops (a stop with two positions is two), those without a position spread evenly between those with
+/// one, and none before the one before it.
+fn stops<'i>(input: &mut Parser<'i>, names: &Names) -> Result<Vec<(f32, Color)>, Error> {
     let mut out: Vec<(Option<f32>, Color)> = Vec::new();
-    for part in parts {
-        let words = split_top(part.trim(), ' ');
-        let color = color(words.first()?)?;
-        let at = words
-            .get(1)
-            .and_then(|w| w.strip_suffix('%'))
-            .and_then(|p| p.parse::<f32>().ok())
-            .map(|p| p / 100.);
-        out.push((at, color));
+    for stop in input.parse_comma_separated(|stop| {
+        let color = color(stop, names)?;
+        let mut at = Vec::new();
+        while let Ok(token) = stop.try_parse(|i| i.next().cloned()) {
+            match token {
+                Token::Percentage { unit_value, .. } => at.push(Some(unit_value)),
+                // (a length along a line whose length isn't known here: spread)
+                Token::Dimension { .. } | Token::Number { .. } => at.push(None),
+                _ => return Err(ParseError::unexpected_token()),
+            }
+        }
+        Ok::<_, Error>((color, at))
+    })? {
+        let (color, at) = stop;
+        if at.is_empty() {
+            out.push((None, color));
+        }
+        for at in at.into_iter().take(2) {
+            out.push((at, color));
+        }
     }
     if out.len() < 2 {
-        return None;
+        return Err(ParseError::unexpected_token());
     }
     let last = out.len() - 1;
     out[0].0.get_or_insert(0.);
     out[last].0.get_or_insert(1.);
+    let mut floor = 0f32;
+    for stop in &mut out {
+        if let Some(at) = &mut stop.0 {
+            *at = at.max(floor);
+            floor = *at;
+        }
+    }
     let mut i = 0;
     while i < last {
         let from = i;
@@ -454,146 +880,282 @@ fn stops(parts: &[&str]) -> Option<Vec<(f32, Color)>> {
             out[j].0 = Some(a + (b - a) * (k + 1) as f32 / (i - from) as f32);
         }
     }
-    Some(out.into_iter().map(|(at, c)| (at.unwrap(), c)).collect())
+    Ok(out.into_iter().map(|(at, c)| (at.unwrap(), c)).collect())
 }
 
-fn shadow(text: &str) -> Option<Shadow> {
-    let mut inset = false;
-    let mut lengths = Vec::new();
-    let mut color_seen = None;
-    for word in split_top(text.trim(), ' ')
-        .into_iter()
-        .filter(|w| !w.is_empty())
+fn shadows<'i>(input: &mut Parser<'i>, names: &Names) -> Result<Vec<Shadow>, Error> {
+    if input
+        .try_parse(|i| i.expect_ident_matching("none"))
+        .is_ok()
     {
-        if word == "inset" {
-            inset = true;
-        } else if let Some(n) = length(word) {
-            lengths.push(n);
-        } else {
-            color_seen = color(word);
+        return Ok(Vec::new());
+    }
+    input.parse_comma_separated(|one| {
+        let mut inset = false;
+        let mut lengths = Vec::new();
+        let mut color_seen = None;
+        while !one.is_exhausted() {
+            if one.try_parse(|i| i.expect_ident_matching("inset")).is_ok() {
+                inset = true;
+            } else if let Ok(n) = one.try_parse(length) {
+                lengths.push(n);
+            } else if one
+                .try_parse(|i| i.expect_ident_matching("currentcolor"))
+                .is_ok()
+            {
+                color_seen = None;
+            } else {
+                color_seen = Some(color(one, names)?);
+            }
         }
-    }
-    if lengths.len() < 2 {
-        return None;
-    }
-    Some(Shadow {
-        inset,
-        x: lengths[0],
-        y: lengths[1],
-        blur: lengths.get(2).copied().unwrap_or(0.),
-        spread: lengths.get(3).copied().unwrap_or(0.),
-        color: color_seen.unwrap_or(Color([0, 0, 0, 255])),
+        if !(2..=4).contains(&lengths.len()) {
+            return Err(ParseError::unexpected_token());
+        }
+        Ok(Shadow {
+            inset,
+            x: lengths[0],
+            y: lengths[1],
+            blur: lengths.get(2).copied().unwrap_or(0.),
+            spread: lengths.get(3).copied().unwrap_or(0.),
+            color: color_seen,
+        })
     })
 }
 
-fn length(word: &str) -> Option<f32> {
-    let n = word.strip_suffix("px").unwrap_or(word);
-    if n == word && word != "0" {
-        return None;
+// ----- selectors -----
+
+/// GTK's selectors as servo's selectors crate reads them: node names, classes, states as pseudo-classes.
+#[derive(Clone, Debug)]
+pub struct Gtk;
+
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub struct Ident(String);
+
+impl From<&str> for Ident {
+    fn from(text: &str) -> Self {
+        Self(text.to_owned())
     }
-    n.parse().ok()
 }
 
-fn color(text: &str) -> Option<Color> {
-    let parsed = csscolorparser::parse(text.trim()).ok()?;
-    Some(Color(parsed.to_rgba8()))
+impl ToCss for Ident {
+    fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
+        cssparser::serialize_identifier(&self.0, dest)
+    }
 }
 
-/// The arguments of `name(…)` if `text` is that call.
-fn function<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    text.strip_prefix(name)?
-        .trim_start()
-        .strip_prefix('(')?
-        .strip_suffix(')')
+impl precomputed_hash::PrecomputedHash for Ident {
+    fn precomputed_hash(&self) -> u32 {
+        // (FNV-1a: only a filter's hint, never relied on to tell names apart)
+        self.0
+            .bytes()
+            .fold(0x811c9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x01000193))
+    }
 }
 
-fn declarations(body: &str) -> Vec<(String, String)> {
-    split_top(body, ';')
-        .into_iter()
-        .filter_map(|d| {
-            let (property, value) = d.split_once(':')?;
-            Some((
-                property.trim().to_ascii_lowercase(),
-                value.trim().to_owned(),
-            ))
+/// A state (`:hover`, `:selected`, `:checked`, `:backdrop`…), matched against the node's states.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct State(String);
+
+impl ToCss for State {
+    fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
+        dest.write_char(':')?;
+        cssparser::serialize_identifier(&self.0, dest)
+    }
+}
+
+impl selectors::parser::NonTSPseudoClass for State {
+    fn is_active_or_hover(&self) -> bool {
+        matches!(self.0.as_str(), "active" | "hover")
+    }
+
+    fn is_user_action_state(&self) -> bool {
+        matches!(self.0.as_str(), "active" | "hover" | "focus")
+    }
+}
+
+/// GTK has pseudo-elements of its own but none Baude's widgets are styled through.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NoPseudo {}
+
+impl ToCss for NoPseudo {
+    fn to_css<W: fmt::Write>(&self, _: &mut W) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl selectors::parser::PseudoElement for NoPseudo {}
+
+impl selectors::SelectorImpl for Gtk {
+    type ExtraMatchingData<'a> = ();
+    type AttrValue = Ident;
+    type Identifier = Ident;
+    type LocalName = Ident;
+    type NamespaceUrl = Ident;
+    type NamespacePrefix = Ident;
+    type BorrowedNamespaceUrl = Ident;
+    type BorrowedLocalName = Ident;
+    type NonTSPseudoClass = State;
+    type PseudoElement = NoPseudo;
+}
+
+struct GtkSelectors;
+
+impl<'i> selectors::Parser<'i> for GtkSelectors {
+    type Impl = Gtk;
+    type Error = SelectorParseErrorKind;
+
+    fn parse_non_ts_pseudo_class(
+        &self,
+        name: &str,
+    ) -> Result<State, ParseError<Self::Error>> {
+        Ok(State(name.to_ascii_lowercase()))
+    }
+}
+
+/// A node of a path, as the selectors crate walks it; `sibling`: a stand-in for a sibling before (Some(true)) or
+/// after (Some(false)) it, which nothing but `*` matches.
+#[derive(Clone, Copy, Debug)]
+struct At<'p, 'a> {
+    path: &'p [Node<'a>],
+    index: usize,
+    sibling: Option<bool>,
+}
+
+impl At<'_, '_> {
+    fn node(&self) -> Option<&Node<'_>> {
+        self.sibling.is_none().then(|| &self.path[self.index])
+    }
+}
+
+impl selectors::Element for At<'_, '_> {
+    type Impl = Gtk;
+
+    fn opaque(&self) -> OpaqueElement {
+        OpaqueElement::new(&self.path[self.index])
+    }
+
+    fn parent_element(&self) -> Option<Self> {
+        (self.index > 0).then(|| At {
+            index: self.index - 1,
+            sibling: None,
+            ..*self
         })
-        .collect()
-}
+    }
 
-/// `text` split at `sep` outside quotes and brackets.
-fn split_top(text: &str, sep: char) -> Vec<&str> {
-    let mut out = Vec::new();
-    let (mut depth, mut quote, mut start) = (0i32, None, 0);
-    for (i, c) in text.char_indices() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '(' | '[') => depth += 1,
-            (None, ')' | ']') => depth -= 1,
-            (None, c) if c == sep && depth == 0 => {
-                out.push(&text[start..i]);
-                start = i + c.len_utf8();
-            }
-            _ => {}
+    fn parent_node_is_shadow_root(&self) -> bool {
+        false
+    }
+
+    fn containing_shadow_host(&self) -> Option<Self> {
+        None
+    }
+
+    fn is_pseudo_element(&self) -> bool {
+        false
+    }
+
+    fn prev_sibling_element(&self) -> Option<Self> {
+        let node = self.node()?;
+        (!node.first && self.index > 0).then_some(At {
+            sibling: Some(true),
+            ..*self
+        })
+    }
+
+    fn next_sibling_element(&self) -> Option<Self> {
+        let node = self.node()?;
+        (!node.last && self.index > 0).then_some(At {
+            sibling: Some(false),
+            ..*self
+        })
+    }
+
+    fn first_element_child(&self) -> Option<Self> {
+        (self.sibling.is_none() && self.index + 1 < self.path.len()).then(|| At {
+            index: self.index + 1,
+            ..*self
+        })
+    }
+
+    fn is_html_element_in_html_document(&self) -> bool {
+        false
+    }
+
+    fn has_local_name(&self, name: &Ident) -> bool {
+        self.node().is_some_and(|node| node.name == name.0)
+    }
+
+    fn has_namespace(&self, _: &Ident) -> bool {
+        true
+    }
+
+    fn is_same_type(&self, other: &Self) -> bool {
+        match (self.node(), other.node()) {
+            (Some(a), Some(b)) => a.name == b.name,
+            _ => false,
         }
     }
-    out.push(&text[start..]);
-    out.into_iter()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect()
-}
 
-/// The first of `stops` outside quotes and brackets.
-fn top_level(text: &str, stops: &[char]) -> Option<usize> {
-    let (mut depth, mut quote) = (0i32, None);
-    for (i, c) in text.char_indices() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '(' | '[') => depth += 1,
-            (None, ')' | ']') => depth -= 1,
-            (None, c) if depth == 0 && stops.contains(&c) => return Some(i),
-            _ => {}
-        }
+    fn attr_matches(
+        &self,
+        _: &NamespaceConstraint<&Ident>,
+        _: &Ident,
+        _: &AttrSelectorOperation<&Ident>,
+    ) -> bool {
+        false
     }
-    None
-}
 
-/// Where the `}` closing the `{` at `open` is.
-fn matching_brace(text: &str, open: usize) -> Option<usize> {
-    let (mut depth, mut quote) = (0i32, None);
-    for (i, c) in text[open..].char_indices() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '{') => depth += 1,
-            (None, '}') => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(open + i);
-                }
-            }
-            _ => {}
-        }
+    fn match_non_ts_pseudo_class(&self, state: &State, _: &mut MatchingContext<Gtk>) -> bool {
+        self.node()
+            .is_some_and(|node| node.states.contains(&state.0.as_str()))
     }
-    None
-}
 
-fn strip_comments(css: &str) -> String {
-    let mut out = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        rest = rest[start + 2..]
-            .find("*/")
-            .map_or("", |end| &rest[start + 2 + end + 2..]);
+    fn match_pseudo_element(&self, pseudo: &NoPseudo, _: &mut MatchingContext<Gtk>) -> bool {
+        match *pseudo {}
     }
-    out.push_str(rest);
-    out
+
+    fn apply_selector_flags(&self, _: ElementSelectorFlags) {}
+
+    fn is_link(&self) -> bool {
+        false
+    }
+
+    fn is_html_slot_element(&self) -> bool {
+        false
+    }
+
+    fn has_id(&self, _: &Ident, _: CaseSensitivity) -> bool {
+        false
+    }
+
+    fn has_class(&self, name: &Ident, _: CaseSensitivity) -> bool {
+        self.node()
+            .is_some_and(|node| node.classes.contains(&name.0.as_str()))
+    }
+
+    fn has_custom_state(&self, _: &Ident) -> bool {
+        false
+    }
+
+    fn imported_part(&self, _: &Ident) -> Option<Ident> {
+        None
+    }
+
+    fn is_part(&self, _: &Ident) -> bool {
+        false
+    }
+
+    fn is_empty(&self) -> bool {
+        self.first_element_child().is_none()
+    }
+
+    fn is_root(&self) -> bool {
+        self.index == 0 && self.sibling.is_none()
+    }
+
+    fn add_element_unique_hashes(&self, _: &mut BloomFilter) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -602,17 +1164,23 @@ mod tests {
 
     const CSS: &str = r#"
         /* a comment { with braces } */
-        @define-color accent_bg_color #1a7fe0;
+        @define-color face #c0c0c0;
+        @define-color hi shade(@face, 1.5);
+        @define-color glass alpha(#ffffff, 0.5);
         window:not(.scene-on) .baude-frame { background-image: url("data:image/png;base64,AA;BB"); }
         .sidebar-top { padding: 6px; background-image: linear-gradient(180deg, rgba(255,255,255,0.90) 0%,
             rgba(255,255,255,0.74) 45%, #e8f7ff 100%); border: 1px solid rgba(255,255,255,0.95);
-            border-radius: 20px; box-shadow: inset 0 1px rgba(255,255,255,1), 0 4px 16px rgba(6,61,112,0.16); }
+            border-radius: 20px; box-shadow: inset 0 1px rgba(255,255,255,1),
+            0	4px 16px rgba(6,61,112,0.16); }
         button:not(.flat):not(.circular) { background-image: linear-gradient(#ffffff, #d9eff9); color: #0b2a57; }
+        button:not(.flat):not(.circular):hover { background-color: @face; }
         button.suggested-action:not(.flat) { color: #ffffff; }
         headerbar { color: #0b2a57; }
         window.scene-on .baude-frame headerbar { background: none; color: white; }
-        .baude-sidebar list.navigation-sidebar > row.chat-row:selected { border-color: rgba(255,255,255,0.95); }
+        .baude-sidebar list.navigation-sidebar > row.chat-row:selected { border-color: @glass; }
         button.circular:not(.flat) { background-image: radial-gradient(circle at 50% 75%, #c4ecff 0%, #2f8fe0 100%); }
+        button.raised { background-color: @face; background-image: none; border: 1px solid @nowhere; color: @hi; }
+        box.linked > button:not(:first-child) { border-radius: 0 4px 4px 0; }
     "#;
 
     const WINDOW: Node = Node::new("window", &["background", "scene-on"]);
@@ -627,10 +1195,10 @@ mod tests {
             Node::new("box", &["baude-sidebar"]),
             Node::new("box", &["sidebar-top"]),
         ]);
-        assert_eq!(top.radius, Some(20.));
+        assert_eq!(top.radius, Some([20.; 4]));
         assert_eq!(top.border_width, Some(1.));
-        assert_eq!(top.border_color, Some(Color([255, 255, 255, 242])));
-        let Some(Some(Paint::Linear { angle, stops })) = &top.background else {
+        assert_eq!(top.border_color, Some([Color([255, 255, 255, 242]); 4]));
+        let Some([Paint::Linear { angle, stops }]) = top.background_image.as_deref() else {
             panic!("{top:?}")
         };
         assert_eq!((*angle, stops.len(), stops[1].0), (180., 3, 0.45));
@@ -643,27 +1211,36 @@ mod tests {
 
         // (a header over the scene: the more specific rule wins whatever its order)
         let header = sheet.style(&[WINDOW, FRAME, Node::new("headerbar", &[])]);
-        assert_eq!(header.background, Some(None));
+        assert_eq!(header.background_image, Some(Vec::new()));
         assert_eq!(header.color, Some(Color([255, 255, 255, 255])));
 
-        let button = |classes: &'static [&'static str]| {
-            sheet.style(&[
-                WINDOW,
-                FRAME,
-                Node::new("headerbar", &[]),
-                Node::new("button", classes),
-            ])
+        let button = |node: Node<'static>| {
+            sheet.style(&[WINDOW, FRAME, Node::new("headerbar", &[]), node])
         };
-        assert_eq!(button(&[]).color, Some(Color([0x0b, 0x2a, 0x57, 255])));
-        assert!(button(&["flat"]).background.is_none());
+        let plain = button(Node::new("button", &[]));
+        assert_eq!(plain.color, Some(Color([0x0b, 0x2a, 0x57, 255])));
+        assert!(plain.background_color.is_none());
+        // (a colour on hover goes under the gradient, which stays)
+        let hover = button(Node::new("button", &[]).with_states(&["hover"]));
+        assert_eq!(hover.background_color, Some(Color([0xc0, 0xc0, 0xc0, 255])));
+        assert_eq!(hover.background_image, plain.background_image);
+        assert!(!button(Node::new("button", &["flat"])).has_background());
         assert_eq!(
-            button(&["suggested-action"]).color,
+            button(Node::new("button", &["suggested-action"])).color,
             Some(Color([255, 255, 255, 255]))
         );
-        let Some(Some(Paint::Radial { center, .. })) = button(&["circular"]).background else {
+        let circular = button(Node::new("button", &["circular"])).background_image;
+        let Some([Paint::Radial { center, .. }]) = circular.as_deref() else {
             panic!()
         };
-        assert_eq!(center, (0.5, 0.75));
+        assert_eq!(*center, (0.5, 0.75));
+
+        // (named colours resolve; a declaration naming an unknown one is dropped alone)
+        let raised = button(Node::new("button", &["raised", "flat"]));
+        assert_eq!(raised.background_color, Some(Color([0xc0, 0xc0, 0xc0, 255])));
+        assert_eq!(raised.background_image, Some(Vec::new()));
+        assert_eq!(raised.color, Some(Color([255, 255, 255, 255])));
+        assert!(raised.border_width.is_none());
 
         let row = [
             WINDOW,
@@ -674,19 +1251,45 @@ mod tests {
         assert!(sheet.style(&row).border_color.is_none());
         let mut selected = row;
         selected[3] = selected[3].with_states(&["selected"]);
-        assert!(sheet.style(&selected).border_color.is_some());
+        assert_eq!(sheet.style(&selected).border_color, Some([Color([255, 255, 255, 128]); 4]));
         // (`>`: the row's parent, not any ancestor)
         let mut nested = selected.to_vec();
         nested.insert(3, Node::new("box", &[]));
         assert!(sheet.style(&nested).border_color.is_none());
+
+        let linked = |first| {
+            sheet
+                .style(&[WINDOW, Node::new("box", &["linked"]), Node::new("button", &["flat"]).at(first, true)])
+                .radius
+        };
+        assert_eq!(linked(true), None);
+        assert_eq!(linked(false), Some([0., 4., 4., 0.]));
     }
 
     #[test]
-    fn stops_without_positions_are_spread() {
-        let Some(Paint::Linear { stops, .. }) = paint("linear-gradient(to top, red, lime, blue)")
+    fn gradients_read_as_css_draws_them() {
+        let names = Names::new();
+        let parse = |css: &str| {
+            gradient(&mut Parser::new(css), &names).expect(css)
+        };
+        let Paint::Linear { stops, angle } = parse("linear-gradient(to top, red, lime, blue)") else {
+            panic!()
+        };
+        assert_eq!(angle, 0.);
+        assert_eq!(stops.iter().map(|s| s.0).collect::<Vec<_>>(), [0., 0.5, 1.]);
+        let Paint::Linear { angle, .. } = parse("linear-gradient(to bottom left, red, blue)") else {
+            panic!()
+        };
+        assert_eq!(angle, 225.);
+        let Paint::Linear { angle, .. } = parse("linear-gradient(0.25turn, red, blue)") else {
+            panic!()
+        };
+        assert_eq!(angle, 90.);
+        let Paint::Radial { center, extent, .. } =
+            parse("radial-gradient(ellipse closest-side at top, red, blue)")
         else {
             panic!()
         };
-        assert_eq!(stops.iter().map(|s| s.0).collect::<Vec<_>>(), [0., 0.5, 1.]);
+        assert_eq!((center, extent), ((0.5, 0.), Extent::ClosestSide));
     }
 }

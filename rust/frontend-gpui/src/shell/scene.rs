@@ -32,8 +32,10 @@ enum Ask {
     View(View),
     /// The pointer at (x, y), over the scene where nothing of the window's own is; None: it's left.
     Hover(Option<(f32, f32)>),
-    /// A click there.
-    Click(f32, f32),
+    /// The button pressed there, the pointer moved with it down, and let go (cancelled: it went off the scene).
+    Press(f32, f32),
+    Drag(f32, f32),
+    Release { cancel: bool },
 }
 
 /// What comes back from it.
@@ -78,9 +80,19 @@ impl Backdrop {
         let _ = self.asks.send(Ask::Hover(at));
     }
 
-    /// A click on the scene where nothing of the window's own is.
-    pub fn click(&self, x: f32, y: f32) {
-        let _ = self.asks.send(Ask::Click(x, y));
+    /// The button pressed on the scene where nothing of the window's own is: a present there held on its string.
+    pub fn press(&self, x: f32, y: f32) {
+        let _ = self.asks.send(Ask::Press(x, y));
+    }
+
+    /// The pointer moved with the button down (from a press on the scene).
+    pub fn drag(&self, x: f32, y: f32) {
+        let _ = self.asks.send(Ask::Drag(x, y));
+    }
+
+    /// The button let go: a press that didn't move taps the present it was on, which opens its chat.
+    pub fn release(&self, cancel: bool) {
+        let _ = self.asks.send(Ask::Release { cancel });
     }
 }
 
@@ -116,7 +128,7 @@ fn run(path: PathBuf, asked: Receiver<Ask>, events: async_mpsc::UnboundedSender<
         // (what's asked, against the frame last drawn; a still scene drawn, and settled, waits for a change)
         let mut changed = false;
         loop {
-            let waiting = !changed && scene.still() && scene.drawn() >= 3;
+            let waiting = !changed && scene.still() && scene.drawn() >= 3 && !scene.held();
             let ask = if waiting {
                 match asked.recv() {
                     Ok(ask) => ask,
@@ -146,9 +158,14 @@ fn run(path: PathBuf, asked: Receiver<Ask>, events: async_mpsc::UnboundedSender<
                         }
                     }
                 }
-                Ask::Click(x, y) => {
-                    if let Some(key) = scene.present_at(x, y) {
-                        changed |= scene.tap(&key);
+                Ask::Press(x, y) => changed |= scene.press(x, y),
+                Ask::Drag(x, y) => {
+                    scene.drag(x, y);
+                    changed |= scene.held();
+                }
+                Ask::Release { cancel } => {
+                    if let Some(key) = scene.release(cancel) {
+                        changed = true;
                         if events.unbounded_send(Event::Open(key)).is_err() {
                             return;
                         }

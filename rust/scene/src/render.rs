@@ -16,7 +16,7 @@ use crate::{
     context::Headless,
     gl::{Gl, Program, Sized, texture},
     glb::{self, Glb, Image, Material, Primitive},
-    physics::{Body, Hover, Physics},
+    physics::{Body, Hover, Physics, Pull},
     shaders::{self, MAX_LIGHTS},
     spec::{Look, colour, f32_or, floats, obj, str_of, vec3, vec3_or},
     tag,
@@ -135,6 +135,17 @@ struct Camera {
     sun: Vec3,
 }
 
+/// A present held: its slot, where the press was, whether it's moved 6px since, and the plane its string's end
+/// is dragged in (a point and its normal).
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    slot: usize,
+    down_at: (f32, f32),
+    moved: bool,
+    point: Vec3,
+    normal: Vec3,
+}
+
 /// A theme package's scene in a headless GL context of its own. Not `Send`: keep it on the thread that made it.
 pub struct SceneRenderer {
     scene: Value,
@@ -173,6 +184,10 @@ pub struct SceneRenderer {
     size: (f32, f32),
     last_time: Option<f64>,
     frame_no: u64,
+    /// Frames drawn (the shadows' cadence).
+    frames: u64,
+    /// The present pressed and held on its string.
+    held: Option<Held>,
     /// A still frame (themescene's: animations off, or frames too slow to move): its animations at stillTime, its
     /// presents settled at once.
     still: bool,
@@ -296,6 +311,8 @@ impl SceneRenderer {
             size: (1.0, 1.0),
             last_time: None,
             frame_no: 0,
+            frames: 0,
+            held: None,
             still: false,
             drawn: 0,
             point_pos: vec![0.0; MAX_LIGHTS * 4],
@@ -375,7 +392,11 @@ impl SceneRenderer {
     /// The key of the present under (x, y) (the area's px, as last drawn), the nearest along the ray from the eye:
     /// each body's box a little larger, as scenerender.press picks. None where there's none, or no physics.
     pub fn present_at(&self, x: f32, y: f32) -> Option<String> {
-        let ph = self.physics.as_ref()?;
+        self.hit(x, y).map(|(slot, _)| self.slots[slot].key.clone())
+    }
+
+    /// The ray through the area's point (x, y px): its origin and direction.
+    fn ray(&self, x: f32, y: f32) -> Option<(Vec3, Vec3)> {
         let (w, h) = self.size;
         if w <= 0.0 || h <= 0.0 {
             return None;
@@ -384,9 +405,15 @@ impl SceneRenderer {
         let (nx, ny) = (x / w * 2.0 - 1.0, 1.0 - y / h * 2.0);
         let near = inv.project_point3(Vec3::new(nx, ny, -1.0));
         let far = inv.project_point3(Vec3::new(nx, ny, 1.0));
-        let (o, d) = (near, (far - near).normalize_or_zero());
-        let mut best: Option<(f32, &str)> = None;
-        for s in &self.slots {
+        Some((near, (far - near).normalize_or_zero()))
+    }
+
+    /// The nearest present under (x, y): its slot, and where on it (in its own frame) the ray first meets it.
+    fn hit(&self, x: f32, y: f32) -> Option<(usize, Vec3)> {
+        let ph = self.physics.as_ref()?;
+        let (o, d) = self.ray(x, y)?;
+        let mut best: Option<(f32, usize, Vec3)> = None;
+        for (i, s) in self.slots.iter().enumerate() {
             let Some(b) = s.body.and_then(|b| ph.bodies.get(b)) else {
                 continue;
             };
@@ -404,11 +431,87 @@ impl SceneRenderer {
                 t0 = t0.max(a.min(c));
                 t1 = t1.min(a.max(c));
             }
-            if hit && t0 <= t1 && t1 > 0.0 && best.is_none_or(|(t, _)| t0 < t) {
-                best = Some((t0, &s.key));
+            if hit && t0 <= t1 && t1 > 0.0 && best.is_none_or(|(t, _, _)| t0 < t) {
+                best = Some((t0, i, lo + ld * t0));
             }
         }
-        best.map(|(_, key)| key.to_owned())
+        best.map(|(_, slot, local)| (slot, local))
+    }
+
+    /// A press at (x, y): the present under it held on a string from where it was pressed, pulled about in the
+    /// upright plane facing the camera through that point (scenerender.press). Whether one's held.
+    pub fn press(&mut self, x: f32, y: f32) -> bool {
+        let hit = self.hit(x, y);
+        self.held = None;
+        let Some((slot, local)) = hit else {
+            return false;
+        };
+        let Some(body) = self.slots[slot].body else {
+            return false;
+        };
+        let Some(ph) = self.physics.as_mut() else {
+            return false;
+        };
+        let Some(b) = ph.bodies.get_mut(body) else {
+            return false;
+        };
+        let point = b.world(local);
+        let mut normal = self.cam.pos - point;
+        normal.y = 0.0;
+        b.wake();
+        ph.pull = Some(Pull {
+            body,
+            local,
+            target: point,
+        });
+        self.held = Some(Held {
+            slot,
+            down_at: (x, y),
+            moved: false,
+            point,
+            normal: normal.normalize_or_zero(),
+        });
+        self.drawn = 0;
+        true
+    }
+
+    /// The pointer moved to (x, y) while a present's held: past 6px from the press, its string's end follows it in
+    /// that plane, kept above the ground.
+    pub fn drag(&mut self, x: f32, y: f32) {
+        let Some(mut held) = self.held else { return };
+        if !held.moved && (x - held.down_at.0).hypot(y - held.down_at.1) < 6.0 {
+            return;
+        }
+        held.moved = true;
+        self.held = Some(held);
+        let Some((o, d)) = self.ray(x, y) else { return };
+        let denom = d.dot(held.normal);
+        if denom.abs() < 1e-5 {
+            return;
+        }
+        let t = (held.point - o).dot(held.normal) / denom;
+        let Some(ph) = self.physics.as_mut() else { return };
+        let ground = ph.ground;
+        if let Some(pull) = ph.pull.as_mut() {
+            let at = o + d * t;
+            pull.target = Vec3::new(at.x, at.y.max(ground + 0.04), at.z);
+        }
+        self.drawn = 0;
+    }
+
+    /// The press let go (or cancelled): the string dropped; a press that never moved taps the present (it jumps)
+    /// and gives its key.
+    pub fn release(&mut self, cancel: bool) -> Option<String> {
+        let held = self.held.take()?;
+        if let Some(ph) = self.physics.as_mut() {
+            ph.pull = None;
+        }
+        if cancel || held.moved {
+            return None;
+        }
+        let key = self.slots.get(held.slot)?.key.clone();
+        self.tap(&key);
+        Some(key)
     }
 
     /// Still frames (animations off, or frames too slow to move) or moving ones.
@@ -424,10 +527,13 @@ impl SceneRenderer {
     }
 
     /// Whether a still frame wouldn't do: a present falling or tumbling (one floating at home bobs forever).
+    /// Whether a present's held on its string (frames go on while it is, still or not).
+    pub fn held(&self) -> bool {
+        self.held.is_some()
+    }
+
     pub fn busy(&self) -> bool {
-        self.physics
-            .as_ref()
-            .is_some_and(|ph| ph.bodies.iter().any(|b| !b.asleep && b.home.is_none()))
+        self.physics.as_ref().is_some_and(Physics::moving)
     }
 
     /// Frames drawn since something changed (a still scene wants three: its presents settled over them).
@@ -446,7 +552,8 @@ impl SceneRenderer {
                 b.v.y += 0.9;
             } else {
                 b.v.y += 1.7;
-                b.w.y += 1.0;
+                // (a little turn, its way the key's: its tag still to the front)
+                b.w.y += if key_hash(key) % 2 == 1 { 1.0 } else { -1.0 };
             }
         })
     }
@@ -523,10 +630,9 @@ impl SceneRenderer {
                     ph.step(1.0 / 60.0);
                 }
                 self.settle = 0;
-            } else if !self.still {
-                if dt > 0.0 {
-                    ph.step(dt);
-                }
+            } else if !self.still || ph.pull.is_some() {
+                // (a still scene's presents move only while one's held: scenerender.frame)
+                ph.step(if dt > 0.0 { dt } else { 1.0 / 60.0 });
             } else if self.drawn < 3 {
                 for _ in 0..90 {
                     ph.step(1.0 / 60.0);
@@ -538,9 +644,10 @@ impl SceneRenderer {
         self.slots_frame();
         let lights = self.lights_now(t);
         // (the shadows again every fourth frame while nothing's moving: scenerender's)
-        if self.still || self.drawn % 4 == 0 || busy {
+        if self.still || self.frames % 4 == 0 || busy {
             self.shadow_pass(t, lights)?;
         }
+        self.frames += 1;
         self.drawn += 1;
         self.main_pass(t, lights)?;
         self.post();

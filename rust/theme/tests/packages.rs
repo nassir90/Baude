@@ -168,14 +168,14 @@ fn published_packages_dress_their_surfaces() {
             assert!(look.orbs.is_some() && look.backdrop.is_some());
             // (its own theme.css, as the GPUI frontend reads it: the sidebar's top on white glass)
             use baude_theme::stylesheet::{Node, Paint, Stylesheet};
-            let sheet = Stylesheet::parse(theme.gtk_css.as_deref().unwrap());
+            let sheet = Stylesheet::of_theme(&theme, baude_theme::Mode::Light);
             let top = sheet.style(&[
                 Node::new("window", &["background", "scene-on"]),
                 Node::new("box", &["baude-sidebar"]),
                 Node::new("box", &["sidebar-top"]),
             ]);
-            assert_eq!(top.radius, Some(20.));
-            assert!(matches!(top.background, Some(Some(Paint::Linear { .. }))));
+            assert_eq!(top.radius, Some([20.; 4]));
+            assert!(matches!(top.background_image.as_deref(), Some([Paint::Linear { .. }, ..])));
         }
     }
 }

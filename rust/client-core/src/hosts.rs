@@ -4,10 +4,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::{Deref, DerefMut},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use baude_wire::types::{Member, OutLink, Session, Where, WhereVia};
+use baude_wire::types::{Member, OutLink, ServerHost, Session, Where, WhereVia};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -34,6 +34,8 @@ pub enum FoundBy {
     Hand,
     /// A member of the mesh this machine's host process is in, reached through it.
     Mesh,
+    /// Listed by a Baude server the host dials out to, reached through it.
+    Server,
 }
 
 /// One host, its connection and what it last said.
@@ -55,8 +57,8 @@ pub struct Remote {
     /// What this machine's host process says of it, when it is a member of the mesh.
     pub mesh: Option<Member>,
     pub client: Option<Client>,
-    pub tried: Option<Instant>,
-    pub toggled: Option<Instant>,
+    pub tried: Option<crate::rt::Instant>,
+    pub toggled: Option<crate::rt::Instant>,
     /// Other keys it was known by.
     pub was: BTreeSet<String>,
     pub state: HostState,
@@ -214,11 +216,12 @@ pub fn valid_where(address: &Where) -> bool {
         WhereVia::Unix => address.path.is_some(),
         WhereVia::Ssh => address.dest.as_deref().is_some_and(valid_destination),
         WhereVia::Mesh => address.host.as_deref().is_some_and(valid_id),
+        WhereVia::Server => address.host.as_deref().is_some_and(valid_id) && address.url.is_some(),
     }
 }
 
 fn parse_where(value: &Value) -> Option<Where> {
-    let known = ["via", "dest", "host", "path", "strict"];
+    let known = ["via", "dest", "host", "path", "strict", "url"];
     let place: Map<_, _> = value
         .as_object()?
         .iter()
@@ -323,6 +326,7 @@ impl HostBook {
         }
         for destination in destinations.iter().map(|dest| dest.trim()) {
             let address = Where {
+                url: None,
                 via: WhereVia::Ssh,
                 dest: Some(destination.to_owned()),
                 host: None,
@@ -359,12 +363,11 @@ impl HostBook {
 
     /// This machine's host process, once its socket is there. True if it was just found.
     pub fn here_if_socket(&mut self) -> bool {
-        if !crate::connection::socket_path().is_ok_and(|path| path.exists())
-            || self.remotes.values().any(Remote::mine)
-        {
+        if !crate::reach::here_socket_exists() || self.remotes.values().any(Remote::mine) {
             return false;
         }
         let address = Where {
+            url: None,
             via: WhereVia::Local,
             dest: None,
             host: None,
@@ -402,6 +405,7 @@ impl HostBook {
                     WhereVia::Unix => format!("unix:{}", address.path.clone().unwrap_or_default()),
                     WhereVia::Mesh => address.host.clone().unwrap_or_default(),
                     WhereVia::Local => "local".into(),
+                    WhereVia::Server => address.host.clone().unwrap_or_default(),
                 };
                 if by_hand {
                     self.unremove(&key);
@@ -418,6 +422,62 @@ impl HostBook {
             remote.by_hand |= by_hand;
         }
         key
+    }
+
+    /// The hosts a Baude server at `url` lists: each not known yet is added, to be reached through the server,
+    /// and each it listed before and no longer does is let go of. A host already reached another way keeps that
+    /// way. True if anything changed.
+    pub fn listed(&mut self, url: &str, hosts: &[ServerHost]) -> bool {
+        let through = |remote: &Remote| {
+            remote.found_by == FoundBy::Server && remote.address.url.as_deref() == Some(url)
+        };
+        let gone: Vec<_> = self
+            .remotes
+            .values()
+            .filter(|remote| {
+                through(remote)
+                    && !hosts
+                        .iter()
+                        .any(|host| remote.address.host.as_deref() == Some(&host.id))
+            })
+            .map(|remote| remote.key.clone())
+            .collect();
+        let mut changed = !gone.is_empty();
+        for key in gone {
+            self.drop_remote(&key);
+        }
+        for host in hosts.iter().filter(|host| valid_id(&host.id)) {
+            let known = self
+                .remotes
+                .values_mut()
+                .find(|remote| remote.key == host.id || remote.id() == Some(host.id.as_str()));
+            if let Some(remote) = known {
+                if through(remote) && remote.alias.as_deref() != Some(&host.name) {
+                    remote.alias = Some(host.name.clone());
+                    changed = true;
+                }
+                continue;
+            }
+            let address = Where {
+                url: Some(url.to_owned()),
+                via: WhereVia::Server,
+                dest: None,
+                host: Some(host.id.clone()),
+                path: None,
+                strict: None,
+            };
+            let slot = self.slot();
+            let mut remote = Remote::new(slot, host.id.clone(), address, FoundBy::Server);
+            remote.alias = Some(host.name.clone());
+            remote.seen = host
+                .seen
+                .as_ref()
+                .and_then(|seen| seen.as_f64())
+                .unwrap_or(0.0);
+            self.remotes.insert(host.id.clone(), remote);
+            changed = true;
+        }
+        changed
     }
 
     pub fn rename(&mut self, key: &str, alias: &str) {
@@ -464,7 +524,7 @@ impl HostBook {
     pub fn deactivate(&mut self, key: &str, off: bool) {
         if let Some(remote) = self.remotes.get_mut(key) {
             remote.deactivated = off;
-            remote.toggled = Some(Instant::now());
+            remote.toggled = Some(crate::rt::Instant::now());
             remote.untold = true;
             remote.state.link = if off {
                 remote.client = None;
@@ -540,7 +600,10 @@ impl HostBook {
         let Some(mesh) = info.mesh.clone() else {
             return out;
         };
-        let (here_id, pid) = (info.id.clone(), info.pid);
+        let (here_id, pid) = (
+            info.id.clone(),
+            info.pid.as_ref().and_then(baude_wire::Integer::as_i64),
+        );
         if pid != self.linked_pid {
             self.linked_pid = pid;
             out.link = self
@@ -608,6 +671,7 @@ impl HostBook {
             }
             if !self.remotes.contains_key(&member.id) && !known.contains(&member.id) {
                 let address = Where {
+                    url: None,
                     via: WhereVia::Mesh,
                     dest: None,
                     host: Some(member.id.clone()),

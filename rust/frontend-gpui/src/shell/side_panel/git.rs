@@ -202,13 +202,10 @@ pub fn render(
         Vec::new()
     };
     if let Some(chat) = &chat {
-        asks.extend(
-            shell
-                .side
-                .git
-                .view
-                .went_on(hash((chat.state.map(|s| s as u8), chat.prompts))),
-        );
+        asks.extend(shell.side.git.view.went_on(hash((
+            chat.state.map(|s| s as u8),
+            chat.prompts.as_ref().and_then(|n| n.as_i64()),
+        ))));
     }
     if !asks.is_empty() {
         send(shell, asks, cx);

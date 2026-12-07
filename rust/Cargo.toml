@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "baude-daemon",
+    "baude-server",
     "baude-wire",
     "baude-tokens",
     "client-core",
@@ -14,6 +15,8 @@ members = [
     "scene",
     "telemetry",
     "theme",
+    "web",
+    "web/fuzz",
 ]
 resolver = "3"
 
@@ -50,12 +53,26 @@ portable-pty = "0.9"
 rmcp = { version = "3.12", features = ["client", "transport-io"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["arbitrary_precision"] }
-tokio = { version = "1", features = ["io-util", "net", "rt"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+tokio = { version = "1", features = ["io-util", "io-std", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 thiserror = "2"
 tracing = "0.1"
 tracing-opentelemetry = "0.34"
 
+# Baude for the Web's WebAssembly: small over fast, one unit, no unwinding.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
 [patch.crates-io]
 # gpui 0.2.2 reaches xattr 0.2.3 (through zed-async-tar), which names libc::ENOATTR on Linux, gone from libc.
 xattr = { path = "vendor/xattr-0.2.3" }
+
+# The GPUI frontend makes static weights of the desktop's variable font as it starts (frontend-gpui/src/fonts.rs):
+# ~8 ms a weight optimised, ten times that not.
+[profile.dev.package.allsorts]
+opt-level = 3

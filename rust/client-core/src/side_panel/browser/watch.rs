@@ -17,7 +17,7 @@ use tokio::{
 };
 
 use crate::{
-    connection::{AbortOnDrop, Client, Connection, Endpoint, Identity},
+    connection::{Client, Connection, Endpoint, Identity},
     copy::say,
 };
 
@@ -293,5 +293,14 @@ pub async fn call_emission(client: &Client, whose: &Whose, call: Value) -> Resul
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| say("agent_proxy.no_answer", &[])))
+    }
+}
+
+/// A task on the runtime, stopped when this is dropped (the watch's and the ask queue's).
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }

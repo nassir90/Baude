@@ -1,7 +1,8 @@
 //! Shared desktop state. Apply connection updates in the order they arrive.
 
+use std::collections::{BTreeMap, BTreeSet};
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
-    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -14,11 +15,13 @@ use baude_wire::types::{
     InboxReply, Info, QueueChanged, Session, Sessions, Stopping, TaskRunReply, TasksReply,
     TranscriptReply, TurnEnded,
 };
-use etcetera::BaseStrategy;
+#[cfg(not(target_arch = "wasm32"))]
 use notify::{RecommendedWatcher, RecursiveMode};
+#[cfg(not(target_arch = "wasm32"))]
 use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::watch;
 
 use crate::{
@@ -286,14 +289,20 @@ impl TryFrom<&TranscriptReply> for TranscriptChunk {
         let invalid = || Error::Protocol("invalid transcript byte range".into());
         let offset = frame
             .offset
+            .as_ref()
+            .and_then(baude_wire::Integer::as_i64)
             .and_then(|v| v.try_into().ok())
             .ok_or_else(invalid)?;
         let next = frame
             .next
+            .as_ref()
+            .and_then(baude_wire::Integer::as_i64)
             .and_then(|v| v.try_into().ok())
             .ok_or_else(invalid)?;
         let size = frame
             .size
+            .as_ref()
+            .and_then(baude_wire::Integer::as_i64)
             .and_then(|v| v.try_into().ok())
             .ok_or_else(invalid)?;
         let bytes = STANDARD
@@ -326,16 +335,20 @@ impl Settings {
     }
 
     /// Where the Python desktop keeps settings.json, which Baude and Record share.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn default_path() -> io::Result<PathBuf> {
+        use etcetera::BaseStrategy;
         let strategy = etcetera::choose_base_strategy().map_err(io::Error::other)?;
         Ok(strategy.config_dir().join("baude/settings.json"))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Reads the default settings file. An absent file means default settings.
     pub fn load_default() -> io::Result<Self> {
         Self::load(&Self::default_path()?)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Reads a settings file. An absent file means default settings.
     pub fn load(path: &Path) -> io::Result<Self> {
         let mut settings: Self = match fs::read(path) {
@@ -362,6 +375,7 @@ impl Settings {
         Ok(settings)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Writes the settings whole beside the file and moves them into place, so another app reading them as
     /// they are written never sees half of them.
     /// A settings file made new (the first save, Baude's or Record's) has full-width text on (widgets.save_settings).
@@ -376,6 +390,7 @@ impl Settings {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The settings file, kept in step both ways: changes made here are saved over what is on disk, and changes
 /// another app makes to the file are taken up.
 pub struct SettingsFile {
@@ -384,6 +399,7 @@ pub struct SettingsFile {
     _watcher: Debouncer<RecommendedWatcher>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SettingsFile {
     /// Waits this long after a write's last event before reading the file.
     const SETTLE: Duration = Duration::from_millis(100);
@@ -468,6 +484,13 @@ pub struct ViewState {
     pub sidebar_groups: BTreeSet<String>,
     pub sidebar_hosts: BTreeSet<String>,
     pub inbox_hosts: BTreeSet<String>,
+    /// The Inbox's search, and the Bots its filter picked (none: every one).
+    pub inbox_query: String,
+    pub inbox_bots: BTreeSet<String>,
+    /// The Inbox's sections folded: "warnings", "pending", "running".
+    pub inbox_folded: BTreeSet<String>,
+    /// The Inbox shows its pictures (Asks · Pictures), kept for next time.
+    pub inbox_pictures: bool,
     pub folded_groups: BTreeSet<String>,
     pub sidebar_query: String,
     pub side_panel_open: bool,
@@ -496,6 +519,8 @@ impl ViewState {
             });
         }
         self.selected_chat = Some(chat);
+        // (a chat picked shows the chat again; the Inbox's tabs are kept for next time)
+        self.inbox_open = false;
     }
 
     pub fn open_ask(&mut self, ask: HostItem) {

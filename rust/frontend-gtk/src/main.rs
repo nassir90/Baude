@@ -5,13 +5,19 @@ mod app;
 #[cfg(feature = "gtk")]
 mod chat;
 #[cfg(feature = "gtk")]
+mod dialogs;
+#[cfg(feature = "gtk")]
 mod docs_pane;
 #[cfg(feature = "gtk")]
 mod host_ask;
 #[cfg(feature = "gtk")]
+mod main_menu;
+#[cfg(feature = "gtk")]
 mod page_editor;
 #[cfg(feature = "gtk")]
 mod review_bar;
+#[cfg(feature = "gtk")]
+mod settings;
 #[cfg(feature = "gtk")]
 mod side_panel;
 #[cfg(feature = "gtk")]
@@ -29,7 +35,26 @@ fn main() -> std::process::ExitCode {
         client_core::side_panel::signal::reader::mcp_relay(std::path::Path::new(&args[2]));
         return std::process::ExitCode::SUCCESS;
     }
+    use_packaged_gtk_data();
     app::run()
+}
+
+/// A macOS package carries GTK's data (GSettings schemas, icon themes) in Contents/Resources/share, which GTK doesn't
+/// look in by itself (rust/packaging/macos-gtk-runtime.sh). On Windows GTK finds the package's ..\share already.
+#[cfg(feature = "gtk")]
+fn use_packaged_gtk_data() {
+    let Some(share) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("../Resources/share")))
+        .filter(|share| share.join("glib-2.0/schemas/gschemas.compiled").is_file())
+    else {
+        return;
+    };
+    // SAFETY: the first thing main does, before any other thread starts.
+    unsafe {
+        std::env::set_var("GSETTINGS_SCHEMA_DIR", share.join("glib-2.0/schemas"));
+        std::env::set_var("XDG_DATA_DIRS", share);
+    }
 }
 
 #[cfg(not(feature = "gtk"))]
@@ -61,6 +86,14 @@ mod tests {
             include_str!("side_panel/subagents.rs"),
             include_str!("side_panel/tasks.rs"),
             include_str!("side_panel/widgets.rs"),
+            include_str!("dialogs.rs"),
+            include_str!("main_menu.rs"),
+            include_str!("settings/mod.rs"),
+            include_str!("settings/subscriptions.rs"),
+            include_str!("settings/deps.rs"),
+            include_str!("settings/telemetry.rs"),
+            include_str!("settings/access.rs"),
+            include_str!("settings/hosts_filter.rs"),
         ];
         let mut seen = 0;
         for source in sources {

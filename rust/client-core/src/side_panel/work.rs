@@ -686,7 +686,12 @@ impl Subagents {
                 .decode(file.data.as_deref().unwrap_or(""))
                 .unwrap_or_default();
             let entry = self.files.entry(name.clone()).or_default();
-            let offset = file.offset.unwrap_or(0).max(0) as usize;
+            let offset = file
+                .offset
+                .as_ref()
+                .and_then(|n| n.as_i64())
+                .unwrap_or(0)
+                .max(0) as usize;
             if name.ends_with(".jsonl") {
                 if offset == 0 || offset != entry.2.len() {
                     entry.2.truncate(offset.min(entry.2.len()));
@@ -698,8 +703,17 @@ impl Subagents {
             } else if !data.is_empty() || offset == 0 {
                 entry.2 = data;
             }
-            entry.0 = file.size.unwrap_or(entry.0);
-            entry.1 = file.mtime.flatten().or(entry.1);
+            entry.0 = file
+                .size
+                .as_ref()
+                .and_then(|n| n.as_i64())
+                .unwrap_or(entry.0);
+            entry.1 = file
+                .mtime
+                .clone()
+                .flatten()
+                .and_then(|n| n.as_i64())
+                .or(entry.1);
         }
     }
 
@@ -932,7 +946,14 @@ pub async fn fetch_subagents(
                 if let Some(name) = &file.name {
                     map.insert(
                         name.clone(),
-                        json!([file.next.unwrap_or(0), file.mtime.flatten().unwrap_or(0)]),
+                        json!([
+                            file.next.as_ref().and_then(|n| n.as_i64()).unwrap_or(0),
+                            file.mtime
+                                .clone()
+                                .flatten()
+                                .and_then(|n| n.as_i64())
+                                .unwrap_or(0)
+                        ]),
                     );
                 }
             }

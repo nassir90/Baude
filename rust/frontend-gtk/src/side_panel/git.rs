@@ -1810,7 +1810,10 @@ impl PanelPage for View {
             Vec::new()
         };
         if let Some(chat) = &chat {
-            let stamp = hash((chat.state.map(|s| s as u8), chat.prompts));
+            let stamp = hash((
+                chat.state.map(|s| s as u8),
+                chat.prompts.as_ref().and_then(|n| n.as_i64()),
+            ));
             asks.extend(inner.view.borrow_mut().went_on(stamp));
         }
         inner.send(asks);

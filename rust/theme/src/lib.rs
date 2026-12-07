@@ -9,6 +9,7 @@ mod presentation;
 pub mod presents;
 #[cfg(feature = "presents")]
 pub use image;
+pub mod stylesheet;
 
 use std::path::Path;
 

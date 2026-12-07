@@ -246,24 +246,19 @@ impl SidePanel {
                 }
             }
         });
-        // (☰ → Maximise and Ctrl+Shift+Enter, before the focused widget: a text box takes it as Send otherwise)
-        let maximise = gio::SimpleAction::new_stateful("maximise", None, &false.to_variant());
-        let weak = Rc::downgrade(shell);
-        maximise.connect_activate(move |action, _| {
-            if let Some(shell) = weak.upgrade() {
-                action.set_state(&shell.panel.toggle_maximised().to_variant());
-            }
-        });
-        shell.window.add_action(&maximise);
+        // (Ctrl+Shift+Enter → ☰'s Maximise (win.maximise, main_menu.rs), before the focused widget: a text box takes
+        // it as Send otherwise)
         let keys = gtk::EventControllerKey::builder()
             .propagation_phase(gtk::PropagationPhase::Capture)
             .build();
+        let weak = Rc::downgrade(shell);
         keys.connect_key_pressed(move |_, key, _, state| {
             let mods = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
             if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
                 && state & (mods | gdk::ModifierType::ALT_MASK) == mods
+                && let Some(shell) = weak.upgrade()
             {
-                maximise.activate(None);
+                let _ = WidgetExt::activate_action(&shell.window, "win.maximise", None);
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed

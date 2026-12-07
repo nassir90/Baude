@@ -18,8 +18,13 @@ integrations = [
 
 [dependencies]
 daemon-core.workspace = true
+tokio.workspace = true
 baude-git = { workspace = true, optional = true }
 baude-kube = { workspace = true, optional = true }
 baude-mcp = { workspace = true, optional = true }
 baude-providers = { workspace = true, optional = true }
 baude-telemetry = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"

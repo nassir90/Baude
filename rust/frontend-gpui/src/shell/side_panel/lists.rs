@@ -531,6 +531,7 @@ pub fn transcript(
             div()
                 .w(px(width.max(1.)))
                 .child(super::super::view::transcript_item(
+                    &shell.skin,
                     block,
                     base + i,
                     &shell.disclosed,

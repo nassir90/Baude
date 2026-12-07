@@ -279,16 +279,13 @@ impl Shell {
         cx.notify();
     }
 
-    /// The window's keys for the panel, before the focused box has them: Ctrl+Alt+B (toggle), Ctrl+Shift+Enter
-    /// (Maximise).
+    /// The window's keys for the panel, before the focused box has them: Ctrl+Alt+B (toggle). (Ctrl+Shift+Enter,
+    /// Maximise, is the main menu's key binding: main_menu.rs.)
     pub(super) fn panel_keys(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let keys = &event.keystroke;
         let m = keys.modifiers;
         if (m.control || m.platform) && m.alt && !m.shift && keys.key == "b" {
             self.toggle_panel(cx);
-            true
-        } else if m.control && m.shift && !m.alt && keys.key == "enter" {
-            self.toggle_maximised(cx);
             true
         } else {
             false

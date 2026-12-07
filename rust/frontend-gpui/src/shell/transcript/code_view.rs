@@ -613,7 +613,8 @@ impl super::super::Shell {
             let hl = merge(hl);
             let bg = if marked == Some(n) {
                 Some(line_bg)
-            } else if shade.is_some_and(|(a, z)| (a..=z).contains(&n)) {
+            } else if shade.is_some_and(|(a, z)| (a..=z).contains(&n)) && !line_text.trim().is_empty() {
+                // (the class's lines shaded, its blank ones between its members left clear, as GTK's tag draws it)
                 Some(range_bg)
             } else {
                 None
@@ -622,6 +623,9 @@ impl super::super::Shell {
                 .flex()
                 .flex_row()
                 .w_full()
+                // (on each row too: the list measures a row by itself, its height every row's)
+                .text_size(px(size))
+                .line_height(gpui::relative(1.2))
                 .when_some(bg, |el, bg| el.bg(bg))
                 .child(
                     div()
@@ -639,7 +643,17 @@ impl super::super::Shell {
                         .pr(px(10.))
                         .when(wrap, |el| el.flex_1().min_w_0())
                         .when(!wrap, |el| el.whitespace_nowrap())
-                        .child(SelText::new(SharedString::from(format!("code/{n}")), line_text, hl, Vec::new(), &ctx)),
+                        .child(
+                            SelText::new(
+                                SharedString::from(format!("code/{n}")),
+                                line_text,
+                                hl,
+                                Vec::new(),
+                                // (each line a row of its own, after any chat's, copied a line apart)
+                                &Ctx { row: super::CODE_ROWS + n, ..ctx.clone() },
+                            )
+                            .joint(client_core::transcript::selection::Joint::Diff { block: usize::MAX }),
+                        ),
                 )
                 .into_any_element()
         };
@@ -667,6 +681,8 @@ impl super::super::Shell {
                 .pt(px(6.))
                 .font_family(mono)
                 .text_size(px(size))
+                // (lines as close as the code view's text view sets them: not GPUI's roomier default)
+                .line_height(gpui::relative(1.2))
                 .child(body),
         );
         let _ = theme;

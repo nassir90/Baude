@@ -16,7 +16,7 @@ base64 = "0.22"
 baude-theme.workspace = true
 client-core.workspace = true
 gtk4 = { workspace = true, optional = true, features = ["v4_16"] }
-libadwaita = { workspace = true, optional = true, features = ["v1_6"] }
+libadwaita = { workspace = true, optional = true, features = ["v1_7"] }
 pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true, features = ["rt-multi-thread"] }

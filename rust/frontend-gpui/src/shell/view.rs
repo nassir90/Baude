@@ -962,6 +962,7 @@ impl Shell {
         // the composer sits on glass; once it has something the inside is glass, the scene behind it)
         let home = glass.is_some() && self.history.items.is_empty();
         let mut inside = column()
+            .relative()
             .flex_1()
             .rounded(px(4.))
             .border_1()
@@ -1026,6 +1027,8 @@ impl Shell {
             } else {
                 transcript.into_any_element()
             })
+            // (an open summary's heading pinned over the chat while it's read: at the inside's top, the chat's)
+            .children(if empty { None } else { self.summary_pin(cx) })
             .children(queue)
             .child(
                 column()
@@ -1275,6 +1278,9 @@ impl Shell {
     /// What the transcript's parts are drawn with (and a code tab's): its chat's paths, what's open, what a click does,
     /// the look. code_max: a code block's most height.
     pub(super) fn transcript_ctx(&self, code_max: f32, cx: &mut Context<Self>) -> super::transcript::Ctx {
+        // (a frame of the chat: its paragraphs' places for a selection across them taken again)
+        super::transcript::begin_selection_frame(&self.list);
+        self.hold_reading_place();
         let theme = cx.theme().clone();
         let history = Rc::clone(&self.history);
         let entity = cx.entity().downgrade();

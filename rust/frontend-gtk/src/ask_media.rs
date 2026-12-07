@@ -33,6 +33,8 @@ mod imp {
     pub struct Shaped {
         pub shape: Cell<(f32, f32)>,
         pub part: Cell<bool>,
+        /// A preview's: this size exactly.
+        pub fixed: Cell<Option<(i32, i32)>>,
         pub child: RefCell<Option<gtk::Picture>>,
     }
 
@@ -57,6 +59,10 @@ mod imp {
         }
 
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            if let Some((w, h)) = self.fixed.get() {
+                let n = if orientation == gtk::Orientation::Horizontal { w } else { h };
+                return (n, n, -1, -1);
+            }
             let (w, h) = self.shape.get();
             let obj = self.obj();
             let tallest = {
@@ -84,6 +90,111 @@ mod imp {
                 c.allocate(width, height, baseline, None);
             }
         }
+    }
+}
+
+mod grid {
+    use std::cell::{Cell, RefCell};
+
+    use gtk::{glib, prelude::*, subclass::prelude::*};
+    use gtk4 as gtk;
+
+    /// An ask's picture buttons, as many to a row as fit `least` wide each (`most` at most), each as wide as the row
+    /// shares out, a row as tall as its tallest: a picture button wraps as a whole (PictureGrid).
+    #[derive(Default)]
+    pub struct PictureGrid {
+        pub least: Cell<f32>,
+        pub most: Cell<usize>,
+        pub gap: Cell<f32>,
+        pub kids: RefCell<Vec<gtk::Widget>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for PictureGrid {
+        const NAME: &'static str = "BaudeAskPictureGrid";
+        type Type = super::PictureGrid;
+        type ParentType = gtk::Widget;
+    }
+
+    impl ObjectImpl for PictureGrid {
+        fn dispose(&self) {
+            for k in self.kids.take() {
+                k.unparent();
+            }
+        }
+    }
+
+    impl PictureGrid {
+        /// (columns, each one's width, and its rows: their kids and height) at this width.
+        fn rows(&self, width: f32) -> (f32, Vec<(Vec<gtk::Widget>, i32)>) {
+            let (n, w) = client_core::ask_card::grid_cells(width, self.least.get(), self.most.get(), self.gap.get());
+            let kids = self.kids.borrow();
+            let rows = kids
+                .chunks(n)
+                .map(|row| {
+                    let h = row.iter().map(|k| k.measure(gtk::Orientation::Vertical, w as i32).1).max().unwrap_or(0);
+                    (row.to_vec(), h)
+                })
+                .collect();
+            (w, rows)
+        }
+    }
+
+    impl WidgetImpl for PictureGrid {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            let (least, most, gap) = (self.least.get(), self.most.get(), self.gap.get());
+            if orientation == gtk::Orientation::Horizontal {
+                let min = self.kids.borrow().iter().map(|k| k.measure(orientation, -1).0).max().unwrap_or(0);
+                return (min, (least * most as f32 + gap * (most as f32 - 1.)) as i32, -1, -1);
+            }
+            let width = if for_size > 0 { for_size as f32 } else { least * most as f32 };
+            let (_, rows) = self.rows(width);
+            let h = rows.iter().map(|r| r.1).sum::<i32>() + gap as i32 * (rows.len() as i32 - 1).max(0);
+            (h, h, -1, -1)
+        }
+
+        fn size_allocate(&self, width: i32, _height: i32, _baseline: i32) {
+            let gap = self.gap.get() as i32;
+            let (w, rows) = self.rows(width as f32);
+            let w = w as i32;
+            let mut y = 0;
+            for (row, h) in rows {
+                for (c, k) in row.iter().enumerate() {
+                    k.size_allocate(&gtk::Allocation::new(c as i32 * (w + gap), y, w, h), -1);
+                }
+                y += h + gap;
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct PictureGrid(ObjectSubclass<grid::PictureGrid>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl PictureGrid {
+    pub fn new(least: f32, most: usize, gap: f32) -> Self {
+        let g: Self = glib::Object::new();
+        g.imp().least.set(least);
+        g.imp().most.set(most);
+        g.imp().gap.set(gap);
+        g.set_hexpand(true);
+        g
+    }
+
+    pub fn append(&self, child: &impl IsA<gtk::Widget>) {
+        child.set_parent(self);
+        self.imp().kids.borrow_mut().push(child.clone().upcast());
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.imp().kids.borrow().is_empty()
     }
 }
 
@@ -120,6 +231,8 @@ impl Shaped {
 }
 
 thread_local! {
+    /// Each ask's picture buttons' grid and their plain twins (shown in the grid's place while it's tasting).
+    static SWAPS: RefCell<HashMap<String, Vec<(glib::WeakRef<gtk::Widget>, bool)>>> = RefCell::new(HashMap::new());
     /// Pictures' bytes by (host, ask, version, name), the latest PICTURES_KEPT; and what's waiting on a fetch.
     static KEPT: RefCell<Vec<((String, String, i64, String), Arc<[u8]>)>> = const { RefCell::new(Vec::new()) };
     static WAITING: RefCell<HashMap<(String, String, i64, String), Vec<Box<dyn FnOnce(Option<Arc<[u8]>>)>>>> =
@@ -306,9 +419,12 @@ pub fn previews(shown: &Shown, show: &gtk::Button, ctx: &Ctx) -> gtk::Widget {
     let (strip, more) = ask_card::preview_strip(&all);
     let last = strip.len().saturating_sub(1);
     for (i, (media, width)) in strip.iter().enumerate() {
-        let pic = gtk::Picture::builder().can_shrink(true).content_fit(gtk::ContentFit::Cover).alternative_text(&media.alt).build();
-        pic.set_size_request(*width as i32, ask_card::PREVIEW_TALL as i32);
-        let frame = gtk::Overlay::builder().child(&pic).overflow(gtk::Overflow::Hidden).css_classes(["ask-preview"]).build();
+        let shaped = Shaped::new(media, true);
+        shaped.imp().fixed.set(Some((*width as i32, ask_card::PREVIEW_TALL as i32)));
+        shaped.remove_css_class("ask-picture");
+        let pic = shaped.picture();
+        pic.set_content_fit(gtk::ContentFit::Cover);
+        let frame = gtk::Overlay::builder().child(&shaped).valign(gtk::Align::Center).overflow(gtk::Overflow::Hidden).css_classes(["ask-preview"]).build();
         if let Some(n) = numbers.get(&media.name) {
             let badge = gtk::Label::builder()
                 .label(n.to_string())
@@ -338,6 +454,39 @@ pub fn previews(shown: &Shown, show: &gtk::Button, ctx: &Ctx) -> gtk::Widget {
     show.set_valign(gtk::Align::Center);
     row.append(show);
     row.upcast()
+}
+
+/// An ask's picture grid (twin: false) or a picture button's plain twin (true), swapped as it's tasting or not.
+pub fn swapped(ask: &str, w: &impl IsA<gtk::Widget>, twin: bool, tasting: bool) {
+    w.set_visible(twin == tasting);
+    SWAPS.with_borrow_mut(|s| {
+        let all = s.entry(ask.to_owned()).or_default();
+        all.retain(|(w, _)| w.upgrade().is_some());
+        all.push((w.upcast_ref::<gtk::Widget>().downgrade(), twin));
+    });
+}
+
+/// Its picture buttons as they are (show_pictures): tasting, their pictures out, each a plain button with the rest.
+pub fn show_pictures(ask: &str, tasting: bool) {
+    SWAPS.with_borrow(|s| {
+        for (w, twin) in s.get(ask).into_iter().flatten() {
+            if let Some(w) = w.upgrade() {
+                w.set_visible(*twin == tasting);
+            }
+        }
+    });
+}
+
+/// A number's round badge (number_badge): what ties a preview to its button.
+pub fn number_badge(n: usize) -> gtk::Label {
+    gtk::Label::builder()
+        .label(n.to_string())
+        .css_classes(["ask-number"])
+        .valign(gtk::Align::Center)
+        .halign(gtk::Align::Start)
+        .width_chars(1)
+        .xalign(0.5)
+        .build()
 }
 
 // (sizes the picture widgets read: kept here so the measures and the model agree)

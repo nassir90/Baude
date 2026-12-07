@@ -8,7 +8,7 @@ use std::{
     cell::RefCell,
     collections::HashSet,
     ops::Range,
-    rc::{Rc, Weak},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -21,6 +21,7 @@ use client_core::{
         highlight::{self, Tok},
         links::{PrState, pr_state},
         markdown::{self, Block, Span},
+        selection::Joint,
         tool,
     },
 };
@@ -35,6 +36,9 @@ use gpui::{
 use gpui_component::{Disableable, Sizable};
 
 mod ask_card;
+mod ask_media;
+mod select;
+pub(crate) use select::{CODE_ROWS, begin_frame as begin_selection_frame, forget as forget_selection};
 mod code_view;
 pub(crate) use code_view::closed as code_closed;
 #[allow(unused_imports)]
@@ -201,6 +205,13 @@ fn column() -> Div {
     div().flex().flex_col().min_w_0()
 }
 
+/// A bubble's column or row: as wide as its words (its min-width auto). A min-width of 0 has the bubble, sized to what's
+/// in it, take it as no width at all, its words a letter a line.
+fn by_words(mut el: Div) -> Div {
+    el.style().min_size.width = None;
+    el
+}
+
 /// At its column's start, not stretched across it (CSS align-self: flex-start).
 fn self_start(mut el: Div) -> Div {
     el.style().align_self = Some(gpui::AlignSelf::FlexStart);
@@ -233,30 +244,17 @@ struct Mark {
     pill: Option<Hsla>,
 }
 
-#[derive(Default)]
-struct SelState {
-    anchor: Option<usize>,
-    selection: Option<Range<usize>>,
-    dragging: bool,
-    text: SharedString,
-}
-
 thread_local! {
     /// The sign-in going on from the chat's card (letting go of it stops it on the chat's host), and its code box.
     static SIGNING: RefCell<Option<model::login::Signing>> = const { RefCell::new(None) };
     static LOGIN_INPUT: RefCell<Option<gpui::Entity<gpui_component::input::InputState>>> = const { RefCell::new(None) };
     /// Everything that opens drawn open (a scene's: every toggle, group and summary, as GTK's --open).
     static OPEN_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The selection there is (one paragraph's at a time, as GTK's labels have it), to copy.
-    static SELECTED: RefCell<Weak<RefCell<SelState>>> = RefCell::new(Weak::new());
 }
 
-/// The text selected in the transcript, if any (⌘C / Ctrl+C copies it).
+/// The text selected in the transcript, if any (⌘C / Ctrl+C copies it): across its paragraphs, in reading order.
 pub fn selected_text() -> Option<String> {
-    let state = SELECTED.with_borrow(Weak::upgrade)?;
-    let state = state.borrow();
-    let range = state.selection.clone()?;
-    (!range.is_empty()).then(|| state.text.get(range).unwrap_or_default().to_owned())
+    select::text()
 }
 
 /// The slot a pill's logo is drawn in (two en spaces' width).
@@ -271,6 +269,8 @@ pub struct SelText {
     marks: Rc<Vec<Mark>>,
     styled: StyledText,
     ctx: Ctx,
+    /// What it is among the paragraphs around it, for what's put between them as they're copied.
+    joint: Joint,
 }
 
 impl SelText {
@@ -289,7 +289,14 @@ impl SelText {
             highlights,
             marks: Rc::new(marks),
             ctx: ctx.clone(),
+            joint: Joint::Para,
         }
+    }
+
+    /// A list item's (its marker), a table cell's or a diff line's.
+    fn joint(mut self, joint: Joint) -> Self {
+        self.joint = joint;
+        self
     }
 
     fn mark_at(layout: &TextLayout, marks: &[Mark], at: Point<Pixels>) -> Option<Mark> {
@@ -356,12 +363,8 @@ impl Element for SelText {
     ) {
         let layout = self.styled.layout().clone();
         let line = layout.line_height();
-        let state: Rc<RefCell<SelState>> =
-            window.with_element_state(id.unwrap(), |s: Option<Rc<RefCell<SelState>>>, _| {
-                let s = s.unwrap_or_default();
-                (Rc::clone(&s), s)
-            });
-        state.borrow_mut().text = self.text.clone();
+        let _ = id;
+        let key = select::painted(self.ctx.row, &self.id, &self.text, &self.joint, bounds, &layout);
         // (pills' patches under their text, their logos in their slots)
         for mark in self.marks.iter() {
             let Some(color) = mark.pill else { continue };
@@ -395,7 +398,7 @@ impl Element for SelText {
             );
         }
         // (the selection behind the text)
-        if let Some(sel) = state.borrow().selection.clone().filter(|s| !s.is_empty())
+        if let Some(sel) = select::range_of(key, self.text.len())
             && let (Some(a), Some(b)) = (
                 layout.position_for_index(sel.start),
                 layout.position_for_index(sel.end),
@@ -436,79 +439,50 @@ impl Element for SelText {
         );
         let view = window.current_view();
         {
-            let (state, hitbox, layout, focus) = (
-                Rc::clone(&state),
-                hitbox.clone(),
-                layout.clone(),
-                self.ctx.focus.clone(),
-            );
+            let (hitbox, layout, focus, text) = (hitbox.clone(), layout.clone(), self.ctx.focus.clone(), self.text.clone());
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                 if !phase.bubble() || !hitbox.is_hovered(window) || e.button != MouseButton::Left {
                     return;
                 }
-                let i = layout.index_for_position(e.position).unwrap_or_else(|i| i);
-                // (another paragraph's selection let go: one at a time)
-                if let Some(other) = SELECTED.with_borrow(Weak::upgrade)
-                    && !Rc::ptr_eq(&other, &state)
-                {
-                    other.borrow_mut().selection = None;
-                }
-                SELECTED.with_borrow_mut(|s| *s = Rc::downgrade(&state));
-                let mut s = state.borrow_mut();
-                s.anchor = Some(i);
-                s.dragging = true;
-                s.selection = if e.click_count >= 2 {
-                    Some(word_at(&s.text, i))
-                } else {
-                    Some(i..i)
-                };
-                if e.click_count >= 2 {
-                    s.dragging = false;
-                }
+                let i = layout.index_for_position(e.position).unwrap_or_else(|i| i).min(text.len());
+                let word = (e.click_count >= 2).then(|| word_at(&text, i));
+                // (pressed at the line's left edge: its end, for a drag up to have it whole, P642)
+                let edge = (e.position.x <= bounds.left() + px(2.)).then(|| {
+                    layout
+                        .index_for_position(point(bounds.right() - px(1.), e.position.y))
+                        .unwrap_or_else(|i| i)
+                        .min(text.len())
+                });
+                select::press(key, i, word, e.modifiers.shift, edge, e.position);
                 window.focus(&focus);
                 cx.notify(view);
             });
         }
-        {
-            let (state, layout) = (Rc::clone(&state), layout.clone());
+        if select::first_this_frame() {
+            // (a drag held at the chat's top or bottom: scrolled on, frame by frame)
+            if select::edge_scroll(window.mouse_position()) {
+                window.request_animation_frame();
+            }
+            // (once a frame: the drag taken on across the paragraphs, off them to the nearest)
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                if !phase.bubble()
-                    || !state.borrow().dragging
-                    || e.pressed_button != Some(MouseButton::Left)
-                {
-                    return;
+                if phase.bubble() && e.pressed_button == Some(MouseButton::Left) && select::drag_to(e.position) {
+                    cx.notify(view);
                 }
-                let i = layout.index_for_position(e.position).unwrap_or_else(|i| i);
-                let mut s = state.borrow_mut();
-                let anchor = s.anchor.unwrap_or(i);
-                s.selection = Some(anchor.min(i)..anchor.max(i));
-                cx.notify(view);
+            });
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, _, _| {
+                if phase.bubble() && e.button == MouseButton::Left {
+                    select::release();
+                }
             });
         }
         {
-            let (state, layout, marks, act, hitbox) = (
-                Rc::clone(&state),
-                layout.clone(),
-                Rc::clone(&self.marks),
-                Rc::clone(&self.ctx.act),
-                hitbox.clone(),
-            );
+            let (layout, marks, act, hitbox) =
+                (layout.clone(), Rc::clone(&self.marks), Rc::clone(&self.ctx.act), hitbox.clone());
             window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
-                if !phase.bubble() {
-                    return;
-                }
-                let was = std::mem::take(&mut state.borrow_mut().dragging);
-                if !hitbox.is_hovered(window) {
-                    return;
-                }
-                let empty = state
-                    .borrow()
-                    .selection
-                    .as_ref()
-                    .is_none_or(Range::is_empty);
-                if e.button == MouseButton::Left
-                    && was
-                    && empty
+                if phase.bubble()
+                    && e.button == MouseButton::Left
+                    && hitbox.is_hovered(window)
+                    && !select::any()
                     && let Some(mark) = Self::mark_at(&layout, &marks, e.position)
                 {
                     cx.stop_propagation();
@@ -537,6 +511,14 @@ impl Element for SelText {
             });
         }
     }
+}
+
+/// A table's or a diff's id as a number (what its cells' or lines' joints share).
+fn block_of(id: &str) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut h);
+    h.finish() as usize
 }
 
 fn word_at(text: &str, i: usize) -> Range<usize> {
@@ -712,7 +694,10 @@ fn blocks_view(key: &str, blocks: &[Block], ctx: &Ctx) -> Div {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(paragraph(id, spans, ctx, false)),
+                        .child(paragraph(id, spans, ctx, false).joint(Joint::Item(format!(
+                            "{}{marker} ",
+                            "  ".repeat(*depth)
+                        )))),
                 )
                 .into_any_element(),
             Block::Quote(spans) => div()
@@ -774,12 +759,10 @@ fn table(id: &str, rows: &[Vec<Vec<Span>>], ctx: &Ctx) -> impl IntoElement {
                     .flex_none()
                     .px(px(12.))
                     .py(px(if r == 0 { 5. } else { 4. }))
-                    .child(paragraph(
-                        SharedString::from(format!("{id}/{r}/{c}")),
-                        &cell,
-                        ctx,
-                        r == 0,
-                    )),
+                    .child(
+                        paragraph(SharedString::from(format!("{id}/{r}/{c}")), &cell, ctx, r == 0)
+                            .joint(Joint::Cell { table: block_of(id), row: r as i32 }),
+                    ),
             );
         }
         grid = grid.child(line);
@@ -1117,13 +1100,10 @@ pub fn diff_block(id: &str, old: &str, new: &str, path: &str, ctx: &Ctx) -> impl
                 .px(px(8.))
                 .whitespace_nowrap()
                 .when_some(*bg, |el, bg| el.bg(bg))
-                .child(SelText::new(
-                    SharedString::from(format!("{id}/{n}")),
-                    (*line).to_owned(),
-                    highlights,
-                    Vec::new(),
-                    ctx,
-                )),
+                .child(
+                    SelText::new(SharedString::from(format!("{id}/{n}")), (*line).to_owned(), highlights, Vec::new(), ctx)
+                        .joint(Joint::Diff { block: block_of(id) }),
+                ),
         );
     }
     div()
@@ -1968,9 +1948,9 @@ fn bubble_body(id: &str, turn: &Turn, ctx: &Ctx) -> Div {
             _ => None,
         })
         .collect();
-    let mut col = column().gap(px(6.));
+    let mut col = by_words(column()).gap(px(6.));
     if !turn.attachments.is_empty() {
-        let mut row = row_box().gap(px(6.)).flex_wrap();
+        let mut row = by_words(row_box()).gap(px(6.)).flex_wrap();
         let mut i = 0;
         for (n, a) in turn.attachments.iter().enumerate() {
             match a {
@@ -2013,7 +1993,7 @@ fn bubble_body(id: &str, turn: &Turn, ctx: &Ctx) -> Div {
         col = col.child(row);
     }
     if !turn.text.trim().is_empty() {
-        col = col.child(markdown(&format!("{id}/md"), &turn.text, ctx));
+        col = col.child(by_words(markdown(&format!("{id}/md"), &turn.text, ctx)));
     }
     col
 }
@@ -2083,7 +2063,7 @@ fn sender_bubble(id: &str, turn: &Turn, ctx: &Ctx) -> Div {
     let look = &ctx.look;
     let key = format!("{id}:more");
     let open = ctx.is_open(&key);
-    let mut col = column().gap(px(6.));
+    let mut col = by_words(column()).gap(px(6.));
     if let Some(sender) = &turn.sender {
         let who = sender.who();
         let mut line = if turn.outgoing {
@@ -2095,7 +2075,7 @@ fn sender_bubble(id: &str, turn: &Turn, ctx: &Ctx) -> Div {
             line.push_str(&format!(" · {}", say("senders.not_sent", &[])));
         }
         col = col.child(
-            row_box()
+            by_words(row_box())
                 .gap(px(6.))
                 .when(!turn.outgoing, |el| el.justify_end())
                 .when(sender.has_picture(), |el| {
@@ -2968,6 +2948,87 @@ impl super::Shell {
 
     /// The boxes the chat's asks' cards need, made before the rows are drawn (they need the window), a model's answer
     /// put in them, and the Bots there are.
+    /// The chat kept at its reading place as its width changes (P823, windowview.note_view_anchor): the row at its top
+    /// held, as far into it as it was (a fraction of its height, so a row that's grown or shrunk as it rewraps still
+    /// starts where it was read from). Called a frame: once the list's laid out at a new width, put back.
+    pub(super) fn hold_reading_place(&self) {
+        thread_local! {
+            /// The list's width, the row at its top and how far into it the top was, as last laid out.
+            static LAST: std::cell::Cell<Option<(f32, usize, f32)>> = const { std::cell::Cell::new(None) };
+        }
+        let width = f32::from(self.list.viewport_bounds().size.width);
+        let top = self.list.logical_scroll_top();
+        let Some(height) = self.list.bounds_for_item(top.item_ix).map(|b| f32::from(b.size.height)).filter(|h| *h > 0.)
+        else {
+            return;
+        };
+        if let Some((was, row, fraction)) = LAST.get()
+            && (was - width).abs() > 0.5
+            && was > 0.
+            && row == top.item_ix
+            && row + 1 < self.list.item_count()
+        {
+            let offset = px((fraction * height).round());
+            if (offset - top.offset_in_item).abs() > px(0.5) {
+                self.list.scroll_to(gpui::ListOffset { item_ix: row, offset_in_item: offset });
+            }
+            LAST.set(Some((width, row, fraction)));
+            return;
+        }
+        LAST.set(Some((width, top.item_ix, f32::from(top.offset_in_item) / height)));
+    }
+
+    /// An open compaction summary's heading pinned over the chat while it's read (chatparts.SummaryPin): shown while
+    /// the row at the chat's top is an open summary scrolled past its heading; a click folds it, its mark at the top.
+    pub(super) fn summary_pin(&self, cx: &mut gpui::Context<Self>) -> Option<AnyElement> {
+        use gpui_component::ActiveTheme;
+        let top = self.list.logical_scroll_top();
+        let row = self.rows.get(top.item_ix)?;
+        // (its summary's item, and how far down the row its heading is: under a compaction's mark, or at its top)
+        let (index, heading) = row.items().iter().find_map(|&i| match self.history.items.get(i)? {
+            Item::Compact { summary: Some(_), .. } => Some((i, 40.)),
+            Item::LoneSummary(_) => Some((i, 8.)),
+            _ => None,
+        })?;
+        let key = format!("summary:{index}");
+        if !(OPEN_ALL.get() || self.opened.borrow().contains(&key)) || f32::from(top.offset_in_item) < heading {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let row_ix = top.item_ix;
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .px(px(18.))
+                .pt(px(2.))
+                .pb(px(4.))
+                .bg(theme.list)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    row_box()
+                        .id("summary-pin")
+                        .gap(px(2.))
+                        .px(px(4.))
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|el| el.bg(theme.foreground.opacity(0.06)))
+                        .child(icon("adwaita/pan-down-symbolic.svg").text_color(theme.foreground).opacity(0.75))
+                        .child(div().opacity(0.8).child(say("compaction.summary", &[])))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.act(Act::Toggle(key.clone(), row_ix), window, cx);
+                            this.list.scroll_to(gpui::ListOffset { item_ix: row_ix, offset_in_item: px(0.) });
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn prepare_asks(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
         let shown: Vec<client_core::ask_card::Shown> =
             self.history.tool_calls().filter_map(|c| c.inbox.clone()).collect();
@@ -2975,6 +3036,7 @@ impl super::Shell {
             ask_card::prepare(s, window, cx);
             ask_card::fill(s, window, cx);
         }
+        self.fetch_ask_media(&shown, window, cx);
         if self.history.login().is_some() && LOGIN_INPUT.with_borrow(Option::is_none) {
             let input = gpui::AppContext::new(cx, |cx| {
                 gpui_component::input::InputState::new(window, cx).placeholder(say("sign_in.code_hint", &[]))
@@ -3259,7 +3321,7 @@ impl super::Shell {
     }
 
     /// A key while the transcript has the focus: the lightbox's (Esc, ←/→, + − 0), else ⌘C / Ctrl+C copying the
-    /// selection.
+    /// selection, ⌘A / Ctrl+A selecting the whole chat.
     pub(super) fn transcript_key(
         &mut self,
         event: &gpui::KeyDownEvent,
@@ -3286,6 +3348,11 @@ impl super::Shell {
         {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             cx.stop_propagation();
+        } else if command && key == "a" && !event.keystroke.modifiers.shift {
+            // (the whole chat selected)
+            select::select_all();
+            cx.stop_propagation();
+            cx.notify();
         }
     }
 }

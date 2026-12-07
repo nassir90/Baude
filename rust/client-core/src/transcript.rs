@@ -9,6 +9,7 @@ pub mod links;
 pub mod markdown;
 pub mod login;
 pub mod mesh;
+pub mod selection;
 pub mod tool;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

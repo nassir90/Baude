@@ -210,7 +210,11 @@ fn view(shown: &Shown, ctx: &Ctx, in_chat: bool) -> gtk::Widget {
         Some(Proposal::Ready { button, .. }) => *button,
         _ => None,
     };
-    let buttons = buttons_row(shown, ctx, suggested);
+    let (pictures, buttons) = buttons_row(shown, ctx, suggested);
+    if let Some(pictures) = pictures {
+        pictures.set_sensitive(live);
+        view.append(&pictures);
+    }
     buttons.set_sensitive(live);
     view.append(&buttons);
     view.upcast()
@@ -263,6 +267,7 @@ fn fill_body(box_: &gtk::Box, shown: &Shown, ctx: &Ctx) {
             if let Some(b) = weak.upgrade() {
                 fill_body(&b, &shown2, &ctx2);
             }
+            crate::ask_media::show_pictures(&id, opened);
         });
         box_.append(&clip);
         if tasting {
@@ -427,41 +432,61 @@ fn proposal_row(shown: &Shown, p: &Proposal, ctx: &Ctx) -> gtk::Widget {
 
 /// Its buttons (in their colours; the one a model would press marked), then Dismiss (Dismiss Without Telling in its
 /// menu) and Forward….
-fn buttons_row(shown: &Shown, ctx: &Ctx, suggested: Option<usize>) -> gtk::Widget {
+/// (its picture buttons' grid, if it has any, over the rest)
+fn buttons_row(shown: &Shown, ctx: &Ctx, suggested: Option<usize>) -> (Option<gtk::Widget>, gtk::Widget) {
+    use client_core::ask_card::{PICTURE_BUTTON, PICTURE_GAP, PICTURE_ROW};
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    let wrap = gtk::Box::builder().spacing(8).hexpand(true).build();
+    let wrap = adw::WrapBox::builder().child_spacing(8).line_spacing(8).hexpand(true).build();
+    let grid = crate::ask_media::PictureGrid::new(PICTURE_BUTTON, PICTURE_ROW, PICTURE_GAP);
+    let id = shown.ask.id.clone();
+    let tasting = !shown.previews().is_empty() && !FORMS.with(|f| f.borrow().opened(&id));
+    let numbers = shown.numbers();
     for (i, b) in shown.buttons().iter().enumerate() {
-        // (a picture button: its picture, which a click opens large, over a button with its label)
-        let pictured = shown.button_media(b).map(|m| {
+        let mut made = Vec::new();
+        // (a picture button: its picture, which a click opens large, over a button with its label; in a card, a plain
+        // twin with its number in its place while the ask's tasting)
+        if let Some(m) = shown.button_media(b) {
             let (unit, button, pic) = crate::ask_media::picture_button(shown, &m, &b.label);
             crate::ask_media::fill_button(shown, &m, &pic, ctx);
-            (unit, button)
-        });
-        let (unit, button) = match pictured {
-            Some((unit, button)) => (Some(unit), button),
-            None => (None, gtk::Button::builder().label(&b.label).valign(gtk::Align::Start).build()),
-        };
-        match b.look {
-            Look::Primary => button.add_css_class("suggested-action"),
-            Look::Colour(c) => button.add_css_class(&format!("ask-{c}")),
-            Look::Plain => {}
-        }
-        if suggested == Some(i) {
-            button.add_css_class("ask-suggested");
-        }
-        let (actions, shown) = (Rc::clone(&ctx.actions), shown.clone());
-        button.connect_clicked(move |_| {
-            if !shown.live() {
-                return;
+            grid.append(&unit);
+            made.push(button);
+            let inside = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            if let Some(n) = numbers.get(&m.name) {
+                inside.append(&crate::ask_media::number_badge(*n));
             }
-            let values = FORMS.with(|f| f.borrow().values(&shown));
-            actions.ask(&shown.host, &shown.ask.id, Act::Press { button: i, values, version: shown.version() });
-        });
-        match unit {
-            Some(unit) => wrap.append(&unit),
-            None => wrap.append(&button),
+            inside.append(&gtk::Label::new(Some(&b.label)));
+            let twin = gtk::Button::builder().child(&inside).valign(gtk::Align::Start).build();
+            crate::ask_media::swapped(&id, &twin, true, tasting);
+            wrap.append(&twin);
+            made.push(twin);
+        } else {
+            let button = gtk::Button::builder().label(&b.label).valign(gtk::Align::Start).build();
+            wrap.append(&button);
+            made.push(button);
+        }
+        for button in made {
+            match b.look {
+                Look::Primary => button.add_css_class("suggested-action"),
+                Look::Colour(c) => button.add_css_class(&format!("ask-{c}")),
+                Look::Plain => {}
+            }
+            if suggested == Some(i) {
+                button.add_css_class("ask-suggested");
+            }
+            let (actions, shown) = (Rc::clone(&ctx.actions), shown.clone());
+            button.connect_clicked(move |_| {
+                if !shown.live() {
+                    return;
+                }
+                let values = FORMS.with(|f| f.borrow().values(&shown));
+                actions.ask(&shown.host, &shown.ask.id, Act::Press { button: i, values, version: shown.version() });
+            });
         }
     }
+    let pictures = (!grid.is_empty()).then(|| {
+        crate::ask_media::swapped(&id, &grid, false, tasting);
+        grid.upcast::<gtk::Widget>()
+    });
     row.append(&wrap);
     let quietly = gio::Menu::new();
     quietly.append(Some(&say("inbox.dismiss_quietly", &[])), Some("ask.dismiss-quietly"));
@@ -497,7 +522,7 @@ fn buttons_row(shown: &Shown, ctx: &Ctx, suggested: Option<usize>) -> gtk::Widge
         route.set_create_popup_func(move |m| m.set_popover(Some(&forward_popover(&shown, &ctx))));
     }
     row.append(&route);
-    row.upcast()
+    (pictures, row.upcast())
 }
 
 /// Forward…'s popover (inboxview.forward_popover, BaudeInternal#436): every Bot in the mesh, its host after it, narrowed

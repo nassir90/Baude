@@ -814,7 +814,7 @@ impl Shell {
                 true
             }
             Shortcut::TogglePanel => {
-                self.view.side_panel_open = !self.view.side_panel_open;
+                self.set_panel(!self.view.side_panel_open, cx);
                 true
             }
             Shortcut::FocusSearch => {

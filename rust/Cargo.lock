@@ -936,7 +936,9 @@ dependencies = [
  "crc32fast",
  "csscolorparser",
  "cssparser",
+ "image",
  "precomputed-hash",
+ "resvg",
  "selectors",
  "serde",
  "serde_json",
@@ -1468,12 +1470,16 @@ dependencies = [
  "baude-tokens",
  "baude-wire",
  "etcetera",
+ "fancy-regex 0.21.0",
  "futures-util",
  "gloo-net",
  "gloo-timers 0.3.0",
  "image",
+ "imagesize",
  "jiff 0.2.46",
  "js-sys",
+ "lsp-types",
+ "md-5",
  "mime_guess",
  "notify 9.0.0",
  "notify-debouncer-mini",
@@ -1481,14 +1487,18 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "png 0.17.16",
  "pulldown-cmark",
  "regex",
  "regex-lite",
  "resvg",
+ "rusqlite",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha1 0.11.0",
+ "shell-words",
+ "similar",
  "syntect",
  "tempfile",
  "thiserror 2.0.21",
@@ -1497,6 +1507,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-python",
  "two-face",
+ "ureq",
  "uuid",
  "wasm-bindgen-futures",
  "web-sys",
@@ -2126,14 +2137,17 @@ checksum = "e2931af7e13dc045d8e9d26afccc6fa115d64e115c9c84b1166288b46f6782c2"
 name = "daemon-core"
 version = "0.1.0"
 dependencies = [
- "backon",
  "base64 0.22.1",
  "baude-accounts",
  "baude-glossary",
  "baude-wire",
+ "bytes",
  "fancy-regex 0.14.0",
  "glob",
  "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jiff 0.2.46",
  "libc",
  "memchr",
@@ -2856,6 +2870,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fancy-regex"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4c0c707940e9d2a4b631e00c38ca68e562893adadfb411ec81e4dad22e052f2"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "faster-hex"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3108,7 +3133,9 @@ dependencies = [
  "gpui-component",
  "gpui-component-assets",
  "image",
+ "include_dir",
  "jiff 0.2.46",
+ "pulldown-cmark",
  "resvg",
  "serde_json",
  "tokio",
@@ -5363,6 +5390,25 @@ name = "imgref"
 version = "1.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f"
+
+[[package]]
+name = "include_dir"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "923d117408f1e49d914f1a379a309cffe4f18c05cf4e3d12e613a15fc81bd0dd"
+dependencies = [
+ "include_dir_macros",
+]
+
+[[package]]
+name = "include_dir_macros"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7cab85a7ed0bd5f0e76d93846e0147172bed2e2d3f859bcc33a8d9699cad1a75"
+dependencies = [
+ "proc-macro2",
+ "quote",
+]
 
 [[package]]
 name = "indexmap"
@@ -9297,6 +9343,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
+name = "similar"
+version = "3.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2f8bec09ae8fae0f4f265a4559a9334be3929d8504e9b536df0a41302bd1733"
+dependencies = [
+ "bstr",
+]
+
+[[package]]
 name = "simplecss"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10745,6 +10800,7 @@ checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
 dependencies = [
  "base64 0.23.1",
  "cookie_store",
+ "flate2",
  "log",
  "percent-encoding",
  "rustls",

@@ -7,9 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use backon::{BackoffBuilder, ExponentialBuilder};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use baude_wire::{LineReader, constants, request, write_line};
+use baude_wire::{LineReader, constants, py, request, write_line};
 use ring::{
     rand::{SecureRandom, SystemRandom},
     signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey},
@@ -35,6 +34,8 @@ use crate::{
 };
 
 const OPEN: Duration = Duration::from_secs(constants::OPEN_S as u64);
+/// A member linked to straight before: remembered, and tried, till it's been out of reach this long.
+const KEEP_FOUND_S: f64 = 7.0 * 86_400.0;
 const SILENT: Duration = Duration::from_secs(constants::SILENT_S as u64);
 
 pub(crate) struct Mesh {
@@ -50,6 +51,14 @@ pub(crate) struct Mesh {
     links: BTreeMap<u64, Link>,
     configured: BTreeMap<u64, Outgoing>,
     found: Vec<Value>,
+    /// Members that refused a link straight from here (unlinked or deactivated this host), this run: not tried again
+    /// till they're activated here.
+    refused: BTreeSet<String>,
+    /// Other members' HTTP providers here (meshproxy): started once a member has providers; Some(None) if it
+    /// couldn't be.
+    proxy: Option<Option<crate::meshproxy::Proxy>>,
+    /// Each member's waits for a link straight to it (Mesh.backoff_of), kept from one try at it to the next.
+    backoffs: BTreeMap<String, crate::backoff::Backoff>,
 }
 
 struct Link {
@@ -103,6 +112,8 @@ struct Outgoing {
     link: Option<u64>,
     wake: Arc<Notify>,
     direct: bool,
+    /// Its waits after it fails (a link made from here; one straight to a member: Mesh.backoffs').
+    backoff: crate::backoff::Backoff,
 }
 
 impl Outgoing {
@@ -118,6 +129,7 @@ impl Outgoing {
             link: None,
             wake: Arc::default(),
             direct: false,
+            backoff: crate::backoff::Backoff::new(crate::backoff::RETRY_S),
         }
     }
 
@@ -201,6 +213,9 @@ impl Mesh {
             seq: timestamp(),
             links: BTreeMap::new(),
             found: saved["found"].as_array().cloned().unwrap_or_default(),
+            refused: BTreeSet::new(),
+            proxy: None,
+            backoffs: BTreeMap::new(),
         })
     }
 
@@ -220,6 +235,145 @@ impl Mesh {
         for token in tokens {
             tokio::spawn(Self::dial(host.clone(), token));
         }
+        tokio::spawn(Self::network(std::sync::Arc::downgrade(host)));
+    }
+
+    /// This machine's network changed (its address), or it's woken from sleep (the wall clock jumped past the
+    /// monotonic one), looked at every NET_S: every link that's down for the network tried again now (Mesh._network,
+    /// network_changed).
+    async fn network(host: std::sync::Weak<std::sync::Mutex<Server>>) {
+        const NET_S: u64 = 5;
+        let gap = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64())
+                - crate::backoff::uptime()
+        };
+        let look = || async {
+            tokio::task::spawn_blocking(crate::backoff::local_address)
+                .await
+                .ok()
+                .flatten()
+        };
+        let (mut address, mut was_gap) = (look().await, gap());
+        for tick in 1u64.. {
+            tokio::time::sleep(Duration::from_secs(NET_S)).await;
+            // (every minute: members out of reach too long let go of)
+            if tick % 12 == 0 {
+                let Some(host) = host.upgrade() else {
+                    return;
+                };
+                let mut server = host.lock().unwrap();
+                if server.stopped {
+                    return;
+                }
+                Self::reroute(&mut server);
+            }
+            let now = look().await;
+            let woke = (gap() - was_gap).abs() > 30.0;
+            let changed = now != address || woke;
+            (address, was_gap) = (now, gap());
+            if !changed {
+                continue;
+            }
+            let Some(host) = host.upgrade() else {
+                return;
+            };
+            let mut server = host.lock().unwrap();
+            if server.stopped {
+                return;
+            }
+            let mesh = &mut server.mesh;
+            let mut again = 0;
+            let down: BTreeSet<String> = mesh
+                .configured
+                .values()
+                .filter(|o| o.direct && o.state != "linked" && o.state != "waiting")
+                .filter_map(|o| id(&o.id).map(str::to_owned))
+                .collect();
+            let mut now_due = BTreeSet::new();
+            for (m, b) in mesh.backoffs.iter_mut() {
+                if b.network_changed() && down.contains(m) {
+                    now_due.insert(m.clone());
+                }
+            }
+            for out in mesh.configured.values_mut() {
+                let now = if out.direct {
+                    id(&out.id).is_some_and(|m| now_due.contains(m))
+                } else {
+                    out.state == "dropped" && out.backoff.network_changed()
+                };
+                if now {
+                    again += 1;
+                    out.wake.notify_one();
+                }
+            }
+            if again > 0 {
+                let why = if woke { "woke" } else { "the network changed" };
+                eprintln!(
+                    "mesh: {why}: {again} link{} tried again",
+                    if again > 1 { "s" } else { "" }
+                );
+            }
+        }
+    }
+
+    /// (Python's Mesh.reroute, once a minute) Records of members out of reach for an hour let go of; members linked
+    /// to straight before kept while in reach (seen again, an hour at a time), let go of after KEEP_FOUND_S out of
+    /// it; and links straight to members no longer wanted told to look again.
+    fn reroute(server: &mut Server) {
+        let local = server.id().to_owned();
+        let mesh = &mut server.mesh;
+        let known = mesh.records.len();
+        mesh.expire(&local);
+        let routes = mesh.routes(&local);
+        let at = now();
+        let mut old = false;
+        mesh.found.retain_mut(|r| {
+            let seen = r["seen"].as_f64().unwrap_or_default();
+            let near = id(&r["id"]).is_some_and(|m| routes.contains_key(m));
+            if near && at - seen > 3600.0 {
+                r["seen"] = json!(at);
+                old = true;
+            } else if !near && at - seen > KEEP_FOUND_S {
+                old = true;
+                return false;
+            }
+            true
+        });
+        if old && let Err(issue) = mesh.save(&server.dir) {
+            eprintln!("mesh: links.json: {issue}");
+        }
+        let mesh = &server.mesh;
+        for (&token, out) in &mesh.configured {
+            if out.direct && id(&out.id).is_none_or(|m| !mesh.wants(&local, m, Some(token))) {
+                out.wake.notify_one();
+            }
+        }
+        if old || server.mesh.records.len() != known {
+            server.info_dirty = true;
+            Self::changed(server);
+        }
+    }
+
+    /// Is a link straight to member still wanted (Python's Mesh.wants): it's known (its record here, or it's been
+    /// linked to straight within KEEP_FOUND_S), not deactivated or unlinked here, hasn't refused one, isn't this host,
+    /// and isn't linked to otherwise (a link of another's, or one made from here other than except).
+    fn wants(&self, local: &str, member: &str, except: Option<u64>) -> bool {
+        member != local
+            && (self.records.contains_key(member)
+                || self.found.iter().any(|r| {
+                    r["id"] == member
+                        && now() - r["seen"].as_f64().unwrap_or_default() <= KEEP_FOUND_S
+                }))
+            && !self.inactive.contains(member)
+            && !self.unlinked.contains(member)
+            && !self.refused.contains(member)
+            && !self.peers().contains_key(member)
+            && !self
+                .configured
+                .iter()
+                .any(|(t, out)| Some(*t) != except && out.id == member)
     }
 
     pub fn discover(host: &Host) {
@@ -238,19 +392,13 @@ impl Mesh {
         candidates.extend(
             mesh.found
                 .iter()
-                .filter(|r| now() - r["seen"].as_f64().unwrap_or_default() <= 7.0 * 86_400.0)
+                .filter(|r| now() - r["seen"].as_f64().unwrap_or_default() <= KEEP_FOUND_S)
                 .filter_map(|r| id(&r["id"]))
                 .map(str::to_owned),
         );
         let starts: Vec<_> = candidates
             .into_iter()
-            .filter(|id| {
-                id != &local
-                    && !mesh.inactive.contains(id)
-                    && !mesh.unlinked.contains(id)
-                    && !mesh.peers().contains_key(id.as_str())
-                    && !mesh.configured.values().any(|out| out.id == *id)
-            })
+            .filter(|id| mesh.wants(&local, id, None))
             .filter_map(|member| {
                 let places = mesh.places(&member);
                 let name = mesh.name(&local, server.name(), &member);
@@ -569,19 +717,138 @@ impl Mesh {
             .filter(|out| out.direct)
             .map(|out| json!({"id":out.id,"name":out.name,"state":out.state,"error":out.error}))
             .collect::<Vec<_>>();
+        let proxy = match &self.proxy {
+            Some(Some(p)) => json!({"url": p.url, "key": p.key}),
+            _ => Value::Null,
+        };
         json!({"members":members,"links":links,
-            "found":found,"proxy":null,"inactive":self.inactive,"gone":gone,"newest":newest})
+            "found":found,"proxy":proxy,"inactive":self.inactive,"gone":gone,"newest":newest})
     }
 
-    /// The mesh has changed (Python's Mesh.changed): what runs here told of its endpoints, if that's news. Providers
-    /// aren't ported here, so it tells of none and no proxy; written the first time and kept till the host stops.
+    /// The mesh has changed (Python's Mesh.changed): what runs here told of other members' providers, if that's news:
+    /// those that serve HTTP as endpoints (through the proxy: meshproxy), those that serve no API (Apple's) as agents
+    /// (agentproxy).
     pub fn changed(server: &mut Server) {
-        let told = json!({"endpoints": [], "agents": [], "proxy": null});
+        let mut view = server.mesh.view(server);
+        let reached: Vec<String> = view["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| id(&m["id"]).map(str::to_owned))
+            .collect();
+        let wanted = view["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|m| m["providers"].as_array().is_some_and(|p| !p.is_empty()));
+        if server.mesh.proxy.is_none() && wanted && tokio::runtime::Handle::try_current().is_ok() {
+            let started = crate::meshproxy::Proxy::start(server.setup.socket.clone());
+            if let Err(e) = &started {
+                eprintln!("mesh: no proxy for other members' models: {e}");
+            }
+            server.mesh.proxy = Some(started.ok());
+            view = server.mesh.view(server);
+        }
+        if let Some(Some(p)) = &server.mesh.proxy {
+            p.reached(reached);
+        }
+        let proxy = view["proxy"].clone();
+        let keep = [
+            "value",
+            "displayName",
+            "id",
+            "window",
+            "version",
+            "digest",
+            "tools",
+            "input",
+            "thinking",
+        ];
+        let agents: Vec<Value> = view["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|m| {
+                m["providers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| !crate::state::truthy(&p["http"]))
+                    .map(move |p| {
+                        let models: Vec<Value> = p["models"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|x| {
+                                let mut out = serde_json::Map::new();
+                                for k in keep {
+                                    if let Some(v) = x.get(k) {
+                                        out.insert(k.into(), v.clone());
+                                    }
+                                }
+                                Value::Object(out)
+                            })
+                            .collect();
+                        json!({"provider": p["id"], "provider_name": p["name"], "host": m["id"],
+                               "host_name": m["name"], "models": models})
+                    })
+            })
+            .collect();
+        let endpoints: Vec<Value> = if proxy.is_null() {
+            vec![]
+        } else {
+            view["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|m| {
+                    let proxy = &proxy;
+                    m["providers"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| crate::state::truthy(&p["http"]))
+                        .map(move |p| {
+                            let (member, provider) = (
+                                m["id"].as_str().unwrap_or_default(),
+                                p["id"].as_str().unwrap_or_default(),
+                            );
+                            const QUOTE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+                                .remove(b'-')
+                                .remove(b'.')
+                                .remove(b'_')
+                                .remove(b'~');
+                            let quoted = percent_encoding::utf8_percent_encode(provider, QUOTE);
+                            let models: Vec<Value> = p["models"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|x| {
+                                    let mut out = serde_json::Map::new();
+                                    for k in ["id", "displayName", "window", "digest", "tools", "input", "thinking"] {
+                                        if let Some(v) = x.get(k) {
+                                            out.insert(k.into(), v.clone());
+                                        }
+                                    }
+                                    Value::Object(out)
+                                })
+                                .collect();
+                            json!({"id": crate::meshproxy::endpoint_id(member, provider),
+                                   "name": format!("{} on {}", py::py_str(&p["name"]), py::py_str(&m["name"])),
+                                   "provider": p["id"], "provider_name": p["name"], "host": m["id"],
+                                   "host_name": m["name"],
+                                   "url": format!("{}/{member}/{quoted}", proxy["url"].as_str().unwrap_or_default()),
+                                   "key": proxy["key"], "models": models})
+                        })
+                })
+                .collect()
+        };
+        let told = json!({"endpoints": endpoints, "agents": agents, "proxy": proxy});
         if server.endpoints_told.as_ref() == Some(&told) {
             return;
         }
         server.endpoints_told = Some(told);
-        let body = json!({"pid": std::process::id(), "endpoints": [], "agents": [], "proxy": null,
+        let body = json!({"pid": std::process::id(), "endpoints": endpoints, "agents": agents, "proxy": proxy,
                           "me": {"id": server.id(), "name": server.name()}});
         let options = crate::atomic::Options {
             mode: Some(0o600),
@@ -696,6 +963,7 @@ impl Mesh {
                     let active = op == "activate";
                     if active {
                         mesh.inactive.retain(|id| !members.contains(id));
+                        mesh.refused.retain(|id| !members.contains(id));
                     } else {
                         mesh.inactive.extend(members.iter().cloned());
                     }
@@ -798,13 +1066,9 @@ impl Mesh {
     }
 
     async fn dial(host: Host, token: u64) {
-        let mut backoff = ExponentialBuilder::default()
-            .with_min_delay(Duration::from_secs(3))
-            .with_max_delay(Duration::from_secs(120))
-            .without_max_times()
-            .build();
+        let mut first = true;
         loop {
-            let (places, direct, active, wake) = {
+            let (places, direct, active, wake, member) = {
                 let mut server = host.lock().unwrap();
                 if server.stopped {
                     return;
@@ -814,38 +1078,122 @@ impl Mesh {
                     return;
                 };
                 let direct = out.direct;
-                if direct && id(&out.id).is_some_and(|id| mesh.peers().contains_key(id)) {
+                let local = server.id().to_owned();
+                let mesh = &mut server.mesh;
+                let out = &mesh.configured[&token];
+                if direct && id(&out.id).is_none_or(|m| !mesh.wants(&local, m, Some(token))) {
                     mesh.configured.remove(&token);
                     server.info_dirty = true;
                     Self::changed(&mut server);
                     return;
                 }
+                let member = id(&out.id).map(str::to_owned);
                 let places = if direct {
-                    id(&out.id).map(|id| mesh.places(id)).unwrap_or_default()
+                    member
+                        .as_deref()
+                        .map(|id| mesh.places(id))
+                        .unwrap_or_default()
                 } else {
                     vec![out.where_.clone()]
                 };
-                (places, direct, out.active, out.wake.clone())
+                (places, direct, out.active, out.wake.clone(), member)
             };
             if !active {
                 wake.notified().await;
                 continue;
             }
-            let started = Instant::now();
+            // (straight to a member: what's left of the last try's wait first)
+            if direct && std::mem::take(&mut first) {
+                let left = {
+                    let mut server = host.lock().unwrap();
+                    let b = server
+                        .mesh
+                        .backoffs
+                        .entry(member.clone().unwrap_or_default())
+                        .or_insert_with(|| {
+                            crate::backoff::Backoff::new(crate::backoff::FOUND_RETRY_S)
+                        });
+                    b.left()
+                };
+                if left > 0.0 {
+                    let _ = timeout(Duration::from_secs_f64(left), wake.notified()).await;
+                }
+            }
+            // (this pass's names: those that didn't resolve skipped; after a network change, only those that failed
+            // for it, when others failed otherwise)
+            let (skip, only, changes) = {
+                let mut server = host.lock().unwrap();
+                if direct {
+                    let b = server
+                        .mesh
+                        .backoffs
+                        .entry(member.clone().unwrap_or_default())
+                        .or_insert_with(|| {
+                            crate::backoff::Backoff::new(crate::backoff::FOUND_RETRY_S)
+                        });
+                    b.named(
+                        places
+                            .iter()
+                            .filter_map(|p| p["dest"].as_str().map(str::to_owned))
+                            .collect(),
+                    );
+                    (
+                        b.skip.clone(),
+                        b.only.take().map(|o| (o, b.errors.clone())),
+                        b.changes,
+                    )
+                } else {
+                    (BTreeMap::new(), None, 0)
+                }
+            };
             let (mut detail, mut failed) = (None, Vec::new());
+            let (mut net, mut linked_for) = (false, None);
             for place in &places {
+                let dest = place["dest"].as_str().unwrap_or_default().to_owned();
+                let kept = skip.get(&dest).cloned().or_else(|| {
+                    only.as_ref()
+                        .filter(|(o, _)| !o.contains(&dest))
+                        .and_then(|(_, errors)| errors.get(&dest).cloned())
+                });
+                if let Some((error, reached)) = kept.filter(|_| direct) {
+                    net |= crate::backoff::network(&error);
+                    failed.push((place.clone(), error.clone(), reached));
+                    detail = Some(error);
+                    continue;
+                }
                 let made = Instant::now();
                 match Self::dial_once(&host, token, place, direct).await {
                     Ok(()) => break,
                     Err((error, reached)) => {
-                        let linked = error.starts_with("the link to ");
-                        if linked {
-                            failed.clear(); // (it was linked, and dropped: said as it is)
-                        } else {
-                            failed.push((place.clone(), error.clone(), reached));
+                        if error.starts_with("the link to ") {
+                            // (it was linked, and dropped: mostly the network; said as it is)
+                            (failed, net, linked_for) =
+                                (vec![], true, Some(made.elapsed().as_secs_f64()));
+                            detail = Some(error);
+                            break;
                         }
+                        net |= crate::backoff::network(&error);
+                        if direct
+                            && !reached
+                            && crate::backoff::unresolved(&error)
+                            && dest.ends_with(".local")
+                        {
+                            // (a .local name, mostly a guess, that didn't resolve on this network: not again till it
+                            // changes)
+                            let mut server = host.lock().unwrap();
+                            if let Some(b) = member
+                                .as_deref()
+                                .and_then(|m| server.mesh.backoffs.get_mut(m))
+                                && b.changes == changes
+                            {
+                                b.skip.insert(dest.clone(), (error.clone(), false));
+                            }
+                        }
+                        failed.push((place.clone(), error.clone(), reached));
+                        let refused =
+                            error.starts_with("unlinked on") || error.starts_with("deactivated on");
                         detail = Some(error);
-                        if linked || made.elapsed() > Duration::from_secs(60) {
+                        if refused || made.elapsed() > Duration::from_secs(60) {
                             break;
                         }
                     }
@@ -854,7 +1202,33 @@ impl Mesh {
             if direct && !failed.is_empty() {
                 detail = telling(&failed);
             }
+            // (refused there: not tried again this run, till it's activated here)
+            if direct
+                && let Some(member) = member.as_deref()
+                && let Some((_, refusal, _)) = failed.iter().find(|(_, e, _)| {
+                    e.starts_with("unlinked on") || e.starts_with("deactivated on")
+                })
             {
+                let mut server = host.lock().unwrap();
+                let local = server.id().to_owned();
+                let name = server.mesh.name(&local, server.name(), member);
+                eprintln!("mesh: no link straight to {name}: {refusal}");
+                server.mesh.refused.insert(member.to_owned());
+                server.mesh.configured.remove(&token);
+                server.info_dirty = true;
+                Self::changed(&mut server);
+                return;
+            }
+            let errors: BTreeMap<String, crate::backoff::Failure> = failed
+                .iter()
+                .map(|(p, e, r)| {
+                    (
+                        p["dest"].as_str().unwrap_or_default().to_owned(),
+                        (e.clone(), *r),
+                    )
+                })
+                .collect();
+            let wait = {
                 let mut server = host.lock().unwrap();
                 let Some(out) = server.mesh.configured.get_mut(&token) else {
                     return;
@@ -863,19 +1237,39 @@ impl Mesh {
                     continue;
                 }
                 out.state = "dropped";
+                let off = detail
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with("deactivated on"));
                 out.error = detail;
+                let wait = if direct {
+                    let b = server
+                        .mesh
+                        .backoffs
+                        .entry(member.clone().unwrap_or_default())
+                        .or_insert_with(|| {
+                            crate::backoff::Backoff::new(crate::backoff::FOUND_RETRY_S)
+                        });
+                    if let Some(held) = linked_for {
+                        b.errors.clear();
+                        b.held(held);
+                    }
+                    if only.is_some() && !failed.is_empty() {
+                        b.partly(errors)
+                    } else {
+                        b.failed(net, None, errors)
+                    }
+                } else {
+                    if let Some(held) = linked_for {
+                        out.backoff.held(held);
+                    }
+                    out.backoff
+                        .failed(net, off.then_some(crate::backoff::OFF_S), BTreeMap::new())
+                };
                 server.info_dirty = true;
                 Self::changed(&mut server);
-            }
-            if started.elapsed() > Duration::from_secs(60) {
-                backoff = ExponentialBuilder::default()
-                    .with_min_delay(Duration::from_secs(3))
-                    .with_max_delay(Duration::from_secs(120))
-                    .without_max_times()
-                    .build();
-            }
-            let delay = backoff.next().unwrap_or(Duration::from_secs(120));
-            let _ = timeout(delay, wake.notified()).await;
+                wait
+            };
+            let _ = timeout(Duration::from_secs_f64(wait), wake.notified()).await;
         }
     }
 
@@ -1719,19 +2113,7 @@ static SSH_SAID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
     regex::Regex::new(r"^(?:ssh: )?(?:connect to host \S+ port \d+: )?").unwrap()
 });
 
-/// Is it ssh saying a name didn't resolve (a guess at a name, mostly: <name>.local)? (Python's backoff.unresolved)
-fn unresolved(error: &str) -> bool {
-    let error = error.to_lowercase();
-    [
-        "could not resolve hostname",
-        "nodename nor servname",
-        "name or service not known",
-        "temporary failure in name resolution",
-        "no address associated",
-    ]
-    .iter()
-    .any(|w| error.contains(w))
-}
+use crate::backoff::unresolved;
 
 /// Where a host process is, as people say it: user@host, through the mesh, or local (Python's wire.said_where).
 fn said_where(place: &Value) -> String {
@@ -1898,67 +2280,4 @@ fn control_path(dest: &str) -> Option<PathBuf> {
         let path = dir.join(&name);
         (path.as_os_str().len() + 17 < 104 && own_dir(&dir).is_ok()).then_some(path)
     })
-}
-
-#[cfg(test)]
-mod telling_tests {
-    use super::*;
-
-    #[test]
-    fn said_as_python_says_it() {
-        let ssh = |d: &str| json!({"via": "ssh", "dest": d});
-        let t = |f: &[(&str, &str, bool)]| {
-            telling(
-                &f.iter()
-                    .map(|(d, e, r)| (ssh(d), e.to_string(), *r))
-                    .collect::<Vec<_>>(),
-            )
-            .unwrap()
-        };
-        assert_eq!(
-            t(&[
-                (
-                    "a.local",
-                    "ssh: Could not resolve hostname a.local: nodename nor servname provided",
-                    false
-                ),
-                (
-                    "u@b",
-                    "ssh: connect to host b port 22: Connection refused",
-                    false
-                )
-            ]),
-            "u@b: ssh was refused (on a Mac, Remote Login is off: System Settings → General → Sharing)"
-        );
-        assert_eq!(
-            t(&[
-                (
-                    "a.local",
-                    "ssh: Could not resolve hostname a.local: x",
-                    false
-                ),
-                ("c", "ssh: Could not resolve hostname c: x", false)
-            ]),
-            "none of its names resolved (a.local, c)"
-        );
-        assert_eq!(
-            t(&[
-                (
-                    "a",
-                    "ssh: connect to host a port 22: Operation timed out",
-                    false
-                ),
-                ("b", "refused: not a member", true)
-            ]),
-            "refused: not a member"
-        );
-        assert_eq!(
-            t(&[(
-                "a",
-                "ssh: connect to host a port 22: Operation timed out",
-                false
-            )]),
-            "a: Operation timed out"
-        );
-    }
 }

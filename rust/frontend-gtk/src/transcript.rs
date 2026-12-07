@@ -172,6 +172,13 @@ fn markup_of(spans: &[Span], links: &mut Vec<Link>, ctx: &Ctx) -> String {
                         "<a href=\"L{n}\"{title}><span underline=\"none\">{PILL_MARK}{number}{PILL_MARK}</span></a>"
                     );
                 }
+                Link::Signal(uri) => match crate::side_panel::signal::link_tags(uri) {
+                    // (a Signal reference: drawn as Signal says it stands, its own address clicked: signal::activate)
+                    Some((open, close)) => {
+                        let _ = write!(out, "{open}{inner}{close}");
+                    }
+                    None => out.push_str(&inner),
+                },
                 Link::Artifact(url) => {
                     let shown = if span.text == *url {
                         ctx.artifacts
@@ -204,7 +211,10 @@ pub fn sel_label(markup: &str, links: Vec<Link>, ctx: &Ctx) -> gtk::Widget {
     crate::chat_select::keep_links(&label, Rc::clone(&links));
     {
         let (links, actions) = (Rc::clone(&links), Rc::clone(&ctx.actions));
-        label.connect_activate_link(move |_, uri| {
+        label.connect_activate_link(move |label, uri| {
+            if crate::side_panel::signal::activate(label, uri) {
+                return glib::Propagation::Stop;
+            }
             if let Some(link) = uri
                 .strip_prefix('L')
                 .and_then(|n| n.parse::<usize>().ok())
@@ -216,8 +226,11 @@ pub fn sel_label(markup: &str, links: Vec<Link>, ctx: &Ctx) -> gtk::Widget {
         });
     }
     link_menu(&label, &links);
+    if markup.contains("baude-ref:") {
+        crate::side_panel::signal::follow(&label);
+    }
     if !markup.contains(PILL_MARK) {
-        return label.upcast();
+        return crate::side_panel::signal::with_logos(&label);
     }
     pills(&label, &links)
 }
@@ -2609,7 +2622,7 @@ pub fn item(item: &Item, index: usize, ctx: &Ctx) -> gtk::Widget {
     match item {
         Item::User(turn) => user_turn(turn, ctx, turn.sender.is_some()),
         Item::StartPrompt(turn) => start_prompt(turn, ctx),
-        Item::Reply { text, .. } => markdown(text, ctx).upcast(),
+        Item::Reply { text, .. } => markdown(&crate::side_panel::signal::linked(text), ctx).upcast(),
         Item::Thinking { text, .. } => {
             let view = markdown(text, ctx);
             view.add_css_class("thinking");
@@ -2801,6 +2814,15 @@ impl TranscriptView {
     }
 
     /// The history drawn: rows that didn't change kept, the rest drawn again. reset: all of it again.
+    /// The drawn row holding the tool call id, if it's drawn (the Git page's "show the command").
+    pub fn tool_row(&self, id: &str) -> Option<gtk::Widget> {
+        let at = self.shown.borrow().iter().position(|(_, items)| {
+            items.iter().any(|i| matches!(i, Item::Tool(t) if t.id == id))
+        })?;
+        let chunks = self.chunks.borrow();
+        chunks.get(at / CHUNK)?.widgets.get(at % CHUNK).cloned()
+    }
+
     pub fn show(&self, history: &History, ctx: &Ctx, reset: bool) {
         // (another chat: nothing selected; more of this one: its labels read again for what's selected next)
         if reset {

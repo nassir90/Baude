@@ -9,10 +9,9 @@ use baude_theme::{
     stylesheet::{Extent, Node, Paint, Place, Span, Style, Stylesheet},
 };
 use gpui::{
-    AnyElement, Bounds, BoxShadow, Corners, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
-    RenderImage, StatefulInteractiveElement,
-    Rgba, Styled, StyledImage, canvas, div, linear_color_stop, linear_gradient, point,
-    prelude::FluentBuilder, px, size,
+    AnyElement, Bounds, BoxShadow, Corners, Div, Hsla, InteractiveElement, IntoElement,
+    ParentElement, RenderImage, Rgba, StatefulInteractiveElement, Styled, StyledImage, canvas, div,
+    linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px, size,
 };
 use image::{Frame, ImageReader, RgbaImage};
 
@@ -37,7 +36,8 @@ pub struct Skin {
     css: Stylesheet,
     css_dark: Stylesheet,
     /// The CSS's pictures, decoded once.
-    pictures: std::cell::RefCell<std::collections::BTreeMap<(u32, usize), Option<Arc<RenderImage>>>>,
+    pictures:
+        std::cell::RefCell<std::collections::BTreeMap<(u32, usize), Option<Arc<RenderImage>>>>,
     /// Whether the window's in its dark mode (set as it's drawn).
     dark: std::cell::Cell<bool>,
     gradients: std::cell::RefCell<std::collections::BTreeMap<String, Arc<RenderImage>>>,
@@ -63,7 +63,7 @@ impl Skin {
                         let k = page % shelf.presents.len();
                         let face = shelf.faces.get(k).and_then(Option::as_ref);
                         let icon = crate::assets::icon(icon);
-                        super::presents::dress(&shelf.presents[k], face, icon, shelf.tag_ink)
+                        baude_theme::presents::dress(&shelf.presents[k], face, icon, shelf.tag_ink)
                             .map(render_image)
                     })
                     .collect()
@@ -149,7 +149,11 @@ impl Skin {
     /// What the package's own CSS paints on the widget at the end of `path` (from under the window, as GTK's
     /// widget tree in the Python app has it), in the window's light or dark; empty where it says nothing.
     pub fn css(&self, path: &[Node<'_>]) -> Style {
-        let sheet = if self.dark.get() { &self.css_dark } else { &self.css };
+        let sheet = if self.dark.get() {
+            &self.css_dark
+        } else {
+            &self.css
+        };
         if sheet.is_empty() {
             return Style::default();
         }
@@ -237,13 +241,13 @@ impl Skin {
                     radius,
                     border,
                 )
-                    .id(gpui::SharedString::from(format!("css-{id}-rest")))
-                    .when(hover_layers.is_some(), |el| {
-                        el.group_hover(group.clone(), |s| s.invisible())
-                    })
-                    .when(active_layers.is_some(), |el| {
-                        el.group_active(group.clone(), |s| s.invisible())
-                    }),
+                .id(gpui::SharedString::from(format!("css-{id}-rest")))
+                .when(hover_layers.is_some(), |el| {
+                    el.group_hover(group.clone(), |s| s.invisible())
+                })
+                .when(active_layers.is_some(), |el| {
+                    el.group_active(group.clone(), |s| s.invisible())
+                }),
             );
         }
         if let Some(layers) = hover_layers.filter(|layers| !layers.is_empty()) {
@@ -270,7 +274,7 @@ impl Skin {
                     border,
                 )
                 .id(gpui::SharedString::from(format!("css-{id}-active")))
-                    .group_active(group.clone(), |s| s.visible()),
+                .group_active(group.clone(), |s| s.visible()),
             );
         }
         let (hover, active) = (look.hover.clone(), look.active.clone());
@@ -289,7 +293,9 @@ impl Skin {
         if let Some(width) = style.border_width {
             el = el.border(px(width));
         }
-        let sides = style.border_color.filter(|[top, rest @ ..]| rest.iter().any(|c| c != top));
+        let sides = style
+            .border_color
+            .filter(|[top, rest @ ..]| rest.iter().any(|c| c != top));
         if let Some([top, ..]) = style.border_color {
             el = el.border_color(if sides.is_some() {
                 gpui::transparent_black()
@@ -389,36 +395,40 @@ impl Skin {
     ) -> Div {
         let [tl, tr, br, bl] = radius.map(|r| px((r - border).max(0.)));
         let nth = |list: &[(Span, Span)], i: usize| list.get(i % list.len().max(1)).copied();
-        layers.iter().enumerate().rev().fold(holder, |holder, (i, paint)| match paint {
-            Paint::Picture(picture) => {
-                let Some(image) = self.picture(picture) else {
-                    return holder;
-                };
-                let natural = image.size(0);
-                let size = nth(sizes, i).unwrap_or((Span::Auto, Span::Auto));
-                let place = places
-                    .get(i % places.len().max(1))
-                    .copied()
-                    .unwrap_or((Place::Start(0.), Place::Start(0.)));
-                holder.child(placed(
-                    image,
-                    size,
-                    place,
-                    (natural.width.0 as f32, natural.height.0 as f32),
-                ))
-            }
-            _ => holder.child(
-                gpui::img(self.gradient(paint))
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .rounded_tl(tl)
-                    .rounded_tr(tr)
-                    .rounded_br(br)
-                    .rounded_bl(bl)
-                    .object_fit(gpui::ObjectFit::Fill),
-            ),
-        })
+        layers
+            .iter()
+            .enumerate()
+            .rev()
+            .fold(holder, |holder, (i, paint)| match paint {
+                Paint::Picture(picture) => {
+                    let Some(image) = self.picture(picture) else {
+                        return holder;
+                    };
+                    let natural = image.size(0);
+                    let size = nth(sizes, i).unwrap_or((Span::Auto, Span::Auto));
+                    let place = places
+                        .get(i % places.len().max(1))
+                        .copied()
+                        .unwrap_or((Place::Start(0.), Place::Start(0.)));
+                    holder.child(placed(
+                        image,
+                        size,
+                        place,
+                        (natural.width.0 as f32, natural.height.0 as f32),
+                    ))
+                }
+                _ => holder.child(
+                    gpui::img(self.gradient(paint))
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .rounded_tl(tl)
+                        .rounded_tr(tr)
+                        .rounded_br(br)
+                        .rounded_bl(bl)
+                        .object_fit(gpui::ObjectFit::Fill),
+                ),
+            })
     }
 
     /// A layer's picture, decoded once and kept (None: it isn't one that can be read).
@@ -934,10 +944,34 @@ fn inset_shadows(
         }];
         let strip = || div().absolute().shadow(cast.clone());
         holder = holder
-            .child(strip().top(px(-reach)).h(px(reach)).left(px(tl)).right(px(tr)))
-            .child(strip().bottom(px(-reach)).h(px(reach)).left(px(bl)).right(px(br)))
-            .child(strip().left(px(-reach)).w(px(reach)).top(px(tl)).bottom(px(bl)))
-            .child(strip().right(px(-reach)).w(px(reach)).top(px(tr)).bottom(px(br)));
+            .child(
+                strip()
+                    .top(px(-reach))
+                    .h(px(reach))
+                    .left(px(tl))
+                    .right(px(tr)),
+            )
+            .child(
+                strip()
+                    .bottom(px(-reach))
+                    .h(px(reach))
+                    .left(px(bl))
+                    .right(px(br)),
+            )
+            .child(
+                strip()
+                    .left(px(-reach))
+                    .w(px(reach))
+                    .top(px(tl))
+                    .bottom(px(bl)),
+            )
+            .child(
+                strip()
+                    .right(px(-reach))
+                    .w(px(reach))
+                    .top(px(tr))
+                    .bottom(px(br)),
+            );
     }
     holder
 }

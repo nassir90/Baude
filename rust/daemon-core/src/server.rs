@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     env, fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -28,6 +28,45 @@ use crate::{
 
 pub(crate) type Sender = mpsc::UnboundedSender<Value>;
 pub(crate) type Host = Arc<Mutex<Server>>;
+
+/// The host's look each WATCH (Python's _look): Bots' docs, records.json and paused queues' subscriptions read off
+/// the lock, then kept and the rest of the look done under it (tick), in that order. One at a time: a look still
+/// reading when the next's due, the next skipped.
+fn look(host: &Host) {
+    static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let (notes, ready) = {
+        let server = host.lock().unwrap();
+        (crate::notes::asked(&server), sessions::ready_asked(&server))
+    };
+    let host = host.clone();
+    off_lock(&LOOKING, move || {
+        let notes = crate::notes::looked(notes);
+        let ready = sessions::ready_back(ready);
+        host.lock().unwrap().tick(notes, ready);
+    });
+}
+
+/// work run on a blocking thread, off the host's lock, unless the last one asked for with the same flag is still
+/// going (then nothing: the next look asks again). The flag's let go even if the work panics.
+pub(crate) fn off_lock(
+    going: &'static std::sync::atomic::AtomicBool,
+    work: impl FnOnce() + Send + 'static,
+) {
+    struct Done(&'static std::sync::atomic::AtomicBool);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    if going.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let done = Done(going);
+    tokio::task::spawn_blocking(move || {
+        let _done = done;
+        work();
+    });
+}
 
 const SILENT: Duration = Duration::from_secs(constants::SILENT_S as u64);
 pub(crate) const PING: Duration = Duration::from_secs(constants::PING_S as u64);
@@ -111,6 +150,8 @@ pub(crate) struct Server {
     pub notes: crate::notes::Notes,
     /// peek's, by chat: shared by every head that asks within PEEK_FRESH, one fetch at a time (sessions::peek_cached).
     pub peeked: std::collections::HashMap<String, crate::sessions::Peeked>,
+    /// A remote Bot's memory fetched for the chat a connection's start makes (bot::prefetch: (conn, its text)).
+    pub prefetched: Option<(u64, String)>,
     pub usage_alerts: crate::usagealerts::UsageAlerts,
     pub deciders: std::sync::Arc<crate::deciders::Deciders>,
     pub updated: BTreeMap<String, Instant>,
@@ -364,11 +405,14 @@ impl Server {
         self.dirty |= count != self.sessions.len();
     }
 
-    fn tick(&mut self) {
+    /// One look (Python's _look, each WATCH): what was looked at off the lock (look) kept, then the rest under it.
+    fn tick(&mut self, notes: Option<((String, String), String)>, ready: Vec<String>) {
         if self.stopped {
             return;
         }
+        crate::notes::seen(self, notes);
         self.expire_drafts();
+        sessions::forget_linked(&self.sessions);
         if counted_since() {
             self.info_dirty = true;
         }
@@ -379,8 +423,7 @@ impl Server {
         }
         sessions::rename_overdue(self);
         crate::bot::archive_children(self);
-        sessions::send_ready(self);
-        crate::notes::look(self);
+        sessions::send_ready(self, ready);
         if self.inbox.woken || crate::inbox::due(self) {
             crate::inbox::deliver(self);
         }
@@ -984,8 +1027,6 @@ pub(crate) fn behind(checkout: &Path, commit: Option<&str>, newest: Option<&str>
         .get(&key)
         .is_some_and(|at| Instant::now() >= *at);
     if !counts.counted.contains_key(&key) || due {
-        counts.retry.remove(&key);
-        counts.counted.insert(key.clone(), None);
         if counts.queue.is_none()
             && let Ok(rt) = tokio::runtime::Handle::try_current()
         {
@@ -993,9 +1034,13 @@ pub(crate) fn behind(checkout: &Path, commit: Option<&str>, newest: Option<&str>
             rt.spawn(count_behind(rx));
             counts.queue = Some(tx);
         }
-        if let Some(queue) = &counts.queue {
-            let _ = queue.send((checkout.to_owned(), key.0.clone(), key.1.clone()));
-        }
+        // (asked from a thread with no runtime before the counter's started: not counted yet, asked again next time)
+        let Some(queue) = &counts.queue else {
+            return None;
+        };
+        let _ = queue.send((checkout.to_owned(), key.0.clone(), key.1.clone()));
+        counts.retry.remove(&key);
+        counts.counted.insert(key.clone(), None);
     }
     counts.counted[&key]
 }
@@ -1104,7 +1149,9 @@ where
                 let Ok(Some(message)) = message else { break };
                 silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
                 asked.asking(&message);
+                crate::bot::prefetch(&host, conn, &message).await; // (a remote Bot's memory, for its child: not under the lock)
                 let mut next = dispatch(&host, conn, message);
+                host.lock().unwrap().prefetched = None;
                 while let Dispatch::Restore(msg, cwd, transcript) = next {
                     // (this connection waits, as Python's thread for it did; the others and the lock don't)
                     let at = cwd.clone();
@@ -1173,6 +1220,12 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let mut sig_bind = signal(SignalKind::user_defined1())?;
     let host = crate::state::hostname();
     let _lock = lock(&options.state, &host)?;
+    // (what a chat's start and can_run read under the server's lock, first looked for off it: deps.rs, providers.rs)
+    let _ = tokio::task::spawn_blocking(crate::providers::first_look).await;
+    std::thread::Builder::new()
+        .name("first-look".into())
+        .spawn(crate::deps::look_for_programs)
+        .ok();
     let me = options.state.join("server.json");
     let mut identity = read_json(&me)
         .filter(Value::is_object)
@@ -1198,14 +1251,18 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     );
     identity.as_object_mut().unwrap().shift_remove("advertise");
     write_json_indented(&me, &identity)?;
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let checkout = checkout.canonicalize().unwrap_or(checkout);
+    // (the checkout it's from: BAUDE_CHECKOUT, install.json's, else the one it was built in; a release built
+    // elsewhere has none, and says the commit it was built from)
+    let checkout = crate::install::checkout().unwrap_or_else(|| {
+        let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        built.canonicalize().unwrap_or(built)
+    });
     let git = |args: &[&str]| {
         let mut full = vec!["-C", checkout.to_str()?];
         full.extend_from_slice(args);
         output("git", &full)
     };
-    let commit = git(&["rev-parse", "HEAD"]);
+    let commit = git(&["rev-parse", "HEAD"]).or_else(|| crate::install::COMMIT.map(str::to_owned));
     let made = git(&["show", "-s", "--format=%ct", "HEAD"]).and_then(|s| s.parse().ok());
     let models = identity["claude_models"]
         .as_array()
@@ -1232,6 +1289,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         shared: crate::shared::Shared::default(),
         notes: crate::notes::Notes::new(),
         peeked: std::collections::HashMap::new(),
+        prefetched: None,
         usage_alerts: crate::usagealerts::UsageAlerts::load(&options.state),
         deciders: crate::deciders::Deciders::load(&options.state),
         checkout,
@@ -1268,16 +1326,17 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let (mut listener, mut inode) = bind(&options.socket)?;
     crate::agenttools::set_socket(&options.socket);
     {
+        // (each Bot's folder by its name, its memory its docs' Home: before anyone's told the host's up, as Python's
+        // Server does as it's made)
+        crate::bot::settle(&mut local.lock().unwrap());
+    }
+    {
         let server = local.lock().unwrap();
         println!(
             "{}",
             json!({"socket":options.socket,"id":server.id(),"group":server.identity["group"]})
         );
         io::stdout().flush()?;
-    }
-    {
-        // (each Bot's folder by its name, its memory its docs' Home)
-        crate::bot::settle(&mut local.lock().unwrap());
     }
     Mesh::start(&local);
     crate::hostsetup::start(&local, &options.socket);
@@ -1288,6 +1347,11 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     sessions::send_left(&mut local.lock().unwrap());
     crate::tasks::start(&local, &options.socket);
     tokio::spawn(watch_health(local.clone()));
+    // (an update's binary kept once it's served a while: release.rs)
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_secs(crate::release::CONFIRM_S)).await;
+        let _ = tokio::task::spawn_blocking(crate::release::confirm).await;
+    });
     let mut connections = tokio::task::JoinSet::new();
     let mut watch = interval(Duration::from_millis(500));
     loop {
@@ -1310,7 +1374,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
             _ = sig_bind.recv() => rebind(&options.socket, &mut listener, &mut inode),
             _ = watch.tick() => {
                 rebind(&options.socket, &mut listener, &mut inode);
-                local.lock().unwrap().tick();
+                look(&local);
                 Mesh::discover(&local);
             }
         }
@@ -1373,7 +1437,7 @@ async fn watch_health(host: Host) {
                 .sessions
                 .values()
                 .filter_map(|s| s.process.as_ref())
-                .map(|p| p.pid())
+                .filter_map(|p| p.os_pid())
                 .collect();
             (server.dir.clone(), agents, server.health.oom().cloned())
         };
@@ -1406,7 +1470,7 @@ fn rebind(path: &Path, listener: &mut UnixListener, inode: &mut u64) {
     }
 }
 
-pub async fn connect(path: &Path) -> io::Result<()> {
+pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
     let stream = match UnixStream::connect(path).await {
         Ok(stream) => stream,
         Err(_) => {
@@ -1421,6 +1485,7 @@ pub async fn connect(path: &Path) -> io::Result<()> {
             command
                 .arg("serve")
                 .arg("--no-menu-bar")
+                .args(auto_update.then_some("--auto-update"))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(log)
@@ -1444,10 +1509,24 @@ pub async fn connect(path: &Path) -> io::Result<()> {
     // The stdin copy can be blocked if SSH still has its sending end open.
     // The process may exit as soon as the host's reading end closes.
     std::thread::spawn(move || {
-        let _ = io::copy(&mut io::stdin().lock(), &mut writer);
+        let _ = pass(&mut io::stdin().lock(), &mut writer);
         let _ = writer.shutdown(std::net::Shutdown::Write);
     });
-    let mut stdout = io::stdout().lock();
-    io::copy(&mut stream, &mut stdout)?;
-    stdout.flush()
+    pass(&mut stream, &mut io::stdout().lock())
+}
+
+/// What's read passed on as it comes. Not io::copy: on Linux, between a pipe and a socket, that's a splice, which
+/// holds what it has read until more comes (a request, or its answer, waited for the phone's next ping: BaudeInternal#612).
+fn pass(from: &mut impl Read, to: &mut impl Write) -> io::Result<()> {
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = match from.read(&mut buf) {
+            Ok(0) => return to.flush(),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        to.write_all(&buf[..n])?;
+        to.flush()?;
+    }
 }

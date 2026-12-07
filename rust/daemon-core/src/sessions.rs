@@ -190,9 +190,16 @@ pub(crate) fn program(model: &Value) -> &'static str {
 }
 
 pub(crate) fn can_run(server: &Server, model: &Value) -> bool {
+    // (another member's, run there: while it's in the mesh)
+    if let Some((member, _)) = crate::models::proxied(model) {
+        return server.mesh.view(server)["members"]
+            .as_array()
+            .is_some_and(|ms| ms.iter().any(|m| m["id"] == member.as_str()));
+    }
     match program(model) {
-        "claude" => agent::claude().is_some(),
-        "codex" => agent::executable(Path::new("codex")).is_some(),
+        // (Claude's: always, as server.py's has it: one with no claude here starts, and its turn says what's missing)
+        "claude" => true,
+        "codex" => crate::codex::exe().is_some(),
         // (agy here isn't every Antigravity model: one it lists, (none listed: agy here gone))
         "antigravity" => {
             crate::antigravity::exe().is_some()
@@ -201,11 +208,17 @@ pub(crate) fn can_run(server: &Server, model: &Value) -> bool {
                     listed.is_empty() || listed.iter().any(|m| m["value"] == *model)
                 })
         }
-        _ => server
-            .models
-            .as_array()
-            .is_some_and(|models| models.iter().any(|m| m["value"] == *model)),
+        // (server.py's: one Ollama or an endpoint serves, with pi here; one of this machine's providers' models, or
+        // one the host lists, as found now)
+        _ => model.as_str().is_some_and(crate::agentproxy::can_run_here) || listed(server, model),
     }
+}
+
+fn listed(server: &Server, model: &Value) -> bool {
+    server
+        .models
+        .as_array()
+        .is_some_and(|models| models.iter().any(|m| m["value"] == *model))
 }
 
 /// Whether a model's program takes a message mid-turn (Python's PROGRAMS' steers).
@@ -517,6 +530,9 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
         environment: environment(&msg["env"]),
         ..Session::default()
     };
+    if let Some((_, text)) = server.prefetched.take_if(|(c, _)| *c == conn) {
+        session.remote_bot_memory = Some(text);
+    }
     if msg["attach"] == true {
         session.viewers.insert(conn, true);
         if msg["answers"] != false {
@@ -1219,6 +1235,14 @@ fn save_draft(
 static LINKED: std::sync::Mutex<BTreeMap<String, (PathBuf, u64, BTreeSet<PathBuf>)>> =
     std::sync::Mutex::new(BTreeMap::new());
 
+/// What linked_files kept for chats that are gone, let go of (Python's went with its Session).
+pub(crate) fn forget_linked(sessions: &BTreeMap<String, Session>) {
+    LINKED
+        .lock()
+        .unwrap()
+        .retain(|sid, _| sessions.contains_key(sid));
+}
+
 /// Absolute normalized paths linked or named in a chat's transcript (path), read on from where it was last.
 fn linked_files(sid: &str, path: &Path, cwd: Option<&str>) -> BTreeSet<PathBuf> {
     let mut all = LINKED.lock().unwrap();
@@ -1420,7 +1444,7 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
     if session.process.as_ref().is_some_and(|proc| !proc.stopping) {
         return Ok(());
     }
-    let adapter = program(&session.meta["model"]) != "claude";
+    let adapter = !matches!(program(&session.meta["model"]), "claude" | "apple" | "pi");
     if let Some(cwd) = text(&session.meta["cwd"]).filter(|c| !Path::new(c).is_dir()) {
         // (gone, and not made again before this: restore_folder's)
         return Err(Failure::Gone(crate::worktree::missing(cwd)));
@@ -1439,6 +1463,17 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
         }
         server.dirty = true;
     }
+    let program_name = program(&session.meta["model"]);
+    if matches!(program_name, "claude" | "codex" | "antigravity")
+        && let Some(dep) = crate::deps::missing_seen(program_name)
+    {
+        let feature = if program_name == "claude" {
+            "report.claude".to_owned()
+        } else {
+            format!("programs.{program_name}")
+        };
+        return Err(invalid(crate::deps::say(&dep, &feature)));
+    }
     let resumed = session.transcript(&server.dir).is_some();
     // (a new agent, its model's perhaps: how it says what it writes learned again; nothing of the last one's going)
     session.streamed = false;
@@ -1449,9 +1484,25 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
     session.process = Some(if adapter {
         // (Codex's App Server, agy's ACP: hostsetup.rs's adapters, said as claude's stream-json)
         crate::hostsetup::spawn_adapter(server, session).map_err(invalid)?
+    } else if let Some(start) = {
+        // (a model of another host's, run there as an agent whose tools are here: proxied.rs)
+        let proxied = crate::models::proxied(&session.meta["model"]).is_some();
+        proxied
+            .then(|| {
+                let told = crate::bot::told(server, session).0;
+                let tools = crate::agenttools::agent_tools(server, session);
+                crate::proxied::start(server, session, told, tools)
+            })
+            .flatten()
+    } {
+        crate::proxied::spawn(start, server.agents.clone())
     } else {
         let (told, bot_folder) = crate::bot::told(server, session);
         let tools = crate::agenttools::agent_tools(server, session);
+        if program(&session.meta["model"]) == "pi" {
+            // (pi here writes its session itself: a run of it elsewhere no more)
+            crate::proxied::release(text(&session.meta["cli_id"]).unwrap_or(session.session_id()));
+        }
         Agent::spawn(
             session,
             resumed,
@@ -2486,7 +2537,11 @@ fn peek_cached(
             },
         );
     }
-    let out = peek(peeks, browser, checkout, python);
+    // (as Python's try/finally: the entry let go of even if peek panics, then the panic goes on)
+    let peeked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        peek(peeks, browser, checkout, python)
+    }));
+    let out = peeked.as_ref().map_or_else(|_| json!({}), Clone::clone);
     let mut server = host.lock().unwrap();
     server.peeked.insert(
         sid.to_owned(),
@@ -2500,6 +2555,10 @@ fn peek_cached(
     server
         .peeked
         .retain(|_, v| v.at.elapsed() <= Duration::from_secs(60));
+    drop(server);
+    if let Err(panic) = peeked {
+        std::panic::resume_unwind(panic);
+    }
     out
 }
 
@@ -2714,26 +2773,54 @@ fn wait_or_send(server: &mut Server, session: &mut Session) {
     }
 }
 
-/// Each chat's queue that waited for its subscription sent, now it's back (enabled again, or its window reset): as at
-/// a turn's end, where no turn's going (hostqueue.send_ready, each look).
-pub(crate) fn send_ready(server: &mut Server) {
-    let ids: Vec<String> = server
+/// Whether a chat's queue waits for its subscription to be back (send_ready's).
+fn waits_paused(s: &Session) -> bool {
+    s.meta["queue_paused"] == true && queued(s) && !s.busy && s.deleting.is_none() && !s.queue_left
+}
+
+/// The chats whose queues wait for their subscription, with it and their model (under the lock), and the host's
+/// folder: what ready_back looks at off it.
+pub(crate) fn ready_asked(server: &Server) -> (PathBuf, Vec<(String, Option<String>, Value)>) {
+    let asked = server
         .sessions
         .iter()
-        .filter(|(_, s)| {
-            s.meta["queue_paused"] == true
-                && queued(s)
-                && !s.busy
-                && s.deleting.is_none()
-                && !s.queue_left
+        .filter(|(_, s)| waits_paused(s))
+        .map(|(id, s)| {
+            (
+                id.clone(),
+                crate::accounts::subscription(&s.meta),
+                s.meta["model"].clone(),
+            )
         })
-        .map(|(id, _)| id.clone())
         .collect();
-    for id in ids {
+    (server.dir.clone(), asked)
+}
+
+/// Those of them whose subscription's back (enabled again, or its window reset), read off the lock (the accounts
+/// file, the exhaustion cache).
+pub(crate) fn ready_back(
+    (dir, asked): (PathBuf, Vec<(String, Option<String>, Value)>),
+) -> Vec<String> {
+    asked
+        .into_iter()
+        .filter(|(_, key, model)| {
+            key.as_deref().is_none_or(|key| {
+                !baude_accounts::disabled(key)
+                    && crate::hostresume::exhausted(&dir, key, model).is_none()
+            })
+        })
+        .map(|(id, _, _)| id)
+        .collect()
+}
+
+/// Each chat's queue that waited for its subscription sent, now it's back (back: ready_back's): as at a turn's end,
+/// where no turn's going (hostqueue.send_ready, each look).
+pub(crate) fn send_ready(server: &mut Server, back: Vec<String>) {
+    for id in back {
         let Some(mut s) = server.sessions.remove(&id) else {
             continue;
         };
-        if !queue_paused(&server.dir, &s) {
+        if waits_paused(&s) {
             s.meta.as_object_mut().unwrap().shift_remove("queue_paused");
             let _ = send_queue(server, &mut s);
         }

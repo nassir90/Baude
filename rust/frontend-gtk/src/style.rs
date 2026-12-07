@@ -53,6 +53,11 @@ impl Style {
         Ok(style)
     }
 
+    /// The theme drawn now.
+    pub fn theme(&self) -> std::cell::Ref<'_, Theme> {
+        self.theme.borrow()
+    }
+
     pub fn scheme(scheme: adw::ColorScheme) {
         adw::StyleManager::default().set_color_scheme(scheme);
     }

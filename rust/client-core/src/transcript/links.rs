@@ -35,6 +35,8 @@ pub enum Link {
     },
     /// A claude.ai artifact, read as its title then ↗.
     Artifact(String),
+    /// A Signal reference (baude-ref:…, side_panel::signal::links): its card opened by the side panel's Signal.
+    Signal(String),
     /// The Git page on a branch, in a folder (a repository-changed note's Show in Git).
     Git {
         branch: Option<String>,
@@ -46,7 +48,7 @@ impl Link {
     /// What Copy Link gives (markdownview.link_copied): a file's path whole (:line), a pill's page, else the URL.
     pub fn copied(&self) -> String {
         match self {
-            Link::Web(url) | Link::Artifact(url) => url.clone(),
+            Link::Web(url) | Link::Artifact(url) | Link::Signal(url) => url.clone(),
             Link::File { path, line } => file_href(path, *line),
             Link::Pr {
                 number, bare: true, ..
@@ -68,7 +70,7 @@ impl Link {
             Link::File { path, .. } => Some(path.clone()),
             Link::Web(url) | Link::Artifact(url) => Some(url.clone()),
             Link::Pr { url, .. } | Link::Issue { url, .. } => Some(url.clone()),
-            Link::Git { .. } => None,
+            Link::Git { .. } | Link::Signal(_) => None,
         }
     }
 
@@ -284,6 +286,9 @@ pub fn issue_of(url: &str) -> Option<(String, u64)> {
 
 /// What a link with this target is: a pull request's pill, an artifact, a file that exists, else the web.
 pub fn classify(url: &str, paths: &Paths) -> Option<Link> {
+    if url.starts_with("baude-ref:") {  // (side_panel::signal::links::SCHEME)
+        return Some(Link::Signal(url.to_owned()));
+    }
     if let Some((repo, number)) = pr_of(url) {
         return Some(Link::Pr {
             repo,

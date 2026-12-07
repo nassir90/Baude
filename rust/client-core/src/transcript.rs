@@ -850,6 +850,36 @@ pub struct History {
 }
 
 impl History {
+    /// The chat as the side panel's Signal reads it (history::ChatBlock): your messages, replies, thoughts and calls,
+    /// in order.
+    pub fn chat_blocks(&self) -> Vec<crate::history::ChatBlock> {
+        use crate::history::{ChatBlock, ToolCall as Call, summarize_tool};
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                Item::User(turn) => Some(ChatBlock::User(turn.text.clone())),
+                Item::Reply { text, .. } => Some(ChatBlock::Reply(text.clone())),
+                Item::Thinking { text, .. } => Some(ChatBlock::Thinking(text.clone())),
+                Item::Tool(call) => Some(ChatBlock::Tool(Call {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    description: summarize_tool(&call.input),
+                    body: call.input["command"].as_str().map(str::to_owned).unwrap_or_else(|| {
+                        serde_json::to_string_pretty(&call.input).unwrap_or_default()
+                    }),
+                    input: call.input.clone(),
+                    output: (!call.outputs.is_empty()).then(|| {
+                        call.outputs.iter().map(|o| o.text.as_str()).collect::<Vec<_>>().join("\n")
+                    }),
+                    failed: call.state == ToolState::Error,
+                })),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl History {
     pub fn read(transcript: &Transcript) -> Self {
         let mut history = Self::default();
         history.update(transcript);

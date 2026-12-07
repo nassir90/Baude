@@ -407,7 +407,7 @@ fn local_chats(server: &Server) -> Vec<Value> {
             let used = &s.meta["context_usage"]["totalTokens"];
             Some(serde_json::json!({"session": s.session_id(), "title": chat_name(s), "model": model,
                                     "tokens": if used.is_i64() || used.is_u64() { used.clone() } else { Value::Null },
-                                    "pid": proc.pid()}))
+                                    "pid": proc.os_pid()}))
         })
         .collect()
 }
@@ -558,9 +558,6 @@ pub(crate) fn spawn_adapter(
     let tools = crate::agenttools::agent_tools(server, session);
     match crate::sessions::program(&session.meta["model"]) {
         "codex" => {
-            if let Some(dep) = crate::deps::missing("codex") {
-                return Err(crate::deps::say(&dep, "programs.codex"));
-            }
             let profile = crate::accounts::profile(&session.meta);
             let catalog = crate::codex::models(Some(&profile));
             let ephemeral = session.meta["ephemeral"] == true;
@@ -610,9 +607,6 @@ pub(crate) fn spawn_adapter(
             .map_err(|e| crate::state::os_text(&e, None))
         }
         "antigravity" => {
-            if let Some(dep) = crate::deps::missing("antigravity") {
-                return Err(crate::deps::say(&dep, "programs.antigravity"));
-            }
             let start = crate::antigravity::Start {
                 cwd: session.meta["cwd"].as_str().unwrap_or(".").to_owned(),
                 model,

@@ -175,7 +175,10 @@ fn published_packages_dress_their_surfaces() {
                 Node::new("box", &["sidebar-top"]),
             ]);
             assert_eq!(top.radius, Some([20.; 4]));
-            assert!(matches!(top.background_image.as_deref(), Some([Paint::Linear { .. }, ..])));
+            assert!(matches!(
+                top.background_image.as_deref(),
+                Some([Paint::Linear { .. }, ..])
+            ));
         }
     }
 }

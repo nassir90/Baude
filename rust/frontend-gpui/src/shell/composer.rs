@@ -56,7 +56,6 @@ pub(super) struct Composer {
     seen_draft: Option<String>,
     seen_queue: Option<String>,
     /// The side questions asked with /btw, for the side panel's page.
-    pub side_questions: Vec<String>,
     dots_timer: bool,
 }
 
@@ -86,7 +85,6 @@ impl Composer {
             seen_alive: None,
             seen_draft: None,
             seen_queue: None,
-            side_questions: Vec::new(),
             dots_timer: false,
         }
     }
@@ -416,9 +414,10 @@ impl Shell {
             Route::Btw(question) => {
                 // (a side question: asked in the side panel's Side questions page, the chat's turn left alone)
                 self.empty_box(cx);
-                self.composer.side_questions.push(question);
-                self.view.side_panel_open = true;
-                self.panel = super::Panel::SideQuestions;
+                if super::side_panel::lists::chat_item(self).is_some() {
+                    super::side_panel::side_questions::ask(self, &question, cx);
+                    self.show_page(client_core::side_panel::Page::SideQuestions, cx);
+                }
             }
             Route::Login(args) => {
                 // (claude auth login on the chat's host, for the chat: its card drawn from what its host says)

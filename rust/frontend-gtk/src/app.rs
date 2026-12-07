@@ -27,6 +27,7 @@ use libadwaita::{self as adw, prelude::*};
 use serde_json::{Value, json};
 
 use crate::{
+    side_panel::SidePanel,
     sidebar::Sidebar,
     style::Style,
     transcript::{self, Actions, Ctx, TranscriptView},
@@ -43,6 +44,10 @@ struct Launch {
     snapshot: Option<PathBuf>,
     size: Option<(i32, i32)>,
     panel: bool,
+    /// The side panel page shown at launch (its key: client_core::side_panel::Page::key); the panel open.
+    page: Option<String>,
+    /// What the scenes ask of the side panel's pages once the chat's in (each page reads those it knows: Shell.scene).
+    scene: Vec<String>,
     dark: bool,
     scroll: Option<f64>,
     /// Every toggle, group and summary in the transcript drawn open (a scene's).
@@ -87,6 +92,11 @@ impl Launch {
                 }
                 Some("--panel") => launch.panel = true,
                 Some("--expand") => launch.expand = true,
+                Some("--page") => {
+                    launch.page = Some(value()?.to_string_lossy().into_owned());
+                    launch.panel = true;
+                }
+                Some("--scene") => launch.scene.push(value()?.to_string_lossy().into_owned()),
                 Some("--dark") => launch.dark = true,
                 Some("--check") => launch.check = true,
                 Some("--code") => {
@@ -175,13 +185,6 @@ pub struct ChatPane {
     pub stick: Rc<Cell<bool>>,
 }
 
-/// The side panel: its page switcher and pages (sidepanel.SidePanel). Processes is the page that works.
-pub struct SidePanel {
-    pub root: gtk::Box,
-    pub stack: adw::ViewStack,
-    pub processes: gtk::ListBox,
-}
-
 pub struct Shell {
     pub window: adw::ApplicationWindow,
     pub network: Network,
@@ -240,6 +243,11 @@ pub struct Shell {
     pub panel: SidePanel,
     pub panel_btn: gtk::ToggleButton,
     pub chrome: crate::chat_chrome::Chrome,
+    /// What the scenes asked of the side panel's pages (--scene), for the pages to act on once their data's in.
+    pub scene: Vec<String>,
+    /// The header's Signal button (side_panel::signal::header), and the window's toasts.
+    pub signal_btn: gtk::MenuButton,
+    pub toasts: adw::ToastOverlay,
 }
 
 impl Shell {
@@ -304,6 +312,7 @@ impl Shell {
             .icon_name("insert-link-symbolic")
             .sensitive(false)
             .build();
+        let toasts = adw::ToastOverlay::new();
         header.pack_end(&menu_btn);
         header.pack_end(&panel_btn);
         header.pack_end(&signal_btn);
@@ -342,9 +351,8 @@ impl Shell {
             .build();
         main_column.append(&main_stack);
 
-        let panel = side_panel();
+        let panel = SidePanel::new();
         panel.root.set_visible(launch.panel);
-        panel.root.set_size_request(260, -1);
         let split = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
             .start_child(&main_column)
@@ -371,28 +379,9 @@ impl Shell {
         let toolbar = adw::ToolbarView::new();
         toolbar.add_css_class("baude-frame");
         toolbar.add_top_bar(&header);
-        toolbar.set_content(Some(&outer));
+        toasts.set_child(Some(&outer));
+        toolbar.set_content(Some(&toasts));
         window.set_content(Some(&toolbar));
-        // (the panel the width it was dragged to, else about a third of the window: windowdrafts.place_split)
-        let place_split = {
-            let split = split.clone();
-            let panel_width = settings.current();
-            move || {
-                let width = split.width();
-                if width > 0 {
-                    let dragged = panel_width.0.get("panel_width").and_then(Value::as_i64);
-                    let want = dragged.map_or_else(
-                        || ((width as f64 * 0.36) as i32).clamp(320, 460),
-                        |w| w as i32,
-                    );
-                    let chat = split
-                        .start_child()
-                        .map_or(0, |child| child.measure(gtk::Orientation::Horizontal, -1).0);
-                    split.set_position(width - want.min(width - chat).max(320));
-                }
-            }
-        };
-
         let cwd = launch.cwd.clone().unwrap_or(std::env::current_dir()?);
         let shell = Rc::new(Self {
             window,
@@ -443,6 +432,9 @@ impl Shell {
             panel,
             panel_btn: panel_btn.clone(),
             chrome: crate::chat_chrome::Chrome::new(),
+            scene: launch.scene.clone(),
+            signal_btn: signal_btn.clone(),
+            toasts: toasts.clone(),
         });
         let owner = RefCell::new(Some(Rc::clone(&shell)));
         shell.window.connect_close_request(move |_| {
@@ -451,24 +443,24 @@ impl Shell {
         });
         shell.actions();
         shell.sidebar.connect(&shell);
-        sidebar_btn
-            .bind_property("active", &shell.sidebar.root, "visible")
-            .sync_create()
-            .build();
-        let weak = Rc::downgrade(&shell);
-        panel_btn.connect_toggled(move |button| {
-            if let Some(shell) = weak.upgrade() {
-                shell.panel.root.set_visible(button.is_active());
-                shell.view.borrow_mut().side_panel_open = button.is_active();
+        shell.panel.connect(&shell);
+        if let Some(page) = launch.page.as_deref() {
+            match client_core::side_panel::Page::from_key(page) {
+                Some(page) => shell.panel.show(page),
+                None => eprintln!("baude: no side panel page {page}"),
             }
-        });
-        shell.panel.root.connect_map(move |_| {
-            let place = place_split.clone();
-            glib::idle_add_local_once(place);
-        });
+        }
+        // (the side bars slide in and out, the panel at the width it was dragged to: side_panel::slide)
+        shell.panel.attach(
+            &shell,
+            &split,
+            &panel_btn,
+            &outer,
+            shell.sidebar.root.upcast_ref(),
+            &sidebar_btn,
+        );
         clicked(&shell.chat.bar.tasks, &shell, |shell| {
-            shell.panel_btn.set_active(true);
-            shell.panel.stack.set_visible_child_name("processes");
+            shell.panel.show_panel(shell, true, None);
         });
         clicked(&shell.chat.send, &shell, |shell| {
             if shell.is_busy() && shell.draft().trim().is_empty() {
@@ -491,9 +483,9 @@ impl Shell {
             match key {
                 gdk::Key::n => shell.new_chat(shell.cwd.borrow().clone()),
                 gdk::Key::b if state.contains(gdk::ModifierType::ALT_MASK) => {
-                    shell.panel_btn.set_active(!shell.panel_btn.is_active())
+                    shell.panel.toggle_panel(&shell)
                 }
-                gdk::Key::b => sidebar_btn.set_active(!sidebar_btn.is_active()),
+                gdk::Key::b => shell.panel.frame().sidebar_slide.toggle(),
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop
@@ -661,11 +653,33 @@ impl Shell {
         self.refresh_health();
         self.refresh_header();
         self.sidebar.refresh(self);
+        crate::side_panel::signal::window(self);
         self.refresh_transcript(false);
         self.refresh_status();
         self.refresh_box();
-        self.refresh_processes();
         crate::chat_chrome::refresh(self);
+        self.panel.refresh(self);
+    }
+
+    /// The open chat's history as last read (Signal's reader reads it; its tool cards' calls).
+    pub fn chat_blocks(&self) -> Vec<client_core::history::ChatBlock> {
+        self.history
+            .try_borrow()
+            .map(|h| h.1.chat_blocks())
+            .unwrap_or_default()
+    }
+
+    /// How long the open chat's history is (what Signal follows changed or not).
+    pub fn chat_len(&self) -> usize {
+        self.history
+            .try_borrow()
+            .map(|h| h.1.items.len())
+            .unwrap_or(0)
+    }
+
+    /// The replies drawn again (Signal's links changed: WindowSignal's relink).
+    pub fn relink(self: &Rc<Self>) {
+        self.refresh_transcript(true);
     }
 
     /// The open chat's draft and queue as its host has them now (draft_changed, queue_changed): another head's
@@ -735,6 +749,27 @@ impl Shell {
             self.initial_session.borrow_mut().take();
             self.open(HostItem { host, id });
         }
+    }
+
+    /// The open chat's listing, as its host last sent it.
+    /// The chat scrolled to the tool call id (the Git page's "Made by this chat: show the command"); false if it isn't
+    /// among what's drawn.
+    pub fn jump_to_tool(&self, id: &str) -> bool {
+        let Some(card) = self.transcript_view.tool_row(id) else {
+            return false;
+        };
+        let Some(p) = card.compute_point(&self.chat.transcript, &gtk::graphene::Point::new(0., 0.))
+        else {
+            return false;
+        };
+        self.chat.stick.set(false);
+        self.chat.scroller.vadjustment().set_value(f64::from(p.y()));
+        true
+    }
+
+    pub fn current_chat(&self) -> Option<Session> {
+        let item = self.view.borrow().selected_chat.clone()?;
+        self.network.read(|app| app.session(&item).cloned())
     }
 
     pub fn here(&self) -> Option<String> {
@@ -1340,50 +1375,6 @@ impl Shell {
         });
     }
 
-    fn refresh_processes(&self) {
-        let item = self.view.borrow().selected_chat.clone();
-        let commands: Vec<(String, String)> = self.network.read(|app| {
-            item.as_ref()
-                .and_then(|item| app.session(item))
-                .and_then(|chat| chat.commands.clone())
-                .unwrap_or_default()
-                .into_iter()
-                .map(|command| {
-                    let value = serde_json::to_value(&command).unwrap_or_default();
-                    (
-                        value["what"].as_str().unwrap_or("").to_owned(),
-                        value["command"].as_str().unwrap_or("").to_owned(),
-                    )
-                })
-                .collect()
-        });
-        if !self.changed("processes", &commands) {
-            return;
-        }
-        // (row by row: remove_all takes the list's placeholder with them)
-        while let Some(row) = self.panel.processes.row_at_index(0) {
-            self.panel.processes.remove(&row);
-        }
-        for (what, command) in commands {
-            let row = adw::ActionRow::builder()
-                .title(if what.is_empty() {
-                    command.as_str()
-                } else {
-                    what.as_str()
-                })
-                .subtitle(if what.is_empty() {
-                    ""
-                } else {
-                    command.as_str()
-                })
-                .use_markup(false)
-                .css_classes(["process-row"])
-                .build();
-            row.add_prefix(&gtk::Spinner::builder().spinning(true).build());
-            self.panel.processes.append(&row);
-        }
-    }
-
     /// The box's send, Escape, attach button, paste and drops wired to the window (on_send, on_key's Escape,
     /// AttachTray, paste_attachment, on_drop).
     fn connect_composer(self: &Rc<Self>) {
@@ -1900,9 +1891,10 @@ impl Shell {
             Route::Btw(question) => {
                 // (a side question: asked in the side panel's Side questions page, the chat's turn left alone)
                 empty_box(self);
-                self.side_questions.borrow_mut().push(question);
-                self.panel_btn.set_active(true);
-                self.panel.stack.set_visible_child_name("btw");
+                if self.view.borrow().selected_chat.is_some() {
+                    crate::side_panel::side_questions::ask(self, &question);
+                    self.panel.show_panel(self, true, Some(client_core::side_panel::Page::SideQuestions));
+                }
             }
             Route::Login(args) => {
                 // (claude auth login on the chat's host, for the chat: its card drawn from what its host says)
@@ -2239,7 +2231,7 @@ impl Shell {
         });
     }
 
-    fn failed(self: &Rc<Self>, error: String) {
+    pub fn failed(self: &Rc<Self>, error: String) {
         self.pending.set(false);
         *self.note.borrow_mut() = error;
         self.redraw("status");
@@ -2337,6 +2329,7 @@ impl Shell {
                     || waiting_for_chat
                     || !settled
                     || revision == 0
+                    || crate::side_panel::signal::settling(&shell)
                     || crate::dialogs::scene_settling())
             {
                 return glib::ControlFlow::Continue;
@@ -2353,7 +2346,18 @@ impl Shell {
                 quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
                 return glib::ControlFlow::Continue;
             }
-            let window = &shell.window;
+            // (the Browser page's scenes: its live page settled, or the browser's own window drawn instead)
+            let own = shell.scene.iter().any(|s| s == "browser-window");
+            let browser = own.then(crate::side_panel::browser::window_shown).flatten();
+            if start.elapsed() < Duration::from_secs(45)
+                && ((own && browser.is_none()) || !shell.panel.pages.browser.scene_settled())
+            {
+                return glib::ControlFlow::Continue;
+            }
+            let window: gtk::Window = browser
+                .clone()
+                .unwrap_or_else(|| shell.window.clone().upcast());
+            let window = &window;
             if std::env::var_os("BAUDE_GRAB_SCREEN").is_some() {
                 // (a menu's popover is a surface of its own, not in the window's snapshot: the screen grabbed)
                 let size = format!("{}x{}", window.width(), window.height());
@@ -2376,23 +2380,81 @@ impl Shell {
                 f64::from(window.width()),
                 f64::from(window.height()),
             );
-            let saved = shot
-                .to_node()
-                .zip(window.renderer())
-                .is_some_and(|(node, renderer)| {
-                    renderer
-                        .render_texture(&node, None)
-                        .save_to_png(&path)
-                        .is_ok()
-                });
+            if browser.is_none() {
+                snapshot_popovers(&shell.window, &shot);
+            }
+            let node = shot.to_node();
+            // (a window snapshotted between a layout and its paint has no node yet, as when a scene has just moved the
+            // panel's split: the next tick's, once it's drawn)
+            if (node.is_none() || window.renderer().is_none())
+                && start.elapsed() < Duration::from_secs(40)
+            {
+                return glib::ControlFlow::Continue;
+            }
+            let shot_node_some = node.is_some();
+            let saved = node.zip(window.renderer()).is_some_and(|(node, renderer)| {
+                renderer
+                    .render_texture(&node, None)
+                    .save_to_png(&path)
+                    .is_ok()
+            });
+            if !saved && start.elapsed() < Duration::from_secs(40) {
+                // (the renderer couldn't make it this frame: said, and tried again on the next)
+                eprintln!(
+                    "baude: render of {} retried (node {shot_node_some})",
+                    path.display()
+                );
+                return glib::ControlFlow::Continue;
+            }
             if !saved {
-                eprintln!("Could not render {}", path.display());
+                eprintln!(
+                    "Could not render {} (node {}, renderer {}, mapped {}, {}x{})",
+                    path.display(),
+                    shot_node_some,
+                    window.renderer().is_some(),
+                    window.is_mapped(),
+                    window.width(),
+                    window.height()
+                );
                 result.set(ExitCode::FAILURE);
             }
-            window.close();
+            shell.window.close();
             app.quit();
             glib::ControlFlow::Break
         });
+    }
+}
+
+/// The popovers open in window (a menu: a surface of its own, so not in the window's paintable) painted over shot,
+/// each under the widget it hangs from, centred on it, as GTK places one below (--snapshot's).
+fn snapshot_popovers(window: &adw::ApplicationWindow, shot: &gtk::Snapshot) {
+    let mut stack = vec![window.clone().upcast::<gtk::Widget>()];
+    while let Some(widget) = stack.pop() {
+        if let Some(pop) = widget.downcast_ref::<gtk::Popover>()
+            && pop.is_mapped()
+            && let Some(parent) = pop.parent()
+            && let Some(at) = parent.compute_bounds(window)
+        {
+            let (w, h) = (pop.width() as f32, pop.height() as f32);
+            // (where it points, if it's told: a spot in a label, as a Signal link's popover is; else its parent's foot)
+            let (cx, bottom) = match pop.pointing_to() {
+                (true, r) => (
+                    at.x() + r.x() as f32 + r.width() as f32 / 2.,
+                    at.y() + (r.y() + r.height()) as f32,
+                ),
+                _ => (at.x() + at.width() / 2., at.y() + at.height()),
+            };
+            let x = (cx - w / 2.).max(0.);
+            shot.save();
+            shot.translate(&gtk::graphene::Point::new(x, bottom));
+            gtk::WidgetPaintable::new(Some(pop)).snapshot(shot, f64::from(w), f64::from(h));
+            shot.restore();
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            stack.push(c);
+        }
     }
 }
 
@@ -2499,124 +2561,6 @@ fn transcript_column_queue(clamp: &adw::Clamp, composer: &crate::composer::Compo
     }
 }
 
-/// The side panel: a switcher over its pages, Processes the one that works (SidePanel).
-fn side_panel() -> SidePanel {
-    let root = column(0);
-    root.add_css_class("side-panel");
-    let stack = adw::ViewStack::builder()
-        .vexpand(true)
-        .hhomogeneous(false)
-        .build();
-    stack.add_css_class("side-pages");
-    let switcher = adw::ViewSwitcher::builder()
-        .stack(&stack)
-        .policy(adw::ViewSwitcherPolicy::Narrow)
-        .margin_top(6)
-        .margin_bottom(6)
-        .halign(gtk::Align::Center)
-        .build();
-    let switcher_scroll = gtk::ScrolledWindow::builder()
-        .child(&switcher)
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_width(true)
-        .propagate_natural_height(true)
-        .build();
-    root.append(&switcher_scroll);
-    root.append(&stack);
-    let empty = |text: String| {
-        gtk::Label::builder()
-            .label(text)
-            .margin_top(24)
-            .margin_bottom(24)
-            .css_classes(["dim-label"])
-            .build()
-    };
-    let page_list = |placeholder: String| {
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["boxed-list"])
-            .build();
-        list.set_placeholder(Some(&empty(placeholder)));
-        list
-    };
-    let page_scroll = |child: &gtk::ListBox| {
-        child.set_margin_start(10);
-        child.set_margin_end(10);
-        child.set_margin_top(10);
-        child.set_margin_bottom(10);
-        child.set_valign(gtk::Align::Start);
-        gtk::ScrolledWindow::builder()
-            .child(child)
-            .vexpand(true)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .build()
-    };
-    // (a chat's host's browser, its own Emission: the page's there for every chat, its view a later slice)
-    stack
-        .add_titled(
-            &adw::StatusPage::builder()
-                .icon_name("web-browser-symbolic")
-                .build(),
-            Some("browser"),
-            &say("bot_browser.title", &[]),
-        )
-        .set_icon_name(Some("web-browser-symbolic"));
-    let agents = page_list(say("side_panel.no_subagents", &[]));
-    stack
-        .add_titled(
-            &page_scroll(&agents),
-            Some("agents"),
-            &say("side_panel.subagents", &[]),
-        )
-        .set_icon_name(Some("system-users-symbolic"));
-    let processes = page_list(say("side_panel.no_processes", &[]));
-    stack
-        .add_titled(
-            &page_scroll(&processes),
-            Some("processes"),
-            &say("side_panel.processes", &[]),
-        )
-        .set_icon_name(Some("utilities-terminal-symbolic"));
-    for (name, title, icon) in [
-        (
-            "btw",
-            say("side_panel.side_questions", &[]),
-            "dialog-question-symbolic",
-        ),
-        (
-            "artifacts",
-            say("side_panel.artifacts", &[]),
-            themed_icon("globe-symbolic", "web-browser-symbolic"),
-        ),
-        ("files", say("lookup.files", &[]), "folder-symbolic"),
-        (
-            "git",
-            say("git.title", &[]),
-            themed_icon("vcs-branch-symbolic", "media-playlist-shuffle-symbolic"),
-        ),
-        (
-            "refs",
-            say("side_panel.signal", &[]),
-            themed_icon("insert-link-symbolic", "emblem-symbolic-link-symbolic"),
-        ),
-    ] {
-        stack
-            .add_titled(
-                &adw::StatusPage::builder().icon_name(icon).build(),
-                Some(name),
-                &title,
-            )
-            .set_icon_name(Some(icon));
-    }
-    stack.set_visible_child_name("processes");
-    SidePanel {
-        root,
-        stack,
-        processes,
-    }
-}
-
 /// widget made the inside of the window: the box the work's read and written in, set into the frame (widgets.inside).
 pub fn inside(widget: &impl IsA<gtk::Widget>, under_bar: bool) -> gtk::Widget {
     let widget = widget.upcast_ref::<gtk::Widget>();
@@ -2635,7 +2579,7 @@ pub fn inside(widget: &impl IsA<gtk::Widget>, under_bar: bool) -> gtk::Widget {
 /// Baude's icons, where the icon theme looks for them (widgets.ensure_icons).
 /// Where Baude's icons are: an icons folder beside the binary (a copied build's), else the checkout's schema/icons
 /// (a dev run's, from cargo).
-pub(crate) fn icons_folder() -> PathBuf {
+pub fn icons_folder() -> PathBuf {
     let beside = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.canonicalize().ok())
@@ -2995,7 +2939,7 @@ impl Actions for ShellActions {
                     |_| {},
                 );
             }
-            Link::Git { .. } => {}
+            Link::Git { .. } | Link::Signal(_) => {}
         }
     }
 

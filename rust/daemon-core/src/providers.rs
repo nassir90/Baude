@@ -662,6 +662,15 @@ fn publish(now: Vec<Value>) {
     }
 }
 
+/// What's on disk (look_here) published now if nothing has been yet: what can_run and the model lists read under
+/// the server's lock right after the host starts (its start: off the lock). The rest of the look on its thread.
+pub(crate) fn first_look() {
+    if STATE.lock().unwrap().providers.is_none() {
+        publish(look_here());
+    }
+    runnable();
+}
+
 fn look_thread() {
     if STATE.lock().unwrap().providers.is_none() {
         publish(look_here());
@@ -705,15 +714,6 @@ pub(crate) fn found(wait: bool, max_age: Duration) -> Vec<Value> {
     st.providers.clone().unwrap_or_default()
 }
 
-/// What's found now, without waiting: what's on disk read at once the first time (look_here).
-pub(crate) fn found_now() -> Vec<Value> {
-    let have = found(false, MAX_AGE);
-    if !have.is_empty() || STATE.lock().unwrap().providers.is_some() {
-        return have;
-    }
-    look_here()
-}
-
 /// The providers that run models now: with models and no error (tools: only those models that call tools).
 pub(crate) fn usable(providers: &[Value], tools: bool) -> Vec<Value> {
     providers
@@ -736,8 +736,10 @@ pub(crate) fn usable(providers: &[Value], tools: bool) -> Vec<Value> {
 }
 
 /// The models besides Claude's this machine runs now (models.runnable_models), as last found.
+/// Never waits, nor looks under the caller's lock: what the last look found (a look begun on a thread when it's
+/// stale; the first one publishes what's on disk at once, and heads are told when it changes).
 pub(crate) fn runnable() -> Vec<Value> {
-    usable(&found_now(), false)
+    usable(&found(false, MAX_AGE), false)
         .into_iter()
         .flat_map(|p| p["models"].as_array().cloned().unwrap_or_default())
         .collect()

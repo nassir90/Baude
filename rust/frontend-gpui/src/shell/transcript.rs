@@ -2943,7 +2943,7 @@ impl super::Shell {
                 | Link::Pr { url, .. }
                 | Link::Issue { url, .. } => cx.open_url(url),
                 Link::File { path, .. } => cx.open_with_system(std::path::Path::new(path)),
-                Link::Git { .. } => {}
+                Link::Git { .. } | Link::Signal(_) => {}
             },
             Act::LinkMenu { items, at } => {
                 self.chrome.link_menu = Some((items, at));

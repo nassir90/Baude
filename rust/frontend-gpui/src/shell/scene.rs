@@ -35,7 +35,9 @@ enum Ask {
     /// The button pressed there, the pointer moved with it down, and let go (cancelled: it went off the scene).
     Press(f32, f32),
     Drag(f32, f32),
-    Release { cancel: bool },
+    Release {
+        cancel: bool,
+    },
 }
 
 /// What comes back from it.

@@ -399,11 +399,7 @@ impl Shell {
                 .xsmall()
                 .tooltip(tip)
                 .label(label)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.view.side_panel_open = true;
-                    this.panel = super::Panel::Subagents;
-                    cx.notify();
-                }))
+                .on_click(cx.listener(|this, _, _, cx| this.show_default_page(cx)))
         });
         let meter = &status.meter;
         let context: AnyElement = if meter.no_limit {

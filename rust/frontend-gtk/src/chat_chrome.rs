@@ -1295,7 +1295,7 @@ fn shortcut_pressed(shell: &Rc<Shell>, shortcut: Shortcut) -> bool {
             true
         }
         Shortcut::TogglePanel => {
-            shell.panel_btn.set_active(!shell.panel_btn.is_active());
+            shell.panel.toggle_panel(&shell);
             true
         }
         Shortcut::FocusSearch => {

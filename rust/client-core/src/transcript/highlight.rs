@@ -220,6 +220,11 @@ fn syntax_for(lang: &str, path: &str) -> Option<&'static SyntaxReference> {
 /// Token spans of code (byte ranges), by its language (a fence's tag, a tool's shell, regex) or else its file's
 /// name; none for a language with no syntax (codespans.code_spans).
 pub fn spans(text: &str, lang: &str, path: &str) -> Vec<(Range<usize>, Tok)> {
+    spans_upto(text, lang, path, MAX)
+}
+
+/// Token spans of code's first `limit` bytes (a code tab's: the whole file).
+pub fn spans_upto(text: &str, lang: &str, path: &str, limit: usize) -> Vec<(Range<usize>, Tok)> {
     if lang.eq_ignore_ascii_case("regex") {
         return regex_spans(text);
     }
@@ -229,7 +234,7 @@ pub fn spans(text: &str, lang: &str, path: &str) -> Vec<(Range<usize>, Tok)> {
     let Some(syntax) = syntax_for(lang, path) else {
         return Vec::new();
     };
-    let mut cut = text.len().min(MAX);
+    let mut cut = text.len().min(limit);
     while !text.is_char_boundary(cut) {
         cut -= 1;
     }

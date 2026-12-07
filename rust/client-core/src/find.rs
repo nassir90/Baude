@@ -18,6 +18,11 @@ pub struct Match {
 
 /// Every match of query in texts, case ignored, in order, at most MATCH_LIMIT.
 pub fn find_all<'a>(texts: impl IntoIterator<Item = &'a str>, query: &str) -> Vec<Match> {
+    find_upto(texts, query, MATCH_LIMIT)
+}
+
+/// Every match of query in texts, case ignored, in order, at most limit (a code tab's: 5000).
+pub fn find_upto<'a>(texts: impl IntoIterator<Item = &'a str>, query: &str, limit: usize) -> Vec<Match> {
     let needle = fold(query).0;
     let mut out = Vec::new();
     if needle.is_empty() {
@@ -34,7 +39,7 @@ pub fn find_all<'a>(texts: impl IntoIterator<Item = &'a str>, query: &str) -> Ve
                 start: map[start],
                 end: map[end],
             });
-            if out.len() >= MATCH_LIMIT {
+            if out.len() >= limit {
                 return out;
             }
             from = end.max(start + 1);

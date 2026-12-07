@@ -140,6 +140,10 @@ pub struct Zoom {
     pub default: f64,
     /// Touchpad deltas adding up to a step.
     wheel: f64,
+    /// Its key in settings.json ("zoom"; a code tab's "code_zoom").
+    key: &'static str,
+    /// A touchpad's pixels a step (the chat's 60; code's 50: CodeView.zoom_scroll).
+    per_step: f64,
 }
 
 impl Default for Zoom {
@@ -148,6 +152,8 @@ impl Default for Zoom {
             zoom: 1.0,
             default: 1.0,
             wheel: 0.0,
+            key: "zoom",
+            per_step: 60.0,
         }
     }
 }
@@ -163,8 +169,14 @@ impl Zoom {
         Self {
             zoom: get("zoom").map_or(default, clamp),
             default,
-            wheel: 0.0,
+            ..Self::default()
         }
+    }
+
+    /// Code tabs' zoom, every one's, apart from the chat's (CodeView.set_zoom: "code_zoom"; Ctrl+0 back to 100%).
+    pub fn code(settings: &crate::state::Settings) -> Self {
+        let zoom = settings.0.get("code_zoom").and_then(serde_json::Value::as_f64).map_or(1.0, clamp);
+        Self { zoom, key: "code_zoom", per_step: 50.0, ..Self::default() }
     }
 
     /// Set to zoom (clamped); whether it changed.
@@ -191,7 +203,7 @@ impl Zoom {
         if dy == 0.0 {
             return false;
         }
-        let per_step = if wheel_unit { 1.0 } else { 60.0 };
+        let per_step = if wheel_unit { 1.0 } else { self.per_step };
         if self.wheel * dy < 0.0 {
             self.wheel = 0.0;
         }
@@ -208,7 +220,7 @@ impl Zoom {
     /// The change to settings.json that keeps it.
     pub fn saved(&self) -> serde_json::Map<String, serde_json::Value> {
         let mut changes = serde_json::Map::new();
-        changes.insert("zoom".into(), serde_json::json!(self.zoom));
+        changes.insert(self.key.into(), serde_json::json!(self.zoom));
         changes
     }
 }

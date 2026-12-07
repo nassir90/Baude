@@ -4,6 +4,7 @@ pub mod ask_card;
 pub mod banners;
 pub mod chat;
 pub mod chat_chrome;
+pub mod code_view;
 pub mod composer;
 pub mod connection;
 pub mod copy;

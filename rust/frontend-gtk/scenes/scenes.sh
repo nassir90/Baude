@@ -50,7 +50,7 @@ display=:$((90 + RANDOM % 400))
 setsid Xvfb "$display" -screen 0 1600x1000x24 -nolisten tcp >/dev/null 2>&1 &
 pids+=($!)
 export DISPLAY=$display
-setsid python3 "$root/baude_headless.py" serve --no-menu-bar --socket "$BAUDE_RUNTIME_DIR/host.sock" \
+setsid python3 "$root/baude_headless.py" serve --no-menu-bar --name studio --socket "$BAUDE_RUNTIME_DIR/host.sock" \
     --exit-after-hours 0 >"$sandbox/host.log" 2>&1 </dev/null &
 pids+=($!)
 for _ in $(seq 100); do [ -S "$BAUDE_RUNTIME_DIR/host.sock" ] && break; sleep 0.2; done

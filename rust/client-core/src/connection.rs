@@ -109,7 +109,8 @@ impl Default for Identity {
     fn default() -> Self {
         Self {
             client: "baude".into(),
-            commit: None,
+            // (the commit this app's code is, as every head tells its host: ☰ → Mesh shows it)
+            commit: crate::prefs::started(),
             as_chat: None,
             as_meta: false,
             as_agent: None,

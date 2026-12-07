@@ -110,7 +110,7 @@ pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Valu
     let op = msg["op"].as_str().unwrap_or_default();
     match op {
         "start" => return Some(start(server, conn, msg).unwrap_or_else(|e| failure(msg, e))),
-        "read_file" => return Some(read_file(server, conn, msg)),
+        "read_file" => return read_file(server, conn, msg),
         _ => {}
     }
     if msg.get("session").is_none() && !SESSION_PATH.contains(&op) {
@@ -1211,52 +1211,147 @@ fn save_draft(
     ))
 }
 
-fn read_file(server: &Server, conn: u64, msg: &Value) -> Value {
+/// What a transcript links or names, read as far as its last whole line (Python's Session.linked_files), kept per chat
+/// and read on from where it was.
+static LINKED: std::sync::Mutex<BTreeMap<String, (PathBuf, u64, BTreeSet<PathBuf>)>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Absolute normalized paths linked or named in a chat's transcript (path), read on from where it was last.
+fn linked_files(sid: &str, path: &Path, cwd: Option<&str>) -> BTreeSet<PathBuf> {
+    let mut all = LINKED.lock().unwrap();
+    let entry = all
+        .entry(sid.to_owned())
+        .or_insert_with(|| (path.to_owned(), 0, BTreeSet::new()));
+    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if entry.0 != path || size < entry.1 {
+        *entry = (path.to_owned(), 0, BTreeSet::new());
+    }
+    let mut data = Vec::new();
+    let read = File::open(path).and_then(|mut f| {
+        f.seek(SeekFrom::Start(entry.1))?;
+        f.take(size - entry.1).read_to_end(&mut data)
+    });
+    if read.is_err() {
+        return entry.2.clone();
+    }
+    let whole = data.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    for line in data[..whole].split(|b| *b == b'\n') {
+        entry.2.extend(crate::fileuri::transcript_paths(line, cwd));
+    }
+    entry.1 += whole as u64;
+    entry.2.clone()
+}
+
+/// Whether path (absolute, ~ expanded) is a file a chat's transcript links or names (Python's has_linked_file).
+fn has_linked_file(linked: &BTreeSet<PathBuf>, path: &Path) -> bool {
+    let (norm, resolved) = (crate::fileuri::normpath(path), real(path));
+    if linked.contains(&norm) || linked.contains(&resolved) {
+        return true;
+    }
+    let base = resolved.file_name();
+    linked
+        .iter()
+        .any(|p| p.file_name() == base && real(p) == resolved)
+}
+
+/// A file in one of its chats' folders, or linked or named in the chat msg.session's transcript (read in chunks via
+/// offset), read off the lock; a member's only in a folder or chat it may read.
+fn read_file(server: &Server, conn: u64, msg: &Value) -> Option<Value> {
     let path = expand(msg["path"].as_str().unwrap_or_default());
     if !path.is_absolute() {
-        return reply(
+        return Some(reply(
             msg,
             "file",
-            json!({"path":path,"error":"not an absolute path"}),
-        );
+            json!({"path":path,"error":crate::wording::say("host_errors.not_absolute", &[])}),
+        ));
     }
     let resolved = real(&path);
     let managed = server.sessions.values().any(|s| {
         text(&s.meta["cwd"]).is_some_and(|cwd| resolved.starts_with(real(&expand(cwd))))
             && server.allowed(conn, "manage_read", Some(s))
     });
-    if !managed {
-        if server.connections[&conn].origin.is_some() {
-            return deny(msg, "manage_read");
-        }
-        return reply(
-            msg,
-            "file",
-            json!({"path":path,"error":"not in one of its sessions' folders"}),
-        );
+    let linkable = (!managed)
+        .then(|| text(&msg["session"]).and_then(|sid| server.sessions.get(sid)))
+        .flatten()
+        .filter(|s| server.allowed(conn, "manage_read", Some(s)))
+        .map(|s| {
+            (
+                s.session_id().to_owned(),
+                s.transcript_finder(&server.dir),
+                text(&s.meta["cwd"]).map(str::to_owned),
+            )
+        });
+    if !managed && linkable.is_none() {
+        return Some(refused_read(server, conn, msg, &path));
     }
-    let read = || -> io::Result<Value> {
-        if resolved.is_dir() {
-            return Err(io::Error::from_raw_os_error(libc::EISDIR));
-        }
-        let mut file = File::open(resolved)?;
-        let size = file.metadata()?.len();
-        let offset = msg["offset"].as_u64().unwrap_or(0);
-        let limit = msg["limit"]
+    let member = server.connections[&conn].origin.is_some();
+    let (offset, limit) = (
+        msg["offset"].as_u64().unwrap_or(0),
+        msg["limit"]
             .as_i64()
             .filter(|n| *n != 0)
             .unwrap_or(4 << 20)
-            .clamp(1, 4 << 20);
-        file.seek(SeekFrom::Start(offset.min(size)))?;
-        let mut bytes = Vec::new();
-        file.take(limit as u64).read_to_end(&mut bytes)?;
-        Ok(
-            json!({"path":path,"size":size,"offset":offset,"truncated":offset.saturating_add(bytes.len() as u64)<size,"data":STANDARD.encode(bytes)}),
-        )
+            .clamp(1, 4 << 20) as u64,
+    );
+    let msg_ = msg.clone();
+    let work = move || -> Value {
+        let msg = msg_;
+        if let Some((sid, finder, cwd)) = linkable {
+            let linked = finder
+                .find()
+                .map(|t| linked_files(&sid, &t, cwd.as_deref()))
+                .unwrap_or_default();
+            if !has_linked_file(&linked, &path) {
+                return if member {
+                    deny(&msg, "manage_read")
+                } else {
+                    reply(
+                        &msg,
+                        "file",
+                        json!({"path":path,"error":crate::wording::say("host_errors.not_in_session_folder", &[])}),
+                    )
+                };
+            }
+        }
+        let read = || -> io::Result<Value> {
+            if resolved.is_dir() {
+                return Err(io::Error::from_raw_os_error(libc::EISDIR));
+            }
+            let mut file = File::open(&resolved)?;
+            let size = file.metadata()?.len();
+            file.seek(SeekFrom::Start(offset.min(size)))?;
+            let mut bytes = Vec::new();
+            file.take(limit).read_to_end(&mut bytes)?;
+            Ok(
+                json!({"path":path,"size":size,"offset":offset,"truncated":offset.saturating_add(bytes.len() as u64)<size,"data":STANDARD.encode(bytes)}),
+            )
+        };
+        let fields = read()
+            .unwrap_or_else(|e| json!({"path":path,"error":e.to_string().split(" (os error ").next()}));
+        reply(&msg, "file", fields)
     };
-    let fields = read()
-        .unwrap_or_else(|e| json!({"path":path,"error":e.to_string().split(" (os error ").next()}));
-    reply(msg, "file", fields)
+    let (Some(tx), Some(_)) = (
+        server.connections.get(&conn).map(|c| c.tx.clone()),
+        crate::tasks::host_of(server),
+    ) else {
+        return Some(work());
+    };
+    tokio::task::spawn_blocking(move || {
+        let _ = tx.send(work());
+    });
+    None
+}
+
+/// read_file's refusal of a path in no chat's folder it may read: a member's, refused; this host's own, said.
+fn refused_read(server: &Server, conn: u64, msg: &Value, path: &Path) -> Value {
+    if server.connections[&conn].origin.is_some() {
+        return deny(msg, "manage_read");
+    }
+    reply(
+        msg,
+        "file",
+        json!({"path":path,"error":crate::wording::say("host_errors.not_in_session_folder", &[])}),
+    )
 }
 
 fn trash(path: &Path) -> io::Result<PathBuf> {

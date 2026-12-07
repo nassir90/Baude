@@ -218,7 +218,14 @@ pub fn install(args: &[String]) -> io::Result<String> {
     let checkout = match given {
         Some(c) => {
             let c = c.canonicalize()?;
-            if !is_checkout(&c) {
+            // Following releases, the checkout only serves the Python side (baude_headless.py's subcommands, the
+            // Python parts of tasks and agent runs), so one without rust/ (a host on main) does.
+            let usable = if follow == "release" {
+                c.join("baude_headless.py").is_file()
+            } else {
+                is_checkout(&c)
+            };
+            if !usable {
                 return Err(io::Error::other(format!(
                     "{} isn't a Baude checkout",
                     c.display()

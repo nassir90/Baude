@@ -14,7 +14,7 @@ serde_json.workspace = true
 backon.workspace = true
 thiserror.workspace = true
 uuid = { version = "1", features = ["v4", "v5"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite.workspace = true
 base64 = "0.22"
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-util = { version = "0.7", features = ["codec"] }

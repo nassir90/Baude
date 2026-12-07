@@ -1349,6 +1349,11 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     sessions::send_left(&mut local.lock().unwrap());
     crate::tasks::start(&local, &options.socket);
     tokio::spawn(watch_health(local.clone()));
+    // (an update's binary kept once it's served a while: release.rs)
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_secs(crate::release::CONFIRM_S)).await;
+        let _ = tokio::task::spawn_blocking(crate::release::confirm).await;
+    });
     let mut connections = tokio::task::JoinSet::new();
     let mut watch = interval(Duration::from_millis(500));
     loop {

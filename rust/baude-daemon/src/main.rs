@@ -43,7 +43,10 @@ async fn run() -> io::Result<()> {
             println!("{}", runtime_dir().join("host.sock").display());
             return Ok(());
         }
-        Some("connect") => return connect(&runtime_dir().join("host.sock"), auto_update).await,
+        Some("connect") => {
+            rolled_back(false)?;
+            return connect(&runtime_dir().join("host.sock"), auto_update).await;
+        }
         Some("--version") => {
             println!(
                 "baude-daemon {} ({}, {})",
@@ -69,6 +72,7 @@ async fn run() -> io::Result<()> {
         }
         _ => {}
     }
+    rolled_back(true)?;
     let mut options = Options::default();
     while let Some(arg) = args.next() {
         let (flag, inline) = arg
@@ -131,6 +135,17 @@ async fn run() -> io::Result<()> {
         return Err(failed);
     }
     Ok(())
+}
+
+/// An update that didn't stay up rolled back at this start (daemon_core::release::at_start): the binary it replaced
+/// started in this one's place, with these arguments. Otherwise nothing.
+fn rolled_back(serving: bool) -> io::Result<()> {
+    match daemon_core::release::at_start(serving) {
+        Some(back) => Err(std::process::Command::new(back)
+            .args(env::args_os().skip(1))
+            .exec()),
+        None => Ok(()),
+    }
 }
 
 /// `quit`: this machine's host process stopped (its sessions kept), as Python's baude-headless quit does.

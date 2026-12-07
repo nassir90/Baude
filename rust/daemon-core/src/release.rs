@@ -5,6 +5,10 @@
 //! then put in place of the installed binary for the restart to start, the one it replaces kept beside it
 //! (baude-daemon.previous) to roll back to. A release that won't run, or doesn't match its checksum, is never tried
 //! again.
+//!
+//! An update stays pending in install.json ({"release", "started"}) till the new binary has served for CONFIRM_S. If
+//! it's started again while still pending (it crashed, or quit, before that), the binary it replaced is put back and
+//! started instead, and that release is never installed again (install.json's "rolled_back").
 
 use std::{
     collections::BTreeSet,
@@ -232,18 +236,91 @@ pub fn previous() -> PathBuf {
     install::folder().join("baude-daemon.previous")
 }
 
+/// How long an update's binary serves before it's kept (install.json's pending cleared).
+pub const CONFIRM_S: u64 = 60;
+
 /// The update rolled back: the binary it replaced put back in place (and install.json's release with it), if it was
-/// kept: what to start instead.
+/// kept: what to start instead. Its release is never installed again; pending's cleared either way.
 pub fn roll_back() -> Option<PathBuf> {
-    let folder = install::folder();
-    let kept = previous();
-    let to = folder.join("baude-daemon");
-    install::put(&kept, &to).ok()?;
+    let to = install::folder().join("baude-daemon");
+    let restored = install::put(&previous(), &to).is_ok();
     if let Some(mut info) = install::installed() {
-        info["release"] = info["previous_release"].take();
+        let pending = info["pending"]["release"].take();
+        if let Some(map) = info.as_object_mut() {
+            map.remove("pending");
+        }
+        if restored {
+            info["rolled_back"] = if pending.is_null() {
+                info["release"].clone()
+            } else {
+                pending
+            };
+            if info["previous_release"].is_string() {
+                info["release"] = info["previous_release"].take();
+            }
+        }
         let _ = install::write_info(&info);
     }
-    Some(to)
+    restored.then_some(to)
+}
+
+/// Is this process the installed release binary, with an update pending? install.json if so.
+fn pending_here(exe: &Path) -> Option<Value> {
+    if !install::follows_release() {
+        return None;
+    }
+    let info = install::installed().filter(|i| i["pending"].is_object())?;
+    let exe = exe.canonicalize().ok()?;
+    (exe == install::folder().join("baude-daemon").canonicalize().ok()?).then_some(info)
+}
+
+fn this_exe() -> PathBuf {
+    std::env::current_exe().unwrap_or_default()
+}
+
+/// At a start (serve, or connect, which starts one): an update that's pending and was started before without being
+/// kept (confirm) rolled back, returning the binary to start instead; else, when serving, marked started.
+pub fn at_start(serving: bool) -> Option<PathBuf> {
+    started_as(&this_exe(), serving)
+}
+
+fn started_as(exe: &Path, serving: bool) -> Option<PathBuf> {
+    let mut info = pending_here(exe)?;
+    if info["pending"]["started"] == true {
+        let release = info["pending"]["release"]
+            .as_str()
+            .unwrap_or("?")
+            .to_owned();
+        let back = roll_back();
+        eprintln!(
+            "baude-daemon: release {release} was started before and didn't stay up for {CONFIRM_S} s: {}",
+            if back.is_some() {
+                "put back the binary it replaced"
+            } else {
+                "there's no binary it replaced to put back"
+            }
+        );
+        return back;
+    }
+    if serving {
+        info["pending"]["started"] = Value::Bool(true);
+        let _ = install::write_info(&info);
+    }
+    None
+}
+
+/// The update this binary is kept: it's served CONFIRM_S (install.json's pending cleared).
+pub fn confirm() {
+    confirmed_as(&this_exe());
+}
+
+fn confirmed_as(exe: &Path) {
+    if let Some(mut info) = pending_here(exe) {
+        if let Some(map) = info.as_object_mut() {
+            map.remove("pending");
+        }
+        let _ = install::write_info(&info);
+    }
 }
 
 /// Does it run (`--version`, in 10 s)?
@@ -280,7 +357,9 @@ pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
     if have.as_deref().and_then(version) >= version(&newest) {
         return (None, None);
     }
-    if BROKEN.lock().unwrap().contains(&newest) {
+    if BROKEN.lock().unwrap().contains(&newest)
+        || install::installed().is_some_and(|i| i["rolled_back"] == newest.as_str())
+    {
         return (None, Some("broken"));
     }
     let folder = install::folder();
@@ -305,6 +384,7 @@ pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
     if let Some(mut info) = install::installed() {
         info["previous_release"] = info["release"].take();
         info["release"] = Value::String(newest.clone());
+        info["pending"] = serde_json::json!({"release": newest, "started": false});
         let _ = install::write_info(&info);
     }
     crate::selfupdate::set_restart_exe(to);
@@ -478,9 +558,29 @@ mod tests {
             (&info["release"], &info["previous_release"]),
             (&serde_json::json!("0.1.4"), &serde_json::json!("0.1.1"))
         );
-        assert_eq!(roll_back(), Some(folder.join("baude-daemon")));
-        assert_eq!(std::fs::read(folder.join("baude-daemon")).unwrap(), b"old");
-        assert_eq!(install::installed().unwrap()["release"], "0.1.1");
+        let to = folder.join("baude-daemon");
+        assert_eq!(install::installed().unwrap()["pending"]["started"], false);
+        // (started, kept once it's served a while: nothing rolled back)
+        assert_eq!(started_as(&to, true), None);
+        confirmed_as(&to);
+        assert!(install::installed().unwrap().get("pending").is_none());
+        assert_eq!(started_as(&to, true), None);
+        // (pending again, started, then started again without being kept: rolled back)
+        let mut info = install::installed().unwrap();
+        info["pending"] = serde_json::json!({"release": "0.1.4", "started": false});
+        install::write_info(&info).unwrap();
+        assert_eq!(started_as(&to, true), None);
+        assert_eq!(started_as(&to, false), Some(to.clone()));
+        assert_eq!(std::fs::read(&to).unwrap(), b"old");
+        let info = install::installed().unwrap();
+        assert_eq!(
+            (&info["release"], &info["rolled_back"]),
+            (&serde_json::json!("0.1.1"), &serde_json::json!("0.1.4"))
+        );
+        assert!(info.get("pending").is_none());
+        // (and that release isn't installed again)
+        assert_eq!(check(), (None, Some("broken")));
+        assert_eq!(std::fs::read(&to).unwrap(), b"old");
         unsafe {
             std::env::remove_var("BAUDE_RELEASES");
             std::env::remove_var("XDG_DATA_HOME");

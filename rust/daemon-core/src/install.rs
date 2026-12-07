@@ -7,9 +7,11 @@
 //! What's installed is kept in install.json, beside the binary in the data folder (~/.local/share/baude/daemon):
 //! - follows "checkout": the binary built in a Baude checkout (rust/target/release/baude-daemon). Updates are the
 //!   checkout's: fetched and fast-forwarded (or only followed), built, restarted onto (selfupdate.rs).
-//! - follows "release": a copy of a released binary in the data folder. Updates are the newest `rust-v*` pre-release
-//!   of nassir90/Baude: its daemon tarball for this target, downloaded, checked, tried (`--version`, `serve`), put
-//!   in place with the one it replaces kept, restarted onto (release.rs).
+//! - follows "site": a copy of a released binary in the data folder. Updates are the Baude site's, as the Android
+//!   app's are: its baude-daemon.json's daemon for this target with a higher version code than install.json's,
+//!   downloaded, checked (size, sha256), tried (`--version`, `serve`), put in place with the one it replaces kept,
+//!   restarted onto (release.rs). ("release", what it was called when updates came from GitHub's releases, is taken
+//!   as "site".)
 //!
 //! Subcommands only Python's baude-headless has (list, models, link, mesh, tools, mcp-relay…) go on to a checkout's
 //! baude_headless.py from the launcher, when there's one. If the binary's gone (a `cargo clean`, a removed worktree,
@@ -98,9 +100,9 @@ pub fn checkout() -> Option<PathBuf> {
     is_checkout(&built).then_some(built)
 }
 
-/// Does install.json say updates come from releases?
-pub fn follows_release() -> bool {
-    installed().is_some_and(|i| i["follows"] == "release")
+/// Does install.json say updates come from the site (or "release", its old name)?
+pub fn follows_site() -> bool {
+    installed().is_some_and(|i| i["follows"] == "site" || i["follows"] == "release")
 }
 
 /// The checkout a binary was built in: <checkout>/rust/target/<profile>/baude-daemon (or a target dir inside it).
@@ -180,13 +182,28 @@ pub(crate) fn put(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(&tmp, to)
 }
 
-/// `baude-daemon install [--follow checkout|release] [--checkout DIR] [--force]`: what it did, said line by line.
+/// `baude-daemon install [--follow checkout|site] [--version-code N] [--checkout DIR] [--force]`: what it did, said
+/// line by line. --version-code: the site's version code of this binary (what the feed that listed it said), for
+/// updates to compare with; without it, following the site, the one install.json had for it, else 0 (the feed's
+/// taken at the first look).
 pub fn install(args: &[String]) -> io::Result<String> {
-    let (mut follow, mut given, mut force) = (None, None, false);
+    let (mut follow, mut given, mut force, mut code) = (None, None, false, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
             "--follow" => follow = rest.next().cloned(),
+            "--version-code" => {
+                code = Some(
+                    rest.next()
+                        .and_then(|c| c.parse::<u64>().ok())
+                        .ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "--version-code needs a number",
+                            )
+                        })?,
+                )
+            }
             "--checkout" => given = rest.next().map(PathBuf::from),
             "--force" => force = true,
             _ => {
@@ -199,28 +216,29 @@ pub fn install(args: &[String]) -> io::Result<String> {
     }
     let exe = env::current_exe()?.canonicalize()?;
     let built_in = checkout_of(&exe);
-    let follow = match follow.as_deref() {
-        Some("checkout") | Some("release") => follow.unwrap(),
+    let follow: String = match follow.as_deref() {
+        Some("checkout") => "checkout".into(),
+        Some("site") | Some("release") => "site".into(),
         None => {
             if built_in.is_some() {
                 "checkout".into()
             } else {
-                "release".into()
+                "site".into()
             }
         }
         Some(other) => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("--follow {other}: checkout or release"),
+                format!("--follow {other}: checkout or site"),
             ));
         }
     };
     let checkout = match given {
         Some(c) => {
             let c = c.canonicalize()?;
-            // Following releases, the checkout only serves the Python side (baude_headless.py's subcommands, the
+            // Following the site, the checkout only serves the Python side (baude_headless.py's subcommands, the
             // Python parts of tasks and agent runs), so one without rust/ (a host on main) does.
-            let usable = if follow == "release" {
+            let usable = if follow == "site" {
                 c.join("baude_headless.py").is_file()
             } else {
                 is_checkout(&c)
@@ -238,21 +256,25 @@ pub fn install(args: &[String]) -> io::Result<String> {
     if follow == "checkout" && built_in.is_none() {
         return Err(io::Error::other(format!(
             "{} wasn't built in a Baude checkout: build it there (cargo build --release -p baude-daemon), or \
-             install with --follow release",
+             install with --follow site",
             exe.display()
         )));
     }
     let mut said = vec![];
     let dir = folder();
-    // (the release installed: this binary's when it's the one copied in, else the one install.json says is there)
-    let mut release = RELEASE.map(str::to_owned);
-    let exe = if follow == "release" {
+    // (the version installed: --version-code's, else (installing the copy already there) the one install.json says)
+    let (mut version_code, mut version_name) = (
+        code.map(Value::from),
+        COMMIT.map(|c| json!(&c[..8.min(c.len())])),
+    );
+    let exe = if follow == "site" {
         let to = dir.join("baude-daemon");
         if exe != to {
             put(&exe, &to)?;
             said.push(format!("copied {} to {}", exe.display(), to.display()));
-        } else if let Some(r) = installed().and_then(|i| i["release"].as_str().map(str::to_owned)) {
-            release = Some(r);
+        } else if let Some(i) = installed().filter(|_| code.is_none()) {
+            version_code = Some(i["version_code"].clone());
+            version_name = Some(i["version_name"].clone());
         }
         to
     } else {
@@ -305,7 +327,7 @@ pub fn install(args: &[String]) -> io::Result<String> {
     ));
     let info = json!({
         "follows": follow, "exe": exe, "checkout": checkout, "python": python,
-        "release": release,
+        "version_code": version_code.unwrap_or(json!(0)), "version_name": version_name,
         "target": TARGET,
     });
     write_info(&info)?;

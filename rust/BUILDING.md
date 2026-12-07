@@ -147,17 +147,21 @@ baude-headless quit                          # the running host process goes; th
 The binary has to be in the checkout's own `rust/target` (not a `CARGO_TARGET_DIR` elsewhere) for `install` to see
 which checkout it follows; `--follow checkout` says so outright.
 
-From a release, so updates follow the releases (the newest `rust-v0.1.N` with a daemon for this machine, looked at
-every 30 minutes when auto-update is on, tried with `--version`, then put in place and restarted onto):
+From a release, so updates follow the Baude site as the Android app's do (its `baude-daemon.json`, published by
+`site/build_shots.py --daemon rust-v0.1.N`: the daemon for this machine with a higher version code, looked at as
+the daemon starts and every hour while Settings → Auto restart on update is on, or when a head's Update asks;
+checked against the size and sha256 the feed gives, tried with `--version` and a sandboxed `serve`, then put in
+place and restarted onto, rolled back if it doesn't stay up). Settings → Rust daemon in Baude does this for you:
 
 ```sh
 tar xzf baude-daemon-0.1.N-<target>.tar.gz
-baude-daemon-0.1.N-<target>/baude-daemon install --follow release --checkout ~/projects/Baude
+baude-daemon-0.1.N-<target>/baude-daemon install --follow site --version-code <the feed's> --checkout ~/projects/Baude
 baude-headless quit
 ```
 
-`install --follow release` copies the binary to `~/.local/share/baude/daemon/` and records what it did in
-`install.json` there. `--checkout DIR` names a Baude checkout for what the Rust daemon still runs from one: the
+`install --follow site` copies the binary to `~/.local/share/baude/daemon/` and records what it did in
+`install.json` there (`--version-code`: the feed's for this binary; without it the feed's is taken at the first look).
+`--checkout DIR` names a Baude checkout for what the Rust daemon still runs from one: the
 subcommands only Python's `baude-headless` has (`list`, `models`, `link`, `mesh`, `tools`, `mcp-relay` and the
 rest go on to its `baude_headless.py`), and the Python parts of tasks and agent runs. Without one, those say they
 need a checkout.

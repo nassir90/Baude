@@ -121,7 +121,7 @@ async fn run() -> io::Result<()> {
             .exec();
         // (a release that won't start after all: the one it replaced put back and started)
         if daemon_core::restart_exe().is_some()
-            && daemon_core::install::follows_release()
+            && daemon_core::install::follows_site()
             && let Some(back) = daemon_core::release::roll_back()
         {
             eprintln!(

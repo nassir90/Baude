@@ -115,8 +115,8 @@ pub(crate) fn check(
     root: &Path,
     follow: bool,
 ) -> (Option<String>, Option<&'static str>) {
-    if crate::install::follows_release() {
-        // (installed from a release: the newest release's, not a checkout's; install.rs)
+    if crate::install::follows_site() {
+        // (installed from the site: the site's feed, not a checkout; install.rs)
         return crate::release::check();
     }
     if !follow {
@@ -347,7 +347,8 @@ pub(crate) fn update(host: &Host, server: &Server, tx: Sender, msg: &Value) {
 }
 
 /// The host kept up to date (once it's asked for: --auto-update, or Baude's setting): every CHECK_S a look at its
-/// checkout, and a new commit that builds restarted onto once nothing blocks it; info's update says what it waits for.
+/// checkout (installed from the site: a look at the site's feed as it starts, then hourly; release.rs), and a new
+/// commit that builds restarted onto once nothing blocks it; info's update says what it waits for.
 pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
     started(&host.lock().unwrap());
     let weak = std::sync::Arc::downgrade(host);
@@ -359,17 +360,19 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
                 Option<Value>,
                 Option<Instant>,
             ) = (None, None, None);
+            let mut first = true;
             loop {
-                let every = if crate::install::follows_release() {
-                    crate::release::CHECK_S
-                } else {
-                    CHECK_S
+                // (following the site: a look as it starts, once it's served long enough to be kept (release.rs's
+                // CONFIRM_S), then every hour, as the Android app looks at its feed)
+                let site = crate::install::follows_site();
+                let wait = match (ready.is_some(), site, first) {
+                    (true, _, _) => READY_S,
+                    (false, true, true) => crate::release::CONFIRM_S + 5,
+                    (false, true, false) => crate::release::CHECK_S,
+                    (false, false, _) => CHECK_S,
                 };
-                std::thread::sleep(Duration::from_secs(if ready.is_some() {
-                    READY_S
-                } else {
-                    every
-                }));
+                first = false;
+                std::thread::sleep(Duration::from_secs(wait));
                 let Some(host) = weak.upgrade() else { return };
                 let (started, root) = {
                     let server = host.lock().unwrap();
@@ -393,7 +396,7 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
                     continue;
                 }
                 if let Some(r) = ready.clone()
-                    && !crate::install::follows_release()
+                    && !crate::install::follows_site()
                     && looked.is_some_and(|l| l.elapsed().as_secs() >= CHECK_S)
                     && git(&root, &["rev-parse", "HEAD"], 5).as_deref() != Some(r.as_str())
                 {

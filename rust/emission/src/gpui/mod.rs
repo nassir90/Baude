@@ -156,18 +156,23 @@ pub fn run(launch: Launch) -> ExitCode {
         *model.handle.borrow_mut() = Some(handle);
         if lock_profile(&pid) {
             listen(&model, &control, &pid, cx);
-            let (urls, selected, _) = open_pages(&pid);
-            for u in &urls {
-                model.open_tab(Some(u));
-            }
-            if let Some(url) = &launch.url {
-                model.open_tab(Some(url));
-            } else if let Some(id) = urls.get(selected).and(model.tabs.borrow().get(selected).map(|t| t.id.clone())) {
-                model.select(&id);
-            } else if urls.is_empty() {
-                model.open_tab(Some(if launch.agent { "about:blank" } else { HOME_PAGE }));
-            }
-            model.kept.set(true);
+            // (the tabs made once the app's running, outside any update: a page is set into the window through it)
+            let (m, url, agent) = (Rc::clone(&model), launch.url.clone(), launch.agent);
+            cx.spawn(async move |_| {
+                let (urls, selected, _) = open_pages(&pid);
+                for u in &urls {
+                    m.open_tab(Some(u));
+                }
+                if let Some(url) = &url {
+                    m.open_tab(Some(url));
+                } else if let Some(id) = urls.get(selected).and(m.tabs.borrow().get(selected).map(|t| t.id.clone())) {
+                    m.select(&id);
+                } else if urls.is_empty() {
+                    m.open_tab(Some(if agent { "about:blank" } else { HOME_PAGE }));
+                }
+                m.kept.set(true);
+            })
+            .detach();
         }
         let m = Rc::clone(&model);
         cx.spawn(async move |cx| {

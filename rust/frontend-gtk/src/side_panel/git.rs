@@ -1112,9 +1112,7 @@ impl Inner {
         for ask in asks {
             let weak = Rc::downgrade(self);
             let token = ask.token;
-            trace(&format!("ask {}", ask.request));
             host_ask::ask(&shell.network, &ask.host, ask.request, move |reply| {
-                trace(&format!("reply {:?}", reply.as_ref().map(|r| r["what"].clone())));
                 if let Some(inner) = weak.upgrade() {
                     let asks = inner.view.borrow_mut().took(token, reply);
                     inner.send(asks);
@@ -1128,7 +1126,6 @@ impl Inner {
     /// The scenes' asks (--scene git-open:SHA, git-merge:SHA, git-diff:SHA[:PATH], git-every, git-pick:A,B,
     /// git-branches), one at a time once what the one before read is in.
     fn scene_step(self: &Rc<Self>) {
-        trace(&format!("step reading={} page={} scene={:?}", self.view.borrow().reading, self.view.borrow().page.is_some(), self.scene.borrow()));
         loop {
             {
                 let view = self.view.borrow();
@@ -1136,10 +1133,12 @@ impl Inner {
                     return;
                 }
             }
-            let Some(next) =
-                (!self.scene.borrow().is_empty()).then(|| self.scene.borrow_mut().remove(0))
-            else {
-                return;
+            let next = {
+                let mut scene = self.scene.borrow_mut();
+                if scene.is_empty() {
+                    return;
+                }
+                scene.remove(0)
             };
             let (what, arg) = next.split_once(':').unwrap_or((&next, ""));
             let asks = match what {
@@ -1170,10 +1169,8 @@ impl Inner {
                 _ => Vec::new(),
             };
             let waiting = !asks.is_empty();
-            trace(&format!("did {what} asks={} shown={:?}", asks.len(), self.view.borrow().shown));
             self.send(asks);
             self.draw();
-            trace("drawn");
             if waiting {
                 return;
             }
@@ -1780,13 +1777,6 @@ fn diff_markup(text: &str) -> String {
         .join("\n")
 }
 
-fn trace(what: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/b595git-trace.log") {
-        let _ = writeln!(f, "{what}");
-    }
-}
-
 impl PanelPage for View {
     fn root(&self) -> gtk::Widget {
         self.inner.toasts.clone().upcast()
@@ -1800,7 +1790,6 @@ impl PanelPage for View {
             .filter(|a| a.starts_with("git-"))
             .cloned()
             .collect();
-        trace(&format!("connect {:?}", shell.scene));
     }
 
     fn refresh(&self, shell: &Rc<Shell>) {

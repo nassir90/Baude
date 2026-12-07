@@ -82,19 +82,22 @@ fn background(session: &Session) -> Vec<String> {
     whats
 }
 
-/// Refused if a session can't be rotated now (it isn't a Bot, it's at a turn, it runs something in the background).
-fn can_rotate(session: &Session, anyway: bool) -> Result<(), Refused> {
+/// Refused if a session can't be rotated now (it isn't a Bot, it's at a turn or has turns queued, it runs something in
+/// the background, or asking: a task's ask waits on it).
+fn can_rotate(session: &Session, anyway: bool, asking: bool) -> Result<(), Refused> {
     if !truthy(&session.meta["bot"]) {
         return Err(say("host_errors.not_a_bot", &[]).into());
     }
-    if session.busy || !session.asks.is_empty() {
+    if session.busy || !session.asks.is_empty() || crate::sessions::queued(session) {
         return Err(say("host_errors.at_a_turn", &[]).into());
     }
     let whats = background(session);
     if !whats.is_empty() && !anyway {
         return Err(Refused::Background(whats));
     }
-    // (a task's ask waiting on it: the tasks port's, BaudeInternal#602)
+    if asking {
+        return Err(say("host_errors.task_asking", &[]).into());
+    }
     Ok(())
 }
 
@@ -194,7 +197,7 @@ fn rotate(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
         took.push((name, at.elapsed().as_secs_f64()));
         at = Instant::now();
     };
-    can_rotate(session, anyway)?;
+    can_rotate(session, anyway, crate::tasks::asking(server, session.session_id()))?;
     if anyway {
         session.track.forget();
     }
@@ -413,7 +416,7 @@ fn rotate_to(
         )
         .into());
     }
-    can_rotate(session, false)?;
+    can_rotate(session, false, crate::tasks::asking(server, session.session_id()))?;
     let thread = if session.transcript(&server.dir).is_some() {
         Some(rotate(server, session, false)?)
     } else {

@@ -136,31 +136,31 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option
         Err(e) => return Some(error(msg, &format!("query: {e}"))),
     };
     let bots = truthy(&msg["bots"]);
-    let mut chats: Vec<(String, Value, Option<String>, PathBuf, u128)> = server
+    let found: Vec<_> = server
         .sessions
         .values()
         .filter(|s| {
             server.allowed(conn, "manage_read", Some(s)) && (truthy(&s.meta["bot"]) || !bots)
         })
-        .filter_map(|s| {
-            let path = s.transcript(&server.dir)?;
+        .map(|s| {
             let bot = text(&s.meta["bot"]["name"])
                 .filter(|b| !b.is_empty())
                 .map(str::to_owned);
-            let mtime = mtime_ns(&path).unwrap_or(0);
-            Some((
-                s.session_id().to_owned(),
-                s.listing(&server.dir)["title"].clone(),
-                bot,
-                path,
-                mtime,
-            ))
+            (s.session_id().to_owned(), s.title(), bot, s.transcript_finder(&server.dir))
         })
         .collect();
-    chats.sort_by(|a, b| b.4.cmp(&a.4));
     let since = msg["since"].as_f64().filter(|s| *s != 0.0);
     let (host, msg) = (host.clone(), msg.clone());
     tokio::task::spawn_blocking(move || {
+        let mut chats: Vec<(String, Value, Option<String>, PathBuf, u128)> = found
+            .into_iter()
+            .filter_map(|(sid, title, bot, finder)| {
+                let path = finder.find()?;
+                let mtime = mtime_ns(&path).unwrap_or(0);
+                Some((sid, title, bot, path, mtime))
+            })
+            .collect();
+        chats.sort_by(|a, b| b.4.cmp(&a.4));
         let mut hits = Vec::new();
         for (sid, title, bot, path, mtime) in &chats {
             if since.is_some_and(|since| (*mtime as f64) / 1e9 < since) {

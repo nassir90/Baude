@@ -391,17 +391,30 @@ impl Session {
     }
 
     pub fn transcript(&self, dir: &Path) -> Option<PathBuf> {
+        self.transcript_finder(dir).find()
+    }
+
+    /// Where to look for its transcript, taken under the lock and looked for (find) off it.
+    pub(crate) fn transcript_finder(&self, dir: &Path) -> TranscriptFinder {
         if self.keeps_transcript() {
             let path = dir
                 .join("transcripts")
                 .join(format!("{}.jsonl", self.session_id()));
-            return path.is_file().then_some(path);
+            return TranscriptFinder::Kept(path);
         }
-        self.meta["path"]
-            .as_str()
-            .map(PathBuf::from)
-            .filter(|p| p.is_file())
-            .or_else(|| find_transcript(id(&self.meta["cli_id"]).unwrap_or(self.session_id())))
+        TranscriptFinder::Agent {
+            path: self.meta["path"].as_str().map(PathBuf::from),
+            cli_id: id(&self.meta["cli_id"]).unwrap_or(self.session_id()).to_owned(),
+        }
+    }
+
+    /// Its title as the listing gives it: its own, its transcript's, else its prompt cut at 90.
+    pub(crate) fn title(&self) -> Value {
+        let prompt = tidy(self.meta["prompt"].as_str().unwrap_or_default(), 90);
+        let info_title = self.scan.title();
+        json!(text(&self.meta["title"])
+            .or(info_title.as_deref())
+            .or_else(|| (!prompt.is_empty()).then_some(prompt.as_str())))
     }
 
     pub fn keeps_transcript(&self) -> bool {
@@ -456,11 +469,7 @@ impl Session {
         } else {
             json!({"id": "chats", "name": "Chats"})
         };
-        let prompt = tidy(self.meta["prompt"].as_str().unwrap_or_default(), 90);
-        let info_title = info.title();
-        let title = text(&self.meta["title"])
-            .or(info_title.as_deref())
-            .or_else(|| (!prompt.is_empty()).then_some(prompt.as_str()));
+        let title = self.title();
         let mut context = self.meta["context_usage"].clone();
         if let Some(context) = context.as_object_mut() {
             context.shift_remove("categories");
@@ -706,6 +715,23 @@ pub(crate) fn bot_dir(dir: &Path, meta: &Value) -> PathBuf {
     }
     dir.join("bots")
         .join(meta["id"].as_str().unwrap_or_default())
+}
+
+/// A session's transcript to look for (Session.transcript_finder).
+pub(crate) enum TranscriptFinder {
+    Kept(PathBuf),
+    Agent { path: Option<PathBuf>, cli_id: String },
+}
+
+impl TranscriptFinder {
+    pub(crate) fn find(self) -> Option<PathBuf> {
+        match self {
+            TranscriptFinder::Kept(path) => path.is_file().then_some(path),
+            TranscriptFinder::Agent { path, cli_id } => path
+                .filter(|p| p.is_file())
+                .or_else(|| find_transcript(&cli_id)),
+        }
+    }
 }
 
 pub(crate) fn find_transcript(sid: &str) -> Option<PathBuf> {

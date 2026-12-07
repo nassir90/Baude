@@ -2575,7 +2575,7 @@ fn note_doing(session: &mut Session, msg: &Value) -> bool {
 }
 
 /// Whether anything's queued in it.
-fn queued(session: &Session) -> bool {
+pub(crate) fn queued(session: &Session) -> bool {
     session.meta["queue"]["turns"]
         .as_array()
         .is_some_and(|t| !t.is_empty())

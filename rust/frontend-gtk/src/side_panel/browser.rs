@@ -1179,7 +1179,7 @@ impl PanelPage for View {
                 && !m.shift
                 && !m.alt
                 && inner.root.is_mapped()
-                && inner.address.is_visible()
+                && gtk::prelude::WidgetExt::is_visible(&inner.address)
                 && inner.address.is_sensitive()
             {
                 inner.address.grab_focus();

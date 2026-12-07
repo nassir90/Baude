@@ -662,6 +662,15 @@ fn publish(now: Vec<Value>) {
     }
 }
 
+/// What's on disk (look_here) published now if nothing has been yet: what can_run and the model lists read under
+/// the server's lock right after the host starts (its start: off the lock). The rest of the look on its thread.
+pub(crate) fn first_look() {
+    if STATE.lock().unwrap().providers.is_none() {
+        publish(look_here());
+    }
+    runnable();
+}
+
 fn look_thread() {
     if STATE.lock().unwrap().providers.is_none() {
         publish(look_here());

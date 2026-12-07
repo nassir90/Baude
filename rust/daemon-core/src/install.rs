@@ -337,6 +337,13 @@ pub fn uninstall() -> io::Result<String> {
         write_atomic(&path, t.as_bytes(), 0o755)?;
         fs::remove_file(kept_python())?;
         said.push(format!("put Python's {} back", path.display()));
+        if kept_replaced().exists() {
+            said.push(format!(
+                "left {}: the {} install --force wrote over, if you want it back",
+                kept_replaced().display(),
+                path.display()
+            ));
+        }
     } else if let Ok(t) = fs::read_to_string(kept_replaced()) {
         write_atomic(&path, t.as_bytes(), 0o755)?;
         fs::remove_file(kept_replaced())?;

@@ -1221,12 +1221,10 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let host = crate::state::hostname();
     let _lock = lock(&options.state, &host)?;
     // (what a chat's start and can_run read under the server's lock, first looked for off it: deps.rs, providers.rs)
+    let _ = tokio::task::spawn_blocking(crate::providers::first_look).await;
     std::thread::Builder::new()
         .name("first-look".into())
-        .spawn(|| {
-            crate::providers::runnable();
-            crate::deps::look_for_programs();
-        })
+        .spawn(crate::deps::look_for_programs)
         .ok();
     let me = options.state.join("server.json");
     let mut identity = read_json(&me)

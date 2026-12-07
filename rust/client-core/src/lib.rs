@@ -5,11 +5,17 @@ pub mod connection;
 pub mod copy;
 pub mod desktop;
 pub mod disk;
+pub mod docker;
 mod files;
+pub mod health;
 pub mod history;
 pub mod hosts;
+pub mod kube;
+pub mod kubehome;
 pub mod models;
 pub mod network;
+pub mod providers;
+pub mod resources;
 pub mod state;
 
 pub use baude_wire as wire;

@@ -228,23 +228,25 @@ pub(crate) fn connection_gone(server: &mut Server, conn: u64) {
 /// The host's telemetry, made the first time it's asked.
 pub(crate) fn telemetry(server: &mut Server) -> std::sync::Arc<crate::telemetry::Telemetry> {
     if server.setup.telemetry.is_none() {
-        server.setup.telemetry = Some(crate::telemetry::Telemetry::new(
-            &server.dir,
-            server.commit.as_deref(),
-        ));
+        let t = crate::telemetry::Telemetry::new(&server.dir, server.commit.as_deref());
+        crate::ownwatch::attach(&t);
+        server.setup.telemetry = Some(t);
     }
     server.setup.telemetry.clone().unwrap()
 }
 
 /// These modules started with the host: telemetry's sampling.
 pub(crate) fn start(host: &Host, socket: &std::path::Path) {
-    let telemetry = {
+    let (telemetry, dir) = {
         let mut server = host.lock().unwrap();
         crate::uiindex::set_checkout(&server.checkout.clone());
         server.setup.socket = socket.to_owned();
-        telemetry(&mut server)
+        (telemetry(&mut server), server.dir.clone())
     };
     telemetry.start(host);
+    // (its own panics, ops, lock times and profile: crate::ownwatch's; a last run that didn't shut down, a crash)
+    crate::ownwatch::started(&telemetry, &dir);
+    crate::ownwatch::profile(&telemetry);
     // (this machine's providers: looked at now, and again whenever what's found changes)
     let weak = std::sync::Arc::downgrade(host);
     crate::providers::on_change(move || {
@@ -358,10 +360,15 @@ pub(crate) fn providers_published(server: &Server) -> Value {
 /// These modules stopped with the host: telemetry's errors and counts written.
 pub(crate) fn stop(host: &Host) {
     crate::agentproxy::end_all(&mut host.lock().unwrap());
-    let telemetry = host.lock().unwrap().setup.telemetry.clone();
+    let (telemetry, dir) = {
+        let server = host.lock().unwrap();
+        (server.setup.telemetry.clone(), server.dir.clone())
+    };
+    crate::ownwatch::stop_profiling();
     if let Some(t) = telemetry {
         t.stop();
     }
+    crate::ownwatch::stopped(&dir);
 }
 
 /// Info's telemetry and front: its state, and the chats in front on this machine.

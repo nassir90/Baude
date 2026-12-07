@@ -52,6 +52,7 @@ mod modelfiles;
 mod models;
 mod multiplex;
 mod notes;
+mod ownwatch;
 mod phones;
 mod procs;
 mod providers;

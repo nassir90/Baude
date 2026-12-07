@@ -66,7 +66,27 @@ async fn run() -> io::Result<()> {
             println!("{}", daemon_core::install::uninstall()?);
             return Ok(());
         }
-        Some("quit") => return quit().await,
+        Some("quit") => {
+            // (--socket picks the host; anything else refused, so a mistyped quit never stops this machine's own)
+            let rest: Vec<String> = args.skip(1).collect();
+            let socket = match rest
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                [] => runtime_dir().join("host.sock"),
+                ["--socket", path] => PathBuf::from(path),
+                [one] if one.starts_with("--socket=") => PathBuf::from(&one["--socket=".len()..]),
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("quit takes only --socket PATH, not: {}", rest.join(" ")),
+                    ));
+                }
+            };
+            return quit(&socket).await;
+        }
         Some("serve") => {
             args.next();
         }
@@ -149,10 +169,9 @@ fn rolled_back(serving: bool) -> io::Result<()> {
 }
 
 /// `quit`: this machine's host process stopped (its sessions kept), as Python's baude-headless quit does.
-async fn quit() -> io::Result<()> {
+async fn quit(socket: &std::path::Path) -> io::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let Ok(mut stream) = tokio::net::UnixStream::connect(runtime_dir().join("host.sock")).await
-    else {
+    let Ok(mut stream) = tokio::net::UnixStream::connect(socket).await else {
         println!("no host process is running here");
         return Ok(());
     };

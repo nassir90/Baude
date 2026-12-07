@@ -1468,7 +1468,7 @@ struct Wait {
 /// Every Bot's tasks on a host: read and set over the wire, run as they're asked for or due.
 #[derive(Default)]
 pub(crate) struct Tasks {
-    pub host: Weak<Mutex<Server>>,
+    pub host: Weak<crate::ownwatch::ServerLock>,
     pub socket: PathBuf,
     stores: BTreeMap<String, Store>,
     running: BTreeMap<String, Held>,

@@ -2749,6 +2749,107 @@ def _(app):
     T.pump(0.8)
 
 
+TASK_PAGE = {"name": "Deploy site", "runtime": "python",
+             "script": "import baudetask as task\ntask.say('deployed', task.inputs.get('target'))\n",
+             "form": [{"name": "target", "label": "Target", "type": "choice", "choices": ["staging", "production"],
+                       "default": "staging"},
+                      {"name": "retries", "label": "Retries", "type": "number", "default": 2},
+                      {"name": "notes", "label": "Release notes", "type": "text"},
+                      {"name": "dry", "label": "Check only", "type": "bool"}],
+             "triggers": [{"kind": "schedule", "every": 120}, {"kind": "schedule", "at": "09:00", "days": [0, 1, 2, 3, 4]}]}
+
+
+def juniper_task(win, spec, run=True):
+    """A task of Juniper's as spec gives it, run once by hand (run), gone with the window: (the Bot, the task, its
+    run's id). The memtasks shots (tests/side_panel_scenes/memtasks.py) make the same through the wire."""
+    server = NET["lab"][0]
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    with server.lock:
+        s = server.sessions[bot]
+        st = server.tasks.store(s)
+        task, kept = baude.baudelib.tasks.clean(dict(spec))
+        st.put_script(task, kept)
+        st.tasks.append(task)
+        st.save()
+        rid = server.tasks.start(s, task, None, "manual", {})["id"] if run else None
+    if rid:
+        T.wait_for(lambda: st.runs[rid]["status"] not in ("running", "asking"), "the run", 30)
+
+    def gone(*_):
+        with server.lock:
+            st.tasks = [t for t in st.tasks if t["id"] != task["id"]]
+            st.forget(task["id"])
+            st.save()
+    win.connect("unrealize", gone)
+    return bot, task, rid
+
+
+def tasks_page_of(win, bot):
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot and win.panel.tasks.sid == bot, "Juniper open")
+    win.show_panel(True, "tasks")
+    tasks = win.panel.tasks
+    tasks.refresh()
+    return tasks
+
+
+@scene("57l-tasks-empty", "A Bot's Tasks page with no tasks yet: the empty pill as wide as the panel's others (P601)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    tasks_page_of(win, NET["ids"]["Write the release notes for 2.4"])
+    T.pump(1.5)
+    return win
+
+
+def task_page_scene(app, then=None):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot, task, _rid = juniper_task(win, TASK_PAGE)
+    tasks = tasks_page_of(win, bot)
+    T.wait_for(lambda: any(t["id"] == task["id"] for t in tasks.tasks), "the task")
+    tasks.open_task(task["id"])
+    T.wait_for(lambda: tasks.runs and tasks.task, "the task's page")
+    if then is not None:
+        then(tasks, tasks.task)
+    T.pump(1.5)
+    return win
+
+
+@scene("57m-task-page", "A task's page: Notify on failure and on graceful exit, its two schedules, its four Inputs and "
+                        "its run (P471, P500, P510, P514)", size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_page_scene(app)
+
+
+@scene("57n-task-run-form", "Run Deploy site: its inputs as setting rows (a choice, a number, text, a check box), "
+                            "Cancel and Run (P488, P499)", size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_page_scene(app, lambda tasks, t: tasks.run_form(t))
+
+
+@scene("57o-task-change", "Change Task: its name only (P471)", size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_page_scene(app, lambda tasks, t: tasks.change(t))
+
+
+@scene("57p-task-add-trigger", "Add Trigger: a schedule every so many hours, and which payload key fills each input",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_page_scene(app, lambda tasks, t: tasks.add_trigger(t))
+
+
+@scene("57q-task-inputs", "Change Inputs: each input's name, type, choices and default, Add input", size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_page_scene(app, lambda tasks, t: tasks.edit_form(t))
+
+
+@scene("57r-task-delete", "Delete Deploy site?: Cancel and Delete", size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_page_scene(app, lambda tasks, t: tasks.delete(t))
+
+
 @scene("57e-tasks-inline", "A Bot's Tasks list with its task and the scripts it ran once (inline_task): one going, one "
                            "done, one failed, each with when it ran, after the task", size=(1200 + SIDEBAR, H))
 def _(app):

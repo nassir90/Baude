@@ -13,6 +13,7 @@ What the pages are asked (--scene):
 """
 import os
 import sys
+import time
 
 from side_panel_shots import Scene
 
@@ -76,10 +77,99 @@ def memory_empty(host):
     return {"session": bot(host, "Fern")}
 
 
+# ---- tasks
+
+def clear_tasks(host, sid):
+    """Juniper's tasks taken away, for a scene to set its own (the Python scenes' go with their windows)."""
+    for t in host.request({"op": "tasks", "session": sid}).get("tasks") or []:
+        host.request({"op": "tasks", "session": sid, "delete": t["id"]})
+
+
+def set_task(host, sid, spec, run=True):
+    """A task set as spec gives it (its script with it), run once by hand and waited on: (its id, its run's id)."""
+    got = host.request({"op": "tasks", "session": sid, "set": spec})
+    tid = got["saved"]
+    rid = None
+    if run:
+        rid = host.request({"op": "run_task", "session": sid, "id": tid})["run"]["id"]
+        wait_run(host, sid, rid)
+    return tid, rid
+
+
+def wait_run(host, sid, rid, until=("done", "failed", "stopped", "skipped"), timeout=40):
+    end = time.time() + timeout
+    while time.time() < end:
+        run = host.request({"op": "task_run", "session": sid, "run": rid})["run"]
+        if run["status"] in until:
+            return run
+        time.sleep(0.5)
+    raise RuntimeError(f"run {rid} still {run['status']}")
+
+
+def tasks_scene(spec=None, asks=(), script=None):
+    def setup(host):
+        sid = bot(host, "Juniper")
+        clear_tasks(host, sid)
+        if spec is not None:
+            set_task(host, sid, dict(spec, **({"script": script} if script else {})))
+        return {"session": sid, "scene": list(asks)}
+    return setup
+
+
+VARIABLES = {"name": "Translate notes", "runtime": "python", "script": P.TASK_VARS, "variables": [
+    {"name": "Translation Model", "type": "model"}, {"name": "Worker Agent Model", "type": "model"},
+    {"name": "Terminal Host", "type": "terminal_host"}, {"name": "Browser Host", "type": "browser_host"},
+    {"name": "Glossary", "type": "text"}],
+    "bindings": {"Translation Model": {"value": "sonnet", "label": "Sonnet 5.5", "effort": "low"},
+                 "Worker Agent Model": {"value": "ollama/gpt-oss:20b", "label": "GPT OSS", "effort": "low",
+                                        "host": "mac-mini"},
+                 "Terminal Host": {"value": "lab-mac", "label": "lab-mac"}, "Glossary": "docs/glossary.md"}}
+
+
+def inline_runs(host):
+    sid = bot(host, "Juniper")
+    clear_tasks(host, sid)
+    set_task(host, sid, {"name": "Deploy site", "runtime": "python",
+                         "script": "import baudetask as task\ntask.say('deployed')\n"}, run=False)
+    rids = [host.request({"op": "run_task", "session": sid, "script": body, "timeout_s": 60,
+                          **({"name": name} if name else {})})["run"]["id"]
+            for name, body in ((None, "raise SystemExit(3)\n"),
+                               ("Check the sign-in page", "import baudetask as task\ntask.say('signed in')\n"),
+                               ("Wait for the release build", "import time\ntime.sleep(50)\n"))]
+    wait_run(host, sid, rids[0])
+    wait_run(host, sid, rids[1])
+    return {"session": sid}
+
+
 SCENES = [
     Scene("memory", "memory", memory_shown, python="55v3-network-bot-memory"),
     Scene("memory-changes", "memory", memory_changes, python="55v4-network-bot-memory-changes"),
     Scene("memory-docs", "memory", docs, python="55v5-network-bot-docs"),
     Scene("memory-docs-menu", "memory", docs_menu, python="55v6-network-bot-docs-menu"),
     Scene("memory-empty", "memory", memory_empty, python="55v7-network-bot-memory-empty"),
+    Scene("tasks-empty", "tasks", tasks_scene(), python="57l-tasks-empty"),
+    Scene("tasks-variables-list", "tasks", tasks_scene(VARIABLES), python="57f-task-variables-list"),
+    Scene("tasks-variables", "tasks", tasks_scene(VARIABLES, ["task:Translate notes"]), python="57g-task-variables"),
+    Scene("tasks-bind", "tasks", tasks_scene(VARIABLES, ["task:Translate notes", "bind:Translation Model"]),
+          python="57h-task-bind"),
+    Scene("tasks-run-variables", "tasks", tasks_scene(VARIABLES, ["run:Translate notes"]),
+          python="57i-task-variables-run"),
+    Scene("tasks-run-report", "tasks", tasks_scene({"name": "Nightly benchmarks", "runtime": "python"},
+                                                   ["run:Nightly benchmarks"], P.REPORT_SCRIPT),
+          python="57j-task-run-report"),
+    Scene("tasks-run-failed", "tasks", tasks_scene({"name": "Deploy site", "runtime": "python"},
+                                                   ["run:Deploy site"], P.FAILED_SCRIPT),
+          python="57k-task-run-failed"),
+    Scene("tasks-page", "tasks", tasks_scene(P.TASK_PAGE, ["task:Deploy site"]), python="57m-task-page"),
+    Scene("tasks-run-form", "tasks", tasks_scene(P.TASK_PAGE, ["task:Deploy site", "dialog:run"]),
+          python="57n-task-run-form"),
+    Scene("tasks-change", "tasks", tasks_scene(P.TASK_PAGE, ["task:Deploy site", "dialog:change"]),
+          python="57o-task-change"),
+    Scene("tasks-add-trigger", "tasks", tasks_scene(P.TASK_PAGE, ["task:Deploy site", "dialog:trigger"]),
+          python="57p-task-add-trigger"),
+    Scene("tasks-inputs", "tasks", tasks_scene(P.TASK_PAGE, ["task:Deploy site", "dialog:inputs"]),
+          python="57q-task-inputs"),
+    Scene("tasks-delete", "tasks", tasks_scene(P.TASK_PAGE, ["task:Deploy site", "dialog:delete"]),
+          python="57r-task-delete"),
+    Scene("tasks-inline", "tasks", inline_runs, python="57e-tasks-inline"),
 ]

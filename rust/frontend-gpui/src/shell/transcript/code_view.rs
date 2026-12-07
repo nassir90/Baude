@@ -613,7 +613,8 @@ impl super::super::Shell {
             let hl = merge(hl);
             let bg = if marked == Some(n) {
                 Some(line_bg)
-            } else if shade.is_some_and(|(a, z)| (a..=z).contains(&n)) {
+            } else if shade.is_some_and(|(a, z)| (a..=z).contains(&n)) && !line_text.trim().is_empty() {
+                // (the class's lines shaded, its blank ones between its members left clear, as GTK's tag draws it)
                 Some(range_bg)
             } else {
                 None
@@ -677,6 +678,8 @@ impl super::super::Shell {
                 .pt(px(6.))
                 .font_family(mono)
                 .text_size(px(size))
+                // (lines as close as the code view's text view sets them: not GPUI's roomier default)
+                .line_height(gpui::relative(1.2))
                 .child(body),
         );
         let _ = theme;

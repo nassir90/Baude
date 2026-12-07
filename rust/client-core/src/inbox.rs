@@ -12,6 +12,7 @@ use crate::{
     copy::say,
     desktop::{self, Dot},
     hosts::Remote,
+    models::{ModelChoice, ModelChoices},
     state::{AppState, HostItem},
 };
 
@@ -84,9 +85,9 @@ impl AskRef {
         self.stopped().then(|| {
             say(
                 if self.is_task() {
-                    "inbox.stopped_task"
+                    "inbox.not_answered"
                 } else {
-                    "inbox.stopped_chat"
+                    "inbox.chat_stopped"
                 },
                 &[],
             )
@@ -111,8 +112,6 @@ pub fn title_of(version: &InboxVersion) -> String {
     }
     version
         .body
-        .as_deref()
-        .unwrap_or_default()
         .lines()
         .map(|line| line.trim().trim_start_matches('#').trim())
         .find(|line| !line.is_empty() && !line.starts_with("![") && !line.starts_with('|'))
@@ -122,7 +121,7 @@ pub fn title_of(version: &InboxVersion) -> String {
 
 /// Its body as a card shows it under its title: a first heading that only says the title again left out.
 pub fn under_title(version: &InboxVersion) -> String {
-    let body = version.body.as_deref().unwrap_or_default();
+    let body = version.body.as_str();
     let trimmed = body.trim_start();
     if let Some(rest) = trimmed.strip_prefix('#') {
         let rest = rest.trim_start_matches('#');
@@ -139,7 +138,7 @@ pub fn under_title(version: &InboxVersion) -> String {
 pub fn needs_you(ask: &InboxAsk) -> bool {
     ask.status == InboxAskStatus::Waiting
         && ask.replied.as_ref().and_then(Option::as_ref).and_then(|n| n.as_i64())
-            != ask.versions.last().and_then(|v| v.n.as_i64())
+            != ask.versions.last().and_then(|v| v.n.as_ref()).and_then(|n| n.as_i64())
 }
 
 /// A chat whose last turn's end no head has seen (client.unseen): the ended turn is past what was last seen.
@@ -150,11 +149,10 @@ fn turn_unseen(chat: &Session) -> bool {
 /// A chat waiting only on its model's questions, which its host has as an ask: listed as that ask, not again
 /// under Pending (inboxview.asked_here).
 fn asked_here(app: &AppState, host: &str, chat: &Session) -> bool {
-    let asks = chat.asks.as_ref().and_then(Option::as_ref);
-    let Some(asks) = asks.filter(|asks| !asks.is_empty()) else {
+    let Some(asks) = chat.asks.as_ref().filter(|asks| !asks.is_empty()) else {
         return false;
     };
-    asks.iter().all(|ask| ask.tool.as_deref() == Some("AskUserQuestion"))
+    asks.iter().all(|ask| ask.tool.as_ref().and_then(Option::as_deref) == Some("AskUserQuestion"))
         && app.hosts.remotes.get(host).is_some_and(|remote| {
             remote.inbox.iter().any(|ask| {
                 ask.question.as_ref().is_some_and(Option::is_some)
@@ -177,7 +175,7 @@ pub fn waiting_count(app: &AppState) -> usize {
                     .filter(|chat| listed(chat))
                     .filter(|chat| {
                         chat.state == Some(SessionState::Waiting)
-                            || chat.asks.as_ref().and_then(Option::as_ref).is_some_and(|a| !a.is_empty())
+                            || chat.asks.as_ref().is_some_and(|a| !a.is_empty())
                             || chat.cut.as_ref().is_some_and(Option::is_some)
                     })
                     .filter(|chat| !asked_here(app, key, chat))
@@ -213,11 +211,33 @@ pub struct ChatRef {
     pub host_label: String,
     pub chat: Session,
     pub dot: Dot,
-    /// Pending: what it asks ("Allow Bash?"); Running: its model, with its host in the pill after it.
+    /// Pending: what it asks ("Allow: Bash?"), or that a restart cut it short.
     pub tag: String,
-    pub model: Option<String>,
-    /// Running: a Bot's task runs, each a row under it.
-    pub runs: Vec<String>,
+    /// Pending: the permission it waits on, to Allow or Deny (none for a model's questions, which are asks).
+    pub permission: Option<baude_wire::types::Ask>,
+    /// Running: its model, by its family's icon and name.
+    pub model: Option<ModelChoice>,
+    /// Running: a Bot's task runs, each a row under it: Task “name”, and whether it's asking.
+    pub runs: Vec<(String, bool)>,
+}
+
+/// A permission's title as its card names it: the call's own description or title, else its tool's name
+/// (toolnames.permission_title).
+fn permission_title(ask: &baude_wire::types::Ask) -> String {
+    let tool = ask.tool.as_ref().and_then(Option::as_deref).unwrap_or_default();
+    let input = ask.input.as_ref().and_then(Option::as_ref);
+    input
+        .and_then(|input| input.get("description").or_else(|| input.get("title")))
+        .and_then(serde_json::Value::as_str)
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| {
+            if tool.is_empty() {
+                say("asks.a_tool", &[])
+            } else {
+                crate::history::tool_label(tool)
+            }
+        })
 }
 
 /// A host's subscription near a limit.
@@ -317,7 +337,7 @@ pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
             a.host.as_str()
         };
         let bot = (a.ask.bot.as_ref().is_some_and(Option::is_some) || a.is_task()).then_some(a.asker.as_str());
-        let body = a.latest().and_then(|v| v.body.as_deref()).unwrap_or_default();
+        let body = a.latest().map(|v| v.body.as_str()).unwrap_or_default();
         filters.wanted(host, bot, &[&a.title(), body, &a.asker])
     };
     let mut out = Inbox::default();
@@ -330,7 +350,7 @@ pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
                 .ask
                 .comments
                 .as_ref()
-                .is_some_and(|comments| comments.iter().any(|c| c.pending == Some(true))) =>
+                .is_some_and(|comments| comments.iter().any(|c| c.pending)) =>
             {
                 out.replied.push(a)
             }
@@ -359,17 +379,18 @@ pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
             if !filters.wanted(host, bot, &[&name]) {
                 continue;
             }
-            let asks = chat.asks.as_ref().and_then(Option::as_ref).filter(|a| !a.is_empty());
+            let asks = chat.asks.as_ref().filter(|a| !a.is_empty());
             let pending = chat.state == Some(SessionState::Waiting)
                 || asks.is_some()
                 || chat.cut.as_ref().is_some_and(Option::is_some)
                 || (turn_unseen(chat) && chat.state != Some(SessionState::Working));
-            let row = |tag: String, model: Option<String>| ChatRef {
+            let row = |tag: String, model: Option<ModelChoice>| ChatRef {
                 host: key.clone(),
                 host_label: label.clone(),
                 chat: chat.clone(),
                 dot: Dot::of(chat, false),
                 tag,
+                permission: None,
                 model,
                 runs: Vec::new(),
             };
@@ -377,24 +398,31 @@ pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
                 if asked_here(app, key, chat) {
                     continue;
                 }
-                let tag = asks
-                    .and_then(|asks| asks.first())
-                    .and_then(|ask| ask.tool.as_deref())
-                    .map(|tool| say("inbox.allow_tool", &[("tool", crate::history::tool_label(tool).into())]))
-                    .unwrap_or_default();
-                out.pending.push(row(tag, None));
+                let first = asks.and_then(|asks| asks.first());
+                let tag = match first {
+                    Some(ask) => say("asks.allow_tool", &[("tool", permission_title(ask).into())]),
+                    None if chat.cut.as_ref().is_some_and(Option::is_some) => say("cut_short.line", &[]),
+                    None => String::new(),
+                };
+                let mut pending = row(tag, None);
+                pending.permission = first
+                    .filter(|ask| ask.tool.as_ref().and_then(Option::as_deref) != Some("AskUserQuestion"))
+                    .cloned();
+                out.pending.push(pending);
             } else if chat.state == Some(SessionState::Working)
-                || chat.task_runs.as_ref().and_then(Option::as_ref).is_some_and(|runs| !runs.is_empty())
+                || chat.task_runs.as_ref().is_some_and(|runs| !runs.is_empty())
             {
-                let model = chat.model.clone().flatten();
+                let model = ModelChoices::offered(app, Some(key)).shown(chat.model.clone().flatten().as_deref());
                 let mut running = row(String::new(), model);
                 running.runs = chat
                     .task_runs
                     .clone()
-                    .flatten()
                     .unwrap_or_default()
                     .iter()
-                    .map(|run| say("inbox_reply.task", &[("task", run.name.clone().unwrap_or_default().into())]))
+                    .map(|run| {
+                        let name = say("inbox_reply.task", &[("task", run.name.clone().unwrap_or_default().into())]);
+                        (name, run.asking == Some(true))
+                    })
                     .collect();
                 out.running.push(running);
             }
@@ -413,4 +441,102 @@ pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
         ));
     }
     out
+}
+
+/// The Bots the Inbox's Bots filter lists: those asking, and those listed (inboxview.inbox_bots).
+pub fn inbox_bots(app: &AppState) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    for remote in app.hosts.remotes.values() {
+        for ask in &remote.inbox {
+            if ask.bot.as_ref().is_some_and(Option::is_some) || ask.run.as_ref().is_some_and(Option::is_some) {
+                names.insert(asker(remote, ask));
+            }
+        }
+        for chat in remote.chats.iter().filter(|c| c.bot.as_ref().is_some_and(Option::is_some)) {
+            if chat.archived != Some(true) {
+                names.insert(desktop::chat_title(chat));
+            }
+        }
+    }
+    names.into_iter().filter(|n| !n.is_empty()).collect()
+}
+
+/// What the Inbox asks of an ask's host, and of a chat waiting on the person.
+impl crate::connection::Client {
+    /// One request, and its first answer; a refusal ("error") as the Err it says.
+    async fn ask_host(&self, message: serde_json::Value) -> Result<serde_json::Value, crate::connection::Error> {
+        let mut replies = self.request(message).await?;
+        let reply = crate::rt::timeout(std::time::Duration::from_secs(30), replies.recv())
+            .await
+            .map_err(|_| crate::connection::Error::Timeout)??;
+        if reply["op"] == "error" {
+            return Err(crate::connection::Error::Protocol(
+                reply["error"].as_str().unwrap_or("refused").to_owned(),
+            ));
+        }
+        Ok(reply)
+    }
+
+    /// A button of the ask pressed, with its form's values, on the version it was shown.
+    pub async fn inbox_press(
+        &self,
+        ask: &str,
+        button: usize,
+        values: serde_json::Map<String, serde_json::Value>,
+        version: Option<i64>,
+    ) -> Result<(), crate::connection::Error> {
+        let mut message = serde_json::json!({"op": "inbox_press", "ask": ask, "button": button, "values": values});
+        if let Some(version) = version {
+            message["version"] = version.into();
+        }
+        self.ask_host(message).await.map(drop)
+    }
+
+    /// Closed without answering; quiet: its asker isn't told.
+    pub async fn inbox_dismiss(&self, ask: &str, quiet: bool) -> Result<(), crate::connection::Error> {
+        self.ask_host(serde_json::json!({"op": "inbox_dismiss", "ask": ask, "quiet": quiet}))
+            .await
+            .map(drop)
+    }
+
+    /// A stopped ask taken out of every Inbox.
+    pub async fn inbox_remove(&self, ask: &str) -> Result<(), crate::connection::Error> {
+        self.ask_host(serde_json::json!({"op": "inbox_remove", "ask": ask})).await.map(drop)
+    }
+
+    /// Words written to whoever asked.
+    pub async fn inbox_say(&self, ask: &str, text: &str) -> Result<(), crate::connection::Error> {
+        self.ask_host(serde_json::json!({"op": "inbox_say", "ask": ask, "text": text}))
+            .await
+            .map(drop)
+    }
+
+    /// A usage alert dismissed in every app till its window resets.
+    pub async fn usage_alert_dismiss(&self, alert: &UsageAlert) -> Result<(), crate::connection::Error> {
+        self.ask_host(serde_json::json!({
+            "op": "usage_alert_dismiss", "key": alert.key, "window": alert.window, "resets": alert.resets,
+        }))
+        .await
+        .map(drop)
+    }
+
+    /// A chat's permission answered: allowed, or denied as the desktop denies it.
+    pub async fn answer_permission(
+        &self,
+        session: &str,
+        request_id: &str,
+        allow: bool,
+    ) -> Result<(), crate::connection::Error> {
+        let response = if allow {
+            serde_json::json!({"behavior": "allow"})
+        } else {
+            serde_json::json!({"behavior": "deny", "message": "The user denied this tool use."})
+        };
+        self.ask_host(serde_json::json!({"op": "input", "session": session, "msg": {
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": request_id, "response": response},
+        }}))
+        .await
+        .map(drop)
+    }
 }

@@ -17,6 +17,7 @@ use client_core::{
     copy::say,
     desktop,
     history::{ChatBlock, ChatHistory},
+    meshcard::{self, MeshCard},
     models::{ModelChoice, ModelChoices},
     network::{Network, NetworkOptions},
     pictures::{PictureKey, Pictures},
@@ -214,7 +215,7 @@ pub struct Shell {
     /// The open chat's transcript as it's been taken in (ChatHistory::update), and the chat it's of.
     history: RefCell<(Option<HostItem>, ChatHistory)>,
     /// The blocks drawn.
-    parts: RefCell<Vec<ChatBlock>>,
+    parts: RefCell<Vec<(ChatBlock, Option<MeshCard>)>>,
     /// What each part of the window was last drawn from, so a change elsewhere doesn't redraw it.
     drawn: RefCell<BTreeMap<&'static str, u64>>,
     note: RefCell<String>,
@@ -1140,7 +1141,7 @@ impl Shell {
         });
     }
 
-    fn refresh_transcript(&self, reset: bool) {
+    fn refresh_transcript(self: &Rc<Self>, reset: bool) {
         let item = self.view.borrow().selected_chat.clone();
         let (transcript, key) = self.network.read(|app| {
             let found = item
@@ -1161,9 +1162,16 @@ impl Shell {
             if let Some(found) = found {
                 history.1.update(found);
             }
-            (found.map(|_| history.1.clone()), key)
+            let history = found.map(|_| history.1.clone());
+            let meshes = history
+                .as_ref()
+                .map(|h| meshcard::cards(&h.blocks, item.as_ref(), app))
+                .unwrap_or_default();
+            (history.map(|h| (h, meshes)), key)
         });
-        if !self.changed("transcript", (&item, key)) && !reset {
+        let (transcript, meshes) = transcript.unzip();
+        let meshes = meshes.unwrap_or_default();
+        if !self.changed("transcript", (&item, key, format!("{meshes:?}"))) && !reset {
             return;
         }
         let transcript = transcript.unwrap_or_default();
@@ -1173,8 +1181,8 @@ impl Shell {
         } else {
             shown
                 .iter()
-                .zip(&transcript.blocks)
-                .take_while(|(a, b)| a == b)
+                .zip(transcript.blocks.iter().zip(&meshes))
+                .take_while(|((a, am), (b, bm))| a == *b && am == *bm)
                 .count()
         };
         self.chat.cost.set_text(&say(
@@ -1195,10 +1203,18 @@ impl Shell {
                 self.chat.transcript.remove(&last);
             }
         }
-        for part in &transcript.blocks[keep..] {
-            self.chat.transcript.append(&chat::render(part));
+        let weak = Rc::downgrade(self);
+        let open: chat::OpenMesh = Rc::new(move |card: &MeshCard| {
+            let Some(shell) = weak.upgrade() else { return };
+            match &card.chat {
+                Some(chat) => shell.open(chat.clone()),
+                None => shell.toast(&format!("{}: its chat isn't listed here yet", card.title)),
+            }
+        });
+        for (part, mesh) in transcript.blocks.iter().zip(&meshes).skip(keep) {
+            self.chat.transcript.append(&chat::render(part, mesh.as_ref(), &open));
         }
-        *shown = transcript.blocks;
+        *shown = transcript.blocks.into_iter().zip(meshes).collect();
         if follow {
             self.chat.stick.set(true);
             adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.0));

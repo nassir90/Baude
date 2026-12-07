@@ -13,6 +13,7 @@ mod files;
 pub mod history;
 pub mod hosts;
 pub mod inbox;
+pub mod meshcard;
 pub mod models;
 pub mod network;
 pub mod notify;

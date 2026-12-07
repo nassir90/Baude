@@ -19,7 +19,7 @@ use gpui::{
     anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, Selectable, Sizable,
+    ActiveTheme, Selectable, Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     input::{Input, InputEvent, InputState},
@@ -738,7 +738,12 @@ fn task_page(
             "delete",
         ),
     ];
-    let mut body = column().gap(px(14.)).px(px(10.)).pb(px(12.));
+    let mut body = column()
+        .gap(px(14.))
+        .px(px(10.))
+        .pb(px(12.))
+        .text_size(px(14.67))
+        .line_height(gpui::relative(1.25));
     if t.runtime != "bot" {
         let mut card = widgets::boxed_list(skin, metrics, &theme).mt(px(2.));
         for (n, (key, title, active)) in [
@@ -761,7 +766,7 @@ fn task_page(
             }
             let (w, task) = (weak.clone(), t.clone());
             card = card.child(
-                list_row(SharedString::from(key), false)
+                list_row(SharedString::from(key), true)
                     .child(div().flex_1().child(title))
                     .child(
                         Switch::new(SharedString::from(format!("sw:{key}")))
@@ -1089,7 +1094,12 @@ fn run_page(
         );
     }
     let title = format!("{name} · {}", core::ran_at(&r, v.clock.as_ref(), false));
-    let mut body = column().gap(px(14.)).px(px(10.)).pb(px(12.));
+    let mut body = column()
+        .gap(px(14.))
+        .px(px(10.))
+        .pb(px(12.))
+        .text_size(px(14.67))
+        .line_height(gpui::relative(1.25));
     let version = r.version.clone().unwrap_or_default();
     body = body.child(
         row()
@@ -1250,6 +1260,31 @@ fn run_page(
 
 // ---- dialogs ----------------------------------------------------------------------------------------------------------
 
+/// Add Trigger's − and +: its amount one less or more, within what the host takes (5 minutes to a month).
+fn step_button(
+    id: &'static str,
+    path: &'static str,
+    delta: i64,
+    theme: &gpui_component::Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    icon_button(id, path, String::new(), theme)
+        .on_click(cx.listener(move |shell, _, window, cx| {
+            if let Some(Dialog::Trigger(f)) = &mut shell.side.tasks.dialog {
+                let (least, most) = if f.hours {
+                    (1, core::MAX_EVERY / 60)
+                } else {
+                    (core::MIN_EVERY, core::MAX_EVERY)
+                };
+                let n: i64 = f.amount.read(cx).value().trim().parse().unwrap_or(1);
+                let n = (n + delta).clamp(least, most).to_string();
+                f.amount.update(cx, |s, cx| s.set_value(n, window, cx));
+            }
+            cx.notify();
+        }))
+        .into_any_element()
+}
+
 /// A drop-down in a dialog: its value shown, its choices listed under it while it's open.
 fn dropdown(
     key: String,
@@ -1262,16 +1297,23 @@ fn dropdown(
 ) -> AnyElement {
     let pick = Rc::new(pick);
     let k = key.clone();
+    let wide = matches!(key.as_str(), "kind" | "how");
+    let flat_row = key.starts_with("choice:");
     let mut el = div()
         .id(SharedString::from(format!("dd:{key}")))
         .relative()
+        .when(wide, |el| el.w_full())
         .child(
             row()
                 .gap(px(6.))
                 .px(px(10.))
                 .h(px(34.))
                 .rounded(px(6.))
-                .bg(theme.foreground.opacity(0.08))
+                .when(!flat_row, |el| {
+                    el.bg(theme.foreground.opacity(0.08))
+                        .font_weight(FontWeight::BOLD)
+                })
+                .when(wide, |el| el.justify_between())
                 .cursor_pointer()
                 .child(div().child(choices.get(picked).cloned().unwrap_or_default()))
                 .child(icon("adwaita/pan-down-symbolic.svg").text_color(theme.foreground)),
@@ -1359,7 +1401,7 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                 .border_color(theme.border)
                 .bg(theme.list);
             let mut now = values.clone();
-            for (i, f) in t.form().iter().enumerate() {
+            for (i, _) in t.form().iter().enumerate() {
                 if let Some(Some(input)) = inputs.get(i) {
                     now[i] = FormValue::Text(input.read(cx).value().to_string());
                 }
@@ -1501,7 +1543,21 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                     c.push(
                         row()
                             .gap(px(6.))
-                            .child(div().w(px(90.)).child(Input::new(&form.amount)))
+                            .child(div().w(px(56.)).child(Input::new(&form.amount)))
+                            .child(step_button(
+                                "amount-down",
+                                "adwaita/list-remove-symbolic.svg",
+                                -1,
+                                &theme,
+                                cx,
+                            ))
+                            .child(step_button(
+                                "amount-up",
+                                "adwaita/list-add-symbolic.svg",
+                                1,
+                                &theme,
+                                cx,
+                            ))
                             .child(dropdown(
                                 "unit".into(),
                                 units,
@@ -1654,7 +1710,7 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                 c.push(card.into_any_element());
             }
             c.push(
-                div()
+                row()
                     .child(
                         Button::new("add-input")
                             .label(say("tasks.add_input", &[]))
@@ -1797,28 +1853,46 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
         }
     };
     let destructive = matches!(d, Dialog::Delete(_));
+    let wide = matches!(d, Dialog::Run(..) | Dialog::Bind(_));
     let viewport = window.viewport_size();
     let mut buttons = row().gap(px(12.)).mt(px(12.));
     for (id, text, suggested, enabled) in responses {
-        let mut b = Button::new(id).label(text).flex_1().disabled(!enabled);
-        b = if suggested {
-            b.primary()
+        let (bg, ink) = if suggested {
+            (theme.primary, theme.primary_foreground)
         } else if destructive && id == "delete" {
-            b.danger()
+            (theme.foreground.opacity(0.08), theme.danger)
         } else {
-            b
+            (theme.foreground.opacity(0.08), theme.foreground)
         };
         buttons = buttons.child(
-            b.on_click(cx.listener(move |shell, _, window, cx| respond(shell, id, window, cx))),
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(44.))
+                .rounded(px(12.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(bg)
+                .text_color(ink)
+                .font_weight(FontWeight::BOLD)
+                .when(!enabled, |el| el.opacity(0.5))
+                .when(enabled, |el| el.cursor_pointer())
+                .child(text)
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    if enabled {
+                        respond(shell, id, window, cx)
+                    }
+                })),
         );
     }
     let card = column()
-        .w(px(420.))
+        .w(px(if wide { 420. } else { 300. }))
         .max_h(px(viewport.height.into_f32_lossy() - 80.))
         .p(px(24.))
         .gap(px(10.))
         .rounded(px(14.))
-        .bg(theme.background)
+        .bg(theme.list)
         .border_1()
         .border_color(theme.border)
         .shadow_lg()

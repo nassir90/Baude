@@ -155,11 +155,13 @@ mod tests {
 /// page in light and dark alike), and a number token (diff.added-text-alpha, diff.mark-alpha, diff.hold-ms).
 pub fn diff_color(kind: &str) -> [u8; 3] {
     let docs = tokens();
-    let hex = ["light.tokens.json", "base.tokens.json"].iter().find_map(|doc| {
-        docs.get(*doc)?["diff"][kind]["$value"]["hex"]
-            .as_str()
-            .map(str::to_owned)
-    });
+    let hex = ["light.tokens.json", "base.tokens.json"]
+        .iter()
+        .find_map(|doc| {
+            docs.get(*doc)?["diff"][kind]["$value"]["hex"]
+                .as_str()
+                .map(str::to_owned)
+        });
     hex.and_then(|h| {
         let h = h.trim_start_matches('#');
         let n = u32::from_str_radix(h.get(..6)?, 16).ok()?;

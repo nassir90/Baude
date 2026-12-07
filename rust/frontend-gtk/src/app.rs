@@ -1455,6 +1455,7 @@ impl Shell {
                 f64::from(window.width()),
                 f64::from(window.height()),
             );
+            snapshot_popovers(window, &shot);
             let saved = shot
                 .to_node()
                 .zip(window.renderer())
@@ -1472,6 +1473,31 @@ impl Shell {
             app.quit();
             glib::ControlFlow::Break
         });
+    }
+}
+
+/// The popovers open in window (a menu: a surface of its own, so not in the window's paintable) painted over shot,
+/// each under the widget it hangs from, centred on it, as GTK places one below (--snapshot's).
+fn snapshot_popovers(window: &adw::ApplicationWindow, shot: &gtk::Snapshot) {
+    let mut stack = vec![window.clone().upcast::<gtk::Widget>()];
+    while let Some(widget) = stack.pop() {
+        if let Some(pop) = widget.downcast_ref::<gtk::Popover>()
+            && pop.is_mapped()
+            && let Some(parent) = pop.parent()
+            && let Some(at) = parent.compute_bounds(window)
+        {
+            let (w, h) = (pop.width() as f32, pop.height() as f32);
+            let x = (at.x() + at.width() / 2. - w / 2.).max(0.);
+            shot.save();
+            shot.translate(&gtk::graphene::Point::new(x, at.y() + at.height()));
+            gtk::WidgetPaintable::new(Some(pop)).snapshot(shot, f64::from(w), f64::from(h));
+            shot.restore();
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            stack.push(c);
+        }
     }
 }
 

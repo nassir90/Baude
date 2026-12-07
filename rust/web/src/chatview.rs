@@ -199,6 +199,7 @@ fn draw_block(block: &ChatBlock) -> AnyView {
 #[component]
 fn ChatComposer() -> impl IntoView {
     let shell = shell();
+    let chat = Memo::new(move |_| shell_view_chat());
     let replying = expect_context::<RwSignal<Option<client_core::inbox::AskRef>>>();
     let mac = web_sys::window()
         .and_then(|w| w.navigator().platform().ok())
@@ -252,7 +253,11 @@ fn ChatComposer() -> impl IntoView {
             <span class="row-title dim-label">{move || replying.get().map(|a| a.tab_title())}</span>
             <crate::widgets::IconButton icon="window-close-symbolic" tip=say("inbox.reply_off", &[]) on_click=move || replying.set(None)/>
         </div>
-        <crate::composerview::Composer label=say("composer.label", &[]) send_tip=tip send=send/>
+        {move || {
+            // (the chat's draft, kept by its host: a box of its own for each chat, made again only as the chat changes)
+            let whose = chat.get().map(|c| crate::boxdraft::Whose { host: c.host, field: "session", key: c.id });
+            view! { <crate::composerview::Composer label=say("composer.label", &[]) send_tip=tip.clone() send=send.clone() draft=whose/> }
+        }}
     }
 }
 

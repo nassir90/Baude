@@ -5,6 +5,7 @@
 #![cfg(target_arch = "wasm32")]
 
 mod app;
+mod boxdraft;
 mod chatview;
 mod composerview;
 mod hostfilter;

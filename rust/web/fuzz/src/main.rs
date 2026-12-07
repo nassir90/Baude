@@ -416,7 +416,14 @@ async fn main() -> ExitCode {
                         .await;
                     walk.shot("ask").await;
                     walk.check("ask").await;
-                    // A reload puts the window back as it was: the Inbox, with this ask's tab open.
+                    // What's typed in its box is kept by its host: a reload puts the window back as it was, the
+                    // Inbox with this ask's tab open, and the words back in its box.
+                    let typed = format!("a draft from {}", walk.name);
+                    let _ = chrome
+                        .eval(&format!("(() => {{ const t = document.querySelector('.ask-page textarea'); t.value = {};
+                            t.dispatchEvent(new Event('input', {{bubbles: true}})); return true; }})()", json!(typed)))
+                        .await;
+                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
                     let _ = chrome.navigate(&rig.url).await;
                     let back = chrome
                         .wait_for(
@@ -424,7 +431,23 @@ async fn main() -> ExitCode {
                             "the ask's tab after a reload",
                         )
                         .await;
-                    walk.step("reload", back).await;
+                    if walk.step("reload", back).await {
+                        let kept = chrome
+                            .wait_for(
+                                &format!(
+                                    "document.querySelector('.ask-page textarea')?.value == {}",
+                                    json!(typed)
+                                ),
+                                "the box's draft after a reload",
+                            )
+                            .await;
+                        walk.step("draft", kept).await;
+                        let _ = chrome
+                            .eval("(() => { const t = document.querySelector('.ask-page textarea'); t.value = '';
+                                t.dispatchEvent(new Event('input', {bubbles: true})); return true; })()")
+                            .await;
+                        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                    }
                     let _ = chrome
                         .eval("document.querySelector('.tab.pinned')?.click()")
                         .await;

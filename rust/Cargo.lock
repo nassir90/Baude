@@ -940,6 +940,7 @@ dependencies = [
  "js-sys",
  "leptos",
  "pulldown-cmark",
+ "send_wrapper",
  "serde",
  "serde_json",
  "wasm-bindgen",

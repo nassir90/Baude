@@ -48,11 +48,11 @@ pub fn Composer(
     /// The send button's tooltip.
     send_tip: String,
     send: OnSend,
-    /// Its words, kept by whoever shows it (a draft its host keeps, the box's own).
-    #[prop(optional)]
-    text: Option<RwSignal<String>>,
+    /// Whose draft it is, kept by its host (a chat's, an ask's); none: the box's own.
+    draft: Option<crate::boxdraft::Whose>,
 ) -> impl IntoView {
-    let text = text.unwrap_or_else(|| RwSignal::new(String::new()));
+    let text = RwSignal::new(String::new());
+    let kept = StoredValue::new_local(crate::boxdraft::HostDraft::open(draft, text));
     let attached = RwSignal::new(Vec::<Attachment>::new());
     let note = RwSignal::new(None::<String>);
     let area = NodeRef::<html::Textarea>::new();
@@ -67,6 +67,7 @@ pub fn Composer(
                 return;
             }
             text.set(String::new());
+            kept.with_value(|k| k.typed(Some(&words)));
             attached.set(Vec::new());
             note.set(None);
             let fut = send(words.clone(), files.clone());
@@ -86,6 +87,7 @@ pub fn Composer(
     // (a box edit put in: the text, and the caret where it goes)
     let put = move |new: String, caret: usize| {
         text.set(new.clone());
+        kept.with_value(|k| k.typed(None));
         if let Some(area) = area.get_untracked() {
             area.set_value(&new);
             let at = to_utf16(&new, caret);
@@ -221,7 +223,7 @@ pub fn Composer(
         </div>
         <form class="composer" on:submit={let go = go.clone(); move |e| { e.prevent_default(); go(); }}>
             <textarea rows="1" node_ref=area aria-label=label prop:value=text
-                on:input=move |e| text.set(event_target_value(&e)) on:keydown=on_key on:paste=on_paste></textarea>
+                on:input=move |e| { text.set(event_target_value(&e)); kept.with_value(|k| k.typed(None)); } on:keydown=on_key on:paste=on_paste></textarea>
             <input type="file" node_ref=picker hidden multiple accept="image/png,image/jpeg,image/gif,image/webp,application/pdf"
                 on:change=on_pick/>
             <IconButton icon="list-add-symbolic" tip=say("attachments.attach_tip", &[]) class="attach"

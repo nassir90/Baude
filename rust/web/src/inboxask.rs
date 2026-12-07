@@ -443,6 +443,7 @@ pub fn AskPage(ask: AskRef) -> impl IntoView {
 #[component]
 fn AskBox(ask: AskRef, to: String) -> impl IntoView {
     let tip = say("inbox.send_to", &[("bot", to.into())]);
+    let (host_of, key_of) = (ask.host.clone(), ask.ask.id.clone());
     let send: crate::composerview::OnSend = std::sync::Arc::new(move |words, files| {
         let (host, id) = (ask.host.clone(), ask.ask.id.clone());
         Box::pin(async move {
@@ -456,7 +457,12 @@ fn AskBox(ask: AskRef, to: String) -> impl IntoView {
                 .map_err(|e| e.to_string())
         })
     });
-    view! { <crate::composerview::Composer label=tip.clone() send_tip=tip send=send/> }
+    let whose = crate::boxdraft::Whose {
+        host: host_of.clone(),
+        field: "ask",
+        key: key_of.clone(),
+    };
+    view! { <crate::composerview::Composer label=tip.clone() send_tip=tip send=send draft=Some(whose)/> }
 }
 
 /// Forward… (inboxview.forward_popover): every Bot in the mesh, narrowed by a search over their names and hosts

@@ -1520,6 +1520,8 @@ impl Record {
                 let body: gpui::AnyElement = if editing {
                     Input::new(&text)
                         .appearance(false)
+                        .text_size(px(15.))
+                        .px_0()
                         .h_full()
                         .into_any_element()
                 } else {
@@ -1535,6 +1537,7 @@ impl Record {
                         .id("read")
                         .size_full()
                         .cursor_text()
+                        .text_size(px(15.))
                         .child(
                             TextView::markdown(
                                 SharedString::from(format!("page-{page}")),
@@ -1567,12 +1570,14 @@ impl Record {
                             .flex_col()
                             .gap_2()
                             .child(
-                                div()
+                                // (the page's name, as the gtk-rs page's .diary-title: 26px, heavy)
+                                Input::new(&title)
+                                    .appearance(false)
+                                    .disabled(page == HOME)
                                     .text_size(px(26.))
                                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                                    .child(
-                                        Input::new(&title).appearance(false).disabled(page == HOME),
-                                    ),
+                                    .h(px(40.))
+                                    .px_0(),
                             )
                             .child(div().min_h(px(400.)).child(body)),
                     )
@@ -1763,9 +1768,9 @@ impl Render for Record {
                 .font_family(font.clone())
                 .text_size(px(21.))
                 .child(name.clone()),
+            // (not bold: Record's title is a plain label, as Python's)
             None => div()
                 .text_color(head_ink)
-                .font_weight(gpui::FontWeight::BOLD)
                 .text_size(px(14.))
                 .child(name.clone()),
         };

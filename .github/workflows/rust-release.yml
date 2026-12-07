@@ -72,6 +72,9 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      # (what the daemon says it is, and compares releases with as it updates itself: install.rs, release.rs)
+      BAUDE_RELEASE: ${{ needs.plan.outputs.version }}
+      BAUDE_COMMIT: ${{ github.sha }}
       # A row's known gap: its build is tried, and a failure is reported in the release notes without failing the run.
       GAP: ${{ matrix.gap }}
     steps:

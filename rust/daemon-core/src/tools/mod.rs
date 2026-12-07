@@ -7,6 +7,7 @@
 pub(crate) mod chat;
 pub(crate) mod client;
 pub(crate) mod emission;
+pub(crate) mod host;
 pub(crate) mod mcp;
 pub(crate) mod mesh;
 pub(crate) mod multiplex;
@@ -61,6 +62,31 @@ pub(crate) fn field(d: &Value, key: &str) -> Result<Value, Error> {
 
 /// The tools servers' own subcommands, run in place of the daemon: Some(exit code) if args name one.
 pub fn run(args: &[String]) -> Option<i32> {
+    if args.first().is_some_and(|a| a == "tools") {
+        // (an agent's on another host: its tools here, in the chat's folder, hosttools')
+        let (mut cwd, mut only) = (None, None);
+        let mut rest = args[1..].iter();
+        while let Some(arg) = rest.next() {
+            match arg.as_str() {
+                "--cwd" => cwd = rest.next().cloned(),
+                "--only" => {
+                    only = rest
+                        .next()
+                        .map(|o| o.split(',').map(str::to_owned).collect())
+                }
+                _ => {
+                    eprintln!("baude-headless tools: unrecognized argument: {arg}");
+                    return Some(2);
+                }
+            }
+        }
+        let Some(cwd) = cwd else {
+            eprintln!("baude-headless tools: the following arguments are required: --cwd");
+            return Some(2);
+        };
+        host::serve(&cwd, only);
+        return Some(0);
+    }
     let name = match args.first().map(String::as_str)? {
         "chat-tools" => "chat",
         "mesh-tools" => "mesh",

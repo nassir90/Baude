@@ -313,6 +313,9 @@ fn brain_dir(home: Option<&str>) -> PathBuf {
 
 /// agy, unless Settings → Dependencies hides it.
 pub(crate) fn exe() -> Option<PathBuf> {
+    if crate::deps::hidden_has("antigravity") {
+        return None;
+    }
     crate::deps::program("antigravity")
 }
 

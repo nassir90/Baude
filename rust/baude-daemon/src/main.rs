@@ -29,15 +29,44 @@ fn main() -> ExitCode {
 
 async fn run() -> io::Result<()> {
     let mut args = env::args().skip(1).peekable();
-    if args.peek().is_some_and(|s| s == "socket") {
-        println!("{}", runtime_dir().join("host.sock").display());
-        return Ok(());
+    // (as Python's baude-headless takes them: `[--auto-update] connect`, for ssh)
+    let mut auto_update = false;
+    if args.peek().is_some_and(|s| s == "--auto-update") {
+        let mut rest = env::args().skip(2);
+        if rest.next().is_some_and(|s| s == "connect") {
+            args.next();
+            auto_update = true;
+        }
     }
-    if args.peek().is_some_and(|s| s == "connect") {
-        return connect(&runtime_dir().join("host.sock")).await;
-    }
-    if args.peek().is_some_and(|s| s == "serve") {
-        args.next();
+    match args.peek().map(String::as_str) {
+        Some("socket") => {
+            println!("{}", runtime_dir().join("host.sock").display());
+            return Ok(());
+        }
+        Some("connect") => return connect(&runtime_dir().join("host.sock"), auto_update).await,
+        Some("--version") => {
+            println!(
+                "baude-daemon {} ({}, {})",
+                daemon_core::install::RELEASE.unwrap_or(env!("CARGO_PKG_VERSION")),
+                daemon_core::install::COMMIT.map_or("a checkout's build", |c| &c[..12.min(c.len())]),
+                daemon_core::install::TARGET,
+            );
+            return Ok(());
+        }
+        Some("install") => {
+            let rest: Vec<String> = args.skip(1).collect();
+            println!("{}", daemon_core::install::install(&rest)?);
+            return Ok(());
+        }
+        Some("uninstall") => {
+            println!("{}", daemon_core::install::uninstall()?);
+            return Ok(());
+        }
+        Some("quit") => return quit().await,
+        Some("serve") => {
+            args.next();
+        }
+        _ => {}
     }
     let mut options = Options::default();
     while let Some(arg) = args.next() {
@@ -64,7 +93,7 @@ async fn run() -> io::Result<()> {
             "--no-menu-bar" | "--advertise" | "--no-advertise" => {}
             "--help" | "-h" => {
                 println!(
-                    "Usage: baude-daemon [serve|socket|connect] [--state DIR] [--socket PATH] [--name NAME] [--group NAME] [--idle-minutes N] [--exit-after-hours N]"
+                    "Usage: baude-daemon [serve|socket|connect|quit|install|uninstall|--version] [--state DIR] [--socket PATH] [--name NAME] [--group NAME] [--idle-minutes N] [--exit-after-hours N]"
                 );
                 return Ok(());
             }
@@ -86,6 +115,19 @@ async fn run() -> io::Result<()> {
             .args(env::args_os().skip(1))
             .exec());
     }
+    Ok(())
+}
+
+/// `quit`: this machine's host process stopped (its sessions kept), as Python's baude-headless quit does.
+async fn quit() -> io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let Ok(mut stream) = tokio::net::UnixStream::connect(runtime_dir().join("host.sock")).await else {
+        println!("no host process is running here");
+        return Ok(());
+    };
+    stream.write_all(b"{\"op\": \"quit\", \"req\": 1}\n").await?;
+    let mut line = String::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), BufReader::new(stream).read_line(&mut line)).await;
     Ok(())
 }
 

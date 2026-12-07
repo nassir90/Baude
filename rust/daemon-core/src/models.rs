@@ -420,6 +420,13 @@ pub(crate) fn is_downloaded(repo: &str) -> bool {
         .is_dir()
 }
 
+/// pi-claude: BAUDE_PI_CLAUDE, else pi-claude/pi-claude in the checkout (models.pi_exe).
+pub(crate) fn pi_exe() -> PathBuf {
+    env::var_os("BAUDE_PI_CLAUDE")
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| repo().join("pi-claude/pi-claude"), PathBuf::from)
+}
+
 /// Where pi is installed and pi-claude keeps its logs, MLX server's keeper and sessions.
 pub(crate) fn pi_dir() -> PathBuf {
     xdg("XDG_DATA_HOME", ".local/share").join("baude/pi")

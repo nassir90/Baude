@@ -81,3 +81,16 @@ path = os.path.join(os.environ["XDG_DATA_HOME"], "baude", "meta.json")
 os.makedirs(os.path.dirname(path), exist_ok=True)
 with open(path, "w") as f:
     json.dump({"messages": messages, "actions": actions, "past": [], "told": []}, f)
+
+# (every app starts a scene with no groups: one app's run of it mustn't leave a group the next finds made already)
+settings = os.path.join(os.environ["XDG_CONFIG_HOME"], "baude", "settings.json")
+try:
+    with open(settings) as f:
+        st = json.load(f)
+except (OSError, ValueError):
+    st = None
+if isinstance(st, dict):
+    for key in ("chat_groups", "group_names"):
+        st.pop(key, None)
+    with open(settings, "w") as f:
+        json.dump(st, f, indent=2)

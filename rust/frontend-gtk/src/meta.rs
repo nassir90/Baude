@@ -461,6 +461,7 @@ impl MetaPage {
         });
         self.window_info(shell);
         core.borrow_mut().push_effect(Effect::Redraw);
+        core.borrow_mut().push_effect(Effect::MarksChanged);
         pump(shell);
     }
 
@@ -1419,7 +1420,9 @@ impl MetaPage {
                 {
                     let mut c = core.borrow_mut();
                     c.turn = Some(client_core::meta::core::Turn::default());
-                    let _ = tools::handle(&mut c, "make_group", &json!({"name": value}));
+                    if let Err(e) = tools::handle(&mut c, "make_group", &json!({"name": value})) {
+                        eprintln!("baude: scene act: {e}");
+                    }
                     let turn = c.turn.take().unwrap_or_default();
                     c.store.messages.push(json!({"role": "meta", "text": format!("Made the group {value}."), "t": now, "actions": turn.actions}));
                     c.push_effect(Effect::Redraw);

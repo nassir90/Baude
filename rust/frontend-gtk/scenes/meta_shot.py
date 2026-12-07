@@ -71,6 +71,10 @@ def open_page(win):
     elif page.startswith("ask:"):
         here = next(r for r in network().remotes() if getattr(r, "mine", False) or r.state == "alive")
         win.open_ask(here.key, page[4:])
+    elif page and hasattr(win, f"show_{page}"):
+        if page == "meta":
+            win.panel.meta.render()
+        getattr(win, f"show_{page}")()
     elif page and hasattr(win, f"open_{page}"):
         getattr(win, f"open_{page}")()
     elif page and hasattr(win, "show_main"):

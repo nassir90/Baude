@@ -68,6 +68,8 @@ pub(super) struct MetaState {
     before: Option<MainPage>,
     /// The sidebar's chats Meta changed (till they're kept), and those lit under the card the pointer's over.
     pub(super) marks: BTreeMap<String, String>,
+    /// Their notes (the group a chat went to), after their names.
+    pub(super) notes: BTreeMap<String, String>,
     pub(super) lit: BTreeSet<String>,
 }
 
@@ -110,6 +112,7 @@ impl MetaState {
             refs_at: 0,
             before: None,
             marks: BTreeMap::new(),
+            notes: BTreeMap::new(),
             lit: BTreeSet::new(),
         }
     }
@@ -242,7 +245,9 @@ impl Shell {
             match e {
                 Effect::Redraw | Effect::RedrawLive => draw = true,
                 Effect::MarksChanged => {
-                    self.meta.marks = core.borrow().chat_marks().into_iter().map(|(k, m)| (k, m.how)).collect();
+                    let marks = core.borrow().chat_marks();
+                    self.meta.notes = marks.iter().map(|(k, m)| (k.clone(), m.note.clone())).collect();
+                    self.meta.marks = marks.into_iter().map(|(k, m)| (k, m.how)).collect();
                     draw = true;
                 }
                 Effect::Light { keys, on } => {
@@ -427,7 +432,6 @@ impl Shell {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(metrics.chat_max))
                             .bg(theme.background)
                             .rounded(px(metrics.card))
                             .shadow_lg()
@@ -454,7 +458,8 @@ impl Shell {
                     .justify_center()
                     .px(px(metrics.chat_h))
                     .py(px(5.))
-                    .child(div().w_full().max_w(px(metrics.chat_max)).child(item))
+                    // (as wide as the page: metachat.MetaChat has no clamp)
+                    .child(div().w_full().child(item))
             }))
             .child(div().h(px(12.)));
         let conversation = div().relative().flex_1().min_h_0().flex().flex_col().child(scroller).children(pinned);

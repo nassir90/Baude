@@ -865,6 +865,7 @@ impl Shell {
                 };
                 let indent = px(14. * chat_row.depth as f32);
                 // (Meta's changes not yet kept, marked as it marks them; lit under the card the pointer's over)
+                let note = self.meta.notes.get(&chat.id).filter(|n| !n.is_empty()).cloned();
                 let mark = self.meta.marks.get(&chat.id).map(|how| {
                     let alpha = super::meta::number(&self.package, "diff.mark-alpha", 0.28);
                     match how.as_str() {
@@ -878,8 +879,26 @@ impl Shell {
                     .id(SharedString::from(format!("{}:{}", chat.host, chat.id)))
                     .gap(px(8.))
                     .pl(indent)
-                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .map(|el| match mark {
+                        // (metalook.mark_row: the name highlighted behind its text only, its note after it)
+                        Some(color) => {
+                            let lit_color = theme.primary.opacity(super::meta::number(&self.package, "diff.lit-alpha", 0.35));
+                            el.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .px(px(1.))
+                                    .bg(if lit { lit_color } else { color })
+                                    .child(title.clone()),
+                            )
+                        }
+                        None => el.child(div().flex_1().min_w_0().truncate().child(title.clone())),
+                    })
                     .children(dot.map(|color| div().size(px(8.)).rounded_full().bg(color)))
+                    .children(note.map(|n| {
+                        div().max_w(px(90.)).truncate().text_size(px(metrics.caption * 0.9)).opacity(0.75).child(n)
+                    }))
+                    .when(mark.is_some(), |el| el.child(div().flex_1()))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_chat(item.clone(), window, cx)
@@ -897,8 +916,6 @@ impl Shell {
                         .items_center()
                         .rounded(px(6.))
                         .when(active, |el| el.bg(theme.foreground.opacity(0.1)))
-                        .when_some(mark, |el, c| el.bg(c))
-                        .when(lit, |el| el.bg(theme.primary.opacity(super::meta::number(&self.package, "diff.lit-alpha", 0.35))))
                         .hover(|s| s.bg(theme.foreground.opacity(0.05)))
                         .child(content.w_full().px(px(1.)))
                 });

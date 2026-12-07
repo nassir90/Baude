@@ -112,8 +112,8 @@ impl MetaPage {
             .build();
         let clamp = adw::Clamp::builder()
             .child(&transcript)
-            .maximum_size(px("gap.chat-max"))
-            .tightening_threshold(px("gap.chat-tighten"))
+            // (Meta's conversation is as wide as its page: metachat.MetaChat has no clamp)
+            .maximum_size(100_000)
             .build();
         let viewport = gtk::Viewport::builder()
             .child(&clamp)

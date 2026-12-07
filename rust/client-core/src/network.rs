@@ -189,6 +189,19 @@ impl Network {
         self.read(|state| state.hosts.remotes.get(key)?.client.clone())
     }
 
+    /// A connection of its own to a host (a sign-in's: letting go of it stops what it runs there, as
+    /// chatinput._HostLogin's does), to make; None if it's not known here.
+    pub fn connect_own(
+        &self,
+        key: &str,
+    ) -> Option<impl std::future::Future<Output = Result<crate::connection::Connection, crate::connection::Error>> + Send + 'static>
+    {
+        let address = self.read(|state| state.hosts.remotes.get(key).map(|r| r.address.clone()))?;
+        let endpoint = Endpoint::try_from(address).ok()?;
+        let identity = self.shared.identity.clone();
+        Some(async move { crate::connection::Connection::connect(&endpoint, &identity).await })
+    }
+
     /// The mesh's members, as this machine's host process has them. Empty with none, or no host process here.
     pub fn members(&self) -> Vec<Member> {
         self.read(|state| {

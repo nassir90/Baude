@@ -938,7 +938,17 @@ impl Shell {
                 self.network
                     .read(|app| history.1.set_inbox(app, &item.host, &item.id))
             });
-            let asked = asked || inboxed;
+            // (the chat's sign-in as its host has it: the card says it, unless this window's own goes on)
+            let logged = item.as_ref().is_some_and(|item| {
+                self.network.read(|app| {
+                    let remote = app.hosts.remotes.get(&item.host);
+                    let login = remote.and_then(|r| r.attached.get(&item.id)).and_then(|a| a.login.clone().flatten());
+                    let mine = remote.is_none_or(|r| r.mine());
+                    let host = remote.filter(|_| !mine).and_then(|r| r.label().map(str::to_owned));
+                    history.1.set_chat_login(login.as_ref(), host.as_deref(), mine)
+                })
+            });
+            let asked = asked || inboxed || logged;
             if found && !chat.as_ref().is_some_and(busy) {
                 history.1.settle();
             }
@@ -952,6 +962,7 @@ impl Shell {
                 .tool_calls()
                 .filter(|c| c.asking.is_some() || c.ask.is_some())
                 .map(|c| (c.asking.clone(), format!("{:?}", c.inbox), c.inbox_seen))
+                .chain(history.1.login().map(|l| (None, format!("{l:?}"), false)))
                 .collect();
             (history.1.senders.len(), history.1.reverting.as_ref().map(|r| r.uuid.clone()), calls)
         };
@@ -2344,7 +2355,87 @@ impl Shell {
     }
 }
 
+thread_local! {
+    /// The sign-in going on from this window's chat card (letting go of it stops it on the chat's host).
+    static SIGNING: RefCell<Option<model::login::Signing>> = const { RefCell::new(None) };
+}
+
 impl Actions for ShellActions {
+    fn sign_in(&self) {
+        let Some(shell) = self.0.upgrade() else { return };
+        let Some(item) = shell.view.borrow().selected_chat.clone() else { return };
+        let state = shell.history.borrow().1.login().map(|l| l.state.clone());
+        if state.as_deref() == Some("signed_in") {
+            // (Send again: what the failed turn sent, sent again, unless a turn's going)
+            let text = shell.history.borrow().1.retry_text();
+            if let Some(text) = text
+                && !shell.is_busy()
+            {
+                shell.history.borrow_mut().1.login_resent();
+                self.with_chat(move |client, session| async move { client.send_chat(&session, &text).await });
+                shell.refresh_transcript(false);
+            }
+            return;
+        }
+        let Some((signing, mut events)) =
+            model::login::Signing::start(&shell.network, &item.host, Some(&item.id), Vec::new())
+        else {
+            return;
+        };
+        SIGNING.replace(Some(signing));
+        shell.history.borrow_mut().1.login_started();
+        shell.refresh_transcript(false);
+        let weak = Rc::downgrade(&shell);
+        glib::spawn_future_local(async move {
+            while let Some(event) = events.recv().await {
+                let Some(shell) = weak.upgrade() else { return };
+                if shell.view.borrow().selected_chat.as_ref() != Some(&item) {
+                    continue;
+                }
+                match event {
+                    model::login::Event::Said(line) => {
+                        let open = shell.history.borrow_mut().1.login_heard(&line);
+                        if let Some(url) = open {
+                            // (a host on this machine opens no browser: the page opened from here)
+                            gtk::UriLauncher::new(&url).launch(None::<&gtk::Window>, None::<&gio::Cancellable>, |_| {});
+                        }
+                    }
+                    model::login::Event::End { why, code, who } => {
+                        SIGNING.take();
+                        shell.history.borrow_mut().1.login_ended(why, code, who);
+                        if code == Some(0)
+                            && let Some(client) = shell.network.client(&item.host)
+                        {
+                            // (the chat's claude started again on the new sign-in)
+                            let session = item.id.clone();
+                            let task = tokio::spawn(async move { model::login::restart(&client, &session).await });
+                            shell.finish(task, |_, _| {});
+                        }
+                        shell.refresh_transcript(false);
+                        return;
+                    }
+                }
+                shell.refresh_transcript(false);
+            }
+        });
+    }
+
+    fn login_code(&self, code: &str) {
+        let Some(shell) = self.0.upgrade() else { return };
+        if SIGNING.with_borrow(|s| s.as_ref().is_some_and(|s| s.paste(code))) {
+            shell.history.borrow_mut().1.login_checking();
+            shell.refresh_transcript(false);
+        }
+    }
+
+    fn login_cancel(&self) {
+        let Some(shell) = self.0.upgrade() else { return };
+        if SIGNING.take().is_some() {
+            shell.history.borrow_mut().1.login_ended(None, Some(-15), None);
+            shell.refresh_transcript(false);
+        }
+    }
+
     fn ask(&self, host: &str, ask: &str, act: client_core::ask_card::Act) {
         let Some(shell) = self.0.upgrade() else { return };
         let (network, host, ask) = (shell.network.clone(), host.to_owned(), ask.to_owned());

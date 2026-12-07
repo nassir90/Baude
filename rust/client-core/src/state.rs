@@ -176,6 +176,13 @@ impl HostState {
                     self.attached.insert(id, frame);
                 }
             }
+            Some("login_state") => {
+                // (a chat's sign-in as its host has it now: the same on every head, LoginCard.show)
+                let frame: baude_wire::types::LoginState = serde_json::from_value(packet)?;
+                if let Some(attached) = self.attached.get_mut(&frame.session) {
+                    attached.login = frame.login;
+                }
+            }
             Some("transcript") => {
                 let frame: TranscriptReply = serde_json::from_value(packet)?;
                 let chunk = TranscriptChunk::try_from(&frame)?;

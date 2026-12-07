@@ -7,6 +7,7 @@
 pub mod highlight;
 pub mod links;
 pub mod markdown;
+pub mod login;
 pub mod mesh;
 pub mod tool;
 
@@ -140,6 +141,18 @@ pub struct Login {
     pub checking: bool,
     /// The turn it stands for can be sent again.
     pub can_send_again: bool,
+    /// The sign-in going on is this window's (its page and its code box here; Cancel stops it).
+    pub running: bool,
+    /// The chat's host is this machine: its page is opened in the browser here.
+    pub here: bool,
+    /// What claude auth login said, kept for if it fails.
+    pub said: Vec<String>,
+    /// What the card said as this window's sign-in started: said again if it's cancelled.
+    pub before: Option<Box<Login>>,
+    /// Sent again once (Send again gone).
+    pub resent: bool,
+    /// What claude said of a pasted code ("Invalid code…": it asks again).
+    pub heard: Option<String>,
 }
 
 impl Login {
@@ -161,7 +174,13 @@ impl Login {
     pub fn line(&self) -> String {
         match self.state.as_str() {
             "signing_in" if self.checking => say("sign_in.checking_code", &[]),
-            "signing_in" => say("sign_in.starting", &[]),
+            // (another head's: its page and its code are its own; this one's page: page_line says it)
+            "signing_in" if !self.running => String::new(),
+            "signing_in" => match (&self.heard, &self.url) {
+                (Some(heard), _) => heard.clone(),
+                (None, Some(_)) => String::new(),
+                (None, None) => say("sign_in.starting", &[]),
+            },
             "signed_in" => match &self.who {
                 Some(who) => say("sign_in.as_who", &[("who", who.as_str().into())]),
                 None => say("sign_in.who_unknown", &[]),
@@ -170,11 +189,33 @@ impl Login {
         }
     }
 
+    /// The sign-in page's line, once claude's said it: its words with \0 where the link goes, and the link's words
+    /// ("A browser window should have opened… If it didn't, open the sign-in page."; another machine's, "Open the
+    /// sign-in page to sign in.").
+    pub fn page_line(&self) -> Option<(String, String, String)> {
+        let url = self.url.clone().filter(|_| self.state == "signing_in" && !self.checking && self.heard.is_none())?;
+        Some(if self.here {
+            (say("sign_in.browser_opened", &[("link", "\0".into())]), say("sign_in.open_page", &[]), url)
+        } else {
+            (say("sign_in.page_there", &[("link", "\0".into())]), say("sign_in.open_page_there", &[]), url)
+        })
+    }
+
+    /// The code box and Continue: once the page is said, while this window's sign-in goes on.
+    pub fn code_box(&self) -> bool {
+        self.running && self.state == "signing_in" && self.url.is_some()
+    }
+
+    /// Cancel: while this window's sign-in goes on.
+    pub fn can_cancel(&self) -> bool {
+        self.running && self.state == "signing_in"
+    }
+
     /// Its button: Sign in, Try Again, Send again; None while signing in.
     pub fn button(&self) -> Option<String> {
         match self.state.as_str() {
             "signing_in" => None,
-            "signed_in" => self.can_send_again.then(|| say("sign_in.send_again", &[])),
+            "signed_in" => (self.can_send_again && !self.resent).then(|| say("sign_in.send_again", &[])),
             "failed" | "cancelled" => Some(say("common.try_again", &[])),
             _ => Some(say("sign_in.sign_in", &[])),
         }
@@ -1801,6 +1842,140 @@ impl History {
         changed
     }
 
+    fn login_mut(&mut self) -> Option<&mut Login> {
+        self.items.iter_mut().rev().find_map(|i| match i {
+            Item::Login(l) => Some(l),
+            _ => None,
+        })
+    }
+
+    /// The sign-in card, if the chat has one.
+    pub fn login(&self) -> Option<&Login> {
+        self.items.iter().rev().find_map(|i| match i {
+            Item::Login(l) => Some(l),
+            _ => None,
+        })
+    }
+
+    /// The chat's sign-in as its host has it (ChatLogin, the same on every head), on the card, unless this window's
+    /// own goes on (it says how that goes itself). host: another machine's name; here: the chat's host is this one.
+    /// Whether the card changed.
+    pub fn set_chat_login(&mut self, login: Option<&baude_wire::types::ChatLogin>, host: Option<&str>, here: bool) -> bool {
+        let Some(card) = self.login_mut() else { return false };
+        let before = card.clone();
+        card.host = host.map(str::to_owned);
+        card.here = here;
+        if !card.running && let Some(login) = login {
+            let v = serde_json::to_value(login).unwrap_or_default();
+            card.state = v["state"].as_str().unwrap_or("needed").to_owned();
+            if let Some(reason) = v["reason"].as_str() {
+                card.reason = reason.to_owned();
+            }
+            card.expired = v["expired"].as_bool().unwrap_or(card.expired);
+            card.who = v["who"].as_str().map(str::to_owned).or(card.who.take());
+        }
+        *card != before
+    }
+
+    /// This window's sign-in started (LoginCard.start): Signing in…, Starting the sign-in…; what it said kept for if
+    /// it's cancelled.
+    pub fn login_started(&mut self) {
+        let Some(card) = self.login_mut() else { return };
+        let mut before = card.clone();
+        before.before = None;
+        card.before = Some(Box::new(before));
+        card.state = "signing_in".into();
+        card.running = true;
+        card.url = None;
+        card.heard = None;
+        card.checking = false;
+        card.said.clear();
+    }
+
+    /// A line claude auth login said (LoginCard.heard): the sign-in page's address (returned, to open it in the
+    /// browser here, the first time, if the chat's host is this machine), or a line kept for if it fails (shown, if a
+    /// pasted code's being checked: what claude says of it).
+    pub fn login_heard(&mut self, line: &str) -> Option<String> {
+        let card = self.login_mut()?;
+        let line = login::clean(line);
+        if let Some(url) = login::page(&line) {
+            let first = card.url.is_none();
+            card.url = Some(url.clone());
+            return (first && card.here).then_some(url);
+        }
+        if !line.is_empty() && !line.starts_with("Opening browser") {
+            card.said.push(line.clone());
+            if card.checking {
+                card.checking = false;
+                card.heard = Some(line);
+            }
+        }
+        None
+    }
+
+    /// A code pasted in and sent: Checking the code….
+    pub fn login_checking(&mut self) {
+        if let Some(card) = self.login_mut() {
+            card.checking = true;
+        }
+    }
+
+    /// This window's sign-in finished (LoginCard.done): signed in (who as); cancelled, the card as it was before it
+    /// started; or why not, with Try Again.
+    pub fn login_ended(&mut self, why: Option<String>, code: Option<i64>, who: Option<String>) {
+        let Some(card) = self.login_mut() else { return };
+        card.running = false;
+        card.checking = false;
+        if code == Some(0) {
+            card.state = "signed_in".into();
+            card.who = who;
+            return;
+        }
+        if matches!(code, Some(-15) | Some(130)) && why.is_none() {
+            match card.before.take() {
+                Some(before) if before.state != "signing_in" => {
+                    let (here, host) = (card.here, card.host.clone());
+                    *card = *before;
+                    card.here = here;
+                    card.host = host;
+                }
+                _ => card.state = "cancelled".into(),
+            }
+            return;
+        }
+        card.reason = why
+            .or_else(|| {
+                card.said
+                    .iter()
+                    .rev()
+                    .find(|x| {
+                        let x = x.to_lowercase();
+                        x.starts_with("login failed") || x.starts_with("error")
+                    })
+                    .cloned()
+            })
+            .or_else(|| card.said.last().cloned())
+            .unwrap_or_default();
+        card.state = "failed".into();
+    }
+
+    /// What the turn that failed for want of signing in sent (the last message of yours before its card), to send
+    /// again once signed in (LoginCard.retry; its text).
+    pub fn retry_text(&self) -> Option<String> {
+        let at = self.items.iter().rposition(|i| matches!(i, Item::Login(_)))?;
+        self.items[..at].iter().rev().find_map(|i| match i {
+            Item::User(t) => Some(t.text.clone()).filter(|t| !t.trim().is_empty()),
+            _ => None,
+        })
+    }
+
+    /// Send again pressed: it's gone.
+    pub fn login_resent(&mut self) {
+        if let Some(card) = self.login_mut() {
+            card.resent = true;
+        }
+    }
+
     /// Where a message (yours or another's) is in the items, by its uuid.
     fn turn_at(&self, uuid: &str) -> Option<usize> {
         self.items.iter().position(|i| match i {
@@ -1910,6 +2085,32 @@ fn stream(blocks: &mut Vec<Value>, event: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_in_goes_from_the_card_and_cancelled_says_what_it_said() {
+        let mut h = History::default();
+        h.items.push(Item::Login(Login { state: "needed".into(), reason: "OAuth token expired".into(), here: true, ..Default::default() }));
+        h.login_started();
+        assert_eq!(h.login().unwrap().line(), say("sign_in.starting", &[]));
+        assert_eq!(h.login_heard("Opening browser to sign in…"), None);
+        assert_eq!(h.login_heard("https://claude.ai/oauth/x").as_deref(), Some("https://claude.ai/oauth/x"));
+        assert_eq!(h.login_heard("https://claude.ai/oauth/x"), None);
+        assert!(h.login().unwrap().code_box() && h.login().unwrap().page_line().is_some());
+        h.login_checking();
+        h.login_heard("Invalid code");
+        assert_eq!(h.login().unwrap().line(), "Invalid code");
+        h.login_ended(None, Some(-15), None);
+        let card = h.login().unwrap();
+        assert_eq!((card.state.as_str(), card.reason.as_str(), card.running), ("needed", "OAuth token expired", false));
+        h.login_started();
+        h.login_heard("Login failed: denied");
+        h.login_ended(None, Some(1), None);
+        assert_eq!(h.login().unwrap().title(), say("sign_in.failed", &[]));
+        assert_eq!(h.login().unwrap().line(), "Login failed: denied");
+        h.login_started();
+        h.login_ended(None, Some(0), Some("someone@example.com".into()));
+        assert_eq!(h.login().unwrap().title(), say("sign_in.signed_in", &[]));
+    }
 
     #[test]
     fn an_ask_takes_its_calls_place_till_its_answered() {

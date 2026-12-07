@@ -45,7 +45,12 @@ pub trait Actions {
     fn open_chat(&self, _item: &HostItem) {}
     /// A passing word (a mesh card whose chat isn't listed here).
     fn toast(&self, _text: &str) {}
+    /// The sign-in card's button: Sign in, Try Again (claude auth login started on the chat's host), Send again.
     fn sign_in(&self) {}
+    /// A code the sign-in page showed, pasted in its box.
+    fn login_code(&self, _code: &str) {}
+    /// The sign-in going on stopped (Cancel).
+    fn login_cancel(&self) {}
     /// Something done to an Inbox ask from its card (a button pressed, Dismiss, Forward…), on its host.
     fn ask(&self, _host: &str, _ask: &str, _act: client_core::ask_card::Act) {}
     /// An ask answered in words from the chat's box (its card's Reply).
@@ -2377,22 +2382,61 @@ fn login_card(login: &model::Login, ctx: &Ctx) -> gtk::Widget {
                 .build(),
         );
     }
-    if login.state == "signing_in" {
-        if let Some(url) = &login.url {
-            let words = say("sign_in.open_page", &[]);
-            let text = say(
-                "sign_in.browser_opened",
-                &[(
-                    "link",
-                    format!("<a href=\"L0\">{}</a>", glib::markup_escape_text(&words)).into(),
-                )],
-            );
-            card.append(&sel_label(&text, vec![Link::Web(url.clone())], ctx));
-        }
+    if let Some((words, link, url)) = login.page_line() {
+        // (the sign-in page: opened in the browser here, its link to open it again; another machine's, its link)
+        let link = format!("<a href=\"L0\">{}</a>", glib::markup_escape_text(&link));
+        let text = words
+            .split('\0')
+            .map(|part| glib::markup_escape_text(part).to_string())
+            .collect::<Vec<_>>()
+            .join(&link);
+        card.append(&sel_label(&text, vec![Link::Web(url)], ctx));
+    }
+    if login.code_box() {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let entry = gtk::Entry::builder()
+            .hexpand(true)
             .placeholder_text(say("sign_in.code_hint", &[]))
             .build();
-        card.append(&entry);
+        let send = gtk::Button::builder()
+            .label(say("common.continue", &[]))
+            .sensitive(false)
+            .css_classes(["suggested-action"])
+            .build();
+        {
+            let send = send.clone();
+            entry.connect_changed(move |e| send.set_sensitive(!e.text().trim().is_empty()));
+        }
+        let paste: Rc<dyn Fn(&gtk::Entry)> = {
+            let actions = Rc::clone(&ctx.actions);
+            Rc::new(move |e: &gtk::Entry| {
+                let code = e.text().trim().to_owned();
+                if !code.is_empty() {
+                    e.set_text("");
+                    actions.login_code(&code);
+                }
+            })
+        };
+        {
+            let paste = Rc::clone(&paste);
+            entry.connect_activate(move |e| paste(e));
+        }
+        {
+            let entry = entry.clone();
+            send.connect_clicked(move |_| paste(&entry));
+        }
+        row.append(&entry);
+        row.append(&send);
+        card.append(&row);
+    }
+    if login.can_cancel() {
+        let cancel = gtk::Button::builder()
+            .label(say("common.cancel", &[]))
+            .halign(gtk::Align::Start)
+            .build();
+        let actions = Rc::clone(&ctx.actions);
+        cancel.connect_clicked(move |_| actions.login_cancel());
+        card.append(&cancel);
     }
     if let Some(word) = login.button() {
         let button = gtk::Button::builder()

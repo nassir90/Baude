@@ -422,6 +422,7 @@ impl Shell {
             }
         }
         shell.view = view;
+        shell.meta_connect(window, cx);
         if let Some(path) = launch.theme.clone() {
             shell.start_scene(path, window, cx);
         }
@@ -769,6 +770,8 @@ impl Shell {
             if n > 0 {
                 self.list.scroll_to_reveal_item(n - 1);
             }
+        } else if client_core::meta::scene_step(what) {
+            self.meta_scene_do(what, window, cx);
         } else {
             self.inbox_act(what, window, cx);
         }

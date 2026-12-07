@@ -640,6 +640,8 @@ name = "baude-mcp"
 version = "0.1.0"
 dependencies = [
  "rmcp",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -2465,6 +2467,7 @@ name = "frontend-gpui"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "baude-mcp",
  "baude-scene",
  "baude-theme",
  "client-core",
@@ -2486,6 +2489,7 @@ name = "frontend-gtk"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "baude-mcp",
  "baude-theme",
  "client-core",
  "dioxus-devtools",

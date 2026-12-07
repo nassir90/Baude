@@ -135,6 +135,7 @@ pub fn run() -> ExitCode {
                     return;
                 }
                 shell.window.present();
+                crate::corners::probe(shell.window.upcast_ref());
                 if let Some(path) = launch.snapshot.clone() {
                     shell.capture(app, path, launch.scroll, launch.dos.clone(), Rc::clone(&result));
                 }
@@ -493,6 +494,25 @@ impl Shell {
         if let Some(page) = launch.page.as_deref() {
             shell.open_page(page);
         }
+        // (Ctrl+M, Ctrl+/: before a box takes them, Ctrl+/ being a text view's Select All)
+        let meta_keys = gtk::EventControllerKey::new();
+        meta_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&shell);
+        meta_keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(shell) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if !state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK) {
+                return glib::Propagation::Proceed;
+            }
+            match key {
+                gdk::Key::m | gdk::Key::M => shell.meta.toggle(&shell),
+                gdk::Key::slash => shell.meta_shell.toggle(&shell),
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        shell.window.add_controller(meta_keys);
         sidebar_btn
             .bind_property("active", &shell.sidebar.root, "visible")
             .sync_create()
@@ -574,6 +594,19 @@ impl Shell {
         });
         for action in [theme, default_theme, scheme] {
             self.window.add_action(&action);
+        }
+        // (Meta's desktop notification clicked: the window up, Meta shown)
+        if let Some(app) = self.window.application() {
+            let show_meta = gio::SimpleAction::new("show-meta", None);
+            let weak = Rc::downgrade(self);
+            show_meta.connect_activate(move |_, _| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.window.present();
+                    shell.show_main(MainPage::Meta.name());
+                    shell.meta.input.grab_focus();
+                }
+            });
+            app.add_action(&show_meta);
         }
     }
 
@@ -679,6 +712,10 @@ impl Shell {
             }
             let adjustment = self.chat.scroller.vadjustment();
             adjustment.set_value(adjustment.upper());
+            return;
+        }
+        if client_core::meta::scene_step(what) {
+            self.scene_do(what);
             return;
         }
         if what == "dump" {
@@ -1349,7 +1386,7 @@ impl Shell {
             .set_text(&desktop::pretty_path(&path, home.as_deref()));
         self.chat.dots.set_visible(busy);
         self.chat.dots.set_text("•••");
-        set_send_button(&self.chat.send, busy);
+        send_button(&self.chat.send, busy);
         self.chat
             .send
             .set_sensitive(busy || (!self.pending.get() && host.is_some()));
@@ -1459,6 +1496,27 @@ impl Shell {
         self.refresh_transcript(true);
         self.refresh();
         self.chat.input.grab_focus();
+    }
+
+    /// Meta's reply or question while it's out of sight: a desktop notification, clicked to bring Meta up.
+    pub fn notify_meta(&self, said: &str) {
+        let Some(app) = self.window.application() else { return };
+        let note = gio::Notification::new("Meta");
+        note.set_body(Some(said));
+        note.set_default_action("app.show-meta");
+        app.send_notification(Some("meta"), &note);
+    }
+
+    /// A scene's --do, once the window's up.
+    pub fn scene_do(self: &Rc<Self>, what: &str) {
+        if what == "meta-shell" {
+            self.meta_shell.open(self);
+        } else if let Some(text) = what.strip_prefix("shell-type:") {
+            self.meta_shell.open(self);
+            self.meta.input.buffer().set_text(text);
+        } else {
+            self.meta.scene_do(self, what);
+        }
     }
 
     pub fn show_main(&self, page: &str) {
@@ -1850,7 +1908,7 @@ fn busy(chat: &Session) -> bool {
     )
 }
 
-fn set_send_button(send: &gtk::Button, busy: bool) {
+pub fn send_button(send: &gtk::Button, busy: bool) {
     if busy {
         send.set_icon_name("media-playback-stop-symbolic");
         send.set_tooltip_text(Some(&say("composer.stop", &[])));
@@ -1921,7 +1979,7 @@ pub fn composer() -> Composer {
     let send = gtk::Button::builder()
         .css_classes(["composer-send"])
         .build();
-    set_send_button(&send, false);
+    send_button(&send, false);
     actions.append(&attach);
     actions.append(&send);
     composer.add_overlay(&actions);

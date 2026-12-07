@@ -765,6 +765,27 @@ def chat_tool_interruptible(name, args, how=None):
     return json.loads(got[0])["result"]["content"][0]["text"]
 
 
+def meta_tool_turn(n, text):
+    """"META TOOL <name> <json>[ ;; <name> <json> ...]": Meta's own tools (its app's, through the relay --mcp-config
+    names as meta) called in turn, as Meta's model calls them (mcp__meta__<name>), each answer said back; then a line."""
+    calls = [c.strip() for c in text.split("META TOOL ", 1)[1].split(";;")]
+    said = []
+    for i, call in enumerate(calls):
+        name, _, args = call.partition(" ")
+        args = json.loads(args or "{}")
+        tid = f"toolu_meta{n}_{i}"
+        out({"type": "assistant", "parent_tool_use_id": None, "session_id": SESSION, "message": {
+            "id": f"msg{n}t{i}", "model": "fake", "role": "assistant", "content": [
+                {"type": "tool_use", "id": tid, "name": f"mcp__meta__{name}", "input": args}]}})
+        got = mcp_tool("meta", name, args)
+        record(f"META TOOL {name} {' '.join(got.split())}")
+        out({"type": "user", "parent_tool_use_id": None, "session_id": SESSION, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": got}]}})
+        said.append(got)
+    say("Done.", f"msg{n}b")
+    result("Done.")
+
+
 def chat_tool_turn(n, text):
     """"CHAT TOOL <name> <json>": one of the chat's own tools (baudelib.chattools) called with those arguments, as an
     agent calls it (mcp__chat__<name>), what it gave said back."""
@@ -1153,6 +1174,8 @@ def main():
                 task_answer(turns, text)
             elif "CHAT TOOL " in text:
                 chat_tool_turn(turns, text)
+            elif "META TOOL " in text:
+                meta_tool_turn(turns, text)
             elif '<baude-sender name="Inbox"' in text:  # (an ask's answer, from the Inbox: taken up, no tools)
                 say("On it: going with that.", f"inbox{turns}")
                 result("inbox answer")

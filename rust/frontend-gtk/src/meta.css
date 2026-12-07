@@ -1,0 +1,41 @@
+/* Meta's look (metalook.CSS): its rows, cards, forms, changes bar and foot */
+label.said-refs link { color: #2f8f72; }
+.meta-ref { color: #2f8f72; font-weight: 700; background: alpha(#2f8f72, 0.12); border-radius: 4px; }
+.meta-ui { margin-top: 2px; }
+.meta-ui list.boxed-list { background: none; box-shadow: none; border: 1px solid @baude_rule; border-radius: {radius.card}; }
+.meta-ui list.boxed-list > row { background: none; }
+.meta-ui list.boxed-list > row:hover { background: alpha(@view_fg_color, 0.04); }
+.tool-card button.meta-batch { min-height: 0; min-width: 0; padding: 1px 5px; }
+.changes-bar { background: alpha(@accent_bg_color, {diff.changes-bar-alpha}); border-radius: {diff.changes-bar-radius}; padding: 1px 2px 1px 10px; }
+.changes-bar button { min-height: 24px; padding: 0 8px; }
+/* (under the box as Baude's status line is under a chat's, as tall, so the two boxes are on a line) */
+.meta-foot > * { opacity: 0.75; }
+.meta-foot button { min-height: 0; padding: 0 4px; font-weight: normal; }
+label.meta-note { font-size: {font.small}em; opacity: 0.75; }
+.meta-form { border: 1px solid @baude_rule; border-radius: {radius.card}; padding: 10px 12px; }
+.meta-form.meta-pinned { background: @baude_inside; box-shadow: 0 3px 10px alpha(black, 0.25); }
+button.meta-item { min-height: 0; padding: 1px 4px; font-weight: normal; }
+label.mark-added { background: alpha({diff.added}, {diff.mark-alpha}); border-radius: 3px; }
+label.mark-removed { background: alpha({diff.removed}, {diff.mark-alpha}); border-radius: 3px; text-decoration: line-through; }
+label.mark-moved { background: alpha({diff.moved}, {diff.mark-alpha}); border-radius: 3px; }
+label.mark-archived { background: alpha({diff.archived}, {diff.mark-alpha}); border-radius: 3px; }
+label.mark-edited { background: alpha({diff.edited}, {diff.mark-alpha}); border-radius: 3px; }
+label.mark-lit { background: alpha(@accent_bg_color, {diff.lit-alpha}); }
+.diff-old { background: alpha({diff.removed}, 0.18); }
+.diff-new { background: alpha({diff.added}, 0.18); }
+.meta-dots label { font-weight: 900; }
+.meta-dots label.dim { opacity: 0.3; }
+.meta-pins { margin: 8px 12px 0 12px; }
+.tool-card.asking { border-color: @warning_color; }
+/* Meta shell (metashell.MetaShell): a rule over it, the name in the accent, the box */
+.meta-shell { border-top: 1px solid @baude_rule; padding: 4px 10px 6px 10px; }
+.meta-shell-asked { opacity: 0.55; }
+.meta-shell-echo { padding: 2px 0; }
+/* the left bar's rows Meta changed, till they're kept (metalook.mark_row) */
+row.meta-mark-added { background: alpha({diff.added}, {diff.mark-alpha}); }
+row.meta-mark-removed { background: alpha({diff.removed}, {diff.mark-alpha}); }
+row.meta-mark-moved { background: alpha({diff.moved}, {diff.mark-alpha}); }
+row.meta-mark-archived { background: alpha({diff.archived}, {diff.mark-alpha}); }
+row.meta-mark-edited { background: alpha({diff.edited}, {diff.mark-alpha}); }
+row.meta-mark-highlight { background: alpha(@accent_bg_color, {diff.mark-alpha}); }
+row.meta-lit { background: alpha(@accent_bg_color, {diff.lit-alpha}); }

@@ -15,6 +15,7 @@ pub mod hosts;
 pub mod inbox;
 pub mod meshcard;
 pub mod models;
+pub mod meta;
 pub mod network;
 pub mod notify;
 pub mod pictures;

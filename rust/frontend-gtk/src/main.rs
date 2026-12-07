@@ -19,6 +19,10 @@ mod attachtray;
 #[cfg(feature = "gtk")]
 mod chat;
 #[cfg(feature = "gtk")]
+mod chatselect;
+#[cfg(feature = "gtk")]
+mod corners;
+#[cfg(feature = "gtk")]
 mod feedback;
 #[cfg(feature = "gtk")]
 mod inbox;
@@ -39,6 +43,21 @@ mod widgets;
 
 #[cfg(feature = "gtk")]
 fn main() -> std::process::ExitCode {
+    // (Meta's MCP server, as its Claude Code session runs it: its calls relayed to this app's socket)
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--meta-relay") {
+        let Some(relay) = baude_mcp::relay::Relay::from_args(&args[2..]) else {
+            eprintln!("--meta-relay NAME TITLE SAID SOCKET TOKEN");
+            return std::process::ExitCode::FAILURE;
+        };
+        return match baude_mcp::relay::run(relay) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     app::run()
 }
 

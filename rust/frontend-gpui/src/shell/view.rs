@@ -236,6 +236,19 @@ impl Render for Shell {
                 )
             }))
             .children(gpui_component::Root::render_dialog_layer(window, cx))
+            // Ctrl+M: Meta shown, or the page it came from; Ctrl+/: Meta shell (Control on macOS too)
+            .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                let m = &e.keystroke.modifiers;
+                if !m.control || m.alt || m.shift {
+                    return;
+                }
+                match e.keystroke.key.as_str() {
+                    "m" => this.meta_toggle(window, cx),
+                    "/" => this.meta_shell_toggle(window, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
     }
 }
 
@@ -852,6 +865,15 @@ impl Shell {
                     Dot::Done | Dot::Inactive => None,
                 };
                 let indent = px(14. * chat_row.depth as f32);
+                // (Meta's changes not yet kept, marked as it marks them; lit under the card the pointer's over)
+                let mark = self.meta.marks.get(&chat.id).map(|how| {
+                    let alpha = super::meta::number(&self.package, "diff.mark-alpha", 0.28);
+                    match how.as_str() {
+                        "highlight" => theme.primary.opacity(alpha),
+                        how => super::meta::diff(&self.package, theme.mode.is_dark(), how, alpha),
+                    }
+                });
+                let lit = self.meta.lit.contains(&chat.id);
                 let item = chat.clone();
                 let content = row()
                     .id(SharedString::from(format!("{}:{}", chat.host, chat.id)))
@@ -876,6 +898,8 @@ impl Shell {
                         .items_center()
                         .rounded(px(6.))
                         .when(active, |el| el.bg(theme.foreground.opacity(0.1)))
+                        .when_some(mark, |el, c| el.bg(c))
+                        .when(lit, |el| el.bg(theme.primary.opacity(super::meta::number(&self.package, "diff.lit-alpha", 0.35))))
                         .hover(|s| s.bg(theme.foreground.opacity(0.05)))
                         .child(content.w_full().px(px(1.)))
                 });
@@ -1886,7 +1910,7 @@ fn mesh_item(
     outer
 }
 
-fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::Theme) -> impl IntoElement {
+pub(super) fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::Theme) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("code:{:x}", fxhash(text))))
         .max_h(px(320.))

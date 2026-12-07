@@ -869,6 +869,12 @@ impl Shell {
     fn show_main(&mut self, page: MainPage, cx: &mut Context<Self>) {
         self.view.main = page;
         self.menu = None;
+        // (Meta seen: its notification taken back)
+        if page == MainPage::Meta
+            && let Some(b) = &self.notify.banners
+        {
+            b.withdraw(&client_core::meta::notice_chat());
+        }
         cx.notify();
     }
 

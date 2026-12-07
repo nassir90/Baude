@@ -273,7 +273,13 @@ impl Shell {
                 Effect::Trash(item) => self.meta_press(&Press::Trash(item), window, cx),
                 Effect::Toast(said) => self.toast(&said, cx),
                 // (out of sight: the toast stands in for a desktop notification, which GPUI hasn't)
-                Effect::Notify(said) => self.toast(&said, cx),
+                // (a reply finished, or a question asked, while Meta's out of sight: a desktop notification, as a chat's)
+                Effect::Notify(said) => {
+                    let shown = window.is_window_active() && self.view.main == MainPage::Meta;
+                    if !shown && self.setting_value("notify") != serde_json::Value::Bool(false) {
+                        self.banners(cx).post(&client_core::meta::notice(&said), None);
+                    }
+                }
                 Effect::SetBox(text) => self.meta.input.update(cx, |i, cx| i.set_value(text, window, cx)),
                 Effect::FocusBox => self.meta.input.update(cx, |i, cx| i.focus(window, cx)),
                 Effect::Busy(b) => {

@@ -50,6 +50,22 @@ pub const CONFIRM_WAIT: u64 = 600;
 /// Seconds since a chat's transcript was written before delete_chats takes it.
 pub const DELETE_QUIET: f64 = 600.0;
 
+/// The chat Meta's notifications are of: none of a host's (Meta isn't a chat), so posting one replaces the last and a
+/// click on one comes back as this, for the window to show Meta (metacards.tell_desktop).
+pub fn notice_chat() -> crate::state::HostItem {
+    crate::state::HostItem { host: String::new(), id: "meta".to_owned() }
+}
+
+/// Whether a notification's chat is Meta's (notice_chat).
+pub fn is_notice_chat(chat: &crate::state::HostItem) -> bool {
+    chat.host.is_empty() && chat.id == "meta"
+}
+
+/// A reply finished, or a question asked, while Meta's out of sight: its notification, titled Meta.
+pub fn notice(said: &str) -> crate::notify::Notice {
+    crate::notify::Notice { chat: notice_chat(), title: NAME.to_owned(), body: said.to_owned(), picture: None }
+}
+
 /// A scene's --do that's Meta's (each frontend's Meta scene step): meta-shell, shell-type:TEXT, type:TEXT, busy[:TEXT],
 /// reply:TEXT, form:NAME, act:GROUP, send:TEXT, select-all. (The Inbox's have a plain reply: Meta's always says what.)
 pub fn scene_step(what: &str) -> bool {

@@ -595,19 +595,6 @@ impl Shell {
         for action in [theme, default_theme, scheme] {
             self.window.add_action(&action);
         }
-        // (Meta's desktop notification clicked: the window up, Meta shown)
-        if let Some(app) = self.window.application() {
-            let show_meta = gio::SimpleAction::new("show-meta", None);
-            let weak = Rc::downgrade(self);
-            show_meta.connect_activate(move |_, _| {
-                if let Some(shell) = weak.upgrade() {
-                    shell.window.present();
-                    shell.show_main(MainPage::Meta.name());
-                    shell.meta.input.grab_focus();
-                }
-            });
-            app.add_action(&show_meta);
-        }
     }
 
     /// Every change to the hosts heard, and the window drawn again where what it shows changed.
@@ -1499,12 +1486,13 @@ impl Shell {
     }
 
     /// Meta's reply or question while it's out of sight: a desktop notification, clicked to bring Meta up.
-    pub fn notify_meta(&self, said: &str) {
-        let Some(app) = self.window.application() else { return };
-        let note = gio::Notification::new("Meta");
-        note.set_body(Some(said));
-        note.set_default_action("app.show-meta");
-        app.send_notification(Some("meta"), &note);
+    /// A reply finished, or a question asked, while Meta's out of sight (its window not the one you're in, or its page
+    /// not shown): a desktop notification, as a chat's (notify.rs); a click brings the window up, Meta shown.
+    pub fn notify_meta(self: &Rc<Self>, said: &str) {
+        let shown = self.window.is_active() && self.view.borrow().main == MainPage::Meta;
+        if !shown && self.setting("notify") != Value::Bool(false) {
+            self.notifier.post_meta(self, said);
+        }
     }
 
     /// A scene's --do, once the window's up.
@@ -1525,6 +1513,9 @@ impl Shell {
         }
         self.main_stack.set_visible_child_name(page);
         self.sidebar.main_shown(page);
+        if page == MainPage::Meta.name() {
+            self.notifier.withdraw_meta(self);
+        }
     }
 
     /// The main area's page shown, drawn as it is now (its header too).

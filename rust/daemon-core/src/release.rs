@@ -179,7 +179,11 @@ fn fetch(found: &Found, folder: &Path) -> Fetched {
         return Fetched::NotNow;
     }
     let is_zip = found.url.ends_with(".zip");
-    let archive = dir.join(if is_zip { "daemon.zip" } else { "daemon.tar.gz" });
+    let archive = dir.join(if is_zip {
+        "daemon.zip"
+    } else {
+        "daemon.tar.gz"
+    });
     let downloaded = (|| {
         use std::io::Read;
         let mut body = agent().get(&found.url).call().ok()?.into_body();
@@ -267,7 +271,16 @@ fn serves(exe: &Path) -> bool {
             .stderr(Stdio::null());
         #[cfg(windows)]
         {
-            for k in ["SYSTEMROOT", "COMSPEC", "USERNAME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP"] {
+            for k in [
+                "SYSTEMROOT",
+                "COMSPEC",
+                "USERNAME",
+                "USERPROFILE",
+                "LOCALAPPDATA",
+                "APPDATA",
+                "TEMP",
+                "TMP",
+            ] {
                 if let Some(v) = std::env::var_os(k) {
                     cmd.env(k, v);
                 }

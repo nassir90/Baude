@@ -222,10 +222,8 @@ pub(crate) fn reason(e: &ureq::Error) -> String {
             #[cfg(unix)]
             let err = std::io::Error::from_raw_os_error(libc::ECONNREFUSED);
             #[cfg(not(unix))]
-            let err = std::io::Error::new(
-                std::io::ErrorKind::ConnectionRefused,
-                "Connection refused",
-            );
+            let err =
+                std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "Connection refused");
             crate::state::os_text(&err, None)
         }
         other => other.to_string(),

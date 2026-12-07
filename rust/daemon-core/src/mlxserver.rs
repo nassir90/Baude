@@ -82,9 +82,7 @@ pub(crate) fn join(user: &str, cancelled: impl Fn() -> bool) -> Result<(), Strin
                         .stdout(Stdio::null())
                         .stderr(Stdio::null());
                     crate::platform::detach_std(&mut cmd);
-                    let child = cmd
-                        .spawn()
-                        .map_err(|e| crate::state::os_text(&e, None))?;
+                    let child = cmd.spawn().map_err(|e| crate::state::os_text(&e, None))?;
                     let pid = child.id() as i32;
                     std::thread::spawn(move || {
                         let mut child = child;

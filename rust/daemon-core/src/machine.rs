@@ -6,11 +6,11 @@
 
 #[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(target_os = "macos")]
+use std::process::Command;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::sync::OnceLock;
 use std::{collections::BTreeMap, time::Duration};
-#[cfg(target_os = "macos")]
-use std::process::Command;
 
 use serde_json::{Map, Value, json};
 

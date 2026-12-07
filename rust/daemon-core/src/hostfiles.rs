@@ -847,7 +847,10 @@ fn summary(
         let where_ = locations.first().map_or(String::new(), |loc| {
             let path = py::py_str(&loc["path"]);
             let path = if path.starts_with('/') {
-                path.rsplit('/').next().unwrap_or_default().to_owned()
+                path.rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
             } else {
                 path
             };

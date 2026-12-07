@@ -63,6 +63,9 @@ fn say(key: &str, args: &[(&str, &str)]) -> String {
 
 /// (its repository's folder, its name) for a path in a .claude/worktrees/<name> worktree.
 pub(crate) fn split(path: &str) -> Option<(String, String)> {
+    // (Windows paths read with / between their parts, as MARK has them)
+    #[cfg(windows)]
+    let path = &path.replace('\\', "/");
     let (repo, rest) = path.split_once(MARK)?;
     let name = rest.split('/').next().unwrap_or_default();
     (!repo.is_empty() && !name.is_empty()).then(|| (repo.to_owned(), name.to_owned()))

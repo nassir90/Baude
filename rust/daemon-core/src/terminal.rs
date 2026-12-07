@@ -525,10 +525,7 @@ fn pump(
     mut child: Box<dyn portable_pty::Child + Send + Sync>,
 ) {
     pump_body(&host, &tid, &mut reader);
-    let code = child
-        .wait()
-        .ok()
-        .map_or(-1, |s| s.exit_code() as i32);
+    let code = child.wait().ok().map_or(-1, |s| s.exit_code() as i32);
     pump_end(host, tid, code);
 }
 

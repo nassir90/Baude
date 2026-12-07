@@ -36,51 +36,9 @@ pub(crate) fn windows_baude_dir() -> PathBuf {
         .join("Baude")
 }
 
-/// True if `path` names a Windows named pipe (`\\.\pipe\...`).
-pub(crate) fn is_pipe_path(path: &Path) -> bool {
-    let s = path.to_string_lossy();
-    s.starts_with(r"\\.\pipe\") || s.starts_with("//./pipe/")
-}
-
+pub(crate) use baude_pipe::is_pipe_path;
 #[cfg(windows)]
-fn sanitized_user() -> String {
-    let raw = env::var("USERNAME").unwrap_or_default();
-    let user: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .take(48)
-        .collect();
-    if user.is_empty() {
-        "user".to_owned()
-    } else {
-        user
-    }
-}
-
-#[cfg(windows)]
-fn pipe_hash(bytes: &[u8]) -> String {
-    let mut sha = sha1_smol::Sha1::new();
-    sha.update(bytes);
-    sha.digest().to_string()[..12].to_owned()
-}
-
-/// Resolve a filesystem or pipe path to the Windows named pipe name the daemon listens on and clients open.
-#[cfg(windows)]
-pub(crate) fn pipe_name_for(path: &Path) -> PathBuf {
-    if is_pipe_path(path) {
-        return path.to_path_buf();
-    }
-    PathBuf::from(format!(
-        r"\\.\pipe\baude-path-{}",
-        pipe_hash(path.as_os_str().as_encoded_bytes())
-    ))
-}
+pub(crate) use baude_pipe::pipe_name_for;
 
 /// The default endpoint path for this machine's daemon: `runtime_dir()/host.sock` on Unix,
 /// `\\.\pipe\baude-<user>-host` on Windows (scoped by a hash of `BAUDE_RUNTIME_DIR` if set).
@@ -91,16 +49,9 @@ pub fn default_socket() -> PathBuf {
     }
     #[cfg(windows)]
     {
-        let user = sanitized_user();
-        if let Some(dir) = env::var_os("BAUDE_RUNTIME_DIR").filter(|p| !p.is_empty()) {
-            let p = PathBuf::from(&dir);
-            if is_pipe_path(&p) {
-                return p;
-            }
-            let h = pipe_hash(dir.as_encoded_bytes());
-            return PathBuf::from(format!(r"\\.\pipe\baude-{user}-{h}-host"));
-        }
-        PathBuf::from(format!(r"\\.\pipe\baude-{user}-host"))
+        // (named by the user's SID: unique per user, and what its access is made from)
+        baude_pipe::default_pipe()
+            .unwrap_or_else(|e| panic!("this user's SID couldn't be read: {e}"))
     }
 }
 
@@ -162,8 +113,22 @@ pub(crate) async fn connect_local(path: &Path) -> io::Result<LocalClientStream> 
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             match ClientOptions::new().open(&pipe) {
-                Ok(client) => return Ok(client),
-                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline => {
+                Ok(client) => {
+                    // (a pipe another user made under this name first isn't our daemon: nothing's sent to it)
+                    if !baude_pipe::owned_by_me(&client)? {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            format!(
+                                "{} belongs to another user, not this machine's daemon",
+                                pipe.display()
+                            ),
+                        ));
+                    }
+                    return Ok(client);
+                }
+                Err(e)
+                    if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline =>
+                {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 Err(e) => return Err(e),
@@ -238,28 +203,37 @@ impl LocalListener {
         let pipe = pipe_name_for(path);
         // Ensure the runtime directory exists for mesh-endpoints.json and helper files.
         let _ = crate::state::mkdir(&crate::state::runtime_dir());
-        let first = ServerOptions::new()
-            .first_pipe_instance(true)
-            .reject_remote_clients(true)
-            .create(&pipe)?;
+        // (only this user and SYSTEM may open it: the default DACL lets everyone read)
+        let only_me = baude_pipe::OnlyMe::new()?;
+        let create =
+            move |first: bool| -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+                let mut options = ServerOptions::new();
+                options
+                    .first_pipe_instance(first)
+                    .reject_remote_clients(true);
+                // SAFETY: only_me's attributes and descriptor live as long as this closure, which outlives each call.
+                unsafe { options.create_with_security_attributes_raw(&pipe, only_me.as_ptr()) }
+            };
+        let first = create(true)?;
         let (tx, rx) = tokio::sync::mpsc::channel(32);
         let task = tokio::spawn(async move {
             let mut server = first;
             loop {
                 match server.connect().await {
                     Ok(()) => {
-                        let connected = server;
-                        match ServerOptions::new()
-                            .reject_remote_clients(true)
-                            .create(&pipe)
-                        {
-                            Ok(next) => server = next,
-                            Err(err) => {
-                                let _ = tx.send(Ok(connected)).await;
-                                let _ = tx.send(Err(err)).await;
-                                return;
+                        // (the next instance made before this one's handed on; if it can't be, tried again)
+                        let next = loop {
+                            match create(false) {
+                                Ok(next) => break next,
+                                Err(err) => {
+                                    eprintln!(
+                                        "baude-server: couldn't make the pipe's next instance: {err}"
+                                    );
+                                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                                }
                             }
-                        }
+                        };
+                        let connected = std::mem::replace(&mut server, next);
                         if tx.send(Ok(connected)).await.is_err() {
                             return;
                         }
@@ -277,10 +251,12 @@ impl LocalListener {
     }
 
     pub(crate) async fn accept(&mut self) -> io::Result<LocalServerStream> {
-        self.rx
-            .recv()
-            .await
-            .unwrap_or_else(|| Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe listener closed")))
+        self.rx.recv().await.unwrap_or_else(|| {
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "pipe listener closed",
+            ))
+        })
     }
 
     pub(crate) fn rebind_if_replaced(&mut self, _path: &Path) {}
@@ -467,18 +443,7 @@ pub(crate) fn pid_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        let filter = format!("PID eq {pid}");
-        Command::new("tasklist")
-            .args(["/FI", &filter, "/NH", "/FO", "CSV"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .is_some_and(|out| {
-                let text = String::from_utf8_lossy(&out.stdout);
-                text.contains(&format!(",\"{pid}\","))
-            })
+        baude_pipe::pid_alive(pid)
     }
 }
 

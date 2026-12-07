@@ -4,15 +4,15 @@
 //! and the edits proposed to their pages, kept by the host (edits.json: edits.rs). The notes and edit ops run one at
 //! a time, in the order asked, off the host's lock (Python's _notes thread).
 
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 #[cfg(unix)]
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
     time::Duration,
-};
-use std::{
-    fs,
-    path::{Path, PathBuf},
 };
 
 use serde_json::{Map, Value, json};

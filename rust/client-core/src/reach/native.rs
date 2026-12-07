@@ -150,41 +150,6 @@ async fn local(path: &Path) -> Result<Box<dyn Transport>, Error> {
     Ok(Box::new(socket))
 }
 
-#[cfg(windows)]
-fn sanitized_user() -> String {
-    let raw = env::var("USERNAME").unwrap_or_default();
-    let user: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .take(48)
-        .collect();
-    if user.is_empty() {
-        "user".to_owned()
-    } else {
-        user
-    }
-}
-
-#[cfg(windows)]
-fn is_pipe_path(path: &Path) -> bool {
-    let s = path.to_string_lossy();
-    s.starts_with(r"\\.\pipe\") || s.starts_with("//./pipe/")
-}
-
-#[cfg(windows)]
-fn pipe_hash(bytes: &[u8]) -> String {
-    use sha1::{Digest, Sha1};
-    let hash = Sha1::digest(bytes);
-    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-    hex[..12].to_owned()
-}
-
 /// Where the host process keeps runtime state on Windows: `BAUDE_RUNTIME_DIR`, else `%LOCALAPPDATA%\Baude\run`.
 #[cfg(windows)]
 pub fn runtime_dir() -> io::Result<PathBuf> {
@@ -196,9 +161,7 @@ pub fn runtime_dir() -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| {
             use etcetera::BaseStrategy;
-            etcetera::choose_base_strategy()
-                .ok()
-                .map(|s| s.data_dir())
+            etcetera::choose_base_strategy().ok().map(|s| s.data_dir())
         })
         .ok_or_else(|| {
             io::Error::new(
@@ -209,19 +172,10 @@ pub fn runtime_dir() -> io::Result<PathBuf> {
     Ok(base.join("Baude").join("run"))
 }
 
-/// The per-user named pipe the native Windows daemon listens on (`\\.\pipe\baude-<user>-host`).
+/// The per-user named pipe the native Windows daemon listens on (`baude-<SID>-host`): baude_pipe's.
 #[cfg(windows)]
 pub fn socket_path() -> io::Result<PathBuf> {
-    let user = sanitized_user();
-    if let Some(dir) = env::var_os("BAUDE_RUNTIME_DIR").filter(|p| !p.is_empty()) {
-        let p = PathBuf::from(&dir);
-        if is_pipe_path(&p) {
-            return Ok(p);
-        }
-        let h = pipe_hash(dir.as_encoded_bytes());
-        return Ok(PathBuf::from(format!(r"\\.\pipe\baude-{user}-{h}-host")));
-    }
-    Ok(PathBuf::from(format!(r"\\.\pipe\baude-{user}-host")))
+    baude_pipe::default_pipe()
 }
 
 #[cfg(windows)]
@@ -230,18 +184,23 @@ async fn local(path: &Path) -> Result<Box<dyn Transport>, Error> {
     use tokio::net::windows::named_pipe::ClientOptions;
 
     const ERROR_PIPE_BUSY: i32 = 231;
-    let pipe = if is_pipe_path(path) {
-        path.to_path_buf()
-    } else {
-        PathBuf::from(format!(
-            r"\\.\pipe\baude-path-{}",
-            pipe_hash(path.as_os_str().as_encoded_bytes())
-        ))
-    };
+    let pipe = baude_pipe::pipe_name_for(path);
     let client = rt::timeout(HELLO_TIMEOUT, async {
         loop {
             match ClientOptions::new().open(&pipe) {
-                Ok(client) => return Ok(client),
+                Ok(client) => {
+                    // (a pipe another user made under this name first isn't our daemon: nothing's sent to it)
+                    if !baude_pipe::owned_by_me(&client)? {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            format!(
+                                "{} belongs to another user, not this machine's daemon",
+                                pipe.display()
+                            ),
+                        ));
+                    }
+                    return Ok(client);
+                }
                 Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }

@@ -3,16 +3,16 @@
 //! Python, if it isn't running) for a new one. Each such process listens on a Unix socket of its own (its pid's), for
 //! a line of JSON each, its answer a line of JSON; a terminal's id is its process's pid and its number there.
 
-#[cfg(unix)]
-use std::{
-    io::{BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
-};
 use std::{
     fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
+};
+#[cfg(unix)]
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
 };
 
 use serde_json::{Value, json};
@@ -172,62 +172,62 @@ pub(crate) fn call(
     #[cfg(unix)]
     {
         let op = msg["op"].as_str().unwrap_or_default();
-    if !OPS.contains(&op) || !msg["op"].is_string() {
-        return Err(format!(
-            "multiplex takes {}, not {}",
-            OPS.join(", "),
-            baude_wire::request::repr(&msg["op"])
-        ));
-    }
-    let mut msg = msg.clone();
-    if crate::state::truthy(&bot) {
-        msg["bot"] = bot;
-    }
-    if op == "list" {
-        let mut terminals = Vec::new();
-        for (path, _) in processes() {
-            if let Ok(got) = ask(&path, &msg, Duration::from_secs(30)) {
-                terminals.extend(got["terminals"].as_array().cloned().unwrap_or_default());
-            }
+        if !OPS.contains(&op) || !msg["op"].is_string() {
+            return Err(format!(
+                "multiplex takes {}, not {}",
+                OPS.join(", "),
+                baude_wire::request::repr(&msg["op"])
+            ));
         }
-        return Ok(json!({"terminals": terminals}));
-    }
-    if op == "open" {
-        return opened(&msg, checkout, python).map_err(Failed::said);
-    }
-    if !crate::state::truthy(&msg["terminal"]) {
-        return Err(format!("{op} needs a terminal (list_terminals' id)"));
-    }
-    let wait = if matches!(op, "wait" | "type" | "key") {
-        let asked = match &msg["timeout"] {
-            Value::Number(n) => n.as_f64().unwrap_or(30.0),
-            Value::String(s) => s.parse().unwrap_or(30.0),
-            _ => 30.0,
+        let mut msg = msg.clone();
+        if crate::state::truthy(&bot) {
+            msg["bot"] = bot;
+        }
+        if op == "list" {
+            let mut terminals = Vec::new();
+            for (path, _) in processes() {
+                if let Ok(got) = ask(&path, &msg, Duration::from_secs(30)) {
+                    terminals.extend(got["terminals"].as_array().cloned().unwrap_or_default());
+                }
+            }
+            return Ok(json!({"terminals": terminals}));
+        }
+        if op == "open" {
+            return opened(&msg, checkout, python).map_err(Failed::said);
+        }
+        if !crate::state::truthy(&msg["terminal"]) {
+            return Err(format!("{op} needs a terminal (list_terminals' id)"));
+        }
+        let wait = if matches!(op, "wait" | "type" | "key") {
+            let asked = match &msg["timeout"] {
+                Value::Number(n) => n.as_f64().unwrap_or(30.0),
+                Value::String(s) => s.parse().unwrap_or(30.0),
+                _ => 30.0,
+            };
+            let asked = if asked == 0.0 { 30.0 } else { asked };
+            asked.min(WAIT_MOST_S)
+        } else {
+            0.0
         };
-        let asked = if asked == 0.0 { 30.0 } else { asked };
-        asked.min(WAIT_MOST_S)
-    } else {
-        0.0
-    };
-    let tid = &msg["terminal"];
-    let pid = tid
-        .as_str()
-        .map(|t| t.split('.').next().unwrap_or_default())
-        .unwrap_or_default();
-    if pid.is_empty() || !pid.bytes().all(|c| c.is_ascii_digit()) {
-        return Err(format!(
-            "no terminal {}: an id is list_terminals'",
-            baude_wire::request::repr(tid)
-        ));
-    }
-    let path = folder().map_err(Failed::said)?.join(format!("{pid}.sock"));
-    match ask(&path, &msg, Duration::from_secs_f64(15.0 + wait)) {
-        Err(Failed::Gone(_)) => Err(format!(
-            "no terminal {}: its process has gone (list_terminals: the ones there are)",
-            tid.as_str().unwrap_or_default()
-        )),
-        other => other.map_err(Failed::said),
-    }
+        let tid = &msg["terminal"];
+        let pid = tid
+            .as_str()
+            .map(|t| t.split('.').next().unwrap_or_default())
+            .unwrap_or_default();
+        if pid.is_empty() || !pid.bytes().all(|c| c.is_ascii_digit()) {
+            return Err(format!(
+                "no terminal {}: an id is list_terminals'",
+                baude_wire::request::repr(tid)
+            ));
+        }
+        let path = folder().map_err(Failed::said)?.join(format!("{pid}.sock"));
+        match ask(&path, &msg, Duration::from_secs_f64(15.0 + wait)) {
+            Err(Failed::Gone(_)) => Err(format!(
+                "no terminal {}: its process has gone (list_terminals: the ones there are)",
+                tid.as_str().unwrap_or_default()
+            )),
+            other => other.map_err(Failed::said),
+        }
     }
 }
 

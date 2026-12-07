@@ -903,9 +903,10 @@ impl TranscriptInfo {
             return;
         }
         let Ok(file) = File::open(path) else { return };
-        if self.signature.is_some_and(|(sdev, inode, len, _)| {
-            (sdev, inode) != (dev, ino) || len >= stat.len()
-        }) {
+        if self
+            .signature
+            .is_some_and(|(sdev, inode, len, _)| (sdev, inode) != (dev, ino) || len >= stat.len())
+        {
             *self = Self::default();
         }
         let mut file = BufReader::new(file);

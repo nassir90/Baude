@@ -419,10 +419,14 @@ pub fn serve(signal: Weak<Signal>) -> Option<PathBuf> {
     let path = dir.join(format!("tools-{:x}.port", signal.as_ptr() as usize));
     let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
     let addr = listener.local_addr().ok()?;
-    std::fs::write(&path, addr.to_string()).ok()?;
+    // (a loopback port anyone on the machine can reach: each call carries a secret from the port file, which is
+    // in this user's own temp folder)
+    let secret = uuid::Uuid::new_v4().simple().to_string();
+    std::fs::write(&path, format!("{addr}\n{secret}")).ok()?;
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let signal = signal.clone();
+            let secret = secret.clone();
             std::thread::spawn(move || {
                 let mut line = String::new();
                 let mut reader = BufReader::new(&stream);
@@ -430,6 +434,9 @@ pub fn serve(signal: Weak<Signal>) -> Option<PathBuf> {
                     return;
                 }
                 let asked: Value = serde_json::from_str(&line).unwrap_or_default();
+                if asked["secret"].as_str() != Some(secret.as_str()) {
+                    return;
+                }
                 let answer = match signal.upgrade() {
                     Some(s) => s.tool(asked["name"].as_str().unwrap_or(""), &asked["arguments"]),
                     None => json!({"error": "Signal is gone"}),
@@ -446,9 +453,13 @@ fn relay_call(socket: &Path, payload: &Value) -> Option<String> {
     #[cfg(unix)]
     let mut s = UnixStream::connect(socket).ok()?;
     #[cfg(not(unix))]
-    let mut s = {
-        let addr = std::fs::read_to_string(socket).ok()?;
-        std::net::TcpStream::connect(addr.trim()).ok()?
+    let (mut s, payload) = {
+        let file = std::fs::read_to_string(socket).ok()?;
+        let mut lines = file.lines();
+        let (addr, secret) = (lines.next()?, lines.next()?);
+        let mut payload = payload.clone();
+        payload["secret"] = Value::String(secret.to_owned());
+        (std::net::TcpStream::connect(addr.trim()).ok()?, payload)
     };
     writeln!(s, "{payload}").ok()?;
     let mut back = String::new();

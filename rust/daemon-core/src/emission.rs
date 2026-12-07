@@ -320,7 +320,9 @@ fn call(pid: &str, msg: &Value, timeout: Duration) -> Result<Value, Failed> {
     #[cfg(not(unix))]
     {
         let _ = (pid, msg, timeout);
-        return Err(Failed::Os("Emission browser control isn't on Windows yet".into()));
+        return Err(Failed::Os(
+            "Emission browser control isn't on Windows yet".into(),
+        ));
     }
     #[cfg(unix)]
     {
@@ -880,7 +882,9 @@ async fn watch(host: Host, conn: u64, msg: Value, bot: Option<Value>, launch: La
             #[cfg(not(unix))]
             {
                 let _ = path;
-                send(json!({"op": "error", "req": req, "error": "Emission browser control isn't on Windows yet"}));
+                send(
+                    json!({"op": "error", "req": req, "error": "Emission browser control isn't on Windows yet"}),
+                );
                 return;
             }
         }
@@ -907,32 +911,32 @@ async fn watch(host: Host, conn: u64, msg: Value, bot: Option<Value>, launch: La
         let mut buf = Vec::new();
         loop {
             tokio::select! {
-                got = lines.read_until(b'\n', &mut buf) => {
-                match got {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-                if let Ok(said) = serde_json::from_slice::<Value>(&buf) && let Some(said) = said.as_object() {
-                    let mut frame = json!({"op": "emission_frame", "req": req});
-                    for (k, v) in said.iter().filter(|(k, _)| FRAME_KEYS.contains(&k.as_str())) {
-                        frame[k] = v.clone();
+                    got = lines.read_until(b'\n', &mut buf) => {
+                    match got {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
                     }
-                    let server = host.lock().unwrap();
-                    if !server.connections.contains_key(&conn) {
+                    if let Ok(said) = serde_json::from_slice::<Value>(&buf) && let Some(said) = said.as_object() {
+                        let mut frame = json!({"op": "emission_frame", "req": req});
+                        for (k, v) in said.iter().filter(|(k, _)| FRAME_KEYS.contains(&k.as_str())) {
+                            frame[k] = v.clone();
+                        }
+                        let server = host.lock().unwrap();
+                        if !server.connections.contains_key(&conn) {
+                            break;
+                        }
+                        server.send(conn, frame);
+                    }
+                    buf.clear();
+                }
+                said = rx.recv() => {
+                    let Some(said) = said else { break };
+                    if write.write_all(&said).await.is_err() {
                         break;
                     }
-                    server.send(conn, frame);
-                }
-                buf.clear();
-            }
-            said = rx.recv() => {
-                let Some(said) = said else { break };
-                if write.write_all(&said).await.is_err() {
-                    break;
                 }
             }
         }
-    }
         let _ = write.shutdown().await;
         let mut server = host.lock().unwrap();
         server.emission.lines.remove(&conn);

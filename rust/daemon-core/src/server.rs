@@ -1576,7 +1576,9 @@ pub async fn quit_local() -> io::Result<()> {
         return Ok(());
     };
     let (reader, mut writer) = tokio::io::split(stream);
-    writer.write_all(b"{\"op\": \"quit\", \"req\": 1}\n").await?;
+    writer
+        .write_all(b"{\"op\": \"quit\", \"req\": 1}\n")
+        .await?;
     writer.flush().await?;
     let mut lines = BufReader::new(reader).lines();
     let answer = timeout(Duration::from_secs(10), async {

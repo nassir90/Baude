@@ -347,7 +347,7 @@ pub(crate) fn git_find(
 }
 
 fn basename(path: &str) -> String {
-    path.rsplit('/').next().unwrap_or(path).to_owned()
+    path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned()
 }
 
 fn realpath(path: &str) -> String {

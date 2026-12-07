@@ -865,6 +865,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "baude-pipe"
+version = "0.1.0"
+dependencies = [
+ "sha1_smol",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "baude-providers"
 version = "0.1.0"
 dependencies = [
@@ -1467,6 +1475,7 @@ version = "0.1.0"
 dependencies = [
  "backon",
  "base64 0.22.1",
+ "baude-pipe",
  "baude-tokens",
  "baude-wire",
  "etcetera",
@@ -2135,6 +2144,7 @@ dependencies = [
  "base64 0.22.1",
  "baude-accounts",
  "baude-glossary",
+ "baude-pipe",
  "baude-wire",
  "bytes",
  "dirs 5.0.1",

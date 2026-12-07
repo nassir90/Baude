@@ -481,16 +481,26 @@ impl DocsPane {
     /// Everything drawn again from the core: the page (afresh if it changed other than by typing), the bar, the
     /// breadcrumb, the list, the offline line and the status page; toasts said.
     fn draw(self: &Rc<Self>, scroll: bool) {
-        let mut core = self.core.borrow_mut();
-        for toast in core.take_toasts() {
+        // (the core let go of before the editor's drawn: it asks the core which pages have something in them)
+        let (toasts, reload, tracked, current, bar) = {
+            let mut core = self.core.borrow_mut();
+            let reload = core.take_reload();
+            (
+                core.take_toasts(),
+                reload,
+                reload.then(|| core.tracked().clone()),
+                core.current(),
+                core.bar(),
+            )
+        };
+        for toast in toasts {
             self.root.add_toast(adw::Toast::new(&toast));
         }
-        let reload = core.take_reload();
-        if reload {
-            self.editor.load(core.tracked(), core.current());
+        if let Some(tracked) = &tracked {
+            self.editor.load(tracked, current);
         }
-        let bar = core.bar();
-        self.editor.select(core.current(), scroll && reload);
+        self.editor.select(current, scroll && reload);
+        let core = self.core.borrow();
         if let Some(review) = self.review.borrow().as_ref() {
             review.update(bar);
         }

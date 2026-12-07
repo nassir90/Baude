@@ -578,7 +578,8 @@ impl DocsPane {
         let caret = caret_line;
         let hide = |at: usize| {
             spans.iter().any(|(r, l)| {
-                r.contains(&at) && (matches!(l, Look::Hidden) || matches!(l, Look::Markup) && !caret)
+                r.contains(&at)
+                    && (matches!(l, Look::Hidden) || matches!(l, Look::Markup) && !caret)
             })
         };
         for (i, ch) in text.char_indices() {
@@ -690,7 +691,12 @@ impl DocsPane {
             // (the heading's weight under the rest: its markup grey, at the text's weight)
             let past = map
                 .iter()
-                .find(|(i, _)| *i >= spans.first().filter(|(_, l)| *l == Look::Markup).map_or(0, |(r, _)| r.end))
+                .find(|(i, _)| {
+                    *i >= spans
+                        .first()
+                        .filter(|(_, l)| *l == Look::Markup)
+                        .map_or(0, |(r, _)| r.end)
+                })
                 .map_or(0, |(_, s)| *s);
             highlights.insert(
                 0,

@@ -206,8 +206,10 @@ struct PiSession {
     whole: bool,
 }
 
-static PI_SESSIONS: LazyLock<Mutex<HashMap<(PathBuf, String), Arc<Pi>>>> =
-    LazyLock::new(Default::default);
+/// Each chat's pi session, by (pi's sessions folder, its id).
+type PiSessions = HashMap<(PathBuf, String), Arc<Pi>>;
+
+static PI_SESSIONS: LazyLock<Mutex<PiSessions>> = LazyLock::new(Default::default);
 
 fn pi_root() -> PathBuf {
     crate::models::pi_dir().join("sessions")

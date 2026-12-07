@@ -25,6 +25,7 @@ mod toolnames;
 pub mod tools;
 mod track;
 mod wording;
+mod worktree;
 
 pub use baude_wire as wire;
 pub use server::{Options, connect, serve};

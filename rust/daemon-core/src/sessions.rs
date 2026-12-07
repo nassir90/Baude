@@ -23,6 +23,8 @@ enum Failure {
     Value(String),
     Io(io::Error),
     Reply(Value),
+    /// A chat's folder that's gone and couldn't be made again (worktree.rs).
+    Gone(crate::worktree::Gone),
 }
 
 impl From<io::Error> for Failure {
@@ -43,7 +45,33 @@ fn failure(msg: &Value, issue: Failure) -> Value {
             format!("{}: {}", os_error_name(&issue), os_text(&issue, None)),
         ),
         Failure::Reply(value) => value,
+        Failure::Gone(gone) => reply(
+            msg,
+            "error",
+            json!({"error": gone.said, "plain": true, "gone": {"why": gone.why, "folder": gone.folder}}),
+        ),
     }
+}
+
+/// A session's worktree that's gone made again from its branch before its claude starts there, those watching it,
+/// and conn, told so (serverrun.restore_folder). Gone if it can't be.
+fn restore_folder(server: &mut Server, conn: u64, session: &Session) -> Result<(), Failure> {
+    let Some(cwd) = text(&session.meta["cwd"]).filter(|c| !Path::new(c).is_dir()) else { return Ok(()) };
+    let cwd = cwd.to_owned();
+    let transcript = session.transcript(&server.dir);
+    let Some(branch) = crate::worktree::restore(&cwd, transcript.as_deref()).map_err(Failure::Gone)? else {
+        return Ok(());
+    };
+    eprintln!("baude-server: made {cwd} again, on {branch}, for {}", session.session_id());
+    let note = json!({"op": "claude", "session": session.session_id(), "msg": crate::worktree::note(&cwd, &branch)});
+    let mut told: Vec<u64> = session.viewers.iter().filter(|(_, live)| **live).map(|(c, _)| *c).collect();
+    if !told.contains(&conn) {
+        told.push(conn);
+    }
+    for c in told {
+        server.send(c, note.clone());
+    }
+    Ok(())
 }
 
 pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
@@ -1101,6 +1129,10 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
     if program(&session.meta["model"]) != "claude" {
         return Err(invalid("this model's provider adapter is unavailable"));
     }
+    if let Some(cwd) = text(&session.meta["cwd"]).filter(|c| !Path::new(c).is_dir()) {
+        // (gone, and not made again before this: restore_folder's)
+        return Err(Failure::Gone(crate::worktree::missing(cwd)));
+    }
     // What the claude before ran is gone with it; heads attached told of its background tasks.
     if session.track.is_tracking() {
         let ended = session.track.forget();
@@ -1157,6 +1189,7 @@ fn input(
                 taken.push(json!(given));
                 taken.drain(..taken.len().saturating_sub(64));
             }
+            restore_folder(server, conn, session)?;
             ensure(server, session)?;
             if given.is_some() {
                 session.meta["taken"] = json!(taken);
@@ -1300,6 +1333,7 @@ fn input(
             session.save(&server.dir)?;
             if kind == "rewind_conversation" {
                 session.queue_held = session.busy;
+                restore_folder(server, conn, session)?;
                 ensure(server, session)?;
             }
             if kind == "get_context_usage" && session.meta["context_usage"].is_object() {

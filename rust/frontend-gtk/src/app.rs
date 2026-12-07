@@ -49,6 +49,8 @@ struct Launch {
     open: bool,
     /// Built, connected and listed, never shown: what it found said on stdout, then it quits.
     check: bool,
+    /// A file opened as code once it's settled (a scene's: PATH or PATH:LINE).
+    code: Option<(String, Option<u32>)>,
 }
 
 impl Launch {
@@ -85,6 +87,13 @@ impl Launch {
                 Some("--open") => launch.open = true,
                 Some("--dark") => launch.dark = true,
                 Some("--check") => launch.check = true,
+                Some("--code") => {
+                    let at = value()?.to_string_lossy().into_owned();
+                    launch.code = Some(match at.rsplit_once(':') {
+                        Some((path, line)) if line.parse::<u32>().is_ok() => (path.to_owned(), line.parse().ok()),
+                        _ => (at, None),
+                    });
+                }
                 _ => return Err(format!("Unknown option {}", arg.to_string_lossy())),
             }
         }
@@ -129,7 +138,7 @@ pub fn run() -> ExitCode {
                 }
                 shell.window.present();
                 if let Some(path) = launch.snapshot.clone() {
-                    shell.capture(app, path, launch.scroll, Rc::clone(&result));
+                    shell.capture(app, path, launch.scroll, launch.code.clone(), Rc::clone(&result));
                 }
             }
             Err(error) => {
@@ -1922,6 +1931,7 @@ impl Shell {
         app: &adw::Application,
         path: PathBuf,
         scroll: Option<f64>,
+        mut code: Option<(String, Option<u32>)>,
         result: Rc<Cell<ExitCode>>,
     ) {
         let app = app.clone();
@@ -1944,6 +1954,11 @@ impl Shell {
             if start.elapsed() < Duration::from_secs(30)
                 && (!shell.window.is_mapped() || waiting_for_chat || !settled || revision == 0)
             {
+                return glib::ControlFlow::Continue;
+            }
+            if let Some((path, line)) = code.take() {
+                crate::code_view::open_file(&shell, &path, line);
+                quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
             }
             if let Some(fraction) = scroll.filter(|_| !scrolled) {

@@ -4,7 +4,7 @@ app's): Baude started on a chat, or on a new one, its window drawn to a PNG once
 render_widget draws it), then closed.
 
     python_shot.py BAUDE_CHECKOUT OUT.png --size WxH [--session ID] [--cwd DIR] [--panel] [--dark]
-                   [--theme PACKAGE] [--scroll FRACTION]
+                   [--theme PACKAGE] [--scroll FRACTION] [--code PATH[:LINE]]
 """
 import argparse
 import json
@@ -24,6 +24,7 @@ ap.add_argument("--theme")
 ap.add_argument("--scroll", type=float)
 ap.add_argument("--scene")  # (a chrome scene: tests/rust_shots_chrome.py; the screen grabbed by the harness)
 ap.add_argument("--ready")
+ap.add_argument("--code")  # (a file opened as code once it's settled: PATH or PATH:LINE)
 ap.add_argument("--open", action="store_true")  # (every toggle, group and summary in the chat opened: the transcript's)
 args = ap.parse_args()
 width, height = map(int, args.size.split("x"))
@@ -74,6 +75,11 @@ def shoot():
         adj.set_value((adj.get_upper() - adj.get_page_size()) * args.scroll)
         return True
     if args.scroll is not None and ticks["n"] < 100:
+        return True
+    if args.code and ticks["n"] == 80:
+        path, _, line = args.code.rpartition(":") if args.code.rpartition(":")[2].isdigit() else (args.code, "", "")
+        win.show_code(path, int(line) if line else None)
+    if args.code and ticks["n"] < 100:  # (highlighted, its line scrolled to)
         return True
     if args.scene:
         sys.path.insert(0, os.path.join(args.root, "tests"))

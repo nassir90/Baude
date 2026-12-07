@@ -60,6 +60,74 @@ pub struct ReaderState {
     /// The names it searched for (not_in_code needs a search first).
     pub searched: std::collections::BTreeSet<String>,
     started: f64,
+    /// The chat's events as last followed.
+    pub events: Vec<Event>,
+}
+
+/// What the chat is made of, in order, as a reader of it sees it (signal_reader_events).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    You(String),
+    Call { id: String, name: String, input: Value },
+    Result { id: String, text: String },
+    Reply(String),
+}
+
+/// text cut to about limit characters, its start and end kept (_ref_trim).
+fn trim(text: &str, limit: usize) -> String {
+    let n = text.chars().count();
+    if n <= limit {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(limit * 7 / 10).collect();
+    let tail: String = text.chars().skip(n - limit * 3 / 10).collect();
+    format!("{} […{} more…] {}", head.trim_end(), n - limit, tail.trim_start())
+}
+
+/// A tool call in one line: its name and what it's about (_ref_call_line).
+fn call_line(name: &str, input: &Value) -> String {
+    let s = |k: &str| input[k].as_str().unwrap_or("").to_owned();
+    let what = match name {
+        "Read" | "Edit" | "Write" | "NotebookEdit" | "MultiEdit" => {
+            let mut w = if s("file_path").is_empty() { s("notebook_path") } else { s("file_path") };
+            if input.get("offset").is_some() || input.get("limit").is_some() {
+                w += &format!(" (from line {}", input["offset"].as_i64().unwrap_or(1));
+                w += &input["limit"].as_i64().map(|l| format!(", {l} lines)")).unwrap_or_else(|| ")".into());
+            }
+            w
+        }
+        "Grep" => format!("{:?}{}{}", s("pattern"), if s("path").is_empty() { String::new() } else { format!(" in {}", s("path")) }, if s("glob").is_empty() { String::new() } else { format!(" ({})", s("glob")) }),
+        "Glob" => format!("{}{}", s("pattern"), if s("path").is_empty() { String::new() } else { format!(" in {}", s("path")) }),
+        "Bash" => s("command"),
+        "Agent" | "Task" => format!("{} ({})", s("description"), if s("subagent_type").is_empty() { "general-purpose".into() } else { s("subagent_type") }),
+        _ => input.to_string(),
+    };
+    format!("{name}: {}", what.lines().next().unwrap_or("").chars().take(220).collect::<String>())
+}
+
+/// A part's events as its text (signal_reader_render, in full): your messages, Claude's calls with the start of
+/// each result, its replies.
+fn render(part: &[(usize, Event)]) -> String {
+    let mut lines = Vec::new();
+    let mut calls: BTreeMap<String, String> = BTreeMap::new();
+    for (n, e) in part {
+        match e {
+            Event::You(t) => lines.push(format!("[you] {}", trim(t, 2500))),
+            Event::Reply(t) => lines.push(format!("[reply {n}]\n{t}")),
+            Event::Call { id, name, input } => {
+                calls.insert(id.clone(), name.clone());
+                lines.push(format!("[Claude → {}]", call_line(name, input)));
+            }
+            Event::Result { id, text } => {
+                let limit = if matches!(calls.get(id).map(String::as_str), Some("Agent" | "Task")) { 1200 } else { 900 };
+                let body: Vec<String> = trim(text, limit).lines().take(24).map(|l| format!("  | {l}")).collect();
+                if !body.is_empty() {
+                    lines.push(body.join("\n"));
+                }
+            }
+        }
+    }
+    lines.join("\n")
 }
 
 impl ReaderState {
@@ -326,8 +394,17 @@ pub fn mcp_relay(socket: &Path) {
 impl Signal {
     /// The chat's replies (in order) for the reader to read: what's new given to it as a part, once it's free.
     pub fn follow_replies(self: &Arc<Self>, replies: &[String]) {
+        let events: Vec<Event> = replies.iter().map(|t| Event::Reply(t.clone())).collect();
+        self.follow_chat(&events);
+    }
+
+    /// The chat shown, in order, as a person following along sees it (signal_reader_events: your messages, Claude's
+    /// tool calls and their results, its replies): what's new given to the reader as a part, once it's free; and its
+    /// tool cards' calls (the card's "Called N times").
+    pub fn follow_chat(self: &Arc<Self>, events: &[Event]) {
         let start = {
             let mut st = self.state.lock().unwrap();
+            st.chat_events = events.to_vec();
             if st.halted || !super::options().reader {
                 return;
             }
@@ -340,9 +417,12 @@ impl Signal {
                     .and_then(|v| v.as_f64())
                     .unwrap_or(5.);
             }
-            let known: Vec<(String, String)> = replies
+            let known: Vec<(String, String)> = events
                 .iter()
-                .map(|t| (t.clone(), super::links::message_key(t)))
+                .filter_map(|e| match e {
+                    Event::Reply(t) => Some((t.clone(), super::links::message_key(t))),
+                    _ => None,
+                })
                 .collect();
             if known.len() < r.replies.len()
                 || known.iter().zip(&r.replies).any(|(a, b)| a.1 != b.1)
@@ -352,6 +432,7 @@ impl Signal {
             } else {
                 r.replies = known;
             }
+            r.events = events.to_vec();
             r.part.is_none() && !r.stopped && r.given < r.replies.len() && r.cost < r.budget
         };
         if start {
@@ -362,40 +443,65 @@ impl Signal {
     fn read_part(self: &Arc<Self>) {
         let (k, a, b, text, model) = {
             let mut st = self.state.lock().unwrap();
-            let names: Vec<String>;
-            {
-                let r = &st.reader;
-                let (a, b) = (r.given + 1, r.replies.len());
-                let mut seen = Vec::new();
-                for (text, _) in &r.replies[a - 1..b] {
-                    let mut hints = BTreeMap::new();
-                    for s in names::candidates(text, &[], &[], &mut hints).into_keys() {
-                        if !seen.contains(&s) {
-                            seen.push(s);
-                        }
-                    }
+            let (a, b) = (st.reader.given + 1, st.reader.replies.len());
+            // (the part's events: from after the reply read last to its last reply, numbered as the chat's replies)
+            let mut part = Vec::new();
+            let mut n = 0;
+            for e in &st.reader.events {
+                // (a reply is its own; what comes before it, your message and the calls, goes with it)
+                let segment = if matches!(e, Event::Reply(_)) {
+                    n += 1;
+                    n
+                } else {
+                    n + 1
+                };
+                if segment > b {
+                    break;
                 }
-                names = seen;
+                if segment >= a {
+                    part.push((segment, e.clone()));
+                }
             }
-            let lines: Vec<String> = names
-                .iter()
-                .map(|s| match st.refs.get(s) {
-                    Some(r) => format!("- `{s}`: {}", r.summary()),
-                    None => format!("- `{s}`: not looked up"),
-                })
-                .collect();
+            let body = render(&part);
+            // (the names Baude's rules found in its replies, with their answers: _job_reader_part)
+            let mut lines = Vec::new();
+            for (n, e) in &part {
+                let Event::Reply(text) = e else { continue };
+                let mut hints = BTreeMap::new();
+                let cands = names::candidates(text, &[], &[], &mut hints);
+                if cands.is_empty() {
+                    continue;
+                }
+                let bits: Vec<String> = cands
+                    .keys()
+                    .take(30)
+                    .map(|s| match st.refs.get(s) {
+                        None => format!("`{s}` (not looked up)"),
+                        Some(r) if r.status == "pending" => format!("`{s}` (not looked up)"),
+                        Some(r) if r.status == "not_found" => {
+                            format!("`{s}`: not found ({})", r.reason.lines().next().unwrap_or("").chars().take(60).collect::<String>())
+                        }
+                        Some(r) => {
+                            let at = r.locations.first().map(|l| format!("{}{}", l.path, l.line.map(|n| format!(":{n}")).unwrap_or_default())).unwrap_or_default();
+                            let many = if r.status == "ambiguous" { format!("{} matches, first ", r.locations.len()) } else { String::new() };
+                            format!("`{s}`: {many}{at}").trim_end_matches([':', ' ']).to_owned()
+                        }
+                    })
+                    .collect();
+                lines.push(format!("- reply {n}: {}", bits.join("; ")));
+            }
+            let names_block = if lines.is_empty() {
+                "Baude's rules found no backticked names here: the names are yours to find.\n".to_owned()
+            } else {
+                format!(
+                    "The backticked names Baude's rules found (and the routes in code blocks), with their answers (decide what each means there; the names written in prose are yours to add):\n{}\n",
+                    lines.join("\n")
+                )
+            };
             let r = &mut st.reader;
-            let (a, b) = (r.given + 1, r.replies.len());
             r.parts += 1;
             let k = r.parts;
-            let events: Vec<String> = (a..=b)
-                .map(|n| format!("[reply {n}]\n{}", r.replies[n - 1].0))
-                .collect();
-            let text = format!(
-                "Part {k}: replies {a} to {b}.\n\n{}\n\nThe backticked names Baude's rules found:\n{}\nDecide every name in replies {a} to {b} with mcp__signal__decide.",
-                events.join("\n\n"),
-                lines.join("\n")
-            );
+            let text = format!("Part {k}: replies {a} to {b}.\n\n{body}\n\n{names_block}\nDecide every name in replies {a} to {b} with mcp__signal__decide.");
             r.part = Some((k, a, b));
             r.started = now();
             let total = r.replies.len();

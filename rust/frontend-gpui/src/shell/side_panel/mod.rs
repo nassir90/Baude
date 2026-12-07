@@ -13,6 +13,7 @@ pub mod side_questions;
 pub mod signal;
 pub mod subagents;
 pub mod tasks;
+pub mod views;
 pub mod widgets;
 
 use std::{rc::Rc, time::Instant};

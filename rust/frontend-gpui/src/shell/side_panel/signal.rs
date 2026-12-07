@@ -75,6 +75,28 @@ struct Win {
     /// The pointer's last place over a reply (where a popover points).
     pointer: Point<Pixels>,
     names_seen: usize,
+    blocks_seen: usize,
+}
+
+/// The chat's history as Signal's reader reads it (signal_reader_events).
+fn chat_events(blocks: &[client_core::history::ChatBlock]) -> Vec<core::reader::Event> {
+    use client_core::history::ChatBlock;
+    use core::reader::Event;
+    let mut out = Vec::new();
+    for b in blocks {
+        match b {
+            ChatBlock::User(t) => out.push(Event::You(t.clone())),
+            ChatBlock::Reply(t) => out.push(Event::Reply(t.clone())),
+            ChatBlock::Tool(call) => {
+                out.push(Event::Call { id: call.id.clone(), name: call.name.clone(), input: call.input.clone() });
+                if let Some(o) = &call.output {
+                    out.push(Event::Result { id: call.id.clone(), text: o.clone() });
+                }
+            }
+            ChatBlock::Thinking(_) => {}
+        }
+    }
+    out
 }
 
 thread_local! {
@@ -105,6 +127,23 @@ pub struct State {
 /// The window's Signal as the chat shown says (apply_chat_signal): something happens only when the chat or its
 /// folder changed.
 pub fn window(shell: &mut Shell, cx: &mut Context<Shell>) {
+    if OPEN_KUBE.with(|f| f.borrow().is_none()) {
+        let weak = cx.entity().downgrade();
+        OPEN_KUBE.with(|f| {
+            *f.borrow_mut() = Some(Box::new(move |r: core::resolve::Running, cx: &mut App| {
+                let _ = weak.update(cx, |this, _| {
+                    super::views::open_kubernetes(this, &r.context, Some(&r.namespace), Some(&r.kind), Some(&r.name));
+                });
+            }))
+        });
+    }
+    // (the chat in order, your messages and its calls too, for the reader to read and the tool cards' calls)
+    let blocks = shell.history.blocks.len();
+    if let Some(signal) = current()
+        && with(|w| std::mem::replace(&mut w.blocks_seen, blocks) != blocks)
+    {
+        signal.follow_chat(&chat_events(&shell.history.blocks));
+    }
     let item = shell.view.selected_chat.clone();
     let cwd = shell
         .current()
@@ -228,6 +267,13 @@ pub fn set_signal(
     }
     let keep = !cwd.is_empty() && (on || links);
     let signal = keep.then(|| Signal::for_folder(&cwd, !on));
+    // (what it asks the chat's host: the running databases, the name catalogue)
+    if let (Some(s), Some(chat)) = (&signal, &chat)
+        && let Some(client) = shell.network.client(&chat.host)
+    {
+        s.set_host(Some(core::live::Host { client, runtime: shell.runtime.handle().clone() }));
+        with(|w| w.blocks_seen = usize::MAX);
+    }
     let mut stopped = Vec::new();
     if let Some(s) = &signal {
         if on {
@@ -443,17 +489,6 @@ fn reply_links(text: &str) -> Vec<Link> {
             on,
         );
     }
-    let replies = with(|w| {
-        if !w
-            .replies
-            .iter()
-            .any(|r| links::message_key(r) == links::message_key(text))
-        {
-            w.replies.push(text.to_owned());
-        }
-        w.replies.clone()
-    });
-    signal.follow_replies(&replies);
     if !show {
         return Vec::new();
     }
@@ -802,6 +837,12 @@ fn paragraph(
                     return;
                 }
                 with(|w| w.hovered = uri.clone());
+                // (a table or column: its running database looked for now, so a click opens it at once)
+                if let (Some(s), Some(sig)) = (&uri, current())
+                    && page::db_target(&sig, s, with(|w| w.message.clone()).as_deref()).is_some()
+                {
+                    sig.prefetch_db();
+                }
                 let lit = uri.and_then(|s| current().and_then(|sig| page::hover(&sig, &s)));
                 let _ = weak.update(cx, |this, _| match lit {
                     Some((rev, sha)) => super::git::hover(this, rev.as_deref(), sha.as_deref()),
@@ -871,9 +912,8 @@ fn open_ref(shell: &mut Shell, surface: &str, at: Point<Pixels>, cx: &mut Contex
             })
         }),
         Click::Nothing => {}
-        Click::Open { path, .. } => {
-            super::files::open_file(shell, &path);
-        }
+        Click::Open { path, line } => super::views::open_code(shell, &path, line),
+        Click::Schema => open_schema(shell, surface, at, cx),
         Click::Lookup => with(|w| {
             w.pop = Some(Pop {
                 surface: surface.to_owned(),
@@ -882,7 +922,7 @@ fn open_ref(shell: &mut Shell, surface: &str, at: Point<Pixels>, cx: &mut Contex
                 explain: None,
             })
         }),
-        Click::Popover | Click::Schema => with(|w| {
+        Click::Popover => with(|w| {
             w.pop = Some(Pop {
                 surface: surface.to_owned(),
                 lookup: false,
@@ -906,6 +946,33 @@ fn open_ref(shell: &mut Shell, surface: &str, at: Point<Pixels>, cx: &mut Contex
         },
     }
     cx.notify();
+}
+
+/// A table or column: its running database's diagram, found off the main loop (open_db_name); without that view
+/// (or the database), its popover.
+fn open_schema(shell: &mut Shell, surface: &str, at: Point<Pixels>, cx: &mut Context<Shell>) {
+    let Some(signal) = current() else { return };
+    let message = with(|w| w.message.clone());
+    let target = page::db_target(&signal, surface, message.as_deref());
+    let name = surface.to_owned();
+    let _ = shell;
+    cx.spawn(async move |weak, cx| {
+        let s2 = signal.clone();
+        let found = cx
+            .background_executor()
+            .spawn(async move { target.and_then(|(t, c)| s2.locate_db(t.as_deref(), c.as_deref())) })
+            .await;
+        let _ = weak.update(cx, |this, cx| {
+            let opened = found.is_some_and(|(t, c)| {
+                super::views::open_database(this, &t.container, &t.database, &t.schema, Some(&t.name), c.as_deref())
+            });
+            if !opened {
+                with(|w| w.pop = Some(Pop { surface: name.clone(), lookup: false, at, explain: None }));
+            }
+            cx.notify();
+        });
+    })
+    .detach();
 }
 
 fn show_git(
@@ -1063,19 +1130,27 @@ fn names_popover_of(
                 .min_w_0()
                 .child(markup(&card.title, &theme, &mono)),
         );
-    if card.kube_context.is_some() {
-        head = head.child(icon_btn(
-            "pop-kube",
-            "links/k8s.svg",
-            "Open this cluster in the Kubernetes view".into(),
-        ));
+    if let Some(context) = card.kube_context.clone() {
+        head = head.child(
+            icon_btn("pop-kube", "links/k8s.svg", "Open this cluster in the Kubernetes view".into()).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    with(|w| w.pop = None);
+                    super::views::open_kubernetes(this, &context, None, None, None);
+                    cx.notify();
+                },
+            )),
+        );
     }
     if card.schema {
-        head = head.child(icon_btn(
-            "pop-db",
-            "links/db.svg",
-            "Show it in its database's schema diagram".into(),
-        ));
+        let (name, at) = (surface.to_owned(), with(|w| w.pointer));
+        head = head.child(
+            icon_btn("pop-db", "links/db.svg", "Show it in its database's schema diagram".into()).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    with(|w| w.pop = None);
+                    open_schema(this, &name, at, cx);
+                },
+            )),
+        );
     }
     head = head
         .child(
@@ -1245,10 +1320,21 @@ fn running_view(
                         .child("●"),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(r.text()))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+                .cursor_pointer()
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(move |_, window, cx| {
+                    let _ = window;
+                    let r = r.clone();
+                    let _ = OPEN_KUBE.with(|f| f.borrow().as_ref().map(|f| f(r, cx)));
+                }),
         );
     }
     Some(col.into_any_element())
+}
+
+thread_local! {
+    /// The Kubernetes view's hook as running rows call it (they're drawn where no shell's at hand).
+    static OPEN_KUBE: RefCell<Option<Box<dyn Fn(core::resolve::Running, &mut App)>>> = const { RefCell::new(None) };
 }
 
 /// A link logo's asset path (schema/icons/links).
@@ -1789,6 +1875,9 @@ fn card_view(
     for fact in &card.facts {
         body = body.child(markup(fact, theme, mono));
     }
+    if let Some(known) = &card.known {
+        body = body.child(div().text_color(theme.muted_foreground).child(known.clone()));
+    }
     if let Some(fields) = &card.inputs {
         if fields.is_empty() {
             body = body.child(div().opacity(0.6).child(say("signal_card.no_inputs", &[])));
@@ -1832,6 +1921,41 @@ fn card_view(
             }
             body = body.child(list);
         }
+    }
+    if let Some(output) = &card.output {
+        body = body
+            .child(div().font_weight(FontWeight::BOLD).opacity(0.6).text_size(px(metrics.body * 0.85)).child(say("meta.output", &[])))
+            .child(
+                div()
+                    .font_family(mono.clone())
+                    .text_size(px(metrics.caption))
+                    .p(px(8.))
+                    .rounded(px(metrics.code))
+                    .bg(theme.foreground.opacity(0.06))
+                    .child(output.clone()),
+            );
+    }
+    if let Some((n, last)) = &card.called {
+        let more = if *n > 1 { say("signal_card.last_ones", &[]) } else { ":".into() };
+        body = body.child(
+            row()
+                .child(div().font_weight(FontWeight::BOLD).child(say("signal_card.called", &[("n", (*n).into())])))
+                .child(more),
+        );
+        for input in last {
+            body = body.child(
+                div()
+                    .font_family(mono.clone())
+                    .text_size(px(metrics.caption))
+                    .p(px(8.))
+                    .rounded(px(metrics.code))
+                    .bg(theme.foreground.opacity(0.06))
+                    .child(input.clone()),
+            );
+        }
+    }
+    if let Some(line) = &card.kinds_line {
+        body = body.child(div().opacity(0.7).child(line.clone()));
     }
     if !card.places.is_empty() {
         body = body.child(

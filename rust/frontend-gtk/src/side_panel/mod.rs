@@ -17,6 +17,7 @@ pub mod signal;
 pub mod slide;
 pub mod subagents;
 pub mod tasks;
+pub mod views;
 pub mod widgets;
 
 use std::{

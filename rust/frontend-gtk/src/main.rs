@@ -52,6 +52,7 @@ mod tests {
             include_str!("side_panel/artifacts.rs"),
             include_str!("side_panel/browser.rs"),
             include_str!("side_panel/files.rs"),
+            include_str!("side_panel/views.rs"),
             include_str!("side_panel/git.rs"),
             include_str!("side_panel/memory.rs"),
             include_str!("side_panel/processes.rs"),

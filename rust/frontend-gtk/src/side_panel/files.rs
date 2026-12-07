@@ -554,7 +554,7 @@ impl View {
         if self.0.dirs.borrow().get(&path).copied().unwrap_or(false) {
             self.expand(pos, !row.is_expanded());
         } else {
-            open_file(&self.0.view, &path);
+            open_clicked(&self.0.view, &path);
         }
     }
 
@@ -903,7 +903,7 @@ impl View {
                         button.set_child(Some(&stack));
                         let path = tile.entry.path.clone();
                         let grid = self.0.grid.clone();
-                        button.connect_clicked(move |_| open_file(&grid, &path));
+                        button.connect_clicked(move |_| open_clicked(&grid, &path));
                         line.append(&button);
                     }
                     self.0.grid.append(&line);
@@ -1074,6 +1074,15 @@ pub fn open_file(widget: &impl IsA<gtk::Widget>, path: &str) {
         lightbox(widget, paths, at);
     } else {
         core::launch(path, false);
+    }
+}
+
+/// A file clicked on the page: a picture large; anything else in a code tab (views::open_code).
+fn open_clicked(widget: &impl IsA<gtk::Widget>, path: &str) {
+    if core::is_picture(path) {
+        open_file(widget, path);
+    } else {
+        super::views::open_code(widget, path, None);
     }
 }
 

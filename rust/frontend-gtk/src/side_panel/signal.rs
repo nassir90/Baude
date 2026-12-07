@@ -237,6 +237,12 @@ pub fn set_signal(shell: &Rc<Shell>, on: Option<bool>, links: Option<bool>, save
     }
     let keep = !cwd.is_empty() && (on || links);
     let signal = keep.then(|| Signal::for_folder(&cwd, !on));
+    // (what it asks the chat's host: the running databases, the name catalogue)
+    if let (Some(s), Some(chat)) = (&signal, &chat)
+        && let (Some(client), Ok(runtime)) = (shell.network.client(&chat.host), tokio::runtime::Handle::try_current())
+    {
+        s.set_host(Some(core::live::Host { client, runtime }));
+    }
     let mut stopped = Vec::new();
     if let Some(s) = &signal {
         if on {
@@ -426,6 +432,27 @@ fn sync_header(shell: &Rc<Shell>) {
 
 // ----------------------------------------------------------------------------------------- links in replies --
 
+/// The chat's history as Signal's reader reads it (signal_reader_events).
+pub fn chat_events(blocks: &[client_core::history::ChatBlock]) -> Vec<core::reader::Event> {
+    use client_core::history::ChatBlock;
+    use core::reader::Event;
+    let mut out = Vec::new();
+    for b in blocks {
+        match b {
+            ChatBlock::User(t) => out.push(Event::You(t.clone())),
+            ChatBlock::Reply(t) => out.push(Event::Reply(t.clone())),
+            ChatBlock::Tool(call) => {
+                out.push(Event::Call { id: call.id.clone(), name: call.name.clone(), input: call.input.clone() });
+                if let Some(o) = &call.output {
+                    out.push(Event::Result { id: call.id.clone(), text: o.clone() });
+                }
+            }
+            ChatBlock::Thinking(_) => {}
+        }
+    }
+    out
+}
+
 /// A reply as it's drawn (chat.rs): queued for Signal (once), and, with links shown, its names made links.
 pub fn linked(text: &str) -> String {
     let Some(signal) = signal() else {
@@ -445,18 +472,10 @@ pub fn linked(text: &str) -> String {
             on,
         );
     }
-    // (the chat's replies in order, for the reader to read)
-    let replies = with(|w| {
-        if !w
-            .replies
-            .iter()
-            .any(|r| links::message_key(r) == links::message_key(text))
-        {
-            w.replies.push(text.to_owned());
-        }
-        w.replies.clone()
-    });
-    signal.follow_replies(&replies);
+    // (the chat in order, your messages and its calls too, for the reader to read and the tool cards' calls)
+    if first && let Some(shell) = shell() {
+        signal.follow_chat(&chat_events(&shell.chat_blocks()));
+    }
     if !show {
         return text.to_owned();
     }
@@ -622,10 +641,14 @@ fn hover(uri: Option<String>) {
     let (Some(shell), Some(signal)) = (shell(), signal()) else {
         return;
     };
-    let lit = uri
-        .as_deref()
-        .and_then(links::decode)
-        .and_then(|(surface, _)| page::hover(&signal, &surface));
+    let decoded = uri.as_deref().and_then(links::decode);
+    // (a table or column: its running database looked for now, so a click opens it at once)
+    if let Some((surface, message)) = &decoded
+        && page::db_target(&signal, surface, message.as_deref()).is_some()
+    {
+        signal.prefetch_db();
+    }
+    let lit = decoded.and_then(|(surface, _)| page::hover(&signal, &surface));
     match lit {
         Some((rev, sha)) => shell.panel.pages.git.hover(rev.as_deref(), sha.as_deref()),
         None => shell.panel.pages.git.hover(None, None),
@@ -652,9 +675,10 @@ fn open_ref(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &gtk
             names_popover_of(shell, signal, page::card_of(&r, &signal.root), anchor)
         }
         Click::Nothing => {}
-        Click::Open { path, line: _ } => super::files::open_file(anchor, &path),
+        Click::Open { path, line } => super::views::open_code(anchor, &path, line),
         Click::Lookup => lookup_popover(shell, signal, surface, anchor),
-        Click::Popover | Click::Schema => names_popover(shell, signal, surface, anchor),
+        Click::Popover => names_popover(shell, signal, surface, anchor),
+        Click::Schema => open_schema(shell, signal, surface, anchor),
         Click::Git { rev, sha, folder } => show_git(shell, rev, sha, folder),
         Click::Url(url) => {
             let _ = gtk::UriLauncher::new(&url).launch(
@@ -669,6 +693,30 @@ fn open_ref(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &gtk
             None => lookup_popover(shell, signal, surface, anchor),
         },
     }
+}
+
+/// A table or column: its running database's diagram, found off the main loop (open_db_name); without that view
+/// (or the database), its popover.
+fn open_schema(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &gtk::Label) {
+    let message = with(|w| w.message.clone());
+    let target = page::db_target(signal, surface, message.as_deref());
+    let (s2, weak, name, anchor2) = (signal.clone(), Rc::downgrade(shell), surface.to_owned(), anchor.clone());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let found = target.and_then(|(t, c)| s2.locate_db(t.as_deref(), c.as_deref()));
+        let _ = tx.send(found);
+    });
+    let signal = signal.clone();
+    glib::spawn_future_local(async move {
+        let found = rx.await.ok().flatten();
+        let Some(shell) = weak.upgrade() else { return };
+        let opened = found.is_some_and(|(t, c)| {
+            super::views::open_database(&shell, &t.container, &t.database, &t.schema, Some(&t.name), c.as_deref())
+        });
+        if !opened {
+            names_popover(&shell, &signal, &name, &anchor2);
+        }
+    });
 }
 
 fn show_git(shell: &Rc<Shell>, rev: Option<String>, sha: Option<String>, folder: Option<String>) {
@@ -822,18 +870,35 @@ fn names_popover_of(
         head.append(&b);
         b
     };
-    if card.kube_context.is_some() {
-        icon_button(
-            "baude-kube-symbolic",
-            "Open this cluster in the Kubernetes view",
-        );
+    let logo_button = |logo: &str, tip: &str| {
+        let image = gtk::Image::builder().pixel_size(16).build();
+        let hex = if adw::StyleManager::default().is_dark() { "#ffffff" } else { "#2e3436" };
+        if let Some(tex) = logo_texture(logo, hex, 16 * anchor.scale_factor().max(1)) {
+            image.set_paintable(Some(&tex));
+        }
+        let b = gtk::Button::builder().child(&image).tooltip_text(tip).valign(gtk::Align::Start).css_classes(["flat"]).build();
+        head.append(&b);
+        b
+    };
+    if let Some(context) = card.kube_context.clone() {
+        let b = logo_button("k8s", "Open this cluster in the Kubernetes view");
+        let (weak, pop2) = (Rc::downgrade(shell), pop.clone());
+        b.connect_clicked(move |_| {
+            pop2.popdown();
+            if let Some(shell) = weak.upgrade() {
+                super::views::open_kubernetes(&shell, &context, None, None, None);
+            }
+        });
     }
     if card.schema {
-        let b = icon_button(
-            "baude-db-symbolic",
-            "Show it in its database's schema diagram",
-        );
-        b.set_sensitive(false);
+        let b = logo_button("db", "Show it in its database's schema diagram");
+        let (weak, s2, n2, a2, pop2) = (Rc::downgrade(shell), signal.clone(), surface.to_owned(), anchor.clone(), pop.clone());
+        b.connect_clicked(move |_| {
+            pop2.popdown();
+            if let Some(shell) = weak.upgrade() {
+                open_schema(&shell, &s2, &n2, &a2);
+            }
+        });
     }
     let again = icon_button("view-refresh-symbolic", &card.again_tip);
     let open = icon_button("baude-open-symbolic", &say("common.open", &[]));
@@ -948,6 +1013,7 @@ fn names_popover_of(
 /// Where a name runs in your local clusters, added to column once it's known (kube_running_rows): a dim Running
 /// heading and a row per workload; nothing if it runs nowhere or kubectl isn't here.
 fn running_rows(column: &gtk::Box, names: Vec<String>) {
+    let shell = shell();
     if names.is_empty() {
         return;
     }
@@ -1564,6 +1630,11 @@ impl View {
         }
         for fact in &card.facts {
             body.append(&sel(fact));
+        }
+        if let Some(known) = &card.known {
+            let l = sel(&glib::markup_escape_text(known));
+            l.add_css_class("dim-label");
+            body.append(&l);
         }
         if let Some(fields) = &card.inputs {
             if fields.is_empty() {

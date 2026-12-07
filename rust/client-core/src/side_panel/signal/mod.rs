@@ -6,6 +6,8 @@
 
 pub mod glossary;
 pub mod links;
+pub mod live;
+pub mod lsp;
 pub mod names;
 pub mod page;
 pub mod reader;
@@ -106,6 +108,8 @@ enum Job {
         keep: bool,
     },
     Stale(String),
+    /// The catalogue read again (the host's), and the replies shown while it isn't running linked from it.
+    Catalogue,
 }
 
 /// What it's doing and has found, shared by the worker and the windows.
@@ -129,6 +133,10 @@ pub struct State {
     looked: BTreeSet<String>,
     /// The reader: its chat, its decisions, its spending.
     pub reader: reader::ReaderState,
+    /// The replies queued (their texts): linked again from the catalogue once it's in.
+    pub shown_texts: Vec<String>,
+    /// The chat shown's events (your messages, its tool calls and results, its replies): its tool cards' calls.
+    pub chat_events: Vec<reader::Event>,
 }
 
 pub struct Signal {
@@ -142,6 +150,11 @@ pub struct Signal {
     /// The reader's Claude Code session, and the socket its tools are asked over.
     session: Mutex<Option<reader::Session>>,
     tools_socket: Mutex<Option<std::path::PathBuf>>,
+    /// The host its chats run on (what it asks about databases and the catalogue), and what it said.
+    host: Mutex<Option<live::Host>>,
+    live: Mutex<live::Live>,
+    /// The language servers (lsp.rs), started as code names need them.
+    code: Mutex<lsp::Code>,
 }
 
 static SIGNALS: LazyLock<Mutex<HashMap<String, Arc<Signal>>>> = LazyLock::new(Default::default);
@@ -182,6 +195,9 @@ impl Signal {
             changed: watch::channel(0).0,
             session: Mutex::new(None),
             tools_socket: Mutex::new(None),
+            host: Mutex::new(None),
+            live: Mutex::new(live::Live::default()),
+            code: Mutex::new(lsp::Code::default()),
         });
         let worker = Arc::downgrade(&signal);
         let folder = folder.to_owned();
@@ -238,21 +254,31 @@ impl Signal {
         let agents = self.agents.agent_names();
         let skills = self.agents.skill_names();
         let mut cands = names::candidates(text, &agents, &skills, &mut hints);
+        // (and the names the catalogue has: the folder's files, branches, Kubernetes objects, databases' tables…)
+        let catalogue = self.catalogue_now();
         let catalogued = |n: &str| -> Option<&'static str> {
-            let st = self.state.lock().unwrap();
-            st.refs
-                .get(n)
-                .filter(|r| r.found() && matches!(r.kind.as_str(), "file" | "branch" | "k8s"))
-                .map(|r| match r.kind.as_str() {
-                    "file" => "file",
-                    "branch" => "branch",
-                    _ => "k8s",
-                })
+            catalogue.get(n).map(|e| match e.kind.as_str() {
+                "file" => "file",
+                "branch" => "branch",
+                "k8s" => "k8s",
+                _ => "symbol",
+            })
         };
         for (s, c) in names::catalogue_hits(text, &catalogued) {
             cands.entry(s).or_insert(c);
         }
         cands.retain(|s, _| !names::cloud_provider(s));
+        self.update(|st| {
+            if !st.shown_texts.iter().any(|t| t == text) {
+                st.shown_texts.push(text.to_owned());
+                let cut = st.shown_texts.len().saturating_sub(2000);
+                st.shown_texts.drain(..cut);
+            }
+        });
+        if self.live.lock().unwrap().catalogue.as_ref().is_none_or(|c| c.0.elapsed() > live::TTL) {
+            self.live.lock().unwrap().catalogue = Some((std::time::Instant::now(), self.catalogue_now()));
+            self.post(Job::Catalogue);
+        }
         if cands.is_empty() {
             return Vec::new();
         }
@@ -368,6 +394,14 @@ impl Signal {
             }
             st.reader.stopped = true;
             st.reader.part = None;
+            let servers = self.code.try_lock().map(|mut c| {
+                let n = c.running();
+                c.stop();
+                n
+            }).unwrap_or(0);
+            if servers > 0 {
+                stopped.push(format!("{servers} language server{}", if servers == 1 { "" } else { "s" }));
+            }
             st.waiting = 0;
             st.activity = None;
             let entry = format!(
@@ -591,6 +625,36 @@ fn work(
                     ));
                 });
             }
+            Job::Catalogue => {
+                *signal.live.lock().unwrap() = live::Live {
+                    databases: signal.live.lock().unwrap().databases.take(),
+                    catalogue: None,
+                };
+                let cat = signal.catalogue();
+                let tables = signal.databases().0;
+                // (the names the replies shown have that the catalogue knows: linked from what it says, nothing
+                // looked up, while Signal isn't running; looked up once it is)
+                let texts = signal.with(|s| s.shown_texts.clone());
+                let mut found = Vec::new();
+                for text in &texts {
+                    let has = |n: &str| cat.get(n).map(|_| "symbol");
+                    for (name, _) in names::catalogue_hits(text, &has) {
+                        if !found.contains(&name) {
+                            found.push(name);
+                        }
+                    }
+                }
+                signal.update(|st| {
+                    for name in found {
+                        if !st.refs.contains_key(&name)
+                            && let Some(entry) = cat.get(&name)
+                        {
+                            st.refs.insert(name.clone(), live::catalogue_ref(&name, entry, &tables));
+                            st.strong.insert(name);
+                        }
+                    }
+                });
+            }
             Job::Stale(surface) => {
                 signal.update(|st| {
                     if let Some(r) = st.refs.get_mut(&surface) {
@@ -631,6 +695,22 @@ fn work(
                                 ))
                             });
                             let mut r = repo.resolve(&surface, kind, &touched, &signal.agents);
+                            // (a code name, through the language servers, when the patterns can't settle it)
+                            if r.kind == "symbol"
+                                && options().lsp
+                                && (r.status != "resolved" || surface.contains('.'))
+                                && let Some(better) = signal.symbol_lsp(&mut repo, &surface, &touched)
+                            {
+                                r = better;
+                            }
+                            // (a name no code defines that a running database has: built at run time)
+                            if r.status == "not_found"
+                                && matches!(kind, "symbol" | "env")
+                                && regex::Regex::new(r"^[A-Za-z_]\w{2,}$").unwrap().is_match(&surface)
+                                && let Some(db) = signal.live_db_name(&surface)
+                            {
+                                r = db;
+                            }
                             for loc in &mut r.locations {
                                 anchor(&repo.root, loc);
                             }
@@ -751,6 +831,9 @@ pub fn set_option(which: &str, on: bool) {
         _ => "signal_tool_schemas",
     };
     files::set_setting(key, Value::Bool(on));
+    if which == "lsp" && on && lsp::commands().is_empty() {
+        std::thread::spawn(lsp::fetch); // (the first time on: the pinned servers fetched once, with npm)
+    }
     if which == "tools" && on && resolve::tool_catalog().is_none() {
         std::thread::spawn(resolve::tool_fetch); // (the first time on: fetched once per Claude Code version)
     }

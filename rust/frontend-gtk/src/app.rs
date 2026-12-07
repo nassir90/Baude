@@ -602,6 +602,11 @@ impl Shell {
         self.panel.refresh(self);
     }
 
+    /// The open chat's history as last read (Signal's reader reads it; its tool cards' calls).
+    pub fn chat_blocks(&self) -> Vec<client_core::history::ChatBlock> {
+        self.history.try_borrow().map(|h| h.1.blocks.clone()).unwrap_or_default()
+    }
+
     /// The replies drawn again (Signal's links changed: WindowSignal's relink).
     pub fn relink(&self) {
         self.refresh_transcript(true);

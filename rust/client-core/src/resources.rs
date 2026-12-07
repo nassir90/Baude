@@ -572,6 +572,47 @@ impl Table {
                 }
             }
         }
+        self.saved(settings, setting)
+    }
+
+    /// A value clicked in column i's list, as the Git branch list picks (BaudeInternal#598): a click shows only its
+    /// rows (again, on the only one picked: every row); add (Shift or Ctrl/⌘ held) adds it to those picked or takes
+    /// it out. None picked is every row. Returns the settings change that keeps it.
+    pub fn pick_one(
+        &mut self,
+        i: usize,
+        value: &str,
+        add: bool,
+        settings: &Map<String, Value>,
+        setting: &str,
+    ) -> Map<String, Value> {
+        let choices = self.choices(i, |_| true);
+        let filtering = self.filtering(i);
+        let mut picked: BTreeSet<String> =
+            choices.iter().filter(|c| filtering && c.on).map(|c| c.value.clone()).collect();
+        if add {
+            if !picked.remove(value) {
+                picked.insert(value.to_owned());
+            }
+        } else if picked.len() == 1 && picked.contains(value) {
+            picked.clear();
+        } else {
+            picked = BTreeSet::from([value.to_owned()]);
+        }
+        if let Some(column) = self.columns.get(i) {
+            let gone: BTreeSet<String> =
+                choices.into_iter().map(|c| c.value).filter(|v| !picked.is_empty() && !picked.contains(v)).collect();
+            if gone.is_empty() {
+                self.hidden.remove(&column.title);
+            } else {
+                self.hidden.insert(column.title.clone(), gone);
+            }
+        }
+        self.saved(settings, setting)
+    }
+
+    /// The settings change that keeps the column filters.
+    fn saved(&self, settings: &Map<String, Value>, setting: &str) -> Map<String, Value> {
         let mut saved = settings
             .get(setting)
             .and_then(Value::as_object)

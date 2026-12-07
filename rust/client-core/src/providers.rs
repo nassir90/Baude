@@ -374,6 +374,32 @@ impl Choices {
     }
 }
 
+/// A host as the picker sees it, from what it last said (its info's models, its claude's, its providers).
+pub fn host_of(remote: &crate::hosts::Remote) -> Option<Host> {
+    let info = remote.info.as_ref()?;
+    let claude = info.init.clone().flatten().and_then(|i| i.get("models")?.as_array().cloned()).unwrap_or_default();
+    let models = claude
+        .into_iter()
+        .chain(info.models.iter().flatten().filter_map(|m| serde_json::to_value(m).ok()))
+        .collect();
+    Some(Host {
+        id: info.id.clone(),
+        name: info.name.clone().or_else(|| remote.label().map(str::to_owned)).unwrap_or_else(|| remote.key.clone()),
+        here: remote.mine(),
+        models,
+        providers: info.providers.iter().flatten().filter_map(|p| serde_json::to_value(p).ok()).collect(),
+    })
+}
+
+/// The provider picker for a chat on chat_host (its key) showing the model shown, as the mesh has it now.
+pub fn choices(app: &crate::state::AppState, chat_host: &str, shown: Option<&str>) -> Choices {
+    let Some(host) = app.hosts.remotes.get(chat_host).and_then(host_of) else {
+        return Choices::default();
+    };
+    let others: Vec<Host> = app.hosts.remotes.values().filter(|r| r.key != chat_host).filter_map(host_of).collect();
+    Choices::new(&host, &others, shown)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

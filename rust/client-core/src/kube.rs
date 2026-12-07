@@ -524,6 +524,25 @@ impl Kube {
         self.show_namespaces(if all { None } else { Some(shown) })
     }
 
+    /// A namespace clicked in the namespaces list, as the Git branch list picks (BaudeInternal#598): a click shows
+    /// only it (again, on the only one shown: all); add (Shift or Ctrl/⌘ held) adds it or takes it out. None picked
+    /// is all of them.
+    pub fn ns_pick(&mut self, name: &str, add: bool) -> Option<Ask> {
+        let mut picked = self.ns_shown.clone().unwrap_or_default();
+        if add {
+            if let Some(at) = picked.iter().position(|n| n == name) {
+                picked.remove(at);
+            } else {
+                picked.push(name.to_owned());
+            }
+        } else if picked == [name] {
+            picked.clear();
+        } else {
+            picked = vec![name.to_owned()];
+        }
+        self.show_namespaces((!picked.is_empty()).then_some(picked))
+    }
+
     /// Show these namespaces' objects (None: every one's). Home's totals are read again for them; a table is only
     /// filtered.
     pub fn show_namespaces(&mut self, names: Option<Vec<String>>) -> Option<Ask> {
@@ -938,6 +957,27 @@ impl ResourceView for Kube {
         let ns = self.table.rows.get(row)?.cell(column).to_owned();
         (!ns.is_empty()).then(|| self.set_namespace(&ns)).flatten()
     }
+}
+
+/// A pod's containers as its Containers cell draws them (KubeSquares): each one's look (ok, starting, restarted, bad,
+/// done), init containers first; the tooltip naming each and its state.
+pub fn squares(row: &Row) -> (Vec<String>, String) {
+    let list: Vec<&Value> = row.obj["containers"].as_array().into_iter().flatten().collect();
+    let looks = list.iter().map(|c| c["look"].as_str().unwrap_or("done").to_owned()).collect();
+    let tip = list
+        .iter()
+        .map(|c| {
+            let name = c["name"].as_str().unwrap_or_default();
+            let name = if c["init"].as_bool() == Some(true) {
+                say("kube.init_container", &[("name", name.into())])
+            } else {
+                name.to_owned()
+            };
+            format!("{name}: {}", c["words"].as_str().unwrap_or_default())
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (looks, tip)
 }
 
 /// Cores as Home says them (kube_fmt_cores).

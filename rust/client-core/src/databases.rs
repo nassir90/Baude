@@ -24,6 +24,8 @@ impl Default for Measures {
     }
 }
 
+/// React Flow's zoomIn and zoomOut.
+pub const ZOOM_STEP: f64 = 1.2;
 /// React Flow's maxZoom.
 pub const MAX_SCALE: f64 = 2.0;
 /// d3-zoom's wheel: a notch's, and a pixel's.
@@ -172,6 +174,8 @@ pub struct Diagram {
     pub query: String,
     /// [(card, row)], row None for a table's name.
     pub matches: Vec<(usize, Option<usize>)>,
+    /// Which match is shown.
+    pub match_at: Option<usize>,
     pub scale: f64,
     pub ox: f64,
     pub oy: f64,
@@ -290,7 +294,7 @@ impl Diagram {
             return self.fit();
         }
         let (w, h) = self.size;
-        self.zoom_to(self.scale * 1.25f64.powi(steps), w / 2., h / 2.);
+        self.zoom_to(self.scale * ZOOM_STEP.powi(steps), w / 2., h / 2.);
     }
 
     /// Ctrl+scroll: by 2^(−dy × factor) about the pointer (pixels: a touchpad's stream, else a wheel's notches).
@@ -388,6 +392,72 @@ impl Diagram {
         }
     }
 
+    /// The next match shown (step 1) or the one before (−1), round the end: its table selected and centred, a
+    /// column's row marked. What the status line says ("2 of 5").
+    pub fn next_match(&mut self, step: i64) -> Option<String> {
+        if self.matches.is_empty() {
+            return None;
+        }
+        let n = self.matches.len() as i64;
+        let at = (self.match_at.map_or(-1, |a| a as i64) + step).rem_euclid(n) as usize;
+        self.match_at = Some(at);
+        let (i, row) = self.matches[at];
+        self.mark_column = row.map(|k| self.cards[i].table.columns[k].name.clone());
+        self.focus(i);
+        Some(say("glossary.count", &[("matched", (at + 1).into()), ("total", self.matches.len().into())]))
+    }
+
+    /// Find's text changed (find_changed): every match lit and the first shown (a table named just so before any);
+    /// what the status line says, None for the summary again.
+    pub fn find(&mut self, text: &str) -> Option<String> {
+        self.set_query(text);
+        self.match_at = None;
+        if self.query.is_empty() {
+            self.mark_column = None;
+            return None;
+        }
+        if self.matches.is_empty() {
+            return Some(say("glossary.count", &[("matched", 0.into()), ("total", 0.into())]));
+        }
+        let exact = self
+            .matches
+            .iter()
+            .position(|(i, row)| row.is_none() && self.cards[*i].table.name.to_lowercase() == self.query)
+            .unwrap_or(0);
+        self.match_at = exact.checked_sub(1);
+        self.next_match(1)
+    }
+
+    /// The minimap (bottom right; mini: its width, height and inset): where it is, and that a canvas point (x, y) is
+    /// drawn at (mx + (x − bx)·k, my + (y − by)·k) in it. None without tables, or in a small view.
+    pub fn mini(&self, mini: (f64, f64, f64)) -> Option<Mini> {
+        let (w, h) = self.size;
+        if w < 360. || h < 260. {
+            return None;
+        }
+        let (x0, y0, x1, y1) = self.bounds(None)?;
+        let m = 0.04 * (x1 - x0).max(y1 - y0);
+        let (x0, y0, x1, y1) = (x0 - m, y0 - m, x1 + m, y1 + m);
+        let k = (mini.0 / (x1 - x0).max(1.)).min(mini.1 / (y1 - y0).max(1.));
+        let (mw, mh) = ((x1 - x0) * k, (y1 - y0) * k);
+        Some(Mini { x: w - mini.2 - mw, y: h - mini.2 - mh, w: mw, h: mh, k, bx: x0, by: y0 })
+    }
+
+    /// Whether (x, y) in the view is on the minimap.
+    pub fn in_mini(&self, mini: (f64, f64, f64), x: f64, y: f64) -> bool {
+        self.mini(mini).is_some_and(|g| g.x - 4. <= x && x <= g.x + g.w + 4. && g.y - 4. <= y && y <= g.y + g.h + 4.)
+    }
+
+    /// The view centred on the canvas point under (x, y) in the minimap.
+    pub fn mini_centre(&mut self, mini: (f64, f64, f64), x: f64, y: f64) {
+        let Some(g) = self.mini(mini) else { return };
+        let cx = g.bx + (x.clamp(g.x, g.x + g.w) - g.x) / g.k;
+        let cy = g.by + (y.clamp(g.y, g.y + g.h) - g.y) / g.k;
+        self.ox = self.size.0 / 2. - cx * self.scale;
+        self.oy = self.size.1 / 2. - cy * self.scale;
+        self.constrain();
+    }
+
     pub fn name_matches(&self, i: usize) -> bool {
         !self.query.is_empty() && self.cards[i].table.name.to_lowercase().contains(&self.query)
     }
@@ -395,6 +465,18 @@ impl Diagram {
     pub fn column_matches(&self, i: usize, k: usize) -> bool {
         !self.query.is_empty() && self.cards[i].table.columns[k].name.to_lowercase().contains(&self.query)
     }
+}
+
+/// The minimap's place: its box in the view, and its scale and origin on the canvas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mini {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub k: f64,
+    pub bx: f64,
+    pub by: f64,
 }
 
 /// A column's type as its card shows it: nullable ones end in ?.

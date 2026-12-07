@@ -5,6 +5,10 @@ mod app;
 #[cfg(feature = "gtk")]
 mod chat;
 #[cfg(feature = "gtk")]
+mod databases;
+#[cfg(feature = "gtk")]
+mod resources;
+#[cfg(feature = "gtk")]
 mod sidebar;
 #[cfg(feature = "gtk")]
 mod style;

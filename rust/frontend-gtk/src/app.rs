@@ -15,11 +15,13 @@ use client_core::{
     chat::{ChatAsked, ChatOptions, ChatSetting, context_count, effort_label, permission_modes},
     connection::Error,
     copy::say,
-    desktop,
+    desktop, health,
+    hosts::{AddHost, HostAction, deactivated_note},
+    providers,
     history::{ChatBlock, ChatHistory},
     models::{ModelChoice, ModelChoices},
     network::{Network, NetworkOptions},
-    state::{HostItem, LinkState, SettingsFile, ViewState},
+    state::{HostItem, SettingsFile, ViewState},
     wire::types::{Session, SessionState},
 };
 use gtk::{gdk, gio, glib};
@@ -27,7 +29,7 @@ use gtk4 as gtk;
 use libadwaita::{self as adw, prelude::*};
 use serde_json::{Value, json};
 
-use crate::{chat, sidebar::Sidebar, style::Style, widgets::*};
+use crate::{chat, databases::DatabasesPage, resources::ResourcePage, sidebar::Sidebar, style::Style, widgets::*};
 
 /// The box's text margin, and its right one's beyond the buttons (composerview.Composer.PAD).
 const COMPOSER_PAD: i32 = 10;
@@ -168,6 +170,8 @@ pub struct SidePanel {
 /// The bar's controls for the chat (ChatView.make_header).
 struct Controls {
     fast: gtk::ToggleButton,
+    /// Where the chat's model runs (P163, P172, P180, P206): "host / provider", left of the model picker.
+    provider: gtk::MenuButton,
     model: gtk::MenuButton,
     model_icon: gtk::Image,
     model_label: gtk::Label,
@@ -187,7 +191,7 @@ pub struct Shell {
     pub cwd: RefCell<PathBuf>,
     options: RefCell<ChatOptions>,
     /// settings.json, watched: what another app (or this) changes in it is taken as it's written.
-    settings: SettingsFile,
+    pub settings: SettingsFile,
     /// What each chat's agent was asked as it was opened (its models, effort, context), by chat.
     asked: RefCell<std::collections::HashMap<HostItem, ChatAsked>>,
     initial_session: RefCell<Option<String>>,
@@ -204,13 +208,20 @@ pub struct Shell {
 
     title: gtk::Label,
     health: gtk::MenuButton,
-    health_detail: gtk::Label,
+    /// The notices shown lately, for the health light's Recent (widgets.TOAST_LOG).
+    notices: RefCell<health::Notices>,
     controls: Controls,
     pub sidebar: Sidebar,
     pub main_stack: gtk::Stack,
     pub chat: ChatPane,
     pub panel: SidePanel,
     panel_btn: gtk::ToggleButton,
+    /// The window, or a view over it (☰ → Kubernetes, Docker, Databases).
+    views: gtk::Stack,
+    toasts: adw::ToastOverlay,
+    kube: Rc<ResourcePage>,
+    docker: Rc<ResourcePage>,
+    databases: Rc<DatabasesPage>,
 }
 
 impl Shell {
@@ -238,14 +249,13 @@ impl Shell {
             .active(true)
             .build();
         header.pack_start(&sidebar_btn);
-        let health_detail = paragraph("");
-        health_detail.set_max_width_chars(44);
-        margins(&health_detail, 10, 8);
+        let health_pop = gtk::Popover::builder().has_arrow(true).build();
         let health = gtk::MenuButton::builder()
             .icon_name("document-open-recent-symbolic")
             .valign(gtk::Align::Center)
             .margin_start(2)
-            .popover(&gtk::Popover::builder().child(&health_detail).build())
+            .tooltip_text(say("health.tip", &[]))
+            .popover(&health_pop)
             .css_classes(["flat"])
             .build();
         header.pack_start(&health);
@@ -274,6 +284,11 @@ impl Shell {
         scheme.append(Some("Dark"), Some("win.scheme::dark"));
         scheme.append(Some("Follow system"), Some("win.scheme::system"));
         menu.append_section(None, &scheme);
+        let tools = gio::Menu::new();
+        tools.append(Some(&say("window.kubernetes", &[])), Some("win.kube"));
+        tools.append(Some(&say("window.docker", &[])), Some("win.docker"));
+        tools.append(Some(&say("window.database_schemas", &[])), Some("win.dbschema"));
+        menu.append_section(None, &tools);
         let menu_btn = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .menu_model(&menu)
@@ -306,6 +321,7 @@ impl Shell {
                 .build(),
             model_icon,
             model_label,
+            provider: gtk::MenuButton::builder().valign(gtk::Align::Center).visible(false).css_classes(["flat", "provider-picker"]).build(),
             effort: choice_dropdown(&say("chat_header.effort_tip", &[])),
             effort_values: RefCell::default(),
             mode: choice_dropdown(&say("chat_header.mode_tip", &[])),
@@ -317,6 +333,7 @@ impl Shell {
         let control_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         for widget in [
             controls.fast.upcast_ref::<gtk::Widget>(),
+            controls.provider.upcast_ref(),
             controls.model.upcast_ref(),
             controls.effort.upcast_ref(),
             controls.mode.upcast_ref(),
@@ -386,8 +403,18 @@ impl Shell {
         let toolbar = adw::ToolbarView::new();
         toolbar.add_css_class("baude-frame");
         toolbar.add_top_bar(&header);
-        toolbar.set_content(Some(&outer));
-        window.set_content(Some(&toolbar));
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&outer));
+        toolbar.set_content(Some(&toasts));
+        let views = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
+        views.add_named(&toolbar, Some("window"));
+        let kube = ResourcePage::kube(&settings.current().0);
+        views.add_named(&kube.root, Some("kube"));
+        let docker = ResourcePage::docker(&settings.current().0);
+        views.add_named(&docker.root, Some("docker"));
+        let databases = DatabasesPage::new();
+        views.add_named(&databases.root, Some("dbschema"));
+        window.set_content(Some(&views));
         // (the panel the width it was dragged to, else about a third of the window: windowdrafts.place_split)
         let place_split = {
             let split = split.clone();
@@ -431,20 +458,36 @@ impl Shell {
             note: RefCell::default(),
             title,
             health,
-            health_detail,
+            notices: RefCell::default(),
             controls,
             sidebar,
             main_stack,
             chat,
             panel,
             panel_btn: panel_btn.clone(),
+            views,
+            toasts,
+            kube,
+            docker,
+            databases,
         });
+        shell.databases.attach(&shell);
+        shell.kube.attach(&shell);
+        shell.docker.attach(&shell);
         let owner = RefCell::new(Some(Rc::clone(&shell)));
         shell.window.connect_close_request(move |_| {
             owner.borrow_mut().take();
             glib::Propagation::Proceed
         });
         shell.actions();
+        if let Some(pop) = shell.health.popover() {
+            let weak = Rc::downgrade(&shell);
+            pop.connect_show(move |_| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.fill_health();
+                }
+            });
+        }
         shell.sidebar.connect(&shell);
         sidebar_btn
             .bind_property("active", &shell.sidebar.root, "visible")
@@ -525,7 +568,18 @@ impl Shell {
                 _ => adw::ColorScheme::Default,
             });
         });
-        for action in [theme, default_theme, scheme] {
+        let mut views = vec![];
+        for name in ["kube", "docker", "dbschema"] {
+            let action = gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(self);
+            action.connect_activate(move |_, _| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.open_view(name);
+                }
+            });
+            views.push(action);
+        }
+        for action in [theme, default_theme, scheme].into_iter().chain(views) {
             self.window.add_action(&action);
         }
     }
@@ -629,6 +683,11 @@ impl Shell {
         }
     }
 
+    /// The host picked in the left pane (New session's), else this machine's: where the views read (P433).
+    pub fn picked_host(&self) -> Option<String> {
+        self.sidebar.new_host().or_else(|| self.here())
+    }
+
     pub fn here(&self) -> Option<String> {
         self.network.read(|app| {
             app.hosts
@@ -692,51 +751,89 @@ impl Shell {
             .or_else(|| self.here())
     }
 
+    /// This machine's host's health (healthlight.HealthLight): the light.
+    fn here_health(&self) -> (Value, String) {
+        self.network.read(|app| {
+            app.hosts
+                .remotes
+                .values()
+                .find(|remote| remote.mine())
+                .map(|remote| {
+                    let health = remote.info.as_ref().and_then(|info| info.health.as_ref());
+                    (
+                        health.map(|h| serde_json::to_value(h).unwrap_or_default()).unwrap_or_default(),
+                        remote.label().unwrap_or(&remote.key).to_owned(),
+                    )
+                })
+                .unwrap_or_default()
+        })
+    }
+
     fn refresh_health(&self) {
-        let note = self.note.borrow().clone();
-        let notes = self.network.read(|app| {
-            let mut notes = Vec::new();
-            for remote in app.hosts.remotes.values() {
-                let name = remote.label().unwrap_or(&remote.key).to_owned();
-                if let LinkState::Disconnected(reason) = &remote.link
-                    && (remote.mine() || remote.by_hand)
-                {
-                    notes.push(say(
-                        "hosts.down_because",
-                        &[
-                            ("host", name.as_str().into()),
-                            ("why", reason.to_string().into()),
-                        ],
-                    ));
-                }
-                if let Some(health) = remote.info.as_ref().and_then(|info| info.health.as_ref()) {
-                    for item in &health.items {
-                        let item = serde_json::to_value(item).unwrap_or_default();
-                        if let Some(text) = item["detail"].as_str().or(item["kind"].as_str()) {
-                            notes.push(format!("{name}: {text}"));
-                        }
-                    }
-                }
-            }
-            notes
-        });
-        let mut notes = notes;
-        if !note.is_empty() {
-            notes.push(note);
-        }
-        if !self.changed("health", &notes) {
+        let (health_now, _) = self.here_health();
+        let light = health::light(&health_now);
+        if !self.changed("health", (&light.icon, &light.tip)) {
             return;
         }
-        self.health.set_icon_name(if notes.is_empty() {
-            "document-open-recent-symbolic"
+        self.health.set_icon_name(light.icon);
+        self.health.set_tooltip_text(Some(&light.tip));
+    }
+
+    /// The light's list, as it is now (on each opening): the host's items, its memory, then Recent.
+    fn fill_health(self: &Rc<Self>) {
+        let (health_now, name) = self.here_health();
+        let list = health::list(&health_now, &name, &self.notices.borrow());
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).width_request(380).build();
+        margins(&root, 10, 10);
+        let heading = |text: &str| {
+            let l = label(text);
+            l.add_css_class("heading");
+            l
+        };
+        if let Some(title) = &list.title {
+            root.append(&heading(title));
+            let items = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+            for item in &list.items {
+                let row = adw::ActionRow::builder().title(&item.title).subtitle(item.subtitle.as_deref().unwrap_or_default()).use_markup(false).build();
+                row.add_prefix(&gtk::Image::from_icon_name(item.icon));
+                items.append(&row);
+            }
+            root.append(&items);
+        }
+        if let (Some(seen), Some(client)) = (list.seen.clone(), self.here().and_then(|h| self.network.client(&h))) {
+            tokio::spawn(async move {
+                let _ = client.ask(seen, Duration::from_secs(10)).await;
+            });
+        }
+        if let Some(memory) = &list.memory {
+            let l = label(memory);
+            l.add_css_class("dim-label");
+            l.add_css_class("caption");
+            root.append(&l);
+        }
+        root.append(&heading(&list.recent_title));
+        if list.recent.is_empty() {
+            let l = label(&list.nothing);
+            l.add_css_class("dim-label");
+            root.append(&l);
         } else {
-            "dialog-warning-symbolic"
-        });
-        self.health_detail.set_text(&if notes.is_empty() {
-            say("health.nothing_yet", &[])
-        } else {
-            notes.join("\n\n")
-        });
+            let rows = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+            for (notice, when) in &list.recent {
+                let row = adw::ActionRow::builder().title(&notice.words).subtitle(when).use_markup(false).title_lines(3).build();
+                rows.append(&row);
+            }
+            root.append(
+                &gtk::ScrolledWindow::builder()
+                    .child(&rows)
+                    .hscrollbar_policy(gtk::PolicyType::Never)
+                    .propagate_natural_height(true)
+                    .max_content_height(360)
+                    .build(),
+            );
+        }
+        if let Some(pop) = self.health.popover() {
+            pop.set_child(Some(&root));
+        }
     }
 
     fn refresh_header(self: &Rc<Self>) {
@@ -809,9 +906,13 @@ impl Shell {
             .clone()
             .or_else(|| said.mode.clone())
             .unwrap_or_else(|| "default".into());
+        let providers = host
+            .as_deref()
+            .map(|host| self.network.read(|app| providers::choices(app, host, shown.as_ref().map(|s| s.value.as_str()))))
+            .unwrap_or_default();
         if !self.changed(
             "header",
-            (&title, &models, &shown, &effort, &mode, options.fast),
+            (&title, &models, &shown, &effort, &mode, options.fast, format!("{providers:?}")),
         ) {
             return;
         }
@@ -827,6 +928,7 @@ impl Shell {
         controls.model_icon.set_icon_name(icon.as_deref());
         controls.model_icon.set_visible(icon.is_some());
         self.model_menu(&models, shown.as_ref().map_or("", |s| s.value.as_str()));
+        self.provider_menu(&providers);
         let strings = gtk::StringList::new(&[]);
         if efforts.is_empty() {
             strings.append(&say("meta_settings.effort", &[]));
@@ -916,6 +1018,54 @@ impl Shell {
         }
         popover.set_child(Some(&list));
         self.controls.model.set_popover(Some(&popover));
+    }
+
+    /// The provider picker: each host's providers with the chat's model, under the host's name (this machine's
+    /// "local"), rules between; greyed where only one has it; a pick switches the chat to that copy at once.
+    fn provider_menu(self: &Rc<Self>, choices: &providers::Choices) {
+        let button = &self.controls.provider;
+        button.set_visible(choices.visible());
+        if !choices.visible() {
+            return;
+        }
+        button.set_label(&choices.label(None));
+        button.set_tooltip_text(Some(&choices.tip()));
+        button.set_sensitive(!choices.only());
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        margins(&list, 6, 6);
+        let popover = gtk::Popover::builder().child(&list).css_classes(["menu"]).build();
+        for (n, (host, keys)) in choices.hosts.iter().enumerate() {
+            if n > 0 {
+                list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            }
+            let head = label(host);
+            head.add_css_class("heading");
+            head.add_css_class("dim-label");
+            margins(&head, 8, 4);
+            list.append(&head);
+            for (key, name) in keys {
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                let l = label(name);
+                l.set_hexpand(true);
+                line.append(&l);
+                let tick = gtk::Image::from_icon_name("object-select-symbolic");
+                tick.set_opacity(if choices.picked.as_deref() == Some(key.as_str()) { 1.0 } else { 0.0 });
+                line.append(&tick);
+                let b = gtk::Button::builder().child(&line).css_classes(["flat"]).build();
+                let (weak, pop, target) = (Rc::downgrade(self), popover.downgrade(), choices.pick(key).map(str::to_owned));
+                b.connect_clicked(move |_| {
+                    if let Some(pop) = pop.upgrade() {
+                        pop.popdown();
+                    }
+                    if let (Some(shell), Some(target)) = (weak.upgrade(), target.clone()) {
+                        shell.control(ChatSetting::Model(target));
+                        shell.refresh_header();
+                    }
+                });
+                list.append(&b);
+            }
+        }
+        button.set_popover(Some(&popover));
     }
 
     fn connect_controls(self: &Rc<Self>) {
@@ -1199,6 +1349,138 @@ impl Shell {
         self.chat.input.grab_focus();
     }
 
+    /// ☰ → Kubernetes, Docker, Databases: the view over the window, opened (its host's contexts read the first time).
+    pub fn open_view(self: &Rc<Self>, name: &str) {
+        let root: &gtk::Widget = match name {
+            "kube" => self.kube.root.upcast_ref(),
+            "docker" => self.docker.root.upcast_ref(),
+            _ => self.databases.root.upcast_ref(),
+        };
+        match root.root().and_downcast::<adw::Window>() {
+            Some(out) => out.present(),
+            None => self.views.set_visible_child_name(name),
+        }
+        match name {
+            "kube" => self.kube.open(),
+            "docker" => self.docker.open(),
+            "dbschema" => self.databases.open(),
+            _ => {}
+        }
+    }
+
+    /// A view closed: the window again; one moved out to its own window, that window closed (and the view put back).
+    pub fn close_view(&self, view: &gtk::Widget) {
+        if let Some(out) = view.root().and_downcast::<adw::Window>() {
+            out.close();
+            return;
+        }
+        self.views.set_visible_child_name("window");
+        self.chat.input.grab_focus();
+    }
+
+    /// A view moved out to a window of its own (viewwindow.Out): its bar the window's, the main window shown again;
+    /// that window closed, the view goes back over the main window, closed.
+    pub fn move_out(&self, view: &gtk::Widget, title: &str) {
+        let name = view.widget_name();
+        self.views.remove(view);
+        self.views.set_visible_child_name("window");
+        let (w, h) = (self.window.width().max(900), self.window.height().max(600));
+        let out = adw::Window::builder().title(title).default_width(w).default_height(h).content(view).build();
+        let views = self.views.clone();
+        out.connect_close_request(move |out| {
+            if let Some(view) = out.content() {
+                out.set_content(None::<&gtk::Widget>);
+                views.add_named(&view, Some(name.as_str()));
+            }
+            glib::Propagation::Proceed
+        });
+        out.present();
+    }
+
+    /// A notice shown a moment over the window, and kept for the health light's Recent (widgets.toast).
+    pub fn toast(&self, words: &str) {
+        self.notices.borrow_mut().push(words.to_owned(), None);
+        self.toasts.add_toast(adw::Toast::new(words));
+    }
+
+    /// New session's host right-clicked (or pressed and held) at x, y: Deactivate or Activate it, Add Host….
+    pub fn host_menu(self: &Rc<Self>, parent: &gtk::Widget, x: f64, y: f64) {
+        let picked = self.sidebar.new_host();
+        let sections = self.network.read(|app| app.hosts.host_menu(picked.as_deref()));
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let pop = gtk::Popover::builder().child(&list).has_arrow(false).css_classes(["menu"]).build();
+        for (n, section) in sections.into_iter().enumerate() {
+            if n > 0 {
+                list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            }
+            for (action, text) in section {
+                let b = gtk::Button::builder().label(&text).css_classes(["flat"]).build();
+                if let Some(l) = b.child().and_downcast::<gtk::Label>() {
+                    l.set_xalign(0.);
+                }
+                let (weak, p) = (Rc::downgrade(self), pop.downgrade());
+                b.connect_clicked(move |_| {
+                    if let Some(p) = p.upgrade() {
+                        p.popdown();
+                    }
+                    let Some(shell) = weak.upgrade() else { return };
+                    match &action {
+                        HostAction::Deactivate(key, off) => {
+                            shell.network.deactivate(key, *off);
+                            shell.toast(&deactivated_note(&shell.host_name(key), *off));
+                            shell.refresh();
+                        }
+                        HostAction::AddHost => shell.ask_add_host(),
+                    }
+                });
+                list.append(&b);
+            }
+        }
+        pop.set_parent(parent);
+        pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        pop.connect_closed(|p| {
+            let p = p.clone();
+            glib::idle_add_local_once(move || p.unparent());
+        });
+        pop.popup();
+    }
+
+    /// Add Host…: another machine's host, by where ssh goes (windowremote.ask_add_host).
+    pub fn ask_add_host(self: &Rc<Self>) {
+        let dest = gtk::Entry::builder().placeholder_text(AddHost::placeholder()).activates_default(true).width_chars(30).build();
+        let dialog = adw::AlertDialog::builder().heading(AddHost::heading()).extra_child(&dest).default_response("add").close_response("cancel").build();
+        dialog.add_response("cancel", &say("common.cancel", &[]));
+        dialog.add_response("add", &AddHost::verb());
+        dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
+        dialog.set_response_enabled("add", false);
+        let d = dialog.downgrade();
+        dest.connect_changed(move |e| {
+            if let Some(d) = d.upgrade() {
+                d.set_response_enabled("add", AddHost::destination(&e.text()).is_some());
+            }
+        });
+        let (weak, entry) = (Rc::downgrade(self), dest.clone());
+        dialog.connect_response(Some("add"), move |_, _| {
+            let Some(shell) = weak.upgrade() else { return };
+            let text = entry.text();
+            if let Some(place) = AddHost::destination(&text) {
+                shell.network.add(place, true);
+                shell.toast(&AddHost::looking(&text));
+            }
+        });
+        dialog.present(Some(&self.window));
+        dest.grab_focus();
+    }
+
+    /// A colour token of the theme drawn.
+    pub fn token_color(&self, path: &str) -> Option<gdk::RGBA> {
+        self.style.color(path)
+    }
+
+    pub fn dark(&self) -> bool {
+        self.style.dark()
+    }
+
     pub fn show_main(&self, page: &str) {
         self.main_stack.set_visible_child_name(page);
         self.sidebar.main_shown(page);
@@ -1401,6 +1683,7 @@ impl Shell {
 
     fn failed(self: &Rc<Self>, error: String) {
         self.pending.set(false);
+        self.notices.borrow_mut().push(error.clone(), None);
         *self.note.borrow_mut() = error;
         self.redraw("status");
         self.refresh_health();

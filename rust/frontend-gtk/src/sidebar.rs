@@ -204,6 +204,25 @@ impl Sidebar {
                 shell.refresh();
             }
         });
+        // right-click (or press and hold) New session's host: its host menu (sessionsidebar.host_menu)
+        let right = gtk::GestureClick::builder().button(3).build();
+        let weak = Rc::downgrade(shell);
+        right.connect_pressed(move |g, _, x, y| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            if let (Some(shell), Some(w)) = (weak.upgrade(), g.widget()) {
+                shell.host_menu(&w, x, y);
+            }
+        });
+        self.new_host.add_controller(right);
+        let hold = gtk::GestureLongPress::new();
+        let weak = Rc::downgrade(shell);
+        hold.connect_pressed(move |g, x, y| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            if let (Some(shell), Some(w)) = (weak.upgrade(), g.widget()) {
+                shell.host_menu(&w, x, y);
+            }
+        });
+        self.new_host.add_controller(hold);
         let weak = Rc::downgrade(shell);
         self.list.connect_row_activated(move |_, row| {
             let Some(shell) = weak.upgrade() else { return };
@@ -260,7 +279,7 @@ impl Sidebar {
                 .hosts
                 .remotes
                 .values()
-                .filter(|remote| remote.alive() || remote.mine())
+                .filter(|remote| remote.alive() || remote.mine() || remote.deactivated)
                 .map(|remote| {
                     let name = if remote.mine() {
                         say("senders.local", &[])

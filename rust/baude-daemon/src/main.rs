@@ -62,6 +62,12 @@ async fn run() -> io::Result<()> {
             println!("{}", daemon_core::install::install(&rest)?);
             return Ok(());
         }
+        Some(command) if daemon_core::cli::COMMANDS.contains(&command) => {
+            // (a host's chats and the mesh, from a terminal: daemon_core::cli)
+            let command = command.to_owned();
+            let rest: Vec<String> = args.skip(1).collect();
+            return daemon_core::cli::run(&command, &rest).await;
+        }
         Some("mcp-relay") => {
             // (an agent run here's MCP server, relayed to its caller: agentproxy's --mcp-config names this)
             let rest: Vec<String> = args.skip(1).collect();

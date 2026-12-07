@@ -10,7 +10,7 @@ use gpui::{
     Rgba, Styled, canvas, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder,
     px, size,
 };
-use image::{Frame, ImageReader, RgbaImage};
+use image::{ImageReader, RgbaImage};
 
 pub fn hsla(color: Color) -> Hsla {
     let [r, g, b, a] = color.0;
@@ -502,9 +502,4 @@ pub fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     decode_rgba(bytes).map(render_image)
 }
 
-pub fn render_image(mut rgba: RgbaImage) -> Arc<RenderImage> {
-    for pixel in rgba.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Arc::new(RenderImage::new([Frame::new(rgba)]))
-}
+pub use frontend_gpui::scene::render_image;

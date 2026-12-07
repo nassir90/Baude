@@ -15,9 +15,11 @@ path = "src/main.rs"
 # `multiplex --frontend gpui` picks one when both are built.
 gtk = ["dep:gtk4", "dep:libadwaita", "dep:vte4", "dep:frontend-gtk", "frontend-gtk/gtk"]
 runtime-shaders = ["gpui", "gpui/runtime_shaders"]
-gpui = ["dep:gpui", "dep:gpui-component", "dep:alacritty_terminal", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:image", "dep:smallvec"]
+gpui = ["dep:gpui", "dep:gpui-component", "dep:alacritty_terminal", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:image", "dep:smallvec", "dep:baude-scene", "dep:futures-util"]
 
 [dependencies]
+baude-scene = { workspace = true, optional = true }
+futures-util = { version = "0.3", optional = true }
 baude-theme.workspace = true
 client-core.workspace = true
 serde_json.workspace = true

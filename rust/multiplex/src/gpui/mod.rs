@@ -55,7 +55,8 @@ pub fn run(launch: Launch) -> ExitCode {
         if let Err(error) = gpui_theme::apply(&package, mode, None, cx) {
             eprintln!("multiplex: the theme {}: {error}", package.name);
         }
-        let app = cx.new(|cx| Multiplex::new(launch.clone(), cx));
+        let dress = frontend_gpui::scene::dress(&package, launch.theme.as_deref(), cx);
+        let app = cx.new(|cx| Multiplex::new(launch.clone(), dress, cx));
         if !launch.empty {
             let first = (!launch.command.is_empty()).then(|| launch.command.clone());
             app.update(cx, |this, cx| {
@@ -97,10 +98,14 @@ pub struct Multiplex {
     checking: bool,
     _server: Option<link::Server>,
     _subscriptions: Vec<Subscription>,
+    /// The theme's look over its scene, and the scene's latest frame (themescene.window's).
+    dress: frontend_gpui::scene::Dress,
+    backdrop: Option<frontend_gpui::scene::Backdrop>,
+    frame: Option<std::sync::Arc<gpui::RenderImage>>,
 }
 
 impl Multiplex {
-    fn new(launch: Launch, cx: &mut Context<Self>) -> Self {
+    fn new(launch: Launch, dress: frontend_gpui::scene::Dress, cx: &mut Context<Self>) -> Self {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         #[cfg(unix)]
         let server = match link::Server::listen(tx) {
@@ -133,6 +138,9 @@ impl Multiplex {
             checking: false,
             _server: server,
             _subscriptions: Vec::new(),
+            backdrop: None,
+            frame: None,
+            dress,
         }
     }
 
@@ -162,6 +170,25 @@ impl Multiplex {
                 },
             )
             .expect("open the Multiplex window");
+        if let Some(path) = self.dress.scene.clone() {
+            let (backdrop, mut frames) = frontend_gpui::scene::Backdrop::start(path);
+            self.backdrop = Some(backdrop);
+            cx.spawn(async move |this, cx| {
+                use futures_util::StreamExt;
+                while let Some(frame) = frames.next().await {
+                    if this.update(cx, |this, cx| {
+                        this.frame = Some(frame);
+                        cx.notify();
+                        if let Some(w) = this.window {
+                            let _ = w.update(cx, |_, window, _| window.refresh());
+                        }
+                    }).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         let app = cx.entity().downgrade();
         let _ = window.update(cx, |_, window, cx| {
             window.on_window_should_close(cx, move |_, cx| {
@@ -392,13 +419,34 @@ struct WindowView {
 impl Render for WindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let viewport = window.viewport_size();
+        let gap = frontend_px("gap.inside");
+        let bar_h = 34.;
+        self.app.update(cx, |app, _| {
+            if let Some(b) = app.backdrop.as_mut() {
+                b.show(frontend_gpui::scene::View {
+                    size: (f32::from(viewport.width).max(1.) as u32, f32::from(viewport.height).max(1.) as u32),
+                    shot: baude_scene::Shot::Chat,
+                    stage: Some(baude_scene::Rect {
+                        x: gap,
+                        y: bar_h,
+                        width: f32::from(viewport.width) - 2. * gap,
+                        height: f32::from(viewport.height) - bar_h - gap,
+                    }),
+                    frost: Vec::new(),
+                    items: Vec::new(),
+                });
+            }
+        });
         let app = self.app.read(cx);
         let terms = app.terms.clone();
         let selected = app.selected;
+        let frame = app.frame.clone();
+        let dress = app.dress.clone();
         let current = terms.get(selected).cloned();
         let host = current.as_ref().map(|t| t.read(cx).host_label()).unwrap_or_default();
-        let gap = frontend_px("gap.inside");
         let ink = theme.foreground;
+        let head_ink = dress.header_ink.unwrap_or(ink);
         let app_entity = self.app.clone();
         let new_tab = Button::new("new-tab")
             .ghost()
@@ -416,9 +464,14 @@ impl Render for WindowView {
             .flex_col()
             .items_center()
             .justify_center()
-            .child(div().text_color(ink).font_weight(gpui::FontWeight::BOLD).text_size(px(14.)).child("Multiplex"))
+            .child(match &dress.title_font {
+                // (a theme's title font, over its scene: 1.5em, not bold)
+                Some(font) => div().text_color(head_ink).font_family(font.clone()).text_size(px(21.)).child("Multiplex"),
+                None => div().text_color(head_ink).font_weight(gpui::FontWeight::BOLD).text_size(px(14.)).child("Multiplex"),
+            })
             .when(!host.is_empty(), |el| {
-                el.child(div().text_color(theme.muted_foreground).text_size(px(12.)).child(host.clone()))
+                let sub = if dress.header_ink.is_some() { head_ink } else { theme.muted_foreground };
+                el.child(div().text_color(sub).text_size(px(12.)).child(host.clone()))
             });
         let bar = TitleBar::new().bg(gpui::transparent_black()).border_0().child(
             div().relative().size_full().flex().items_center().child(heading).child(div().pl(px(6.)).child(new_tab)),
@@ -443,7 +496,8 @@ impl Render for WindowView {
                         .relative()
                         .rounded(px(6.))
                         .px(px(28.))
-                        .text_size(px(13.))
+                        .text_size(px(if dress.title_font.is_some() { 16.25 } else { 13. }))
+                        .when_some(dress.title_font.clone(), |el, font| el.font_family(font))
                         .text_color(if picked { ink } else { theme.muted_foreground })
                         .when(picked, |el| el.bg(ink.opacity(0.1)))
                         .hover(|el| el.bg(ink.opacity(0.07)))
@@ -470,13 +524,16 @@ impl Render for WindowView {
             }
             strip
         });
-        let _ = window;
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
-            .bg(theme.background)
+            .when(frame.is_none(), |el| el.bg(theme.background))
             .text_color(ink)
+            .children(frame.map(|f| {
+                gpui::img(gpui::ImageSource::Render(f)).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Fill)
+            }))
             .child(bar)
             .child(
                 div()

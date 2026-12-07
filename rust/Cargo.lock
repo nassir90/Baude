@@ -6248,10 +6248,12 @@ name = "multiplex"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "baude-scene",
  "baude-theme",
  "client-core",
  "frontend-gpui",
  "frontend-gtk",
+ "futures-util",
  "gpui",
  "gpui-component",
  "gtk4",

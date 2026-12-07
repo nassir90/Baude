@@ -12,7 +12,7 @@ serde.workspace = true
 serde_json.workspace = true
 backon.workspace = true
 thiserror.workspace = true
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "v5"] }
 base64 = "0.22"
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-util = { version = "0.7", features = ["codec"] }
@@ -24,6 +24,8 @@ tempfile = "3"
 sha1 = "0.11"
 regex = "1"
 portable-pty.workspace = true
+rusqlite.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process", "termios", "system"] }
+rustix = { version = "1", features = ["fs", "process", "termios", "system"] }

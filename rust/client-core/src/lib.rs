@@ -5,6 +5,7 @@ pub mod connection;
 pub mod copy;
 pub mod desktop;
 pub mod disk;
+pub mod emission;
 pub mod fonts;
 mod files;
 pub mod glow;

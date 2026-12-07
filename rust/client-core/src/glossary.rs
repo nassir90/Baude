@@ -44,11 +44,18 @@ impl Name {
     /// One of the catalogue's (lookup.items' dicts).
     pub fn from_catalogue(v: &Value) -> Option<Self> {
         let item = RefItem::from_catalogue(v)?;
-        let github = &v["entry"]["github"];
-        let url = v["url"].as_str().or_else(|| github["url"].as_str()).map(str::to_owned);
+        let entry = &v["entry"];
+        let url = entry["github"]["url"].as_str().map(str::to_owned);
+        // (shown from its host as a file: a file, or a Kubernetes object written in a file there, not one running)
+        let first = &entry["sources"][0];
+        let manifest = v["kind"] == "k8s"
+            && entry["hint"] != "context"
+            && !first[0].as_str().unwrap_or("").ends_with(" running")
+            && first[1].as_str().is_some_and(|s| !s.is_empty());
+        let shown = v["kind"] == "file" || manifest;
         Some(Self {
             item,
-            path: v["path"].as_str().map(str::to_owned),
+            path: v["path"].as_str().filter(|_| shown).map(str::to_owned),
             line: v["line"].as_u64().map(|l| l as u32),
             url,
         })
@@ -214,7 +221,7 @@ mod tests {
     use super::*;
 
     fn file(name: &str, path: &str) -> Name {
-        Name::from_catalogue(&json!({"surface": name, "what": "File", "summary": "src", "icon": "file",
+        Name::from_catalogue(&json!({"surface": name, "what": "File", "summary": "src", "icon": "file", "kind": "file",
             "path": path, "line": 4}))
         .unwrap()
     }
@@ -238,4 +245,20 @@ mod tests {
         g.step(-10);
         assert_eq!(g.picked, Some(0));
     }
+
+    #[test]
+    fn only_files_and_written_objects_open_as_files() {
+        let name = |v: Value| Name::from_catalogue(&v).unwrap().opens("fixture-host");
+        let file = json!({"surface": "queue.py", "kind": "file", "what": "File", "path": "/p/svc/queue.py", "line": 4});
+        assert_eq!(name(file), Opens::Link(Link::File { path: "/p/svc/queue.py".into(), line: Some(4) }));
+        let written = json!({"surface": "web", "kind": "k8s", "what": "Deployment", "path": "/p/k8s/web.yaml",
+                             "entry": {"sources": [["k8s/web.yaml", "/p/k8s/web.yaml"]]}});
+        assert!(matches!(name(written), Opens::Link(Link::File { .. })));
+        let running = json!({"surface": "web", "kind": "k8s", "what": "Deployment", "path": "/p/k8s/web.yaml",
+                             "entry": {"sources": [["prod running", "/p/k8s/web.yaml"]]}});
+        assert_eq!(name(running), Opens::Say("web: deployment on fixture-host".into()));
+        let symbol = json!({"surface": "claim", "kind": "symbol", "what": "Function", "path": "/p/svc/queue.py"});
+        assert_eq!(name(symbol), Opens::Say("claim: function on fixture-host".into()));
+    }
+
 }

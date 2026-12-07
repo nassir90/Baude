@@ -9,7 +9,6 @@ mod bot;
 mod catalogue;
 mod claudetrust;
 mod deps;
-mod health;
 mod machine;
 mod hostdb;
 mod hostdocker;
@@ -22,6 +21,12 @@ mod localmodels;
 mod lookupgit;
 mod lookupkube;
 mod mcprelay;
+mod drafts;
+#[allow(dead_code)] // (till the Inbox and tasks ports use them)
+mod forms;
+mod health;
+#[allow(dead_code)] // (till the Inbox and tasks ports use them)
+mod imagehead;
 mod mesh;
 mod mlxserver;
 mod models;

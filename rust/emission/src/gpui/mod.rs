@@ -645,7 +645,8 @@ impl Render for EmissionView {
             .start(back)
             .start(fwd)
             .start(reload)
-            .middle(Input::new(&self.address))
+            // (as libadwaita centres its title widget: the bar's width less the wider end's on both sides)
+            .title(div().w(px((f32::from(window.viewport_size().width) - 2. * 290.).max(160.))).child(Input::new(&self.address)))
             .end(new_tab)
             .end(who)
             .end(menu);

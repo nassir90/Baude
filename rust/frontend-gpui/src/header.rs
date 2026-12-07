@@ -14,7 +14,6 @@ pub const HEIGHT: f32 = 46.;
 pub struct Header {
     start: Vec<AnyElement>,
     title: Option<AnyElement>,
-    middle: Option<AnyElement>,
     end: Vec<AnyElement>,
 }
 
@@ -30,12 +29,6 @@ impl Header {
 
     pub fn title(mut self, el: impl IntoElement) -> Self {
         self.title = Some(el.into_any_element());
-        self
-    }
-
-    /// What fills the bar between its start and its end (Emission's address), in place of a centred title.
-    pub fn middle(mut self, el: impl IntoElement) -> Self {
-        self.middle = Some(el.into_any_element());
         self
     }
 
@@ -110,10 +103,7 @@ impl RenderOnce for Header {
             }))
             .children(self.title.map(|t| div().absolute().inset_0().flex().flex_col().items_center().justify_center().child(t)))
             .child(div().pl(px(6.)).flex().items_center().gap_1().children(self.start))
-            .child(match self.middle {
-                Some(middle) => div().flex_1().min_w_0().px(px(6.)).child(middle),
-                None => div().flex_1(),
-            })
+            .child(div().flex_1())
             .child(
                 div()
                     .pr(px(if controls { 12. } else { 6. }))

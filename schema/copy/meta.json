@@ -40,6 +40,10 @@
     "pin": "Pin",
     "unpin": "Unpin",
     "pin_tip": "Right-click: Pin",
-    "unpin_tip": "Right-click: Unpin"
+    "unpin_tip": "Right-click: Unpin",
+    "start_failed": "Couldn't start Meta on {$host}: {$why}",
+    "send_failed": "Couldn't send to Meta: {$why}",
+    "session_ended": "Meta's session on {$host} ended: your next message starts another, told what was said",
+    "no_host": "No host is connected to run Meta on"
   }
 }

@@ -8,6 +8,7 @@
 //! axe-core is fetched once from npm (a pinned version, checked against its hash) into the target folder.
 
 mod cdp;
+mod metawalk;
 mod rig;
 
 use std::{
@@ -26,6 +27,7 @@ struct Walk<'a> {
     chrome: &'a Chrome,
     out: &'a Path,
     axe: &'a str,
+    url: &'a str,
     name: String,
     failures: Vec<String>,
     seed: u64,
@@ -238,6 +240,7 @@ async fn main() -> ExitCode {
                 chrome: &chrome,
                 out: &out,
                 axe: &axe,
+                url: &rig.url,
                 name: format!("{name}-{}", if dark { "dark" } else { "light" }),
                 failures: Vec::new(),
                 seed: 0x9e3779b97f4a7c15 ^ width as u64 ^ dark as u64,
@@ -682,6 +685,7 @@ async fn main() -> ExitCode {
                 walk.shot("long-chat").await;
                 walk.problems("long chat");
             }
+            metawalk::walk(&mut walk, mobile).await;
             walk.fuzz("fuzz", 40).await;
             walk.shot("after-fuzz").await;
             // Signed out and in again: the window that went leaves nothing behind to sign the new one out.

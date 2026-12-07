@@ -19,7 +19,7 @@ pub type OnSend = std::sync::Arc<
         + Sync,
 >;
 
-fn mac() -> bool {
+pub fn mac() -> bool {
     web_sys::window()
         .and_then(|w| w.navigator().platform().ok())
         .is_some_and(|platform| platform.starts_with("Mac"))
@@ -50,6 +50,9 @@ pub fn Composer(
     send: OnSend,
     /// Whose draft it is, kept by its host (a chat's, an ask's); none: the box's own.
     draft: Option<crate::boxdraft::Whose>,
+    /// Whether things can be attached (+ and pasting): Meta's box takes words only.
+    #[prop(default = true)]
+    attach: bool,
 ) -> impl IntoView {
     let text = RwSignal::new(String::new());
     let kept = StoredValue::new_local(crate::boxdraft::HostDraft::open(draft, text));
@@ -194,8 +197,10 @@ pub fn Composer(
             .and_then(|d| d.files())
             .filter(|f| f.length() > 0)
         {
-            event.prevent_default();
-            take(files);
+            if attach {
+                event.prevent_default();
+                take(files);
+            }
         }
     };
     let on_pick = move |event: leptos::ev::Event| {
@@ -226,8 +231,10 @@ pub fn Composer(
                 on:input=move |e| { text.set(event_target_value(&e)); kept.with_value(|k| k.typed(None)); } on:keydown=on_key on:paste=on_paste></textarea>
             <input type="file" node_ref=picker hidden multiple accept="image/png,image/jpeg,image/gif,image/webp,application/pdf"
                 on:change=on_pick/>
-            <IconButton icon="list-add-symbolic" tip=say("attachments.attach_tip", &[]) class="attach"
-                on_click=move || { if let Some(p) = picker.get_untracked() { p.click(); } }/>
+            <Show when=move || attach>
+                <IconButton icon="list-add-symbolic" tip=say("attachments.attach_tip", &[]) class="attach"
+                    on_click=move || { if let Some(p) = picker.get_untracked() { p.click(); } }/>
+            </Show>
             <button type="submit" class="send" title=send_tip.clone() aria-label=send_tip>
                 <Icon name="baude-return-symbolic"/>
             </button>

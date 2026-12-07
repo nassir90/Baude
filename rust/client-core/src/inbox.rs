@@ -569,23 +569,6 @@ pub fn inbox_bots(app: &AppState) -> Vec<String> {
 
 /// What the Inbox asks of an ask's host, and of a chat waiting on the person.
 impl crate::connection::Client {
-    /// One request, and its first answer; a refusal ("error") as the Err it says.
-    pub(crate) async fn ask_host(
-        &self,
-        message: serde_json::Value,
-    ) -> Result<serde_json::Value, crate::connection::Error> {
-        let mut replies = self.request(message).await?;
-        let reply = crate::rt::timeout(std::time::Duration::from_secs(30), replies.recv())
-            .await
-            .map_err(|_| crate::connection::Error::Timeout)??;
-        if reply["op"] == "error" {
-            return Err(crate::connection::Error::Protocol(
-                reply["error"].as_str().unwrap_or("refused").to_owned(),
-            ));
-        }
-        Ok(reply)
-    }
-
     /// A button of the ask pressed, with its form's values, on the version it was shown.
     pub async fn inbox_press(
         &self,

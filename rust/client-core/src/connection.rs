@@ -496,6 +496,20 @@ impl Client {
         self.send(message).await
     }
 
+    /// One request, and its first answer within 30 s; a refusal ("error") as the Err it says.
+    pub async fn ask_host(&self, message: serde_json::Value) -> Result<serde_json::Value, Error> {
+        let mut replies = self.request(message).await?;
+        let reply = crate::rt::timeout(std::time::Duration::from_secs(30), replies.recv())
+            .await
+            .map_err(|_| Error::Timeout)??;
+        if reply["op"] == "error" {
+            return Err(Error::Protocol(
+                reply["error"].as_str().unwrap_or("refused").to_owned(),
+            ));
+        }
+        Ok(reply)
+    }
+
     /// Register for every reply carrying this request's id, including streamed replies.
     pub async fn request(&self, mut message: Value) -> Result<Replies, Error> {
         if !message.is_object() {

@@ -541,25 +541,24 @@ impl Journal {
             .collect()
     }
 
-    /// How each chat's row is marked: a highlight, or the change not kept yet (its newest).
-    pub fn marks(&self) -> BTreeMap<String, Mark> {
-        let mut marks: BTreeMap<String, Mark> = self
+    /// How each chat's row is marked, and what did it (as its tooltip says it): the change not kept yet (its
+    /// newest), else a highlight.
+    pub fn marks(&self) -> BTreeMap<String, (Mark, String)> {
+        let mut marks: BTreeMap<String, (Mark, String)> = self
             .highlight
             .iter()
             .map(|chat| {
-                (
-                    chat.clone(),
-                    Mark {
-                        chat: chat.clone(),
-                        how: "highlighted".into(),
-                        note: String::new(),
-                    },
-                )
+                let mark = Mark {
+                    chat: chat.clone(),
+                    how: "highlighted".into(),
+                    note: String::new(),
+                };
+                (chat.clone(), (mark, say("meta_actions.highlighted", &[])))
             })
             .collect();
         for action in self.unkept() {
             for mark in &action.marks {
-                marks.insert(mark.chat.clone(), mark.clone());
+                marks.insert(mark.chat.clone(), (mark.clone(), action.said.clone()));
             }
         }
         marks

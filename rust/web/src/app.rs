@@ -10,6 +10,7 @@ use client_core::{
     state::{AppState, ViewState},
 };
 use leptos::{prelude::*, task::spawn_local};
+use wasm_bindgen::JsCast;
 
 use client_core::copy::say;
 
@@ -100,6 +101,57 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
         view: RwSignal::new(saved_view()),
     };
     let view = shell.view;
+    // (the settings are this browser's: kept in its storage, as the desktop keeps settings.json)
+    if let Some(settings) = storage()
+        .and_then(|s| s.get_item(SETTINGS_KEY).ok().flatten())
+        .and_then(|json| serde_json::from_str(&json).ok())
+    {
+        shell.network.set_settings(|s| *s = settings);
+    }
+    {
+        let network = shell.network.clone();
+        Effect::new(move |kept: Option<String>| {
+            revision.track();
+            let now = network.read(|app| serde_json::to_string(&app.settings).unwrap_or_default());
+            if kept.as_ref().is_some_and(|k| *k != now)
+                && let Some(storage) = storage()
+            {
+                let _ = storage.set_item(SETTINGS_KEY, &now);
+            }
+            now
+        });
+    }
+    provide_context(crate::meta::MetaRun::new(
+        shell.network.clone(),
+        view,
+        revision,
+    ));
+    // (Ctrl+M, Control on a Mac too: Meta shown, its box focused; again, where you were)
+    let keys = window_event_listener(leptos::ev::keydown, move |e| {
+        if e.ctrl_key() && !e.meta_key() && !e.alt_key() && e.key().eq_ignore_ascii_case("m") {
+            e.prevent_default();
+            let showing = view.with_untracked(|v| v.meta_open);
+            view.update(|v| {
+                if showing {
+                    v.meta_open = false
+                } else {
+                    v.show_meta()
+                }
+            });
+            if !showing {
+                request_animation_frame(|| {
+                    if let Some(area) = document()
+                        .query_selector(".meta-page textarea")
+                        .ok()
+                        .flatten()
+                    {
+                        let _ = area.unchecked_into::<web_sys::HtmlElement>().focus();
+                    }
+                });
+            }
+        }
+    });
+    on_cleanup(move || keys.remove());
     // (kept as it changes, so a reload puts the window back as it was: the Inbox, its tabs, the chat open)
     Effect::new(move |_| {
         let json = view.with(|v| serde_json::to_string(v).unwrap_or_default());
@@ -113,12 +165,15 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
             if view.with(|v| v.inbox_open) {
                 return Some(say("inbox.title", &[]));
             }
+            if view.with(|v| v.meta_open) {
+                return Some(say("meta_settings.title", &[]));
+            }
             let chat = view.with(|v| v.selected_chat.clone())?;
             shell.read(|app| app.session(&chat).map(client_core::desktop::chat_title))
         }
     };
     provide_context(shell);
-    let chat_open = move || view.with(|v| v.selected_chat.is_some() || v.inbox_open);
+    let chat_open = move || view.with(|v| v.selected_chat.is_some() || v.inbox_open || v.meta_open);
     view! {
         <div class="baude-window" class:chat-open=chat_open>
             <header class="headerbar baude-frame">
@@ -129,7 +184,7 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
                                 icon="go-previous-symbolic"
                                 tip=say("browser.back", &[])
                                 on_click=move || view.update(|v| {
-                                    if v.inbox_open { v.inbox_open = false } else { v.selected_chat = None }
+                                    if v.meta_open { v.meta_open = false } else if v.inbox_open { v.inbox_open = false } else { v.selected_chat = None }
                                 })
                             />
                         </span>
@@ -148,9 +203,15 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
             <main class="window-body">
                 <Sidebar/>
                 <div class="baude-main baude-inside">
-                    <Show when=move || view.with(|v| v.inbox_open) fallback=|| view! { <ChatPane/> }>
-                        <InboxPage/>
-                    </Show>
+                    {move || {
+                        if view.with(|v| v.meta_open) {
+                            view! { <crate::metaview::MetaPage/> }.into_any()
+                        } else if view.with(|v| v.inbox_open) {
+                            view! { <InboxPage/> }.into_any()
+                        } else {
+                            view! { <ChatPane/> }.into_any()
+                        }
+                    }}
                 </div>
             </main>
         </div>
@@ -158,6 +219,7 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
 }
 
 const VIEW_KEY: &str = "baude.view";
+const SETTINGS_KEY: &str = "baude.settings";
 
 fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
@@ -166,7 +228,9 @@ fn storage() -> Option<web_sys::Storage> {
 /// The window's view forgotten: signed out, the next account starts afresh.
 pub fn forget_view() {
     if let Some(storage) = storage() {
-        let _ = storage.remove_item(VIEW_KEY);
+        for key in [VIEW_KEY, SETTINGS_KEY, "baude.meta"] {
+            let _ = storage.remove_item(key);
+        }
     }
 }
 

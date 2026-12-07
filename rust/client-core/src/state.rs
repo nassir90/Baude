@@ -512,6 +512,8 @@ pub struct ViewState {
     pub chats: Vec<ChatPane>,
     pub selected_chat: Option<HostItem>,
     pub inbox_open: bool,
+    /// Meta's page shown in the main area (opened from its row under the Inbox).
+    pub meta_open: bool,
     pub inbox_tabs: Vec<HostItem>,
     pub selected_ask: Option<HostItem>,
     pub dismissed_inbox_open: bool,
@@ -555,13 +557,26 @@ impl ViewState {
         self.selected_chat = Some(chat);
         // (a chat picked shows the chat again; the Inbox's tabs are kept for next time)
         self.inbox_open = false;
+        self.meta_open = false;
     }
 
     pub fn open_ask(&mut self, ask: HostItem) {
         if !self.inbox_tabs.contains(&ask) {
             self.inbox_tabs.push(ask.clone());
         }
-        self.inbox_open = true;
+        self.show_inbox();
         self.selected_ask = Some(ask);
+    }
+
+    /// The Inbox shown in the main area, in Meta's place if it was there.
+    pub fn show_inbox(&mut self) {
+        self.inbox_open = true;
+        self.meta_open = false;
+    }
+
+    /// Meta shown in the main area, in the Inbox's place if it was there.
+    pub fn show_meta(&mut self) {
+        self.meta_open = true;
+        self.inbox_open = false;
     }
 }

@@ -465,7 +465,8 @@ pub fn AskPage(item: client_core::state::HostItem) -> impl IntoView {
         })
     });
     let version = RwSignal::new(None::<usize>);
-    let values = RwSignal::new(Map::<String, Value>::new());
+    // (kept by the window, so they outlast the tab, and Meta's fill_ask fills them)
+    let values = crate::meta::meta().ask_values(&item);
     let writes = first.writes_to();
     let to = first
         .ask

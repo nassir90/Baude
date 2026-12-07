@@ -365,9 +365,14 @@ impl Composer {
         self.putting.set(false);
         self.restyle();
         // (drawn again once it's laid out: a heading's line first drawn with its "# " left a row of its old glyphs
-        // above it)
+        // above it; a redraw alone draws the same cached layout: the hidden tag set again remakes it)
         let card = self.card.downgrade();
+        let buffer = self.buffer.downgrade();
         glib::idle_add_local_once(move || {
+            if let Some(hidden) = buffer.upgrade().and_then(|b| b.tag_table().lookup("hidden")) {
+                hidden.set_invisible(false);
+                hidden.set_invisible(true);
+            }
             if let Some(card) = card.upgrade() {
                 card.queue_draw();
             }

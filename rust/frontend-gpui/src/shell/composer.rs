@@ -1008,6 +1008,12 @@ impl Shell {
                 self.composer.state.inserted(typed, 0, "");
                 self.put_box(typed, None, cx);
                 self.complete(cx);
+                eprintln!(
+                    "scene {name}: {} commands, names {}, list {:?}",
+                    self.composer.state.commands.len(),
+                    self.composer.state.space.is_some(),
+                    self.composer.list.as_ref().map(|(c, _)| c.rows.len()),
+                );
             }
             "attached" => {
                 let cwd = PathBuf::from(self.cwd.clone().unwrap_or_default());

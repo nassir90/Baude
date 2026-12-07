@@ -148,7 +148,8 @@ def rust_shot(binary, chat, panel, scheme, theme, path, scene=None):
         args += ["--theme", theme]
     ready = path + ".ready"
     env = dict(CHROME.rust_env(scene) if scene else os.environ, BAUDE_READY_FILE=ready)
-    proc = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    out = open(path + ".log", "wb+")  # (what it said, kept beside its shot)
+    proc = subprocess.Popen(args, env=env, stdout=out, stderr=subprocess.STDOUT)
     try:
         deadline, nudged = time.time() + 60, 0.0
         while not os.path.exists(ready):
@@ -158,8 +159,9 @@ def rust_shot(binary, chat, panel, scheme, theme, path, scene=None):
             if proc.poll() is not None or time.time() > deadline:
                 code = proc.poll()
                 proc.kill()
-                out = proc.stdout.read().decode(errors="replace")
-                return f"no frame (exit {code}): {out[-2000:]}"
+                proc.wait()
+                out.seek(0)
+                return f"no frame (exit {code}): {out.read().decode(errors='replace')[-2000:]}"
             time.sleep(0.1)
         time.sleep(1.5)  # (transcripts and images in)
         ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).crop((0, 0, *SIZE)).save(path)
@@ -167,6 +169,7 @@ def rust_shot(binary, chat, panel, scheme, theme, path, scene=None):
     finally:
         proc.kill()  # (only the one started here)
         proc.wait()
+        out.close()
         if os.path.exists(ready):
             os.remove(ready)
 

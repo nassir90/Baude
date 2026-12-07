@@ -31,7 +31,7 @@ pub enum EditorEvent {
 impl gpui::EventEmitter<EditorEvent> for Editor {}
 
 /// The editor's look: its colours and sizes, set by the window from the theme.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Look {
     pub text: Hsla,
     pub dim: Hsla,
@@ -549,7 +549,9 @@ impl Editor {
             let left = match kind {
                 LineKind::Quote => px((client_core::composer::PAD + 3 + 8) as f32),
                 LineKind::Code | LineKind::Fence => px((client_core::composer::PAD + 8) as f32),
-                LineKind::Item(depth) => px((client_core::composer::PAD + 6 + text::INDENT_STEP * depth as i32) as f32),
+                // (ComposerMarkdown's item tag: its margin, the first line not outdented by its -18 indent; Pango's
+                // negative indent hangs the lines after it)
+                LineKind::Item(depth) => px((client_core::composer::PAD + 6 + text::INDENT_STEP * depth as i32 + 18) as f32),
                 _ => self.pad,
             };
             // what's shown of the line, piece by piece, each with its look

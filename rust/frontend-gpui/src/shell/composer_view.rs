@@ -53,14 +53,13 @@ impl Shell {
         let state = &self.composer.state;
         let busy = self.composer.status.dots != Dots::None && state.busy;
         let can_press = state.can_press();
-        // the strip of what's attached (AttachTray)
+        // the strip of what's attached (AttachTray), over the card: each a chip on a faint fill, its ✕ beside it, a
+        // picture's a 48px thumbnail (attachment_widget)
         let strip = (!state.atts.is_empty()).then(|| {
             div()
                 .flex()
                 .flex_wrap()
                 .gap(px(6.))
-                .px(px(10.))
-                .pt(px(8.))
                 .children(state.atts.iter().enumerate().map(|(i, att)| {
                     let close = Button::new(("attach-remove", i))
                         .ghost()
@@ -68,28 +67,23 @@ impl Shell {
                         .tooltip(say("common.remove", &[]))
                         .child(tinted("adwaita/window-close-symbolic.svg", theme.foreground))
                         .on_click(cx.listener(move |this, _, _, cx| this.drop_attachment(i, cx)));
+                    let chip = row()
+                        .id(("attach", i))
+                        .items_center()
+                        .gap(px(4.))
+                        .p(px(3.))
+                        .rounded(px(metrics.card))
+                        .bg(theme.foreground.opacity(0.05))
+                        .tooltip_text_(att.tip().to_owned());
                     match composer::thumbnail(att) {
-                        Some(thumb) => div()
-                            .id(("attach", i))
-                            .relative()
-                            .tooltip_text_(att.tip().to_owned())
-                            .child(img(thumb).size(px(48.)).rounded(px(6.)))
-                            .child(div().absolute().top_0().right_0().child(close))
-                            .into_any_element(),
-                        None => row()
-                            .id(("attach", i))
-                            .gap(px(4.))
-                            .pl(px(4.))
-                            .pr(px(2.))
-                            .py(px(2.))
-                            .rounded(px(metrics.card))
-                            .bg(theme.secondary)
-                            .tooltip_text_(att.tip().to_owned())
+                        Some(thumb) => chip.child(img(thumb).size(px(48.)).rounded(px(6.))),
+                        None => chip
+                            .pl(px(6.))
                             .child(tinted(composer::chip_icon(att), theme.foreground))
-                            .child(att.short_name())
-                            .child(close)
-                            .into_any_element(),
+                            .child(att.short_name()),
                     }
+                    .child(close)
+                    .into_any_element()
                 }))
         });
         let attach = Button::new("attach")
@@ -113,17 +107,32 @@ impl Shell {
                 .child(tinted("baude/baude-return-symbolic.svg", theme.foreground))
                 .on_click(cx.listener(|this, _, window, cx| this.send_now(window, cx)))
         };
+        // (the box's text in the theme's font and colours, as the chat's is: kept with the theme)
+        let box_look = super::editor::Look {
+            text: theme.foreground,
+            dim: theme.muted_foreground,
+            accent: theme.primary,
+            selection: theme.selection,
+            font: theme.font_family.clone(),
+            mono: theme.mono_font_family.clone(),
+            ..self.composer.editor.read(cx).look.clone()
+        };
+        if self.composer.editor.read(cx).look != box_look {
+            self.composer.editor.update(cx, |e, cx| {
+                e.look = box_look;
+                cx.notify();
+            });
+        }
         // (the buttons on the text's last line, as composerview places them; at the foot past the box's most)
         let editor = self.composer.editor.read(cx);
         let middle = editor.last_line_middle() + editor.pad;
         let top = (middle - px(BUTTON / 2.))
             .min(editor.height() - px(BUTTON + INSET))
             .max(px(INSET));
-        let head_height = if strip.is_some() { px(64.) } else { px(0.) };
         let actions = row()
             .absolute()
             .right(px(INSET))
-            .top(head_height + top)
+            .top(top)
             .gap(px(4.))
             .child(attach)
             .child(send);
@@ -138,7 +147,6 @@ impl Shell {
             .overflow_hidden()
             .when(!state.gates.is_empty() && !state.busy && state.gates.contains("host"), |el| el.opacity(0.55))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| this.dropped(paths, cx)))
-            .children(strip)
             .child(
                 div()
                     .w_full()
@@ -165,6 +173,7 @@ impl Shell {
             .children(exhausted)
             .children(reply)
             .children(self.list_popup(metrics, cx))
+            .children(strip)
             .child(card)
     }
 

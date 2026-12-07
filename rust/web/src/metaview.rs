@@ -124,6 +124,27 @@ fn call_label(name: &str) -> String {
     }
 }
 
+/// Meta's and the mesh's calls as their card's line sums them up: the arguments' values, joined, 200 characters at
+/// most (MetaCards.tool_card).
+fn values_said(input: &serde_json::Value) -> String {
+    let said: Vec<String> = input
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(_, v)| match v {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Array(all) => all
+                .iter()
+                .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+                .collect::<Vec<_>>()
+                .join(", "),
+            other => other.to_string(),
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    said.join(" · ").chars().take(200).collect()
+}
+
 /// A tool call: the change box for one that changed chats, else its tool card; the chats it showed under it.
 #[component]
 fn CallCard(call: Call) -> impl IntoView {
@@ -136,7 +157,11 @@ fn CallCard(call: Call) -> impl IntoView {
     let tool = ToolCall {
         id: call.id.clone(),
         name: call_label(&call.name),
-        description: summarize_tool(&call.input),
+        description: if call.name.starts_with("mcp__") {
+            values_said(&call.input)
+        } else {
+            summarize_tool(&call.input)
+        },
         body: serde_json::to_string_pretty(&call.input).unwrap_or_default(),
         input: call.input.clone(),
         output: call.result.clone(),

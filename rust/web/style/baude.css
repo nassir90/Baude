@@ -411,7 +411,8 @@ mark.find-match { background: var(--find-match); color: #1e1e1e; border-radius: 
     border-radius: var(--diff-changes-bar-radius);
     background: color-mix(in srgb, var(--libadwaita-accent_bg_color) calc(var(--diff-changes-bar-alpha) * 100%), transparent); }
 .changes-bar[hidden] { display: none; }
-.meta-foot { display: flex; align-items: center; gap: 8px; margin: -6px 12px 10px; }
+.meta-foot { display: flex; align-items: center; gap: 8px; margin: -6px 12px 8px; font-size: var(--font-caption); }
+.meta-foot > button { font-weight: normal; min-height: 24px; padding: 2px 6px; }
 .meta-foot .spacer { flex: 1; }
 .working-dots[hidden] { display: none; }
 .working-dots span[aria-hidden] { animation: pulse 1.2s ease-in-out infinite; letter-spacing: 2px; }

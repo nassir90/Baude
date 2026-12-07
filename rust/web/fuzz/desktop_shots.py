@@ -118,6 +118,22 @@ def inbox_scene(app):
     return win
 
 
+def meta_scene(app):
+    """Meta's page with what the web walk asks it (metawalk.rs): fake claude calls highlight_chats then move_chats, and
+    the desktop's own Meta runs them, its change marked in the left bar, not kept."""
+    win = app.window(argparse.Namespace(cwd=os.path.join(FIXTURES, "home", "projects", "shop"), model=None, resume=None))
+    T.wait_for(lambda: session_row(win, CHATS["long-chat"]) is not None, "the fixture chats listed", 30)
+    win.show_meta()
+    meta = win.panel.meta
+    for tool, args in (("highlight_chats", {"chats": ["Long chat"]}),
+                       ("move_chats", {"chats": ["Long chat"], "group": "Work"})):
+        meta.composer.get_buffer().set_text(f"META TOOL {tool} {json.dumps(args)}")
+        meta.send.emit("clicked")
+        T.wait_for(lambda: any(f"{tool}:" in (m.get("text") or "") for m in meta.messages()), f"Meta's {tool}", 60)
+    T.pump(1.5)
+    return win
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     app = T.App()
@@ -130,6 +146,11 @@ def main():
     for theme, scheme in (("light", Adw.ColorScheme.FORCE_LIGHT), ("dark", Adw.ColorScheme.FORCE_DARK)):
         why = S.shoot(app, inbox_scene, (1250, 760), os.path.join(OUT, f"inbox-desktop-{theme}-python.png"), scheme)
         print(f"{'ok  ' if why is None else 'FAIL'}  inbox {theme} {why or ''}")
+    for theme, scheme in (("light", Adw.ColorScheme.FORCE_LIGHT), ("dark", Adw.ColorScheme.FORCE_DARK)):
+        why = S.shoot(app, meta_scene, (1250, 760), os.path.join(OUT, f"meta-desktop-{theme}-python.png"), scheme)
+        print(f"{'ok  ' if why is None else 'FAIL'}  meta {theme} {why or ''}")
+    if "--meta" in sys.argv:
+        return 0
     try:
         measured = measure(app)
     except Exception as e:  # noqa: BLE001

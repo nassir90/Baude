@@ -633,6 +633,16 @@ fn strings(value: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// A name as given, its spaces run together.
+fn words(value: &Value) -> String {
+    value
+        .as_str()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn not_found(missing: &[String]) -> String {
     let named: Vec<String> = missing.iter().map(|m| format!("'{m}'")).collect();
     format!(
@@ -786,20 +796,21 @@ impl<H: Head> Tools<H> {
                 if !missing.is_empty() {
                     return Called::no(not_found(&missing));
                 }
+                let said = self.read(|app| chats_said(app, &found));
                 self.journal().highlight = found.into_iter().map(|(_, id)| id).collect();
-                Called::ok("Highlighted till the user's next message.")
+                Called::ok(format!("Highlighted {said} in the left bar."))
             }
             "move_chats" => {
-                self.move_chats(&strings(&args["chats"]), &text("group"))
+                self.move_chats(&strings(&args["chats"]), &words(&args["group"]))
                     .await
             }
             "make_group" => {
-                let group = text("name");
+                let group = words(&args["name"]);
                 if group.is_empty() {
-                    return Called::no("A name is needed.");
+                    return Called::no("A group's name is needed.");
                 }
                 if self.read(desktop::group_names).contains(&group) {
-                    return Called::no(format!("There's a group '{group}' already."));
+                    return Called::ok(format!("There's a group {group} already."));
                 }
                 let said = say("meta_chats.made_group", &[("name", group.clone().into())]);
                 self.made(
@@ -807,12 +818,13 @@ impl<H: Head> Tools<H> {
                     "make_group",
                     json!({"name": group}),
                     Vec::new(),
-                    "Made",
+                    &|id| format!("Made {group} (action {id})."),
                 )
                 .await
             }
             "rename_group" | "delete_group" => {
-                self.regroup(name, &text("group"), &text("name")).await
+                self.regroup(name, &words(&args["group"]), &words(&args["name"]))
+                    .await
             }
             "show_groups" => {
                 let given: Vec<String> = strings(&args["groups"])
@@ -841,12 +853,18 @@ impl<H: Head> Tools<H> {
                     say("meta_chats.listed", &[("names", named.join(", ").into())])
                 };
                 let from: Vec<String> = self.head.listed_groups().into_iter().collect();
+                let mut to = given.clone();
+                to.sort();
+                to.dedup();
+                if from == to {
+                    return Called::ok("That's what's listed already.");
+                }
                 self.made(
                     said,
                     "show_groups",
-                    json!({"from": from, "to": given}),
+                    json!({"from": from, "to": to}),
                     Vec::new(),
-                    "Shown",
+                    &|id| format!("Listed (action {id})."),
                 )
                 .await
             }
@@ -878,7 +896,7 @@ impl<H: Head> Tools<H> {
         kind: &str,
         data: Value,
         marks: Vec<Mark>,
-        done: &str,
+        done: &dyn Fn(&str) -> String,
     ) -> Called {
         let part = Part {
             said: said.clone(),
@@ -889,7 +907,7 @@ impl<H: Head> Tools<H> {
             return Called::no(why);
         }
         let id = self.journal().act(said, kind, data, marks);
-        Called::acted(format!("{done} (action {id})."), id)
+        Called::acted(done(&id), id)
     }
 
     async fn rename_chat(&self, name: &str, title: &Value) -> Called {
@@ -924,7 +942,10 @@ impl<H: Head> Tools<H> {
             how: "moved".into(),
             note: say("meta_actions.renamed_note", &[]),
         };
-        self.made(said, "rename", data, vec![mark], "Renamed").await
+        self.made(said, "rename", data, vec![mark], &|id| {
+            format!("Renamed (action {id}).")
+        })
+        .await
     }
 
     async fn move_chats(&self, names: &[String], to: &str) -> Called {
@@ -966,19 +987,16 @@ impl<H: Head> Tools<H> {
         } else {
             to.to_owned()
         };
+        let place_said = if to.is_empty() {
+            place.clone()
+        } else {
+            say("meta_chats.group_named", &[("name", to.into())])
+        };
         let said = say(
             "meta_chats.moved",
             &[
                 ("chats", self.read(|app| chats_said(app, &moving)).into()),
-                (
-                    "where",
-                    if to.is_empty() {
-                        place.clone()
-                    } else {
-                        say("meta_chats.group_named", &[("name", to.into())])
-                    }
-                    .into(),
-                ),
+                ("where", place_said.clone().into()),
             ],
         );
         let note = say("meta_chats.moved_note", &[("group", place.into())]);
@@ -995,7 +1013,7 @@ impl<H: Head> Tools<H> {
             "move",
             json!({"keys": keys, "to": to, "made": made}),
             marks,
-            "Moved",
+            &|id| format!("Moved to {place_said} (action {id})."),
         )
         .await
     }
@@ -1008,15 +1026,15 @@ impl<H: Head> Tools<H> {
                 app.settings.chat_groups(),
             )
         });
+        if group.eq_ignore_ascii_case("no group") {
+            return Called::no("No group isn't a group: it's the chats in none.");
+        }
         if !names.iter().any(|g| g == group) {
             return Called::no(format!("No group '{group}': app_index groups lists them."));
         }
         let to = if tool == "rename_group" { name } else { "" };
-        if tool == "rename_group" && to.is_empty() {
-            return Called::no("A name is needed.");
-        }
-        if to == group {
-            return Called::ok("It's called that already.");
+        if tool == "rename_group" && (to.is_empty() || to == group) {
+            return Called::no("A new name is needed.");
         }
         let keys: Map<String, Value> = self.read(|app| {
             all(app)
@@ -1039,13 +1057,13 @@ impl<H: Head> Tools<H> {
         let data = json!({"keys": keys, "from": group, "to": to,
                           "from_made": made_groups.iter().any(|g| g == group),
                           "to_made": !to.is_empty() && made_groups.iter().any(|g| g == to)});
-        self.made(
-            said,
-            "group",
-            data,
-            Vec::new(),
-            if to.is_empty() { "Deleted" } else { "Renamed" },
-        )
+        self.made(said, "group", data, Vec::new(), &|id| {
+            if to.is_empty() {
+                format!("Deleted {group}; its chats are in no group (action {id}).")
+            } else {
+                format!("Renamed (action {id}).")
+            }
+        })
         .await
     }
 
@@ -1062,7 +1080,26 @@ impl<H: Head> Tools<H> {
                 .collect()
         });
         if change.is_empty() {
-            return Called::ok(format!("They're {op}d already."));
+            let state = if archive { "archived" } else { "listed" };
+            return Called::ok(format!("They're {state} already."));
+        }
+        // (archiving a chat at a turn stops it, which can't be undone)
+        let busy: Vec<(String, String)> = self.read(|app| {
+            change
+                .iter()
+                .filter(|c| {
+                    session(app, c)
+                        .is_some_and(|s| matches!(state_word(s).as_str(), "working" | "waiting"))
+                })
+                .cloned()
+                .collect()
+        });
+        if archive && !busy.is_empty() {
+            let said = self.read(|app| chats_said(app, &busy));
+            let is = if busy.len() == 1 { "is" } else { "are" };
+            return Called::no(format!(
+                "{said} {is} at a turn: archiving would stop it, which can't be undone. Say so to the user."
+            ));
         }
         let failed = self.archive(&change, archive).await;
         let went: Vec<(String, String)> = change

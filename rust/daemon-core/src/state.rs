@@ -544,76 +544,9 @@ impl Session {
             .iter()
             .map(|(rid, msg)| json!({"request_id":rid,"tool":msg["request"]["tool_name"],"input":shown(&msg["request"]["input"], 0)}))
             .collect();
-        // Python's key order: heads number ids in the order they're first seen.
-        let mut listing = listing.as_object().cloned().unwrap_or_default();
-        let mut ordered = serde_json::Map::new();
-        for key in LISTING_ORDER {
-            if let Some(value) = listing.shift_remove(*key) {
-                ordered.insert((*key).to_owned(), value);
-            }
-        }
-        ordered.extend(listing);
-        Value::Object(ordered)
+        listing
     }
 }
-
-/// A session listing's keys, in the order Python's Session.listing gives them.
-const LISTING_ORDER: &[&str] = &[
-    "id",
-    "title",
-    "cwd",
-    "model",
-    "effort",
-    "fast",
-    "mode",
-    "group",
-    "created",
-    "said",
-    "updated",
-    "size",
-    "state",
-    "prompts",
-    "cli_id",
-    "transcript",
-    "archived",
-    "draft",
-    "written",
-    "subagents",
-    "commands",
-    "running_tasks",
-    "cut",
-    "bot",
-    "rotated",
-    "task_asks",
-    "task_runs",
-    "autofix",
-    "acting",
-    "doing",
-    "peeks",
-    "context",
-    "on_phone",
-    "fork_from",
-    "spawned_by",
-    "bot_of",
-    "browser",
-    "bot_child_archive_at",
-    "task_run",
-    "desktop",
-    "elsewhere",
-    "start_key",
-    "account",
-    "account_gone",
-    "account_disabled",
-    "account_exhausted",
-    "account_resets",
-    "resume_at",
-    "held",
-    "senders",
-    "always_allow",
-    "ended",
-    "seen",
-    "asks",
-];
 
 /// An ask's input as a listing shows it: long strings cut short, deep or long things summed up.
 fn shown(value: &Value, depth: usize) -> Value {

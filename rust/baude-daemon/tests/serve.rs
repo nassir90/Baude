@@ -84,7 +84,7 @@ fn a_head_is_answered_as_the_python_daemon_answers_it() {
     let unknown = ask(&mut stream, &mut reader, r#"{"op":"nope","req":2}"#);
     assert_eq!(
         unknown,
-        json!({"op":"error","req":2,"error":"unsupported operation","code":"unsupported_operation","detail":"no op 'nope' here"})
+        json!({"op":"error","req":2,"error":"unsupported operation","code":"unsupported_operation","detail":"no op \"nope\" here"})
     );
 
     // A request number wider than i64 comes back as it was sent.

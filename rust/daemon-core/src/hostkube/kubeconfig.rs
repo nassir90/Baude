@@ -842,7 +842,7 @@ pub(crate) fn kube_run_opt(
         let code = p.returncode();
         // (text=True: strict UTF-8, universal newlines; bytes that aren't UTF-8 a UnicodeDecodeError, a ValueError)
         let decode =
-            |b: &[u8]| baude_wire::py::text(b).map_err(|e| KErr::of("UnicodeDecodeError", e));
+            |b: &[u8]| crate::text::decode_text(b).map_err(|e| KErr::of("UnicodeDecodeError", e));
         let (out, err) = (decode(&p.stdout)?, decode(&p.stderr)?);
         let said = if code != 0 {
             py::strip(if err.is_empty() { &out } else { &err }).to_string()

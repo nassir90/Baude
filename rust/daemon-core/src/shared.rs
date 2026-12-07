@@ -60,7 +60,7 @@ pub(crate) fn folder(dir: &Path) -> PathBuf {
 
 fn has_pages(entries: &[String], home: &str) -> bool {
     entries.iter().any(|e| e != "Home.md" && e.ends_with(".md"))
-        || !baude_wire::py::strip(home).is_empty()
+        || !str::trim(home).is_empty()
 }
 
 /// Is an error answer to bot_docs on SESSION a host's that has no Shared notebook at all?
@@ -85,11 +85,11 @@ fn header(text: &str) -> (BTreeMap<String, String>, &str) {
         return (BTreeMap::new(), text);
     };
     let mut fields = BTreeMap::new();
-    for line in baude_wire::py::splitlines(&inner[..end]) {
+    for line in crate::text::splitlines(&inner[..end]) {
         if let Some((key, value)) = line.split_once(':') {
-            let key = baude_wire::py::strip(key);
+            let key = str::trim(key);
             if !key.is_empty() {
-                let value = baude_wire::py::strip(value)
+                let value = str::trim(value)
                     .trim_matches('"')
                     .trim_matches('\'');
                 fields.insert(key.to_lowercase(), value.to_owned());

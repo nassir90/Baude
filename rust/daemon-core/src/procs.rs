@@ -44,7 +44,7 @@ pub(crate) fn timed_out(argv: &[String], timeout: Duration) -> io::Error {
 
 /// Python's repr of a str.
 pub(crate) fn py_repr(text: &str) -> String {
-    baude_wire::request::repr(&serde_json::Value::String(text.to_owned()))
+    crate::text::json_str(&serde_json::Value::String(text.to_owned()))
 }
 
 /// Runs command (its stdout and stderr captured; stdin given input, or none) to its end, or till timeout.

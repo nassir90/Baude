@@ -306,7 +306,7 @@ pub(crate) fn listed(dir: &std::path::Path, meta: &Value) -> (bool, Value) {
         return (false, Value::Null);
     }
     match crate::accounts::subscription(meta).and_then(|key| exhausted(dir, &key, &meta["model"])) {
-        Some(resets) => (true, resets.map_or(Value::Null, baude_wire::py::float)),
+        Some(resets) => (true, resets.map_or(Value::Null, serde_json::Value::from)),
         None => (false, Value::Null),
     }
 }
@@ -440,7 +440,7 @@ fn send(server: &mut Server, id: &str) {
         Ok(()) => {
             if let Some(s) = server.sessions.get_mut(id) {
                 let n = s.meta["resumed"]["n"].as_i64().unwrap_or(0) + 1;
-                s.meta["resumed"] = json!({"n": n, "at": baude_wire::py::float(now())});
+                s.meta["resumed"] = json!({"n": n, "at": serde_json::Value::from(now())});
                 let _ = s.save(&server.dir);
             }
             log(&format!("{id}: resumed after its usage limit reset"));

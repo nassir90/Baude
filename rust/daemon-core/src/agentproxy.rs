@@ -110,12 +110,7 @@ fn retarget(data: &[u8], cwd: &str) -> Vec<u8> {
         return data.to_vec();
     }
     head["cwd"] = json!(cwd);
-    let style = baude_wire::py::Style {
-        compact: true,
-        ascii: false,
-        ..Default::default()
-    };
-    let mut out = baude_wire::py::write(&head, style).into_bytes();
+    let mut out = serde_json::to_vec(&head).unwrap_or_default();
     out.extend_from_slice(rest);
     out
 }
@@ -154,7 +149,7 @@ pub(crate) fn start(
         return error(msg, "this connection runs an agent already");
     }
     let model_v = msg.get("model").cloned().unwrap_or(Value::Null);
-    let model = baude_wire::py::py_str(&model_v);
+    let model = crate::text::str_of(&model_v);
     let program = models::model_program(&model_v);
     if split(&model_v).is_some() || program == "claude" {
         return error(
@@ -263,7 +258,7 @@ pub(crate) fn start(
         "--tools".into(),
         String::new(),
         "--mcp-config".into(),
-        baude_wire::py::dumps(&cfg),
+        crate::text::json_str(&cfg),
     ]);
     if let Some(s) = msg["system_prompt"].as_str() {
         args.extend(["--system-prompt".into(), s.to_owned()]);
@@ -390,7 +385,7 @@ fn read(stream: impl std::io::Read, op: &str, tx: &Sender) {
     let mut buf = Vec::new();
     while reader.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
         let line = String::from_utf8_lossy(&buf).into_owned();
-        if !baude_wire::py::strip(&line).is_empty() {
+        if !str::trim(&line).is_empty() {
             let _ = tx.send(json!({"op": op, "line": line.strip_suffix('\n').unwrap_or(&line)}));
         }
         buf.clear();

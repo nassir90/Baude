@@ -94,7 +94,7 @@ fn shared(notebook: &Value) -> Value {
         .as_object()
         .into_iter()
         .flatten()
-        .map(|(k, v)| (k.clone(), json!(baude_wire::py::py_str(v))))
+        .map(|(k, v)| (k.clone(), json!(crate::text::str_of(v))))
         .collect();
     let name = if truthy(&notebook["name"]) {
         notebook["name"].clone()
@@ -106,13 +106,7 @@ fn shared(notebook: &Value) -> Value {
 
 /// A notebook as shared, in a few characters.
 pub(crate) fn digest(book: &Value) -> String {
-    let text = baude_wire::py::write(
-        book,
-        baude_wire::py::Style {
-            sort_keys: true,
-            ..Default::default()
-        },
-    );
+    let text = serde_json::to_string(&crate::text::sort_keys(book)).unwrap_or_default();
     let mut sha = sha1_smol::Sha1::new();
     sha.update(text.as_bytes());
     sha.digest().to_string()[..16].to_owned()
@@ -230,7 +224,7 @@ fn listing(have: &Value) -> Value {
         .filter(|b| have.get(s(&b["id"])) != Some(&json!(digest(b))))
         .cloned()
         .collect();
-    if baude_wire::py::dumps(&json!(sent)).len() > LIMIT {
+    if serde_json::to_string(&sent).unwrap_or_default().len() > LIMIT {
         return json!({"notebooks": [], "error": say("host_errors.notebooks_too_big", &[])});
     }
     let ids: Vec<Value> = books.iter().map(|b| b["id"].clone()).collect();
@@ -458,7 +452,7 @@ fn apply(notebooks: &mut Vec<Value>, changes: &[Value]) -> Vec<Value> {
                 };
                 notebooks.insert(
                     0,
-                    json!({"id": c["id"], "name": name, "created": baude_wire::py::float(now()),
+                    json!({"id": c["id"], "name": name, "created": serde_json::Value::from(now()),
                                            "pages": {}, "folders": [], "messages": []}),
                 );
                 0
@@ -504,11 +498,17 @@ fn hand_over(changes: &Value) -> Option<bool> {
     let mut c = UnixStream::connect(data_dir().join("record.sock")).ok()?;
     let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = c.set_write_timeout(Some(Duration::from_secs(5)));
-    c.write_all(format!("{}\n", baude_wire::py::dumps(&json!({"notes": changes}))).as_bytes())
+    c.write_all(
+        format!(
+            "{}\n",
+            serde_json::to_string(&json!({"notes": changes})).unwrap_or_default()
+        )
+        .as_bytes(),
+    )
         .ok()?;
     let mut said = [0u8; 64];
     let n = c.read(&mut said).ok()?;
-    Some(baude_wire::py::strip(&String::from_utf8_lossy(&said[..n])) == "notes")
+    Some(str::trim(&String::from_utf8_lossy(&said[..n])) == "notes")
 }
 
 /// records.json copied to backups/records-<time>.json first, as Record's Store does.
@@ -630,7 +630,7 @@ fn edits_read(saved: &Value) -> Result<Vec<Value>, String> {
 }
 
 fn edits_write(edits: &[Value]) -> std::io::Result<()> {
-    let text = baude_wire::py::dumps_with(&json!({"edits": edits}), false, Some(1));
+    let text = serde_json::to_string_pretty(&json!({"edits": edits})).unwrap_or_default();
     crate::atomic::write(
         &edits_path(),
         text.as_bytes(),

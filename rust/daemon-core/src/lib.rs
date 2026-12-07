@@ -68,6 +68,7 @@ mod tasks;
 mod taskvars;
 mod telemetry;
 mod terminal;
+mod text;
 mod themes;
 mod toolnames;
 pub mod tools;

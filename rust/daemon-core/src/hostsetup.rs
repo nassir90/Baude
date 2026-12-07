@@ -289,7 +289,7 @@ pub(crate) fn published(p: &Value) -> Value {
     let cut = |v: &Value, n: usize| -> Value {
         serde_json::json!(v.as_str().unwrap_or("").chars().take(n).collect::<String>())
     };
-    let text = |v: &Value| baude_wire::py::py_str(v);
+    let text = |v: &Value| crate::text::str_of(v);
     let models: Vec<Value> = p["models"]
         .as_array()
         .into_iter()
@@ -487,12 +487,12 @@ pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
         .cloned()
         .unwrap_or(Value::Null);
     let type_ = if crate::state::truthy(&op) {
-        baude_wire::py::py_str(&op)
+        crate::text::str_of(&op)
     } else {
         "?".to_owned()
     };
     let raw = if crate::state::truthy(&msg["error"]) {
-        baude_wire::py::py_str(&msg["error"])
+        crate::text::str_of(&msg["error"])
     } else {
         String::new()
     };
@@ -500,7 +500,7 @@ pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
     let key = if code.is_null() {
         errorbook_shape(&raw)
     } else {
-        baude_wire::py::py_str(&code)
+        crate::text::str_of(&code)
     };
     let mut err = serde_json::json!({"kind": "wire", "type": type_.chars().take(300).collect::<String>(),
         "message": if message.is_empty() { type_.clone() } else { message },
@@ -527,8 +527,8 @@ fn untraced(asked: &Asked, origin: Option<String>, host_id: &str) -> Value {
 
 /// errorbook.plain: text's first line, as an error's message says it.
 fn errorbook_plain(text: &str) -> String {
-    let text = baude_wire::py::strip(text);
-    baude_wire::py::splitlines(text)
+    let text = str::trim(text);
+    crate::text::splitlines(text)
         .first()
         .map(|l| l.chars().take(300).collect())
         .unwrap_or_default()

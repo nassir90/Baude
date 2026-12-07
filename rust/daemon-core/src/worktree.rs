@@ -12,7 +12,6 @@ use std::{
     time::Duration,
 };
 
-use baude_wire::py;
 use serde_json::{Value, json};
 
 use crate::{
@@ -102,7 +101,7 @@ fn git(root: &str, args: &[&str], timeout: u64) -> Option<String> {
         Some(Duration::from_secs(timeout)),
     )
     .ok()?;
-    (out.returncode() == 0).then(|| py::strip(&String::from_utf8_lossy(&out.stdout)).to_owned())
+    (out.returncode() == 0).then(|| str::trim(&String::from_utf8_lossy(&out.stdout)).to_owned())
 }
 
 use std::os::unix::process::CommandExt;
@@ -137,7 +136,7 @@ fn checkouts(repo: &str) -> BTreeMap<String, Option<String>> {
         .unwrap_or_default()
         .split("\n\n")
     {
-        let lines = py::splitlines(block);
+        let lines = crate::text::splitlines(block);
         if let Some(first) = lines.first().and_then(|l| l.strip_prefix("worktree ")) {
             let branch = lines
                 .iter()

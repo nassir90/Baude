@@ -30,7 +30,6 @@ use tokio::{
     time::sleep,
 };
 
-use baude_wire::py;
 
 use crate::forms::{answered, clean_field, coerce, field_said};
 use crate::imagehead;
@@ -107,7 +106,7 @@ fn py_str(value: &Value) -> String {
         Value::Null => "None".to_owned(),
         Value::Bool(true) => "True".to_owned(),
         Value::Bool(false) => "False".to_owned(),
-        other => py::py_str(other),
+        other => crate::text::str_of(other),
     }
 }
 
@@ -117,7 +116,7 @@ pub(crate) fn text_of(value: &Value) -> String {
 }
 
 fn py_repr(value: &Value) -> String {
-    py::repr(value)
+    crate::text::json_str(value)
 }
 
 /// Python's int(value), or its error's text.
@@ -190,7 +189,7 @@ pub(crate) fn version_of(script: &str) -> String {
 }
 
 fn dumps(value: &Value) -> String {
-    py::dumps(value)
+    crate::text::json_str(value)
 }
 
 // ------------------------------------------------------------------------------------------------- time of day
@@ -752,7 +751,7 @@ fn from_routine(r: &Value) -> (Value, String) {
     let tid = match id(&r["id"]) {
         Some(tid) => tid.to_owned(),
         None => {
-            let sorted = sort_keys(r);
+            let sorted = crate::text::sort_keys(r);
             hex::encode(digest::digest(&digest::SHA256, dumps(&sorted).as_bytes()).as_ref())[..12]
                 .to_owned()
         }
@@ -787,22 +786,6 @@ fn from_routine(r: &Value) -> (Value, String) {
             "notify_failure": false, "notify_exit": false, "timeout_s": TIMEOUT_S, "paused": truthy(&r["paused"])}),
         prompt,
     )
-}
-
-fn sort_keys(v: &Value) -> Value {
-    match v {
-        Value::Object(map) => {
-            let mut keys: Vec<_> = map.keys().collect();
-            keys.sort();
-            Value::Object(
-                keys.into_iter()
-                    .map(|k| (k.clone(), sort_keys(&map[k])))
-                    .collect(),
-            )
-        }
-        Value::Array(items) => Value::Array(items.iter().map(sort_keys).collect()),
-        other => other.clone(),
-    }
 }
 
 fn git(repo: &str, args: &[&str]) -> Result<String, String> {
@@ -930,7 +913,7 @@ fn asked_head(name: &str, tid: &str, run: &Value, error: &str) -> String {
             seconds.map_or(Value::Null, |s| {
                 json!(say(
                     "tasks.asked_seconds",
-                    &[("seconds", py::float((s * 10.0).round() / 10.0))]
+                    &[("seconds", serde_json::Value::from((s * 10.0).round() / 10.0))]
                 ))
             }),
         ),
@@ -1400,7 +1383,7 @@ impl Store {
             .mode(0o666)
             .open(&path)
         {
-            let _ = f.write_all(format!("{}\n", py::dumps_unicode(&line)).as_bytes());
+            let _ = f.write_all(format!("{}\n", crate::text::json_str(&line)).as_bytes());
         }
     }
 

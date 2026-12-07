@@ -163,7 +163,7 @@ pub(crate) fn look(server: &mut Server) {
             let name = sub
                 .name
                 .clone()
-                .unwrap_or_else(|| baude_wire::py::capitalize(&sub.provider));
+                .unwrap_or_else(|| crate::text::capitalize(&sub.provider));
             let mut item = json!({"key": sub.key, "provider": sub.provider, "window": window, "percent": round(*percent),
                                   "name": name, "chats": sub.running});
             if let Some(r) = resets {

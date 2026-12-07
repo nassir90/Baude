@@ -151,7 +151,7 @@ fn fold_memory(old: &Path, home: &Path) -> Result<bool, Said> {
     }
     let text = text_at(old)?.unwrap_or_default();
     let kept = text_at(home)?.unwrap_or_default();
-    let (t, k) = (baude_wire::py::strip(&text), baude_wire::py::strip(&kept));
+    let (t, k) = (str::trim(&text), str::trim(&kept));
     if !k.is_empty() && !t.is_empty() && k != t {
         write(
             home,
@@ -181,7 +181,7 @@ fn fold_memory(old: &Path, home: &Path) -> Result<bool, Said> {
 }
 
 fn save_seen(snapshot: &Path, seen: &Map<String, Value>) -> Result<(), Said> {
-    let text = baude_wire::py::dumps_unicode(&Value::Object(seen.clone()));
+    let text = crate::text::json_str(&Value::Object(seen.clone()));
     write(snapshot, &text, Some(0o600))
 }
 
@@ -449,7 +449,7 @@ impl Review {
         for (name, text) in &review.seen {
             if !review.current.contains_key(name) && !review.skipped.contains(name) {
                 old_paths
-                    .entry(baude_wire::py::py_str(text))
+                    .entry(crate::text::str_of(text))
                     .or_default()
                     .push(name.clone());
             }
@@ -479,7 +479,7 @@ impl Review {
     }
 
     fn seen_of(&self, name: &str) -> Option<String> {
-        self.seen.get(name).map(baude_wire::py::py_str)
+        self.seen.get(name).map(crate::text::str_of)
     }
 
     fn changes(&self) -> Result<Value, Said> {
@@ -534,7 +534,7 @@ impl Review {
         } else {
             Value::Null
         };
-        let encoded = baude_wire::py::dumps(&json!([
+        let encoded = crate::text::json_str(&json!([
             name,
             text,
             seen,
@@ -697,9 +697,9 @@ pub(crate) fn memory(dir: &Path, meta: &Value, msg: &Value) -> Result<(Value, Op
                 Some(say("host_errors.memory_changed", &[])),
             ));
         }
-        write(&path, &baude_wire::py::py_str(&msg["text"]), None)?;
+        write(&path, &crate::text::str_of(&msg["text"]), None)?;
         if !msg["seen"].is_null() {
-            write(&seen_path, &baude_wire::py::py_str(&msg["seen"]), None)?;
+            write(&seen_path, &crate::text::str_of(&msg["seen"]), None)?;
         }
     }
     version(&folder)?;

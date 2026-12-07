@@ -7,7 +7,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use baude_wire::{constants, request::repr};
+use baude_wire::constants;
 use serde_json::{Value, json};
 
 use crate::{
@@ -120,7 +120,7 @@ pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Valu
             msg,
             "unsupported_operation",
             "unsupported operation",
-            format!("no op {} here", repr(&msg["op"])),
+            format!("no op {} here", crate::text::json_str(&msg["op"])),
         ));
     }
     let Some(sid) = id(&msg["session"]) else {
@@ -155,7 +155,7 @@ fn display(value: &Value) -> String {
     value
         .as_str()
         .map(str::to_owned)
-        .unwrap_or_else(|| repr(value))
+        .unwrap_or_else(|| crate::text::json_str(value))
 }
 
 /// The program a model runs on, as Python's models.model_program has it (without its MLX folder scan).
@@ -308,7 +308,7 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
         let Some(sid) = id(&msg["adopt"]) else {
             return Err(invalid(format!(
                 "not a session's id: {}",
-                repr(&msg["adopt"])
+                crate::text::json_str(&msg["adopt"])
             )));
         };
         if let Some(session) = server.sessions.get(sid)
@@ -1173,7 +1173,7 @@ fn session_request(
             msg,
             "unsupported_operation",
             "unsupported operation",
-            format!("no op {} here", repr(&msg["op"])),
+            format!("no op {} here", crate::text::json_str(&msg["op"])),
         ),
     };
     if changed {
@@ -2582,11 +2582,11 @@ fn peek(peeks: &BTreeMap<String, Value>, browser: &Value, checkout: &Path, pytho
         )
     {
         let text = screen["screen"].as_str().unwrap_or_default();
-        let lines: Vec<String> = baude_wire::py::splitlines(text)
+        let lines: Vec<String> = crate::text::splitlines(text)
             .into_iter()
-            .filter(|l| !baude_wire::py::strip(l).is_empty())
+            .filter(|l| !str::trim(l).is_empty())
             .map(|l| {
-                l.trim_end_matches(baude_wire::py::is_space)
+                l.trim_end_matches(char::is_whitespace)
                     .chars()
                     .take(PEEK_COLS)
                     .collect()

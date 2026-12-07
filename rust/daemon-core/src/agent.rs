@@ -90,7 +90,7 @@ async fn write_py_line<W: tokio::io::AsyncWrite + Unpin>(
     value: &Value,
 ) -> io::Result<()> {
     use tokio::io::AsyncWriteExt;
-    let mut line = baude_wire::py::dumps(value).into_bytes();
+    let mut line = crate::text::json_str(value).into_bytes();
     line.push(b'\n');
     writer.write_all(&line).await?;
     writer.flush().await
@@ -240,9 +240,9 @@ impl Agent {
             command.args(["--fast-mode", "on"]);
         }
         if let Some(tools) = &tools {
-            command.args(["--mcp-config", &baude_wire::py::dumps(&tools.config)]);
+            command.args(["--mcp-config", &crate::text::json_str(&tools.config)]);
             if let Some(settings) = &tools.settings {
-                command.args(["--settings", &baude_wire::py::dumps(settings)]);
+                command.args(["--settings", &crate::text::json_str(settings)]);
             }
         }
         for (key, _) in env::vars_os() {
@@ -320,7 +320,7 @@ impl Agent {
                 command.args(["--append-system-prompt", told]);
             }
             if let Some(tools) = &tools {
-                command.args(["--mcp-config", &baude_wire::py::dumps(&tools.config)]);
+                command.args(["--mcp-config", &crate::text::json_str(&tools.config)]);
             }
         }
         for (key, _) in env::vars_os() {

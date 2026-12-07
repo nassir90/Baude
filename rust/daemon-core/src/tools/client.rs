@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use baude_wire::{constants, py, unnull::unnulled};
+use baude_wire::{constants, unnull::unnulled};
 use serde_json::{Value, json};
 
 use super::Error;
@@ -75,7 +75,7 @@ pub(crate) fn said(reply: &Value) -> String {
     ["error", "detail"]
         .iter()
         .filter(|k| crate::state::truthy(&reply[**k]))
-        .map(|k| py::py_str(&reply[*k]))
+        .map(|k| crate::text::str_of(&reply[*k]))
         .collect::<Vec<_>>()
         .join(": ")
 }
@@ -116,7 +116,7 @@ impl Channel {
                 return !self.closed.load(Ordering::SeqCst);
             }
         }
-        let line = py::encode(&msg) + "\n";
+        let line = crate::text::json_str(&msg) + "\n";
         let mut writer = self.writer.lock().unwrap();
         if self.closed.load(Ordering::SeqCst) {
             return false;

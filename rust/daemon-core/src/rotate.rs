@@ -182,7 +182,7 @@ fn bot_of(server: &Server, session: &Session) -> Value {
     let name = text(&session.meta["bot"]["name"])
         .filter(|n| !n.is_empty())
         .unwrap_or("Bot");
-    let name: String = baude_wire::py::split(name)
+    let name: String = crate::text::words(name)
         .join(" ")
         .chars()
         .take(60)
@@ -282,7 +282,7 @@ fn rotate(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
             session.meta["cli_id"] = json!(uuid::Uuid::new_v4().to_string());
         }
         session.meta["said"] = listed["said"].clone();
-        session.meta["rotated"] = baude_wire::py::float(now());
+        session.meta["rotated"] = serde_json::Value::from(now());
         session.meta["senders"] = json!(session.meta["senders"].as_i64().unwrap_or(0) + 1);
         session.meta["last_thread"] = json!(tid);
         session
@@ -409,7 +409,7 @@ fn rotate_to(
 ) -> Result<Option<String>, Refused> {
     let Some(name) = model
         .as_str()
-        .filter(|m| !baude_wire::py::strip(m).is_empty())
+        .filter(|m| !str::trim(m).is_empty())
     else {
         return Err("model is a model's name".to_owned().into());
     };

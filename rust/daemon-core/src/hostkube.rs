@@ -678,7 +678,10 @@ fn yaml(msg: &Value, context: &str) -> Result<Map<String, Value>, KErr> {
             );
             m.insert("file".into(), json!("secret.yaml"));
         } else {
-            m.insert("text".into(), json!(py::dumps(&item, Some(2), false)));
+            m.insert(
+                "text".into(),
+                json!(serde_json::to_string_pretty(&item).unwrap_or_default()),
+            );
             m.insert("file".into(), json!("release.json"));
         }
         m.insert("refs".into(), json!([]));

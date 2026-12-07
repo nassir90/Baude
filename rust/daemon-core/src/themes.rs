@@ -549,7 +549,7 @@ fn truthy(v: &Value) -> bool {
 
 /// A string as Python's repr says it.
 fn py_repr(s: &str) -> String {
-    baude_wire::request::repr(&json!(s))
+    crate::text::json_str(&json!(s))
 }
 
 fn rgba(value: &Value, where_: &str) -> Result<[f64; 4]> {

@@ -19,6 +19,8 @@ backon.workspace = true
 base64 = "0.22"
 hex = "0.4"
 libc = "0.2"
+regex = "1"
+rusqlite.workspace = true
 ring = "0.17"
 sha1_smol = "1"
 uuid = { version = "1", features = ["v4", "v5"] }

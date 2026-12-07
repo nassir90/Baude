@@ -841,7 +841,7 @@ class ServerRunning:
 
     def handle(self, conn, msg):
         op, req = msg.get("op"), msg.get("req")
-        reply = lambda kind, **kw: conn.send({"op": kind, "req": req, **kw})  # noqa: E731
+        reply = lambda kind, /, **kw: conn.send({"op": kind, "req": req, **kw})  # noqa: E731 (kind positional: kube owner's answer has a kind)
         if op == "ping":
             return None
         if (refused := wire.refusal(msg)) is not None:  # (an op no host takes, or fields not as the schema has them)

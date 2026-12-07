@@ -35,19 +35,6 @@ pub fn apply(
         }
     }
     Theme::change(mode, window, cx);
-    desktop_font(cx);
     Ok(())
 }
 
-/// Linux: the system font where the theme names none (".SystemUIFont"), as the Python app's libadwaita draws: Adwaita
-/// Sans, when it's installed. gpui reads ".SystemUIFont" there as IBM Plex Sans, which most desktops don't have, and
-/// falls back to a face with no bold or italic.
-fn desktop_font(cx: &mut App) {
-    if !cfg!(target_os = "linux") || Theme::global(cx).font_family.as_ref() != ".SystemUIFont" {
-        return;
-    }
-    const FAMILY: &str = "Adwaita Sans";
-    if cx.text_system().all_font_names().iter().any(|n| n == FAMILY) {
-        Theme::global_mut(cx).font_family = FAMILY.into();
-    }
-}

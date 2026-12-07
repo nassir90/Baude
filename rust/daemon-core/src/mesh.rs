@@ -312,6 +312,19 @@ impl Mesh {
             .collect()
     }
 
+    /// The members reached now, nearest first (by hops, then id), as Python's Shared.find walks them.
+    pub(crate) fn nearest(&self, local: &str) -> Vec<String> {
+        let mut members: Vec<(usize, String)> =
+            self.routes(local).into_iter().map(|(id, (hops, _))| (hops, id)).collect();
+        members.sort();
+        members.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// Are there links made from here (Python's mesh.outs)?
+    pub(crate) fn has_outs(&self) -> bool {
+        !self.configured.is_empty()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.links.is_empty() && self.configured.is_empty()
     }
@@ -1330,6 +1343,109 @@ impl Mesh {
         })
     }
 
+    /// A tunnel opened from here to member to (its open frame sent, signed): (link, tunnel, its frames, to's name), or
+    /// why there's none.
+    fn open_tunnel(
+        server: &mut Server,
+        to: Option<&str>,
+        sender: Value,
+    ) -> Result<(u64, Tunnel, mpsc::UnboundedReceiver<Value>, String), String> {
+        let local = server.id().to_owned();
+        let name = server.name().to_owned();
+        let mesh = &mut server.mesh;
+        match to {
+            None => Err("no such host".to_owned()),
+            Some(to) if to == local => Err("that's this host".to_owned()),
+            Some(to) if mesh.inactive.contains(to) => Err(format!(
+                "{} is deactivated here",
+                mesh.name(&local, &name, to)
+            )),
+            Some(to) => {
+                let label = mesh.name(&local, &name, to);
+                let Some(&(_, link)) = mesh.routes(&local).get(to) else {
+                    return Err(format!("{label} isn't in the mesh now"));
+                };
+                let (tx, rx) = mpsc::unbounded_channel();
+                let tunnel = mesh
+                    .tunnel(link, End::Here(tx, to.to_owned()))
+                    .expect("live link");
+                let mut body = json!({"to":to,"from":local,"time":now() as i64,"nonce":new_id().replace('-', "")});
+                let mut frame = json!({"op":"open","to":to,"from":local,"ttl":constants::TTL});
+                if sender.is_object() {
+                    body["sender"] = sender.clone();
+                    frame["sender"] = sender;
+                }
+                let signed = body.to_string();
+                frame["sig"] = json!(STANDARD.encode(mesh.key.sign(signed.as_bytes()).as_ref()));
+                frame["signed"] = json!(signed);
+                mesh.frame_to(link, tunnel, frame);
+                Ok((link, tunnel, rx, label))
+            }
+        }
+    }
+
+    /// Requests to member to's host, sent in turn on one tunnel past hello, as Python's mesh.channel and
+    /// Shared._ask_all have it: their answers in order (an error answer's text as Err in its place); Err if it can't
+    /// be reached, or the tunnel's lost before they're answered.
+    pub(crate) async fn ask_all(
+        host: &Host,
+        to: &str,
+        msgs: &[Value],
+        wait: Duration,
+    ) -> Result<Vec<Result<Value, String>>, String> {
+        let (link, tunnel, mut rx, label) = {
+            let mut server = host.lock().unwrap();
+            Self::open_tunnel(&mut server, Some(to), Value::Null)?
+        };
+        let result = async {
+            match timeout(OPEN, rx.recv()).await {
+                Ok(Some(frame)) if frame["op"] == "opened" => {}
+                answer => {
+                    let frame = answer.ok().flatten().unwrap_or(Value::Null);
+                    return Err(text(&frame["error"])
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("{label} didn't answer")));
+                }
+            }
+            let hello = json!({"op":"hello","client":"tool","version":constants::VERSION});
+            let asked: Vec<Value> = std::iter::once(hello)
+                .chain(msgs.iter().enumerate().map(|(n, msg)| {
+                    let mut msg = msg.clone();
+                    msg["req"] = json!(n + 1);
+                    msg
+                }))
+                .collect();
+            let mut out = Vec::new();
+            for (n, msg) in asked.into_iter().enumerate() {
+                host.lock().unwrap().mesh.frame_to(link, tunnel, json!({"op":"data","msg":msg}));
+                let got = loop {
+                    let frame = match timeout(wait.max(Duration::from_secs(10)), rx.recv()).await {
+                        Ok(Some(frame)) => frame,
+                        _ => return Err("lost the connection to its host before it answered".to_owned()),
+                    };
+                    if frame["op"] == "close" {
+                        return Err("lost the connection to its host before it answered".to_owned());
+                    }
+                    let got = &frame["msg"];
+                    if frame["op"] == "data" && (n == 0 && got["op"] == "hello" || n > 0 && got["req"] == json!(n)) {
+                        break got.clone();
+                    }
+                };
+                if n > 0 {
+                    out.push(if got["op"] == "error" {
+                        Err(text(&got["error"]).unwrap_or("refused").to_owned())
+                    } else {
+                        Ok(got)
+                    });
+                }
+            }
+            Ok(out)
+        }
+        .await;
+        host.lock().unwrap().mesh.forget_local(link, tunnel);
+        result
+    }
+
     pub async fn relay<R, W>(host: Host, input: LineReader<BufReader<R>>, mut writer: W, msg: Value)
     where
         R: AsyncRead + Unpin,
@@ -1337,42 +1453,8 @@ impl Mesh {
     {
         let destination = {
             let mut server = host.lock().unwrap();
-            let local = server.id().to_owned();
-            let name = server.name().to_owned();
             let sender = relay_sender(&server, &msg);
-            let mesh = &mut server.mesh;
-            match id(&msg["to"]) {
-                None => Err("no such host".to_owned()),
-                Some(to) if to == local => Err("that's this host".to_owned()),
-                Some(to) if mesh.inactive.contains(to) => Err(format!(
-                    "{} is deactivated here",
-                    mesh.name(&local, &name, to)
-                )),
-                Some(to) => {
-                    let label = mesh.name(&local, &name, to);
-                    if let Some(&(_, link)) = mesh.routes(&local).get(to) {
-                        let (tx, rx) = mpsc::unbounded_channel();
-                        let tunnel = mesh
-                            .tunnel(link, End::Here(tx, to.to_owned()))
-                            .expect("live link");
-                        let mut body = json!({"to":to,"from":local,"time":now() as i64,"nonce":new_id().replace('-', "")});
-                        let mut frame =
-                            json!({"op":"open","to":to,"from":local,"ttl":constants::TTL});
-                        if sender.is_object() {
-                            body["sender"] = sender.clone();
-                            frame["sender"] = sender;
-                        }
-                        let signed = body.to_string();
-                        frame["sig"] =
-                            json!(STANDARD.encode(mesh.key.sign(signed.as_bytes()).as_ref()));
-                        frame["signed"] = json!(signed);
-                        mesh.frame_to(link, tunnel, frame);
-                        Ok((link, tunnel, rx, label))
-                    } else {
-                        Err(format!("{label} isn't in the mesh now"))
-                    }
-                }
-            }
+            Self::open_tunnel(&mut server, id(&msg["to"]), sender)
         };
         let (link, tunnel, mut rx, label) = match destination {
             Ok(dest) => dest,

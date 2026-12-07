@@ -658,6 +658,10 @@ pub(crate) fn session_file(dir: &Path, sid: &str) -> PathBuf {
 }
 
 pub(crate) fn bot_dir(dir: &Path, meta: &Value) -> PathBuf {
+    if meta["shared"] == true {
+        // (the host's Shared notebook, laid out as a Bot's docs are: shared.rs)
+        return dir.join("shared");
+    }
     if let Some(folder) = meta["bot_folder"].as_str().filter(|f| {
         let mut parts = Path::new(f).components();
         matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()

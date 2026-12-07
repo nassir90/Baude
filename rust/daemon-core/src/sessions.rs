@@ -469,6 +469,32 @@ fn folder(path: &str) -> Result<PathBuf, Failure> {
     Ok(dir)
 }
 
+/// fields with session first (Python's reply(kind, session=…, **fields)).
+pub(crate) fn keyed_session(sid: &str, fields: Value) -> Value {
+    let mut out = serde_json::Map::new();
+    out.insert("session".into(), json!(sid));
+    if let Value::Object(fields) = fields {
+        out.extend(fields);
+    }
+    Value::Object(out)
+}
+
+/// memory's answer for a Bot (or the Shared notebook: meta its owner's): its memory, or why it was refused.
+pub(crate) fn memory_reply(server: &Server, msg: &Value, meta: &Value) -> Value {
+    let sid = meta["id"].as_str().unwrap_or_default();
+    match crate::docs::memory(&server.dir, meta, msg) {
+        Ok((fields, None)) => reply(msg, "memory", keyed_session(sid, fields)),
+        Ok((fields, Some(refused))) => {
+            let mut out = serde_json::Map::new();
+            out.insert("error".into(), json!(refused));
+            out.insert("session".into(), json!(sid));
+            out.extend(fields.as_object().cloned().unwrap_or_default());
+            reply(msg, "error", Value::Object(out))
+        }
+        Err(issue) => error(msg, issue),
+    }
+}
+
 fn senders_path(dir: &Path, sid: &str) -> PathBuf {
     dir.join("senders").join(format!("{sid}.json"))
 }
@@ -483,6 +509,7 @@ fn session_request(
     let sid = session.session_id().to_owned();
     let op = msg["op"].as_str().unwrap_or_default();
     let read = op == "memory" && msg["text"].is_null() && msg["seen"].is_null()
+        || op == "bot_docs" && msg["action"] != "write"
         || matches!(
             op,
             "attach"
@@ -860,9 +887,16 @@ fn session_request(
             } else {
                 // Its docs changed: info's notes key with them.
                 server.info_dirty |= !msg["text"].is_null();
-                bot::memory(server, session, msg)?
+                memory_reply(server, msg, &session.meta)
             }
         }
+        "bot_docs" => match crate::docs::bot_docs(&server.dir, &session.meta, msg) {
+            Ok(fields) => {
+                server.info_dirty |= msg["action"] == "write" || msg["action"] == "review";
+                reply(msg, "bot_docs", keyed_session(&sid, fields))
+            }
+            Err(issue) => error(msg, issue),
+        },
         "draft_save" => return save_draft(server, conn, msg, session).map(Some),
         "queue" => {
             let sending =
@@ -1128,7 +1162,8 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
         server.dirty = true;
     }
     let resumed = session.transcript(&server.dir).is_some();
-    session.process = Some(Agent::spawn(session, resumed, server.agents.clone())?);
+    let told = crate::shared::told(server).filter(|_| session.meta["ephemeral"] != true);
+    session.process = Some(Agent::spawn(session, resumed, told, server.agents.clone())?);
     server
         .updated
         .insert(session.session_id().to_owned(), Instant::now());

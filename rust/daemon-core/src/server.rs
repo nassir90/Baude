@@ -99,6 +99,7 @@ pub(crate) struct Server {
     pub checkout: PathBuf,
     pub models: Value,
     pub inbox: crate::inbox::Inbox,
+    pub shared: crate::shared::Shared,
     pub updated: BTreeMap<String, Instant>,
     shutdown: Option<oneshot::Sender<()>>,
     idle: Duration,
@@ -657,6 +658,9 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
                 Dispatch::Continue
             };
         }
+        "bot_docs" | "memory" if msg["session"] == crate::shared::SESSION => {
+            Some(crate::shared::op(&mut server, conn, &msg))
+        }
         _ if crate::inbox::OPS.contains(&op) || op == "draft_save" && !msg["ask"].is_null() => {
             crate::inbox::op(host, &mut server, conn, &msg)
         }
@@ -848,6 +852,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         access: Access::load(&options.state),
         sessions,
         inbox,
+        shared: crate::shared::Shared::default(),
         checkout,
         dir: options.state.clone(),
         identity,
@@ -894,6 +899,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         }
     }
     Mesh::start(&local);
+    crate::shared::start(&local);
     tokio::spawn(watch_health(local.clone()));
     let mut connections = tokio::task::JoinSet::new();
     let mut watch = interval(Duration::from_millis(500));

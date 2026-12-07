@@ -7,6 +7,7 @@
 pub mod highlight;
 pub mod links;
 pub mod markdown;
+pub mod mesh;
 pub mod tool;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -780,6 +781,8 @@ pub struct History {
     pub artifacts: BTreeMap<String, String>,
     /// Senders the host's store knows, by the message's uuid.
     pub senders: HashMap<String, Sender>,
+    /// How many times it's been read again from the start (the transcript replaced, an earlier page come).
+    pub rebuilds: u64,
     /// A revert not sent yet (windowdrafts.reverting): its message and all after it hidden till it's sent or Esc.
     pub reverting: Option<Revert>,
     /// The sender store's revision that's here (fetched again when its host lists a newer: client.sync_senders).
@@ -832,7 +835,10 @@ impl History {
                 std::mem::take(&mut self.artifacts),
                 self.reverting.take(),
             );
-            *self = Self::default();
+            *self = Self {
+                rebuilds: self.rebuilds + 1,
+                ..Self::default()
+            };
             (
                 self.senders,
                 self.senders_rev,
@@ -860,8 +866,13 @@ impl History {
             bytes.extend_from_slice(&chunk.bytes);
             let whole = chunk.next >= transcript.size;
             whole_history |= whole;
+            // (the last line, with no newline after it yet: kept to read with the next page, unless the page ends the
+            // transcript and it's whole)
             let mut lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
-            let rest = if whole { None } else { lines.pop() };
+            let mut rest = lines.pop().filter(|line| !line.is_empty());
+            if whole && rest.is_some_and(|line| serde_json::from_slice::<Value>(line).is_ok()) {
+                lines.extend(rest.take());
+            }
             for line in lines {
                 if let Ok(row) = serde_json::from_slice::<Value>(line) {
                     self.take(&row, false);
@@ -893,6 +904,11 @@ impl History {
                 self.tools.remove(&call.id);
             }
         }
+    }
+
+    /// How many items lead the stream's (those streaming in, last, may change on the next update).
+    pub fn settled(&self) -> usize {
+        self.items.len() - self.streamed
     }
 
     /// A quiet line the app says of what it did (a resume, a folder change, a failed attach), after what's been read
@@ -1011,8 +1027,9 @@ impl History {
                 .filter(|_| kind == "assistant")
         }) && !self.seen.insert(id.to_owned())
         {
-            // (the same message again: a whole message after its stream, or the tail after the history)
-            if kind == "assistant" {
+            // (the same message again: a whole message after its stream, or the tail after the history; a persisted
+            // page's rows are older than what's streaming in, so they don't end it)
+            if kind == "assistant" && live {
                 self.stream.clear();
             }
             return;
@@ -1022,7 +1039,9 @@ impl History {
         }
         let content = &row["message"]["content"];
         if kind == "assistant" {
-            self.stream.clear();
+            if live {
+                self.stream.clear();
+            }
             if let Some(model) = row["message"]["model"]
                 .as_str()
                 .filter(|m| *m != "<synthetic>")
@@ -1733,6 +1752,28 @@ impl History {
         rows
     }
 
+    /// Each mesh call's chat looked up as the hosts here list it (mesh::listing), me: this chat's id (a start being
+    /// made is found among the chats it started). True if any changed: their cards drawn again.
+    pub fn set_meshes(&mut self, app: &crate::state::AppState, me: Option<&str>) -> bool {
+        let mut taken: Vec<String> = Vec::new();
+        let mut changed = false;
+        for item in &mut self.items {
+            if let Item::Tool(call) = item
+                && call.is_mesh()
+            {
+                let found = mesh::listing(app, call, me, &taken);
+                if let Some((at, _)) = &found {
+                    taken.push(at.id.clone());
+                }
+                if call.listed != found {
+                    call.listed = found;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     /// Where a message (yours or another's) is in the items, by its uuid.
     fn turn_at(&self, uuid: &str) -> Option<usize> {
         self.items.iter().position(|i| match i {
@@ -2009,6 +2050,46 @@ mod tests {
         );
         assert_eq!(h.rows().len(), all);
         assert_eq!(h.revert_to("nope", String::new()), None);
+    }
+
+    #[test]
+    fn a_page_doesnt_end_the_reply_streaming_in() {
+        let mut transcript = Transcript::default();
+        transcript
+            .live
+            .push(json!({"type": "stream_event", "event": {"type": "message_start"}}));
+        transcript.live.push(json!({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "hm"}}}));
+        let mut history = History::read(&transcript);
+        let old = page(0, &[assistant("o", json!("before"))]);
+        transcript.size = old.next;
+        transcript.chunks.insert(0, old);
+        history.update(&transcript);
+        assert!(matches!(history.items.last(), Some(Item::Reply { text, .. }) if text == "hm"));
+        assert_eq!(history.settled(), history.items.len() - 1);
+        assert_eq!(history.rebuilds, 0);
+    }
+
+    #[test]
+    fn the_last_line_is_kept_till_its_whole() {
+        let row = serde_json::to_vec(&user("1", json!("hi"))).unwrap();
+        let cut = 10;
+        let chunk = |from: usize, to: usize| crate::state::TranscriptChunk {
+            offset: from as u64,
+            next: to as u64,
+            size: to as u64,
+            bytes: row[from..to].to_vec(),
+        };
+        let mut transcript = Transcript {
+            size: cut as u64,
+            ..Transcript::default()
+        };
+        transcript.chunks.insert(0, chunk(0, cut));
+        let mut history = History::read(&transcript);
+        assert!(history.items.is_empty());
+        transcript.size = row.len() as u64;
+        transcript.chunks.insert(cut as u64, chunk(cut, row.len()));
+        history.update(&transcript);
+        assert!(matches!(&history.items[..], [Item::User(t)] if t.text == "hi"));
     }
 
     #[test]

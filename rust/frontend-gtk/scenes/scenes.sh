@@ -20,6 +20,22 @@ bin=${BAUDE_GTK_BIN:-$root/rust/target/debug/frontend-gtk}
 mkdir -p "$out"
 
 sandbox=$(mktemp -d /tmp/baude-scenes.XXXXXX)
+# (each app's own session bus with no services to start: a desktop notification an ask posts fails at once, not
+# by starting whatever notification daemon the machine has, which can't run on Xvfb)
+cat >"$sandbox/bus.conf" <<'BUS'
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+BUS
 pids=()
 cleanup() {
     for pid in "${pids[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || true; done
@@ -75,9 +91,9 @@ shot() {  # scene theme mode [args for both apps]
         python+=(--theme "$package")
     fi
     # (the Python app first: the settings file it writes, Baude's first save, is the one both read)
-    timeout 90 dbus-run-session -- python3 "$here/python_shot.py" "$root" "$base-python.png" "${both[@]}" \
+    timeout 90 dbus-run-session --config-file="$sandbox/bus.conf" -- python3 "$here/python_shot.py" "$root" "$base-python.png" "${both[@]}" \
         "${python[@]}" >"$base-python.log" 2>&1 || { echo "python $scene $theme $mode failed:"; tail -5 "$base-python.log" || true; }
-    timeout 90 dbus-run-session -- "$bin" --snapshot "$base-rust.png" "${both[@]}" "${rust[@]}" \
+    timeout 90 dbus-run-session --config-file="$sandbox/bus.conf" -- "$bin" --snapshot "$base-rust.png" "${both[@]}" "${rust[@]}" \
         >"$base-rust.log" 2>&1 || { echo "rust $scene $theme $mode failed:"; grep -m3 -A3 panicked "$base-rust.log" || tail -3 "$base-rust.log"; }
     [ -f "$base-python.png" ] && [ -f "$base-rust.png" ] && python3 "$here/pair.py" "$base-python.png" "$base-rust.png" "$base.png" "$scene · $theme · $mode"
     echo "drew $scene $theme $mode"

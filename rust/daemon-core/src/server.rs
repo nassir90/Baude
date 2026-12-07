@@ -1104,6 +1104,7 @@ where
                 let Ok(Some(message)) = message else { break };
                 silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
                 asked.asking(&message);
+                crate::bot::prefetch(&host, &message).await; // (a remote Bot's memory, for its child: not under the lock)
                 let mut next = dispatch(&host, conn, message);
                 while let Dispatch::Restore(msg, cwd, transcript) = next {
                     // (this connection waits, as Python's thread for it did; the others and the lock don't)
@@ -1373,7 +1374,7 @@ async fn watch_health(host: Host) {
                 .sessions
                 .values()
                 .filter_map(|s| s.process.as_ref())
-                .map(|p| p.pid())
+                .filter_map(|p| p.os_pid())
                 .collect();
             (server.dir.clone(), agents, server.health.oom().cloned())
         };

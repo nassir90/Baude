@@ -573,15 +573,50 @@ impl Mesh {
             "found":found,"proxy":null,"inactive":self.inactive,"gone":gone,"newest":newest})
     }
 
-    /// The mesh has changed (Python's Mesh.changed): what runs here told of its endpoints, if that's news. Providers
-    /// aren't ported here, so it tells of none and no proxy; written the first time and kept till the host stops.
+    /// The mesh has changed (Python's Mesh.changed): what runs here told of other members' providers, if that's news:
+    /// those that serve no API (Apple's, MLX's run as agents there: agentproxy) as agents. The HTTP proxy for those
+    /// that serve one isn't ported, so there are no endpoints and no proxy.
     pub fn changed(server: &mut Server) {
-        let told = json!({"endpoints": [], "agents": [], "proxy": null});
+        let view = server.mesh.view(server);
+        let keep = [
+            "value", "displayName", "id", "window", "version", "digest", "tools", "input", "thinking",
+        ];
+        let agents: Vec<Value> = view["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|m| {
+                m["providers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| !crate::state::truthy(&p["http"]))
+                    .map(move |p| {
+                        let models: Vec<Value> = p["models"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|x| {
+                                let mut out = serde_json::Map::new();
+                                for k in keep {
+                                    if let Some(v) = x.get(k) {
+                                        out.insert(k.into(), v.clone());
+                                    }
+                                }
+                                Value::Object(out)
+                            })
+                            .collect();
+                        json!({"provider": p["id"], "provider_name": p["name"], "host": m["id"],
+                               "host_name": m["name"], "models": models})
+                    })
+            })
+            .collect();
+        let told = json!({"endpoints": [], "agents": agents, "proxy": null});
         if server.endpoints_told.as_ref() == Some(&told) {
             return;
         }
         server.endpoints_told = Some(told);
-        let body = json!({"pid": std::process::id(), "endpoints": [], "agents": [], "proxy": null,
+        let body = json!({"pid": std::process::id(), "endpoints": [], "agents": agents, "proxy": null,
                           "me": {"id": server.id(), "name": server.name()}});
         let options = crate::atomic::Options {
             mode: Some(0o600),

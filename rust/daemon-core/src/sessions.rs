@@ -190,6 +190,12 @@ pub(crate) fn program(model: &Value) -> &'static str {
 }
 
 pub(crate) fn can_run(server: &Server, model: &Value) -> bool {
+    // (another member's, run there: while it's in the mesh)
+    if let Some((member, _)) = crate::models::proxied(model) {
+        return server.mesh.view(server)["members"]
+            .as_array()
+            .is_some_and(|ms| ms.iter().any(|m| m["id"] == member.as_str()));
+    }
     match program(model) {
         "claude" => agent::claude().is_some(),
         "codex" => agent::executable(Path::new("codex")).is_some(),
@@ -201,10 +207,10 @@ pub(crate) fn can_run(server: &Server, model: &Value) -> bool {
                     listed.is_empty() || listed.iter().any(|m| m["value"] == *model)
                 })
         }
-        _ => server
-            .models
-            .as_array()
-            .is_some_and(|models| models.iter().any(|m| m["value"] == *model)),
+        // (one Ollama or an endpoint serves, with pi here; else one of this machine's providers' models)
+        _ => model
+            .as_str()
+            .is_some_and(crate::agentproxy::can_run_here),
     }
 }
 
@@ -1420,7 +1426,7 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
     if session.process.as_ref().is_some_and(|proc| !proc.stopping) {
         return Ok(());
     }
-    let adapter = program(&session.meta["model"]) != "claude";
+    let adapter = !matches!(program(&session.meta["model"]), "claude" | "apple" | "pi");
     if let Some(cwd) = text(&session.meta["cwd"]).filter(|c| !Path::new(c).is_dir()) {
         // (gone, and not made again before this: restore_folder's)
         return Err(Failure::Gone(crate::worktree::missing(cwd)));
@@ -1449,9 +1455,25 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
     session.process = Some(if adapter {
         // (Codex's App Server, agy's ACP: hostsetup.rs's adapters, said as claude's stream-json)
         crate::hostsetup::spawn_adapter(server, session).map_err(invalid)?
+    } else if let Some(start) = {
+        // (a model of another host's, run there as an agent whose tools are here: proxied.rs)
+        let proxied = crate::models::proxied(&session.meta["model"]).is_some();
+        proxied
+            .then(|| {
+                let told = crate::bot::told(server, session).0;
+                let tools = crate::agenttools::agent_tools(server, session);
+                crate::proxied::start(server, session, told, tools)
+            })
+            .flatten()
+    } {
+        crate::proxied::spawn(start, server.agents.clone())
     } else {
         let (told, bot_folder) = crate::bot::told(server, session);
         let tools = crate::agenttools::agent_tools(server, session);
+        if program(&session.meta["model"]) == "pi" {
+            // (pi here writes its session itself: a run of it elsewhere no more)
+            crate::proxied::release(text(&session.meta["cli_id"]).unwrap_or(session.session_id()));
+        }
         Agent::spawn(
             session,
             resumed,

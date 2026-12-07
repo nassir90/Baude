@@ -407,7 +407,7 @@ fn local_chats(server: &Server) -> Vec<Value> {
             let used = &s.meta["context_usage"]["totalTokens"];
             Some(serde_json::json!({"session": s.session_id(), "title": chat_name(s), "model": model,
                                     "tokens": if used.is_i64() || used.is_u64() { used.clone() } else { Value::Null },
-                                    "pid": proc.pid()}))
+                                    "pid": proc.os_pid()}))
         })
         .collect()
 }

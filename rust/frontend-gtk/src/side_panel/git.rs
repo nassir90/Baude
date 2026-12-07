@@ -375,7 +375,7 @@ fn draw_patches(
             let c = text::pr_color(state.as_deref()).map_or(fg, |c| rgba(c, 1.));
             // (in the place kept before its number: an em space and a thin one)
             let room = f64::from(layout.index_to_pos((*start + 6) as i32).x() - a.x()) / s;
-            let size = (h * 0.72).min(room - 6.).max(4.);
+            let size = (h * 0.8).min(room - 3.).max(4.);
             merge_logo(cr, x + 4., y + h / 2., size, &c);
         }
     }

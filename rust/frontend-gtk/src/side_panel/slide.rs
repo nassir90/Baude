@@ -128,6 +128,11 @@ impl PaneSlide {
         slide
     }
 
+    /// The width it first opens at (panels.PaneSlide.open_size), till a drag gives it its own.
+    pub fn set_open_size(&self, size: i32) {
+        self.0.open_size.set(Some(size));
+    }
+
     pub fn weak(&self) -> Weak<Inner> {
         Rc::downgrade(&self.0)
     }

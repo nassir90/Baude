@@ -14,7 +14,7 @@ use super::Shell;
 #[derive(Default)]
 pub(super) struct NotifyState {
     core: notify::Notifier,
-    banners: Option<Banners>,
+    pub(super) banners: Option<Banners>,
     /// The window's in front (as it was last activated or left).
     pub(super) active: bool,
 }
@@ -26,7 +26,7 @@ impl Shell {
         self.notify_refresh(cx);
     }
 
-    fn banners(&mut self, cx: &mut Context<Self>) -> Banners {
+    pub(super) fn banners(&mut self, cx: &mut Context<Self>) -> Banners {
         if let Some(b) = &self.notify.banners {
             return b.clone();
         }
@@ -37,7 +37,15 @@ impl Shell {
                 let gone = cx
                     .update_window(handle, |_, window, cx| {
                         window.activate_window();
-                        let _ = weak.update(cx, |this, cx| this.open_chat(chat, window, cx));
+                        let _ = weak.update(cx, |this, cx| {
+                            // (Meta's: Meta shown)
+                            if client_core::meta::is_notice_chat(&chat) {
+                                this.show_main(MainPage::Meta, cx);
+                                this.meta.input.update(cx, |i, cx| i.focus(window, cx));
+                            } else {
+                                this.open_chat(chat, window, cx)
+                            }
+                        });
                     })
                     .is_err();
                 if gone {

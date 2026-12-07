@@ -59,6 +59,15 @@ impl Notifier {
         shell.window.application().map(|a| a.upcast())
     }
 
+    /// Meta's notification (client_core::meta::notice), in place of its last; taken back as Meta's seen.
+    pub fn post_meta(&self, shell: &Rc<Shell>, said: &str) {
+        self.post(shell, &client_core::meta::notice(said));
+    }
+
+    pub fn withdraw_meta(&self, shell: &Shell) {
+        self.withdraw(shell, &client_core::meta::notice_chat());
+    }
+
     fn banners(&self, shell: &Rc<Shell>) -> Banners {
         if let Some(b) = self.banners.borrow().as_ref() {
             return b.clone();
@@ -105,7 +114,7 @@ impl Notifier {
         }
     }
 
-    fn withdraw(&self, shell: &Rc<Shell>, chat: &HostItem) {
+    fn withdraw(&self, shell: &Shell, chat: &HostItem) {
         if let Some(app) = Self::app(shell).filter(gio_notifies) {
             app.withdraw_notification(&notify::key(chat));
         }
@@ -118,5 +127,10 @@ impl Notifier {
 /// A click on one: the window up, with that chat open.
 fn clicked(shell: &Rc<Shell>, chat: HostItem) {
     shell.window.present();
-    shell.open(chat);
+    if client_core::meta::is_notice_chat(&chat) {
+        shell.show_main(MainPage::Meta.name());
+        shell.meta.input.grab_focus();
+    } else {
+        shell.open(chat);
+    }
 }

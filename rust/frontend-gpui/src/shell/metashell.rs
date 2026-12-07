@@ -226,7 +226,7 @@ impl Shell {
             .meta_core()
             .map(|c| {
                 let c = c.borrow();
-                (c.exhausted().is_some(), c.send_tip(), c.busy())
+                (c.exhausted().is_some(), c.send_tip(), c.busy() || self.meta.busy)
             })
             .unwrap_or_default();
         let line = row()

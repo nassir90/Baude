@@ -29,7 +29,7 @@ def meta(text, ago, items=None, actions=None):
 
 
 messages, actions = [], []
-if scene in ("meta-main-area", "meta-shell", "meta-shell-working"):
+if scene in ("meta-main-area", "meta-shell", "meta-shell-working", "meta-working"):
     messages = [user("Which of my chats are still running on lab-mac?", 120),
                 meta("Two: **Speed up the tokenizer's hot loop** and **List the files in the build folder**. Both are "
                      "on Opus 5.5.", 110)]

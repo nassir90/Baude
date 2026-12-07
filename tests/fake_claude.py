@@ -686,7 +686,7 @@ def mcp(method, params=None):
         READER["proc"] = subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE,
                                           stdout=subprocess.PIPE, text=True)
         READER["id"] = 0
-        mcp("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
+        mcp("initialize", INIT)
     READER["id"] += 1
     p = READER["proc"]
     p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": READER["id"], "method": method, "params": params or {}}) + "\n")
@@ -696,6 +696,11 @@ def mcp(method, params=None):
     if method == "tools/call":
         return json.loads(result["content"][0]["text"])
     return result
+
+
+# (initialize's params as Claude Code sends them: clientInfo is required, and an MCP SDK that's strict about it, as
+# rmcp in the Rust apps' relay, won't take the request without)
+INIT = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake-claude", "version": "0"}}
 
 
 def chat_tool(name, args):
@@ -710,12 +715,16 @@ def mcp_tool(which, name, args):
     server = json.loads(cfg if cfg.lstrip().startswith("{") else open(cfg).read())["mcpServers"][which]
     p = subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                          env={**os.environ, **(server.get("env") or {})})
-    calls = [("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}}),
+    calls = [("initialize", INIT),
              ("tools/call", {"name": name, "arguments": args})]
     for i, (method, params) in enumerate(calls, 1):
         p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n")
         p.stdin.flush()
         got = json.loads(p.stdout.readline())
+        if "result" not in got:
+            raise RuntimeError(f"{which} {method}: {got}")
+        if method == "initialize":
+            p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
     p.stdin.close()
     p.wait(10)
     return got["result"]["content"][0]["text"]
@@ -729,7 +738,7 @@ def chat_tool_interruptible(name, args, how=None):
     p = subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                          env={**os.environ, **(server.get("env") or {})})
     got = []
-    for i, (method, params) in enumerate((("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}}),
+    for i, (method, params) in enumerate((("initialize", INIT),
                                           ("tools/call", {"name": name, "arguments": args})), 1):
         p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n")
         p.stdin.flush()

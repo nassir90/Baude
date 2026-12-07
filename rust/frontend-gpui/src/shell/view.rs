@@ -879,14 +879,16 @@ impl Shell {
                 let indent = px(14. * chat_row.depth as f32);
                 // (Meta's changes not yet kept, marked as it marks them; lit under the card the pointer's over)
                 let note = self.meta.notes.get(&chat.id).filter(|n| !n.is_empty()).cloned();
+                // (metalook.mark_rgba: its colour, brighter while lit)
+                let lit = self.meta.lit.contains(&chat.id);
                 let mark = self.meta.marks.get(&chat.id).map(|how| {
-                    let alpha = super::meta::number(&self.package, "diff.mark-alpha", 0.28);
+                    let key = if lit { ("diff.lit-alpha", 0.6) } else { ("diff.mark-alpha", 0.28) };
+                    let alpha = super::meta::number(&self.package, key.0, key.1);
                     match how.as_str() {
                         "highlight" => theme.primary.opacity(alpha),
                         how => super::meta::diff(&self.package, theme.mode.is_dark(), how, alpha),
                     }
                 });
-                let lit = self.meta.lit.contains(&chat.id);
                 let item = chat.clone();
                 let content = row()
                     .id(SharedString::from(format!("{}:{}", chat.host, chat.id)))
@@ -895,13 +897,12 @@ impl Shell {
                     .map(|el| match mark {
                         // (metalook.mark_row: the name highlighted behind its text only, its note after it)
                         Some(color) => {
-                            let lit_color = theme.primary.opacity(super::meta::number(&self.package, "diff.lit-alpha", 0.35));
                             el.child(
                                 div()
                                     .min_w_0()
                                     .truncate()
                                     .px(px(1.))
-                                    .bg(if lit { lit_color } else { color })
+                                    .bg(color)
                                     .child(title.clone()),
                             )
                         }

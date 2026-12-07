@@ -42,7 +42,7 @@ export BAUDE_SSH=false BAUDE_CLAUDE=$root/tests/fake_claude.py FAKE_CLAUDE_LOG=$
 export FAKE_CLAUDE_SESSION_IDS=1 FAKE_CLAUDE_TRANSCRIPTS=1
 export BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_GH= BAUDE_KEEP_FILING=0
 export GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1 GTK_A11Y=none
-export GSK_RENDERER=ngl LIBGL_ALWAYS_SOFTWARE=1
+export GSK_RENDERER=gl LIBGL_ALWAYS_SOFTWARE=1
 export VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json}
 export BAUDE_SCENE_INJECT=$sandbox/inject
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME/baude" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR"
@@ -118,6 +118,7 @@ SCENE_LIST=(
     "meta-cards-undone|meta|"
     "meta-edit|meta|"
     "meta-select|meta|select-all"
+    "meta-working|meta|busy:show me the files in this folder"
     "meta-form|meta|form:add_host"
     "meta-ask|meta|send:show me the files in this folder"
     "meta-live|meta|send:META TOOL make_group {\"name\": \"Reviews\"} ;; move_chats {\"chats\": [\"Login bug\", \"Refactor settings\"], \"group\": \"Reviews\"}"

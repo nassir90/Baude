@@ -33,7 +33,6 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     switch::Switch,
-    text::TextView,
 };
 use serde_json::{Value, json};
 
@@ -119,11 +118,21 @@ impl MetaState {
 }
 
 /// A theme's diff colour (schema/tokens diff.*), at alpha.
-pub(super) fn diff(package: &baude_theme::Theme, dark: bool, name: &str, alpha: f32) -> Hsla {
-    let mode = if dark { baude_theme::Mode::Dark } else { baude_theme::Mode::Light };
+pub(super) fn diff(package: &baude_theme::Theme, _dark: bool, name: &str, alpha: f32) -> Hsla {
+    // (metalook.MARK_COLORS: the light colours in both schemes; resolved, else the token's own hex)
+    let path = format!("diff.{name}");
     package
-        .color(mode, &format!("diff.{name}"))
+        .color(baude_theme::Mode::Light, &path)
         .map(hsla)
+        .or_else(|| {
+            let mut node = &package.palette(baude_theme::Mode::Light).tokens;
+            for part in path.split('.') {
+                node = node.get(part)?;
+            }
+            let hex = node.get("$value")?.get("hex")?.as_str()?.trim_start_matches('#');
+            let n = u32::from_str_radix(hex, 16).ok()?;
+            Some(gpui::Rgba::from(gpui::rgb(n)).into())
+        })
         .unwrap_or(gpui::hsla(0.4, 0.5, 0.5, 1.))
         .opacity(alpha)
 }
@@ -264,7 +273,13 @@ impl Shell {
                 Effect::Trash(item) => self.meta_press(&Press::Trash(item), window, cx),
                 Effect::Toast(said) => self.toast(&said, cx),
                 // (out of sight: the toast stands in for a desktop notification, which GPUI hasn't)
-                Effect::Notify(said) => self.toast(&said, cx),
+                // (a reply finished, or a question asked, while Meta's out of sight: a desktop notification, as a chat's)
+                Effect::Notify(said) => {
+                    let shown = window.is_window_active() && self.view.main == MainPage::Meta;
+                    if !shown && self.setting_value("notify") != serde_json::Value::Bool(false) {
+                        self.banners(cx).post(&client_core::meta::notice(&said), None);
+                    }
+                }
                 Effect::SetBox(text) => self.meta.input.update(cx, |i, cx| i.set_value(text, window, cx)),
                 Effect::FocusBox => self.meta.input.update(cx, |i, cx| i.focus(window, cx)),
                 Effect::Busy(b) => {
@@ -470,7 +485,7 @@ impl Shell {
         let exhausted = c.exhausted();
         let (meter_said, fraction, meter_tip) = c.meter();
         let send_tip = c.send_tip();
-        let working = c.busy();
+        let working = c.busy() || self.meta.busy;
         drop(c);
         let changes = changes.map(|said| {
             row()
@@ -580,8 +595,11 @@ impl Shell {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let send = if working {
+            // (as Adwaita's destructive-action: filled red, the square in its foreground)
             flat("meta-stop")
-                .child(tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger))
+                .bg(theme.danger)
+                .tooltip(say("composer.stop", &[]))
+                .child(tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger_foreground))
                 .on_click(cx.listener(|this, _, w, cx| {
                     if let Some(c) = this.meta_core() {
                         c.borrow_mut().stop();
@@ -801,6 +819,8 @@ impl Shell {
                         let item = r.open.clone();
                         let weak = weak.clone();
                         list_row(&theme, metrics, ("meta-row", key * 50 + i), Some(&r.icon), &r.title, &r.subtitle)
+                            .child(div().flex_1())
+                            .child(svg().path("adwaita/go-next-symbolic.svg").size(px(16.)).text_color(theme.foreground))
                             .cursor_pointer()
                             .on_click(move |_, w, cx| {
                                 let _ = weak.update(cx, |this, cx| this.meta_open(item.clone(), w, cx));
@@ -943,8 +963,9 @@ impl Shell {
         };
         let mut line = row().gap(px(6.)).min_w_0().child(div().font_weight(FontWeight::BOLD).child(t.title.clone()));
         // (an edit's Input: its hunks, old on red and new on green, rather than its arguments)
-        if let Some((word, _, _)) = &t.input {
-            line = line.child(toggle(1, word, cx));
+        if !t.hunks.is_empty() || t.input.is_some() {
+            let word = t.input.as_ref().map_or_else(|| say("meta.input", &[]), |(w, _, _)| w.clone());
+            line = line.child(toggle(1, &word, cx));
         }
         if let Some((word, _)) = &t.output {
             line = line.child(toggle(2, word, cx));
@@ -1116,12 +1137,13 @@ impl Shell {
             Takes::Range(lo, hi) => {
                 let value = s.value.as_f64().unwrap_or(1.0);
                 let (lo, hi) = (*lo, *hi);
+                // (theming.settings_size: the zoom's steps of 0.1, one digit)
                 let (less, more) = (set.clone(), set.clone());
                 row()
                     .gap(px(4.))
-                    .child(flat(("meta-less", key)).label("−").on_click(move |_, w, cx| less(json!(((value - 0.05).max(lo) * 100.).round() / 100.), w, cx)))
-                    .child(div().min_w(px(44.)).flex().justify_center().child(format!("{value:.2}")))
-                    .child(flat(("meta-more", key)).label("+").on_click(move |_, w, cx| more(json!(((value + 0.05).min(hi) * 100.).round() / 100.), w, cx)))
+                    .child(div().min_w(px(44.)).flex().justify_end().child(format!("{value:.1}")))
+                    .child(flat(("meta-less", key)).label("−").on_click(move |_, w, cx| less(json!(((value - 0.1).max(lo) * 100.).round() / 100.), w, cx)))
+                    .child(flat(("meta-more", key)).label("+").on_click(move |_, w, cx| more(json!(((value + 0.1).min(hi) * 100.).round() / 100.), w, cx)))
                     .into_any_element()
             }
             Takes::Bool => {
@@ -1132,8 +1154,8 @@ impl Shell {
         let subtitle = s.subtitle.clone().or_else(|| (!s.note.is_empty()).then(|| s.note.clone()));
         let control = row()
             .gap(px(8.))
-            .when(!s.batch.is_empty(), |el| el.child(self.meta_batch(key, &s.batch, cx)))
             .child(control)
+            .when(!s.batch.is_empty(), |el| el.child(self.meta_batch(key, &s.batch, cx)))
             .into_any_element();
         boxed(&theme, metrics)
             .id(("meta-setting", key))
@@ -1212,6 +1234,7 @@ impl Shell {
         let key = (fxhash(&f.id) % 1_000_000) as usize;
         let weak = cx.entity().downgrade();
         let mut grid = column().gap(px(8.)).when(!open, |el| el.opacity(0.6));
+        let lone = f.fields.len() == 1;
         for (i, field) in f.fields.iter().enumerate() {
             let widget: AnyElement = match &field.kind {
                 FieldKind::Text(placeholder) => {
@@ -1249,7 +1272,8 @@ impl Shell {
                 row()
                     .gap(px(12.))
                     .when(field.kind == FieldKind::Long, |el| el.items_start())
-                    .child(div().w(px(110.)).flex().justify_end().text_color(theme.muted_foreground).child(field.label.clone()))
+                    // (a form of one field: just it, as the app's own dialog has it; its placeholder says what it is)
+                    .when(!lone, |el| el.child(div().w(px(110.)).flex().justify_end().text_color(theme.muted_foreground).child(field.label.clone())))
                     .child(div().flex_1().min_w_0().child(widget)),
             );
         }
@@ -1261,17 +1285,26 @@ impl Shell {
                 .child(
                     Button::new(("meta-form-cancel", key))
                         .small()
+                        // (as Adwaita's plain button: filled, not flat)
+                        .bg(theme.foreground.opacity(0.1))
                         .label(say("common.cancel", &[]))
                         .on_click(cx.listener(move |this, _, w, cx| this.meta_form_do(&cancel_id, false, w, cx))),
                 )
-                .child(
-                    Button::new(("meta-form-go", key))
-                        .small()
-                        .primary()
-                        .label(f.verb.clone())
-                        .disabled(!f.ready)
-                        .on_click(cx.listener(move |this, _, w, cx| this.meta_form_do(&go_id, true, w, cx))),
-                )
+                .child({
+                    // (not ready: the accent button at half strength, as Adwaita's insensitive suggested-action)
+                    let ready = f.ready;
+                    div().when(!ready, |el| el.opacity(0.5)).child(
+                        Button::new(("meta-form-go", key))
+                            .small()
+                            .primary()
+                            .label(f.verb.clone())
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                if ready {
+                                    this.meta_form_do(&go_id, true, w, cx)
+                                }
+                            })),
+                    )
+                })
         });
         let pinned = f.pinned;
         let pin_id = f.id.clone();
@@ -1376,12 +1409,7 @@ impl Shell {
 }
 
 fn markdown(id: &str, text: &str, dark: bool, window: &mut Window, cx: &mut App) -> AnyElement {
-    let mut style = gpui_component::text::TextViewStyle::default().paragraph_gap(gpui::rems(0.35));
-    style.is_dark = dark;
-    TextView::markdown(SharedString::from(id.to_owned()), text.to_owned(), window, cx)
-        .selectable(true)
-        .style(style)
-        .into_any_element()
+    super::view::markdown_view(SharedString::from(id.to_owned()), text, dark, window, cx).into_any_element()
 }
 
 /// Settings' boxed list, hollow and outlined (metalook's .meta-ui).

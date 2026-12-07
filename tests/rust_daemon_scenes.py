@@ -8,7 +8,8 @@ two folders and compare them (tests/rust_daemon_compare.py).
 Everything's test_baude's throwaway setup (temp HOME, XDG and runtime folders, the fake claude, no ssh); the daemon is
 started on that setup's socket and state folder, in a process group of its own, and stopped as this ends. The few
 scenes that reach into the Python host process's own objects (hosts._HERE: a restart held, its blockers) have nothing
-to reach here, and are said to be so."""
+to reach here, and are said to be so. A scene that changes the environment the host reads restarts the Rust daemon onto
+it (the Python one, in this process, reads it as it changes)."""
 import atexit
 import os
 import signal
@@ -51,6 +52,46 @@ def _rust_daemon(path, wait):
     return wire.wait_for_socket(path, wait)
 
 
+# A scene that changes the environment the host reads (a fake docker, a kubeconfig, the fake claude's answers) changes
+# the Python host process's too, as it's in this process. The Rust one's restarted onto it instead, once the scene's
+# code has set it (on GTK's next idle), as a host restarted would be: Baude reconnects as it does to any.
+WATCHED = ("BAUDE_", "FAKE_", "KUBECONFIG", "DOCKER_HOST", "PATH", "SHELL", "CLAUDE_CONFIG_DIR", "XDG_")
+_pending = []
+
+
+def _restart():
+    _pending.clear()
+    if STARTED and STARTED[-1].poll() is None:
+        _stop()
+        STARTED.clear()
+        _rust_daemon(wire.socket_path(), 20)
+    return False
+
+
+def _changed(key):
+    if STARTED and key.startswith(WATCHED) and not _pending:
+        from gi.repository import GLib
+        _pending.append(GLib.idle_add(_restart))
+
+
+_Environ = type(os.environ)
+_set, _del = _Environ.__setitem__, _Environ.__delitem__
+
+
+def _setitem(self, key, value):
+    before = self.get(key) if self is os.environ else None
+    _set(self, key, value)
+    if self is os.environ and before != value:
+        _changed(key)
+
+
+def _delitem(self, key):
+    _del(self, key)
+    if self is os.environ:
+        _changed(key)
+
+
+_Environ.__setitem__, _Environ.__delitem__ = _setitem, _delitem
 hosts._in_process = _rust_daemon
 atexit.register(_stop)
 

@@ -89,7 +89,7 @@ shot() {  # scene theme mode [args for both apps]
         done
         rm -f "$base-gpui.ready"
         BAUDE_READY_FILE="$base-gpui.ready" VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/nvidia_icd.json} \
-            setsid "$BAUDE_GPUI_BIN" "${gpui[@]}" >"$base-gpui.log" 2>&1 </dev/null &
+            setsid env -u WAYLAND_DISPLAY "$BAUDE_GPUI_BIN" "${gpui[@]}" >"$base-gpui.log" 2>&1 </dev/null &
         local gp=$!
         for _ in $(seq 120); do [ -f "$base-gpui.ready" ] && break; sleep 0.5; done
         sleep 0.5

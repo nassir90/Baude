@@ -124,6 +124,12 @@ pub enum Section {
 }
 
 /// ☰'s sections, in order.
+/// Whether ☰'s row asks this machine's host to bring Emission up (host_ask::browser_open_msg): Browser picked on
+/// this machine (host None: the row's name, the active host's) where no view's registered for it.
+pub fn browser_here(action: Action, host: Option<&str>, here: Option<&str>) -> bool {
+    action == Action::Browser && here.is_some() && (host.is_none() || host == here)
+}
+
 pub fn sections() -> Vec<Section> {
     use Action::*;
     vec![

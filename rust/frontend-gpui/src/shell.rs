@@ -243,6 +243,8 @@ struct Shell {
     scene_path: Option<PathBuf>,
     /// Expanders opened (or closed) against how they start, by key.
     expanded: BTreeSet<String>,
+    /// The dialog on top's: Tab and Shift+Tab stay among what's inside it.
+    overlay_focus: gpui::FocusHandle,
 }
 
 impl Shell {
@@ -362,6 +364,7 @@ impl Shell {
             main_entries: Default::default(),
             scene_path: None,
             expanded: BTreeSet::new(),
+            overlay_focus: cx.focus_handle(),
             view: ViewState::default(),
         };
         if let Some(id) = launch.chat {

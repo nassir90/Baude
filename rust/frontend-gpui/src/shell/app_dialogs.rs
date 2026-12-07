@@ -53,7 +53,19 @@ impl Shell {
                 Overlay::GroupEditor { .. } => self.group_view(i, look, cx),
                 Overlay::MeshRename { .. } => self.mesh_rename_view(i, look, cx),
             };
+            // (the dialog on top a tab group of its own, which Tab and Shift+Tab keep to: dialog_tab)
+            let top = i + 1 == self.area.overlays.len();
+            let el = div()
+                .absolute()
+                .inset_0()
+                .when(top, |d| d.track_focus(&self.overlay_focus).tab_group())
+                .child(el)
+                .into_any_element();
             out.push(el);
+        }
+        // (a dialog opened with nothing focused: focus put in it, so its keys reach it)
+        if !self.area.overlays.is_empty() && window.focused(cx).is_none() {
+            window.focus(&self.overlay_focus);
         }
         if !self.area.toasts.is_empty() {
             let mut col = kit::column().gap(px(8.)).items_center();
@@ -86,6 +98,38 @@ impl Shell {
             );
         }
         out
+    }
+
+    /// Tab (forward) or Shift+Tab: with a dialog open, the next of its own stops in its tab order, round from the
+    /// last to the first (libadwaita's dialogs, widgets.dialog_tabs); else the window's next stop, as Root's Tab.
+    pub(super) fn dialog_tab(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let step = |window: &mut Window| {
+            if forward {
+                window.focus_next()
+            } else {
+                window.focus_prev()
+            }
+        };
+        if self.area.overlays.is_empty() {
+            step(window);
+            return;
+        }
+        // (the window's stops walked till one inside the dialog: its own come in its tab_index order)
+        for _ in 0..512 {
+            step(window);
+            if self.overlay_focus.contains_focused(window, cx)
+                && !self.overlay_focus.is_focused(window)
+            {
+                cx.notify();
+                return;
+            }
+        }
+        window.focus(&self.overlay_focus);
     }
 
     fn toast_action(&mut self, action: ToastAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -916,6 +960,8 @@ impl Shell {
         let name =
             bot_settings::first_name(bot.as_ref(), listed["title"].as_str().unwrap_or_default());
         let entry = self.input(&say("common.name", &[]), &name, window, cx);
+        // (the name focused as it opens, as Python's entry.grab_focus())
+        entry.update(cx, |s, cx| s.focus(window, cx));
         self.area.overlays.push(Overlay::BotSettings {
             host: host.to_owned(),
             session: session.to_owned(),
@@ -985,6 +1031,7 @@ impl Shell {
             .into_any_element(),
         };
         let choose = kit::text_button("bot-choose", say("bot_settings.choose_picture", &[]))
+            .tab_index(4)
             .on_click(cx.listener(move |_, _, _, cx| {
                 let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
                     files: true,
@@ -1014,28 +1061,30 @@ impl Shell {
             }));
         let had = picture.is_some();
         let remove = shown.is_some().then(|| {
-            kit::text_button("bot-remove", say("bot_settings.remove_picture", &[])).on_click(
-                cx.listener(move |this, _, _, cx| {
+            kit::text_button("bot-remove", say("bot_settings.remove_picture", &[]))
+                .tab_index(5)
+                .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(Overlay::BotSettings { picked, .. }) = this.area.overlays.get_mut(i)
                     {
                         *picked = had.then(Vec::new);
                     }
                     cx.notify();
-                }),
-            )
+                }))
         });
         let extra = kit::column()
             .gap(px(12.))
             .items_center()
             .child(face)
             .child(kit::row().gap(px(6.)).child(choose).children(remove))
-            .child(div().w_full().child(Input::new(&name)));
+            .child(div().w_full().child(Input::new(&name).tab_index(1)));
         let (heading, body, save_label) = bot_settings::words(is_bot);
         let responses = vec![
             kit::response("bot-cancel", say("common.cancel", &[]), Response::Plain)
+                .tab_index(2)
                 .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
                 .into_any_element(),
             kit::response("bot-save", save_label, Response::Suggested)
+                .tab_index(3)
                 .disabled(typed.is_empty())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let Some(Overlay::BotSettings { picked, .. }) = this.area.overlays.get(i)
@@ -1306,6 +1355,12 @@ impl Shell {
         };
         let text = self.input(&hint, "", window, cx);
         let code = self.input(&say("sign_in.code_hint", &[]), "", window, cx);
+        // (the first box focused as it opens: the name, or the token where there's no name)
+        match kind {
+            FormKind::Add | FormKind::Rename => name.update(cx, |s, cx| s.focus(window, cx)),
+            FormKind::Token => text.update(cx, |s, cx| s.focus(window, cx)),
+            FormKind::SignInAgain => {}
+        }
         self.area.overlays.push(Overlay::AccountForm(AccountForm {
             host: host.clone(),
             kind,
@@ -1375,7 +1430,7 @@ impl Shell {
         };
         let mut extra = kit::column().gap(px(8.)).w(px(360.));
         if matches!(form.kind, FormKind::Add | FormKind::Rename) {
-            extra = extra.child(Input::new(&form.name));
+            extra = extra.child(Input::new(&form.name).tab_index(1));
         }
         if form.kind == FormKind::Add && words.sources.len() > 1 {
             let mut tabs = kit::row().gap(px(1.));
@@ -1395,15 +1450,17 @@ impl Shell {
                         } else {
                             look.fg.opacity(0.07)
                         })
+                        .tab_index(4)
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .focus(|st| st.border_color(look.ring))
                         .child(AddWords::tab(s))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(Overlay::AccountForm(f)) = this.area.overlays.get_mut(i) {
-                                f.source = s;
-                                if f.sign_in.is_none() {
-                                    f.card = None;
-                                }
+                        .on_click(cx.listener(move |this, _, _, cx| this.pick_source(i, s, cx)))
+                        .on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
+                            if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                                this.pick_source(i, s, cx);
+                                cx.stop_propagation();
                             }
-                            cx.notify();
                         })),
                 );
             }
@@ -1412,7 +1469,7 @@ impl Shell {
         if (form.kind == FormKind::Add && form.source != Source::Login)
             || form.kind == FormKind::Token
         {
-            extra = extra.child(Input::new(&form.text));
+            extra = extra.child(Input::new(&form.text).tab_index(2));
         }
         let (card, code, status, busy) = (
             form.card.clone(),
@@ -1421,7 +1478,15 @@ impl Shell {
             form.busy,
         );
         if let Some(card) = &card {
-            extra = extra.child(self.card_view(card, &code, look, cx));
+            // (the sign-in card's own buttons where the dialog's button goes in the tab order)
+            extra = extra.child(
+                div()
+                    .id("form-card")
+                    .tab_index(3)
+                    .tab_stop(false)
+                    .tab_group()
+                    .child(self.card_view(card, &code, look, cx)),
+            );
         }
         if let Some(status) = &status {
             extra = extra.child(div().child(status.clone()));
@@ -1432,12 +1497,14 @@ impl Shell {
         if !card_busy {
             extra = extra.child(
                 kit::suggested("form-submit", button)
+                    .tab_index(3)
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, _, cx| this.form_submit(i, cx))),
             );
         }
         let responses = vec![
             kit::response("form-close", say("common.close", &[]), Response::Plain)
+                .tab_index(5)
                 .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
                 .into_any_element(),
         ];
@@ -1451,6 +1518,17 @@ impl Shell {
             look,
         )
         .into_any_element()
+    }
+
+    /// Add account's switcher picked (Login, Token, Folder): a card not mid sign-in let go.
+    fn pick_source(&mut self, i: usize, s: Source, cx: &mut Context<Self>) {
+        if let Some(Overlay::AccountForm(f)) = self.area.overlays.get_mut(i) {
+            f.source = s;
+            if f.sign_in.is_none() {
+                f.card = None;
+            }
+        }
+        cx.notify();
     }
 
     fn card_view(
@@ -2543,6 +2621,13 @@ impl Shell {
                     initial: None,
                     own: vec![],
                 });
+                cx.notify();
+            }
+            // (Settings → Subscriptions → Add Subscription's account form, its provider's: claude unless given)
+            "add-account" => {
+                let picked = self.picked_host();
+                let provider = arg.unwrap_or_else(|| "claude".into());
+                self.account_form(&picked, FormKind::Add, &provider, None, window, cx);
                 cx.notify();
             }
             "quit" => self.quit_all(false, cx),

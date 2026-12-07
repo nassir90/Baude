@@ -49,9 +49,12 @@ impl Shell {
                 .find(|r| r.mine())
                 .map(|r| r.key.clone())
         }) {
-            self.ask_host(&here, json!({"op": "themes"}), cx, |this, reply, _| {
-                this.area.themes = reply
-            });
+            self.ask_host(
+                &here,
+                client_core::host_ask::themes_msg(),
+                cx,
+                |this, reply, _| this.area.themes = reply,
+            );
         }
         cx.notify();
     }
@@ -322,20 +325,17 @@ impl Shell {
         id: &'static str,
         title: String,
         value: f64,
-        (low, high): (f64, f64),
         key: &'static str,
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (face, down, up) = kit::spin(id, value, look);
-        let step = prefs::ZOOM_STEP;
-        let set = move |v: f64| ((v.clamp(low, high)) * 100.0).round() / 100.0;
         let minus = kit::round_button(down, "−").on_click(cx.listener(move |this, _, _, cx| {
-            this.save_setting(key, json!(set(value - step)));
+            this.save_setting(key, json!(prefs::step_scale(key, value, false)));
             cx.notify();
         }));
         let plus = kit::round_button(up, "+").on_click(cx.listener(move |this, _, _, cx| {
-            this.save_setting(key, json!(set(value + step)));
+            this.save_setting(key, json!(prefs::step_scale(key, value, true)));
             cx.notify();
         }));
         kit::action_row(
@@ -510,13 +510,11 @@ impl Shell {
             kit::action_row(title, Some(subtitle.into()), vec![], vec![], look).into_any_element(),
         );
         out.push(kit::group(None, None, rows, look).into_any_element());
-        let scale = (prefs::SCALE_MIN, prefs::SCALE_MAX);
         let sizes = vec![
             self.spin_row(
                 "text",
                 say("meta_settings.text_scale", &[]),
                 s.scale("text_scale"),
-                scale,
                 "text_scale",
                 look,
                 cx,
@@ -525,7 +523,6 @@ impl Shell {
                 "icon",
                 say("meta_settings.icon_scale", &[]),
                 s.scale("icon_scale"),
-                scale,
                 "icon_scale",
                 look,
                 cx,
@@ -534,7 +531,6 @@ impl Shell {
                 "global",
                 say("meta_settings.global_scale", &[]),
                 s.zoom_default(),
-                (prefs::ZOOM_MIN, prefs::ZOOM_MAX),
                 "zoom_default",
                 look,
                 cx,

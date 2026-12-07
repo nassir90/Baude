@@ -18,7 +18,16 @@ use super::{
     prefs_kit::{self as kit, Look},
 };
 
-actions!(baude, [OpenSettings, SendFeedback, Maximise]);
+actions!(
+    baude,
+    [
+        OpenSettings,
+        SendFeedback,
+        Maximise,
+        DialogTab,
+        DialogTabBack
+    ]
+);
 
 /// The keys ☰'s items take.
 pub fn bind_keys(cx: &mut gpui::App) {
@@ -26,6 +35,9 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("secondary-,", OpenSettings, None),
         KeyBinding::new("secondary-.", SendFeedback, None),
         KeyBinding::new("ctrl-shift-enter", Maximise, None),
+        // (over gpui-component's Root, whose Tab walks the whole window: an open dialog keeps Tab to itself)
+        KeyBinding::new("tab", DialogTab, Some("BaudeShell")),
+        KeyBinding::new("shift-tab", DialogTabBack, Some("BaudeShell")),
     ]);
 }
 
@@ -207,15 +219,13 @@ impl Shell {
                 .find(|r| r.mine())
                 .map(|r| r.key.clone())
         });
-        let local = host.is_none() || host == here;
         // (☰ → Browser on this machine: Emission's window brought to the front, else started: menufamily.open_browser)
-        if action == Action::Browser
-            && local
+        if client_core::main_menu::browser_here(action, host.as_deref(), here.as_deref())
             && let Some(here) = here
         {
             self.ask_host(
                 &here,
-                json!({"op": "browser_open"}),
+                client_core::host_ask::browser_open_msg(),
                 cx,
                 |this, reply, cx| {
                     if let Some(e) = client_core::host_ask::failed(&reply) {

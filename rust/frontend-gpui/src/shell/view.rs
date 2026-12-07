@@ -232,6 +232,17 @@ impl Render for Shell {
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_send_feedback))
             .on_action(cx.listener(Self::on_maximise))
+            .key_context("BaudeShell")
+            .on_action(
+                cx.listener(|this, _: &super::main_menu::DialogTab, window, cx| {
+                    this.dialog_tab(true, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &super::main_menu::DialogTabBack, window, cx| {
+                    this.dialog_tab(false, window, cx)
+                }),
+            )
             // (Esc leaves what's open over the window, as a libadwaita dialog's close does)
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" && !this.area.overlays.is_empty() {

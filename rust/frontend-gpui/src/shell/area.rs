@@ -394,10 +394,7 @@ impl Shell {
                 .find(|r| r.mine())
                 .map(|r| r.key.clone())
         });
-        match self.new_host.clone() {
-            Some(k) if Some(&k) != here.as_ref() => k,
-            _ => "local".into(),
-        }
+        host_filter::default_key(self.new_host.as_deref(), here.as_deref())
     }
 
     pub(super) fn picked_host(&self) -> HostChoice {

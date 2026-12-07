@@ -98,6 +98,13 @@ shot() {  # scene theme mode [args for both apps]
         local nudger=$!
         for _ in $(seq 120); do [ -f "$base-gpui.ready" ] && break; sleep 0.5; done
         sleep 1.5
+        # (GPUI_KEYS: keys pressed in the GPUI window before it's grabbed, as "Tab Tab": keys.py)
+        # (the nudger stopped first: with no window manager the keys go where the pointer is, and it moves it off)
+        if [ -n "${GPUI_KEYS:-}" ]; then
+            kill "$nudger" 2>/dev/null || true
+            python3 "$here/keys.py" $GPUI_KEYS
+            sleep 1.5
+        fi
         python3 -c "import sys; from PIL import ImageGrab; w, h = map(int, sys.argv[2].split('x')); ImageGrab.grab(bbox=(0, 0, w, h)).save(sys.argv[1])" \
             "$base-gpui.png" "$size" || echo "gpui $scene $theme $mode: no grab"
         kill "$nudger" 2>/dev/null || true
@@ -130,7 +137,8 @@ PY
     settings_scenes=(settings settings:subscriptions settings:dependencies settings:telemetry settings:access
                      changelog mesh feedback capture menu "bot-settings:$(id login)" "chat-access:$(id login)"
                      waiting-for)
-    [ -n "${ONLY:-}" ] && read -r -a settings_scenes <<<"$ONLY"
+    # (ONLY: some of them; "{login}" there the seeded chat's id, as in "bot-settings:{login}")
+    [ -n "${ONLY:-}" ] && read -r -a settings_scenes <<<"${ONLY//\{login\}/$(id login)}"
     for package in "" "${packages[@]}"; do
         name=default
         if [ -n "$package" ]; then name=$(basename "$package" .baudetheme); name=${name%%-*}; fi

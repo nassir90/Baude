@@ -185,6 +185,33 @@ fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
+/// A size row's range: Global Scale's ("zoom_default") the chat zoom's, Text and Icon Scale's widgets.SCALE_MIN/MAX.
+pub fn scale_range(key: &str) -> (f64, f64) {
+    if key == "zoom_default" {
+        (ZOOM_MIN, ZOOM_MAX)
+    } else {
+        (SCALE_MIN, SCALE_MAX)
+    }
+}
+
+/// A size as settings.json keeps it: in its row's range, to 2 decimals (theming.settings_size).
+pub fn scale_value(key: &str, value: f64) -> f64 {
+    let (low, high) = scale_range(key);
+    round2(value.clamp(low, high))
+}
+
+/// A size row's − (up false) or + pressed: one ZOOM_STEP from value, kept in range.
+pub fn step_scale(key: &str, value: f64, up: bool) -> f64 {
+    scale_value(
+        key,
+        if up {
+            value + ZOOM_STEP
+        } else {
+            value - ZOOM_STEP
+        },
+    )
+}
+
 /// One change to settings.json, as a row writes it.
 pub fn change(key: &str, value: Value) -> Map<String, Value> {
     Map::from_iter([(key.to_owned(), value)])

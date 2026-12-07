@@ -167,9 +167,9 @@ fn size_row(
     shell: &Rc<Shell>,
     title: &str,
     key: &'static str,
-    (low, high): (f64, f64),
     read: fn(&Settings) -> f64,
 ) -> adw::SpinRow {
+    let (low, high) = prefs::scale_range(key);
     let row = adw::SpinRow::with_range(low, high, prefs::ZOOM_STEP);
     row.set_digits(1);
     row.set_title(title);
@@ -180,7 +180,7 @@ fn size_row(
         if !quiet.get()
             && let Some(shell) = weak.upgrade()
         {
-            save(&shell, key, json!((row.value() * 100.0).round() / 100.0));
+            save(&shell, key, json!(prefs::scale_value(key, row.value())));
         }
     });
     let shown = row.downgrade();
@@ -230,26 +230,22 @@ fn general_page(shell: &Rc<Shell>, dialog: &adw::PreferencesDialog) -> adw::Pref
     let sizes = adw::PreferencesGroup::builder()
         .title(say("window.size", &[]))
         .build();
-    let scale = (prefs::SCALE_MIN, prefs::SCALE_MAX);
     sizes.add(&size_row(
         shell,
         &say("meta_settings.text_scale", &[]),
         "text_scale",
-        scale,
         |s| s.scale("text_scale"),
     ));
     sizes.add(&size_row(
         shell,
         &say("meta_settings.icon_scale", &[]),
         "icon_scale",
-        scale,
         |s| s.scale("icon_scale"),
     ));
     sizes.add(&size_row(
         shell,
         &say("meta_settings.global_scale", &[]),
         "zoom_default",
-        (prefs::ZOOM_MIN, prefs::ZOOM_MAX),
         |s| s.zoom_default(),
     ));
     page.add(&sizes);
@@ -453,7 +449,7 @@ fn theme_row(shell: &Rc<Shell>) -> adw::ComboRow {
     let client = shell.here().and_then(|key| shell.network.client(&key));
     let (weak, fill2) = (Rc::downgrade(shell), Rc::clone(&fill));
     glib::spawn_future_local(async move {
-        let reply = tokio_ask(client, json!({"op": "themes"})).await;
+        let reply = tokio_ask(client, client_core::host_ask::themes_msg()).await;
         if let Some(shell) = weak.upgrade() {
             let settings = shell.settings.current();
             fill2(

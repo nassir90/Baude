@@ -40,11 +40,16 @@ fn open_view(shell: &Rc<Shell>, action: Action, host: Option<String>) {
     match found {
         Some(open) => open(shell, host),
         // (☰ → Browser on this machine: Emission's window brought to the front, else started: menufamily.open_browser)
-        None if action == Action::Browser && (host.is_none() || host == shell.here()) => {
+        None if client_core::main_menu::browser_here(
+            action,
+            host.as_deref(),
+            shell.here().as_deref(),
+        ) =>
+        {
             let client = shell.here().and_then(|k| shell.network.client(&k));
             let weak = Rc::downgrade(shell);
             glib::spawn_future_local(async move {
-                let reply = tokio_ask(client, serde_json::json!({"op": "browser_open"})).await;
+                let reply = tokio_ask(client, client_core::host_ask::browser_open_msg()).await;
                 if let (Some(e), Some(shell)) =
                     (client_core::host_ask::failed(&reply), weak.upgrade())
                 {

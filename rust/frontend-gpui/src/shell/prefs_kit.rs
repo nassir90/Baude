@@ -29,6 +29,8 @@ pub struct Look {
     pub accent_fg: Hsla,
     pub shade: Hsla,
     pub warning: Hsla,
+    /// Keyboard focus's ring.
+    pub ring: Hsla,
     pub dark: bool,
 }
 
@@ -51,6 +53,7 @@ impl Look {
                 gpui::black().opacity(0.3)
             },
             warning: t.warning,
+            ring: t.ring,
             dark,
         }
     }

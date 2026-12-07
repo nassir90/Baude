@@ -39,6 +39,16 @@ pub async fn ask(client: Option<Client>, msg: Value) -> Value {
     }
 }
 
+/// Settings → Theme's ask: the themes the host has (themes.list).
+pub fn themes_msg() -> Value {
+    json!({"op": "themes"})
+}
+
+/// ☰ → Browser's ask on this machine: Emission's window brought to the front, else started (menufamily.open_browser).
+pub fn browser_open_msg() -> Value {
+    json!({"op": "browser_open"})
+}
+
 /// What a refusal says (wire.said): its error, else its message, else its op.
 pub fn said(reply: &Value) -> String {
     for key in ["error", "message", "reason"] {

@@ -78,6 +78,15 @@ impl Picked {
 }
 
 /// The pick kept under setting (None kept: default_key alone, or every host with every_first).
+/// The filter's key for the host picked beside New session (new_host): "local" where it's this machine (here) or
+/// none's picked.
+pub fn default_key(new_host: Option<&str>, here: Option<&str>) -> String {
+    match new_host {
+        Some(key) if Some(key) != here => key.to_owned(),
+        _ => "local".into(),
+    }
+}
+
 pub fn picked(settings: &Settings, setting: &str, default_key: &str, every_first: bool) -> Picked {
     match settings.0.get(setting) {
         Some(Value::String(s)) if s == "all" => Picked::All,

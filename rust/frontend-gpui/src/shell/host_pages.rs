@@ -1297,36 +1297,39 @@ impl Shell {
             .items_center()
             .gap(px(4.))
             .flex_1()
-            .min_h(px(34.))
-            .px(px(6.))
+            // (theming.py's .access-field: an entry's fill, accent_color's ring while typed in, faded when locked)
+            .min_h(px(28.))
+            .px(px(4.))
             .py(px(3.))
-            .rounded(px(8.))
-            .border_1()
+            .rounded(px(6.))
+            .bg(look.fg.opacity(0.1))
+            .border_2()
             .border_color(if typing {
-                look.accent
+                look.ring.opacity(0.5)
             } else {
                 look.border.opacity(0.0)
             })
-            .when(!state.editable, |f| f.opacity(0.5));
+            .when(!state.editable, |f| f.opacity(0.55));
         for key in keys {
             let name = ar::pill_name(key, &state.members);
             let everybody = key == ar::EVERYBODY;
+            // (.access-pill; Everybody and Same as Host .access-all: accent_bg_color's tint under accent_color's
+            // words and icon, which a theme can set apart, as Christmas's red and gold)
+            let all = everybody || key == ar::SAME;
             let mut pill = kit::row()
                 .gap(px(4.))
-                .px(px(6.))
-                .py(px(2.))
+                .pl(px(if all { 7. } else { 3. }))
+                .pr(px(if state.editable { 1. } else { 10. }))
+                .py(px(1.))
+                .min_h(px(22.))
                 .rounded_full()
-                .bg(if everybody || key == ar::SAME {
+                .bg(if all {
                     look.accent.opacity(0.22)
                 } else {
                     look.fg.opacity(0.1)
                 })
-                .text_color(if everybody || key == ar::SAME {
-                    look.accent
-                } else {
-                    look.fg
-                });
-            pill = if everybody || key == ar::SAME {
+                .text_color(if all { look.ring } else { look.fg });
+            pill = if all {
                 pill.child(
                     kit::icon(
                         if everybody {
@@ -1334,9 +1337,9 @@ impl Shell {
                         } else {
                             "adwaita/network-server-symbolic.svg"
                         },
-                        14.,
+                        16.,
                     )
-                    .text_color(look.accent),
+                    .text_color(look.ring),
                 )
             } else {
                 pill.child(kit::avatar(&name, 18., look))
@@ -1354,6 +1357,14 @@ impl Shell {
                     div()
                         .id(SharedString::from(format!("x-{}-{rule}-{key}", host.key)))
                         .cursor_pointer()
+                        // (a flat round button in the window's ink, 20 px)
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .text_color(look.fg)
+                        .hover(|st| st.bg(look.fg.opacity(0.1)))
                         .child("×")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();

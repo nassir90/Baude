@@ -57,11 +57,7 @@ impl HostsFilter {
         let Some(shell) = self.shell.upgrade() else {
             return "local".into();
         };
-        let here = shell.here();
-        match shell.sidebar.new_host() {
-            Some(key) if Some(&key) != here.as_ref() => key,
-            _ => "local".into(),
-        }
+        host_filter::default_key(shell.sidebar.new_host().as_deref(), shell.here().as_deref())
     }
 
     pub fn picked(&self) -> Picked {

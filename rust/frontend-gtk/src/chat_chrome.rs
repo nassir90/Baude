@@ -1550,7 +1550,7 @@ pub fn open_tab(shell: &Rc<Shell>, tab: Tab, make: impl FnOnce() -> gtk::Widget)
     });
     page.set_title(&tab.title);
     page.set_tooltip(&glib::markup_escape_text(&tab.tooltip));
-    page.set_icon(Some(&gio::ThemedIcon::new(&tab.icon)));
+    page.set_icon(Some(&gio::ThemedIcon::from_names(&[tab.icon.as_str(), "text-x-generic-symbolic"])));
     chrome.tabs.borrow_mut().open(tab, None);
     chrome.tab_view.set_selected_page(&page);
     chrome.tab_bar.set_visible(chrome.tabs.borrow().bar_shown());

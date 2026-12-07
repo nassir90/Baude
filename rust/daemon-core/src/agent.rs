@@ -42,6 +42,7 @@ impl Agent {
     pub fn spawn(
         session: &Session,
         resumed: bool,
+        told: Option<String>,
         events: mpsc::UnboundedSender<Event>,
     ) -> io::Result<Self> {
         let exe = claude().ok_or_else(|| {
@@ -91,7 +92,13 @@ impl Agent {
             ("disallowed_tools", "--disallowedTools"),
         ] {
             let option = &session.meta["options"][field];
-            if let Some(arg) = text(option) {
+            if field == "system"
+                && let Some(told) = &told
+            {
+                // (what the host tells every chat, after its own system prompt)
+                let system = text(option).map_or_else(|| told.clone(), |own| format!("{own}\n\n{told}"));
+                command.args([flag, &system]);
+            } else if let Some(arg) = text(option) {
                 command.args([flag, arg]);
             } else if let Some(list) = option.as_array().filter(|list| !list.is_empty()) {
                 command

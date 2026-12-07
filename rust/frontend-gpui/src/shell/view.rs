@@ -991,9 +991,17 @@ impl Shell {
         let entity = cx.entity().downgrade();
         let disclosed = self.disclosed.clone();
         let dark = theme.mode.is_dark();
+        // (the list's count can be a frame behind the chat's blocks after a switch: an index past them draws nothing,
+        // and the next refresh resets the list to the count)
+        if self.list.item_count() != history.blocks.len() && self.history_key.is_none() {
+            self.list.reset(history.blocks.len());
+        }
         let transcript = list(self.list.clone(), move |index, window, cx| {
+            let Some(block) = history.blocks.get(index) else {
+                return div().into_any_element();
+            };
             transcript_item(
-                &history.blocks[index],
+                block,
                 index,
                 &disclosed,
                 &entity,

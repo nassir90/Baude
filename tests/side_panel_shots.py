@@ -71,6 +71,7 @@ class Host:
     def connect(self):
         """Reached (again: the host drops a subscriber that's stopped reading, as one does while the apps draw)."""
         self.ch, _info = wire.connect_local(wire.socket_path(), timeout=30)
+        self.ch.keep_alive()  # (a ping every PING_S: the host takes a silent link for gone, mid-wait on a long turn)
         self.ch.send({"op": "subscribe", "req": 1})
 
     def pump(self, until, timeout=60, what="a message"):

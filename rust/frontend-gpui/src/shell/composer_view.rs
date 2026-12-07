@@ -175,12 +175,19 @@ impl Shell {
         let mut rows = column().w_full();
         for (i, item) in completion.rows.iter().enumerate() {
             let on = *picked == Some(i);
+            // (one line, as widgets.RefRow: its logo, its name (a command's in bold, as typed), a dim line about it, cut
+            // at its end for a command, in the middle for a name)
+            let slash = completion.kind == ListKind::Slash;
             let about = (!item.about.is_empty()).then(|| {
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .text_color(theme.muted_foreground)
                     .text_size(px(metrics.caption))
-                    .truncate()
-                    .child(item.about.clone())
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .when(slash, |el| el.text_ellipsis())
+                    .child(if slash { item.about.clone() } else { client_core::model_menus::cut_middle(&item.about, 60) })
             });
             let icon = item.icon.as_deref().map(|name| {
                 svg().path(icon_path(name)).size(px(16.)).flex_shrink_0().text_color(theme.foreground)
@@ -189,22 +196,24 @@ impl Shell {
                 row()
                     .id(("pick", i))
                     .w_full()
+                    .items_center()
                     .gap(px(8.))
-                    .px(px(8.))
-                    .py(px(4.))
+                    .px(px(4.))
+                    .py(px(5.))
                     .rounded(px(6.))
                     .when(on, |el| el.bg(theme.accent))
-                    .when(item.faint, |el| el.opacity(0.55))
+                    .when(item.faint, |el| el.opacity(0.6))
                     .hover(|el| el.bg(theme.accent.opacity(0.6)))
                     .when_some(item.tip.clone(), |el, tip| el.tooltip_text_(tip))
                     .children(icon)
                     .child(
-                        column()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().font_weight(FontWeight::MEDIUM).truncate().child(item.name.clone()))
-                            .children(about),
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .when(slash, |el| el.font_weight(FontWeight::BOLD))
+                            .child(client_core::model_menus::cut_middle(&item.name, 36)),
                     )
+                    .children(about)
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_from_list(i, cx))),
             );
         }
@@ -220,7 +229,8 @@ impl Shell {
                 })
                 .child(completion.note.clone())
         });
-        let width = if completion.kind == ListKind::Slash { 380. } else { 420. };
+        // (PickList.WIDTH)
+        let width = 520.;
         Some(
             div()
                 .absolute()
@@ -232,10 +242,10 @@ impl Shell {
                             div()
                                 .id("pick-list")
                                 .w(px(width))
-                                .max_h(px(320.))
+                                .max_h(px(360.))
                                 .overflow_y_scroll()
                                 .p(px(4.))
-                                .mb(px(4.))
+                                .mb(px(10.))
                                 .rounded_lg()
                                 .border_1()
                                 .border_color(theme.border)

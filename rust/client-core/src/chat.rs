@@ -89,15 +89,21 @@ impl Client {
     /// windowremote.py starts one when a window opens (what's typed is sent once it's there: send_chat).
     /// attach: Some(answers) attaches this window as it starts (attach_chat's answers), so nothing its first turn
     /// says is missed; None, the window attaches itself later.
+    /// A new chat (mine: on this machine's own host process).
     pub async fn start_chat(
         &self,
         cwd: Option<&str>,
         options: &ChatOptions,
         prompt: &str,
         attach: Option<bool>,
+        mine: bool,
     ) -> Result<Session, Error> {
         let mut request = json!({"op": "start", "prompt": prompt});
         let fields = request.as_object_mut().unwrap();
+        // (this machine's own host process: the agent gets this window's environment, as Python's start gives it)
+        if mine {
+            fields.insert("env".into(), json!(claude_env()));
+        }
         if let Some(answers) = attach {
             fields.insert("attach".into(), json!(true));
             fields.insert("answers".into(), json!(answers));
@@ -367,4 +373,37 @@ pub fn effort_label(effort: &str) -> String {
         }
         other => other.to_owned(),
     }
+}
+
+/// What a chat's agent started from this window inherits (claude.HOST_SESSION_ENV): this machine's environment, less
+/// what would make it another Claude session's (its labels, session id, messaging socket, login refresh).
+pub const HOST_SESSION_ENV: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_HOST_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_PID",
+    "CLAUDE_CODE_DESKTOP_APP_VERSION",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH",
+    "CLAUDE_CODE_HOST_AUTH_REFRESH_TIMEOUT_MS",
+    "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH",
+    "CLAUDE_CODE_SDK_HAS_SESSIONS_OAUTH_REFRESH",
+    "CLAUDE_CODE_OAUTH_SCOPES",
+    "CLAUDE_CODE_ACCOUNT_UUID",
+    "CLAUDE_CODE_ORGANIZATION_UUID",
+    "CLAUDE_CODE_USER_EMAIL",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_EFFORT",
+    "CLAUDE_CODE_SIMPLE",
+];
+
+/// This machine's environment for a chat's agent (claude.claude_env).
+pub fn claude_env() -> std::collections::BTreeMap<String, String> {
+    std::env::vars()
+        .filter(|(k, _)| !HOST_SESSION_ENV.contains(&k.as_str()))
+        .collect()
 }

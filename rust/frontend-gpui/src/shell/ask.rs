@@ -219,7 +219,7 @@ impl Shell {
         let theme = cx.theme().clone();
         let image = self.picture_image(&key);
         let at = group.iter().position(|(k, _, _)| *k == key).unwrap_or(0);
-        let tip = say("images.click_tip", &[]);
+        let tip = say("images.click_tip", &[("name", alt.into())]);
         let _ = meta;
         div()
             .id(id)
@@ -1061,7 +1061,7 @@ impl Shell {
                         Button::new("forward-go")
                             .primary()
                             .small()
-                            .label(say("inbox.forward", &[]))
+                            .label(say("browser.forward", &[]))
                             .disabled(picked.is_none())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let Some(to) = this.inbox.forward_to.clone() else { return };

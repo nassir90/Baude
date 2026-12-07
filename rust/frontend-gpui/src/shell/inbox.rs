@@ -94,7 +94,7 @@ impl InboxState {
         let search = input(say("inbox.search", &[]), window, cx);
         let filter_search = input(String::new(), window, cx);
         let forward_search = input(say("inbox.search_bots", &[]), window, cx);
-        let forward_note = input(say("inbox.forward_note", &[]), window, cx);
+        let forward_note = input(say("inbox.forward_note_hint", &[]), window, cx);
         let composer = cx.new(|cx| {
             InputState::new(window, cx)
                 .auto_grow(1, 8)

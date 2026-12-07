@@ -1297,9 +1297,11 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         box.append(dot)
         tip = [chat_name(info) or "", info.get("cwd") or "", self.held_tip(info)]
         if r is not None:
-            gone = ", deactivated" if info.get("off") else \
+            # (not "gone": that's the helper the sub-Bot's picture callback above calls, and a local by its name
+            # would shadow it for the whole function, so a cached picture raised and cut the list short)
+            reach = ", deactivated" if info.get("off") else \
                 f", not reachable since {time_ago(r.seen)}" if info.get("dead") and r.seen else ""
-            tip.append(f"On {remote_name(r)} ({r.host}){gone}")
+            tip.append(f"On {remote_name(r)} ({r.host}){reach}")
         if group := chat_group(info, self.assigned):
             tip.append(f"Group {group}")
         if tree := info.get("worktree"):

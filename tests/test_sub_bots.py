@@ -51,5 +51,32 @@ class SubBots(unittest.TestCase):
         ServerSessions.archive_bot_children(host)
         self.assertFalse(self.sub.meta.get("archived"))
 
+
+class SubBotRow(unittest.TestCase):
+    """A sub-Bot's row in the left bar, its picture got already (cached from an earlier fill): built, not raised.
+    A local named gone in session_row once shadowed the gone() its picture callback calls, so every fill after the
+    first stopped at the sub-Bot's row and the chats below it vanished."""
+
+    def test_cached_picture(self):
+        import gi
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Gdk", "4.0")
+        from gi.repository import Gdk, GLib
+        import sessionlist
+        import sessionsidebar
+        r = types.SimpleNamespace(host="h1", label="h1", seen=0, info={"name": "h1"}, request=lambda *a: None)
+        info = {"id": SUB, "title": "Release QA", "cwd": "/w", "remote": r, "bot": {"name": "Release QA",
+                                                                                   "picture": 1}}
+        tex = Gdk.MemoryTexture.new(1, 1, Gdk.MemoryFormat.R8G8B8A8, GLib.Bytes.new(bytes(4)), 4)
+        sessionlist.BOT_PICTURES[(SUB, 1)] = tex
+        self.addCleanup(sessionlist.BOT_PICTURES.pop, (SUB, 1), None)
+        win = types.SimpleNamespace(session_id=None, session_state=lambda: None)
+        bar = types.SimpleNamespace(win=win, file_state=lambda i: None, held_tip=lambda i: "", assigned={},
+                                    chosen=set(), cut=set(), marks={}, shade_found=lambda t: None,
+                                    show_menu=lambda *a: None)
+        row = sessionsidebar.SessionSidebar.session_row(bar, info, depth=1, last=True)
+        self.assertEqual(row.depth, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,7 @@ pub mod models;
 pub mod network;
 pub mod providers;
 pub mod resources;
+pub mod shots;
 pub mod state;
 
 pub use baude_wire as wire;

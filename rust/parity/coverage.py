@@ -4,6 +4,9 @@
 A Rust PR ticks rows with a line in its body:  Parity: P124-1, P131-2, B-7
 The list may go on over the next lines, or be written as bullets; the "Parity:" key is matched in any case, at the
 start of a line or of a bullet. Rows in area "process" are never counted. See README.md beside this file.
+
+--web is the Web column: Baude for the Web's state, ticked with "Web:" lines the same way, over the rows a browser
+head must have (WEB_AREAS: not the daemon's, the phone's own, the build's or the process's).
 """
 import argparse
 import json
@@ -16,8 +19,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LEDGER = os.path.join(HERE, "ledger.jsonl")
 REPO = "nassir90/Baude"
 AREAS = ("daemon", "desktop", "Record", "Emission", "Multiplex", "phone-only", "theme", "build", "process")
+WEB_AREAS = ("desktop", "Record", "Emission", "Multiplex", "theme")
 BULLET = r"^\s*(?:[-*+]\s+)?"
-KEY = re.compile(BULLET + r"parity:\s*(.*)$", re.I)
+KEYS = {"parity": re.compile(BULLET + r"parity:\s*(.*)$", re.I), "web": re.compile(BULLET + r"web:\s*(.*)$", re.I)}
 ROW_ID = re.compile(r"\b(?:P\d+-\d+|B-\d+)\b")
 ONLY_IDS = re.compile(BULLET + r"(?:(?:P\d+-\d+|B-\d+)[\s,;]*)+$")
 
@@ -40,14 +44,15 @@ def merged_bodies(repo, prs_json):
     return {p["number"]: p.get("body") or "" for p in prs}
 
 
-def ticks(bodies):
-    """Row id -> the merged PRs whose Parity lines name it."""
+def ticks(bodies, column="parity"):
+    """Row id -> the merged PRs whose Parity lines (or Web lines, for the Web column) name it."""
+    key = KEYS[column]
     found = {}
     for number, body in bodies.items():
         lines = body.splitlines()
         i = 0
         while i < len(lines):
-            m = KEY.match(lines[i])
+            m = key.match(lines[i])
             i += 1
             if not m:
                 continue
@@ -68,6 +73,7 @@ def main():
     ap.add_argument("--area", action="append", help="only these areas (repeatable)")
     ap.add_argument("--json", action="store_true", help="print the open rows as JSON lines")
     ap.add_argument("--summary", action="store_true", help="only the counts per area")
+    ap.add_argument("--web", action="store_true", help="the Web column: Baude for the Web's rows and its Web: ticks")
     args = ap.parse_args()
 
     rows = load_ledger(args.ledger)
@@ -79,7 +85,7 @@ def main():
     bodies = merged_bodies(args.repo, args.prs_json)
     if not any(b.strip() for b in bodies.values()):
         print(f"warning: read no PR bodies ({len(bodies)} merged PRs): nothing can count as ticked", file=sys.stderr)
-    ticked = ticks(bodies)
+    ticked = ticks(bodies, "web" if args.web else "parity")
 
     for rid in sorted(ticked):
         if rid not in by_id:
@@ -89,6 +95,7 @@ def main():
                   f"#{by_id[rid]['overridden_by']}", file=sys.stderr)
 
     counted = [r for r in rows if r["overridden_by"] is None and r["area"] != "process"
+               and (not args.web or r["area"] in WEB_AREAS)
                and (not args.area or r["area"] in args.area)]
     open_rows = [r for r in counted if r["id"] not in ticked]
 

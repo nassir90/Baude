@@ -1,9 +1,10 @@
 {
-  "description": "The box a message is written in: its send button's tooltips.",
+  "description": "The box a message is written in: its send button's tooltips, and its name for screen readers.",
   "messages": {
     "send": "Send ({$key})\nNew line: Enter",
     "stop": "Stop (Esc)",
     "send_key": "Ctrl+Enter",
-    "send_key_mac": "⌘Enter"
+    "send_key_mac": "⌘Enter",
+    "label": "Message"
   }
 }

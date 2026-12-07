@@ -1,0 +1,396 @@
+//! The rig a walk runs against: a throwaway home with fixture chats, the real Python host process on it (with
+//! tests/fake_claude.py for claude), a Baude server in this process serving Baude for the Web, and the host
+//! paired with an account and dialled in, as a real host is. Nothing outside the temp folders is touched.
+
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
+
+use baude_server::{dial, http, relay::Relay, store::Store};
+use serde_json::{Value, json};
+use tokio::process::{Child, Command};
+
+pub const ACCOUNT: &str = "fixture";
+/// How many steps the long chat's streamed turn has (the fake claude's STEPS), each FAKE_STEP_S apart.
+pub const STEPS: usize = 300;
+pub const PASSWORD: &str = "fixture password";
+
+pub struct Rig {
+    pub url: String,
+    _folder: tempfile::TempDir,
+    _runtime: tempfile::TempDir,
+    _host: Child,
+    _dial: tokio::task::JoinHandle<()>,
+}
+
+/// Where this checkout is: the folder holding rust/.
+fn checkout() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .expect("the checkout")
+}
+
+/// One record of a transcript as claude keeps it.
+fn record(kind: &str, n: usize, session: &str, cwd: &str, message: Value) -> String {
+    json!({
+        "type": kind, "uuid": format!("{session}-{n}"), "parentUuid": (n > 0).then(|| format!("{session}-{}", n - 1)),
+        "sessionId": session, "cwd": cwd, "timestamp": format!("2026-12-0{}T10:{:02}:00Z", 1 + n % 6, n % 60),
+        "message": message,
+    })
+    .to_string()
+}
+
+/// The chat tests/scenes_chat.py's 02-turn-complete has: a thinking line, a markdown reply with a code block, a
+/// Bash call with what it gave back, and the last word.
+fn listing_turn(session: &str, cwd: &str, start: usize) -> Vec<String> {
+    vec![
+        record(
+            "user",
+            start,
+            session,
+            cwd,
+            json!({"role": "user", "content": "list the files"}),
+        ),
+        record(
+            "assistant",
+            start + 1,
+            session,
+            cwd,
+            json!({"id": format!("m{start}a"), "role": "assistant", "model": "claude-opus-5-5", "content": [
+            {"type": "thinking", "thinking": "The user wants a file listing."},
+            {"type": "text", "text": "## Plan\nI'll **list** the files with `ls`:\n```bash\nls -la\n```\n"},
+            {"type": "tool_use", "id": format!("t{start}"), "name": "Bash", "input": {"command": "ls -la"}}]}),
+        ),
+        record(
+            "user",
+            start + 2,
+            session,
+            cwd,
+            json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": format!("t{start}"), "content": "total 8\nbaude.py", "is_error": false}]}),
+        ),
+        record(
+            "assistant",
+            start + 3,
+            session,
+            cwd,
+            json!({"id": format!("m{start}b"), "role": "assistant", "model": "claude-opus-5-5",
+            "content": [{"type": "text", "text": "Done, one file."}]}),
+        ),
+    ]
+}
+
+/// Fixture chats in two folders, and one long chat (turns × 4 messages) for streaming and scrolling.
+pub fn write_chats(
+    claude: &Path,
+    home: &Path,
+    kept: &Path,
+    long_turns: usize,
+) -> std::io::Result<Vec<(String, String)>> {
+    std::fs::create_dir_all(kept)?;
+    let folders = [home.join("projects/shop"), home.join("projects/notes")];
+    let chats = [
+        ("0b1c2d3e-0000-4000-8000-000000000001", 0, "list the files"),
+        (
+            "0b1c2d3e-0000-4000-8000-000000000002",
+            0,
+            "Fix the checkout total",
+        ),
+        (
+            "0b1c2d3e-0000-4000-8000-000000000003",
+            1,
+            "Summarise this week's notes",
+        ),
+        ("0b1c2d3e-0000-4000-8000-000000000004", 1, "Long chat"),
+    ];
+    let mut made = Vec::new();
+    for (id, folder, title) in chats {
+        let cwd = folders[folder].to_string_lossy().into_owned();
+        std::fs::create_dir_all(&folders[folder])?;
+        let projects = claude
+            .join("projects")
+            .join(cwd.replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
+        std::fs::create_dir_all(&projects)?;
+        let mut lines = Vec::new();
+        if title == "Long chat" {
+            for turn in 0..long_turns {
+                lines.extend(listing_turn(id, &cwd, turn * 4));
+            }
+        } else if title == "list the files" {
+            lines = listing_turn(id, &cwd, 0);
+        } else {
+            lines.push(record(
+                "user",
+                0,
+                id,
+                &cwd,
+                json!({"role": "user", "content": title}),
+            ));
+            lines.push(record(
+                "assistant",
+                1,
+                id,
+                &cwd,
+                json!({"id": "m1", "role": "assistant", "model": "claude-opus-5-5",
+                "content": [{"type": "text", "text": "On it."}]}),
+            ));
+        }
+        std::fs::write(
+            projects.join(format!("{id}.jsonl")),
+            lines.join("\n") + "\n",
+        )?;
+        // The host's own record of it (Server.save), so it lists it as one of its chats.
+        let meta = json!({"id": id, "cwd": cwd, "model": "claude-opus-5-5", "effort": null, "mode": "default", "group": null,
+            "title": title, "prompt": title, "created": 1_796_000_000.0 + made.len() as f64 * 60.0, "options": {},
+            "fork_from": null, "ask_timeout": null, "ask_default": "deny", "ephemeral": false, "grace": null,
+            "spawned_by": null, "start_key": null, "draft": false});
+        std::fs::write(kept.join(format!("{id}.json")), meta.to_string())?;
+        made.push((id.to_owned(), title.to_owned()));
+    }
+    Ok(made)
+}
+
+impl Rig {
+    pub async fn start(web: &Path, long_turns: usize) -> Result<Self, String> {
+        let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let runtime = tempfile::Builder::new()
+            .prefix("bw-")
+            .tempdir_in("/tmp")
+            .map_err(|e| e.to_string())?;
+        let root = folder.path();
+        let home = root.join("home");
+        let claude = root.join("claude-config");
+        std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+        let kept = root.join("xdg-data/baude/server/sessions");
+        write_chats(&claude, &home, &kept, long_turns).map_err(|e| e.to_string())?;
+        let repo = checkout();
+        let path: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|p| !p.ends_with(".local/bin"))
+            .collect();
+        let env: Vec<(String, String)> = vec![
+            ("HOME".into(), home.display().to_string()),
+            (
+                "XDG_DATA_HOME".into(),
+                root.join("xdg-data").display().to_string(),
+            ),
+            (
+                "XDG_CONFIG_HOME".into(),
+                root.join("xdg-config").display().to_string(),
+            ),
+            (
+                "XDG_CACHE_HOME".into(),
+                root.join("xdg-cache").display().to_string(),
+            ),
+            (
+                "XDG_STATE_HOME".into(),
+                root.join("xdg-state").display().to_string(),
+            ),
+            ("CLAUDE_CONFIG_DIR".into(), claude.display().to_string()),
+            (
+                "BAUDE_RUNTIME_DIR".into(),
+                runtime.path().display().to_string(),
+            ),
+            (
+                "BAUDE_LAUNCHERS".into(),
+                root.join("Applications").display().to_string(),
+            ),
+            ("BAUDE_BINS".into(), root.join("bin").display().to_string()),
+            ("BAUDE_SSH".into(), "false".into()),
+            ("BAUDE_MENU_BAR".into(), "0".into()),
+            ("BAUDE_UPDATE".into(), "0".into()),
+            ("BAUDE_GH".into(), String::new()),
+            (
+                "BAUDE_CLAUDE".into(),
+                repo.join("tests/fake_claude.py").display().to_string(),
+            ),
+            ("FAKE_CLAUDE_SESSION_IDS".into(), "1".into()),
+            ("FAKE_CLAUDE_TRANSCRIPTS".into(), "1".into()),
+            ("FAKE_STEPS".into(), STEPS.to_string()),
+            ("FAKE_STEP_S".into(), "0.01".into()),
+            (
+                "KUBECONFIG".into(),
+                root.join("no-kubeconfig").display().to_string(),
+            ),
+            (
+                "DOCKER_HOST".into(),
+                format!("unix://{}", root.join("no-docker.sock").display()),
+            ),
+            (
+                "PATH".into(),
+                std::env::join_paths(path)
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        ];
+        let python = std::env::var("BAUDE_PYTHON").unwrap_or_else(|_| "python3".into());
+        let headless = repo.join("baude_headless.py");
+        let host = Command::new(&python)
+            .arg(&headless)
+            .arg("serve")
+            .env_clear()
+            .envs(env.iter().cloned())
+            .current_dir(&home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(
+                std::fs::File::create(root.join("host.log")).map_err(|e| e.to_string())?,
+            ))
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| format!("starting the host: {e}"))?;
+        let socket = runtime.path().join("host.sock");
+        for _ in 0..200 {
+            if socket.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if !socket.exists() {
+            let log = std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
+            return Err(format!("the host didn't start:\n{log}"));
+        }
+        // The host command the server's streams run: the same host, its connect.
+        let command = root.join("host-command");
+        let mut script = String::from("#!/bin/sh\nexec env -i");
+        for (key, value) in &env {
+            script.push_str(&format!(" {key}='{}'", value.replace('\'', "'\\''")));
+        }
+        script.push_str(&format!(" '{python}' '{}' \"$@\"\n", headless.display()));
+        std::fs::write(&command, script).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
+
+        let store = Arc::new(Store::in_memory());
+        store
+            .add_account(ACCOUNT, PASSWORD)
+            .map_err(|e| e.to_string())?;
+        let code = store.pairing_code(ACCOUNT);
+        let relay = Arc::new(Relay::new(store));
+        let router = http::router(
+            relay,
+            http::Options {
+                web: Some(web.to_path_buf()),
+                public_url: None,
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| e.to_string())?;
+        let url = format!(
+            "http://{}",
+            listener.local_addr().map_err(|e| e.to_string())?
+        );
+        tokio::spawn(async move { axum::serve(listener, router).await.ok() });
+        let paired = dial::pair(&url, &code, "Fixture Host")
+            .await
+            .map_err(|e| e.to_string())?;
+        let dialling = tokio::spawn(dial::run(paired, command));
+        Ok(Self {
+            url,
+            _folder: folder,
+            _runtime: runtime,
+            _host: host,
+            _dial: dialling,
+        })
+    }
+}
+
+/// The host reached through the server as the browser reaches it: signed in, its hello answered, and the chats
+/// it lists. Says what went wrong on the way if anything did.
+pub async fn probe(url: &str) -> Result<usize, String> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest, http::HeaderValue};
+    let login = format!("{url}/api/login");
+    let body = json!({"name": ACCOUNT, "password": PASSWORD}).to_string();
+    let origin = url.to_owned();
+    let out = tokio::process::Command::new("curl")
+        .args(["-s", "-i", "-H", "Content-Type: application/json", "-H"])
+        .arg(format!("Origin: {origin}"))
+        .args(["-d", &body, &login])
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let cookie = text
+        .lines()
+        .find_map(|line| {
+            line.to_ascii_lowercase()
+                .starts_with("set-cookie:")
+                .then(|| line[11..].trim().split(';').next().unwrap_or("").to_owned())
+        })
+        .ok_or_else(|| format!("no sign-in cookie: {text}"))?;
+    let open = |path: String| {
+        let mut request = format!("{}{path}", url.replace("http://", "ws://"))
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("cookie", HeaderValue::from_str(&cookie).unwrap());
+        request
+            .headers_mut()
+            .insert("origin", HeaderValue::from_str(url).unwrap());
+        request
+    };
+    let (mut hosts, _) = tokio_tungstenite::connect_async(open("/api/hosts".into()))
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut id = None;
+    for _ in 0..40 {
+        if let Some(Ok(Message::Text(text))) = hosts.next().await {
+            let listing: Value = serde_json::from_str(&text).unwrap_or_default();
+            if listing["hosts"][0]["online"] == true {
+                id = listing["hosts"][0]["id"].as_str().map(str::to_owned);
+                break;
+            }
+        }
+    }
+    let id = id.ok_or("the host never showed as dialled in")?;
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(open(format!("/api/hosts/{id}/connect")))
+            .await
+            .map_err(|e| e.to_string())?;
+    socket
+        .send(Message::Text(
+            json!({"op": "hello", "client": "baude", "version": 1})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
+    socket
+        .send(Message::Text(
+            json!({"op": "subscribe", "archived": true})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(15), socket.next())
+            .await
+            .map_err(|_| "no answer from the host")?;
+        match message {
+            Some(Ok(Message::Text(text))) => {
+                let frame: Value = serde_json::from_str(&text).unwrap_or_default();
+                if frame["op"] == "sessions" {
+                    return Ok(frame["sessions"].as_array().map_or(0, Vec::len));
+                }
+                if frame["op"] != "hello" && frame["op"] != "ping" {
+                    eprintln!("probe: {}", &text[..text.len().min(300)]);
+                }
+            }
+            Some(Ok(Message::Close(frame))) => return Err(format!("closed: {frame:?}")),
+            Some(Ok(_)) => {}
+            other => return Err(format!("{other:?}")),
+        }
+    }
+}

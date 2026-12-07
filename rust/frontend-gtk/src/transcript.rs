@@ -13,6 +13,7 @@ use std::{
 use adw::prelude::AnimationExt;
 use client_core::{
     copy::say,
+    state::HostItem,
     transcript::{
         self as model, Attachment, Compaction, History, InputPart, Item, Link, Paths, Picture, Row,
         Summary, ToolCall, ToolState, Turn,
@@ -40,6 +41,10 @@ pub trait Actions {
     fn allow(&self, _tool_id: &str, _answer: &str) {}
     fn answer(&self, _tool_id: &str, _answers: &serde_json::Value) {}
     fn continue_turn(&self) {}
+    /// A chat opened, as the sidebar opens one (a mesh card's line).
+    fn open_chat(&self, _item: &HostItem) {}
+    /// A passing word (a mesh card whose chat isn't listed here).
+    fn toast(&self, _text: &str) {}
     fn sign_in(&self) {}
     fn view_images(&self, pictures: Vec<Picture>, at: usize, from: &gtk::Widget);
     fn open_subagent(&self, _tool_id: &str) {}
@@ -853,11 +858,14 @@ fn disclosure(
     let built = Cell::new(false);
     let open = {
         let reveal = reveal.clone();
+        let grid = grid.clone();
         move |on: bool| {
             if on && !built.replace(true) {
                 let child = build();
-                child.set_margin_top(6);
-                child.set_margin_bottom(2);
+                // (a mesh card's: right under its line, room under it: MeshCard.build_input, output_boxes)
+                let mesh = grid.has_css_class("mesh-grid");
+                child.set_margin_top(if mesh { 0 } else { 6 });
+                child.set_margin_bottom(if mesh { 8 } else { 2 });
                 reveal.set_child(Some(&child));
             }
             reveal.set_reveal_child(on);
@@ -1183,7 +1191,247 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
         grid.attach(&media, 0, 3, 1, 1);
     }
     if call.asking.is_some() {
-        grid.attach(&ask_buttons(call, ctx), 0, 4, 1, 1);
+        let buttons = ask_buttons(call, ctx);
+        if call.is_mesh() {
+            buttons.set_margin_bottom(8);
+        }
+        grid.attach(&buttons, 0, 4, 1, 1);
+    }
+    if call.is_mesh() {
+        return mesh_card(call, ctx, card, grid, line, toggles);
+    }
+    card.upcast()
+}
+
+/// The 16px status mark tool cards and groups share (widgets._status_icon): a spinner while it runs, ✓, ✗, or a
+/// dim stop for one its turn ended before.
+fn status_icon(state: ToolState) -> gtk::Widget {
+    let slot = gtk::Box::builder()
+        .valign(gtk::Align::Center)
+        .width_request(16)
+        .height_request(16)
+        .build();
+    match state {
+        ToolState::Running | ToolState::Background => slot.append(&spinner()),
+        ToolState::Interrupted => {
+            let icon = gtk::Image::from_icon_name("process-stop-symbolic");
+            icon.add_css_class("dim-label");
+            slot.append(&icon);
+        }
+        ToolState::Error | ToolState::Done => {
+            let error = state == ToolState::Error;
+            let icon = gtk::Image::from_icon_name(if error {
+                "window-close-symbolic"
+            } else {
+                "object-select-symbolic"
+            });
+            icon.add_css_class(if error { "error" } else { "success" });
+            slot.append(&icon);
+        }
+    }
+    slot.upcast()
+}
+
+/// A mesh chat call's card (windowremote.MeshCard), from a tool card's parts: [mark] its title over its host, model and
+/// how it went, its toggle (Prompt / Message), ›; the whole line opening that chat. A message is the bubble it went
+/// in instead ("to" its chat at its top, at the left), its line and frame back only while it's asked about; under
+/// it all, what the chat said back.
+fn mesh_card(
+    call: &ToolCall,
+    ctx: &Ctx,
+    card: gtk::Box,
+    grid: gtk::Grid,
+    line: gtk::Box,
+    toggles: gtk::Box,
+) -> gtk::Widget {
+    let found = call.listed.clone();
+    let head = call.mesh_head(found.as_ref().map(|(_, listed)| listed));
+    // (the card's own box carries its state; its frame, what's under its line; what was said back, outside that)
+    card.remove_css_class("tool-card");
+    card.add_css_class("mesh-card");
+    grid.remove(&line);
+    line.remove(&toggles);
+    card.remove(&grid);
+    grid.set_margin_start(10);
+    grid.set_margin_end(10);
+    grid.set_column_homogeneous(true);
+    grid.add_css_class("mesh-grid");
+    let row = gtk::Box::builder()
+        .spacing(10)
+        .css_classes(["mesh-head"])
+        .build();
+    row.append(&status_icon(head.mark));
+    if call.asking.is_some() {
+        // (waiting on you: the border says so; its place kept)
+        row.first_child().unwrap().set_opacity(0.0);
+    }
+    let texts = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .build();
+    let title = gtk::Label::builder()
+        .xalign(0.0)
+        .ellipsize(pango::EllipsizeMode::End)
+        .build();
+    title.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(&head.title)));
+    texts.append(&title);
+    let sub = gtk::Label::builder()
+        .label(&head.sub)
+        .xalign(0.0)
+        .ellipsize(pango::EllipsizeMode::End)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    if call.mesh_starts() {
+        sub.set_tooltip_text(call.input["model"].as_str());
+    }
+    texts.append(&sub);
+    row.append(&texts);
+    row.append(&toggles);
+    let chevron = gtk::Image::from_icon_name("go-next-symbolic");
+    chevron.add_css_class("soft-icon");
+    chevron.set_visible(head.opens);
+    row.append(&chevron);
+    if head.opens {
+        row.add_css_class("openable");
+        row.set_cursor_from_name(Some("pointer"));
+    }
+    row.set_tooltip_text(head.tip.as_deref());
+    let open: Rc<dyn Fn()> = {
+        let (actions, found, title, host) = (
+            Rc::clone(&ctx.actions),
+            found.clone(),
+            head.title.clone(),
+            head.host.clone(),
+        );
+        let opens = head.opens;
+        let running = call.state == ToolState::Running;
+        Rc::new(move || {
+            if !opens {
+                return;
+            }
+            match &found {
+                Some((item, _)) => actions.open_chat(item),
+                None => actions.toast(&match &host {
+                    Some(h) if !running => say(
+                        "mesh_cards.not_listed_toast_on",
+                        &[
+                            ("title", title.as_str().into()),
+                            ("host", h.as_str().into()),
+                        ],
+                    ),
+                    _ => say(
+                        "mesh_cards.not_listed_toast",
+                        &[("title", title.as_str().into())],
+                    ),
+                }),
+            }
+        })
+    };
+    let click = gtk::GestureClick::new();
+    {
+        let open = Rc::clone(&open);
+        click.connect_released(move |g, _, x, y| {
+            if g.widget().is_some_and(|w| w.contains(x, y)) {
+                open();
+            }
+        });
+    }
+    row.add_controller(click);
+    let frame = column(0);
+    frame.add_css_class("tool-card");
+    frame.append(&row);
+    frame.append(&grid);
+    card.append(&frame);
+    if call.base() == "message_chat" {
+        // (a message to another chat: drawn as that chat draws it, the same bubble, "to" it at its top, at the left)
+        let plain = call.asking.is_none();
+        if plain {
+            frame.remove_css_class("tool-card");
+        }
+        row.set_visible(!plain);
+        if let Some(input) = toggles.first_child() {
+            input.set_visible(false);
+        }
+        let mut how = head.how.clone();
+        if call.failure.is_some() {
+            how.push(say("senders.not_sent", &[]));
+        }
+        if call.state == ToolState::Running {
+            how.push(say(
+                if call.input["wait"] != serde_json::Value::Bool(false) {
+                    "senders.waiting_answer"
+                } else {
+                    "senders.sending"
+                },
+                &[],
+            ));
+        }
+        let to = say(
+            "senders.to_who",
+            &[(
+                "who",
+                format!(
+                    "<a href=\"chat\">{}</a>",
+                    glib::markup_escape_text(&head.title)
+                )
+                .into(),
+            )],
+        );
+        let mut who = match &head.host {
+            Some(host) => say(
+                "senders.on",
+                &[
+                    ("who", to.into()),
+                    ("where", glib::markup_escape_text(host).to_string().into()),
+                ],
+            ),
+            None => to,
+        };
+        for bit in how {
+            who.push_str(&format!(" · {}", glib::markup_escape_text(&bit)));
+        }
+        let turn = Turn {
+            text: call.mesh_said(),
+            outgoing: true,
+            ..Default::default()
+        };
+        let face = found
+            .as_ref()
+            .and_then(|(_, l)| l.bot.as_ref())
+            .map(|_| head.title.clone());
+        let bubble = sender_bubble_with(&turn, ctx, Some((who, face, Rc::clone(&open))));
+        frame.prepend(&bubble);
+        if let Some(failure) = &call.failure {
+            let why = gtk::Label::builder()
+                .label(failure)
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(pango::WrapMode::WordChar)
+                .selectable(true)
+                .css_classes(["error", "caption"])
+                .margin_start(4)
+                .build();
+            frame.append(&why);
+            card.remove_css_class("error");
+        }
+    }
+    if let Some((said, whole)) = call.mesh_answer() {
+        let answer = column(4);
+        answer.set_margin_top(6);
+        answer.add_css_class("mesh-answer");
+        if !whole {
+            answer.append(&sel_label(
+                &format!(
+                    "<span alpha='60%'>{}</span>",
+                    glib::markup_escape_text(&say("mesh_cards.said_so_far", &[]))
+                ),
+                vec![],
+                ctx,
+            ));
+        }
+        answer.append(&markdown(&said, ctx));
+        card.append(&answer);
     }
     card.upcast()
 }
@@ -1603,6 +1851,16 @@ fn user_turn(turn: &Turn, ctx: &Ctx, sender: bool) -> gtk::Widget {
 /// A message from another than you (SenderTurn, AgentBubble): grey, who it's from at its top (a Bot's picture), its
 /// words cut at 160px with Show more.
 fn sender_bubble(turn: &Turn, ctx: &Ctx) -> gtk::Box {
+    sender_bubble_with(turn, ctx, None)
+}
+
+/// A sender's bubble; who: its top line as markup (a mesh message's: "to <a href=chat>its chat</a> on its host · how
+/// it went"), the picture's name (a Bot's), and what its link opens; None: the turn's sender says it.
+fn sender_bubble_with(
+    turn: &Turn,
+    ctx: &Ctx,
+    who: Option<(String, Option<String>, Rc<dyn Fn()>)>,
+) -> gtk::Box {
     let b = column(6);
     for class in ["user-bubble", "sender-bubble", "agent-bubble"] {
         b.add_css_class(class);
@@ -1613,7 +1871,31 @@ fn sender_bubble(turn: &Turn, ctx: &Ctx) -> gtk::Box {
         gtk::Align::End
     };
     let head = gtk::Box::builder().spacing(6).halign(side).build();
-    if let Some(sender) = &turn.sender {
+    if let Some((markup, face, open)) = who {
+        if let Some(name) = face {
+            head.append(
+                &adw::Avatar::builder()
+                    .size(18)
+                    .show_initials(true)
+                    .text(&name)
+                    .valign(gtk::Align::Center)
+                    .build(),
+            );
+        }
+        let who_label = gtk::Label::builder()
+            .xalign(if turn.outgoing { 0.0 } else { 1.0 })
+            .wrap(true)
+            .wrap_mode(pango::WrapMode::WordChar)
+            .css_classes(["sender-from"])
+            .build();
+        who_label.set_markup(&markup);
+        who_label.connect_activate_link(move |_, _| {
+            open();
+            glib::Propagation::Stop
+        });
+        head.append(&who_label);
+        b.append(&head);
+    } else if let Some(sender) = &turn.sender {
         if sender.has_picture() {
             let face = adw::Avatar::builder()
                 .size(18)

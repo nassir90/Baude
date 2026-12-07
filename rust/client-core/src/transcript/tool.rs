@@ -131,8 +131,6 @@ pub enum InputPart {
 pub const ASKS_PERSON: [&str; 2] = ["mcp__chat__ask_user", "mcp__chat__revise_ask"];
 /// A Bot's answer to its task's ask.
 pub const ANSWER_TASK: &str = "mcp__mesh__answer_task";
-/// The mesh's chat tools: their own cards (MeshCard), never in a group.
-pub const MESH_CHAT_TOOLS: [&str; 2] = ["mcp__mesh__start_session", "mcp__mesh__message_chat"];
 /// What Claude Code moves to the background when asked.
 pub const BACKGROUNDABLE: [&str; 4] = ["Bash", "PowerShell", "Agent", "Task"];
 
@@ -847,6 +845,12 @@ pub struct ToolCall {
     pub moving: bool,
     /// The subagent's call it ran inside (a nested call), if any.
     pub parent: Option<String>,
+    /// A mesh chat call's reply (mesh.rs): the chat started or messaged, what it said back, how the wait went.
+    pub mesh: Option<Value>,
+    /// A message that couldn't be sent: why, under its bubble.
+    pub failure: Option<String>,
+    /// A mesh call's chat as the hosts here list it (History::set_meshes), and where it is.
+    pub listed: Option<(crate::state::HostItem, super::mesh::Listed)>,
 }
 
 impl ToolCall {
@@ -910,6 +914,9 @@ impl ToolCall {
     }
 
     pub fn input_word(&self) -> String {
+        if self.is_mesh() {
+            return self.mesh_toggle();
+        }
         input_word(self.base())
     }
 
@@ -972,7 +979,7 @@ impl ToolCall {
 
     /// Whether it never joins a group (an Inbox ask's call, a mesh chat's card).
     pub fn stands_alone(&self) -> bool {
-        ASKS_PERSON.contains(&self.name.as_str()) || MESH_CHAT_TOOLS.contains(&self.name.as_str())
+        ASKS_PERSON.contains(&self.name.as_str()) || super::mesh::is_mesh(&self.name)
     }
 
     /// Takes in more of its streaming input (input_json_delta).
@@ -1029,6 +1036,9 @@ impl ToolCall {
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
             .join("\n");
+        if self.is_mesh() && self.mesh_result(&text, is_error) {
+            return;
+        }
         if let Some(task) = &mut self.task
             && let Some(caps) = re(r"Output is being written to: (\S+)").captures(&text)
             && task.output_file.is_none()

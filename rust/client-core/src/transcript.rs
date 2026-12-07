@@ -7,6 +7,7 @@
 pub mod highlight;
 pub mod links;
 pub mod markdown;
+pub mod mesh;
 pub mod tool;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1749,6 +1750,28 @@ impl History {
             rows.push(Row::Thoughts(thoughts));
         }
         rows
+    }
+
+    /// Each mesh call's chat looked up as the hosts here list it (mesh::listing), me: this chat's id (a start being
+    /// made is found among the chats it started). True if any changed: their cards drawn again.
+    pub fn set_meshes(&mut self, app: &crate::state::AppState, me: Option<&str>) -> bool {
+        let mut taken: Vec<String> = Vec::new();
+        let mut changed = false;
+        for item in &mut self.items {
+            if let Item::Tool(call) = item
+                && call.is_mesh()
+            {
+                let found = mesh::listing(app, call, me, &taken);
+                if let Some((at, _)) = &found {
+                    taken.push(at.id.clone());
+                }
+                if call.listed != found {
+                    call.listed = found;
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     /// Where a message (yours or another's) is in the items, by its uuid.

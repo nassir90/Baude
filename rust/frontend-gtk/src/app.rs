@@ -987,7 +987,11 @@ impl Shell {
         }
         let asked = {
             let mut history = self.history.borrow_mut();
-            let asked = history.1.set_asks(&asks);
+            let me = item.as_ref().map(|item| item.id.clone());
+            let meshed = self
+                .network
+                .read(|app| history.1.set_meshes(app, me.as_deref()));
+            let asked = history.1.set_asks(&asks) || meshed;
             if found && !chat.as_ref().is_some_and(busy) {
                 history.1.settle();
             }
@@ -2421,6 +2425,18 @@ impl Shell {
 }
 
 impl Actions for ShellActions {
+    fn open_chat(&self, item: &HostItem) {
+        if let Some(shell) = self.0.upgrade() {
+            shell.open(item.clone());
+        }
+    }
+
+    fn toast(&self, text: &str) {
+        if let Some(shell) = self.0.upgrade() {
+            shell.chrome.toast(text);
+        }
+    }
+
     /// A message reverted, tentatively (windowdrafts.revert_to): it and all after it hidden, what it said put in the
     /// box (another's: the box left as it is), Esc puts them back (cancel_revert), sending makes it (commit_revert).
     fn revert(&self, uuid: &str) {

@@ -67,6 +67,29 @@ pub struct Frame {
     in_view: Option<(Page, i32)>,
 }
 
+/// text cut short, its ellipsis after, to be at most width wide at size (Adw's narrow titles: "Subag…").
+fn fit(window: &Window, text: &str, size: f32, width: f32) -> String {
+    let style = window.text_style();
+    let wide = |s: &str| {
+        let run = style.to_run(s.len());
+        f32::from(
+            window
+                .text_system()
+                .shape_line(s.to_owned().into(), px(size), &[run], None)
+                .width,
+        )
+    };
+    if wide(text) <= width {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    (1..chars.len())
+        .rev()
+        .map(|n| format!("{}…", chars[..n].iter().collect::<String>().trim_end()))
+        .find(|cut| wide(cut) <= width)
+        .unwrap_or_else(|| "…".into())
+}
+
 /// What's dragged as the rule is.
 struct RuleDrag;
 
@@ -500,11 +523,11 @@ impl Shell {
                         .map(|word| div().whitespace_nowrap().child(word.to_owned())),
                 )
             };
-            // (one line, cut short when the button's too narrow for it: the narrow policy's titles)
-            let line = || {
-                // (the button's width, so gpui knows where to cut it and put its ellipsis; a short one centred)
-                div().w_full().truncate().text_center().child(name.clone())
-            };
+            // (one line, cut short to an ellipsis when the button's too narrow for it: the narrow policy's titles; the
+            // buttons share the row)
+            let share = ((panel_width - 28.) / pages.len().max(1) as f32).max(32.);
+            let fitted = fit(window, &name, metrics.caption * 0.88, share - 8.);
+            let line = || div().whitespace_nowrap().child(fitted.clone());
             let face: AnyElement = match kind {
                 Some("shelf") => {
                     let tag = skin.look.shelf.as_ref().unwrap();

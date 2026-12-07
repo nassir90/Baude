@@ -4,8 +4,8 @@ use baude_wire::{
 };
 use serde_json::{Value, json};
 
-const SESSION_FIXTURE: &str = include_str!("../../../tests/parity/fixtures/sessions.json");
-const TRANSCRIPT_FIXTURE: &str = include_str!("../../../tests/parity/fixtures/tools.jsonl");
+const SESSION_FIXTURE: &str = include_str!("fixtures/sessions.json");
+const TRANSCRIPT_FIXTURE: &str = include_str!("fixtures/tools.jsonl");
 
 fn roundtrip<T: Message>(json: &Value) -> T {
     let line = format!("{json}\n");

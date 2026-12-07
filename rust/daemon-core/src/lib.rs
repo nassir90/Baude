@@ -13,6 +13,7 @@ mod backoff;
 mod bot;
 mod catalogue;
 mod claudetrust;
+mod clear_relay;
 mod codex;
 mod deciders;
 mod deps;

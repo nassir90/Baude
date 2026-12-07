@@ -9,11 +9,11 @@ use client_core::{
 };
 use gpui::{
     AnyElement, Context, Corner, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, img, prelude::FluentBuilder,
+    SharedString, StatefulInteractiveElement, Styled, anchored, deferred, div, img, prelude::FluentBuilder,
     px, relative, svg,
 };
 use gpui_component::{
-    ActiveTheme, Sizable,
+    ActiveTheme, Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     input::Input,
 };
@@ -43,6 +43,7 @@ impl Shell {
         metrics: Metrics,
         border: Hsla,
         fill: Hsla,
+        look: &super::transcript::Look,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme().clone();
@@ -68,7 +69,7 @@ impl Shell {
                         Some(thumb) => div()
                             .id(("attach", i))
                             .relative()
-                            .tooltip_text(att.tip().to_owned())
+                            .tooltip_text_(att.tip().to_owned())
                             .child(img(thumb).size(px(48.)).rounded(px(6.)))
                             .child(div().absolute().top_0().right_0().child(close))
                             .into_any_element(),
@@ -80,7 +81,7 @@ impl Shell {
                             .py(px(2.))
                             .rounded(px(metrics.card))
                             .bg(theme.secondary)
-                            .tooltip_text(att.tip().to_owned())
+                            .tooltip_text_(att.tip().to_owned())
                             .child(tinted(composer::chip_icon(att), theme.foreground))
                             .child(att.short_name())
                             .child(close)
@@ -148,11 +149,18 @@ impl Shell {
                 .text_color(theme.muted_foreground)
                 .child(say("context_usage.exhausted", &[]))
         });
+        // (replying to an ask in the chat: its bar over the box, ✕ letting go of it)
+        let entity = cx.entity().downgrade();
+        let reply = super::transcript::reply_bar(look, move |_, _, cx| {
+            super::transcript::set_replying(None);
+            let _ = entity.update(cx, |_, cx| cx.notify());
+        });
         column()
             .w_full()
             .gap(px(6.))
             .relative()
             .children(exhausted)
+            .children(reply)
             .children(self.list_popup(metrics, cx))
             .child(card)
     }
@@ -185,7 +193,7 @@ impl Shell {
                     .when(on, |el| el.bg(theme.accent))
                     .when(item.faint, |el| el.opacity(0.55))
                     .hover(|el| el.bg(theme.accent.opacity(0.6)))
-                    .when_some(item.tip.clone(), |el, tip| el.tooltip_text(tip))
+                    .when_some(item.tip.clone(), |el, tip| el.tooltip_text_(tip))
                     .children(icon)
                     .child(
                         column()
@@ -330,7 +338,7 @@ impl Shell {
             };
             row()
                 .id("dots")
-                .tooltip_text(status.dots.tip())
+                .tooltip_text_(status.dots.tip())
                 .child(div().text_color(colour).child(lit))
                 .child(div().text_color(gpui::transparent_black()).child(faint))
         });
@@ -340,7 +348,7 @@ impl Shell {
             .rounded(px(4.))
             .bg(dim.opacity(0.1))
             .font_family(theme.mono_font_family.clone())
-            .when(!status.host_tip.is_empty(), |el| el.tooltip_text(status.host_tip.clone()))
+            .when(!status.host_tip.is_empty(), |el| el.tooltip_text_(status.host_tip.clone()))
             .child(status.host.clone());
         let tasks = status.tasks.clone().map(|(label, tip)| {
             Button::new("tasks")
@@ -359,7 +367,7 @@ impl Shell {
             div()
                 .id("meter")
                 .text_color(theme.muted_foreground)
-                .tooltip_text(meter.tooltip.clone())
+                .tooltip_text_(meter.tooltip.clone())
                 .child(meter.text.clone())
                 .into_any_element()
         } else {
@@ -379,7 +387,7 @@ impl Shell {
                 el.child(div().text_color(theme.danger).truncate().child(failure))
             })
             .children(tasks)
-            .child(div().id("cost").tooltip_text(say("status_bar.cost_tip", &[])).child(status.cost.clone()))
+            .child(div().id("cost").tooltip_text_(say("status_bar.cost_tip", &[])).child(status.cost.clone()))
             .child(context)
     }
 
@@ -639,7 +647,7 @@ fn meter_bar(meter: &mm::Meter, theme: &gpui_component::Theme, metrics: Metrics)
         .rounded(px(6.))
         .bg(theme.foreground.opacity(0.1))
         .overflow_hidden()
-        .tooltip_text(meter.tooltip.clone())
+        .tooltip_text_(meter.tooltip.clone())
         .child(div().absolute().left_0().top_0().bottom_0().w(relative(fill)).bg(theme.primary))
         .child(text(theme.foreground))
         .child(
@@ -653,3 +661,13 @@ fn meter_bar(meter: &mm::Meter, theme: &gpui_component::Theme, metrics: Metrics)
                 .child(text(theme.background)),
         )
 }
+
+/// A tooltip on a stateful element (gpui_component's Tooltip).
+trait TipText: StatefulInteractiveElement + Sized {
+    fn tooltip_text_(self, tip: impl Into<SharedString>) -> Self {
+        let tip: SharedString = tip.into();
+        self.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+    }
+}
+
+impl<T: StatefulInteractiveElement> TipText for T {}

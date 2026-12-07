@@ -9,7 +9,7 @@ use client_core::{
     composer::{
         Drafts, Route, Situation,
         attach::{self, Attachment, Kind},
-        boxed::{self, BoxState, Completion, ListKind, QueueAct},
+        boxed::{self, BoxState, Completion, QueueAct},
         draft::{BoxDraft, Do, DraftBox},
         mentions::{RefItem, Space},
         queue,
@@ -22,7 +22,7 @@ use client_core::{
     status::{self, Status},
     wire::types::SessionState,
 };
-use gpui::{App, AppContext, Context, Entity, ExternalPaths, KeyDownEvent, PathPromptOptions, Window};
+use gpui::{App, AppContext, Context, Entity, ExternalPaths, Focusable, KeyDownEvent, PathPromptOptions, Window};
 use serde_json::{Value, json};
 
 use super::{
@@ -112,7 +112,7 @@ impl DraftBox for GBox<'_> {
 }
 
 fn uuid() -> String {
-    uuid::Uuid::new_v4().to_string()
+    client_core::composer::new_id()
 }
 
 impl Shell {
@@ -341,6 +341,10 @@ impl Shell {
             return;
         }
         let typed = self.box_markdown(cx);
+        // (replying to an ask in the chat: what's written goes to it, the Inbox's way)
+        if self.send_reply(&typed, cx) {
+            return;
+        }
         let source = self.view.selected_chat.clone().filter(|c| !c.host.is_empty());
         let attached = !self.composer.state.atts.is_empty();
         // (a send that makes the tentative revert: the chat rewound first, then what's in the box sent; another's

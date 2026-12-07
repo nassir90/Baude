@@ -1520,6 +1520,10 @@ impl Shell {
         if self.pending.get() {
             return;
         }
+        // (replying to an ask in the chat: what's written goes to it, the Inbox's way)
+        if self.send_reply(&text) {
+            return;
+        }
         // (a send that makes the tentative revert: the chat rewound first, then what's in the box sent; another's
         // message reverted with the box empty sends nothing)
         let sends = !text.trim().is_empty() || attached;
@@ -2046,6 +2050,10 @@ fn chat_pane() -> ChatPane {
 
     // the box (composer.rs), the queued messages under the conversation
     let composer = crate::composer::Composer::new();
+    // (replying to an ask in the chat: its bar just over the box, as chatview has it)
+    composer
+        .root
+        .insert_child_after(&crate::ask_card::reply_bar(), Some(&composer.exhausted));
     transcript_column_queue(&clamp, &composer);
     root.append(&composer.root);
     // the status line

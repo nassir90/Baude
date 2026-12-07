@@ -492,3 +492,8 @@ pub mod scenes {
     /// Attached from the chat's folder.
     pub const FILES: [&str; 2] = ["notes.txt", "shot.png"];
 }
+
+/// A new id for a sent or queued message (a uuid, v4).
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}

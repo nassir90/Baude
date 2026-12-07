@@ -21,11 +21,11 @@ use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Corners, Entity, FocusHandle,
     Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Render,
-    RenderImage, ScrollDelta, ScrollWheelEvent, StatefulInteractiveElement, Styled, Window,
+    RenderImage, ScrollDelta, ScrollWheelEvent, StatefulInteractiveElement, Styled, StyledImage, Window,
     WindowBounds, WindowOptions, canvas, div, img, point, prelude::FluentBuilder, px, size, svg,
 };
 use gpui_component::{
-    ActiveTheme, Root, Sizable,
+    ActiveTheme, Disableable, Icon, Root, Selectable, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
 };
@@ -400,7 +400,7 @@ fn mods(m: &Modifiers) -> Mods {
 }
 
 fn flat_icon(id: &'static str, path: &'static str, tip: String) -> Button {
-    Button::new(id).ghost().small().icon(icon(path)).tooltip(tip)
+    Button::new(id).ghost().small().icon(Icon::empty().path(path)).tooltip(tip)
 }
 
 impl Render for BrowserPane {
@@ -622,7 +622,7 @@ impl Render for BrowserPane {
                                 Button::new(("b-close", i))
                                     .ghost()
                                     .xsmall()
-                                    .icon(icon("adwaita/window-close-symbolic.svg"))
+                                    .icon(Icon::empty().path("adwaita/window-close-symbolic.svg"))
                                     .tooltip(say("bot_browser.close_tab", &[]))
                                     .disabled(!drives)
                                     .on_click(cx.listener(move |this, _, _, cx| {

@@ -84,6 +84,19 @@ pub fn read(
     }
 }
 
+/// Claude's commands and skills for the / list: what the chat's agent said to initialize, else what its host's claude
+/// last said (info's init, as the model picker's list falls back to), till the chat's own claude has started.
+pub fn chat_commands(app: &AppState, host: Option<&str>, said: &ChatSettings) -> Vec<Value> {
+    if !said.commands.is_empty() {
+        return said.commands.clone();
+    }
+    host.and_then(|host| app.hosts.remotes.get(host))
+        .and_then(|r| r.info.as_ref())
+        .and_then(|i| serde_json::to_value(i).ok())
+        .and_then(|info| info["init"]["commands"].as_array().cloned())
+        .unwrap_or_default()
+}
+
 /// What the window does for a pick.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picked {

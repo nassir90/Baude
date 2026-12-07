@@ -877,7 +877,8 @@ impl Shell {
                 &options,
                 pending.as_deref(),
             );
-            (header, said.commands, menu_item)
+            let commands = client_core::header::chat_commands(app, host.as_deref(), &said);
+            (header, commands, menu_item)
         });
         if let Some(action) = self
             .window

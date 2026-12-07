@@ -59,11 +59,23 @@ pub fn render(
             artifact.url.clone(),
         );
         let tip = artifact.tooltip();
-        let open = Button::new(SharedString::from(format!("open:{i}")))
-            .small()
-            .label(say("common.open", &[]))
-            .tooltip(artifact.url.clone())
-            .on_click(move |_, _, cx| cx.open_url(&url));
+        // (an Adwaita button: the text's colour at a tenth behind its bold word)
+        let link = artifact.url.clone();
+        let open = div()
+            .id(SharedString::from(format!("open:{i}")))
+            .px(px(14.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .bg(theme.foreground.opacity(0.1))
+            .hover(|el| el.bg(theme.foreground.opacity(0.15)))
+            .font_weight(gpui::FontWeight::BOLD)
+            .cursor_pointer()
+            .child(say("common.open", &[]))
+            .tooltip(move |window, cx| Tooltip::new(link.clone()).build(window, cx))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cx.open_url(&url)
+            });
         let copy = Button::new(SharedString::from(format!("copy:{i}")))
             .ghost()
             .small()

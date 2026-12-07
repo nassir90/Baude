@@ -57,6 +57,11 @@ impl Theme {
                     colors.insert((*role).into(), Value::String(color.css()));
                 }
             }
+            // (dim text as GTK's dim-label draws it: the window's ink at 55%, not blended over muted's fill)
+            if let Some(&crate::Color([r, g, b, a])) = palette.get("libadwaita.window_fg_color") {
+                let dim = crate::Color([r, g, b, (f32::from(a) * 0.55).round() as u8]);
+                colors.insert("muted.foreground".into(), Value::String(dim.css()));
+            }
             let mut theme = json!({
                 "name": format!("{} {}", self.name, match mode { Mode::Light => "Light", Mode::Dark => "Dark" }),
                 "mode": mode.name(),
@@ -122,6 +127,8 @@ const GPUI_COLORS: &[(&str, &str)] = &[
     // (gpui-component's accent is the quiet surface under a hovered item or inline code, not the theme's accent)
     ("accent.background", "baude.raised"),
     ("accent.foreground", "libadwaita.window_fg_color"),
+    // (and its muted the fill behind a code block's language and copy button: the same quiet surface, not its stock grey)
+    ("muted.background", "baude.raised"),
     ("primary.background", "libadwaita.accent_bg_color"),
     ("primary.foreground", "libadwaita.accent_fg_color"),
     ("link", "libadwaita.accent_color"),

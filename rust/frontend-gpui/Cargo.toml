@@ -6,11 +6,13 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-gpui = ["dep:gpui", "dep:gpui-component", "dep:serde_json", "dep:tokio", "dep:image", "dep:gpui-component-assets", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:include_dir"]
+gpui = ["baude-theme/presents", "dep:gpui", "dep:gpui-component", "dep:serde_json", "dep:tokio", "dep:image", "dep:gpui-component-assets", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:include_dir", "dep:futures", "dep:baude-scene"]
 runtime-shaders = ["gpui", "gpui/runtime_shaders"]
 
 [dependencies]
 baude-theme.workspace = true
+baude-scene = { workspace = true, optional = true }
+futures = { version = "0.3", optional = true }
 client-core.workspace = true
 gpui = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }

@@ -1,11 +1,15 @@
 //! Pieces the side panel's pages share: a boxed list card and its empty line (sidepanel._empty, boxed-list).
 
-use gpui::{Div, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder, px};
+use client_core::side_panel::BackTo;
+use gpui::{
+    AnyElement, App, ClickEvent, Div, IntoElement, ParentElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
+};
 use gpui_component::Theme;
 
 use super::super::{
     skin::Skin,
-    view::{Metrics, column},
+    view::{Metrics, column, flat, icon, row},
 };
 
 /// A boxed list's card: rounded, outlined, the list colour (frosted over a theme's scene).
@@ -38,4 +42,60 @@ pub fn empty(text: String, theme: &Theme) -> impl IntoElement {
         .justify_center()
         .text_color(theme.muted_foreground)
         .child(text)
+}
+
+/// A page's detail header (list to detail): a row's (status, the title over its line, back at the end where the row's
+/// › was: the subagent, process and side question details) or a card's (back at the start, then the title: Git's
+/// commit, Signal's name), the back button's tooltip saying where it goes (BackTo).
+#[allow(dead_code, clippy::too_many_arguments)] // (the lists', Git's and Signal's pages draw it)
+pub fn detail_header(
+    id: &'static str,
+    to: BackTo,
+    status: Option<AnyElement>,
+    title: String,
+    info: Option<String>,
+    metrics: Metrics,
+    theme: &Theme,
+    on_back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let back = flat(id)
+        .tooltip(to.tip())
+        .child(icon("adwaita/go-previous-symbolic.svg").text_color(theme.foreground))
+        .on_click(on_back);
+    let heading = div()
+        .font_weight(gpui::FontWeight::BOLD)
+        .truncate()
+        .child(title);
+    if to.at_start() {
+        return row()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(6.))
+            .child(back)
+            .child(heading.flex_1().min_w_0());
+    }
+    row()
+        .gap(px(6.))
+        .pl(px(15.))
+        .pr(px(12.))
+        .py(px(6.))
+        .children(status)
+        .child(
+            column()
+                .flex_1()
+                .min_w_0()
+                .ml(px(6.))
+                .gap(px(2.))
+                // (cut short in a row of its own: in a column, GPUI measures it at nothing and draws only "…")
+                .child(row().w_full().child(heading.flex_1().min_w_0()))
+                .when_some(info, |el, info| {
+                    el.child(
+                        div()
+                            .text_size(px(metrics.caption))
+                            .text_color(theme.muted_foreground)
+                            .child(info),
+                    )
+                }),
+        )
+        .child(back)
 }

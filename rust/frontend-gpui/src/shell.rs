@@ -11,11 +11,12 @@ use std::{
 
 use baude_theme::Theme;
 use client_core::{
+    chat::{ChatOptions, ChatSetting},
     connection::Identity,
-    desktop_gpui::{
-        self as desktop, ChatHistory, ChatOptions, ChatSetting, ModelChoice, SidebarGroup,
-    },
+    desktop::{self, SidebarGroup},
     disk,
+    history::ChatHistory,
+    models::ModelChoices,
     network::{Network, NetworkOptions},
     state::{HostItem, LinkState, ViewState},
     wire::{constants, types::Session},
@@ -33,7 +34,8 @@ use gpui_component::{
 use crate::assets::Assets;
 use client_core::copy::say;
 
-mod presents;
+pub(crate) mod docs_pane;
+mod scene;
 mod side_panel;
 mod skin;
 mod view;
@@ -176,7 +178,7 @@ struct Frame {
     all_groups: Vec<String>,
     local: Option<String>,
     current: Option<Session>,
-    models: (Option<String>, Vec<ModelChoice>),
+    models: ModelChoices,
     /// What's wrong: a host lost, a host's health items.
     problems: Vec<String>,
 }
@@ -214,6 +216,9 @@ struct Shell {
     model_search: Entity<InputState>,
     package: Theme,
     skin: Rc<skin::Skin>,
+    /// The theme's 3D scene, drawn on its own thread (scene.rs), and its last frame.
+    backdrop: Option<scene::Backdrop>,
+    scene_frame: Option<Arc<gpui::RenderImage>>,
     /// Start a new chat once this machine's host is reached (no chat was asked for).
     start_draft: bool,
     ready_file: Option<PathBuf>,
@@ -331,10 +336,13 @@ impl Shell {
             model_search,
             package,
             skin,
+            backdrop: None,
+            scene_frame: None,
             start_draft,
             ready_file: std::env::var_os("BAUDE_READY_FILE").map(PathBuf::from),
             view: ViewState::default(),
         };
+        shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
         if let Some(id) = launch.chat {
             // the host is known by its id once reached: picked then (refresh)
             view.selected_chat = Some(HostItem {
@@ -343,6 +351,9 @@ impl Shell {
             });
         }
         shell.view = view;
+        if let Some(path) = launch.theme.clone() {
+            shell.start_scene(path, window, cx);
+        }
         shell.refresh(cx);
         shell
     }
@@ -468,22 +479,17 @@ impl Shell {
                 .or(self.new_host.as_deref())
                 .or(local.as_deref());
             let frame = Frame {
-                groups: desktop::sidebar_groups(
-                    state,
-                    &self.view,
-                    here_item.as_ref(),
-                    self.home.as_deref(),
-                    &self.disk,
-                ),
+                groups: desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &self.disk),
                 hosts,
                 all_groups: state.hosts.groups(),
-                models: desktop::model_choices(state, preferred),
+                models: ModelChoices::offered(state, preferred),
                 local,
                 current,
                 problems,
             };
             // the open chat's transcript: only what came of it since taken in (ChatHistory::update)
             let before = self.history.blocks.len();
+            let (settled, rebuilds) = (self.history.settled(), self.history.rebuilds);
             let taken = selected.as_ref().and_then(|chat| {
                 let transcript = state
                     .hosts
@@ -500,18 +506,28 @@ impl Shell {
                 let grew = Rc::make_mut(&mut self.history).update(transcript);
                 Some((fresh, grew))
             });
-            (frame, taken, before)
+            (frame, taken, (before, settled, rebuilds))
         });
+        let (before, settled, rebuilds) = before;
         self.frame = frame;
         // one the host doesn't list: read from its file on disk, again when it changes
         let taken = taken.or_else(|| self.from_disk());
         if let Some((fresh, grew)) = taken {
             let now = self.history.blocks.len();
             if fresh {
+                // (opened at its newest, as the Python chat is)
+                self.list.reset(now);
+                // (past the last: the list walks back up from its end as it's laid out)
+                self.list.scroll_to(gpui::ListOffset {
+                    item_ix: now,
+                    offset_in_item: px(0.),
+                });
+            } else if self.history.rebuilds != rebuilds {
+                // (read again from the start: every block may differ)
                 self.list.reset(now);
             } else if grew {
-                // (the last block again too: a reply streaming in grows in place)
-                let keep = before.saturating_sub(1).min(now);
+                // (the blocks streaming in again too: a reply grows in place)
+                let keep = settled.min(before).min(now);
                 self.list.splice(keep..before, now - keep);
             }
         }
@@ -529,6 +545,8 @@ impl Shell {
             self.start(self.cwd.clone(), None, cx);
         }
         self.maybe_ready(cx);
+        // (the open chat's subagents and processes read as they come, the panel shown or not: the status bar's count)
+        side_panel::lists::with(self, cx, |_, _, _| ());
         cx.notify();
     }
 
@@ -603,7 +621,7 @@ impl Shell {
         let id = chat.id.clone();
         let task = self
             .runtime
-            .spawn(async move { client.attach_chat(&id).await });
+            .spawn(async move { client.attach_chat(&id, false).await });
         cx.spawn(async move |weak, cx| {
             if let Ok(Err(error)) = task.await {
                 let _ = weak.update(cx, |this, cx| {
@@ -634,7 +652,8 @@ impl Shell {
                 .current
                 .as_ref()
                 .is_some_and(|chat| chat.draft == Some(true));
-        if (shown || empty_ready) && !self.frame.groups.is_empty() {
+        let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
+        if (shown || empty_ready) && !self.frame.groups.is_empty() && scene_in {
             self.ready_file = None;
             cx.spawn(async move |_, cx| {
                 cx.background_executor()
@@ -648,6 +667,20 @@ impl Shell {
 
     fn host_for_new(&self) -> Option<String> {
         self.new_host.clone().or_else(|| self.frame.local.clone())
+    }
+
+    /// The chat scrolled to the tool call id (the Git page's "Made by this chat: show the command"); false if it isn't
+    /// among what's drawn.
+    fn jump_to_tool(&mut self, id: &str) -> bool {
+        let at = self
+            .history
+            .blocks
+            .iter()
+            .position(|b| matches!(b, client_core::history::ChatBlock::Tool(t) if t.id == id));
+        if let Some(at) = at {
+            self.list.scroll_to_reveal_item(at);
+        }
+        at.is_some()
     }
 
     fn current(&self) -> Option<&Session> {
@@ -712,7 +745,7 @@ impl Shell {
         let options = self.draft_options.clone();
         let task = self
             .runtime
-            .spawn(async move { client.start_chat(cwd.as_deref(), &options).await });
+            .spawn(async move { client.start_chat(cwd.as_deref(), &options, "", None).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
@@ -743,11 +776,23 @@ impl Shell {
     }
 
     /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
-    fn send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value();
+        // ("/btw <question>": asked on the side, even mid-turn, saving nothing)
+        if let Some(question) = client_core::side_panel::side_questions::btw(&text) {
+            if let Some(question) = question
+                && side_panel::lists::chat_item(self).is_some()
+            {
+                let composer = self.composer.clone();
+                composer.update(cx, |input, cx| input.set_value("", window, cx));
+                side_panel::side_questions::ask(self, &question, cx);
+                self.show_page(client_core::side_panel::Page::SideQuestions, cx);
+            }
+            return;
+        }
         if self.pending {
             return;
         }
-        let text = self.composer.read(cx).value();
         if text.trim().is_empty() {
             return;
         }
@@ -814,7 +859,7 @@ impl Shell {
                 };
                 let task = self
                     .runtime
-                    .spawn(async move { client.control_chat(&chat.id, setting).await });
+                    .spawn(async move { client.control_chat(&chat.id, &setting).await });
                 cx.spawn(async move |weak, cx| {
                     if let Ok(Err(error)) = task.await {
                         let _ = weak.update(cx, |this, cx| {
@@ -844,12 +889,48 @@ impl Shell {
             {
                 let _ = weak.update_in(cx, |this, window, cx| {
                     match load_theme(Some(path)) {
-                        Ok(package) => this.set_theme(package, window, cx),
+                        Ok(package) => {
+                            this.set_theme(package, window, cx);
+                            this.backdrop = None;
+                            this.scene_frame = None;
+                            this.start_scene(path.clone(), window, cx);
+                        }
                         Err(error) => this.failure = Some(error.to_string()),
                     }
                     cx.notify();
                 });
             }
+        })
+        .detach();
+    }
+
+    /// The scene of the package at path behind the window, its frames shown as they come (none: none drawn).
+    fn start_scene(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        use futures::StreamExt;
+        let (backdrop, mut frames) = scene::Backdrop::start(path);
+        self.backdrop = Some(backdrop);
+        cx.spawn_in(window, async move |weak, cx| {
+            while let Some(frame) = frames.next().await {
+                let gone = weak
+                    .update_in(cx, |this, window, cx| {
+                        if let Some(old) = this.scene_frame.replace(frame) {
+                            let _ = window.drop_image(old);
+                        }
+                        this.maybe_ready(cx);
+                        cx.notify();
+                    })
+                    .is_err();
+                if gone {
+                    return;
+                }
+            }
+            // (its thread ended: the package has no scene, or it couldn't be drawn; the backdrop stands in)
+            let _ = weak.update(cx, |this, cx| {
+                if this.scene_frame.is_none() {
+                    this.backdrop = None;
+                    this.maybe_ready(cx);
+                }
+            });
         })
         .detach();
     }

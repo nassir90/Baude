@@ -1100,6 +1100,98 @@ def _(app):
     return win
 
 
+# (the Git page's states the scenes above don't show; the Rust frontends' pairs are tests/side_panel_scenes/git.py's)
+GIT_GH = os.path.join(T.TMP, "git-gh.json")  # (a stand-in gh's state: acme/widgets' pull requests)
+
+
+def git_gh_prs():
+    """acme/widgets' pull requests, all from feature (the Git page's list of the chat's: every colour, more than eight
+    rows, so it scrolls)."""
+    states = [("OPEN", False, None), ("MERGED", False, None), ("CLOSED", False, None), ("OPEN", True, None),
+              ("OPEN", False, "CHANGES_REQUESTED")]
+    prs = []
+    for n in range(1, 11):
+        state, draft, review = states[n % len(states)]
+        prs.append({"number": n, "title": f"Feature part {n}: carts and their totals across every currency we take",
+                    "state": state, "isDraft": draft, "reviewDecision": review, "headRefName": "feature",
+                    "url": f"https://github.com/acme/widgets/pull/{n}", "isCrossRepository": False})
+    return prs[::-1]  # (the latest first, as gh lists them: the branch's own, gh pr list --head's first)
+
+
+def git_gh():
+    """The stand-in gh, as the Git page's GitHub scenes have it (the host's: tests/side_panel_scenes/git.py)."""
+    if not os.path.exists(GIT_GH):
+        with open(GIT_GH, "w") as f:
+            json.dump({"login": "ada", "issues": [], "line_comments": {}, "prs": git_gh_prs()}, f)
+    gh = os.path.join(T.TMP, "git-gh")
+    with open(gh, "w") as f:
+        f.write(f"#!/bin/sh\nexec {sys.executable} {os.path.join(T.HERE, 'fake_gh.py')} \"$@\"\n")
+    os.chmod(gh, 0o755)
+    return gh
+
+
+@scene("38k-git-merge", "Git: a merge in the branch's own history opened (its ▾), the commits it merged under it",
+       size=(1150 + SIDEBAR, H))
+def _(app):
+    win, r = git_window(app, "git-merge-scene")
+    page = win.panel.git_page
+    page.open_merge(next(c for c in page.commits if c["sha"] == r["merge"]))
+    T.wait_for(lambda: page.opened.get(r["merge"]), "the merged commits")
+    T.pump(0.4)
+    return win
+
+
+@scene("38l-git-branches", "Git: the branch list open: this chat's branches, a rule, then the rest; the ones shown "
+                           "ticked", size=(1150 + SIDEBAR, H))
+def _(app):
+    win, _r = git_window(app, "git-branches-scene")
+    win.panel.git_page.picker.popup()
+    T.pump(0.6)
+    return win
+
+
+@scene("38m-git-every", "Git: every branch, remote branch and tag in one log (the list toggle on)",
+       size=(1150 + SIDEBAR, H))
+def _(app):
+    win, _r = git_window(app, "git-every-scene")
+    page = win.panel.git_page
+    page.all_btn.set_active(True)
+    T.wait_for(lambda: page.state.get("every") and page.commits, "every branch")
+    T.pump(0.4)
+    return win
+
+
+@scene("38n-git-pulls", "Git with gh signed in: the chat's pull requests listed (eight rows, then it scrolls), each "
+                        "pill in the colour of where it stands, and the branch tip's pill in the log",
+       size=(1150 + SIDEBAR, H))
+def _(app):
+    import lookupgit
+    os.environ.update(BAUDE_GH=git_gh(), FAKE_GH_STATE=GIT_GH, FAKE_GH_SIGNED_IN="1")
+    lookupgit.PULLS.forget()
+    win = git_github(app, "git-pulls", True)
+    import gitview
+    latest = git_gh_prs()[0]  # (the branch's own, as the host's gh pr list --head says it)
+    gitview._gh_json = lambda *a, timeout=20: [{**latest, "state": "OPEN"}] if a[:2] == ("pr", "list") else None
+    page = win.panel.git_page
+    page.load(gh=True)
+    T.wait_for(lambda: page.pulls_scroll.get_visible(), "the pull requests", 20)
+    T.pump(0.6)
+    return win
+
+
+@scene("38o-git-not-repo", "Git in a folder that isn't a repository: the folder, and that it isn't one",
+       size=(1150 + SIDEBAR, H))
+def _(app):
+    folder = os.path.join(T.TMP, "git-not-repo")
+    os.makedirs(folder, exist_ok=True)
+    win = app.window(opts(cwd=folder))
+    win.panel.set_size_request(470, -1)
+    win.show_panel(True, "git")
+    T.wait_for(lambda: win.panel.git_page.info.get_text(), "the page", 20)
+    T.pump(0.4)
+    return win
+
+
 @scene("31-markdown-image", "Markdown images: a local file (file button) and a web image (globe button); "
                              "both open on click, right-click for more")
 def _(app):

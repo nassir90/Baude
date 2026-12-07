@@ -22,9 +22,11 @@ import glob
 import html
 import importlib.util
 import os
+import queue
 import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Optional
@@ -63,17 +65,36 @@ class Host:
     """The sandboxed host process, as a window reaches it: chats started, prompts sent, turns waited on."""
 
     def __init__(self):
-        self.ch, _info = wire.connect_local(wire.socket_path(), timeout=30)
         self.req = 10
         self.sessions = {}
         self.messages = []
+        self.connect()
+
+    def connect(self):
+        """Reached (again, if the link went). What the host sends is read as it comes, by a thread of its own, so the
+        host never finds this subscriber stopped reading while the apps draw (it drops one that has: a long pass
+        stalled on it)."""
+        self.ch, _info = wire.connect_local(wire.socket_path(), timeout=30)
+        self.ch.keep_alive()  # (a ping every PING_S: the host takes a silent link for gone, mid-wait on a long turn)
+        self.inbox = queue.Queue()
+        threading.Thread(target=self._read, args=(self.ch, self.inbox), daemon=True, name="host-read").start()
         self.ch.send({"op": "subscribe", "req": 1})
+
+    @staticmethod
+    def _read(ch, inbox):
+        while (msg := ch.read()) is not None:
+            inbox.put(msg)
+        inbox.put(None)
 
     def pump(self, until, timeout=60, what="a message"):
         end = time.time() + timeout
         while time.time() < end:
-            msg = self.ch.read()
-            if msg is None:
+            try:
+                msg = self.inbox.get(timeout=max(0.05, min(1.0, end - time.time())))
+            except queue.Empty:
+                continue
+            if msg is None:  # (dropped while it wasn't read: reached again, what's waited on asked again by the caller)
+                self.connect()
                 raise RuntimeError("the host closed the connection")
             if msg.get("op") == "sessions" and msg.get("sessions") is not None:
                 for s in msg["sessions"]:
@@ -201,7 +222,8 @@ def rust_args(binary_kind, scene, setup, scheme, theme_pkg):
 def gtk_shot(binary, scene, setup, scheme, theme_pkg, path):
     args = [binary, "--snapshot", path] + rust_args("gtk", scene, setup, scheme, theme_pkg)
     try:
-        out = subprocess.run(args, capture_output=True, timeout=120, env=dict(os.environ, GSK_RENDERER="ngl"))
+        out = subprocess.run(args, capture_output=True, timeout=120, env=dict(os.environ, GSK_RENDERER="gl"))
+    # (gl, not ngl: ngl draws a stale first frame where software GL is broken, as on naza-cache)
     except subprocess.TimeoutExpired:
         return "timed out"
     if not os.path.exists(path):
@@ -274,7 +296,9 @@ def main():
 
     log = open(os.path.join(T.TMP, "host.log"), "wb")
     host_proc = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(HERE), "baude_headless.py"), "serve"],
-                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                                 # (its chats kept as claude keeps them: what the Rust apps read when they open one)
+                                 env=dict(os.environ, FAKE_CLAUDE_TRANSCRIPTS="1"))
     try:
         assert wire.wait_for_socket(wire.socket_path(), 30), "the sandboxed host didn't start"
         os.makedirs(PROJ, exist_ok=True)
@@ -292,6 +316,7 @@ def main():
         rows, failed = [], 0
         for scene in scenes:
             try:
+                host.connect()  # (not read while the last scene was drawn: maybe dropped)
                 setup = scene.rust(host) or {}
             except Exception as e:  # noqa: BLE001 (said, and the next one drawn)
                 print(f"FAIL  setup {scene.name}: {e!r}")

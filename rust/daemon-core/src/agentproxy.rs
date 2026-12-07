@@ -75,12 +75,7 @@ fn can_run(model: &str) -> bool {
 fn exe(program: &str) -> Option<PathBuf> {
     match program {
         "apple" => models::apple_exe(),
-        _ => {
-            let p = std::env::var_os("BAUDE_PI_CLAUDE")
-                .filter(|s| !s.is_empty())
-                .map_or_else(|| models::repo().join("pi-claude/pi-claude"), PathBuf::from);
-            Some(p)
-        }
+        _ => Some(models::pi_exe()),
     }
 }
 

@@ -1233,7 +1233,17 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
         server.dirty = true;
     }
     let resumed = session.transcript(&server.dir).is_some();
-    session.process = Some(if adapter {
+    let local = match program(&session.meta["model"]) {
+        "pi" if crate::agentproxy::split(&session.meta["model"]).is_none() => Some(crate::models::pi_exe()),
+        "apple" => crate::models::apple_exe(),
+        _ => None,
+    };
+    session.process = Some(if let Some(exe) = local {
+        // (pi-claude's, apple-claude's: claude's stream-json, their transcripts the host's: hostkept.rs)
+        let told = crate::shared::told(server).filter(|_| session.meta["ephemeral"] != true);
+        let tools = crate::agenttools::agent_tools(server, session);
+        Agent::spawn_local(session, program(&session.meta["model"]), &exe, told, server.agents.clone(), tools)?
+    } else if adapter {
         // (Codex's App Server, agy's ACP: hostsetup.rs's adapters, said as claude's stream-json)
         crate::hostsetup::spawn_adapter(server, session).map_err(invalid)?
     } else {

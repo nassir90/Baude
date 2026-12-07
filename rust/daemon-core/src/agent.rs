@@ -220,6 +220,53 @@ impl Agent {
         Ok(agent)
     }
 
+    /// A chat on a local model, run by pi-claude (pi's: MLX's, Ollama's, an endpoint's) or apple-claude (Apple's
+    /// on-device model), each speaking claude's stream-json (Python's ClaudeProc with models.launch's exe): Manual
+    /// only; its conversation named from the first by --resume; effort, what the host tells a chat and the host's tool
+    /// servers for pi's only.
+    pub fn spawn_local(
+        session: &Session,
+        program: &str,
+        exe: &std::path::Path,
+        told: Option<String>,
+        events: mpsc::UnboundedSender<Event>,
+        tools: Option<crate::agenttools::Tools>,
+    ) -> io::Result<Self> {
+        let pi = program == "pi";
+        let mut command = Command::new(exe);
+        command.args([
+            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--include-partial-messages", "--permission-prompt-tool", "stdio", "--forward-subagent-text",
+            "--permission-mode", "manual",
+        ]);
+        if let Some(model) = text(&session.meta["model"]) {
+            command.args(["--model", model]);
+        }
+        command.args(["--resume", text(&session.meta["cli_id"]).unwrap_or_else(|| session.session_id())]);
+        if pi && let Some(effort) = text(&session.meta["effort"]) {
+            command.args(["--effort", effort]);
+        }
+        if pi && let Some(told) = told {
+            command.args(["--append-system-prompt", &told]);
+        }
+        if pi && let Some(tools) = &tools {
+            command.args(["--mcp-config", &baude_wire::py::dumps(&tools.config)]);
+        }
+        for (key, _) in env::vars_os() {
+            if key.to_string_lossy().starts_with("CLAUDE_CODE_")
+                || ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT"].iter().any(|name| key == *name)
+            {
+                command.env_remove(key);
+            }
+        }
+        command.current_dir(session.meta["cwd"].as_str().unwrap_or(".")).envs(&session.environment);
+        let agent = Self::run(command, Box::new(Claude), session.session_id().to_owned(), events)?;
+        agent.send(json!({"type":"control_request","request_id":"baude_1","request":{
+            "subtype":"initialize","hooks":null,"perTaskStopAffordance":true
+        }}));
+        Ok(agent)
+    }
+
     /// command started (its stdio piped, a process group of its own) and spoken to through wire: what it says sent
     /// on events as Claude Code's stream-json, what it's sent given to wire; told to stop, asked (stdin closed), then
     /// told (SIGTERM), then killed.

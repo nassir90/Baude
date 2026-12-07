@@ -68,10 +68,7 @@ pub(crate) fn join(user: &str, cancelled: impl Fn() -> bool) -> Result<(), Strin
         match keeper().filter(|p| pid_alive(*p)) {
             Some(p) => p,
             None => {
-                let exe = std::env::var_os("BAUDE_PI_CLAUDE").filter(|s| !s.is_empty()).map_or_else(
-                    || models::repo().join("pi-claude/pi-claude"),
-                    PathBuf::from,
-                );
+                let exe = models::pi_exe();
                 let child = Command::new(exe)
                     .arg("--serve")
                     .stdin(Stdio::null())

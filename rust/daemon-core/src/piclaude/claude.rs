@@ -377,27 +377,56 @@ mod tests {
 
     #[test]
     fn reads_what_baude_sends() {
-        let m: Incoming = serde_json::from_value(json!({"type": "control_request", "request_id": "r1",
+        let m: Incoming =
+            serde_json::from_value(json!({"type": "control_request", "request_id": "r1",
             "request": {"subtype": "apply_flag_settings", "settings": {"effortLevel": null}}}))
-        .unwrap();
-        assert!(matches!(m, Incoming::ControlRequest { request: ControlRequest::ApplyFlagSettings {
-            settings: FlagSettings { effort_level: Some(None) } }, .. }));
-        let m: Incoming = serde_json::from_value(json!({"type": "control_request", "request_id": "r2",
+            .unwrap();
+        assert!(matches!(
+            m,
+            Incoming::ControlRequest {
+                request: ControlRequest::ApplyFlagSettings {
+                    settings: FlagSettings {
+                        effort_level: Some(None)
+                    }
+                },
+                ..
+            }
+        ));
+        let m: Incoming =
+            serde_json::from_value(json!({"type": "control_request", "request_id": "r2",
             "request": {"subtype": "apply_flag_settings", "settings": {}}}))
-        .unwrap();
-        assert!(matches!(m, Incoming::ControlRequest { request: ControlRequest::ApplyFlagSettings {
-            settings: FlagSettings { effort_level: None } }, .. }));
-        let m: Incoming = serde_json::from_value(json!({"type": "control_request", "request_id": "r3",
+            .unwrap();
+        assert!(matches!(
+            m,
+            Incoming::ControlRequest {
+                request: ControlRequest::ApplyFlagSettings {
+                    settings: FlagSettings { effort_level: None }
+                },
+                ..
+            }
+        ));
+        let m: Incoming =
+            serde_json::from_value(json!({"type": "control_request", "request_id": "r3",
             "request": {"subtype": "mcp_status"}}))
-        .unwrap();
-        assert!(matches!(m, Incoming::ControlRequest { request: ControlRequest::Other, .. }));
+            .unwrap();
+        assert!(matches!(
+            m,
+            Incoming::ControlRequest {
+                request: ControlRequest::Other,
+                ..
+            }
+        ));
         let m: Incoming = serde_json::from_value(json!({"type": "user", "uuid": "u1", "message": {"role": "user",
             "content": [{"type": "text", "text": "hi"}, {"type": "image", "source": {"type": "base64",
             "media_type": "image/png", "data": "AAA"}}, {"type": "document"}]}}))
         .unwrap();
-        let Incoming::User { message, uuid } = m else { panic!() };
+        let Incoming::User { message, uuid } = m else {
+            panic!()
+        };
         assert_eq!(uuid.as_deref(), Some("u1"));
-        let UserContent::Blocks(b) = message.content else { panic!() };
+        let UserContent::Blocks(b) = message.content else {
+            panic!()
+        };
         assert_eq!(b.len(), 3);
         let m: Incoming = serde_json::from_value(json!({"type": "keep_alive"})).unwrap();
         assert!(matches!(m, Incoming::Other));
@@ -407,7 +436,9 @@ mod tests {
     fn says_what_baude_reads() {
         let o = Out::System(SystemOut {
             session_id: "s".into(),
-            kind: System::BaudeContext { usage: ContextUsage::of(8192, 32768) },
+            kind: System::BaudeContext {
+                usage: ContextUsage::of(8192, 32768),
+            },
         });
         assert_eq!(
             serde_json::to_value(&o).unwrap(),
@@ -415,14 +446,23 @@ mod tests {
                    "usage": {"categories": [], "totalTokens": 8192, "maxTokens": 32768, "percentage": 25.0}})
         );
         let o = Out::ControlResponse(ControlResponseOut {
-            response: ControlResponseBody { subtype: "success", request_id: "r".into(), response: Answer::Empty {} },
+            response: ControlResponseBody {
+                subtype: "success",
+                request_id: "r".into(),
+                response: Answer::Empty {},
+            },
         });
         assert_eq!(
             serde_json::to_value(&o).unwrap(),
             json!({"type": "control_response", "response": {"subtype": "success", "request_id": "r", "response": {}}})
         );
         let o = Out::StreamEvent(StreamEventOut {
-            event: StreamEvent::ContentBlockDelta { index: 1, delta: Delta::ThinkingDelta { thinking: "h".into() } },
+            event: StreamEvent::ContentBlockDelta {
+                index: 1,
+                delta: Delta::ThinkingDelta {
+                    thinking: "h".into(),
+                },
+            },
             parent_tool_use_id: None,
             session_id: "s".into(),
         });
@@ -438,13 +478,23 @@ mod tests {
                 id: "msg_1".into(),
                 model: "m".into(),
                 role: "assistant",
-                content: vec![Block::ToolUse { id: Some("t".into()), name: "Bash".into(), input: json!({"command": "ls"}) }],
+                content: vec![Block::ToolUse {
+                    id: Some("t".into()),
+                    name: "Bash".into(),
+                    input: json!({"command": "ls"}),
+                }],
                 stop_reason: Some(Some("tool_use")),
-                usage: Some(Usage { input_tokens: 3, ..Default::default() }),
+                usage: Some(Usage {
+                    input_tokens: 3,
+                    ..Default::default()
+                }),
             },
         });
         let v = serde_json::to_value(&o).unwrap();
-        assert_eq!(v["message"]["content"][0], json!({"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "ls"}}));
+        assert_eq!(
+            v["message"]["content"][0],
+            json!({"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "ls"}})
+        );
         assert_eq!(v["message"]["stop_reason"], "tool_use");
         assert_eq!(v["message"]["usage"]["cache_creation_input_tokens"], 0);
     }

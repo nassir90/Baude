@@ -386,7 +386,12 @@ fn ollama_window(shown: &Value, loaded: &Value) -> i64 {
         .map_or(window, |t| window.min(t))
 }
 
-pub(crate) fn ollama_entry(name: &str, shown: &Value, loaded: &Value, size: &Value) -> Option<Value> {
+pub(crate) fn ollama_entry(
+    name: &str,
+    shown: &Value,
+    loaded: &Value,
+    size: &Value,
+) -> Option<Value> {
     let caps: Vec<&str> = shown["capabilities"]
         .as_array()
         .filter(|c| !c.is_empty())
@@ -971,7 +976,10 @@ pub(crate) fn where_is(pid: &str) -> (Option<String>, String) {
     if let Some(eid) = pid.strip_prefix("openai/") {
         if let Some(ep) = mesh_endpoints().into_iter().find(|e| e.id == eid) {
             let host = ep.host_name.unwrap_or_default();
-            let name = ep.provider_name.filter(|p| !p.is_empty()).unwrap_or_else(|| host.clone());
+            let name = ep
+                .provider_name
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| host.clone());
             return (Some(host), name);
         }
         if let Some(c) = re(r"^mesh-([a-z0-9]+)-(.+)$").captures(eid) {
@@ -1103,9 +1111,15 @@ pub(crate) fn resolve(value: &str, timeout: Duration) -> Option<Resolved> {
         }
         out.url = ep.url.clone();
         out.base_url = ep.url.clone();
-        out.api_key = ep.key.filter(|k| !k.is_empty()).unwrap_or_else(|| "none".into());
+        out.api_key = ep
+            .key
+            .filter(|k| !k.is_empty())
+            .unwrap_or_else(|| "none".into());
     } else {
-        out.error = Some(say("model_providers.no_endpoint", &[("endpoint", json!(eid))]));
+        out.error = Some(say(
+            "model_providers.no_endpoint",
+            &[("endpoint", json!(eid))],
+        ));
     }
     Some(out)
 }

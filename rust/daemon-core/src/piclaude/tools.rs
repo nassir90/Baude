@@ -29,7 +29,10 @@ fn some(pairs: &[(&str, Option<&Value>)]) -> Value {
     Value::Object(
         pairs
             .iter()
-            .filter_map(|(k, v)| v.filter(|v| !v.is_null()).map(|v| ((*k).to_owned(), v.clone())))
+            .filter_map(|(k, v)| {
+                v.filter(|v| !v.is_null())
+                    .map(|v| ((*k).to_owned(), v.clone()))
+            })
             .collect(),
     )
 }
@@ -67,7 +70,10 @@ pub(crate) fn to_claude(name: &str, args: &Value) -> (String, Value) {
             some(&[("file_path", a("path")), ("content", a("content"))]),
         ),
         "edit" => {
-            let edits = a("edits").and_then(Value::as_array).cloned().unwrap_or_default();
+            let edits = a("edits")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             if let [one] = edits.as_slice() {
                 (
                     "Edit".into(),
@@ -92,7 +98,11 @@ pub(crate) fn to_claude(name: &str, args: &Value) -> (String, Value) {
         }
         _ => (
             name.to_owned(),
-            if args.is_null() { Value::Object(Map::new()) } else { args.clone() },
+            if args.is_null() {
+                Value::Object(Map::new())
+            } else {
+                args.clone()
+            },
         ),
     }
 }
@@ -111,10 +121,13 @@ pub(crate) fn from_claude(name: &str, input: Option<&Value>, was: &Value) -> Val
     let empty = Value::Object(Map::new());
     let i = input.filter(|v| v.is_object()).unwrap_or(&empty);
     let f = |k: &str| i.get(k);
-    let path = || f("file_path").or_else(|| was.get("path")).cloned().unwrap_or(Value::Null);
-    let pair = |e: &Value| {
-        serde_json::json!({"oldText": e.get("old_string"), "newText": e.get("new_string")})
+    let path = || {
+        f("file_path")
+            .or_else(|| was.get("path"))
+            .cloned()
+            .unwrap_or(Value::Null)
     };
+    let pair = |e: &Value| serde_json::json!({"oldText": e.get("old_string"), "newText": e.get("new_string")});
     match name {
         "Bash" => merged(was, some(&[("command", f("command"))])),
         "Read" | "Write" => merged(
@@ -126,10 +139,7 @@ pub(crate) fn from_claude(name: &str, input: Option<&Value>, was: &Value) -> Val
                 ("content", f("content")),
             ]),
         ),
-        "Edit" => merged(
-            was,
-            serde_json::json!({"path": path(), "edits": [pair(i)]}),
-        ),
+        "Edit" => merged(was, serde_json::json!({"path": path(), "edits": [pair(i)]})),
         "MultiEdit" => {
             let edits: Vec<Value> = f("edits")
                 .and_then(Value::as_array)
@@ -159,8 +169,14 @@ mod tests {
             ("Read".into(), json!({"file_path": "/a", "limit": 3}))
         );
         assert_eq!(
-            to_claude("edit", &json!({"path": "/a", "edits": [{"oldText": "x", "newText": "y"}]})),
-            ("Edit".into(), json!({"file_path": "/a", "old_string": "x", "new_string": "y"}))
+            to_claude(
+                "edit",
+                &json!({"path": "/a", "edits": [{"oldText": "x", "newText": "y"}]})
+            ),
+            (
+                "Edit".into(),
+                json!({"file_path": "/a", "old_string": "x", "new_string": "y"})
+            )
         );
         assert_eq!(
             to_claude(
@@ -187,11 +203,19 @@ mod tests {
     fn answers_go_back_as_pis() {
         let was = json!({"path": "/a", "edits": [{"oldText": "x", "newText": "y"}]});
         assert_eq!(
-            from_claude("Edit", Some(&json!({"old_string": "x", "new_string": "z"})), &was),
+            from_claude(
+                "Edit",
+                Some(&json!({"old_string": "x", "new_string": "z"})),
+                &was
+            ),
             json!({"path": "/a", "edits": [{"oldText": "x", "newText": "z"}]})
         );
         assert_eq!(
-            from_claude("Bash", Some(&json!({"command": "pwd"})), &json!({"command": "ls", "timeout": 5})),
+            from_claude(
+                "Bash",
+                Some(&json!({"command": "pwd"})),
+                &json!({"command": "ls", "timeout": 5})
+            ),
             json!({"command": "pwd", "timeout": 5})
         );
         assert_eq!(
@@ -199,7 +223,11 @@ mod tests {
             json!({"path": "/a"})
         );
         assert_eq!(
-            from_claude("Write", Some(&json!({"file_path": "/b", "content": "hi"})), &json!({"path": "/a", "content": "x"})),
+            from_claude(
+                "Write",
+                Some(&json!({"file_path": "/b", "content": "hi"})),
+                &json!({"path": "/a", "content": "x"})
+            ),
             json!({"path": "/b", "content": "hi"})
         );
         // a round trip: what pi asked, shown as Claude's, allowed as it was

@@ -20,9 +20,9 @@ use super::{
     Args, ExtensionFiles,
     claude::{
         Answer, Applied, AssistantMessage, AssistantOut, Block, CanUseTool, ContextUsage,
-        ControlRequest, ControlRequestOut, ControlResponseBody, ControlResponseOut, Delta, Incoming,
-        MessageHead, ModelInfo, Out, PermissionAnswer, StreamEvent, StreamEventOut, System,
-        SystemOut, ToolResultMessage, TurnResult, Usage, UserBlock, UserContent, UserOut,
+        ControlRequest, ControlRequestOut, ControlResponseBody, ControlResponseOut, Delta,
+        Incoming, MessageHead, ModelInfo, Out, PermissionAnswer, StreamEvent, StreamEventOut,
+        System, SystemOut, ToolResultMessage, TurnResult, Usage, UserBlock, UserContent, UserOut,
     },
     count::{IMAGE_CHARS, Tally, parts_chars},
     model::{self, CONTEXT, Kind, Model, SMALL_WINDOW},
@@ -46,7 +46,10 @@ fn say(text: &str) {
 }
 
 fn new_id(prefix: &str) -> String {
-    format!("{prefix}{}", &uuid::Uuid::new_v4().simple().to_string()[..24])
+    format!(
+        "{prefix}{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..24]
+    )
 }
 
 enum Event {
@@ -77,8 +80,17 @@ enum Pending {
 }
 
 enum Queued {
-    Prompt { text: String, images: Vec<Image>, uuid: Option<String> },
-    Rewind { rid: String, uuid: Option<String>, index: Option<i64>, count: Option<i64> },
+    Prompt {
+        text: String,
+        images: Vec<Image>,
+        uuid: Option<String>,
+    },
+    Rewind {
+        rid: String,
+        uuid: Option<String>,
+        index: Option<i64>,
+        count: Option<i64>,
+    },
 }
 
 struct Turn {
@@ -125,7 +137,14 @@ fn result_text(parts: &[pi::Part]) -> String {
             if p.kind == "text" {
                 p.text.clone().unwrap_or_default()
             } else {
-                format!("[{}]", if p.kind.is_empty() { "content" } else { &p.kind })
+                format!(
+                    "[{}]",
+                    if p.kind.is_empty() {
+                        "content"
+                    } else {
+                        &p.kind
+                    }
+                )
             }
         })
         .collect::<Vec<_>>()
@@ -202,7 +221,9 @@ pub(crate) async fn run(args: Args) -> std::io::Result<()> {
     }
     {
         let events = events.clone();
-        if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        if let Ok(mut term) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
             tokio::spawn(async move {
                 term.recv().await;
                 let _ = events.send(Event::Stop);
@@ -212,11 +233,19 @@ pub(crate) async fn run(args: Args) -> std::io::Result<()> {
     let window = model.window();
     let thinking = model::level(&model, args.effort.as_deref());
     let mut chat = Chat {
-        session_id: args.resume.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        session_id: args
+            .resume
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         cwd: std::env::var("BAUDE_TOOLS_CWD")
             .ok()
             .filter(|c| !c.is_empty())
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default().display().to_string()),
+            .unwrap_or_else(|| {
+                std::env::current_dir()
+                    .unwrap_or_default()
+                    .display()
+                    .to_string()
+            }),
         mode: permission_mode(args.permission_mode.as_deref()),
         relay: std::env::var("BAUDE_PI_RELAY").is_ok_and(|v| v == "1"),
         thinking,
@@ -263,12 +292,19 @@ impl Chat {
 
     fn reply(&self, request_id: String, response: Answer) {
         self.emit(Out::ControlResponse(ControlResponseOut {
-            response: ControlResponseBody { subtype: "success", request_id, response },
+            response: ControlResponseBody {
+                subtype: "success",
+                request_id,
+                response,
+            },
         }));
     }
 
     fn system(&self, kind: System) {
-        self.emit(Out::System(SystemOut { session_id: self.session_id.clone(), kind }));
+        self.emit(Out::System(SystemOut {
+            session_id: self.session_id.clone(),
+            kind,
+        }));
     }
 
     fn stream(&self, event: StreamEvent) {
@@ -287,9 +323,14 @@ impl Chat {
 
     fn handle(&mut self, msg: Incoming) {
         match msg {
-            Incoming::ControlRequest { request_id: rid, request } => self.control(rid, request),
+            Incoming::ControlRequest {
+                request_id: rid,
+                request,
+            } => self.control(rid, request),
             Incoming::ControlResponse { response } => {
-                let answer = (response.subtype == "success").then_some(response.response).flatten();
+                let answer = (response.subtype == "success")
+                    .then_some(response.response)
+                    .flatten();
                 self.on_permission(
                     &response.request_id,
                     answer.unwrap_or(PermissionAnswer {
@@ -308,11 +349,12 @@ impl Chat {
                         for b in blocks {
                             match b {
                                 UserBlock::Text { text } => texts.push(text),
-                                UserBlock::Image { source } if source.kind == "base64" => images.push(Image {
-                                    kind: "image",
-                                    data: source.data,
-                                    mime_type: source.media_type,
-                                }),
+                                UserBlock::Image { source } if source.kind == "base64" => images
+                                    .push(Image {
+                                        kind: "image",
+                                        data: source.data,
+                                        mime_type: source.media_type,
+                                    }),
                                 _ => {}
                             }
                         }
@@ -353,7 +395,10 @@ impl Chat {
                 self.system(System::Init {
                     cwd: self.cwd.clone(),
                     model: self.model.display_name.clone(),
-                    tools: asked.split(',').filter_map(|t| tools::claude_tool(t.trim())).collect(),
+                    tools: asked
+                        .split(',')
+                        .filter_map(|t| tools::claude_tool(t.trim()))
+                        .collect(),
                     permission_mode: self.mode.clone(),
                 });
             }
@@ -384,7 +429,12 @@ impl Chat {
                 if let Some(effort) = settings.effort_level {
                     self.thinking = model::level(&self.model, effort.as_deref());
                     if self.ready() {
-                        self.send(Command::SetThinkingLevel { level: self.thinking }, None);
+                        self.send(
+                            Command::SetThinkingLevel {
+                                level: self.thinking,
+                            },
+                            None,
+                        );
                     }
                 }
                 self.reply(rid, Answer::Empty {});
@@ -394,12 +444,22 @@ impl Chat {
                     self.mode = m;
                 }
                 self.reply(rid, Answer::Empty {});
-                self.system(System::Status { status: None, permission_mode: self.mode.clone() });
+                self.system(System::Status {
+                    status: None,
+                    permission_mode: self.mode.clone(),
+                });
             }
-            ControlRequest::RewindConversation { target_message_uuid, baude_prompt_index, baude_prompt_count }
-                if self.args.keep_session =>
-            {
-                self.rewind(rid, target_message_uuid, baude_prompt_index, baude_prompt_count);
+            ControlRequest::RewindConversation {
+                target_message_uuid,
+                baude_prompt_index,
+                baude_prompt_count,
+            } if self.args.keep_session => {
+                self.rewind(
+                    rid,
+                    target_message_uuid,
+                    baude_prompt_index,
+                    baude_prompt_count,
+                );
             }
             ControlRequest::Interrupt => {
                 self.deny_all("Interrupted by the user");
@@ -414,7 +474,10 @@ impl Chat {
 
     fn reply_usage(&self, rid: String, u: Option<PiContextUsage>) {
         let used = self.tally.used(u);
-        let size = u.and_then(|u| u.context_window).filter(|w| *w != 0).unwrap_or(self.window);
+        let size = u
+            .and_then(|u| u.context_window)
+            .filter(|w| *w != 0)
+            .unwrap_or(self.window);
         self.reply(rid, Answer::Usage(ContextUsage::of(used, size)));
     }
 
@@ -454,7 +517,12 @@ impl Chat {
         for q in std::mem::take(&mut self.queue) {
             match q {
                 Queued::Prompt { text, images, uuid } => self.prompt(text, images, uuid, false),
-                Queued::Rewind { rid, uuid, index, count } => self.rewind(rid, uuid, index, count),
+                Queued::Rewind {
+                    rid,
+                    uuid,
+                    index,
+                    count,
+                } => self.rewind(rid, uuid, index, count),
             }
         }
         for rid in std::mem::take(&mut self.after_ready) {
@@ -471,14 +539,20 @@ impl Chat {
             ));
         }
         let os = |e: std::io::Error| e.to_string();
-        let agent_dir = std::env::temp_dir().join(format!("baude-pi-{}", uuid::Uuid::new_v4().simple()));
+        let agent_dir =
+            std::env::temp_dir().join(format!("baude-pi-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&agent_dir).map_err(os)?;
         let ext = ExtensionFiles::write(&agent_dir).map_err(os)?;
         let (provider, config) = model::provider_config(&self.model, self.window, &self.route);
         let write = |name: &str, v: &dyn erased::Json| -> Result<(), String> {
             std::fs::write(agent_dir.join(name), v.json()).map_err(os)
         };
-        write("models.json", &ModelsFile { providers: [(provider.clone(), config)].into() })?;
+        write(
+            "models.json",
+            &ModelsFile {
+                providers: [(provider.clone(), config)].into(),
+            },
+        )?;
         if self.window < CONTEXT {
             // (a small window: pi summarises once three quarters of it's used, keeping a quarter as it is, so
             // what's left after is well under where it summarises again)
@@ -486,7 +560,8 @@ impl Chat {
                 "settings.json",
                 &SettingsFile {
                     compaction: Compaction {
-                        reserve_tokens: model::out_room(self.model.thinking, self.window).max(self.window / 4),
+                        reserve_tokens: model::out_room(self.model.thinking, self.window)
+                            .max(self.window / 4),
                         keep_recent_tokens: self.window / 4,
                     },
                 },
@@ -495,9 +570,12 @@ impl Chat {
         let node = which::which("node")
             .ok()
             .or_else(|| {
-                [crate::state::home().join(".local/node/bin/node"), PathBuf::from("/opt/homebrew/bin/node")]
-                    .into_iter()
-                    .find(|p| models::executable(p))
+                [
+                    crate::state::home().join(".local/node/bin/node"),
+                    PathBuf::from("/opt/homebrew/bin/node"),
+                ]
+                .into_iter()
+                .find(|p| models::executable(p))
             })
             .ok_or("node isn't installed")?;
         // (run on another host as an agent: a folder of the run's own, a copy of the chat's host's to read from;
@@ -506,7 +584,8 @@ impl Chat {
             .filter(|s| !s.is_empty())
             .map_or_else(|| home.join("sessions"), PathBuf::from);
         std::fs::create_dir_all(&sessions).map_err(os)?;
-        let pi_path = std::fs::canonicalize(models::pi_path()).unwrap_or_else(|_| models::pi_path());
+        let pi_path =
+            std::fs::canonicalize(models::pi_path()).unwrap_or_else(|_| models::pi_path());
         let mut args: Vec<String> = vec![
             pi_path.display().to_string(),
             "--mode".into(),
@@ -522,15 +601,35 @@ impl Chat {
         } else {
             args.push("--no-session".into());
         }
-        args.extend(["--thinking".into(), self.thinking.into(), "--no-extensions".into()]);
-        args.extend(["-e".into(), ext.ask.display().to_string(), "-e".into(), ext.revert.display().to_string()]);
+        args.extend([
+            "--thinking".into(),
+            self.thinking.into(),
+            "--no-extensions".into(),
+        ]);
+        args.extend([
+            "-e".into(),
+            ext.ask.display().to_string(),
+            "-e".into(),
+            ext.revert.display().to_string(),
+        ]);
         args.extend(
-            ["--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "--offline"].map(String::from),
+            [
+                "--no-skills",
+                "--no-prompt-templates",
+                "--no-themes",
+                "--no-approve",
+                "--offline",
+            ]
+            .map(String::from),
         );
         if self.relay && self.args.keep_session {
             args.extend(["-e".into(), ext.session.display().to_string()]);
         }
-        let servers = if self.model.tools { self.mcp_servers() } else { Default::default() };
+        let servers = if self.model.tools {
+            self.mcp_servers()
+        } else {
+            Default::default()
+        };
         if servers.is_empty() {
             args.push("--no-mcp".into());
         } else {
@@ -539,16 +638,30 @@ impl Chat {
                 servers: servers
                     .iter()
                     .map(|(n, s)| {
-                        (n.clone(), PiMcpServer { server: s.clone(), exposure: "direct", timeout: MCP_TIMEOUT })
+                        (
+                            n.clone(),
+                            PiMcpServer {
+                                server: s.clone(),
+                                exposure: "direct",
+                                timeout: MCP_TIMEOUT,
+                            },
+                        )
                     })
                     .collect(),
             };
             write("mcp.json", &file)?;
             args.extend(["-e".into(), "builtin:mcp".into()]);
         }
-        let tools = if self.model.tools { self.pi_tools(&servers) } else { Some(Vec::new()) };
+        let tools = if self.model.tools {
+            self.pi_tools(&servers)
+        } else {
+            Some(Vec::new())
+        };
         if !self.model.tools {
-            say(&format!("{} can't call tools: it only talks here", self.model.display_name));
+            say(&format!(
+                "{} can't call tools: it only talks here",
+                self.model.display_name
+            ));
         }
         match tools {
             Some(t) if t.is_empty() => args.push("--no-tools".into()),
@@ -629,7 +742,11 @@ impl Chat {
             }
             let _ = events.send(Event::PiClosed);
         });
-        self.pi = Some(Pi { stdin: Some(tx), child, agent_dir });
+        self.pi = Some(Pi {
+            stdin: Some(tx),
+            child,
+            agent_dir,
+        });
         if self.model.kind == Kind::Mlx && !self.route.is_empty() {
             self.watch_flight();
         }
@@ -648,21 +765,34 @@ impl Chat {
         let cfg = if raw.trim_start().starts_with('{') {
             serde_json::from_str::<McpConfig>(raw).ok()
         } else {
-            std::fs::read(raw).ok().and_then(|b| serde_json::from_slice::<McpConfig>(&b).ok())
+            std::fs::read(raw)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<McpConfig>(&b).ok())
         };
         let Some(cfg) = cfg else {
             say("pi-claude: --mcp-config isn't JSON, nor a file of it");
             return Default::default();
         };
-        cfg.servers.into_iter().filter(|(_, s)| s.command.as_deref().is_some_and(|c| !c.is_empty())).collect()
+        cfg.servers
+            .into_iter()
+            .filter(|(_, s)| s.command.as_deref().is_some_and(|c| !c.is_empty()))
+            .collect()
     }
 
     /// --tools as pi's (None: pi's own), with each MCP server's (mcp__<server>__*).
-    fn pi_tools(&self, servers: &std::collections::BTreeMap<String, McpServer>) -> Option<Vec<String>> {
+    fn pi_tools(
+        &self,
+        servers: &std::collections::BTreeMap<String, McpServer>,
+    ) -> Option<Vec<String>> {
         let asked = self.args.tools.as_deref()?;
         let mut names: Vec<String> = Vec::new();
         let more = servers.keys().map(|s| format!("mcp__{s}__*"));
-        for n in asked.split(',').filter_map(|t| tools::pi_tool(t.trim())).map(String::from).chain(more) {
+        for n in asked
+            .split(',')
+            .filter_map(|t| tools::pi_tool(t.trim()))
+            .map(String::from)
+            .chain(more)
+        {
             if !names.contains(&n) {
                 names.push(n);
             }
@@ -693,7 +823,10 @@ impl Chat {
                     continue;
                 }
                 let url = url.clone();
-                let f = tokio::task::spawn_blocking(move || in_flight(&url)).await.ok().flatten();
+                let f = tokio::task::spawn_blocking(move || in_flight(&url))
+                    .await
+                    .ok()
+                    .flatten();
                 if let Some(f) = f
                     && events.send(Event::Flight(f)).is_err()
                 {
@@ -708,7 +841,9 @@ impl Chat {
             return;
         }
         if let Some(n) = f.prompt_tokens.and_then(|n| self.tally.flight(n, f.sure)) {
-            self.system(System::BaudeContext { usage: ContextUsage::of(n, CONTEXT) });
+            self.system(System::BaudeContext {
+                usage: ContextUsage::of(n, CONTEXT),
+            });
         }
     }
 
@@ -726,7 +861,11 @@ impl Chat {
         if let Some(p) = pending {
             self.pending.insert(id.clone(), p);
         }
-        let mut line = serde_json::to_vec(&Sent { command: &command, id: Some(id) }).unwrap_or_default();
+        let mut line = serde_json::to_vec(&Sent {
+            command: &command,
+            id: Some(id),
+        })
+        .unwrap_or_default();
         line.push(b'\n');
         self.write(line);
     }
@@ -735,10 +874,16 @@ impl Chat {
     fn answer(&self, dialog: String, verdict: Option<Verdict>) {
         let command = Command::ExtensionUiResponse {
             id: dialog,
-            value: verdict.as_ref().map(|v| serde_json::to_string(v).unwrap_or_default()),
+            value: verdict
+                .as_ref()
+                .map(|v| serde_json::to_string(v).unwrap_or_default()),
             cancelled: verdict.is_none().then_some(true),
         };
-        let mut line = serde_json::to_vec(&Sent { command: &command, id: None }).unwrap_or_default();
+        let mut line = serde_json::to_vec(&Sent {
+            command: &command,
+            id: None,
+        })
+        .unwrap_or_default();
         line.push(b'\n');
         self.write(line);
     }
@@ -777,7 +922,8 @@ impl Chat {
             self.end_turn();
             return;
         }
-        self.tally.sent_message(text.chars().count() as i64 + IMAGE_CHARS * images.len() as i64);
+        self.tally
+            .sent_message(text.chars().count() as i64 + IMAGE_CHARS * images.len() as i64);
         let command = Command::Prompt {
             message: text.clone(),
             images,
@@ -788,7 +934,11 @@ impl Chat {
             Some(uuid) => {
                 // (kept on the message as pi saves it, matched by its text: what a revert names, revert.ts; the
                 // message sent once pi's taken it)
-                let said = serde_json::to_string(&UuidOf { uuid: &uuid, text: &text }).unwrap_or_default();
+                let said = serde_json::to_string(&UuidOf {
+                    uuid: &uuid,
+                    text: &text,
+                })
+                .unwrap_or_default();
                 let mark = Command::Prompt {
                     message: format!("/baude-uuid {said}"),
                     images: Vec::new(),
@@ -803,24 +953,53 @@ impl Chat {
     /// rewind_conversation, as claude's: pi's session moved back to before the message of yours with this uuid (or
     /// the index-th of yours, for one saved before revert.ts), a turn at it stopped and what was to follow dropped.
     /// Answered once revert.ts says it's done.
-    fn rewind(&mut self, rid: String, uuid: Option<String>, index: Option<i64>, count: Option<i64>) {
+    fn rewind(
+        &mut self,
+        rid: String,
+        uuid: Option<String>,
+        index: Option<i64>,
+        count: Option<i64>,
+    ) {
         if self.phase != Phase::Ready {
             // (not started yet: pi's taken the session up first)
-            self.queue.push(Queued::Rewind { rid, uuid, index, count });
+            self.queue.push(Queued::Rewind {
+                rid,
+                uuid,
+                index,
+                count,
+            });
             self.start();
             return;
         }
         if self.failed.is_some() || self.pi.is_none() {
-            let error = self.failed.clone().unwrap_or_else(|| "pi isn't running".into());
-            return self.reply(rid, Answer::Rewound { rewound: false, error: Some(error) });
+            let error = self
+                .failed
+                .clone()
+                .unwrap_or_else(|| "pi isn't running".into());
+            return self.reply(
+                rid,
+                Answer::Rewound {
+                    rewound: false,
+                    error: Some(error),
+                },
+            );
         }
         self.deny_all("The user reverted this");
         self.tally.forget();
-        let to = serde_json::to_string(&RewindTo { uuid: uuid.as_deref(), index, count }).unwrap_or_default();
+        let to = serde_json::to_string(&RewindTo {
+            uuid: uuid.as_deref(),
+            index,
+            count,
+        })
+        .unwrap_or_default();
         self.rewinds.insert(uuid, rid);
         self.send(Command::ClearQueue, None);
         self.send(
-            Command::Prompt { message: format!("/baude-rewind {to}"), images: Vec::new(), streaming_behavior: None },
+            Command::Prompt {
+                message: format!("/baude-rewind {to}"),
+                images: Vec::new(),
+                streaming_behavior: None,
+            },
             None,
         );
     }
@@ -851,26 +1030,34 @@ impl Chat {
 
     fn on_pi(&mut self, r: Record) {
         match r {
-            Record::Response { id, success, error, data } => {
+            Record::Response {
+                id,
+                success,
+                error,
+                data,
+            } => {
                 let Some(p) = id.and_then(|id| self.pending.remove(&id)) else {
                     return;
                 };
                 match p {
                     Pending::Accepted => {
                         if !success && let Some(t) = &mut self.turn {
-                            t.error = Some(error.unwrap_or_else(|| "pi didn't take the message".into()));
+                            t.error =
+                                Some(error.unwrap_or_else(|| "pi didn't take the message".into()));
                             self.end_turn();
                         }
                     }
                     Pending::Then(command) => self.send(command, Some(Pending::Accepted)),
                     Pending::Recount => {
-                        let msgs: Messages =
-                            data.and_then(|d| serde_json::from_value(d).ok()).unwrap_or_default();
+                        let msgs: Messages = data
+                            .and_then(|d| serde_json::from_value(d).ok())
+                            .unwrap_or_default();
                         self.tally.recount(&msgs.messages);
                     }
                     Pending::Usage(rid) => {
-                        let stats: SessionStats =
-                            data.and_then(|d| serde_json::from_value(d).ok()).unwrap_or_default();
+                        let stats: SessionStats = data
+                            .and_then(|d| serde_json::from_value(d).ok())
+                            .unwrap_or_default();
                         self.reply_usage(rid, stats.context_usage);
                     }
                 }
@@ -879,25 +1066,37 @@ impl Chat {
                 let mid = new_id("msg_");
                 self.mid = Some(mid.clone());
                 self.stream(StreamEvent::MessageStart {
-                    message: MessageHead { id: mid, model: self.model.repo.clone(), role: "assistant", content: [] },
+                    message: MessageHead {
+                        id: mid,
+                        model: self.model.repo.clone(),
+                        role: "assistant",
+                        content: [],
+                    },
                 });
             }
             Record::MessageUpdate { event: Some(part) } => {
                 let event = match part {
                     StreamPart::TextStart { index } => StreamEvent::ContentBlockStart {
                         index,
-                        content_block: Block::Text { text: String::new() },
+                        content_block: Block::Text {
+                            text: String::new(),
+                        },
                     },
-                    StreamPart::TextDelta { index, delta } => {
-                        StreamEvent::ContentBlockDelta { index, delta: Delta::TextDelta { text: delta } }
-                    }
+                    StreamPart::TextDelta { index, delta } => StreamEvent::ContentBlockDelta {
+                        index,
+                        delta: Delta::TextDelta { text: delta },
+                    },
                     StreamPart::ThinkingStart { index } => StreamEvent::ContentBlockStart {
                         index,
-                        content_block: Block::Thinking { thinking: String::new(), signature: String::new() },
+                        content_block: Block::Thinking {
+                            thinking: String::new(),
+                            signature: String::new(),
+                        },
                     },
-                    StreamPart::ThinkingDelta { index, delta } => {
-                        StreamEvent::ContentBlockDelta { index, delta: Delta::ThinkingDelta { thinking: delta } }
-                    }
+                    StreamPart::ThinkingDelta { index, delta } => StreamEvent::ContentBlockDelta {
+                        index,
+                        delta: Delta::ThinkingDelta { thinking: delta },
+                    },
                     StreamPart::TextEnd { index } | StreamPart::ThinkingEnd { index } => {
                         StreamEvent::ContentBlockStop { index }
                     }
@@ -909,7 +1108,11 @@ impl Chat {
                 self.tally.measured(&message);
                 self.assistant_done(&message);
             }
-            Record::ToolExecutionEnd { tool_call_id, result, is_error } => {
+            Record::ToolExecutionEnd {
+                tool_call_id,
+                result,
+                is_error,
+            } => {
                 let parts = result.map(|r| r.content).unwrap_or_default();
                 self.tally.tool_result(parts_chars(&parts));
                 self.emit(Out::User(UserOut {
@@ -929,7 +1132,8 @@ impl Chat {
             Record::CompactionStart => self.tally.compaction_started(),
             Record::CompactionEnd { result } => {
                 let done = result.is_some();
-                self.tally.compaction_ended(result.map(|r| r.estimated_tokens_after));
+                self.tally
+                    .compaction_ended(result.map(|r| r.estimated_tokens_after));
                 if done {
                     self.system(System::CompactBoundary);
                 }
@@ -951,7 +1155,10 @@ impl Chat {
                     }
                     "thinking" => {
                         if let Some(t) = c.thinking.clone().filter(|t| !t.is_empty()) {
-                            content.push(Block::Thinking { thinking: t, signature: String::new() });
+                            content.push(Block::Thinking {
+                                thinking: t,
+                                signature: String::new(),
+                            });
                         }
                     }
                     "toolCall" => {
@@ -959,7 +1166,11 @@ impl Chat {
                             c.name.as_deref().unwrap_or(""),
                             c.arguments.as_ref().unwrap_or(&Value::Null),
                         );
-                        content.push(Block::ToolUse { id: c.id.clone(), name, input });
+                        content.push(Block::ToolUse {
+                            id: c.id.clone(),
+                            name,
+                            input,
+                        });
                     }
                     _ => {}
                 }
@@ -968,7 +1179,9 @@ impl Chat {
         if m.stop_reason.as_deref() == Some("error")
             && let Some(e) = m.error_message.clone().filter(|e| !e.is_empty())
         {
-            content.push(Block::Text { text: format!("⚠ {e}") });
+            content.push(Block::Text {
+                text: format!("⚠ {e}"),
+            });
             if let Some(t) = &mut self.turn {
                 t.error = Some(e);
             }
@@ -1027,13 +1240,19 @@ impl Chat {
                     id: new_id("msg_"),
                     model: self.model.repo.clone(),
                     role: "assistant",
-                    content: vec![Block::Text { text: format!("⚠ {e}") }],
+                    content: vec![Block::Text {
+                        text: format!("⚠ {e}"),
+                    }],
                     stop_reason: None,
                     usage: None,
                 },
             }));
         }
-        let result = if turn.text.is_empty() { turn.error.clone().unwrap_or_default() } else { turn.text };
+        let result = if turn.text.is_empty() {
+            turn.error.clone().unwrap_or_default()
+        } else {
+            turn.text
+        };
         self.emit(Out::Result(TurnResult {
             subtype: "success",
             is_error: turn.error.is_some(),
@@ -1050,19 +1269,35 @@ impl Chat {
 
     fn on_dialog(&mut self, d: pi::Dialog) {
         if d.method == "notify" {
-            match d.message.as_deref().and_then(|m| serde_json::from_str::<Notice>(m).ok()) {
+            match d
+                .message
+                .as_deref()
+                .and_then(|m| serde_json::from_str::<Notice>(m).ok())
+            {
                 // (revert.ts's answer)
                 Some(Notice::Rewound { uuid, ok, why }) => self.rewound(uuid, ok, why),
                 // (session.ts's: what pi's added to its session, for the chat's host)
-                Some(Notice::PiSession { header, from, entries }) if self.relay => {
-                    self.system(System::BaudePiSession { header, from, entries });
+                Some(Notice::PiSession {
+                    header,
+                    from,
+                    entries,
+                }) if self.relay => {
+                    self.system(System::BaudePiSession {
+                        header,
+                        from,
+                        entries,
+                    });
                 }
                 _ => {}
             }
             return;
         }
         let ask = (d.method == "input")
-            .then(|| d.title.as_deref().and_then(|t| serde_json::from_str::<pi::Ask>(t).ok()))
+            .then(|| {
+                d.title
+                    .as_deref()
+                    .and_then(|t| serde_json::from_str::<pi::Ask>(t).ok())
+            })
             .flatten()
             .filter(|a| a.baude == "can_use_tool");
         let Some(ask) = ask else {
@@ -1077,11 +1312,27 @@ impl Chat {
             return self.answer(d.id, Some(Verdict::Allow { input: None }));
         }
         let rid = new_id("req_");
-        let was = if ask.input.is_object() { ask.input } else { Value::Object(Default::default()) };
-        self.asks.insert(rid.clone(), Asked { dialog: d.id, was, name: name.clone() });
+        let was = if ask.input.is_object() {
+            ask.input
+        } else {
+            Value::Object(Default::default())
+        };
+        self.asks.insert(
+            rid.clone(),
+            Asked {
+                dialog: d.id,
+                was,
+                name: name.clone(),
+            },
+        );
         self.emit(Out::ControlRequest(ControlRequestOut {
             request_id: rid,
-            request: CanUseTool { subtype: "can_use_tool", tool_name: name, input, tool_use_id: ask.id },
+            request: CanUseTool {
+                subtype: "can_use_tool",
+                tool_name: name,
+                input,
+                tool_use_id: ask.id,
+            },
         }));
     }
 
@@ -1091,11 +1342,18 @@ impl Chat {
         };
         let verdict = if answer.behavior == "allow" {
             Verdict::Allow {
-                input: Some(tools::from_claude(&asked.name, answer.updated_input.as_ref(), &asked.was)),
+                input: Some(tools::from_claude(
+                    &asked.name,
+                    answer.updated_input.as_ref(),
+                    &asked.was,
+                )),
             }
         } else {
             Verdict::Deny {
-                message: answer.message.filter(|m| !m.is_empty()).unwrap_or_else(|| "The user said no to this.".into()),
+                message: answer
+                    .message
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or_else(|| "The user said no to this.".into()),
             }
         };
         self.answer(asked.dialog, Some(verdict));
@@ -1106,7 +1364,11 @@ impl Chat {
         for rid in rids {
             self.on_permission(
                 &rid,
-                PermissionAnswer { behavior: "deny".into(), updated_input: None, message: Some(message.into()) },
+                PermissionAnswer {
+                    behavior: "deny".into(),
+                    updated_input: None,
+                    message: Some(message.into()),
+                },
             );
         }
     }
@@ -1123,7 +1385,10 @@ impl Chat {
             return;
         };
         pi.stdin = None;
-        if tokio::time::timeout(Duration::from_secs(3), pi.child.wait()).await.is_err() {
+        if tokio::time::timeout(Duration::from_secs(3), pi.child.wait())
+            .await
+            .is_err()
+        {
             let _ = pi.child.kill().await;
         }
         let until = tokio::time::Instant::now() + Duration::from_secs(3);
@@ -1148,7 +1413,10 @@ fn in_flight(url: &str) -> Option<InFlight> {
 /// doesn't): the route this chat's requests go by.
 fn find_route() -> String {
     let pid = std::process::id();
-    let url = format!("http://127.0.0.1:{}/baude/flight?chat={pid}", models::mlx_port());
+    let url = format!(
+        "http://127.0.0.1:{}/baude/flight?chat={pid}",
+        models::mlx_port()
+    );
     match providers::fetch(&url, None, Duration::from_secs(2), None, None) {
         Ok(v) if v.is_object() => format!("/c/{pid}"),
         _ => String::new(),
@@ -1174,7 +1442,11 @@ fn boot(mut model: Model, window: i64) -> Result<Booted, String> {
                 ));
             }
             mlxserver::join(None, say, || false)?;
-            Ok(Booted { model: None, window, route: find_route() })
+            Ok(Booted {
+                model: None,
+                window,
+                route: find_route(),
+            })
         }
         Kind::Served(_) => {
             let Some(r) = providers::resolve(&model.value, providers::TIMEOUT) else {
@@ -1203,9 +1475,17 @@ fn boot(mut model: Model, window: i64) -> Result<Booted, String> {
                     }
                     say(&said);
                 }
-                return Ok(Booted { model: Some(model), window, route: String::new() });
+                return Ok(Booted {
+                    model: Some(model),
+                    window,
+                    route: String::new(),
+                });
             }
-            let loaded = |url: &str| providers::ollama_loaded(url, providers::TIMEOUT).get(&s.repo).cloned();
+            let loaded = |url: &str| {
+                providers::ollama_loaded(url, providers::TIMEOUT)
+                    .get(&s.repo)
+                    .cloned()
+            };
             let mut now = loaded(&s.url);
             if now.is_none() {
                 say(&format!("loading {} in Ollama…", s.repo));
@@ -1231,7 +1511,11 @@ fn boot(mut model: Model, window: i64) -> Result<Booted, String> {
                     thousands(window)
                 ));
             }
-            Ok(Booted { model: Some(model), window, route: String::new() })
+            Ok(Booted {
+                model: Some(model),
+                window,
+                route: String::new(),
+            })
         }
     }
 }
@@ -1240,7 +1524,7 @@ fn thousands(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);

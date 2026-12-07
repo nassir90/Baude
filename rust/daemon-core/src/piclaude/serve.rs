@@ -110,8 +110,17 @@ impl Gate {
     }
 
     pub(crate) async fn enter(self: &Arc<Self>, want: &str) -> Through {
-        *self.state.lock().unwrap().waiting.entry(want.to_owned()).or_default() += 1;
-        let waiting = Waiting { gate: self, want: want.to_owned() };
+        *self
+            .state
+            .lock()
+            .unwrap()
+            .waiting
+            .entry(want.to_owned())
+            .or_default() += 1;
+        let waiting = Waiting {
+            gate: self,
+            want: want.to_owned(),
+        };
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
@@ -213,14 +222,23 @@ fn patterns() -> &'static Patterns {
 }
 
 /// The paths the server logs as it queues them (its others, counting tokens and the like, it doesn't).
-const GENERATES: [&str; 4] = ["/chat/completions", "/completions", "/responses", "/messages"];
+const GENERATES: [&str; 4] = [
+    "/chat/completions",
+    "/completions",
+    "/responses",
+    "/messages",
+];
 
 impl Flight {
     pub(crate) fn start(self: &Arc<Self>, chat: Option<&str>) -> Counted {
         let mut st = self.0.lock().unwrap();
         let id = st.next;
         st.next += 1;
-        let mut e = InFlight { prompt_tokens: None, read: 0, sure: true };
+        let mut e = InFlight {
+            prompt_tokens: None,
+            read: 0,
+            sure: true,
+        };
         if !st.unsaid.is_empty() {
             let others: Vec<u64> = st.unsaid.iter().copied().collect();
             for o in others {
@@ -235,7 +253,11 @@ impl Flight {
         if let Some(chat) = chat {
             st.chats.insert(chat.to_owned(), id);
         }
-        Counted { flight: self.clone(), id, chat: chat.map(str::to_owned) }
+        Counted {
+            flight: self.clone(),
+            id,
+            chat: chat.map(str::to_owned),
+        }
     }
 
     /// A line of the server's log.
@@ -261,7 +283,10 @@ impl Flight {
 
     pub(crate) fn of(&self, chat: &str) -> Option<InFlight> {
         let st = self.0.lock().unwrap();
-        st.chats.get(chat).and_then(|id| st.entries.get(id)).copied()
+        st.chats
+            .get(chat)
+            .and_then(|id| st.entries.get(id))
+            .copied()
     }
 
     fn all(&self) -> HashMap<String, InFlight> {
@@ -315,10 +340,16 @@ impl<B: Body> Body for Holding<B> {
 type Reply = Response<BoxBody<Bytes, hyper::Error>>;
 
 fn full(status: StatusCode, json: Vec<u8>) -> Reply {
-    let mut r = Response::new(Full::new(Bytes::from(json)).map_err(|n: Infallible| match n {}).boxed());
+    let mut r = Response::new(
+        Full::new(Bytes::from(json))
+            .map_err(|n: Infallible| match n {})
+            .boxed(),
+    );
     *r.status_mut() = status;
-    r.headers_mut()
-        .insert("Content-Type", hyper::header::HeaderValue::from_static("application/json"));
+    r.headers_mut().insert(
+        "Content-Type",
+        hyper::header::HeaderValue::from_static("application/json"),
+    );
     r
 }
 
@@ -337,10 +368,17 @@ struct Proxy {
 
 impl Proxy {
     async fn handle(self: Arc<Self>, req: Request<Incoming>) -> Result<Reply, Infallible> {
-        let path = req.uri().path_and_query().map_or("/", |p| p.as_str()).to_owned();
+        let path = req
+            .uri()
+            .path_and_query()
+            .map_or("/", |p| p.as_str())
+            .to_owned();
         if req.method() == hyper::Method::GET {
             if let Some(chat) = path.strip_prefix("/baude/flight?chat=") {
-                let said = self.flight.of(chat).map_or_else(|| b"{}".to_vec(), |e| serde_json::to_vec(&e).unwrap());
+                let said = self
+                    .flight
+                    .of(chat)
+                    .map_or_else(|| b"{}".to_vec(), |e| serde_json::to_vec(&e).unwrap());
                 return Ok(full(StatusCode::OK, said));
             }
             if path == "/baude/status" {
@@ -360,7 +398,11 @@ impl Proxy {
         };
         let posted = parts.method == hyper::Method::POST;
         let through = match posted
-            .then(|| serde_json::from_slice::<Asked>(&body).ok().and_then(|a| a.model))
+            .then(|| {
+                serde_json::from_slice::<Asked>(&body)
+                    .ok()
+                    .and_then(|a| a.model)
+            })
             .flatten()
         {
             Some(want) => Some(self.gate.enter(&want).await),
@@ -382,7 +424,10 @@ impl Proxy {
                 for h in ["transfer-encoding", "connection", "content-length"] {
                     rp.headers.remove(h);
                 }
-                let held = Holding { body: Box::pin(rb), _held: (through, counted) };
+                let held = Holding {
+                    body: Box::pin(rb),
+                    _held: (through, counted),
+                };
                 Ok(Response::from_parts(rp, held.boxed()))
             }
             Err(e) => Ok(full(
@@ -398,7 +443,9 @@ impl Proxy {
         path: String,
         body: Bytes,
     ) -> Result<Response<Incoming>, String> {
-        let stream = TcpStream::connect(("127.0.0.1", self.inner)).await.map_err(|e| e.to_string())?;
+        let stream = TcpStream::connect(("127.0.0.1", self.inner))
+            .await
+            .map_err(|e| e.to_string())?;
         let (mut send, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .map_err(|e| e.to_string())?;
@@ -445,7 +492,9 @@ fn footprint(pid: i32) -> Option<u64> {
 }
 
 fn free_port() -> std::io::Result<u16> {
-    Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port())
 }
 
 /// Keep mlx_vlm.server on a port of its own, behind the gate on MLX_PORT, while chats use it.
@@ -456,7 +505,10 @@ pub(crate) async fn serve() -> std::io::Result<()> {
     let inner = free_port()?;
     let logs = models::pi_dir().join("logs");
     std::fs::create_dir_all(&logs)?;
-    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("server.log"))?;
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(logs.join("server.log"))?;
     // (sh waits on its stdin, a pipe from here, and stops the server when it closes: when this exits, however)
     let mut child = tokio::process::Command::new("sh")
         .args([
@@ -488,7 +540,9 @@ pub(crate) async fn serve() -> std::io::Result<()> {
                 if let Some(pid) = text.strip_prefix("baude-server-pid ")
                     && proxy.server_pid.load(Ordering::Relaxed) == 0
                 {
-                    proxy.server_pid.store(pid.trim().parse().unwrap_or(0), Ordering::Relaxed);
+                    proxy
+                        .server_pid
+                        .store(pid.trim().parse().unwrap_or(0), Ordering::Relaxed);
                     continue;
                 }
                 let _ = std::io::Write::write_all(&mut log, format!("{text}\n").as_bytes());
@@ -501,7 +555,9 @@ pub(crate) async fn serve() -> std::io::Result<()> {
         let proxy = proxy.clone();
         tokio::spawn(async move {
             loop {
-                let Ok((stream, _)) = listener.accept().await else { continue };
+                let Ok((stream, _)) = listener.accept().await else {
+                    continue;
+                };
                 let proxy = proxy.clone();
                 tokio::spawn(async move {
                     let service = service_fn(move |req| proxy.clone().handle(req));
@@ -528,7 +584,9 @@ pub(crate) async fn serve() -> std::io::Result<()> {
         }
         let since = idle_since;
         let idle = tokio::task::spawn_blocking(move || {
-            let Ok(lock) = mlxserver::run_lock() else { return Idle::Used };
+            let Ok(lock) = mlxserver::run_lock() else {
+                return Idle::Used;
+            };
             if lock.users() > 0 {
                 return Idle::Used;
             }
@@ -567,19 +625,28 @@ mod tests {
         let gate = Gate::new();
         let a = gate.enter("m1").await;
         // another for the one it has goes ahead
-        let a2 = tokio::time::timeout(Duration::from_millis(50), gate.enter("m1")).await.unwrap();
+        let a2 = tokio::time::timeout(Duration::from_millis(50), gate.enter("m1"))
+            .await
+            .unwrap();
         // one for another waits for them to finish
         let g = gate.clone();
         let b = tokio::spawn(async move { g.enter("m2").await });
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(!b.is_finished());
         // once one waits, more for the one it has wait behind it
-        assert!(tokio::time::timeout(Duration::from_millis(50), gate.enter("m1")).await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), gate.enter("m1"))
+                .await
+                .is_err()
+        );
         drop(a);
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(!b.is_finished());
         drop(a2);
-        let b = tokio::time::timeout(Duration::from_millis(200), b).await.unwrap().unwrap();
+        let b = tokio::time::timeout(Duration::from_millis(200), b)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(gate.held().as_deref(), Some("m2"));
         drop(b);
         assert!(!gate.unload_if_idle(Duration::from_secs(60)));
@@ -596,7 +663,9 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
         b.abort();
         let _ = b.await;
-        tokio::time::timeout(Duration::from_millis(50), gate.enter("m1")).await.unwrap();
+        tokio::time::timeout(Duration::from_millis(50), gate.enter("m1"))
+            .await
+            .unwrap();
         drop(a);
     }
 
@@ -604,10 +673,24 @@ mod tests {
     fn flight_reads_the_servers_log() {
         let flight = Arc::new(Flight::default());
         let one = flight.start(Some("101"));
-        assert_eq!(flight.of("101"), Some(InFlight { prompt_tokens: None, read: 0, sure: true }));
+        assert_eq!(
+            flight.of("101"),
+            Some(InFlight {
+                prompt_tokens: None,
+                read: 0,
+                sure: true
+            })
+        );
         flight.line("INFO Generation queued: request=abc model=x prompt_tokens=1234 max=4096");
         flight.line("INFO Prefill progress: request=abc tokens=512/1234");
-        assert_eq!(flight.of("101"), Some(InFlight { prompt_tokens: Some(1234), read: 512, sure: true }));
+        assert_eq!(
+            flight.of("101"),
+            Some(InFlight {
+                prompt_tokens: Some(1234),
+                read: 512,
+                sure: true
+            })
+        );
         // two before the server says the first's: neither sure
         let two = flight.start(Some("202"));
         let three = flight.start(Some("303"));

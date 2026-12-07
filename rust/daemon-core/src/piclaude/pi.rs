@@ -416,42 +416,77 @@ mod tests {
 
     #[test]
     fn reads_pis_records() {
-        let r: Record = serde_json::from_value(json!({"type": "message_update", "assistantMessageEvent": {
-            "type": "text_delta", "contentIndex": 2, "delta": "hi"}})).unwrap();
-        assert!(matches!(r, Record::MessageUpdate { event: Some(StreamPart::TextDelta { index: 2, .. }) }));
+        let r: Record =
+            serde_json::from_value(json!({"type": "message_update", "assistantMessageEvent": {
+            "type": "text_delta", "contentIndex": 2, "delta": "hi"}}))
+            .unwrap();
+        assert!(matches!(
+            r,
+            Record::MessageUpdate {
+                event: Some(StreamPart::TextDelta { index: 2, .. })
+            }
+        ));
         let r: Record = serde_json::from_value(json!({"type": "message_end", "message": {"role": "assistant",
             "content": [{"type": "toolCall", "id": "c", "name": "bash", "arguments": {"command": "ls"}}],
             "usage": {"input": 5, "output": 2, "totalTokens": 7}, "stopReason": "toolUse"}})).unwrap();
-        let Record::MessageEnd { message } = r else { panic!() };
+        let Record::MessageEnd { message } = r else {
+            panic!()
+        };
         assert_eq!(message.usage.unwrap().total_tokens, Some(7));
-        let r: Record = serde_json::from_value(json!({"type": "extension_ui_request", "id": "d1", "method": "input",
-            "title": "{}"})).unwrap();
+        let r: Record = serde_json::from_value(
+            json!({"type": "extension_ui_request", "id": "d1", "method": "input",
+            "title": "{}"}),
+        )
+        .unwrap();
         assert!(matches!(r, Record::ExtensionUiRequest(Dialog { ref id, .. }) if id == "d1"));
-        let r: Record = serde_json::from_value(json!({"type": "turn_start", "whatever": 1})).unwrap();
+        let r: Record =
+            serde_json::from_value(json!({"type": "turn_start", "whatever": 1})).unwrap();
         assert!(matches!(r, Record::Other));
-        let m: Message = serde_json::from_value(json!({"role": "user", "content": "plain"})).unwrap();
+        let m: Message =
+            serde_json::from_value(json!({"role": "user", "content": "plain"})).unwrap();
         assert!(matches!(m.content, Content::Text(_)));
-        let m: Message = serde_json::from_value(json!({"role": "toolResult", "content": null})).unwrap();
+        let m: Message =
+            serde_json::from_value(json!({"role": "toolResult", "content": null})).unwrap();
         assert!(matches!(m.content, Content::None(())));
     }
 
     #[test]
     fn says_pis_commands() {
-        let c = Command::Prompt { message: "hi".into(), images: vec![], streaming_behavior: Some("steer") };
+        let c = Command::Prompt {
+            message: "hi".into(),
+            images: vec![],
+            streaming_behavior: Some("steer"),
+        };
         assert_eq!(
-            serde_json::to_value(Sent { command: &c, id: Some("b1".into()) }).unwrap(),
+            serde_json::to_value(Sent {
+                command: &c,
+                id: Some("b1".into())
+            })
+            .unwrap(),
             json!({"type": "prompt", "message": "hi", "streamingBehavior": "steer", "id": "b1"})
         );
-        let c = Command::ExtensionUiResponse { id: "d1".into(), value: None, cancelled: Some(true) };
+        let c = Command::ExtensionUiResponse {
+            id: "d1".into(),
+            value: None,
+            cancelled: Some(true),
+        };
         assert_eq!(
-            serde_json::to_value(Sent { command: &c, id: None }).unwrap(),
+            serde_json::to_value(Sent {
+                command: &c,
+                id: None
+            })
+            .unwrap(),
             json!({"type": "extension_ui_response", "id": "d1", "cancelled": true})
         );
         assert_eq!(
-            serde_json::to_value(Verdict::Deny { message: "no".into() }).unwrap(),
+            serde_json::to_value(Verdict::Deny {
+                message: "no".into()
+            })
+            .unwrap(),
             json!({"behavior": "deny", "message": "no"})
         );
-        let n: Notice = serde_json::from_str(r#"{"baude": "rewound", "uuid": "u", "ok": true}"#).unwrap();
+        let n: Notice =
+            serde_json::from_str(r#"{"baude": "rewound", "uuid": "u", "ok": true}"#).unwrap();
         assert!(matches!(n, Notice::Rewound { ok: true, .. }));
     }
 }

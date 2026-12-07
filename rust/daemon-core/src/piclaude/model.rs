@@ -145,12 +145,20 @@ pub(crate) fn provider_config(model: &Model, window: i64, route: &str) -> (Strin
         (Kind::Served(kind), Some(s)) => {
             let thinks = model.thinking;
             // (as it is: pi reads $NAME and a leading ! itself)
-            let key = if s.api_key.is_empty() { "none".to_owned() } else { s.api_key.replace('$', "$$") };
+            let key = if s.api_key.is_empty() {
+                "none".to_owned()
+            } else {
+                s.api_key.replace('$', "$$")
+            };
             let key = match key.strip_prefix('!') {
                 Some(rest) => format!("$!{rest}"),
                 None => key,
             };
-            let name = if *kind == Served::Ollama { "ollama" } else { "openai" };
+            let name = if *kind == Served::Ollama {
+                "ollama"
+            } else {
+                "openai"
+            };
             (
                 name.into(),
                 Provider {
@@ -196,7 +204,11 @@ pub(crate) fn provider_config(model: &Model, window: i64, route: &str) -> (Strin
                     name: model.display_name.clone(),
                     input: model.input.clone(),
                     context_window: CONTEXT,
-                    max_tokens: if model.thinking { MAX_OUT_THINKING } else { MAX_OUT },
+                    max_tokens: if model.thinking {
+                        MAX_OUT_THINKING
+                    } else {
+                        MAX_OUT
+                    },
                     cost: cost(),
                     reasoning: model.thinking.then_some(true),
                     compat: model.thinking.then_some(ModelCompat {

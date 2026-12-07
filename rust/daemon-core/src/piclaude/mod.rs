@@ -77,7 +77,11 @@ impl ExtensionFiles {
     fn write(dir: &Path) -> std::io::Result<Self> {
         let ext = dir.join("extensions");
         std::fs::create_dir_all(&ext)?;
-        let files = Self { ask: ext.join("ask.ts"), revert: ext.join("revert.ts"), session: ext.join("session.ts") };
+        let files = Self {
+            ask: ext.join("ask.ts"),
+            revert: ext.join("revert.ts"),
+            session: ext.join("session.ts"),
+        };
         std::fs::write(&files.ask, Self::ASK)?;
         std::fs::write(&files.revert, Self::REVERT)?;
         std::fs::write(&files.session, Self::SESSION)?;
@@ -93,14 +97,21 @@ fn truthy(v: &serde_json::Value) -> bool {
 pub fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let args = Args::parse(&argv);
-    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
         Ok(r) => r,
         Err(e) => {
             eprintln!("pi-claude: {e}");
             return ExitCode::FAILURE;
         }
     };
-    let done = if args.serve { runtime.block_on(serve::serve()) } else { runtime.block_on(chat::run(args)) };
+    let done = if args.serve {
+        runtime.block_on(serve::serve())
+    } else {
+        runtime.block_on(chat::run(args))
+    };
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -116,9 +127,17 @@ mod tests {
 
     #[test]
     fn flags() {
-        let argv: Vec<String> = ["-p", "--model", "ollama/qwen3:4b", "--resume", "abc", "--no-session-persistence", "--tools"]
-            .map(String::from)
-            .to_vec();
+        let argv: Vec<String> = [
+            "-p",
+            "--model",
+            "ollama/qwen3:4b",
+            "--resume",
+            "abc",
+            "--no-session-persistence",
+            "--tools",
+        ]
+        .map(String::from)
+        .to_vec();
         let a = Args::parse(&argv);
         assert_eq!(a.model.as_deref(), Some("ollama/qwen3:4b"));
         assert_eq!(a.resume.as_deref(), Some("abc"));

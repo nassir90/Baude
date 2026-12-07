@@ -35,8 +35,9 @@ pub(crate) fn parts_chars(parts: &[Part]) -> i64 {
 }
 
 fn compact(v: &Option<serde_json::Value>) -> i64 {
-    v.as_ref()
-        .map_or(4, |v| serde_json::to_string(v).map_or(0, |s| s.chars().count() as i64))
+    v.as_ref().map_or(4, |v| {
+        serde_json::to_string(v).map_or(0, |s| s.chars().count() as i64)
+    })
 }
 
 /// A message's characters, as pi estimates its tokens from them (4 a token), an image as IMAGE_CHARS.
@@ -44,7 +45,11 @@ pub(crate) fn chars(m: &Message) -> i64 {
     match m.role.as_str() {
         "system" => {
             content_chars(&m.content)
-                + m.sections.iter().flatten().map(|(_, v)| len(v)).sum::<i64>()
+                + m.sections
+                    .iter()
+                    .flatten()
+                    .map(|(_, v)| len(v))
+                    .sum::<i64>()
                 + m.tools_added
                     .as_ref()
                     .filter(|t| super::truthy(t))
@@ -172,7 +177,9 @@ impl Tally {
             return 0;
         };
         let Some(tokens) = u.tokens else {
-            return ((self.estimated.unwrap_or(0) as f64 + (self.chars - self.estimated_at) as f64 / 4.0) * r)
+            return ((self.estimated.unwrap_or(0) as f64
+                + (self.chars - self.estimated_at) as f64 / 4.0)
+                * r)
                 .round() as i64;
         };
         match self.counted {
@@ -212,8 +219,8 @@ impl Tally {
             return None;
         }
         if !sure && let Some(counted) = self.counted {
-            let expected =
-                counted as f64 + (self.chars - self.counted_at) as f64 / 4.0 * self.ratio.unwrap_or(1.0);
+            let expected = counted as f64
+                + (self.chars - self.counted_at) as f64 / 4.0 * self.ratio.unwrap_or(1.0);
             if (n as f64 - expected).abs() > expected / 4.0 {
                 return None;
             }
@@ -232,7 +239,11 @@ mod tests {
     fn reply(input: i64, output: i64) -> Message {
         Message {
             role: "assistant".into(),
-            usage: Some(PiUsage { input, output, ..Default::default() }),
+            usage: Some(PiUsage {
+                input,
+                output,
+                ..Default::default()
+            }),
             ..Default::default()
         }
     }
@@ -247,7 +258,10 @@ mod tests {
         t.measured(&reply(3100, 50));
         assert_eq!(t.ratio, Some(2.0));
         // pi says 3150 + 250 (1000 characters more): those 250 count twice
-        let used = t.used(Some(PiContextUsage { tokens: Some(3400), context_window: None }));
+        let used = t.used(Some(PiContextUsage {
+            tokens: Some(3400),
+            context_window: None,
+        }));
         assert_eq!(used, 3150 + 500);
         // MLX's server says what the request in flight holds: taken, and what's added after it in the ratio
         assert_eq!(t.flight(3700, true), Some(3700));
@@ -271,6 +285,12 @@ mod tests {
         t.measured(&reply(5000, 10));
         t.compaction_ended(Some(Some(1200)));
         t.sent_message(800);
-        assert_eq!(t.used(Some(PiContextUsage { tokens: None, context_window: None })), 1400);
+        assert_eq!(
+            t.used(Some(PiContextUsage {
+                tokens: None,
+                context_window: None
+            })),
+            1400
+        );
     }
 }

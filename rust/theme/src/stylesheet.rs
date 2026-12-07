@@ -117,7 +117,10 @@ impl Style {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Paint {
     /// CSS's angle in degrees (180: top to bottom; a corner keyword's as on a square box), its stops at 0..1.
-    Linear { angle: f32, stops: Vec<(f32, Color)> },
+    Linear {
+        angle: f32,
+        stops: Vec<(f32, Color)>,
+    },
     Picture(Picture),
     /// About `center` (0..1 of the box), out to `extent`.
     Radial {
@@ -325,13 +328,11 @@ impl<'i> AtRuleParser<'i> for Top {
 
     /// `@define-color name <colour>;` (its colour resolved now, as GTK does, so later ones may use it); every
     /// other @-rule is passed over.
-    fn parse_prelude(
-        &mut self,
-        name: CowRcStr<'i>,
-        input: &mut Parser<'i>,
-    ) -> Result<(), Error> {
+    fn parse_prelude(&mut self, name: CowRcStr<'i>, input: &mut Parser<'i>) -> Result<(), Error> {
         if !name.eq_ignore_ascii_case("define-color") {
-            return Err(ParseError::from_basic_kind(cssparser::BasicParseErrorKind::AtRuleInvalid));
+            return Err(ParseError::from_basic_kind(
+                cssparser::BasicParseErrorKind::AtRuleInvalid,
+            ));
         }
         let key = input.expect_ident()?.to_string();
         let color = color(input, &self.names)?;
@@ -405,12 +406,12 @@ impl<'i> DeclarationParser<'i> for Body<'_> {
             "border" => border(input, names)?,
             "border-width" => vec![Declaration::BorderWidth(sides(input, length)?)],
             "border-color" => vec![Declaration::BorderColor(four(input, |i| color(i, names))?)],
-            "border-style" => match sides(input, |i| Ok(i.expect_ident()?.to_ascii_lowercase()))?
-                .as_str()
-            {
-                "none" | "hidden" => vec![Declaration::BorderWidth(0.)],
-                _ => Vec::new(),
-            },
+            "border-style" => {
+                match sides(input, |i| Ok(i.expect_ident()?.to_ascii_lowercase()))?.as_str() {
+                    "none" | "hidden" => vec![Declaration::BorderWidth(0.)],
+                    _ => Vec::new(),
+                }
+            }
             "border-radius" => vec![Declaration::Radius(radius(input)?.map(Some))],
             corner @ ("border-top-left-radius"
             | "border-top-right-radius"
@@ -532,7 +533,12 @@ fn gtk_color<'i>(gtk: GtkFn, args: &mut Parser<'i>, names: &Names) -> Result<Col
             args.expect_comma()?;
             let factor = args.expect_number()?;
             let Color([r, g, b, a]) = first;
-            Color([r, g, b, (f32::from(a) * factor).round().clamp(0., 255.) as u8])
+            Color([
+                r,
+                g,
+                b,
+                (f32::from(a) * factor).round().clamp(0., 255.) as u8,
+            ])
         }
         GtkFn::Mix => {
             args.expect_comma()?;
@@ -700,10 +706,7 @@ fn border<'i>(input: &mut Parser<'i>, names: &Names) -> Result<Vec<Declaration>,
 
 /// `background`: its colour (the last layer's) and its gradient layers; positions, sizes, repeats and pictures
 /// are passed over. Unset parts reset, as the shorthand does.
-fn background<'i>(
-    input: &mut Parser<'i>,
-    names: &Names,
-) -> Result<Vec<Declaration>, Error> {
+fn background<'i>(input: &mut Parser<'i>, names: &Names) -> Result<Vec<Declaration>, Error> {
     let mut color_seen = None;
     let mut paints = Vec::new();
     input.parse_comma_separated(|layer| {
@@ -745,7 +748,10 @@ fn layers<'i>(input: &mut Parser<'i>, names: &Names) -> Result<Vec<Paint>, Error
         match &token {
             Token::Ident(word) if word.eq_ignore_ascii_case("none") => Ok(None),
             Token::Function(name)
-                if matches!(&*name.to_ascii_lowercase(), "-gtk-icontheme" | "image" | "cross-fade") =>
+                if matches!(
+                    &*name.to_ascii_lowercase(),
+                    "-gtk-icontheme" | "image" | "cross-fade"
+                ) =>
             {
                 layer.parse_nested_block(|args| {
                     while args.next().is_ok() {}
@@ -764,17 +770,18 @@ fn picture<'i>(input: &mut Parser<'i>) -> Result<Option<Paint>, Error> {
     let token = input.next()?.clone();
     match &token {
         Token::UnquotedUrl(url) => Ok(data_url(url)),
-        Token::Function(name) if name.eq_ignore_ascii_case("url") => input.parse_nested_block(|args| {
-            let url = args.expect_string()?.clone();
-            Ok::<_, Error>(data_url(&url))
-        }),
-        Token::Function(name) if name.eq_ignore_ascii_case("-gtk-scaled") => {
+        Token::Function(name) if name.eq_ignore_ascii_case("url") => {
             input.parse_nested_block(|args| {
+                let url = args.expect_string()?.clone();
+                Ok::<_, Error>(data_url(&url))
+            })
+        }
+        Token::Function(name) if name.eq_ignore_ascii_case("-gtk-scaled") => input
+            .parse_nested_block(|args| {
                 let first = picture(args)?;
                 while args.next().is_ok() {}
                 Ok::<_, Error>(first)
-            })
-        }
+            }),
         _ => Err(ParseError::unexpected_token()),
     }
 }
@@ -787,7 +794,9 @@ fn data_url(url: &str) -> Option<Paint> {
         return None;
     }
     let payload: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
-    let bytes = base64::engine::general_purpose::STANDARD.decode(payload).ok()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload)
+        .ok()?;
     Some(Paint::Picture(Picture {
         key: crc32fast::hash(&bytes),
         bytes: bytes.into(),
@@ -827,23 +836,25 @@ fn span<'i>(input: &mut Parser<'i>) -> Result<Span, Error> {
             of: *unit_value,
             less: 0.,
         }),
-        Token::Function(name) if name.eq_ignore_ascii_case("calc") => input.parse_nested_block(|args| {
-            let of = match args.next()? {
-                Token::Percentage { unit_value, .. } => *unit_value,
-                _ => return Err(ParseError::unexpected_token()),
-            };
-            let sign = if args.try_parse(|i| i.expect_delim('-')).is_ok() {
-                1.
-            } else if args.try_parse(|i| i.expect_delim('+')).is_ok() {
-                -1.
-            } else {
-                // (`100% -40px`: the sign on the number)
-                -1.
-            };
-            let less = sign * length(args)?;
-            args.expect_exhausted()?;
-            Ok(Span::Part { of, less })
-        }),
+        Token::Function(name) if name.eq_ignore_ascii_case("calc") => {
+            input.parse_nested_block(|args| {
+                let of = match args.next()? {
+                    Token::Percentage { unit_value, .. } => *unit_value,
+                    _ => return Err(ParseError::unexpected_token()),
+                };
+                let sign = if args.try_parse(|i| i.expect_delim('-')).is_ok() {
+                    1.
+                } else if args.try_parse(|i| i.expect_delim('+')).is_ok() {
+                    -1.
+                } else {
+                    // (`100% -40px`: the sign on the number)
+                    -1.
+                };
+                let less = sign * length(args)?;
+                args.expect_exhausted()?;
+                Ok(Span::Part { of, less })
+            })
+        }
         _ => Err(ParseError::unexpected_token()),
     }
 }
@@ -1057,10 +1068,7 @@ fn stops<'i>(input: &mut Parser<'i>, names: &Names) -> Result<Vec<(f32, Color)>,
 }
 
 fn shadows<'i>(input: &mut Parser<'i>, names: &Names) -> Result<Vec<Shadow>, Error> {
-    if input
-        .try_parse(|i| i.expect_ident_matching("none"))
-        .is_ok()
-    {
+    if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
         return Ok(Vec::new());
     }
     input.parse_comma_separated(|one| {
@@ -1119,9 +1127,9 @@ impl ToCss for Ident {
 impl precomputed_hash::PrecomputedHash for Ident {
     fn precomputed_hash(&self) -> u32 {
         // (FNV-1a: only a filter's hint, never relied on to tell names apart)
-        self.0
-            .bytes()
-            .fold(0x811c9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x01000193))
+        self.0.bytes().fold(0x811c9dc5u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(0x01000193)
+        })
     }
 }
 
@@ -1177,10 +1185,7 @@ impl<'i> selectors::Parser<'i> for GtkSelectors {
     type Impl = Gtk;
     type Error = SelectorParseErrorKind;
 
-    fn parse_non_ts_pseudo_class(
-        &self,
-        name: &str,
-    ) -> Result<State, ParseError<Self::Error>> {
+    fn parse_non_ts_pseudo_class(&self, name: &str) -> Result<State, ParseError<Self::Error>> {
         Ok(State(name.to_ascii_lowercase()))
     }
 }
@@ -1387,9 +1392,8 @@ mod tests {
         assert_eq!(header.background_image, Some(Vec::new()));
         assert_eq!(header.color, Some(Color([255, 255, 255, 255])));
 
-        let button = |node: Node<'static>| {
-            sheet.style(&[WINDOW, FRAME, Node::new("headerbar", &[]), node])
-        };
+        let button =
+            |node: Node<'static>| sheet.style(&[WINDOW, FRAME, Node::new("headerbar", &[]), node]);
         let plain = button(Node::new("button", &[]));
         assert_eq!(plain.color, Some(Color([0x0b, 0x2a, 0x57, 255])));
         assert!(plain.background_color.is_none());
@@ -1410,7 +1414,10 @@ mod tests {
 
         // (named colours resolve; a declaration naming an unknown one is dropped alone)
         let raised = button(Node::new("button", &["raised", "flat"]));
-        assert_eq!(raised.background_color, Some(Color([0xc0, 0xc0, 0xc0, 255])));
+        assert_eq!(
+            raised.background_color,
+            Some(Color([0xc0, 0xc0, 0xc0, 255]))
+        );
         assert_eq!(raised.background_image, Some(Vec::new()));
         assert_eq!(raised.color, Some(Color([255, 255, 255, 255])));
         assert!(raised.border_width.is_none());
@@ -1424,7 +1431,10 @@ mod tests {
         assert!(sheet.style(&row).border_color.is_none());
         let mut selected = row;
         selected[3] = selected[3].with_states(&["selected"]);
-        assert_eq!(sheet.style(&selected).border_color, Some([Color([255, 255, 255, 128]); 4]));
+        assert_eq!(
+            sheet.style(&selected).border_color,
+            Some([Color([255, 255, 255, 128]); 4])
+        );
         // (`>`: the row's parent, not any ancestor)
         let mut nested = selected.to_vec();
         nested.insert(3, Node::new("box", &[]));
@@ -1432,7 +1442,11 @@ mod tests {
 
         let linked = |first| {
             sheet
-                .style(&[WINDOW, Node::new("box", &["linked"]), Node::new("button", &["flat"]).at(first, true)])
+                .style(&[
+                    WINDOW,
+                    Node::new("box", &["linked"]),
+                    Node::new("button", &["flat"]).at(first, true),
+                ])
                 .radius
         };
         assert_eq!(linked(true), None);
@@ -1442,15 +1456,15 @@ mod tests {
     #[test]
     fn gradients_read_as_css_draws_them() {
         let names = Names::new();
-        let parse = |css: &str| {
-            gradient(&mut Parser::new(css), &names).expect(css)
-        };
-        let Paint::Linear { stops, angle } = parse("linear-gradient(to top, red, lime, blue)") else {
+        let parse = |css: &str| gradient(&mut Parser::new(css), &names).expect(css);
+        let Paint::Linear { stops, angle } = parse("linear-gradient(to top, red, lime, blue)")
+        else {
             panic!()
         };
         assert_eq!(angle, 0.);
         assert_eq!(stops.iter().map(|s| s.0).collect::<Vec<_>>(), [0., 0.5, 1.]);
-        let Paint::Linear { angle, .. } = parse("linear-gradient(to bottom left, red, blue)") else {
+        let Paint::Linear { angle, .. } = parse("linear-gradient(to bottom left, red, blue)")
+        else {
             panic!()
         };
         assert_eq!(angle, 225.);
@@ -1477,22 +1491,32 @@ mod tests {
         );
         let style = Stylesheet::parse(&css).style(&[Node::new("button", &[])]);
         assert_eq!(style.background_image.as_ref().map(Vec::len), Some(3));
-        assert!(matches!(style.background_image.as_deref(), Some([Paint::Picture(_), ..])));
+        assert!(matches!(
+            style.background_image.as_deref(),
+            Some([Paint::Picture(_), ..])
+        ));
         assert_eq!(
             style.background_size.as_deref(),
-            Some(&[
-                (Span::Px(11.), Span::Part { of: 1., less: 0. }),
-                (Span::Part { of: 1., less: 22. }, Span::Part { of: 1., less: 0. }),
-                (Span::Px(11.), Span::Part { of: 1., less: 0. }),
-            ][..])
+            Some(
+                &[
+                    (Span::Px(11.), Span::Part { of: 1., less: 0. }),
+                    (
+                        Span::Part { of: 1., less: 22. },
+                        Span::Part { of: 1., less: 0. }
+                    ),
+                    (Span::Px(11.), Span::Part { of: 1., less: 0. }),
+                ][..]
+            )
         );
         assert_eq!(
             style.background_position.as_deref(),
-            Some(&[
-                (Place::Start(0.), Place::Center),
-                (Place::Start(11.), Place::Center),
-                (Place::End(0.), Place::Center),
-            ][..])
+            Some(
+                &[
+                    (Place::Start(0.), Place::Center),
+                    (Place::Start(11.), Place::Center),
+                    (Place::End(0.), Place::Center),
+                ][..]
+            )
         );
     }
 }

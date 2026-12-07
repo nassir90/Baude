@@ -1,0 +1,748 @@
+//! The Side questions page (schema/ui/SideQuestions.panel.json): a box at the top, in its own pill as tall as the
+//! other pages' empty lists, asks a new /btw question (Ctrl+Enter / ⌘Enter; nothing while it's empty); under it one
+//! row per question, newest first, titled with its question, a spinner while it answers, its thread opening under its
+//! line (⌄) or filling the page (⤢) on the inset's background, with its own box (Meta's) for follow-ups. Empty: only
+//! the box (sidepanel's btw parts, sidequestion.SideQuestion).
+
+use std::rc::Rc;
+
+use client_core::{
+    copy::say,
+    side_panel::{
+        Page,
+        side_questions::{self as core, SideQuestion},
+    },
+    state::HostItem,
+};
+use gpui::{
+    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    relative,
+};
+use gpui_component::{
+    ActiveTheme, Disableable, Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
+};
+
+use super::{
+    super::{
+        Shell,
+        skin::Skin,
+        view::{Metrics, column, icon, row},
+    },
+    lists,
+};
+
+#[derive(Default)]
+pub struct State {}
+
+fn send_tip() -> String {
+    let key = say(
+        if cfg!(target_os = "macos") {
+            "composer.send_key_mac"
+        } else {
+            "composer.send_key"
+        },
+        &[],
+    );
+    say("side_questions.ask_tip", &[("key", key.into())])
+}
+
+/// What a side question's session has sent this connection so far.
+fn live_of(shell: &Shell, q: &SideQuestion) -> Vec<serde_json::Value> {
+    let Some(session) = &q.session else {
+        return Vec::new();
+    };
+    shell.network.read(|app| {
+        app.hosts
+            .remotes
+            .get(&session.host)
+            .and_then(|r| r.transcripts.get(&session.id))
+            .map(|t| t.live.clone())
+            .unwrap_or_default()
+    })
+}
+
+fn question<'a>(shell: &'a mut Shell, item: &HostItem, key: u64) -> Option<&'a mut SideQuestion> {
+    shell.side.lists.chats.get_mut(item)?.questions.get(key)
+}
+
+/// The box over the list, made the first time it's drawn.
+fn ask_box(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Entity<InputState> {
+    if let Some(input) = &shell.side.lists.ask {
+        return input.clone();
+    }
+    let input = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10));
+    cx.subscribe_in(
+        &input,
+        window,
+        |this, input, event, window, cx| match event {
+            InputEvent::PressEnter { secondary: true } => ask_typed(this, window, cx),
+            InputEvent::Change => {
+                let text = input.read(cx).value().to_string();
+                lists::with(this, cx, |chat, _, _| chat.questions.draft = text);
+                cx.notify();
+            }
+            _ => {}
+        },
+    )
+    .detach();
+    shell.side.lists.ask = Some(input.clone());
+    input
+}
+
+/// A question's own box, made the first time it's drawn.
+fn own_box(
+    shell: &mut Shell,
+    item: &HostItem,
+    key: u64,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Entity<InputState> {
+    if let Some(input) = shell
+        .side
+        .lists
+        .chats
+        .get(item)
+        .and_then(|c| c.inputs.get(&key))
+    {
+        return input.clone();
+    }
+    let input = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10));
+    let it = item.clone();
+    cx.subscribe_in(
+        &input,
+        window,
+        move |this, input, event, window, cx| match event {
+            InputEvent::PressEnter { secondary: true } => follow_up(this, &it, key, window, cx),
+            InputEvent::Change => {
+                let text = input.read(cx).value().to_string();
+                if let Some(q) = question(this, &it, key) {
+                    q.draft = text;
+                }
+                cx.notify();
+            }
+            _ => {}
+        },
+    )
+    .detach();
+    if let Some(chat) = shell.side.lists.chats.get_mut(item) {
+        chat.inputs.insert(key, input.clone());
+    }
+    input
+}
+
+/// question asked on the side of the open chat ("/btw" in its box): a row at the top, open under its line.
+pub fn ask(shell: &mut Shell, question: &str, cx: &mut Context<Shell>) {
+    let Some((item, key)) = lists::with(shell, cx, |chat, _, item| {
+        (item.clone(), chat.questions.add(question))
+    }) else {
+        return;
+    };
+    start(shell, item, key, question.to_owned(), false, cx);
+}
+
+/// The question typed over the list asked: a row at the top, open under its line; the box emptied (ask_typed).
+fn ask_typed(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
+    let Some(Some((item, text, key))) = lists::with(shell, cx, |chat, _, item| {
+        let text = chat.questions.draft.trim().to_owned();
+        if text.is_empty() {
+            return None;
+        }
+        let key = chat.questions.add(&text);
+        chat.questions.draft.clear();
+        Some((item.clone(), text, key))
+    }) else {
+        return;
+    };
+    if let Some(input) = shell.side.lists.ask.clone() {
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+    }
+    start(shell, item, key, text, true, cx);
+}
+
+/// Its session started on the chat's host, and text asked as its first question; if it can't be, said, and the row
+/// dropped (from the box: its text back there) or kept with its question in its own box.
+fn start(
+    shell: &mut Shell,
+    item: HostItem,
+    key: u64,
+    text: String,
+    from_box: bool,
+    cx: &mut Context<Shell>,
+) {
+    let Some(client) = shell.network.client(&item.host) else {
+        return;
+    };
+    let chat = shell.current().cloned();
+    let model = chat.as_ref().and_then(|c| c.model.clone().flatten());
+    let cwd = chat.as_ref().and_then(|c| c.cwd.clone().flatten());
+    let id = item.id.clone();
+    let task = shell.runtime.spawn(async move {
+        core::start(&client, Some(&id), cwd.as_deref(), model.as_deref()).await
+    });
+    cx.spawn(async move |weak, cx| {
+        let result = task.await;
+        let _ = weak.update(cx, |this, cx| {
+            match result {
+                Ok(Ok(session)) => {
+                    if let Some(q) = question(this, &item, key) {
+                        q.session = Some(HostItem {
+                            host: item.host.clone(),
+                            id: session,
+                        });
+                        q.refused = None;
+                    }
+                    send(this, &item, key, text, true);
+                }
+                Ok(Err(e)) => refused(this, &item, key, text, from_box, e.to_string()),
+                Err(e) => refused(this, &item, key, text, from_box, e.to_string()),
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn refused(
+    shell: &mut Shell,
+    item: &HostItem,
+    key: u64,
+    text: String,
+    from_box: bool,
+    why: String,
+) {
+    if let Some(chat) = shell.side.lists.chats.get_mut(item) {
+        if from_box {
+            chat.questions.drop(key);
+            if chat.questions.draft.is_empty() {
+                chat.questions.draft = text;
+            }
+        } else if let Some(q) = chat.questions.get(key) {
+            q.refused = Some(why.clone());
+            q.draft = text;
+        }
+    }
+    shell.failure = Some(core::not_asked(&why));
+}
+
+/// text sent to its session, noted where its session's messages are up to.
+fn send(shell: &mut Shell, item: &HostItem, key: u64, text: String, first: bool) {
+    let Some(q) = question(shell, item, key).cloned() else {
+        return;
+    };
+    let Some(session) = q.session.clone() else {
+        return;
+    };
+    let at = live_of(shell, &q).len();
+    if let Some(q) = question(shell, item, key) {
+        q.asks.push((text.clone(), at));
+        q.stopped = false;
+    }
+    let Some(client) = shell.network.client(&session.host) else {
+        return;
+    };
+    shell
+        .runtime
+        .spawn(async move { core::ask(&client, &session.id, &text, first).await });
+}
+
+fn follow_up(
+    shell: &mut Shell,
+    item: &HostItem,
+    key: u64,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) {
+    let Some(q) = question(shell, item, key).cloned() else {
+        return;
+    };
+    let text = q.draft.trim().to_owned();
+    if text.is_empty() || q.said(&live_of(shell, &q)).busy {
+        return;
+    }
+    if let Some(q) = question(shell, item, key) {
+        q.draft.clear();
+    }
+    if let Some(input) = shell
+        .side
+        .lists
+        .chats
+        .get(item)
+        .and_then(|c| c.inputs.get(&key))
+        .cloned()
+    {
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+    }
+    if q.session.is_none() {
+        start(shell, item.clone(), key, text, false, cx);
+    } else {
+        send(shell, item, key, text, false);
+    }
+    cx.notify();
+}
+
+fn stop(shell: &mut Shell, item: &HostItem, key: u64) {
+    let Some(q) = question(shell, item, key).cloned() else {
+        return;
+    };
+    let Some(session) = q.session.clone() else {
+        return;
+    };
+    if !q.said(&live_of(shell, &q)).busy {
+        return;
+    }
+    if let Some(q) = question(shell, item, key) {
+        q.stopped = true;
+    }
+    if let Some(client) = shell.network.client(&session.host) {
+        shell
+            .runtime
+            .spawn(async move { core::stop(&client, &session.id).await });
+    }
+}
+
+fn ask_usage(
+    shell: &mut Shell,
+    item: &HostItem,
+    key: u64,
+    session: HostItem,
+    answers: usize,
+    cx: &mut Context<Shell>,
+) {
+    if let Some(q) = question(shell, item, key) {
+        q.usage_at = answers;
+    }
+    let Some(client) = shell.network.client(&session.host) else {
+        return;
+    };
+    let task = shell
+        .runtime
+        .spawn(async move { core::ask_usage(&client, &session.id).await });
+    let item = item.clone();
+    cx.spawn(async move |weak, cx| {
+        if let Ok(Ok(id)) = task.await {
+            let _ = weak.update(cx, |this, _| {
+                if let Some(q) = question(this, &item, key) {
+                    q.usage_asks.push(id);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// A box as Meta's is (composerview.Composer): its text and its send button (stop while it answers) by its last line.
+fn composer(
+    id: SharedString,
+    input: &Entity<InputState>,
+    busy: bool,
+    empty: bool,
+    pill: bool,
+    metrics: Metrics,
+    on_send: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+    cx: &mut Context<Shell>,
+) -> gpui::Div {
+    let theme = cx.theme().clone();
+    let button = Button::new(id)
+        .small()
+        .when(!busy, |b| b.outline().tooltip(send_tip()))
+        .when(busy, |b| b.danger().tooltip(say("composer.stop", &[])))
+        .disabled(!busy && empty)
+        .child(
+            icon(if busy {
+                "adwaita/media-playback-stop-symbolic.svg"
+            } else {
+                "baude/baude-return-symbolic.svg"
+            })
+            .text_color(if busy {
+                theme.danger_foreground
+            } else {
+                theme.foreground
+            }),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| on_send(this, window, cx)));
+    // (its button by the text's last line, not the box's foot: the line at the top of the box, however tall)
+    let line = row()
+        .items_end()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .pb(px(2.))
+                .child(Input::new(input).appearance(false)),
+        )
+        .child(button);
+    column()
+        .pl(px(10.))
+        .pr(px(6.))
+        .py(px(3.))
+        .rounded(px(metrics.composer))
+        .border_1()
+        .border_color(theme.border)
+        .bg(if pill {
+            theme.foreground.opacity(0.06)
+        } else {
+            theme.list
+        })
+        .child(line)
+}
+
+pub fn render(
+    shell: &mut Shell,
+    skin: &Rc<Skin>,
+    metrics: Metrics,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let scene = shell.side.scene.clone();
+    let ask = ask_box(shell, window, cx);
+    // the scenes' asks: questions asked, one typed, rows closed, one on the whole page, a follow-up
+    let mut asks = Vec::new();
+    let state = lists::with(shell, cx, |chat, _, item| {
+        for text in lists::scene_values(&scene, "ask:") {
+            if lists::scene_ask(&scene, chat, &format!("ask:{text}")) {
+                asks.push((chat.questions.add(text), text.to_owned()));
+            }
+        }
+        if let Some(text) = lists::scene_values(&scene, "type:").first()
+            && lists::scene_ask(&scene, chat, &format!("type:{text}"))
+        {
+            chat.questions.draft = (*text).to_owned();
+        }
+        (
+            item.clone(),
+            chat.questions.list.clone(),
+            chat.questions.shown,
+            chat.questions.draft.clone(),
+        )
+    });
+    let Some((item, questions, shown, draft)) = state else {
+        return div().into_any_element();
+    };
+    for (key, text) in asks {
+        start(shell, item.clone(), key, text, true, cx);
+    }
+    // (the box as this chat has it)
+    if shell.side.lists.ask_chat.as_ref() != Some(&item) || ask.read(cx).value() != draft {
+        ask.update(cx, |input, cx| input.set_value(draft.clone(), window, cx));
+        shell.side.lists.ask_chat = Some(item.clone());
+    }
+    let saids: Vec<core::Said> = questions
+        .iter()
+        .map(|q| q.said(&live_of(shell, q)))
+        .collect();
+    let all_answered = !questions.is_empty()
+        && saids.iter().all(|s| !s.busy)
+        && questions.iter().all(|q| q.session.is_some());
+    if all_answered {
+        let mut follow = None;
+        let mut changed = false;
+        lists::with(shell, cx, |chat, _, _| {
+            if lists::scene_ask(&scene, chat, "collapse") {
+                changed = true;
+                for q in chat.questions.list.iter_mut().skip(1) {
+                    q.expanded = false;
+                }
+            }
+            if let Some(n) = lists::scene_values(&scene, "full:")
+                .first()
+                .and_then(|n| n.parse::<usize>().ok())
+                && lists::scene_ask(&scene, chat, &format!("full:{n}"))
+            {
+                changed = true;
+                chat.questions.shown = chat.questions.list.get(n).map(|q| q.key);
+            }
+            if let Some(text) = lists::scene_values(&scene, "followup:").first()
+                && lists::scene_ask(&scene, chat, &format!("followup:{text}"))
+                && let Some(q) = chat.questions.list.last_mut()
+            {
+                q.draft = (*text).to_owned();
+                follow = Some(q.key);
+            }
+        });
+        if let Some(key) = follow {
+            follow_up(shell, &item, key, window, cx);
+        }
+        if changed || follow.is_some() {
+            cx.notify();
+        }
+    }
+    for (q, said) in questions.iter().zip(&saids) {
+        if let Some(session) = &q.session
+            && !said.busy
+            && said.answers > q.usage_at
+        {
+            ask_usage(shell, &item, q.key, session.clone(), said.answers, cx);
+        }
+    }
+    if saids.iter().any(|s| s.busy) {
+        window.request_animation_frame();
+    }
+    let moving = shell.side.lists.progress(Page::SideQuestions);
+    if moving.is_some() {
+        window.request_animation_frame();
+    }
+    // one question's thread and its box on the inset (under its line, or the page's whole)
+    let thread =
+        |shell: &mut Shell, n: usize, full: bool, window: &mut Window, cx: &mut Context<Shell>| {
+            let q = &questions[n];
+            let said = &saids[n];
+            let input = own_box(shell, &item, q.key, window, cx);
+            if input.read(cx).value() != q.draft {
+                input.update(cx, |input, cx| input.set_value(q.draft.clone(), window, cx));
+            }
+            // (the panel's, less its sides and the inset's edges; under its line, the page's, the card's and the inset's
+            // margins too)
+            let width =
+                shell.panel_width_now() - 16. - 6. - 2. - if full { 0. } else { 20. + 2. + 6. };
+            let blocks = lists::transcript(
+                shell,
+                &said.thread,
+                2_000_000 + q.key as usize * 10_000,
+                width,
+                metrics,
+                window,
+                cx,
+            );
+            let (it, key) = (item.clone(), q.key);
+            let busy = said.busy;
+            let send = composer(
+                SharedString::from(format!("sq-send:{key}")),
+                &input,
+                busy,
+                q.draft.trim().is_empty(),
+                false,
+                metrics,
+                move |this, window, cx| {
+                    if busy {
+                        stop(this, &it, key)
+                    } else {
+                        follow_up(this, &it, key, window, cx)
+                    }
+                },
+                cx,
+            );
+            let (count, fill) = said
+                .context
+                .clone()
+                .unwrap_or_else(|| (say("context_usage.nothing", &[]), 0.));
+            let foot = row()
+                .gap(px(12.))
+                .text_size(px(metrics.caption))
+                .text_color(theme.muted_foreground)
+                .child(div().when(!said.busy, |el| el.invisible()).child("•••"))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .relative()
+                        .w(px(110.))
+                        .h(px(15.))
+                        .rounded(px(6.))
+                        .bg(theme.foreground.opacity(0.1))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(relative(fill as f32))
+                                .bg(theme.primary),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(metrics.caption * 0.85))
+                                .child(count),
+                        ),
+                );
+            lists::inside(skin, &theme)
+                .when(!full, |el| el.ml(px(6.)))
+                .when(full, |el| el.flex_1().mr(px(6.)).mb(px(6.)))
+                .when(!blocks.is_empty() || full, |el| {
+                    el.child(
+                        div()
+                            .id(SharedString::from(format!("sq-thread:{key}")))
+                            .when(full, |el| el.flex_1().overflow_y_scroll())
+                            .pt(px(12.))
+                            .children(blocks),
+                    )
+                })
+                .child(
+                    column()
+                        .gap(px(6.))
+                        .px(px(10.))
+                        .pt(px(10.))
+                        .pb(px(if full { 0. } else { 10. }))
+                        .child(send)
+                        .when(full, |el| el.child(foot)),
+                )
+        };
+    // the one filling the page
+    if let Some(n) = shown.and_then(|key| questions.iter().position(|q| q.key == key)) {
+        let q = &questions[n];
+        let header = row()
+            .h(px(44.))
+            .gap(px(12.))
+            .pl(px(13.))
+            .pr(px(13.))
+            .children(saids[n].mark.map(|m| lists::mark(m, &theme)))
+            .child(div().flex_1().truncate().child(q.question.clone()))
+            .child(
+                lists::icon_button(
+                    "sq-back",
+                    "adwaita/go-previous-symbolic.svg",
+                    say("side_questions.all", &[]),
+                    &theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.side.lists.start_move(Page::SideQuestions, n, false);
+                    lists::with(this, cx, |chat, _, _| chat.questions.shown = None);
+                    cx.notify();
+                })),
+            );
+        if let Some((m, t)) = moving
+            && m.opening
+        {
+            let rows = questions
+                .iter()
+                .map(|q| {
+                    div()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .child(q.question.clone())
+                        .into_any_element()
+                })
+                .collect();
+            return lists::moving(
+                rows,
+                m.index,
+                t,
+                header.into_any_element(),
+                lists::inside(skin, &theme),
+                44.,
+                700.,
+            );
+        }
+        let body = thread(shell, n, true, window, cx);
+        return column()
+            .size_full()
+            .child(header)
+            .child(column().flex_1().mt(px(6.)).child(body))
+            .into_any_element();
+    }
+    // the list: the box over it, then a row per question
+    let empty = draft.trim().is_empty();
+    let ask_el = composer(
+        "sq-ask".into(),
+        &ask,
+        false,
+        empty,
+        true,
+        metrics,
+        |this, window, cx| ask_typed(this, window, cx),
+        cx,
+    )
+    .min_h(px(66.))
+    .mr(px(6.));
+    let mut page = column().gap(px(10.)).p(px(10.)).child(ask_el);
+    if !questions.is_empty() {
+        let mut card = super::widgets::boxed_list(skin, metrics, &theme)
+            .mr(px(6.))
+            .overflow_hidden();
+        for n in 0..questions.len() {
+            let q = &questions[n];
+            let key = q.key;
+            let head = row()
+                .gap(px(12.))
+                .pl(px(12.))
+                .pr(px(6.))
+                .py(px(8.))
+                .children(saids[n].mark.map(|m| lists::mark(m, &theme)))
+                .child(div().flex_1().min_w_0().child(q.question.clone()))
+                .child(
+                    lists::icon_button(
+                        SharedString::from(format!("sq-toggle:{key}")),
+                        if q.expanded {
+                            "adwaita/list-remove-symbolic.svg"
+                        } else {
+                            "adwaita/pan-down-symbolic.svg"
+                        },
+                        (if q.expanded {
+                            "Hide this side question"
+                        } else {
+                            "Show this side question"
+                        })
+                        .into(),
+                        &theme,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        lists::with(this, cx, |chat, _, _| {
+                            if let Some(q) = chat.questions.get(key) {
+                                q.expanded = !q.expanded;
+                            }
+                        });
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    lists::icon_button(
+                        SharedString::from(format!("sq-full:{key}")),
+                        "adwaita/window-maximize-symbolic.svg",
+                        "Open this side question in the whole panel".into(),
+                        &theme,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.side.lists.start_move(Page::SideQuestions, n, true);
+                        lists::with(this, cx, |chat, _, _| chat.questions.shown = Some(key));
+                        cx.notify();
+                    })),
+                );
+            let mut item_el = column()
+                .when(n > 0, |el| el.border_t_1().border_color(theme.border))
+                .child(head);
+            if q.expanded {
+                item_el = item_el.child(thread(shell, n, false, window, cx));
+            }
+            card = card.child(item_el);
+        }
+        page = page.child(card);
+    }
+    if let Some((m, t)) = moving
+        && !m.opening
+    {
+        let rows = questions
+            .iter()
+            .map(|q| {
+                div()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .child(q.question.clone())
+                    .into_any_element()
+            })
+            .collect();
+        return lists::moving(
+            rows,
+            m.index,
+            t,
+            div().into_any_element(),
+            lists::inside(skin, &theme),
+            44.,
+            700.,
+        );
+    }
+    div()
+        .id("sq-list")
+        .size_full()
+        .overflow_y_scroll()
+        .child(page)
+        .into_any_element()
+}

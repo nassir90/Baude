@@ -185,14 +185,7 @@ pub fn install(shell: &Rc<Shell>) {
             Some(gtk::NamedAction::new(action)),
         ));
     }
-    // (Maximise's key by a callback: ☰ shows no key beside it, as the Python menu doesn't)
-    keys.add_shortcut(gtk::Shortcut::new(
-        gtk::ShortcutTrigger::parse_string("<Control><Shift>Return"),
-        Some(gtk::CallbackAction::new(|widget, _| {
-            let _ = widget.activate_action("win.maximise", None);
-            glib::Propagation::Stop
-        })),
-    ));
+    // (Maximise's key, Ctrl+Shift+Enter, is caught before the focused box: side_panel's SidePanel::connect)
     window.add_controller(keys);
     let weak = Rc::downgrade(shell);
     window.connect_is_active_notify(move |_| {
@@ -257,24 +250,9 @@ fn find_menu_button(root: &gtk::Widget) -> Option<gtk::MenuButton> {
     None
 }
 
-/// Maximise the Chat: both bars slid away, and back to exactly what was shown (#523).
+/// Maximise the Chat: both bars slid away, and back to exactly what was shown (#523): the side panel's slide.
 fn maximise(shell: &Rc<Shell>) {
-    thread_local! {
-        static WAS: RefCell<Option<(bool, bool)>> = const { RefCell::new(None) };
-    }
-    let sidebar = shell.sidebar.root.clone();
-    let panel = shell.panel.root.clone();
-    WAS.with(|was| match was.borrow_mut().take() {
-        Some((s, p)) => {
-            sidebar.set_visible(s);
-            panel.set_visible(p);
-        }
-        None => {
-            *was.borrow_mut() = Some((sidebar.is_visible(), panel.is_visible()));
-            sidebar.set_visible(false);
-            panel.set_visible(false);
-        }
-    });
+    shell.panel.toggle_maximised();
 }
 
 /// A view's split row: its name (opens on the active host), and a caret listing the hosts (another one).

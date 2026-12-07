@@ -80,20 +80,10 @@ impl Shell {
         self.maximise(cx);
     }
 
-    /// Maximise the Chat: both bars slid away, and back to exactly what was shown.
+    /// Maximise the Chat: both bars slid away, and back to exactly what was shown (the side panel's slide:
+    /// Shell::toggle_maximised).
     fn maximise(&mut self, cx: &mut Context<Self>) {
-        match self.area.maximised.take() {
-            Some((s, p)) => {
-                self.sidebar = s;
-                self.view.side_panel_open = p;
-            }
-            None => {
-                self.area.maximised = Some((self.sidebar, self.view.side_panel_open));
-                self.sidebar = false;
-                self.view.side_panel_open = false;
-            }
-        }
-        cx.notify();
+        self.toggle_maximised(cx);
     }
 
     /// ☰'s rows.

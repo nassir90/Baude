@@ -12,7 +12,7 @@ identifier = "ie.mpts.baude.gtk"
 formats = ["app"]
 
 [features]
-gtk = ["dep:gtk4", "dep:libadwaita", "dep:pangocairo", "dep:pulldown-cmark", "dep:serde_json", "dep:tokio"]
+gtk = ["baude-theme/presents", "dep:gtk4", "dep:libadwaita", "dep:pangocairo", "dep:pulldown-cmark", "dep:serde_json", "dep:tokio"]
 # Hot patching under `dx serve --hot-patch` (Dioxus's subsecond): an edit to the window's drawing code is patched into
 # the running app, which redraws. See rust/frontend-gtk/HOTPATCH.md.
 hotpatch = ["gtk", "dep:subsecond", "dep:dioxus-devtools"]

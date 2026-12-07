@@ -77,6 +77,24 @@ def kept_in():
 AGENTS = {}  # an Agent call's tool_use_id -> its agent's id (what its own transcript's named by)
 
 
+def stamp(at):
+    """A transcript record's timestamp, as claude writes them (milliseconds, UTC)."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(at)) + f".{int(at * 1000) % 1000:03d}Z"
+
+
+AGENT_START = {}  # an Agent call's tool_use_id -> when its agent was started (its prompt kept)
+
+
+def agent_said(tool, usage):
+    """What an agent's last reply is kept with, as claude keeps it: its usage (total_tokens, split as the API reports
+    them) in the message, and the time its report says it took after its start: {"usage", "_keep"}."""
+    total = usage["total_tokens"]
+    split = {"input_tokens": total // 2, "output_tokens": total // 20}
+    split["cache_read_input_tokens"] = total - split["input_tokens"] - split["output_tokens"]
+    at = AGENT_START.get(tool, time.time()) + usage["duration_ms"] / 1000
+    return {"usage": split, "_keep": {"timestamp": stamp(at)}}
+
+
 def keep(kind, message, agent=None, **extra):
     """A message kept in the transcript (kept_in); a subagent's in its own, beside it (agent: the Agent call's id)."""
     folder = kept_in()
@@ -95,7 +113,7 @@ def keep(kind, message, agent=None, **extra):
         path = os.path.join(folder, SESSION, "subagents", f"agent-{AGENTS.get(agent, agent)}.jsonl")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     rec = {"parentUuid": None, "isSidechain": agent is not None, "type": kind, "uuid": str(uuid.uuid4()),
-           "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "sessionId": SESSION,
+           "timestamp": stamp(time.time()), "sessionId": SESSION,
            "cwd": os.getcwd(), "entrypoint": "sdk-cli", **extra, "message": message}
     with open(path, "a") as f:
         f.write(json.dumps(rec) + "\n")
@@ -105,6 +123,7 @@ def keep_agent(tool, tid, kind, prompt):
     """An agent started (kept_in): its meta.json, naming the call that started it, and its prompt, first in its
     transcript."""
     AGENTS[tool] = tid
+    AGENT_START[tool] = time.time()
     folder = kept_in()
     if folder is None:
         return
@@ -208,6 +227,7 @@ def rate_limit_event():
 
 
 def out(obj, delay=0.005):
+    kept = obj.pop("_keep", {})  # (what its transcript record has besides: agent_said's timestamp)
     with OUT_LOCK:
         if obj.get("type") == "result":
             print(json.dumps(rate_limit_event()), flush=True)
@@ -218,7 +238,7 @@ def out(obj, delay=0.005):
             SAID["text"] += d.get("text") or ""
             SAID["thinking"] += d.get("thinking") or ""
         elif kind in ("assistant", "user"):
-            keep(kind, obj["message"], agent=obj.get("parent_tool_use_id"))
+            keep(kind, obj["message"], agent=obj.get("parent_tool_use_id"), **kept)
         elif kind == "result" and SAID["text"]:
             keep("assistant", {"role": "assistant", "model": "fake", "content": []})
     time.sleep(delay)
@@ -574,9 +594,13 @@ def subagent(n, delay, open_turn=False):
         result("launched")
 
     def work():
-        sub = lambda content: out({"type": "assistant", "parent_tool_use_id": tool, "session_id": SESSION,  # noqa: E731
-                                   "message": {"id": f"sub{tid}{len(content)}", "model": "fake", "role": "assistant",
-                                               "content": content}})
+        def sub(content, last=False):
+            msg = {"id": f"sub{tid}{len(content)}", "model": "fake", "role": "assistant", "content": content}
+            kept = agent_said(tool, TASKS[tid]["usage"]) if last else {}
+            if kept:
+                msg["usage"] = kept["usage"]
+            out({"type": "assistant", "parent_tool_use_id": tool, "session_id": SESSION, "message": msg,
+                 **({"_keep": kept["_keep"]} if kept else {})})
         sub([{"type": "tool_use", "id": f"{tool}_g", "name": "Grep",
               "input": {"pattern": "^def test_", "path": "tests/test_baude.py", "output_mode": "count"}}])
         system("task_progress", task_id=tid, tool_use_id=tool, description="Running Grep",
@@ -584,7 +608,7 @@ def subagent(n, delay, open_turn=False):
                last_tool_name="Grep")
         out({"type": "user", "parent_tool_use_id": tool, "session_id": SESSION, "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": f"{tool}_g", "content": "28"}]}})
-        sub([{"type": "text", "text": "There are **28** test functions."}])
+        sub([{"type": "text", "text": "There are **28** test functions."}], last=True)
         finish_task(tid)
     if delay is not None:
         TASKS[tid]["timer"] = threading.Timer(delay, work)
@@ -614,9 +638,13 @@ def nested_subagent(n, hold):
     say("An agent is auditing the app.", f"s{tid}")
     result("launched")
 
-    def said(parent, content, key):
-        out({"type": "assistant", "parent_tool_use_id": parent, "session_id": SESSION,
-             "message": {"id": f"sub{key}", "model": "fake", "role": "assistant", "content": content}})
+    def said(parent, content, key, usage=None):
+        msg = {"id": f"sub{key}", "model": "fake", "role": "assistant", "content": content}
+        kept = agent_said(parent, usage) if usage else {}
+        if kept:
+            msg["usage"] = kept["usage"]
+        out({"type": "assistant", "parent_tool_use_id": parent, "session_id": SESSION, "message": msg,
+             **({"_keep": kept["_keep"]} if kept else {})})
 
     def returned(parent, tool_id, content):
         out({"type": "user", "parent_tool_use_id": parent, "session_id": SESSION, "message": {"role": "user",
@@ -637,12 +665,13 @@ def nested_subagent(n, hold):
         said(itool, [{"type": "tool_use", "id": f"{itool}_g", "name": "Grep",
                       "input": {"pattern": "^def test_", "path": "tests/test_baude.py", "output_mode": "count"}}], "i1")
         returned(itool, f"{itool}_g", "28")
-        said(itool, [{"type": "text", "text": "There are **28** test functions."}], "i2")
+        said(itool, [{"type": "text", "text": "There are **28** test functions."}], "i2", TASKS[itid]["usage"])
         t = TASKS.pop(itid)
         system("task_notification", task_id=itid, tool_use_id=itool, status="completed",
                output_file="/dev/null", summary=t["summary"], usage=t["usage"])
         returned(tool, itool, [{"type": "text", "text": t["summary"]}])
-        said(tool, [{"type": "text", "text": "Nothing unused, and the helper counted **28** tests."}], "o3")
+        said(tool, [{"type": "text", "text": "Nothing unused, and the helper counted **28** tests."}], "o3",
+             TASKS[tid]["usage"])
         system("task_progress", task_id=tid, tool_use_id=tool, description="Writing the report",
                subagent_type="general-purpose", usage={"total_tokens": 38000, "tool_uses": 3, "duration_ms": 1900})
         if not hold:
@@ -826,6 +855,22 @@ def autofix(n, text):
     result("fixed")
 
 
+def git_said(n, text):
+    """"GIT SAID {json}": a Bash call of command whose output was output (a commit's "[branch sha] subject", a push's
+    lines), then reply: what a chat whose commands made commits has in its transcript, for the Git page. Nothing's
+    run."""
+    said = json.loads(text.split("GIT SAID", 1)[1])
+    tid = f"toolu_git{n}"
+    out({"type": "assistant", "parent_tool_use_id": None, "session_id": SESSION, "message": {
+        "id": f"msg{n}t", "model": "fake", "role": "assistant", "content": [
+            {"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": said["command"],
+                                                                       "description": said.get("description", "")}}]}})
+    out({"type": "user", "parent_tool_use_id": None, "session_id": SESSION, "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": tid, "content": said["output"]}]}})
+    say(said.get("reply", "Done."), f"msg{n}b")
+    result("git said")
+
+
 def reader(text):
     """Signal's reader: what it was given (logged), the tools it calls, the decisions it makes."""
     READER["n"] += 1
@@ -931,7 +976,7 @@ def keep_queued(msg):
     if folder is None:
         return
     rec = {"parentUuid": None, "isSidechain": False, "type": "attachment", "uuid": str(uuid.uuid4()),
-           "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), "sessionId": SESSION,
+           "timestamp": stamp(time.time()), "sessionId": SESSION,
            "cwd": os.getcwd(), "attachment": {"type": "queued_command", "prompt": msg["message"]["content"],
                                               "commandMode": "prompt", "source_uuid": msg.get("uuid"),
                                               "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())}}
@@ -1156,6 +1201,8 @@ def main():
             elif '<baude-sender name="Inbox"' in text:  # (an ask's answer, from the Inbox: taken up, no tools)
                 say("On it: going with that.", f"inbox{turns}")
                 result("inbox answer")
+            elif "GIT SAID" in text:
+                git_said(turns, text)
             elif "AUTOFIX" in text or "needs fixing" in text:
                 autofix(turns, text)
             elif "EXPIRED" in text:

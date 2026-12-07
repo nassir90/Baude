@@ -7,9 +7,19 @@ mod chat;
 #[cfg(feature = "gtk")]
 mod dialogs;
 #[cfg(feature = "gtk")]
+mod docs_pane;
+#[cfg(feature = "gtk")]
+mod host_ask;
+#[cfg(feature = "gtk")]
 mod main_menu;
 #[cfg(feature = "gtk")]
+mod page_editor;
+#[cfg(feature = "gtk")]
+mod review_bar;
+#[cfg(feature = "gtk")]
 mod settings;
+#[cfg(feature = "gtk")]
+mod side_panel;
 #[cfg(feature = "gtk")]
 mod sidebar;
 #[cfg(feature = "gtk")]
@@ -19,6 +29,12 @@ mod widgets;
 
 #[cfg(feature = "gtk")]
 fn main() -> std::process::ExitCode {
+    // (Signal's reader's tools: Claude Code starts this binary as their MCP server, relaying to the window's Signal)
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--signal-mcp") && args.len() > 2 {
+        client_core::side_panel::signal::reader::mcp_relay(std::path::Path::new(&args[2]));
+        return std::process::ExitCode::SUCCESS;
+    }
     use_packaged_gtk_data();
     app::run()
 }
@@ -57,6 +73,19 @@ mod tests {
             include_str!("chat.rs"),
             include_str!("sidebar.rs"),
             include_str!("widgets.rs"),
+            include_str!("side_panel/mod.rs"),
+            include_str!("side_panel/artifacts.rs"),
+            include_str!("side_panel/browser.rs"),
+            include_str!("side_panel/files.rs"),
+            include_str!("side_panel/views.rs"),
+            include_str!("side_panel/git.rs"),
+            include_str!("side_panel/memory.rs"),
+            include_str!("side_panel/processes.rs"),
+            include_str!("side_panel/side_questions.rs"),
+            include_str!("side_panel/signal.rs"),
+            include_str!("side_panel/subagents.rs"),
+            include_str!("side_panel/tasks.rs"),
+            include_str!("side_panel/widgets.rs"),
             include_str!("dialogs.rs"),
             include_str!("main_menu.rs"),
             include_str!("settings/mod.rs"),

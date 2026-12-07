@@ -37,26 +37,15 @@ use client_core::copy::say;
 mod app_dialogs;
 mod area;
 mod capture;
+pub(crate) mod docs_pane;
 mod host_pages;
 mod main_menu;
 mod prefs_kit;
-mod presents;
 mod scene;
 mod settings_view;
+mod side_panel;
 mod skin;
 mod view;
-
-/// The side panel's pages, in the Python app's order.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Panel {
-    Subagents,
-    Processes,
-    SideQuestions,
-    Artifacts,
-    Files,
-    Git,
-    Signal,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
@@ -77,6 +66,10 @@ struct Launch {
     chat: Option<String>,
     cwd: Option<String>,
     panel: bool,
+    /// The side panel page shown at launch (Page::key), the panel open.
+    page: Option<client_core::side_panel::Page>,
+    /// What the scenes ask of the side panel's pages.
+    scene: Vec<String>,
     size: Option<(f32, f32)>,
     /// A dialog, page or menu opened once the window's ready (scenes): settings[:page], changelog, mesh, menu…
     open: Option<String>,
@@ -95,6 +88,15 @@ impl Launch {
                 "--chat" => result.chat = Some(value("--chat")?),
                 "--cwd" => result.cwd = Some(value("--cwd")?),
                 "--panel" => result.panel = true,
+                "--page" => {
+                    let key = value("--page")?;
+                    result.page = Some(
+                        client_core::side_panel::Page::from_key(&key)
+                            .ok_or_else(|| format!("no side panel page {key}"))?,
+                    );
+                    result.panel = true;
+                }
+                "--scene" => result.scene.push(value("--scene")?),
                 "--open" => result.open = Some(value("--open")?),
                 "--size" => {
                     let text = value("--size")?;
@@ -196,7 +198,9 @@ struct Shell {
     network: Network,
     runtime: Arc<tokio::runtime::Runtime>,
     view: ViewState,
-    panel: Panel,
+    side: side_panel::Side,
+    /// The pages the skin's presents were dealt over.
+    skin_pages: Vec<client_core::side_panel::Page>,
     sidebar: bool,
     menu: Option<Menu>,
     /// The folder the window works in: the open chat's, else where it was started.
@@ -326,11 +330,19 @@ impl Shell {
             ..Default::default()
         };
         let start_draft = launch.chat.is_none();
-        let skin = Rc::new(skin::Skin::new(&package, &view::panel_icons()));
+        let skin = Rc::new(skin::Skin::new(
+            &package,
+            &side_panel::icons(&client_core::side_panel::pages(None)),
+        ));
         let mut shell = Self {
             network,
             runtime,
-            panel: Panel::Processes,
+            side: side_panel::Side {
+                page: launch.page.unwrap_or_default(),
+                scene: launch.scene.clone(),
+                ..Default::default()
+            },
+            skin_pages: client_core::side_panel::pages(None),
             sidebar: true,
             menu: None,
             cwd: launch.cwd.or_else(|| {
@@ -377,6 +389,7 @@ impl Shell {
             overlay_focus: cx.focus_handle(),
             view: ViewState::default(),
         };
+        shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
         if let Some(id) = launch.chat {
             // the host is known by its id once reached: picked then (refresh)
             view.selected_chat = Some(HostItem {
@@ -584,6 +597,10 @@ impl Shell {
             self.start(self.cwd.clone(), None, cx);
         }
         self.maybe_ready(cx);
+        // (the open chat's subagents and processes read as they come, the panel shown or not: the status bar's count)
+        side_panel::lists::with(self, cx, |_, _, _| ());
+        // (the open chat's Signal: its two switches, and the replies it links)
+        side_panel::signal::window(self, cx);
         cx.notify();
     }
 
@@ -769,6 +786,20 @@ impl Shell {
         self.new_host.clone().or_else(|| self.frame.local.clone())
     }
 
+    /// The chat scrolled to the tool call id (the Git page's "Made by this chat: show the command"); false if it isn't
+    /// among what's drawn.
+    fn jump_to_tool(&mut self, id: &str) -> bool {
+        let at = self
+            .history
+            .blocks
+            .iter()
+            .position(|b| matches!(b, client_core::history::ChatBlock::Tool(t) if t.id == id));
+        if let Some(at) = at {
+            self.list.scroll_to_reveal_item(at);
+        }
+        at.is_some()
+    }
+
     fn current(&self) -> Option<&Session> {
         self.frame.current.as_ref()
     }
@@ -863,11 +894,23 @@ impl Shell {
     }
 
     /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
-    fn send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value();
+        // ("/btw <question>": asked on the side, even mid-turn, saving nothing)
+        if let Some(question) = client_core::side_panel::side_questions::btw(&text) {
+            if let Some(question) = question
+                && side_panel::lists::chat_item(self).is_some()
+            {
+                let composer = self.composer.clone();
+                composer.update(cx, |input, cx| input.set_value("", window, cx));
+                side_panel::side_questions::ask(self, &question, cx);
+                self.show_page(client_core::side_panel::Page::SideQuestions, cx);
+            }
+            return;
+        }
         if self.pending {
             return;
         }
-        let text = self.composer.read(cx).value();
         if text.trim().is_empty() {
             return;
         }
@@ -1078,7 +1121,10 @@ impl Shell {
         let mode = cx.theme().mode;
         match frontend_gpui::theme::apply(&package, mode, Some(window), cx) {
             Ok(()) => {
-                self.skin = Rc::new(skin::Skin::new(&package, &view::panel_icons()));
+                self.skin = Rc::new(skin::Skin::new(
+                    &package,
+                    &side_panel::icons(&self.skin_pages),
+                ));
                 self.package = package;
             }
             Err(error) => self.failure = Some(error.to_string()),

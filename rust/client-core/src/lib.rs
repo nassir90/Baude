@@ -22,6 +22,8 @@ pub mod disk;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dock;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod docs;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod feedback;
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
@@ -35,6 +37,8 @@ pub mod inboxask;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod main_menu;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod markdown_page;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod mesh_versions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod meta_settings;
@@ -47,7 +51,11 @@ pub mod reach;
 pub mod record_launch;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod restart;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod review;
 pub mod rt;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod side_panel;
 pub mod state;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod subscriptions;

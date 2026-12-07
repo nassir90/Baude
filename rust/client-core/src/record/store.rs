@@ -52,7 +52,8 @@ impl Notebook {
         let host = rest.remove("host").and_then(|v| v.as_str().map(String::from));
         let pages = match rest.remove("pages") {
             Some(Value::Object(p)) => p.into_iter().map(|(k, v)| (k, v.as_str().unwrap_or_default().to_string())).collect(),
-            _ => [(HOME.to_string(), String::new())].into(), // (a glossary from before the diary: not kept by this)
+            // (a glossary from before the diary: its terms, as Home's list)
+            _ => [(HOME.to_string(), glossary_page(rest.remove("glossary").as_ref()))].into(),
         };
         Some(Self { id, name, pages, fresh, host, rest })
     }
@@ -144,6 +145,30 @@ impl pages::Paged for Notebook {
     }
 }
 
+/// The terms of an old glossary ([{term, meaning}]) as a page: a list, those not understood yet under To learn.
+pub fn glossary_page(entries: Option<&Value>) -> String {
+    let entries: Vec<(String, String)> = entries
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|g| {
+            let s = |k: &str| g.get(k).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+            (s("term"), s("meaning"))
+        })
+        .filter(|(t, _)| !t.is_empty())
+        .collect();
+    let known: Vec<String> = entries.iter().filter(|(_, m)| !m.is_empty()).map(|(t, m)| format!("- **{t}**: {m}")).collect();
+    let vague: Vec<String> = entries.iter().filter(|(_, m)| m.is_empty()).map(|(t, _)| format!("- {t}")).collect();
+    let mut text = known.join("\n");
+    if !vague.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&format!("## {}\n{}", super::TO_LEARN, vague.join("\n")));
+    }
+    text
+}
+
 /// A chat open in a tab: its transcript, title and folder.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpenChat {
@@ -204,10 +229,20 @@ impl Store {
         let new = saved.is_none();
         let mut rest = saved.unwrap_or_default();
         let take = |rest: &mut Map<String, Value>, k: &str| rest.remove(k).unwrap_or(Value::Null);
-        let notebooks = take(&mut rest, "records").as_array().into_iter().flatten().filter_map(Notebook::from_value).collect();
+        let notebooks: Vec<Notebook> = take(&mut rest, "records").as_array().into_iter().flatten().filter_map(Notebook::from_value).collect();
         let reading = OpenChat::from_value(&take(&mut rest, "reading"));
         let mut chats: Vec<OpenChat> =
             take(&mut rest, "chats").as_array().into_iter().flatten().filter_map(OpenChat::from_value).collect();
+        let mut reading = reading;
+        // (notebooks from when each had a chat: the first one's the chat read, a tab of its own; a notebook has none)
+        let mut notebooks: Vec<Notebook> = notebooks;
+        for n in &mut notebooks {
+            if let Some(chat) = n.rest.remove("chat")
+                && reading.is_none()
+            {
+                reading = OpenChat::from_value(&chat);
+            }
+        }
         if chats.is_empty()
             && let Some(r) = &reading
         {
@@ -419,6 +454,11 @@ mod tests {
         let back = Store::at(path);
         assert_eq!(back.extra("meta"), Some(&json!({"messages": [1]})));
         assert_eq!(back.notebooks[0].rest["messages"][0]["text"], "q");
+        fs::write(dir.path().join("old.json"), r#"{"records": [{"id": "a", "name": "S", "chat": {"path": "/c.jsonl", "title": "J", "cwd": "/r"},
+            "glossary": [{"term": "function", "meaning": "a recipe"}, {"term": "JSON", "meaning": ""}]}]}"#).unwrap();
+        let old = Store::at(dir.path().join("old.json"));
+        assert_eq!(old.notebooks[0].pages[HOME], "- **function**: a recipe\n\n## To learn\n- JSON");
+        assert_eq!(old.chats[0].path, "/c.jsonl");
         assert!(dir.path().join("backups").read_dir().unwrap().count() == 1);
     }
 

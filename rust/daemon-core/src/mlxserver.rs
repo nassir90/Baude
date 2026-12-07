@@ -5,9 +5,9 @@
 use std::{
     fs,
     os::fd::AsRawFd,
+    os::unix::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
-    os::unix::process::CommandExt,
     time::{Duration, Instant},
 };
 
@@ -37,12 +37,15 @@ fn pid_alive(pid: i32) -> bool {
 }
 
 fn keeper() -> Option<i32> {
-    let v: serde_json::Value = serde_json::from_slice(&fs::read(run_dir().join("server.json")).ok()?).ok()?;
+    let v: serde_json::Value =
+        serde_json::from_slice(&fs::read(run_dir().join("server.json")).ok()?).ok()?;
     v["pid"].as_i64().map(|p| p as i32)
 }
 
 fn user_file(user: &str) -> PathBuf {
-    run_dir().join("users").join(format!("{}-{user}", std::process::id()))
+    run_dir()
+        .join("users")
+        .join(format!("{}-{user}", std::process::id()))
 }
 
 fn tilde(p: &std::path::Path) -> String {
@@ -61,17 +64,17 @@ pub(crate) fn join(user: &str, cancelled: impl Fn() -> bool) -> Result<(), Strin
     }
     let pid = {
         fs::create_dir_all(run_dir().join("users")).map_err(|e| crate::state::os_text(&e, None))?;
-        let lock = fs::File::create(run_dir().join("lock")).map_err(|e| crate::state::os_text(&e, None))?;
+        let lock = fs::File::create(run_dir().join("lock"))
+            .map_err(|e| crate::state::os_text(&e, None))?;
         // SAFETY: an exclusive lock on a file this holds, let go of as it's closed.
         unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
         fs::write(user_file(user), b"").map_err(|e| crate::state::os_text(&e, None))?;
         match keeper().filter(|p| pid_alive(*p)) {
             Some(p) => p,
             None => {
-                let exe = std::env::var_os("BAUDE_PI_CLAUDE").filter(|s| !s.is_empty()).map_or_else(
-                    || models::repo().join("pi-claude/pi-claude"),
-                    PathBuf::from,
-                );
+                let exe = std::env::var_os("BAUDE_PI_CLAUDE")
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| models::repo().join("pi-claude/pi-claude"), PathBuf::from);
                 let child = Command::new(exe)
                     .arg("--serve")
                     .stdin(Stdio::null())
@@ -81,8 +84,14 @@ pub(crate) fn join(user: &str, cancelled: impl Fn() -> bool) -> Result<(), Strin
                     .spawn()
                     .map_err(|e| crate::state::os_text(&e, None))?;
                 let pid = child.id() as i32;
-                std::thread::spawn(move || { let mut child = child; let _ = child.wait(); });
-                let _ = fs::write(run_dir().join("server.json"), serde_json::to_vec(&json!({"pid": pid, "port": models::mlx_port()})).unwrap());
+                std::thread::spawn(move || {
+                    let mut child = child;
+                    let _ = child.wait();
+                });
+                let _ = fs::write(
+                    run_dir().join("server.json"),
+                    serde_json::to_vec(&json!({"pid": pid, "port": models::mlx_port()})).unwrap(),
+                );
                 pid
             }
         }
@@ -90,18 +99,29 @@ pub(crate) fn join(user: &str, cancelled: impl Fn() -> bool) -> Result<(), Strin
     let agent = crate::providers::agent(Duration::from_secs(2), &base_url());
     let t0 = Instant::now();
     while t0.elapsed().as_secs() < START_S {
-        if agent.get(format!("{}/models", base_url())).call().is_ok_and(|r| r.status().as_u16() < 400) {
+        if agent
+            .get(format!("{}/models", base_url()))
+            .call()
+            .is_ok_and(|r| r.status().as_u16() < 400)
+        {
             return Ok(());
         }
         if cancelled() {
             return Err("the request was cancelled while the MLX server started".into());
         }
         if !pid_alive(pid) {
-            return Err(format!("the MLX server stopped (see {})", tilde(&log_path())));
+            return Err(format!(
+                "the MLX server stopped (see {})",
+                tilde(&log_path())
+            ));
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    Err(format!("the MLX server didn't come up in {} minutes (see {})", START_S / 60, tilde(&log_path())))
+    Err(format!(
+        "the MLX server didn't come up in {} minutes (see {})",
+        START_S / 60,
+        tilde(&log_path())
+    ))
 }
 
 pub(crate) fn leave(user: &str) {

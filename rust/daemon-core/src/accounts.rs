@@ -1924,7 +1924,12 @@ pub(crate) fn subscription_disabled(server: &mut Server, key: &str) {
             continue;
         }
         // (not resumed onto it: disabled by hand)
-        if !crate::hostresume::wanted(&s.meta) && s.meta.as_object_mut().and_then(|m| m.shift_remove("resume_at")).is_some() {
+        if !crate::hostresume::wanted(&s.meta)
+            && s.meta
+                .as_object_mut()
+                .and_then(|m| m.shift_remove("resume_at"))
+                .is_some()
+        {
             let _ = s.save(&dir);
         }
         if let Some(proc) = s.process.as_mut().filter(|p| !p.stopping) {
@@ -2136,7 +2141,11 @@ fn walk(dir: &Path, each: &mut dyn FnMut(&Path)) {
 /// What a chat's agent said that's the host's own: its account's limits and sign-in (claude's), and an adapter's
 /// notes for the host (Codex's: its thread's id, when a limit resets, its subscription used up). Whether it's
 /// taken here (true: not a head's).
-pub(crate) fn claude_message(server: &mut Server, session: &mut crate::state::Session, msg: &Value) -> bool {
+pub(crate) fn claude_message(
+    server: &mut Server,
+    session: &mut crate::state::Session,
+    msg: &Value,
+) -> bool {
     let sid = session.session_id().to_owned();
     crate::hostkept::heard(server, session, msg);
     match (msg["type"].as_str(), msg["subtype"].as_str()) {
@@ -2164,7 +2173,10 @@ pub(crate) fn claude_message(server: &mut Server, session: &mut crate::state::Se
         (Some("_agy_models"), _) => {
             // (a chat's agy said its account's models: antigravity.rs's catalog)
             let choices = msg["choices"].as_array().cloned().unwrap_or_default();
-            if crate::antigravity::model_update(choices, msg["profile"].as_str().unwrap_or_default()) {
+            if crate::antigravity::model_update(
+                choices,
+                msg["profile"].as_str().unwrap_or_default(),
+            ) {
                 server.info_dirty = true;
             }
             return true;
@@ -2221,7 +2233,8 @@ pub(crate) fn claude_message(server: &mut Server, session: &mut crate::state::Se
         let key = store::usage_key("claude", &profile);
         let reset = server.setup.limit_resets.get(&sid).copied();
         let until = reset.map(crate::hostresume::after);
-        if note_limits(&server.dir, &key, &msg["rate_limit_info"]) && store::exhausted(&key, until) {
+        if note_limits(&server.dir, &key, &msg["rate_limit_info"]) && store::exhausted(&key, until)
+        {
             limit_reached(server, session, &key, reset);
         }
     }
@@ -2231,18 +2244,31 @@ pub(crate) fn claude_message(server: &mut Server, session: &mut crate::state::Se
 
 /// Whether an Antigravity subscription's limits say every quota family's used up, spent_model's counted as used up.
 fn all_families_exhausted(limits: Option<&[Limit]>, spent_model: Option<&str>) -> bool {
-    let Some(limits) = limits.filter(|l| !l.is_empty()) else { return false };
+    let Some(limits) = limits.filter(|l| !l.is_empty()) else {
+        return false;
+    };
     let rows: Vec<&Limit> = limits.iter().filter(|l| !l.0.contains("overage")).collect();
     let spent = store::model_family("antigravity", spent_model);
-    ["gemini", "claude_gpt"].iter().filter(|f| Some(**f) != spent).all(|fam| {
-        let of: Vec<&&Limit> = rows.iter().filter(|r| r.0.starts_with(&format!("{fam}_"))).collect();
-        !of.is_empty() && of.iter().any(|r| r.1 >= 100.0)
-    })
+    ["gemini", "claude_gpt"]
+        .iter()
+        .filter(|f| Some(**f) != spent)
+        .all(|fam| {
+            let of: Vec<&&Limit> = rows
+                .iter()
+                .filter(|r| r.0.starts_with(&format!("{fam}_")))
+                .collect();
+            !of.is_empty() && of.iter().any(|r| r.1 >= 100.0)
+        })
 }
 
 /// A chat's subscription (key) disabled as its agent said it's used up (reset: when the limit resets): its agent
 /// stopped, every chat on it turned off (subscription_disabled), and its resume kept for when the limit resets.
-fn limit_reached(server: &mut Server, session: &mut crate::state::Session, key: &str, reset: Option<f64>) {
+fn limit_reached(
+    server: &mut Server,
+    session: &mut crate::state::Session,
+    key: &str,
+    reset: Option<f64>,
+) {
     let sid = session.session_id().to_owned();
     if subscription(&session.meta).as_deref() == Some(key)
         && let Some(proc) = session.process.as_mut().filter(|p| !p.stopping)
@@ -2260,14 +2286,17 @@ fn limit_reached(server: &mut Server, session: &mut crate::state::Session, key: 
     }
 }
 
-
 /// hostresume.claude_limit: when the limit a Claude Code message says refused its request resets, or None.
 fn claude_limit(msg: &Value) -> Option<f64> {
     let info = if msg["type"] == "rate_limit_event" {
         &msg["rate_limit_info"]
     } else if msg["type"] == "assistant" && msg["error"] == "rate_limit" {
         let p = &msg["apiErrorParams"]["rate_limit_info"];
-        if crate::state::truthy(p) { p } else { &msg["rate_limit_info"] }
+        if crate::state::truthy(p) {
+            p
+        } else {
+            &msg["rate_limit_info"]
+        }
     } else {
         return None;
     };
@@ -2331,20 +2360,51 @@ pub(crate) fn claude_account(
 /// agy's own sign-in for an Antigravity account (hostaccounts.py's _antigravity_sign_in): `agy acp --login` in a new
 /// account's isolated folder (or the account's own: id), never the CLI's own keychain sign-in. What it says is told as
 /// it comes (line); once it's done and a disposable session there says it's signed in, the account's kept.
-pub(crate) fn antigravity_sign_in(host: &Host, conn: u64, msg: &Value, tx: &Sender) -> Result<(), StoreError> {
+pub(crate) fn antigravity_sign_in(
+    host: &Host,
+    conn: u64,
+    msg: &Value,
+    tx: &Sender,
+) -> Result<(), StoreError> {
     let key = ("accounts", conn);
-    if host.lock().unwrap().setup.running.get(&key).is_some_and(Running::live) {
-        finish(host, tx, msg, json!({"error": "this connection runs a sign-in already"}));
+    if host
+        .lock()
+        .unwrap()
+        .setup
+        .running
+        .get(&key)
+        .is_some_and(Running::live)
+    {
+        finish(
+            host,
+            tx,
+            msg,
+            json!({"error": "this connection runs a sign-in already"}),
+        );
         return Ok(());
     }
     let profile = msg["id"].as_str().unwrap_or_default().to_owned();
     let fresh = profile.is_empty();
-    let name = if fresh { store::check_name("antigravity", msg["name"].as_str())? } else { String::new() };
+    let name = if fresh {
+        store::check_name("antigravity", msg["name"].as_str())?
+    } else {
+        String::new()
+    };
     if let Some(dep) = crate::deps::missing("antigravity") {
-        return Err(StoreError::Os(std::io::Error::other(crate::deps::say(&dep, "programs.antigravity"))));
+        return Err(StoreError::Os(std::io::Error::other(crate::deps::say(
+            &dep,
+            "programs.antigravity",
+        ))));
     }
-    let directory = if fresh { store::make_folder("antigravity-")? } else { PathBuf::from(store::antigravity_home(&profile)?) };
-    let directory = fs::canonicalize(&directory).unwrap_or(directory).to_string_lossy().into_owned();
+    let directory = if fresh {
+        store::make_folder("antigravity-")?
+    } else {
+        PathBuf::from(store::antigravity_home(&profile)?)
+    };
+    let directory = fs::canonicalize(&directory)
+        .unwrap_or(directory)
+        .to_string_lossy()
+        .into_owned();
     let exe = crate::antigravity::exe().unwrap_or_else(|| PathBuf::from("agy"));
     let mut base: BTreeMap<String, String> = BTreeMap::new();
     no_browser(&mut base);
@@ -2363,7 +2423,11 @@ pub(crate) fn antigravity_sign_in(host: &Host, conn: u64, msg: &Value, tx: &Send
         }
     };
     let done_flag = Arc::new(AtomicBool::new(false));
-    host.lock().unwrap().setup.running.insert(key, running(&mut child, &done_flag));
+    host.lock()
+        .unwrap()
+        .setup
+        .running
+        .insert(key, running(&mut child, &done_flag));
     let (host, msg, tx) = (host.clone(), msg.clone(), tx.clone());
     std::thread::spawn(move || {
         let mut got = vec![];
@@ -2371,7 +2435,11 @@ pub(crate) fn antigravity_sign_in(host: &Host, conn: u64, msg: &Value, tx: &Send
             let line = ESCAPES.replace_all(&line, "").trim().to_owned();
             if !line.is_empty() {
                 got.push(line.clone());
-                let _ = tx.send(crate::server::reply(&msg, "accounts", json!({"what": "sign_in", "line": line})));
+                let _ = tx.send(crate::server::reply(
+                    &msg,
+                    "accounts",
+                    json!({"what": "sign_in", "line": line}),
+                ));
             }
         });
         let rc = child.wait().map(returncode).unwrap_or(-1);
@@ -2403,7 +2471,11 @@ pub(crate) fn antigravity_sign_in(host: &Host, conn: u64, msg: &Value, tx: &Send
             return finish(&host, &tx, &msg, json!({"error": why}));
         }
         crate::providers::antigravity_signed_in(&host, &who);
-        let shown = if name.is_empty() { store::account(&who).map_or(Value::Null, |a| a["name"].clone()) } else { json!(name) };
+        let shown = if name.is_empty() {
+            store::account(&who).map_or(Value::Null, |a| a["name"].clone())
+        } else {
+            json!(name)
+        };
         finish(&host, &tx, &msg, json!({"signed_in": true, "who": shown}));
     });
     Ok(())

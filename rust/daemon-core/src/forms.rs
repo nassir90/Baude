@@ -37,7 +37,10 @@ pub(crate) fn clean_field(f: &Value) -> Result<Value, String> {
         .filter(|t| TYPES.contains(t))
         .unwrap_or("text");
     let mut out = json!({"name": name, "type": kind});
-    if let Some(label) = f["label"].as_str().filter(|l| !baude_wire::py::strip(l).is_empty()) {
+    if let Some(label) = f["label"]
+        .as_str()
+        .filter(|l| !baude_wire::py::strip(l).is_empty())
+    {
         out["label"] = json!(tidy(label, 80));
     }
     if kind == "choice" {
@@ -110,11 +113,13 @@ fn number_of(text: &str) -> Result<Option<Value>, ()> {
     if !n.is_finite() {
         return Err(());
     }
-    Ok(Some(if n.fract() == 0.0 && n.abs() < 9.007_199_254_740_992e15 {
-        json!(n as i64)
-    } else {
-        baude_wire::py::float(n)
-    }))
+    Ok(Some(
+        if n.fract() == 0.0 && n.abs() < 9.007_199_254_740_992e15 {
+            json!(n as i64)
+        } else {
+            baude_wire::py::float(n)
+        },
+    ))
 }
 
 /// value as field takes it, or what's wrong.

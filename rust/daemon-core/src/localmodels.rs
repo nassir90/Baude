@@ -12,7 +12,10 @@ const TIMEOUT: Duration = Duration::from_secs(1);
 const KV_BYTES: i64 = 2;
 
 fn num(v: &Value) -> Option<i64> {
-    (!v.is_boolean()).then(|| v.as_i64()).flatten().filter(|n| *n > 0)
+    (!v.is_boolean())
+        .then(|| v.as_i64())
+        .flatten()
+        .filter(|n| *n > 0)
 }
 
 /// What a token takes in an MLX model's cache, in bytes, from its config.json.
@@ -20,13 +23,22 @@ pub(crate) fn kv_per_token(config: &Value) -> Option<i64> {
     if !config.is_object() {
         return None;
     }
-    let text = if config["text_config"].is_object() { config["text_config"].clone() } else { json!({}) };
+    let text = if config["text_config"].is_object() {
+        config["text_config"].clone()
+    } else {
+        json!({})
+    };
     let get = |k: &str| num(text.get(k).unwrap_or(&config[k]));
     let mut layers = get("num_hidden_layers");
     let heads = get("num_attention_heads");
     let kinds = text.get("layer_types").unwrap_or(&config["layer_types"]);
     if let Some(kinds) = kinds.as_array().filter(|k| !k.is_empty()) {
-        layers = Some(kinds.iter().filter(|k| k.as_str() != Some("linear_attention")).count() as i64);
+        layers = Some(
+            kinds
+                .iter()
+                .filter(|k| k.as_str() != Some("linear_attention"))
+                .count() as i64,
+        );
     }
     let kv = get("num_key_value_heads").or(heads);
     let dim = get("head_dim").or_else(|| Some(get("hidden_size")? / heads?));
@@ -41,7 +53,9 @@ fn mlx_config(repo: &str) -> Option<Value> {
     let snap = if path.is_absolute() {
         path
     } else {
-        models::hub_snapshot(&models::hf_hub().join(format!("models--{}", repo.replace('/', "--"))))?
+        models::hub_snapshot(
+            &models::hf_hub().join(format!("models--{}", repo.replace('/', "--"))),
+        )?
     };
     crate::state::read_json(&snap.join("config.json"))
 }
@@ -68,9 +82,20 @@ pub(crate) fn ollama_kv_per_token(shown: &Value) -> Option<i64> {
     };
     let emb = get("embedding_length").and_then(|v| v.as_i64());
     let dim = emb.filter(|_| heads != 0).map(|e| e.div_euclid(heads));
-    let key = get("attention.key_length").and_then(|v| v.as_i64()).or(dim).filter(|k| *k != 0)?;
-    let value = get("attention.value_length").and_then(|v| v.as_i64()).or(dim).filter(|v| *v != 0)?;
-    let per = match std::env::var("OLLAMA_KV_CACHE_TYPE").ok().filter(|s| !s.is_empty()).as_deref().unwrap_or("f16") {
+    let key = get("attention.key_length")
+        .and_then(|v| v.as_i64())
+        .or(dim)
+        .filter(|k| *k != 0)?;
+    let value = get("attention.value_length")
+        .and_then(|v| v.as_i64())
+        .or(dim)
+        .filter(|v| *v != 0)?;
+    let per = match std::env::var("OLLAMA_KV_CACHE_TYPE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .as_deref()
+        .unwrap_or("f16")
+    {
         "q8_0" => 1.0,
         "q4_0" => 0.5,
         _ => 2.0,
@@ -84,14 +109,26 @@ fn chat_row(c: &Value, held: Option<i64>, per: Option<i64>) -> Value {
 }
 
 fn mlx(chats: &[Value]) -> Vec<Value> {
-    let Ok(st) = providers::fetch(&format!("http://127.0.0.1:{}/baude/status", models::mlx_port()), None, TIMEOUT, None, None) else {
+    let Ok(st) = providers::fetch(
+        &format!("http://127.0.0.1:{}/baude/status", models::mlx_port()),
+        None,
+        TIMEOUT,
+        None,
+        None,
+    ) else {
         return vec![];
     };
-    let Some(repo) = st["model"].as_str() else { return vec![] };
+    let Some(repo) = st["model"].as_str() else {
+        return vec![];
+    };
     let entry = models::mlx_list().into_iter().find(|m| m["repo"] == repo);
     let value = entry.as_ref().map(|e| e["value"].clone());
     let per = mlx_config(repo).and_then(|c| kv_per_token(&c));
-    let flight = if st["flight"].is_object() { st["flight"].clone() } else { json!({}) };
+    let flight = if st["flight"].is_object() {
+        st["flight"].clone()
+    } else {
+        json!({})
+    };
     let mut on = vec![];
     for c in chats {
         if let Some(v) = &value
@@ -99,23 +136,46 @@ fn mlx(chats: &[Value]) -> Vec<Value> {
             && c["model"] == *v
         {
             let f = &flight[baude_wire::py::py_str(&c["pid"])];
-            on.push(chat_row(c, Some(if f["read"].is_i64() { f["read"].as_i64().unwrap() } else { 0 }), per));
+            on.push(chat_row(
+                c,
+                Some(if f["read"].is_i64() {
+                    f["read"].as_i64().unwrap()
+                } else {
+                    0
+                }),
+                per,
+            ));
         }
     }
-    vec![json!({"provider": "mlx", "model": value.clone().filter(models::truthy).unwrap_or(json!(repo)),
+    vec![
+        json!({"provider": "mlx", "model": value.clone().filter(models::truthy).unwrap_or(json!(repo)),
         "name": entry.as_ref().map_or_else(|| json!(repo.rsplit('/').next().unwrap_or(repo)), |e| e["displayName"].clone()),
-        "bytes": if st["bytes"].is_i64() { st["bytes"].clone() } else { Value::Null }, "vram": null, "chats": on})]
+        "bytes": if st["bytes"].is_i64() { st["bytes"].clone() } else { Value::Null }, "vram": null, "chats": on}),
+    ]
 }
 
 fn ollama(chats: &[Value]) -> Vec<Value> {
-    let url = providers::ollama_url(&crate::state::read_json(&models::settings_path()).unwrap_or(json!({})));
-    let Ok(ps) = providers::fetch(&format!("{url}/api/ps"), None, TIMEOUT, None, None) else { return vec![] };
+    let url = providers::ollama_url(
+        &crate::state::read_json(&models::settings_path()).unwrap_or(json!({})),
+    );
+    let Ok(ps) = providers::fetch(&format!("{url}/api/ps"), None, TIMEOUT, None, None) else {
+        return vec![];
+    };
     let mut out = vec![];
     for m in ps["models"].as_array().into_iter().flatten() {
-        let name = if models::truthy(&m["name"]) { &m["name"] } else { &m["model"] };
+        let name = if models::truthy(&m["name"]) {
+            &m["name"]
+        } else {
+            &m["model"]
+        };
         let Some(name) = name.as_str() else { continue };
         let window = m["context_length"].as_i64();
-        let per = ollama_kv_per_token(&providers::ollama_show(&url, name, m["digest"].as_str(), TIMEOUT));
+        let per = ollama_kv_per_token(&providers::ollama_show(
+            &url,
+            name,
+            m["digest"].as_str(),
+            TIMEOUT,
+        ));
         let mut on = vec![];
         for c in chats {
             if c["model"] == format!("ollama/{name}") {

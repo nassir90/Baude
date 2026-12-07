@@ -573,27 +573,47 @@ enum Dispatch {
 fn restore_wanted(server: &Server, conn: u64, msg: &Value) -> Option<(String, Option<PathBuf>)> {
     let sent = &msg["msg"];
     let runs = match msg["op"].as_str()? {
-        "input" => sent["type"] == "user" || sent["type"] == "control_request" && sent["request"]["subtype"] == "rewind_conversation",
+        "input" => {
+            sent["type"] == "user"
+                || sent["type"] == "control_request"
+                    && sent["request"]["subtype"] == "rewind_conversation"
+        }
         "held" => truthy(&msg["send"]),
         _ => false,
     };
-    let session = server.sessions.get(id(&msg["session"])?).filter(|s| runs && s.deleting.is_none())?;
+    let session = server
+        .sessions
+        .get(id(&msg["session"])?)
+        .filter(|s| runs && s.deleting.is_none())?;
     let cwd = text(&session.meta["cwd"]).filter(|c| !Path::new(c).is_dir())?;
-    server.allowed(conn, "manage_write", Some(session)).then(|| (cwd.to_owned(), session.transcript(&server.dir)))
+    server
+        .allowed(conn, "manage_write", Some(session))
+        .then(|| (cwd.to_owned(), session.transcript(&server.dir)))
 }
 
 /// What a restore made of a chat's folder, said: its watchers told it's back, or msg's error if it can't be.
 /// False if msg's not to be taken now.
-fn restored(host: &Host, conn: u64, msg: &Value, cwd: &str, got: Result<Option<String>, crate::worktree::Gone>) -> bool {
+fn restored(
+    host: &Host,
+    conn: u64,
+    msg: &Value,
+    cwd: &str,
+    got: Result<Option<String>, crate::worktree::Gone>,
+) -> bool {
     let server = host.lock().unwrap();
     match got {
         Ok(None) => true,
         Ok(Some(branch)) => {
             let sid = msg["session"].as_str().unwrap_or_default();
             eprintln!("baude-server: made {cwd} again, on {branch}, for {sid}");
-            let note = json!({"op": "claude", "session": sid, "msg": crate::worktree::note(cwd, &branch)});
+            let note =
+                json!({"op": "claude", "session": sid, "msg": crate::worktree::note(cwd, &branch)});
             let mut told: Vec<u64> = server.sessions.get(sid).map_or_else(Vec::new, |s| {
-                s.viewers.iter().filter(|(_, live)| **live).map(|(c, _)| *c).collect()
+                s.viewers
+                    .iter()
+                    .filter(|(_, live)| **live)
+                    .map(|(c, _)| *c)
+                    .collect()
             });
             if !told.contains(&conn) {
                 told.push(conn);
@@ -626,9 +646,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
     if server.stopped {
         return Dispatch::Continue;
     }
-    if !restored
-        && let Some((cwd, transcript)) = restore_wanted(&server, conn, &msg)
-    {
+    if !restored && let Some((cwd, transcript)) = restore_wanted(&server, conn, &msg) {
         return Dispatch::Restore(msg, cwd, transcript);
     }
     let op = msg["op"].as_str().unwrap().to_owned();
@@ -698,9 +716,13 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         // (the Inbox's, notes', feedback's and deciders' ops, chatless: checked as they come, as Python's are)
         "notes" if msg["action"] == "write" => Some("manage_write"),
         "notes" | "edits" => Some("manage_read"),
-        "edit_propose" | "edit_revise" | "edit_withdraw" | "edit_decide" | "edit_adopt" => Some("manage_write"),
+        "edit_propose" | "edit_revise" | "edit_withdraw" | "edit_decide" | "edit_adopt" => {
+            Some("manage_write")
+        }
         "feedback" => Some("access_write"),
-        "deciders" if matches!(msg["what"].as_str(), Some("add" | "remove" | "test")) => Some("access_write"),
+        "deciders" if matches!(msg["what"].as_str(), Some("add" | "remove" | "test")) => {
+            Some("access_write")
+        }
         "deciders" | "decide" => Some("providers"),
         "fixes" if matches!(msg["what"].as_str(), Some("list" | "shot")) => Some("access_read"),
         "fixes" => Some("access_write"),
@@ -824,7 +846,11 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         "search_chats" => crate::search::op(host, &server, conn, &msg),
         "autofix" => {
             let session = text(&msg["session"]).and_then(|sid| server.sessions.get(sid));
-            let cap = if msg["on"].is_null() { "manage_read" } else { "manage_write" };
+            let cap = if msg["on"].is_null() {
+                "manage_read"
+            } else {
+                "manage_write"
+            };
             if session.is_some_and(|s| !server.allowed(conn, cap, Some(s))) {
                 Some(deny(&msg, cap))
             } else {
@@ -1052,7 +1078,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let mut sig_term = signal(SignalKind::terminate())?;
     let mut sig_int = signal(SignalKind::interrupt())?;
     let mut sig_bind = signal(SignalKind::user_defined1())?;
-    let host = output("hostname", &[]).unwrap_or_else(|| "localhost".to_owned());
+    let host = crate::state::hostname();
     let _lock = lock(&options.state, &host)?;
     let me = options.state.join("server.json");
     let mut identity = read_json(&me)

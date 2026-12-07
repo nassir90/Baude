@@ -314,14 +314,21 @@ impl Mesh {
 
     /// The members reached now, nearest first (by hops, then id), as Python's Shared.find walks them.
     pub(crate) fn nearest(&self, local: &str) -> Vec<String> {
-        let mut members: Vec<(usize, String)> =
-            self.routes(local).into_iter().map(|(id, (hops, _))| (hops, id)).collect();
+        let mut members: Vec<(usize, String)> = self
+            .routes(local)
+            .into_iter()
+            .map(|(id, (hops, _))| (hops, id))
+            .collect();
         members.sort();
         members.into_iter().map(|(_, id)| id).collect()
     }
 
     /// The deciders of the members reached, as their records say them: [(member id, its name, [decider])], by name.
-    pub(crate) fn member_deciders(&self, local: &str, own: &str) -> Vec<(String, String, Vec<Value>)> {
+    pub(crate) fn member_deciders(
+        &self,
+        local: &str,
+        own: &str,
+    ) -> Vec<(String, String, Vec<Value>)> {
         let mut members: Vec<String> = self.routes(local).into_keys().collect();
         members.sort_by_key(|m| self.name(local, own, m).to_lowercase());
         members
@@ -329,7 +336,8 @@ impl Mesh {
             .filter_map(|m| {
                 let info = &self.records.get(&m)?["info"];
                 let decs = crate::deciders::from_record(&info["deciders"]);
-                (!decs.is_empty()).then(|| (m, text(&info["name"]).unwrap_or_default().to_owned(), decs))
+                (!decs.is_empty())
+                    .then(|| (m, text(&info["name"]).unwrap_or_default().to_owned(), decs))
             })
             .collect()
     }
@@ -341,7 +349,9 @@ impl Mesh {
             return Some(name.to_owned());
         }
         let low = name.to_lowercase();
-        routes.into_keys().find(|m| self.name(local, own, m).to_lowercase() == low)
+        routes
+            .into_keys()
+            .find(|m| self.name(local, own, m).to_lowercase() == low)
     }
 
     /// Are there links made from here (Python's mesh.outs)?
@@ -572,7 +582,10 @@ impl Mesh {
         server.endpoints_told = Some(told);
         let body = json!({"pid": std::process::id(), "endpoints": [], "agents": [], "proxy": null,
                           "me": {"id": server.id(), "name": server.name()}});
-        let options = crate::atomic::Options { mode: Some(0o600), strict: false };
+        let options = crate::atomic::Options {
+            mode: Some(0o600),
+            strict: false,
+        };
         if let Err(issue) = crate::atomic::write_json(&server.endpoints, &body, None, options) {
             eprintln!("mesh: {}: {issue}", server.endpoints.display());
         }
@@ -1441,17 +1454,26 @@ impl Mesh {
                 .collect();
             let mut out = Vec::new();
             for (n, msg) in asked.into_iter().enumerate() {
-                host.lock().unwrap().mesh.frame_to(link, tunnel, json!({"op":"data","msg":msg}));
+                host.lock()
+                    .unwrap()
+                    .mesh
+                    .frame_to(link, tunnel, json!({"op":"data","msg":msg}));
                 let got = loop {
                     let frame = match timeout(wait.max(Duration::from_secs(10)), rx.recv()).await {
                         Ok(Some(frame)) => frame,
-                        _ => return Err("lost the connection to its host before it answered".to_owned()),
+                        _ => {
+                            return Err(
+                                "lost the connection to its host before it answered".to_owned()
+                            );
+                        }
                     };
                     if frame["op"] == "close" {
                         return Err("lost the connection to its host before it answered".to_owned());
                     }
                     let got = &frame["msg"];
-                    if frame["op"] == "data" && (n == 0 && got["op"] == "hello" || n > 0 && got["req"] == json!(n)) {
+                    if frame["op"] == "data"
+                        && (n == 0 && got["op"] == "hello" || n > 0 && got["req"] == json!(n))
+                    {
                         break got.clone();
                     }
                 };

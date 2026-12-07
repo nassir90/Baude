@@ -3,7 +3,11 @@
 //! configs (its own .claude.json, or an account folder's), the rest of the file kept; read again if Claude writes it
 //! meanwhile.
 
-use std::{fs, os::unix::fs::MetadataExt, path::{Path, PathBuf}};
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
 
 use serde_json::{Value, json};
 
@@ -32,12 +36,20 @@ fn trust(folder: &str, config: &str, cwd: Option<&str>) -> Result<(), String> {
     }
     let cwd = cwd.unwrap_or_default();
     if folder.is_empty() || cwd.is_empty() || !folder.starts_with('/') || !cwd.starts_with('/') {
-        return Err(format!("{} isn't this chat's folder", if folder.is_empty() { "?" } else { folder }));
+        return Err(format!(
+            "{} isn't this chat's folder",
+            if folder.is_empty() { "?" } else { folder }
+        ));
     }
-    if real(Path::new(folder)) != real(Path::new(cwd)) || real(Path::new(folder)) == Path::new("/") {
+    if real(Path::new(folder)) != real(Path::new(cwd)) || real(Path::new(folder)) == Path::new("/")
+    {
         return Err(format!("{folder} isn't this chat's folder"));
     }
-    let stamp = |p: &Path| fs::metadata(p).ok().map(|m| (m.mtime(), m.mtime_nsec(), m.len()));
+    let stamp = |p: &Path| {
+        fs::metadata(p)
+            .ok()
+            .map(|m| (m.mtime(), m.mtime_nsec(), m.len()))
+    };
     for _ in 0..TRIES {
         let before = stamp(&path);
         let mut data: Value = match fs::read(&path) {
@@ -62,8 +74,16 @@ fn trust(folder: &str, config: &str, cwd: Option<&str>) -> Result<(), String> {
         if stamp(&path) != before {
             continue;
         }
-        atomic::write_json(&path, &data, Some(2), atomic::Options { mode: Some(0o600), strict: true })
-            .map_err(|e| os_text(&e, Some(&path)))?;
+        atomic::write_json(
+            &path,
+            &data,
+            Some(2),
+            atomic::Options {
+                mode: Some(0o600),
+                strict: true,
+            },
+        )
+        .map_err(|e| os_text(&e, Some(&path)))?;
         return Ok(());
     }
     Err(format!("{config} kept changing: try again"))
@@ -72,7 +92,9 @@ fn trust(folder: &str, config: &str, cwd: Option<&str>) -> Result<(), String> {
 /// The trust_folder op: the chat's folder trusted, its rules taken.
 pub(crate) fn handle(server: &mut Server, msg: &Value) -> Value {
     let Some(sid) = crate::state::id(&msg["session"]) else {
-        let shown = msg["session"].as_str().map_or_else(|| baude_wire::request::repr(&msg["session"]), str::to_owned);
+        let shown = msg["session"]
+            .as_str()
+            .map_or_else(|| baude_wire::request::repr(&msg["session"]), str::to_owned);
         return error(msg, format!("no session {shown}"));
     };
     let Some(s) = server.sessions.get(sid) else {

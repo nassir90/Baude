@@ -43,13 +43,34 @@ const WAIT_MAX_S: f64 = 600.0;
 const DONE_KEEP_S: f64 = 7.0 * 86400.0;
 const DISMISSED_S: f64 = 2.0 * 86400.0;
 const STYLES: &[&str] = &[
-    "primary", "secondary", "blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate",
+    "primary",
+    "secondary",
+    "blue",
+    "teal",
+    "green",
+    "yellow",
+    "orange",
+    "red",
+    "pink",
+    "purple",
+    "slate",
 ];
 const SCRIPT_OPS: &[&str] = &["inbox_raise", "inbox_withdraw", "inbox_wait"];
 /// The Inbox's ops, which Python's serverrun takes before its chats' path.
 pub(crate) const OPS: &[&str] = &[
-    "inbox", "inbox_press", "inbox_route", "inbox_say", "inbox_dismiss", "inbox_send_now", "inbox_remove",
-    "inbox_picture", "inbox_revise", "inbox_thread_reply", "inbox_raise", "inbox_withdraw", "inbox_wait",
+    "inbox",
+    "inbox_press",
+    "inbox_route",
+    "inbox_say",
+    "inbox_dismiss",
+    "inbox_send_now",
+    "inbox_remove",
+    "inbox_picture",
+    "inbox_revise",
+    "inbox_thread_reply",
+    "inbox_raise",
+    "inbox_withdraw",
+    "inbox_wait",
 ];
 
 type Asks = Map<String, Value>;
@@ -164,7 +185,10 @@ fn asker_sees(ask: &Value) -> (Value, Value) {
     if quiet(ask) {
         (json!("waiting"), Value::Null)
     } else {
-        (ask["status"].clone(), ask.get("answer").cloned().unwrap_or(Value::Null))
+        (
+            ask["status"].clone(),
+            ask.get("answer").cloned().unwrap_or(Value::Null),
+        )
     }
 }
 
@@ -224,13 +248,20 @@ fn answer_said(ask: &Value, whole: bool) -> String {
             Value::String(t) => t.clone(),
             other => baude_wire::py::dumps(other),
         };
-        lines.push(format!("<field name=\"{}\"{label}>{}</field>", x(k), x(&said)));
+        lines.push(format!(
+            "<field name=\"{}\"{label}>{}</field>",
+            x(k),
+            x(&said)
+        ));
     }
     if truthy(&a["text"]) {
         lines.push(format!("<wrote>{}</wrote>", x(s(&a["text"]))));
     }
     if truthy(&a["dismissed"]) {
-        lines.push(format!("<dismissed>{}</dismissed>", x(&say("inbox.dismissed_said", &[]))));
+        lines.push(format!(
+            "<dismissed>{}</dismissed>",
+            x(&say("inbox.dismissed_said", &[]))
+        ));
     }
     if whole {
         lines.push(format!("<ask>\n{}\n</ask>", x(&said(ask, None))));
@@ -281,12 +312,19 @@ fn questions(inp: &Value) -> Vec<&Value> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|q| q["question"].as_str().is_some_and(|t| !baude_wire::py::strip(t).is_empty()))
+        .filter(|q| {
+            q["question"]
+                .as_str()
+                .is_some_and(|t| !baude_wire::py::strip(t).is_empty())
+        })
         .collect()
 }
 
 fn option_line(o: &Value) -> String {
-    let label = o.get("label").map(baude_wire::py::py_str).unwrap_or_default();
+    let label = o
+        .get("label")
+        .map(baude_wire::py::py_str)
+        .unwrap_or_default();
     match o.get("description").filter(|d| truthy(d)) {
         Some(d) => format!("- **{label}**: {}", baude_wire::py::py_str(d)),
         None => format!("- **{label}**"),
@@ -299,7 +337,11 @@ fn question_version(inp: &Value) -> Option<Value> {
     if qs.is_empty() {
         return None;
     }
-    let label_of = |o: &Value| o.get("label").map(baude_wire::py::py_str).unwrap_or_default();
+    let label_of = |o: &Value| {
+        o.get("label")
+            .map(baude_wire::py::py_str)
+            .unwrap_or_default()
+    };
     if qs.len() == 1 && !truthy(&qs[0]["multiSelect"]) {
         let opts: Vec<Value> = options(qs[0])
             .into_iter()
@@ -316,7 +358,9 @@ fn question_version(inp: &Value) -> Option<Value> {
                 json!({"label": if l.is_empty() { "?".to_owned() } else { l }})
             })
             .collect();
-        return Some(json!({"title": qs[0]["question"], "body": body, "buttons": buttons, "form": []}));
+        return Some(
+            json!({"title": qs[0]["question"], "body": body, "buttons": buttons, "form": []}),
+        );
     }
     let mut form = Vec::new();
     let mut parts = Vec::new();
@@ -355,18 +399,27 @@ fn question_version(inp: &Value) -> Option<Value> {
     } else {
         qs[0]["question"].clone()
     };
-    Some(json!({"title": title, "body": parts.join("\n\n"), "form": form,
+    Some(
+        json!({"title": title, "body": parts.join("\n\n"), "form": form,
                 "buttons": [{"label": say("asks.answer", &[]), "style": "primary"},
-                            {"label": say("asks.skip", &[])}]}))
+                            {"label": say("asks.skip", &[])}]}),
+    )
 }
 
 /// What an AskUserQuestion's call is given for a press of its ask: {question: answer}, or None for Skip.
-fn question_answers(inp: &Value, version: &Value, button: usize, values: &Map<String, Value>) -> Option<Value> {
+fn question_answers(
+    inp: &Value,
+    version: &Value,
+    button: usize,
+    values: &Map<String, Value>,
+) -> Option<Value> {
     let qs = questions(inp);
     if version["form"].as_array().is_none_or(Vec::is_empty) {
         let opts = qs.first().map(|q| options(q)).unwrap_or_default();
         return Some(match opts.get(button) {
-            Some(o) => json!({s(&qs[0]["question"]): o.get("label").map(baude_wire::py::py_str).unwrap_or_default()}),
+            Some(o) => {
+                json!({s(&qs[0]["question"]): o.get("label").map(baude_wire::py::py_str).unwrap_or_default()})
+            }
             None => json!({}),
         });
     }
@@ -384,7 +437,11 @@ fn question_answers(inp: &Value, version: &Value, button: usize, values: &Map<St
                 .iter()
                 .enumerate()
                 .filter(|(j, _)| values.get(&format!("q{i}_{j}")).is_some_and(truthy))
-                .map(|(_, o)| o.get("label").map(baude_wire::py::py_str).unwrap_or_default())
+                .map(|(_, o)| {
+                    o.get("label")
+                        .map(baude_wire::py::py_str)
+                        .unwrap_or_default()
+                })
                 .collect();
             if !other.is_empty() {
                 picked.push(other);
@@ -393,7 +450,10 @@ fn question_answers(inp: &Value, version: &Value, button: usize, values: &Map<St
         } else if !other.is_empty() {
             other
         } else {
-            values.get(&format!("q{i}")).map(baude_wire::py::py_str).unwrap_or_default()
+            values
+                .get(&format!("q{i}"))
+                .map(baude_wire::py::py_str)
+                .unwrap_or_default()
         };
         if !said.is_empty() {
             out.insert(s(&q["question"]).to_owned(), json!(said));
@@ -449,12 +509,15 @@ impl Inbox {
             if matches!(status.as_str(), "answered" | "withdrawn")
                 && !dismissed(&a)
                 && !(chat.is_some()
-                    && (truthy(&a["_tell"]) || now() - a["_done"].as_f64().unwrap_or(0.0) < DONE_KEEP_S))
+                    && (truthy(&a["_tell"])
+                        || now() - a["_done"].as_f64().unwrap_or(0.0) < DONE_KEEP_S))
             {
                 continue;
             }
             let archived = chat.is_some_and(|c| truthy(&c.meta["archived"]));
-            if status == "waiting" && (!is_chats(&a) || chat.is_none() || archived || truthy(&a["question"])) {
+            if status == "waiting"
+                && (!is_chats(&a) || chat.is_none() || archived || truthy(&a["question"]))
+            {
                 a["status"] = json!("stopped");
             }
             if status == "answered" && truthy(&a["_tell"]) && chat.is_some() && archived {
@@ -509,8 +572,11 @@ impl Inbox {
         self.fresh.insert(sha.clone(), Instant::now());
         if !path.exists() {
             let folder = self.folder.join("pictures");
-            let _ = std::os::unix::fs::DirBuilderExt::mode(fs::DirBuilder::new().recursive(true), 0o700)
-                .create(&folder);
+            let _ = std::os::unix::fs::DirBuilderExt::mode(
+                fs::DirBuilder::new().recursive(true),
+                0o700,
+            )
+            .create(&folder);
             crate::state::write_strict(&path, data, None).map_err(|e| e.to_string())?;
         }
         Ok(sha)
@@ -519,34 +585,61 @@ impl Inbox {
     fn picture_kept(&mut self, p: &Value) -> Result<Value> {
         let name = p["name"].as_str().filter(|n| valid_name(n));
         let Some(name) = name else {
-            return Err(say("inbox.bad_name", &[("name", json!(baude_wire::py::py_str(&p["name"])))]));
+            return Err(say(
+                "inbox.bad_name",
+                &[("name", json!(baude_wire::py::py_str(&p["name"])))],
+            ));
         };
         let bad = || say("inbox.bad_picture", &[("name", json!(name))]);
         let data = base64::engine::general_purpose::STANDARD
             .decode(p["data"].as_str().unwrap_or_default())
             .map_err(|_| bad())?;
         let mime = crate::imagehead::mime_of(&data).ok_or_else(bad)?;
-        let limit = if mime == "video/mp4" { VIDEO_MAX } else { baude_wire::constants::IMAGE_BYTES_MAX as usize };
+        let limit = if mime == "video/mp4" {
+            VIDEO_MAX
+        } else {
+            baude_wire::constants::IMAGE_BYTES_MAX as usize
+        };
         if data.len() > limit {
-            return Err(say("inbox.too_big", &[("name", json!(name)), ("max", json!(limit))]));
+            return Err(say(
+                "inbox.too_big",
+                &[("name", json!(name)), ("max", json!(limit))],
+            ));
         }
-        let (w, h) = crate::imagehead::size_of(&data, mime).map_or((Value::Null, Value::Null), |(w, h)| (json!(w), json!(h)));
+        let (w, h) = crate::imagehead::size_of(&data, mime)
+            .map_or((Value::Null, Value::Null), |(w, h)| (json!(w), json!(h)));
         let sha = self.keep(&data)?;
-        Ok(json!({"name": name, "mime": mime, "size": data.len(), "width": w, "height": h, "sha": sha}))
+        Ok(
+            json!({"name": name, "mime": mime, "size": data.len(), "width": w, "height": h, "sha": sha}),
+        )
     }
 
     /// An ask's version from what a request gives, each left out taken from last (the version before).
     fn version(&mut self, msg: &Value, last: Option<&Value>, by: Value) -> Result<Value> {
         let empty = json!({});
         let last_v = last.unwrap_or(&empty);
-        let body = if msg["body"].is_null() { &last_v["body"] } else { &msg["body"] };
-        let Some(body) = body.as_str().filter(|b| !baude_wire::py::strip(b).is_empty()) else {
+        let body = if msg["body"].is_null() {
+            &last_v["body"]
+        } else {
+            &msg["body"]
+        };
+        let Some(body) = body
+            .as_str()
+            .filter(|b| !baude_wire::py::strip(b).is_empty())
+        else {
             return Err("an ask needs a body".into());
         };
-        let title = if msg.get("title").is_some_and(|t| !t.is_null()) { &msg["title"] } else { &last_v["title"] };
+        let title = if msg.get("title").is_some_and(|t| !t.is_null()) {
+            &msg["title"]
+        } else {
+            &last_v["title"]
+        };
         let mut pictures: Vec<Value> = last_v["pictures"].as_array().cloned().unwrap_or_default();
         if !msg["pictures"].is_null() {
-            let Some(given) = msg["pictures"].as_array().filter(|p| p.len() <= PICTURES_MAX) else {
+            let Some(given) = msg["pictures"]
+                .as_array()
+                .filter(|p| p.len() <= PICTURES_MAX)
+            else {
                 return Err(format!("an ask has {PICTURES_MAX} pictures at most"));
             };
             let mut by_name = Map::new();
@@ -557,7 +650,11 @@ impl Inbox {
             pictures = by_name.into_iter().map(|(_, v)| v).collect();
         }
         let names: Vec<&str> = pictures.iter().map(|p| s(&p["name"])).collect();
-        let buttons = if msg["buttons"].is_null() { &last_v["buttons"] } else { &msg["buttons"] };
+        let buttons = if msg["buttons"].is_null() {
+            &last_v["buttons"]
+        } else {
+            &msg["buttons"]
+        };
         let Some(buttons) = buttons.as_array().filter(|b| !b.is_empty()) else {
             return Err(say("inbox.no_buttons", &[]));
         };
@@ -566,32 +663,65 @@ impl Inbox {
         }
         let mut clean = Vec::new();
         for b in buttons {
-            let b = if b.is_string() { json!({"label": b}) } else { b.clone() };
-            let Some(label) = b["label"].as_str().filter(|l| !baude_wire::py::strip(l).is_empty()) else {
+            let b = if b.is_string() {
+                json!({"label": b})
+            } else {
+                b.clone()
+            };
+            let Some(label) = b["label"]
+                .as_str()
+                .filter(|l| !baude_wire::py::strip(l).is_empty())
+            else {
                 return Err("a button needs a label".into());
             };
-            let label: String = baude_wire::py::split(label).join(" ").chars().take(LABEL_MAX).collect();
-            let style = b["style"].as_str().filter(|st| STYLES.contains(st)).unwrap_or("secondary");
+            let label: String = baude_wire::py::split(label)
+                .join(" ")
+                .chars()
+                .take(LABEL_MAX)
+                .collect();
+            let style = b["style"]
+                .as_str()
+                .filter(|st| STYLES.contains(st))
+                .unwrap_or("secondary");
             let mut out = json!({"label": label, "style": style});
             if !b["picture"].is_null() {
                 if !b["picture"].as_str().is_some_and(|p| names.contains(&p)) {
-                    return Err(format!("{label}: no picture named {}", baude_wire::py::py_str(&b["picture"])));
+                    return Err(format!(
+                        "{label}: no picture named {}",
+                        baude_wire::py::py_str(&b["picture"])
+                    ));
                 }
                 out["picture"] = b["picture"].clone();
             }
             clean.push(out);
         }
-        let form = if msg["form"].is_null() { last_v["form"].clone() } else { msg["form"].clone() };
+        let form = if msg["form"].is_null() {
+            last_v["form"].clone()
+        } else {
+            msg["form"].clone()
+        };
         let form = if form.is_null() { json!([]) } else { form };
         let Some(form) = form.as_array().filter(|f| f.len() <= forms::FIELDS_MAX) else {
             return Err(format!("a form has {} fields at most", forms::FIELDS_MAX));
         };
         let form: Vec<Value> = form.iter().map(forms::clean_field).collect::<Result<_>>()?;
-        let n = if last.is_some() { last_v["n"].as_i64().unwrap_or(0) + 1 } else { 1 };
+        let n = if last.is_some() {
+            last_v["n"].as_i64().unwrap_or(0) + 1
+        } else {
+            1
+        };
         let title = title
             .as_str()
             .filter(|t| !baude_wire::py::strip(t).is_empty())
-            .map_or(Value::Null, |t| json!(baude_wire::py::split(t).join(" ").chars().take(TITLE_MAX).collect::<String>()));
+            .map_or(Value::Null, |t| {
+                json!(
+                    baude_wire::py::split(t)
+                        .join(" ")
+                        .chars()
+                        .take(TITLE_MAX)
+                        .collect::<String>()
+                )
+            });
         Ok(json!({"n": n, "at": now(), "by": by, "title": title,
                   "body": body.chars().take(BODY_MAX).collect::<String>(), "pictures": pictures,
                   "buttons": clean, "form": form}))
@@ -604,7 +734,9 @@ impl Inbox {
 
 fn valid_name(name: &str) -> bool {
     let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
         && name.len() <= 100
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
@@ -640,7 +772,12 @@ fn listing(server: &Server, conn: u64) -> Vec<Value> {
         .values()
         .filter(|a| matches!(s(&a["status"]), "waiting" | "stopped") || dismissed(a))
         .collect();
-    asks.sort_by(|a, b| a["at"].as_f64().unwrap_or(0.0).total_cmp(&b["at"].as_f64().unwrap_or(0.0)));
+    asks.sort_by(|a, b| {
+        a["at"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .total_cmp(&b["at"].as_f64().unwrap_or(0.0))
+    });
     asks.into_iter()
         .filter_map(|a| {
             let session = server.sessions.get(s(&a["session"]));
@@ -652,11 +789,17 @@ fn listing(server: &Server, conn: u64) -> Vec<Value> {
 }
 
 fn acting(server: &Server, conn: u64) -> Option<&str> {
-    server.connections.get(&conn).and_then(|c| c.acting.as_deref())
+    server
+        .connections
+        .get(&conn)
+        .and_then(|c| c.acting.as_deref())
 }
 
 fn has_task(server: &Server, conn: u64) -> bool {
-    server.connections.get(&conn).is_some_and(|c| c.task.is_some())
+    server
+        .connections
+        .get(&conn)
+        .is_some_and(|c| c.task.is_some())
 }
 
 /// A connection come through the mesh (Python's conn.origin), not a chat's own tools judged as its starter.
@@ -706,7 +849,10 @@ fn own(server: &Server, conn: u64, sid: Option<&str>) -> Result<String> {
 }
 
 fn no_ask(msg: &Value) -> String {
-    say("inbox.no_ask", &[("ask", json!(baude_wire::py::py_str(&msg["ask"])))])
+    say(
+        "inbox.no_ask",
+        &[("ask", json!(baude_wire::py::py_str(&msg["ask"])))],
+    )
 }
 
 /// The ask a chat's request names: Err if it isn't that chat's own, or conn isn't its tools'.
@@ -761,10 +907,14 @@ fn find(server: &Server, conn: u64, msg: &Value, write: bool) -> Result<String> 
 /// The ask a script's request names, and its run's Bot: Err if the run isn't going with that token, or the ask isn't
 /// its own.
 fn run_ask(server: &Server, msg: &Value) -> Result<(String, String)> {
-    let (sid, ..) = crate::tasks::run_of(server, msg).ok_or_else(|| say("host_errors.no_run", &[]))?;
+    let (sid, ..) =
+        crate::tasks::run_of(server, msg).ok_or_else(|| say("host_errors.no_run", &[]))?;
     let aid = text(&msg["ask"]).unwrap_or_default();
     let Some(ask) = server.inbox.get(aid) else {
-        return Err(say("inbox.no_ask", &[("ask", json!(baude_wire::py::py_str(&msg["ask"])))]));
+        return Err(say(
+            "inbox.no_ask",
+            &[("ask", json!(baude_wire::py::py_str(&msg["ask"])))],
+        ));
     };
     if ask["run"] != msg["run"] {
         return Err(say("inbox.not_yours", &[]));
@@ -790,7 +940,10 @@ pub(crate) fn run_over(server: &mut Server, rid: &str) {
             continue;
         }
         if a["status"] == "waiting" {
-            set(a, json!({"status": "stopped", "proposal": null, "sent_to": null, "sent_to_name": null}));
+            set(
+                a,
+                json!({"status": "stopped", "proposal": null, "sent_to": null, "sent_to_name": null}),
+            );
             changed.push(aid);
         } else if matches!(s(&a["status"]), "answered" | "withdrawn") && !dismissed(a) {
             server.inbox.asks.shift_remove(&aid);
@@ -807,8 +960,13 @@ pub(crate) fn run_over(server: &mut Server, rid: &str) {
 
 /// A run's asks masked again as a secret of it is kept; the heads told.
 pub(crate) fn masked(server: &mut Server, sid: &str, rid: &str) {
-    let mine: Vec<String> =
-        server.inbox.asks.iter().filter(|(_, a)| a["run"] == json!(rid)).map(|(k, _)| k.clone()).collect();
+    let mine: Vec<String> = server
+        .inbox
+        .asks
+        .iter()
+        .filter(|(_, a)| a["run"] == json!(rid))
+        .map(|(k, _)| k.clone())
+        .collect();
     for aid in &mine {
         let versions: Vec<Value> = server.inbox.asks[aid]["versions"]
             .as_array()
@@ -829,7 +987,8 @@ pub(crate) fn masked(server: &mut Server, sid: &str, rid: &str) {
 
 /// A task's script's ask: raised for its run's Bot.
 fn run_raise(server: &mut Server, msg: &Value) -> Result<Value> {
-    let (sid, task, name) = crate::tasks::run_of(server, msg).ok_or_else(|| say("host_errors.no_run", &[]))?;
+    let (sid, task, name) =
+        crate::tasks::run_of(server, msg).ok_or_else(|| say("host_errors.no_run", &[]))?;
     let rid = s(&msg["run"]).to_owned();
     let asked = crate::tasks::mask_ask(server, &sid, &rid, msg);
     let version = server.inbox.version(&asked, None, Value::Null)?;
@@ -855,7 +1014,11 @@ fn run_wait(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Option<
     let rid = s(&msg["run"]).to_owned();
     let timeout = msg["timeout"].as_f64().map(|t| t.max(0.0));
     let end = timeout.map(|t| tokio::time::Instant::now() + Duration::from_secs_f64(t));
-    let waits = server.inbox.get(&aid).is_some_and(|a| a["status"] == "waiting") && timeout.is_none_or(|t| t > 0.0);
+    let waits = server
+        .inbox
+        .get(&aid)
+        .is_some_and(|a| a["status"] == "waiting")
+        && timeout.is_none_or(|t| t > 0.0);
     if waits {
         crate::tasks::run_waiting(server, &rid, true);
     }
@@ -866,12 +1029,19 @@ fn run_wait(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Option<
             let notified = changed.notified();
             {
                 let server = host.lock().unwrap();
-                let waiting = server.inbox.get(&aid).is_some_and(|a| asker_sees(a).0 == "waiting");
-                if !waiting || crate::tasks::run_stopping(&server, &rid) || end.is_some_and(|e| tokio::time::Instant::now() >= e) {
+                let waiting = server
+                    .inbox
+                    .get(&aid)
+                    .is_some_and(|a| asker_sees(a).0 == "waiting");
+                if !waiting
+                    || crate::tasks::run_stopping(&server, &rid)
+                    || end.is_some_and(|e| tokio::time::Instant::now() >= e)
+                {
                     break;
                 }
             }
-            let until = end.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_millis(500));
+            let until =
+                end.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_millis(500));
             tokio::select! {
                 () = notified => {}
                 () = tokio::time::sleep(Duration::from_millis(500)) => {}
@@ -879,11 +1049,18 @@ fn run_wait(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Option<
             }
         }
         let mut server = host.lock().unwrap();
-        let (status, answer) = server.inbox.get(&aid).map_or((json!("stopped"), Value::Null), asker_sees);
+        let (status, answer) = server
+            .inbox
+            .get(&aid)
+            .map_or((json!("stopped"), Value::Null), asker_sees);
         if waits {
             crate::tasks::run_waiting(&mut server, &rid, false);
         }
-        let answer = reply(&msg, "inbox_answered", json!({"ask": aid, "status": status, "answer": answer}));
+        let answer = reply(
+            &msg,
+            "inbox_answered",
+            json!({"ask": aid, "status": status, "answer": answer}),
+        );
         server.send(conn, answer);
     });
     None
@@ -907,10 +1084,17 @@ fn raise(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
 }
 
 fn withdraw(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
-    let aid = if msg["run"].is_null() { chat_ask(server, conn, msg)? } else { run_ask(server, msg)?.0 };
+    let aid = if msg["run"].is_null() {
+        chat_ask(server, conn, msg)?
+    } else {
+        run_ask(server, msg)?.0
+    };
     let ask = mut_ask(server, &aid);
     if ask["status"] == "waiting" {
-        set(ask, json!({"status": "withdrawn", "proposal": null, "_done": now()}));
+        set(
+            ask,
+            json!({"status": "withdrawn", "proposal": null, "_done": now()}),
+        );
     }
     server.inbox.save();
     tell(server, &aid, false);
@@ -928,7 +1112,10 @@ fn picked(ask: &Value, msg: &Value) -> Result<(Value, usize, Map<String, Value>)
         .filter(|_| !msg["button"].is_boolean())
         .filter(|n| (0..buttons as i64).contains(n))
     else {
-        return Err(say("inbox.no_button", &[("n", json!(baude_wire::py::py_str(&msg["button"])))]));
+        return Err(say(
+            "inbox.no_button",
+            &[("n", json!(baude_wire::py::py_str(&msg["button"])))],
+        ));
     };
     let mut values = Map::new();
     if let Some(form) = v["form"].as_array().filter(|f| !f.is_empty()) {
@@ -946,7 +1133,13 @@ fn picked(ask: &Value, msg: &Value) -> Result<(Value, usize, Map<String, Value>)
     Ok((v, n as usize, values))
 }
 
-fn answer_question(server: &mut Server, sid: &str, rid: &str, answers: Option<Value>, said: Option<&str>) -> Result<()> {
+fn answer_question(
+    server: &mut Server,
+    sid: &str,
+    rid: &str,
+    answers: Option<Value>,
+    said: Option<&str>,
+) -> Result<()> {
     let Some(session) = server.sessions.get_mut(sid) else {
         return Err(say("inbox.not_waiting", &[]));
     };
@@ -981,11 +1174,20 @@ fn answer_by_question(server: &mut Server, aid: &str, msg: &Value) -> Result<Val
     }
     let (v, n, values) = picked(&ask, msg)?;
     let answers = question_answers(&ask["_question_input"], &v, n, &values);
-    answer_question(server, s(&ask["session"]), s(&ask["question"]), answers, None)?;
+    answer_question(
+        server,
+        s(&ask["session"]),
+        s(&ask["question"]),
+        answers,
+        None,
+    )?;
     let at = now();
     let a = mut_ask(server, aid);
     a["answer"] = json!({"button": n, "label": v["buttons"][n]["label"], "values": values, "by": null, "at": at});
-    set(a, json!({"status": "answered", "proposal": null, "sent_to": null, "sent_to_name": null, "_done": at}));
+    set(
+        a,
+        json!({"status": "answered", "proposal": null, "sent_to": null, "sent_to_name": null, "_done": at}),
+    );
     server.inbox.save();
     tell(server, aid, false);
     Ok(json!({"ask": aid}))
@@ -1027,7 +1229,10 @@ fn press(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
         } else {
             let at = now();
             a["answer"] = json!({"button": n, "label": v["buttons"][n]["label"], "values": values, "by": by, "at": at});
-            set(a, json!({"status": "answered", "proposal": null, "sent_to": null, "sent_to_name": null}));
+            set(
+                a,
+                json!({"status": "answered", "proposal": null, "sent_to": null, "sent_to_name": null}),
+            );
             if is_chats(a) {
                 set(a, json!({"_tell": true, "_done": at}));
             }
@@ -1040,8 +1245,16 @@ fn press(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
     }
     if done {
         let label = s(&v["buttons"][n]["label"]).to_owned();
-        let said = if values.is_empty() { label } else { format!("{label} {}", baude_wire::py::dumps(&json!(values))) };
-        let values = if values.is_empty() { Value::Null } else { json!(values) };
+        let said = if values.is_empty() {
+            label
+        } else {
+            format!("{label} {}", baude_wire::py::dumps(&json!(values)))
+        };
+        let values = if values.is_empty() {
+            Value::Null
+        } else {
+            json!(values)
+        };
         run_log(server, &ask, "answer", &said, values);
     }
     tell(server, &aid, false);
@@ -1056,7 +1269,11 @@ fn revise(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
         masked_msg = crate::tasks::mask_ask(server, &sid, s(&msg["run"]), msg);
         (aid, Value::Null, &masked_msg)
     } else {
-        if server.inbox.get(text(&msg["ask"]).unwrap_or_default()).is_some_and(|a| truthy(&a["question"])) {
+        if server
+            .inbox
+            .get(text(&msg["ask"]).unwrap_or_default())
+            .is_some_and(|a| truthy(&a["question"]))
+        {
             return Err("a chat's questions are its model's call's: they aren't revised".into());
         }
         let aid = find(server, conn, msg, true)?;
@@ -1064,9 +1281,16 @@ fn revise(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
         (aid, by, msg)
     };
     let ask = server.inbox.get(&aid).cloned().unwrap();
-    let own = scripts || is_chats(&ask) && acting(server, conn) == Some(s(&ask["session"])) && !has_task(server, conn);
+    let own = scripts
+        || is_chats(&ask)
+            && acting(server, conn) == Some(s(&ask["session"]))
+            && !has_task(server, conn);
     let reopens = own && ask["status"] == "answered";
-    let before = if reopens && truthy(&ask["_tell"]) { ask["answer"].clone() } else { Value::Null };
+    let before = if reopens && truthy(&ask["_tell"]) {
+        ask["answer"].clone()
+    } else {
+        Value::Null
+    };
     if ask["status"] != "waiting" && !reopens {
         return Err(say("inbox.not_waiting", &[]));
     }
@@ -1080,7 +1304,10 @@ fn revise(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
         *versions = std::iter::once(first).chain(keep).collect();
     }
     let n = versions.len();
-    set(a, json!({"status": "waiting", "answer": null, "proposal": null}));
+    set(
+        a,
+        json!({"status": "waiting", "answer": null, "proposal": null}),
+    );
     unset(a, &["_tell"]);
     server.inbox.save();
     tell(server, &aid, false);
@@ -1111,7 +1338,9 @@ fn thread_reply(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
             .unwrap_or_else(|| session.listing(&server.dir)["title"].clone())
     });
     let comments = ask["comments"].as_array().cloned().unwrap_or_default();
-    if !matches!(s(&ask["status"]), "waiting" | "answered") || !comments.iter().any(|c| !truthy(&c["by"])) {
+    if !matches!(s(&ask["status"]), "waiting" | "answered")
+        || !comments.iter().any(|c| !truthy(&c["by"]))
+    {
         return Err(say("inbox.reply_nothing_written", &[]));
     }
     if comments.iter().any(|c| truthy(&c["pending"]))
@@ -1124,7 +1353,10 @@ fn thread_reply(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
     a["comments"].as_array_mut().unwrap().push(json!({
         "id": uuid::Uuid::new_v4().to_string(), "text": reply_text.chars().take(REPLY_MAX).collect::<String>(),
         "at": now(), "pending": false, "by": by}));
-    set(a, json!({"status": "waiting", "answer": null, "proposal": null}));
+    set(
+        a,
+        json!({"status": "waiting", "answer": null, "proposal": null}),
+    );
     unset(a, &["_tell", "_comment", "replied"]);
     server.inbox.save();
     tell(server, &aid, false);
@@ -1150,11 +1382,22 @@ fn attachment(server: &mut Server, block: &Value) -> Result<Value> {
         return Err(only());
     }
     let mime = s(&src["media_type"]);
-    if kind == "image" && !mime.starts_with("image/") || kind == "document" && mime != "application/pdf" {
+    if kind == "image" && !mime.starts_with("image/")
+        || kind == "document" && mime != "application/pdf"
+    {
         return Err(only());
     }
-    let name = if truthy(&block["title"]) { block["title"].clone() } else { json!(kind) };
-    let too_big = || say("inbox.too_big", &[("name", name.clone()), ("max", json!(ATTACHMENT_MAX))]);
+    let name = if truthy(&block["title"]) {
+        block["title"].clone()
+    } else {
+        json!(kind)
+    };
+    let too_big = || {
+        say(
+            "inbox.too_big",
+            &[("name", name.clone()), ("max", json!(ATTACHMENT_MAX))],
+        )
+    };
     let Some(data) = src["data"].as_str() else {
         return Err(too_big());
     };
@@ -1168,8 +1411,10 @@ fn attachment(server: &mut Server, block: &Value) -> Result<Value> {
         return Err(too_big());
     }
     let sha = server.inbox.keep(&bytes)?;
-    Ok(json!({"kind": kind, "media_type": mime, "name": text(&block["title"]).unwrap_or_default(),
-              "sha": sha, "size": bytes.len()}))
+    Ok(
+        json!({"kind": kind, "media_type": mime, "name": text(&block["title"]).unwrap_or_default(),
+              "sha": sha, "size": bytes.len()}),
+    )
 }
 
 fn say_op(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
@@ -1184,16 +1429,32 @@ fn say_op(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
             return Err(say("inbox.not_waiting", &[]));
         }
         let cut: String = written.chars().take(TEXT_MAX).collect();
-        answer_question(server, s(&ask["session"]), s(&ask["question"]), None, Some(&cut))?;
+        answer_question(
+            server,
+            s(&ask["session"]),
+            s(&ask["question"]),
+            None,
+            Some(&cut),
+        )?;
         let at = now();
         let a = mut_ask(server, &aid);
-        a["answer"] = json!({"button": -1, "label": "", "values": {}, "text": cut, "by": null, "at": at});
-        set(a, json!({"status": "answered", "proposal": null, "sent_to": null, "sent_to_name": null, "_done": at}));
+        a["answer"] =
+            json!({"button": -1, "label": "", "values": {}, "text": cut, "by": null, "at": at});
+        set(
+            a,
+            json!({"status": "answered", "proposal": null, "sent_to": null, "sent_to_name": null, "_done": at}),
+        );
         server.inbox.save();
         tell(server, &aid, false);
         return Ok(json!({"ask": aid}));
     }
-    let blocks: Vec<Value> = msg["attachments"].as_array().into_iter().flatten().take(ATTACHMENTS_MOST).cloned().collect();
+    let blocks: Vec<Value> = msg["attachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(ATTACHMENTS_MOST)
+        .cloned()
+        .collect();
     if blocks.iter().any(|b| b["type"] == "document")
         && server
             .sessions
@@ -1202,7 +1463,10 @@ fn say_op(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
     {
         return Err("this chat's model takes images, not PDFs".into());
     }
-    let kept: Vec<Value> = blocks.iter().map(|b| attachment(server, b)).collect::<Result<_>>()?;
+    let kept: Vec<Value> = blocks
+        .iter()
+        .map(|b| attachment(server, b))
+        .collect::<Result<_>>()?;
     if baude_wire::py::strip(written).is_empty() && kept.is_empty() {
         return Err("nothing to send".into());
     }
@@ -1243,9 +1507,13 @@ fn say_op(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
         .take(TEXT_MAX)
         .collect();
     a["replied"] = n;
-    a["answer"] = json!({"button": -1, "label": "", "values": {}, "text": combined, "by": null, "at": at});
-    set(a, json!({"status": "answered", "proposal": null, "sent_to": null, "sent_to_name": null, "_done": at,
-                  "_tell": true, "_comment": cid}));
+    a["answer"] =
+        json!({"button": -1, "label": "", "values": {}, "text": combined, "by": null, "at": at});
+    set(
+        a,
+        json!({"status": "answered", "proposal": null, "sent_to": null, "sent_to_name": null, "_done": at,
+                  "_tell": true, "_comment": cid}),
+    );
     let said: String = written.chars().take(200).collect();
     run_log(server, &ask, "answer", &said, Value::Null);
     server.inbox.save();
@@ -1271,17 +1539,31 @@ fn dismiss(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
         return Err(say("inbox.not_waiting", &[]));
     }
     let a = mut_ask(server, &aid);
-    let mut answer = json!({"button": -2, "label": "", "values": {}, "dismissed": true, "by": null, "at": at});
+    let mut answer =
+        json!({"button": -2, "label": "", "values": {}, "dismissed": true, "by": null, "at": at});
     if hush {
         answer["quiet"] = json!(true);
     }
     a["answer"] = answer;
-    set(a, json!({"status": "answered", "proposal": null, "sent_to": null, "sent_to_name": null, "_done": at,
-                  "_tell": !hush}));
+    set(
+        a,
+        json!({"status": "answered", "proposal": null, "sent_to": null, "sent_to_name": null, "_done": at,
+                  "_tell": !hush}),
+    );
     if hush {
         unset(a, &["_tell"]);
     }
-    run_log(server, &ask, "answer", if hush { "dismissed quietly" } else { "dismissed" }, Value::Null);
+    run_log(
+        server,
+        &ask,
+        "answer",
+        if hush {
+            "dismissed quietly"
+        } else {
+            "dismissed"
+        },
+        Value::Null,
+    );
     server.inbox.save();
     tell(server, &aid, false);
     server.inbox.woken = true;
@@ -1291,8 +1573,15 @@ fn dismiss(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
 fn send_now(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
     let aid = find(server, conn, msg, true)?;
     let ask = server.inbox.get(&aid).cloned().unwrap();
-    let pending: Vec<&Value> = ask["comments"].as_array().into_iter().flatten().filter(|c| truthy(&c["pending"])).collect();
-    if pending.is_empty() || (!msg["comment"].is_null() && !pending.iter().any(|c| c["id"] == msg["comment"])) {
+    let pending: Vec<&Value> = ask["comments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| truthy(&c["pending"]))
+        .collect();
+    if pending.is_empty()
+        || (!msg["comment"].is_null() && !pending.iter().any(|c| c["id"] == msg["comment"]))
+    {
         return Err("no pending comment".into());
     }
     if ask["status"] != "answered" || !ask["answer"].is_object() {
@@ -1311,17 +1600,36 @@ fn send_now(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
 
 fn sent_text(server: &Server, ask: &Value, note: &Value, host: bool) -> String {
     let mut head = if is_chats(ask) {
-        say("inbox.chat_sent", &[("chat", json!(text(&ask["chat"]).unwrap_or_default())), ("ask", ask["id"].clone())])
+        say(
+            "inbox.chat_sent",
+            &[
+                ("chat", json!(text(&ask["chat"]).unwrap_or_default())),
+                ("ask", ask["id"].clone()),
+            ],
+        )
     } else {
-        say("inbox.bot_sent", &[("task", ask["task_name"].clone()), ("ask", ask["id"].clone()),
-                                ("bot", json!(text(&ask["bot"]).unwrap_or("Bot")))])
+        say(
+            "inbox.bot_sent",
+            &[
+                ("task", ask["task_name"].clone()),
+                ("ask", ask["id"].clone()),
+                ("bot", json!(text(&ask["bot"]).unwrap_or("Bot"))),
+            ],
+        )
     };
     if host {
         head += " ";
-        head += &say("inbox.sent_host", &[("host", json!(server.name())), ("id", json!(server.id()))]);
+        head += &say(
+            "inbox.sent_host",
+            &[("host", json!(server.name())), ("id", json!(server.id()))],
+        );
     }
     let mut parts = Vec::new();
-    if let Some(note) = note.as_str().map(baude_wire::py::strip).filter(|n| !n.is_empty()) {
+    if let Some(note) = note
+        .as_str()
+        .map(baude_wire::py::strip)
+        .filter(|n| !n.is_empty())
+    {
         parts.push(say("inbox.forward_note", &[("note", json!(note))]));
     }
     parts.push(head);
@@ -1336,8 +1644,15 @@ fn route(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Result<Val
     }
     if truthy(&msg["bot"]) && truthy(&msg["bot_host"]) && msg["bot_host"] != json!(server.id()) {
         let a = mut_ask(server, &aid);
-        let name = if truthy(&msg["bot_name"]) { msg["bot_name"].clone() } else { json!("Bot") };
-        set(a, json!({"sent_to": msg["bot"], "sent_to_name": name, "_sent_to_host": msg["bot_host"]}));
+        let name = if truthy(&msg["bot_name"]) {
+            msg["bot_name"].clone()
+        } else {
+            json!("Bot")
+        };
+        set(
+            a,
+            json!({"sent_to": msg["bot"], "sent_to_name": name, "_sent_to_host": msg["bot_host"]}),
+        );
         server.inbox.save();
         tell(server, &aid, false);
         let ask = server.inbox.get(&aid).cloned().unwrap();
@@ -1358,7 +1673,11 @@ fn route(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Result<Val
 fn to_bot(server: &mut Server, conn: u64, aid: &str, sid: &str, note: &Value) -> Result<Value> {
     let ask = server.inbox.get(aid).cloned().unwrap();
     let name = match server.sessions.get(sid) {
-        Some(b) if b.deleting.is_none() && truthy(&b.meta["bot"]) && server.allowed(conn, "manage_write", Some(b)) => {
+        Some(b)
+            if b.deleting.is_none()
+                && truthy(&b.meta["bot"])
+                && server.allowed(conn, "manage_write", Some(b)) =>
+        {
             text(&b.meta["bot"]["name"]).unwrap_or("Bot").to_owned()
         }
         _ => return Err(format!("no Bot {sid} here")),
@@ -1372,9 +1691,12 @@ fn to_bot(server: &mut Server, conn: u64, aid: &str, sid: &str, note: &Value) ->
                "host": server.id(), "host_name": server.name(), "session": ask["session"],
                "task": ask["task"], "run": ask["run"]})
     };
-    crate::sessions::take_input(server, sid,
+    crate::sessions::take_input(
+        server,
+        sid,
         json!({"type": "user", "uuid": uuid::Uuid::new_v4().to_string(), "message": {"role": "user", "content": message}}),
-        sender)?;
+        sender,
+    )?;
     let a = mut_ask(server, aid);
     set(a, json!({"sent_to": sid, "sent_to_name": name}));
     server.inbox.save();
@@ -1382,9 +1704,18 @@ fn to_bot(server: &mut Server, conn: u64, aid: &str, sid: &str, note: &Value) ->
     Ok(json!({"ask": aid}))
 }
 
-fn to_model(host: &Host, server: &mut Server, aid: &str, model: &Value, effort: &Value) -> Result<Value> {
+fn to_model(
+    host: &Host,
+    server: &mut Server,
+    aid: &str,
+    model: &Value,
+    effort: &Value,
+) -> Result<Value> {
     if !crate::sessions::can_run(server, model) {
-        return Err(say("host_errors.cant_run", &[("host", json!(server.name())), ("model", model.clone())]));
+        return Err(say(
+            "host_errors.cant_run",
+            &[("host", json!(server.name())), ("model", model.clone())],
+        ));
     }
     let name = server
         .models
@@ -1420,8 +1751,13 @@ fn to_model(host: &Host, server: &mut Server, aid: &str, model: &Value, effort: 
 
 /// A model's answer to the ask aid (what it said), or why it failed: its proposal.
 fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Option<String>) {
-    let Some(ask) = server.inbox.get(aid).cloned() else { return };
-    if ask["proposal"].is_null() || ask["proposal"]["status"] != "answering" || ask["status"] != "waiting" {
+    let Some(ask) = server.inbox.get(aid).cloned() else {
+        return;
+    };
+    if ask["proposal"].is_null()
+        || ask["proposal"]["status"] != "answering"
+        || ask["status"] != "waiting"
+    {
         return;
     }
     let v = last(&ask).clone();
@@ -1437,13 +1773,27 @@ fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Opt
     let buttons = v["buttons"].as_array().cloned().unwrap_or_default();
     let mut button = got.as_ref().map_or(Value::Null, |g| g["button"].clone());
     if let Some(label) = button.as_str() {
-        button = buttons.iter().position(|b| b["label"] == label).map_or(Value::Null, |i| json!(i));
+        button = buttons
+            .iter()
+            .position(|b| b["label"] == label)
+            .map_or(Value::Null, |i| json!(i));
     }
     let p = &mut mut_ask(server, aid)["proposal"];
-    match button.as_i64().filter(|_| !button.is_boolean()).filter(|b| (0..buttons.len() as i64).contains(b)) {
+    match button
+        .as_i64()
+        .filter(|_| !button.is_boolean())
+        .filter(|b| (0..buttons.len() as i64).contains(b))
+    {
         None => {
-            let fallback = baude_wire::py::strip(said_text).chars().take(500).collect::<String>();
-            let why = failed.unwrap_or(if fallback.is_empty() { "no answer".into() } else { fallback });
+            let fallback = baude_wire::py::strip(said_text)
+                .chars()
+                .take(500)
+                .collect::<String>();
+            let why = failed.unwrap_or(if fallback.is_empty() {
+                "no answer".into()
+            } else {
+                fallback
+            });
             set(p, json!({"status": "failed", "text": why}));
         }
         Some(b) => {
@@ -1457,7 +1807,8 @@ fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Opt
                     for f in &form {
                         let name = s(&f["name"]);
                         if let Some(given) = got["values"].get(name)
-                            && let Ok(mut one) = forms::answered(&json!({name: given}), std::slice::from_ref(f))
+                            && let Ok(mut one) =
+                                forms::answered(&json!({name: given}), std::slice::from_ref(f))
                             && let Some(val) = one.remove(name)
                         {
                             fit.insert(name.to_owned(), val);
@@ -1466,10 +1817,16 @@ fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Opt
                     fit
                 })
             };
-            let why = got["why"].as_str().map(baude_wire::py::strip).unwrap_or_default();
+            let why = got["why"]
+                .as_str()
+                .map(baude_wire::py::strip)
+                .unwrap_or_default();
             let why: String = why.chars().take(1000).collect();
-            set(p, json!({"status": "ready", "button": b, "values": values,
-                          "text": if why.is_empty() { Value::Null } else { json!(why) }}));
+            set(
+                p,
+                json!({"status": "ready", "button": b, "values": values,
+                          "text": if why.is_empty() { Value::Null } else { json!(why) }}),
+            );
         }
     }
     server.inbox.save();
@@ -1492,14 +1849,22 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool) -> Result<bool> {
     };
     if exists && !deleting && archived {
         chat_gone(server, &sid, false);
-        return if force { Err(say("inbox.chat_archived", &[])) } else { Ok(false) };
+        return if force {
+            Err(say("inbox.chat_archived", &[]))
+        } else {
+            Ok(false)
+        };
     }
     if !exists || deleting {
         if force {
             return Err(say("host_errors.no_task", &[]));
         }
         let a = mut_ask(server, aid);
-        let had = a.as_object_mut().unwrap().shift_remove("_tell").is_some_and(|t| truthy(&t));
+        let had = a
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("_tell")
+            .is_some_and(|t| truthy(&t));
         return Ok(had);
     }
     if busy {
@@ -1539,7 +1904,9 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool) -> Result<bool> {
         text(&ask["_comment"]).unwrap_or_default()
     );
     let said_id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, seed.as_bytes()).to_string();
-    let whole = !is_chats(&ask) && truthy(&ask["answer"]["text"]) && ask.get("_said_version") != last(&ask).get("n");
+    let whole = !is_chats(&ask)
+        && truthy(&ask["answer"]["text"])
+        && ask.get("_said_version") != last(&ask).get("n");
     let words = answer_said(&ask, whole);
     let sent: Vec<Value> = ask["comments"]
         .as_array()
@@ -1557,7 +1924,8 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool) -> Result<bool> {
     };
     let sender = json!({"kind": "host", "name": say("inbox.title", &[]), "host": server.id(),
                         "host_name": server.name(), "session": sid});
-    let given = json!({"type": "user", "uuid": said_id, "message": {"role": "user", "content": content}});
+    let given =
+        json!({"type": "user", "uuid": said_id, "message": {"role": "user", "content": content}});
     if let Err(issue) = crate::sessions::take_input(server, &sid, given, sender) {
         if force {
             return Err(issue);
@@ -1575,7 +1943,12 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool) -> Result<bool> {
     if whole {
         a["_said_version"] = n.unwrap_or(Value::Null);
     }
-    for c in a.get_mut("comments").and_then(Value::as_array_mut).into_iter().flatten() {
+    for c in a
+        .get_mut("comments")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
         c["pending"] = json!(false);
     }
     Ok(true)
@@ -1606,7 +1979,13 @@ pub(crate) fn deliver(server: &mut Server) {
         .asks
         .values()
         .filter(|a| truthy(&a["_tell"]) && !server.inbox.waiters.contains_key(s(&a["id"])))
-        .map(|a| (!truthy(&a["_urgent"]), a["answer"]["at"].as_f64().unwrap_or(0.0), s(&a["id"]).to_owned()))
+        .map(|a| {
+            (
+                !truthy(&a["_urgent"]),
+                a["answer"]["at"].as_f64().unwrap_or(0.0),
+                s(&a["id"]).to_owned(),
+            )
+        })
         .collect();
     due.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let mut changed = Vec::new();
@@ -1636,7 +2015,10 @@ pub(crate) fn chat_gone(server: &mut Server, sid: &str, deleted: bool) {
         let status = s(&a["status"]).to_owned();
         if status == "waiting" || status == "answered" && truthy(&a["_tell"]) {
             unset(a, &["_tell"]);
-            set(a, json!({"status": "stopped", "proposal": null, "sent_to": null, "sent_to_name": null}));
+            set(
+                a,
+                json!({"status": "stopped", "proposal": null, "sent_to": null, "sent_to_name": null}),
+            );
             changed.push(aid);
         } else if matches!(status.as_str(), "answered" | "withdrawn")
             && (deleted || baude_wire::py::strip(s(&a["_draft"]["text"])).is_empty())
@@ -1657,12 +2039,22 @@ pub(crate) fn chat_gone(server: &mut Server, sid: &str, deleted: bool) {
 
 /// A chat's model asked the person questions (its AskUserQuestion call, waiting as permission request rid): an ask of
 /// the chat's for them. The session is the caller's, out of the map as it's handled.
-pub(crate) fn question(server: &mut Server, session: &crate::state::Session, rid: &str, inp: &Value) {
-    let Some(msg) = question_version(inp) else { return };
+pub(crate) fn question(
+    server: &mut Server,
+    session: &crate::state::Session,
+    rid: &str,
+    inp: &Value,
+) {
+    let Some(msg) = question_version(inp) else {
+        return;
+    };
     let version = match server.inbox.version(&msg, None, Value::Null) {
         Ok(v) => v,
         Err(issue) => {
-            eprintln!("{}: its questions not put in the Inbox: {issue}", session.session_id());
+            eprintln!(
+                "{}: its questions not put in the Inbox: {issue}",
+                session.session_id()
+            );
             return;
         }
     };
@@ -1700,20 +2092,33 @@ pub(crate) fn question_closed(server: &mut Server, sid: &str, rid: &str, answere
         a["answer"] = json!({"button": -1, "label": say("asks.answered_in_chat", &[]), "values": {}, "by": null,
                              "at": at});
     }
-    set(a, json!({"status": if answered { "answered" } else { "stopped" }, "proposal": null, "sent_to": null,
-                  "sent_to_name": null, "_done": at}));
+    set(
+        a,
+        json!({"status": if answered { "answered" } else { "stopped" }, "proposal": null, "sent_to": null,
+                  "sent_to_name": null, "_done": at}),
+    );
     server.inbox.save();
     tell(server, &aid, false);
 }
 
 /// Comments taken into the asking chat's turn, as its messages are taken or its turn ends.
-pub(crate) fn delivered(server: &mut Server, sid: &str, ids: Option<&[String]>, before: Option<f64>) {
+pub(crate) fn delivered(
+    server: &mut Server,
+    sid: &str,
+    ids: Option<&[String]>,
+    before: Option<f64>,
+) {
     let mut changed = Vec::new();
     for (aid, ask) in server.inbox.asks.iter_mut() {
         if ask["session"] != sid || truthy(&ask["_tell"]) {
             continue;
         }
-        for c in ask.get_mut("comments").and_then(Value::as_array_mut).into_iter().flatten() {
+        for c in ask
+            .get_mut("comments")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
             let taken = ids.is_some_and(|ids| ids.iter().any(|i| c["id"] == json!(i)))
                 || before.is_some_and(|b| c["at"].as_f64().unwrap_or(0.0) < b);
             if truthy(&c["pending"]) && taken {
@@ -1740,12 +2145,23 @@ pub(crate) fn turn_over(server: &mut Server, session: &crate::state::Session, ms
     server.inbox.changed.notify_waiters();
     let key = s(&session.meta["start_key"]).to_owned();
     let aid = server.inbox.proposing.remove(&key);
-    if server.inbox.asks.values().any(|a| truthy(&a["_tell"]) && a["session"] == sid) {
+    if server
+        .inbox
+        .asks
+        .values()
+        .any(|a| truthy(&a["_tell"]) && a["session"] == sid)
+    {
         server.inbox.woken = true;
     }
     let Some(aid) = aid else { return false };
     let result = baude_wire::py::py_str(&msg["result"]);
-    let failed = truthy(&msg["is_error"]).then(|| if truthy(&msg["result"]) { result.clone() } else { "error".into() });
+    let failed = truthy(&msg["is_error"]).then(|| {
+        if truthy(&msg["result"]) {
+            result.clone()
+        } else {
+            "error".into()
+        }
+    });
     proposed(server, &aid, Some(&result), failed);
     true
 }
@@ -1762,15 +2178,26 @@ pub(crate) fn agent_gone(server: &mut Server, session: &crate::state::Session) {
 
 fn save_draft(server: &mut Server, conn: u64, msg: &Value) -> Result<(&'static str, Value)> {
     let aid = find(server, conn, msg, true)?;
-    let was = server.inbox.get(&aid).unwrap().get("_draft").cloned().unwrap_or(Value::Null);
+    let was = server
+        .inbox
+        .get(&aid)
+        .unwrap()
+        .get("_draft")
+        .cloned()
+        .unwrap_or(Value::Null);
     let (kind, fields, draft) = crate::drafts::save(&was, msg);
     if let Some(draft) = draft {
         mut_ask(server, &aid)["_draft"] = draft.clone();
         server.inbox.save();
-        let session = server.sessions.get(s(&server.inbox.get(&aid).unwrap()["session"]));
+        let session = server
+            .sessions
+            .get(s(&server.inbox.get(&aid).unwrap()["session"]));
         for (&other, c) in &server.connections {
             if other != conn && c.subscribed && server.allowed(other, "manage_write", session) {
-                server.send(other, json!({"op": "draft_changed", "ask": aid, "draft": draft}));
+                server.send(
+                    other,
+                    json!({"op": "draft_changed", "ask": aid, "draft": draft}),
+                );
             }
         }
     }
@@ -1781,14 +2208,29 @@ fn picture_op(server: &Server, conn: u64, msg: &Value) -> Result<Value> {
     let aid = find(server, conn, msg, false)?;
     let ask = server.inbox.get(&aid).unwrap();
     let versions = ask["versions"].as_array().cloned().unwrap_or_default();
-    let n = msg["version"].as_i64().filter(|_| !msg["version"].is_boolean()).filter(|n| (1..=versions.len() as i64).contains(n));
+    let n = msg["version"]
+        .as_i64()
+        .filter(|_| !msg["version"].is_boolean())
+        .filter(|n| (1..=versions.len() as i64).contains(n));
     let Some(n) = n else {
-        return Err(format!("no version {}", baude_wire::py::py_str(&msg["version"])));
+        return Err(format!(
+            "no version {}",
+            baude_wire::py::py_str(&msg["version"])
+        ));
     };
-    let Some(p) = versions[n as usize - 1]["pictures"].as_array().into_iter().flatten().find(|p| p["name"] == msg["name"]) else {
-        return Err(format!("no picture {}", baude_wire::py::py_str(&msg["name"])));
+    let Some(p) = versions[n as usize - 1]["pictures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["name"] == msg["name"])
+    else {
+        return Err(format!(
+            "no picture {}",
+            baude_wire::py::py_str(&msg["name"])
+        ));
     };
-    let data = fs::read(server.inbox.folder.join("pictures").join(s(&p["sha"]))).map_err(|e| e.to_string())?;
+    let data = fs::read(server.inbox.folder.join("pictures").join(s(&p["sha"])))
+        .map_err(|e| e.to_string())?;
     Ok(json!({"mime": p["mime"], "data": base64::engine::general_purpose::STANDARD.encode(data)}))
 }
 
@@ -1818,7 +2260,10 @@ fn chat_wait(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Option
                 let server = host.lock().unwrap();
                 let live = server.connections.contains_key(&conn)
                     && server.inbox.turns.get(&sid).copied().unwrap_or(0) == began;
-                let waiting = server.inbox.get(&aid).is_some_and(|a| asker_sees(a).0 == "waiting");
+                let waiting = server
+                    .inbox
+                    .get(&aid)
+                    .is_some_and(|a| asker_sees(a).0 == "waiting");
                 if !waiting || !live || tokio::time::Instant::now() >= end {
                     break;
                 }
@@ -1830,12 +2275,17 @@ fn chat_wait(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Option
             }
         }
         let mut server = host.lock().unwrap();
-        let live = server.connections.contains_key(&conn) && server.inbox.turns.get(&sid).copied().unwrap_or(0) == began;
+        let live = server.connections.contains_key(&conn)
+            && server.inbox.turns.get(&sid).copied().unwrap_or(0) == began;
         let mut told = false;
         let mut out = Value::Null;
         if let Some(a) = server.inbox.asks.get_mut(&aid) {
             if live {
-                told = a.as_object_mut().unwrap().shift_remove("_tell").is_some_and(|t| truthy(&t));
+                told = a
+                    .as_object_mut()
+                    .unwrap()
+                    .shift_remove("_tell")
+                    .is_some_and(|t| truthy(&t));
             }
             let (status, answer) = asker_sees(a);
             out = json!({"ask": aid, "status": status, "answer": answer,
@@ -1863,14 +2313,24 @@ fn chat_wait(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Option
 pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
     let op = s(&msg["op"]);
     let script = SCRIPT_OPS.contains(&op) || op == "inbox_revise";
-    if script && !msg["run"].is_null() && server.connections.get(&conn).is_some_and(|c| c.origin.is_some()) {
+    if script
+        && !msg["run"].is_null()
+        && server
+            .connections
+            .get(&conn)
+            .is_some_and(|c| c.origin.is_some())
+    {
         return Some(deny(msg, "shell"));
     }
     if SCRIPT_OPS.contains(&op) && msg["run"].is_null() && tunneled(server, conn) {
         return Some(deny(msg, "manage_write"));
     }
     if op == "inbox" {
-        return Some(reply(msg, "inbox_reply", json!({"asks": listing(server, conn)})));
+        return Some(reply(
+            msg,
+            "inbox_reply",
+            json!({"asks": listing(server, conn)}),
+        ));
     }
     if op == "draft_save" {
         return Some(match save_draft(server, conn, msg) {
@@ -1900,6 +2360,13 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Op
     };
     Some(match result {
         Ok(fields) => reply(msg, kind, fields),
-        Err(issue) => error(msg, if issue.is_empty() { "ValueError".to_owned() } else { issue }),
+        Err(issue) => error(
+            msg,
+            if issue.is_empty() {
+                "ValueError".to_owned()
+            } else {
+                issue
+            },
+        ),
     })
 }

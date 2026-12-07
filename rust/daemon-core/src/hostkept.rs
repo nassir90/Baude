@@ -18,33 +18,70 @@ pub(crate) struct Kept {
 
 /// A record kept in a chat's host-kept transcript (kind: user or assistant; said: a message of its user's, its uuid
 /// as the head named it).
-pub(crate) fn keep(server: &Server, session: &Session, kind: &str, message: &Value, said: Option<&str>) {
+pub(crate) fn keep(
+    server: &Server,
+    session: &Session,
+    kind: &str,
+    message: &Value,
+    said: Option<&str>,
+) {
     if !session.keeps_transcript() {
         return;
     }
-    let path = server.dir.join("transcripts").join(format!("{}.jsonl", session.session_id()));
+    let path = server
+        .dir
+        .join("transcripts")
+        .join(format!("{}.jsonl", session.session_id()));
     let rec = json!({"parentUuid": null, "isSidechain": false, "type": kind,
         "uuid": said.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned),
         "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S.000Z").to_string(),
         "sessionId": session.session_id(), "cwd": session.meta.get("cwd").cloned().unwrap_or(Value::Null),
         "entrypoint": "baude-server", "message": message});
-    let line = baude_wire::py::write(&rec, baude_wire::py::Style { compact: true, ascii: false, ..Default::default() });
+    let line = baude_wire::py::write(
+        &rec,
+        baude_wire::py::Style {
+            compact: true,
+            ascii: false,
+            ..Default::default()
+        },
+    );
     let _ = std::fs::create_dir_all(path.parent().unwrap());
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
         let _ = std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes());
     }
 }
 
 /// A user message given a chat's agent (value; start: its first, start's prompt; at_turn: sent as it was at a turn):
 /// kept, or held till it's taken in. Whether it's told those attached now (not if it's held).
-pub(crate) fn sent(server: &mut Server, session: &Session, value: &Value, conn: u64, start: bool, at_turn: bool) -> bool {
+pub(crate) fn sent(
+    server: &mut Server,
+    session: &Session,
+    value: &Value,
+    conn: u64,
+    start: bool,
+    at_turn: bool,
+) -> bool {
     if !session.keeps_transcript() {
         return true;
     }
-    let message = value.get("message").filter(|m| crate::state::truthy(m)).cloned().unwrap_or(json!({}));
+    let message = value
+        .get("message")
+        .filter(|m| crate::state::truthy(m))
+        .cloned()
+        .unwrap_or(json!({}));
     let uuid = value["uuid"].as_str().unwrap_or_default().to_owned();
     if at_turn && !start {
-        server.setup.kept.entry(session.session_id().to_owned()).or_default().queued.push((message, uuid, conn));
+        server
+            .setup
+            .kept
+            .entry(session.session_id().to_owned())
+            .or_default()
+            .queued
+            .push((message, uuid, conn));
         return false;
     }
     keep(server, session, "user", &message, Some(&uuid));
@@ -82,7 +119,11 @@ pub(crate) fn heard(server: &mut Server, session: &Session, msg: &Value) {
         entry.writing = started["id"].as_str().map(str::to_owned);
     }
     if matches!(kind, "assistant" | "user") && top {
-        let message = msg.get("message").filter(|m| crate::state::truthy(m)).cloned().unwrap_or(json!({}));
+        let message = msg
+            .get("message")
+            .filter(|m| crate::state::truthy(m))
+            .cloned()
+            .unwrap_or(json!({}));
         keep(server, session, kind, &message, None);
     }
     if kind == "result" {
@@ -91,14 +132,22 @@ pub(crate) fn heard(server: &mut Server, session: &Session, msg: &Value) {
         for (message, said, _) in &held {
             keep(server, session, "user", message, Some(said));
         }
-        server.setup.kept.get_mut(session.session_id()).unwrap().told.extend(held);
+        server
+            .setup
+            .kept
+            .get_mut(session.session_id())
+            .unwrap()
+            .told
+            .extend(held);
     }
 }
 
 /// Once what its agent said is sent on: what its turn's end kept, told those attached; and, a chat not at a turn
 /// any more (its agent gone), what's still held kept and told.
 pub(crate) fn after(server: &mut Server, session: &Session) {
-    let Some(entry) = server.setup.kept.get_mut(session.session_id()) else { return };
+    let Some(entry) = server.setup.kept.get_mut(session.session_id()) else {
+        return;
+    };
     let mut told = std::mem::take(&mut entry.told);
     if !session.busy && session.process.is_none() {
         let held = std::mem::take(&mut entry.queued);
@@ -114,5 +163,10 @@ pub(crate) fn after(server: &mut Server, session: &Session) {
 
 fn tell(server: &Server, session: &Session, message: &Value, said: &str, conn: u64) {
     let sid = session.session_id();
-    server.session_event(session, json!({"op":"claude","session":sid,"msg":{"type":"_said","uuid":said,"message":message}}), true, Some(conn));
+    server.session_event(
+        session,
+        json!({"op":"claude","session":sid,"msg":{"type":"_said","uuid":said,"message":message}}),
+        true,
+        Some(conn),
+    );
 }

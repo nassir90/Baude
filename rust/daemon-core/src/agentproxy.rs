@@ -61,7 +61,8 @@ pub(crate) struct Runs {
 pub(crate) fn split(model: &Value) -> Option<(String, String)> {
     let rest = model.as_str()?.strip_prefix(models::AGENT)?;
     let (member, inner) = rest.split_once('/').unwrap_or((rest, ""));
-    (is_id(&json!(member)).is_some() && !inner.is_empty()).then(|| (member.to_owned(), inner.to_owned()))
+    (is_id(&json!(member)).is_some() && !inner.is_empty())
+        .then(|| (member.to_owned(), inner.to_owned()))
 }
 
 /// Can this machine run a model of Apple's or pi's (server.py's can_run, for what's run as an agent).
@@ -69,7 +70,9 @@ fn can_run(model: &str) -> bool {
     if models::SERVED.iter().any(|p| model.starts_with(p)) {
         return models::pi_installed();
     }
-    crate::providers::runnable().iter().any(|m| m["value"] == model)
+    crate::providers::runnable()
+        .iter()
+        .any(|m| m["value"] == model)
 }
 
 fn exe(program: &str) -> Option<PathBuf> {
@@ -105,12 +108,18 @@ fn retarget(data: &[u8], cwd: &str) -> Vec<u8> {
         Some(i) => (&data[..i], &data[i..]),
         None => (data, &b""[..]),
     };
-    let Ok(mut head) = serde_json::from_slice::<Value>(first) else { return data.to_vec() };
+    let Ok(mut head) = serde_json::from_slice::<Value>(first) else {
+        return data.to_vec();
+    };
     if !head.is_object() || head["type"] != "session" || cwd.is_empty() {
         return data.to_vec();
     }
     head["cwd"] = json!(cwd);
-    let style = baude_wire::py::Style { compact: true, ascii: false, ..Default::default() };
+    let style = baude_wire::py::Style {
+        compact: true,
+        ascii: false,
+        ..Default::default()
+    };
     let mut out = baude_wire::py::write(&head, style).into_bytes();
     out.extend_from_slice(rest);
     out
@@ -120,10 +129,14 @@ fn retarget(data: &[u8], cwd: &str) -> Vec<u8> {
 fn unpack(root: &Path, files: &Value, ids: &[String], cwd: &str) -> bool {
     let mut ok = true;
     for (rel, data) in files.as_object().into_iter().flatten() {
-        let Some(data) = data.as_str().filter(|_| within(rel, ids)) else { continue };
+        let Some(data) = data.as_str().filter(|_| within(rel, ids)) else {
+            continue;
+        };
         let path = root.join(rel);
         let wrote = (|| -> Result<(), ()> {
-            let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| ())?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .map_err(|_| ())?;
             std::fs::create_dir_all(path.parent().ok_or(())?).map_err(|_| ())?;
             let part = PathBuf::from(format!("{}.part", path.display()));
             std::fs::write(&part, retarget(&bytes, cwd)).map_err(|_| ())?;
@@ -135,7 +148,13 @@ fn unpack(root: &Path, files: &Value, ids: &[String], cwd: &str) -> bool {
 }
 
 /// agent: a model of this machine's run here for the caller on conn. Its run's id, or the error said.
-pub(crate) fn start(host: &Host, server: &mut Server, conn: u64, socket: &Path, msg: &Value) -> Value {
+pub(crate) fn start(
+    host: &Host,
+    server: &mut Server,
+    conn: u64,
+    socket: &Path,
+    msg: &Value,
+) -> Value {
     if server.setup.agents.by_conn.contains_key(&conn) {
         return error(msg, "this connection runs an agent already");
     }
@@ -143,23 +162,53 @@ pub(crate) fn start(host: &Host, server: &mut Server, conn: u64, socket: &Path, 
     let model = baude_wire::py::py_str(&model_v);
     let program = models::model_program(&model_v);
     if split(&model_v).is_some() || program == "claude" {
-        return error(msg, format!("ValueError: not a model run as an agent here: {model}"));
+        return error(
+            msg,
+            format!("ValueError: not a model run as an agent here: {model}"),
+        );
     }
     if !model_v.is_string() || !can_run(&model) {
-        let said = crate::wording::say("host_errors.cant_run", &[("host", json!(server.name())), ("model", model_v.clone())]);
+        let said = crate::wording::say(
+            "host_errors.cant_run",
+            &[("host", json!(server.name())), ("model", model_v.clone())],
+        );
         return error(msg, format!("ValueError: {said}"));
     }
     let Some(exe) = exe(program) else {
-        return error(msg, "TypeError: expected str, bytes or os.PathLike object, not NoneType");
+        return error(
+            msg,
+            "TypeError: expected str, bytes or os.PathLike object, not NoneType",
+        );
     };
-    let effort = (program == "pi").then(|| msg["effort"].as_str().filter(|e| !e.is_empty()).map(str::to_owned)).flatten();
+    let effort = (program == "pi")
+        .then(|| {
+            msg["effort"]
+                .as_str()
+                .filter(|e| !e.is_empty())
+                .map(str::to_owned)
+        })
+        .flatten();
     let resume = is_id(&msg["resume"]).map(str::to_owned);
-    let names: Vec<String> = msg["servers"].as_array().into_iter().flatten()
-        .filter_map(|n| is_id(n).map(str::to_owned)).take(16).collect();
+    let names: Vec<String> = msg["servers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| is_id(n).map(str::to_owned))
+        .take(16)
+        .collect();
     let (id, token) = (hex_token(8), hex_token(16));
     let folder = match tempfile_dir() {
         Ok(f) => f,
-        Err(e) => return error(msg, format!("{}: {}", crate::state::os_error_name(&e), crate::state::os_text(&e, None))),
+        Err(e) => {
+            return error(
+                msg,
+                format!(
+                    "{}: {}",
+                    crate::state::os_error_name(&e),
+                    crate::state::os_text(&e, None)
+                ),
+            );
+        }
     };
     let ids: Vec<String> = match &resume {
         Some(r) if msg["persist"] != false && program == "pi" => vec![r.clone()],
@@ -170,16 +219,44 @@ pub(crate) fn start(host: &Host, server: &mut Server, conn: u64, socket: &Path, 
     let real = std::fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
     if !ids.is_empty() && !unpack(&sessions, &msg["sessions"], &ids, &real.to_string_lossy()) {
         let _ = std::fs::remove_dir_all(&folder);
-        return error(msg, format!("ValueError: {}", crate::wording::say("agent_proxy.pi_not_written", &[])));
+        return error(
+            msg,
+            format!(
+                "ValueError: {}",
+                crate::wording::say("agent_proxy.pi_not_written", &[])
+            ),
+        );
     }
-    let python = crate::agent::executable(Path::new("python3")).unwrap_or_else(|| PathBuf::from("python3"));
+    let python =
+        crate::agent::executable(Path::new("python3")).unwrap_or_else(|| PathBuf::from("python3"));
     let headless = models::repo().join("baude_headless.py");
-    let servers: serde_json::Map<String, Value> = names.iter().map(|n| (n.clone(), json!({"command": python,
-        "args": [headless, "mcp-relay", "--socket", socket, id, n, token]}))).collect();
+    let servers: serde_json::Map<String, Value> = names
+        .iter()
+        .map(|n| {
+            (
+                n.clone(),
+                json!({"command": python,
+        "args": [headless, "mcp-relay", "--socket", socket, id, n, token]}),
+            )
+        })
+        .collect();
     let cfg = json!({"mcpServers": servers});
-    let mut args: Vec<String> = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-        "--include-partial-messages", "--permission-prompt-tool", "stdio", "--permission-mode", "manual", "--model"]
-        .map(str::to_owned).to_vec();
+    let mut args: Vec<String> = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--permission-prompt-tool",
+        "stdio",
+        "--permission-mode",
+        "manual",
+        "--model",
+    ]
+    .map(str::to_owned)
+    .to_vec();
     args.push(model.clone());
     if let Some(r) = &resume {
         args.extend(["--resume".into(), r.clone()]);
@@ -187,27 +264,52 @@ pub(crate) fn start(host: &Host, server: &mut Server, conn: u64, socket: &Path, 
     if let Some(e) = &effort {
         args.extend(["--effort".into(), e.clone()]);
     }
-    args.extend(["--tools".into(), String::new(), "--mcp-config".into(), baude_wire::py::dumps(&cfg)]);
+    args.extend([
+        "--tools".into(),
+        String::new(),
+        "--mcp-config".into(),
+        baude_wire::py::dumps(&cfg),
+    ]);
     if let Some(s) = msg["system_prompt"].as_str() {
         args.extend(["--system-prompt".into(), s.to_owned()]);
     }
-    if let Some(s) = msg["append_system_prompt"].as_str().filter(|_| program == "pi") {
+    if let Some(s) = msg["append_system_prompt"]
+        .as_str()
+        .filter(|_| program == "pi")
+    {
         args.extend(["--append-system-prompt".into(), s.to_owned()]);
     }
     if msg["persist"] == false {
         args.push("--no-session-persistence".into());
     }
     let mut cmd = Command::new(&exe);
-    cmd.args(&args).current_dir(&folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .env_clear().envs(crate::accounts::claude_env()).env("BAUDE_TOOLS_CWD", told.chars().take(4096).collect::<String>());
+    cmd.args(&args)
+        .current_dir(&folder)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_clear()
+        .envs(crate::accounts::claude_env())
+        .env(
+            "BAUDE_TOOLS_CWD",
+            told.chars().take(4096).collect::<String>(),
+        );
     if !ids.is_empty() {
-        cmd.env("BAUDE_PI_SESSIONS", &sessions).env("BAUDE_PI_RELAY", "1");
+        cmd.env("BAUDE_PI_SESSIONS", &sessions)
+            .env("BAUDE_PI_RELAY", "1");
     }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&folder);
-            return error(msg, format!("{}: {}", crate::state::os_error_name(&e), crate::state::os_text(&e, Some(&exe))));
+            return error(
+                msg,
+                format!(
+                    "{}: {}",
+                    crate::state::os_error_name(&e),
+                    crate::state::os_text(&e, Some(&exe))
+                ),
+            );
         }
     };
     let tx = server.connections[&conn].tx.clone();
@@ -230,10 +332,27 @@ pub(crate) fn start(host: &Host, server: &mut Server, conn: u64, socket: &Path, 
             }
         });
     }
-    let member = server.connections[&conn].origin.as_ref().map(|o| o.member.clone());
+    let member = server.connections[&conn]
+        .origin
+        .as_ref()
+        .map(|o| o.member.clone());
     let runs = &mut server.setup.agents;
     runs.by_conn.insert(conn, id.clone());
-    runs.runs.insert(id.clone(), Run { model, chat: resume, member, conn, tx, token, pid, stdin, folder, relays: BTreeMap::new() });
+    runs.runs.insert(
+        id.clone(),
+        Run {
+            model,
+            chat: resume,
+            member,
+            conn,
+            tx,
+            token,
+            pid,
+            stdin,
+            folder,
+            relays: BTreeMap::new(),
+        },
+    );
     reply(msg, "agent_started", json!({"run": id}))
 }
 
@@ -259,7 +378,11 @@ fn writer(mut pipe: ChildStdin) -> mpsc::Sender<String> {
     let (tx, rx) = mpsc::channel::<String>();
     std::thread::spawn(move || {
         for line in rx {
-            if pipe.write_all(line.as_bytes()).and_then(|()| pipe.flush()).is_err() {
+            if pipe
+                .write_all(line.as_bytes())
+                .and_then(|()| pipe.flush())
+                .is_err()
+            {
                 break;
             }
         }
@@ -286,11 +409,14 @@ pub(crate) fn runs_on(server: &Server, conn: u64) -> bool {
 
 /// A message from the caller, for its run.
 pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) {
-    let Some(id) = server.setup.agents.by_conn.get(&conn).cloned() else { return };
+    let Some(id) = server.setup.agents.by_conn.get(&conn).cloned() else {
+        return;
+    };
     let op = msg["op"].as_str().unwrap_or("");
     match op {
         "in" => {
-            if let (Some(line), Some(run)) = (msg["line"].as_str(), server.setup.agents.runs.get(&id))
+            if let (Some(line), Some(run)) =
+                (msg["line"].as_str(), server.setup.agents.runs.get(&id))
                 && let Some(stdin) = &run.stdin
             {
                 let _ = stdin.send(format!("{line}\n"));
@@ -303,13 +429,23 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) {
         }
         "kill" => end(server, &id),
         "mcp" => {
-            let relay = server.setup.agents.runs.get(&id).and_then(|r| msg["conn"].as_u64().and_then(|n| r.relays.get(&n)).copied());
+            let relay = server
+                .setup
+                .agents
+                .runs
+                .get(&id)
+                .and_then(|r| msg["conn"].as_u64().and_then(|n| r.relays.get(&n)).copied());
             if let (Some(relay), Some(line)) = (relay, msg["line"].as_str()) {
                 server.send(relay, json!({"op": "mcp_line", "line": line}));
             }
         }
         "mcp_close" => {
-            let relay = server.setup.agents.runs.get_mut(&id).and_then(|r| msg["conn"].as_u64().and_then(|n| r.relays.remove(&n)));
+            let relay = server
+                .setup
+                .agents
+                .runs
+                .get_mut(&id)
+                .and_then(|r| msg["conn"].as_u64().and_then(|n| r.relays.remove(&n)));
             if let Some(relay) = relay {
                 server.setup.agents.relays.remove(&relay);
                 close_relay(server, relay);
@@ -333,7 +469,9 @@ pub(crate) fn relay(server: &mut Server, conn: u64, msg: &Value) -> Option<u64> 
     }
     let n = RELAY_NUMBERS.fetch_add(1, Ordering::Relaxed);
     run.relays.insert(n, conn);
-    let _ = run.tx.send(json!({"op": "mcp_open", "conn": n, "name": msg["name"]}));
+    let _ = run
+        .tx
+        .send(json!({"op": "mcp_open", "conn": n, "name": msg["name"]}));
     server.setup.agents.relays.insert(conn, (id, n));
     Some(n)
 }
@@ -364,7 +502,9 @@ pub(crate) fn connection_gone(server: &mut Server, conn: u64) {
 
 /// A run stopped, and its folder and relays let go of.
 pub(crate) fn end(server: &mut Server, id: &str) {
-    let Some(mut run) = server.setup.agents.runs.remove(id) else { return };
+    let Some(mut run) = server.setup.agents.runs.remove(id) else {
+        return;
+    };
     server.setup.agents.by_conn.retain(|_, r| r != id);
     run.stdin = None;
     // SAFETY: signals to the run's own program, which this host started.
@@ -395,18 +535,29 @@ pub(crate) fn end_all(server: &mut Server) {
 
 /// What a restart waits for of these: each agent run here for a chat on another host (RestartBlocker).
 pub(crate) fn blockers(server: &Server) -> Vec<Value> {
-    server.setup.agents.runs.values().map(|run| {
-        let mut b = json!({"kind": "agent", "name": run.model});
-        if let Some(chat) = &run.chat {
-            b["session"] = json!(chat);
-        }
-        let host = run.member.as_deref().map_or("?".to_owned(), |m| server.mesh.name(server.id(), server.name(), m));
-        if let Some(m) = &run.member {
-            b["host"] = json!(m);
-        }
-        b["what"] = json!(crate::wording::say("hosts.restart_agent", &[("model", json!(run.model)), ("host", json!(host))]));
-        b
-    }).collect()
+    server
+        .setup
+        .agents
+        .runs
+        .values()
+        .map(|run| {
+            let mut b = json!({"kind": "agent", "name": run.model});
+            if let Some(chat) = &run.chat {
+                b["session"] = json!(chat);
+            }
+            let host = run.member.as_deref().map_or("?".to_owned(), |m| {
+                server.mesh.name(server.id(), server.name(), m)
+            });
+            if let Some(m) = &run.member {
+                b["host"] = json!(m);
+            }
+            b["what"] = json!(crate::wording::say(
+                "hosts.restart_agent",
+                &[("model", json!(run.model)), ("host", json!(host))]
+            ));
+            b
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -422,7 +573,10 @@ mod tests {
         assert!(!within("other.jsonl", &ids));
         let moved = retarget(b"{\"type\":\"session\",\"cwd\":\"/x\"}\nrest", "/y");
         assert_eq!(moved, b"{\"type\":\"session\",\"cwd\":\"/y\"}\nrest");
-        assert_eq!(split(&json!("agent/m1/apple")), Some(("m1".into(), "apple".into())));
+        assert_eq!(
+            split(&json!("agent/m1/apple")),
+            Some(("m1".into(), "apple".into()))
+        );
         assert_eq!(split(&json!("apple")), None);
     }
 }

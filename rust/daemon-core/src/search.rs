@@ -22,7 +22,9 @@ pub(crate) fn ref_epoch(iso: &Value) -> Option<f64> {
 
 /// What a transcript record says: (who, its text, its ISO time); None for one that isn't a message.
 fn said(rec: &Value) -> Option<(String, String, Value)> {
-    let who = rec["type"].as_str().filter(|t| matches!(*t, "user" | "assistant"))?;
+    let who = rec["type"]
+        .as_str()
+        .filter(|t| matches!(*t, "user" | "assistant"))?;
     let content = &rec["message"]["content"];
     let text = match content {
         Value::String(s) => s.clone(),
@@ -39,7 +41,9 @@ fn said(rec: &Value) -> Option<(String, String, Value)> {
 
 fn search(path: &PathBuf, pattern: &regex::Regex, limit: usize, since: Option<f64>) -> Vec<Value> {
     let mut hits = Vec::new();
-    let Ok(file) = fs::File::open(path) else { return hits };
+    let Ok(file) = fs::File::open(path) else {
+        return hits;
+    };
     let mut reader = std::io::BufReader::new(file);
     let (mut at, mut raw) = (0usize, Vec::new());
     loop {
@@ -53,22 +57,37 @@ fn search(path: &PathBuf, pattern: &regex::Regex, limit: usize, since: Option<f6
                 if !has(b"\"user\"") && !has(b"\"assistant\"") {
                     continue;
                 }
-                let Some((who, text, when)) = serde_json::from_slice::<Value>(&raw).ok().as_ref().and_then(said) else {
+                let Some((who, text, when)) = serde_json::from_slice::<Value>(&raw)
+                    .ok()
+                    .as_ref()
+                    .and_then(said)
+                else {
                     continue;
                 };
                 if baude_wire::py::strip(&text).is_empty() {
                     continue;
                 }
-                if since.is_some_and(|since| since != 0.0 && ref_epoch(&when).unwrap_or(0.0) < since) {
+                if since
+                    .is_some_and(|since| since != 0.0 && ref_epoch(&when).unwrap_or(0.0) < since)
+                {
                     continue;
                 }
-                let Some(m) = pattern.find(&text) else { continue };
+                let Some(m) = pattern.find(&text) else {
+                    continue;
+                };
                 // (in characters, as Python counts them)
                 let chars: Vec<char> = text.chars().collect();
-                let (m0, m1) = (text[..m.start()].chars().count(), text[..m.end()].chars().count());
+                let (m0, m1) = (
+                    text[..m.start()].chars().count(),
+                    text[..m.end()].chars().count(),
+                );
                 let (start, end) = (m0.saturating_sub(SNIPPET), (m1 + SNIPPET).min(chars.len()));
                 let snippet: String = chars[start..end].iter().collect();
-                let text = format!("{}{snippet}{}", if start > 0 { "…" } else { "" }, if end < chars.len() { "…" } else { "" });
+                let text = format!(
+                    "{}{snippet}{}",
+                    if start > 0 { "…" } else { "" },
+                    if end < chars.len() { "…" } else { "" }
+                );
                 hits.push(json!({"offset": offset, "at": when, "who": who, "text": text}));
             }
         }
@@ -79,18 +98,40 @@ fn search(path: &PathBuf, pattern: &regex::Regex, limit: usize, since: Option<f6
 }
 
 fn mtime_ns(path: &PathBuf) -> Option<u128> {
-    fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_nanos())
+    fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_nanos())
 }
 
 pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option<Value> {
     let query = text(&msg["query"]).unwrap_or_default().to_owned();
-    let limit = msg["limit"].as_i64().filter(|n| *n != 0).unwrap_or(20).clamp(1, 200) as usize;
+    let limit = msg["limit"]
+        .as_i64()
+        .filter(|n| *n != 0)
+        .unwrap_or(20)
+        .clamp(1, 200) as usize;
     let regex = truthy(&msg["regex"]);
-    if regex && server.connections.get(&conn).is_some_and(|c| c.origin.is_some()) {
+    if regex
+        && server
+            .connections
+            .get(&conn)
+            .is_some_and(|c| c.origin.is_some())
+    {
         return Some(error(msg, &say("host_errors.search_regex_here", &[])));
     }
-    let source = if regex { query.clone() } else { regex::escape(&query) };
-    let pattern = match regex::RegexBuilder::new(&source).case_insensitive(true).build() {
+    let source = if regex {
+        query.clone()
+    } else {
+        regex::escape(&query)
+    };
+    let pattern = match regex::RegexBuilder::new(&source)
+        .case_insensitive(true)
+        .build()
+    {
         Ok(pattern) => pattern,
         Err(e) => return Some(error(msg, &format!("query: {e}"))),
     };
@@ -98,12 +139,22 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option
     let mut chats: Vec<(String, Value, Option<String>, PathBuf, u128)> = server
         .sessions
         .values()
-        .filter(|s| server.allowed(conn, "manage_read", Some(s)) && (truthy(&s.meta["bot"]) || !bots))
+        .filter(|s| {
+            server.allowed(conn, "manage_read", Some(s)) && (truthy(&s.meta["bot"]) || !bots)
+        })
         .filter_map(|s| {
             let path = s.transcript(&server.dir)?;
-            let bot = text(&s.meta["bot"]["name"]).filter(|b| !b.is_empty()).map(str::to_owned);
+            let bot = text(&s.meta["bot"]["name"])
+                .filter(|b| !b.is_empty())
+                .map(str::to_owned);
             let mtime = mtime_ns(&path).unwrap_or(0);
-            Some((s.session_id().to_owned(), s.listing(&server.dir)["title"].clone(), bot, path, mtime))
+            Some((
+                s.session_id().to_owned(),
+                s.listing(&server.dir)["title"].clone(),
+                bot,
+                path,
+                mtime,
+            ))
         })
         .collect();
     chats.sort_by(|a, b| b.4.cmp(&a.4));
@@ -126,9 +177,15 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option
                 hits.push(hit);
             }
         }
-        hits.sort_by(|a, b| ref_epoch(&b["at"]).unwrap_or(0.0).total_cmp(&ref_epoch(&a["at"]).unwrap_or(0.0)));
+        hits.sort_by(|a, b| {
+            ref_epoch(&b["at"])
+                .unwrap_or(0.0)
+                .total_cmp(&ref_epoch(&a["at"]).unwrap_or(0.0))
+        });
         hits.truncate(limit);
-        host.lock().unwrap().send(conn, reply(&msg, "search_chats", json!({"hits": hits})));
+        host.lock()
+            .unwrap()
+            .send(conn, reply(&msg, "search_chats", json!({"hits": hits})));
     });
     None
 }

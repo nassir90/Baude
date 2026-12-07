@@ -23,7 +23,9 @@ pub(crate) const KUBE_NAME: &str = r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?";
 fn re(pattern: &'static str) -> &'static Regex {
     static CACHE: OnceLock<Mutex<HashMap<&'static str, &'static Regex>>> = OnceLock::new();
     let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
-    cache.entry(pattern).or_insert_with(|| Box::leak(Box::new(Regex::new(pattern).unwrap())))
+    cache
+        .entry(pattern)
+        .or_insert_with(|| Box::leak(Box::new(Regex::new(pattern).unwrap())))
 }
 
 /// re.fullmatch(KUBE_NAME, s)
@@ -36,17 +38,53 @@ pub(crate) fn action() -> &'static Regex {
 }
 
 const VALUE_FLAGS: &[&str] = &[
-    "-n", "--namespace", "--context", "--cluster", "--user", "-c", "--container", "-l", "--selector", "-f", "--filename",
-    "-k", "--kustomize", "-o", "--output", "--kubeconfig", "--kube-context", "--type", "--since", "--tail", "--timeout",
-    "--field-selector", "-p", "--patch", "--replicas", "--image", "-L", "--values", "--set", "--set-string",
-    "--set-file", "--set-json", "--set-literal", "--version", "--repo", "--description", "--post-renderer",
-    "--revision", "--port", "--address",
+    "-n",
+    "--namespace",
+    "--context",
+    "--cluster",
+    "--user",
+    "-c",
+    "--container",
+    "-l",
+    "--selector",
+    "-f",
+    "--filename",
+    "-k",
+    "--kustomize",
+    "-o",
+    "--output",
+    "--kubeconfig",
+    "--kube-context",
+    "--type",
+    "--since",
+    "--tail",
+    "--timeout",
+    "--field-selector",
+    "-p",
+    "--patch",
+    "--replicas",
+    "--image",
+    "-L",
+    "--values",
+    "--set",
+    "--set-string",
+    "--set-file",
+    "--set-json",
+    "--set-literal",
+    "--version",
+    "--repo",
+    "--description",
+    "--post-renderer",
+    "--revision",
+    "--port",
+    "--address",
 ];
 
 /// A kubectl or helm command's flags and its other words, after the program and up to a "--".
 pub(crate) fn args(words: &[String]) -> (Vec<(String, String)>, Vec<String>) {
     let logs = words.iter().any(|w| w == "logs");
-    let (mut opts, mut pos, mut i): (Vec<(String, String)>, Vec<String>, usize) = (vec![], vec![], 1);
+    let (mut opts, mut pos, mut i): (Vec<(String, String)>, Vec<String>, usize) =
+        (vec![], vec![], 1);
     while i < words.len() && words[i] != "--" {
         let w = &words[i];
         if w.starts_with('-') && w.chars().count() > 1 {
@@ -72,9 +110,14 @@ pub(crate) fn args(words: &[String]) -> (Vec<(String, String)>, Vec<String>) {
 
 /// A YAML value as written, without a trailing comment or the quotes around it.
 pub(crate) fn scalar(value: &str) -> String {
-    let value = re(r"\s+#.*$").replace(baude_wire::py::strip(value), "").into_owned();
+    let value = re(r"\s+#.*$")
+        .replace(baude_wire::py::strip(value), "")
+        .into_owned();
     let chars: Vec<char> = value.chars().collect();
-    if chars.len() >= 2 && chars[0] == chars[chars.len() - 1] && (chars[0] == '"' || chars[0] == '\'') {
+    if chars.len() >= 2
+        && chars[0] == chars[chars.len() - 1]
+        && (chars[0] == '"' || chars[0] == '\'')
+    {
         return chars[1..chars.len() - 1].iter().collect();
     }
     value
@@ -123,14 +166,27 @@ pub(crate) fn manifest_objects(text: &str) -> Vec<Declared> {
     let mut out = Vec::new();
     let mut doc: Option<Doc> = None;
     let mut block = Block::None;
-    let lines: Vec<&str> = baude_wire::py::splitlines(text).into_iter().chain(["---"]).collect();
+    let lines: Vec<&str> = baude_wire::py::splitlines(text)
+        .into_iter()
+        .chain(["---"])
+        .collect();
     for (n, line) in lines.iter().enumerate() {
         let n = n + 1;
         if re(r"^---(\s|$)").is_match(line) {
             if let Some(d) = doc.take()
-                && let (Some(kind), Some(name)) = (d.kind.filter(|k| !k.is_empty()), d.name.filter(|n| !n.is_empty()))
+                && let (Some(kind), Some(name)) = (
+                    d.kind.filter(|k| !k.is_empty()),
+                    d.name.filter(|n| !n.is_empty()),
+                )
             {
-                out.push(Declared { kind, name, namespace: d.namespace, labels: d.labels, line: d.line, ns_line: d.ns_line });
+                out.push(Declared {
+                    kind,
+                    name,
+                    namespace: d.namespace,
+                    labels: d.labels,
+                    line: d.line,
+                    ns_line: d.ns_line,
+                });
             }
             doc = Some(Doc::default());
             block = Block::None;
@@ -145,7 +201,11 @@ pub(crate) fn manifest_objects(text: &str) -> Vec<Declared> {
         let ind = indent(s);
         if ind == 0 {
             let m = re(r"^(kind|metadata)\s*:\s*(.*)").captures(s);
-            block = if m.as_ref().is_some_and(|m| &m[1] == "metadata") { Block::Metadata } else { Block::None };
+            block = if m.as_ref().is_some_and(|m| &m[1] == "metadata") {
+                Block::Metadata
+            } else {
+                Block::None
+            };
             if let Some(m) = m
                 && &m[1] == "kind"
                 && d.kind.as_deref().is_none_or(str::is_empty)
@@ -157,12 +217,21 @@ pub(crate) fn manifest_objects(text: &str) -> Vec<Declared> {
         if let Block::Labels(at, in_meta) = block
             && ind <= at
         {
-            block = if in_meta { Block::Metadata } else { Block::None };
+            block = if in_meta {
+                Block::Metadata
+            } else {
+                Block::None
+            };
         }
-        let Some(m) = re(r"^(\s*)-?\s*([\w./-]+)\s*:\s*(.*)").captures(s) else { continue };
+        let Some(m) = re(r"^(\s*)-?\s*([\w./-]+)\s*:\s*(.*)").captures(s) else {
+            continue;
+        };
         let (key, value) = (m[2].to_owned(), m[3].to_owned());
         if let Block::Labels(..) = block {
-            if !value.is_empty() && !value.starts_with("{{") && !value.starts_with('|') && !value.starts_with('>')
+            if !value.is_empty()
+                && !value.starts_with("{{")
+                && !value.starts_with('|')
+                && !value.starts_with('>')
                 && !d.labels.iter().any(|(k, _)| *k == key)
             {
                 d.labels.push((key, scalar(&value)));
@@ -247,10 +316,16 @@ pub(crate) fn kustomization(text: &str, path: &str) -> Kustomization {
             {
                 let name = scalar(&m[1]);
                 item = Some(Some(name.clone()));
-                let kind = if section == "configMapGenerator" { "ConfigMap" } else { "Secret" };
+                let kind = if section == "configMapGenerator" {
+                    "ConfigMap"
+                } else {
+                    "Secret"
+                };
                 out.generated.push((kind.to_owned(), name, n));
             }
-        } else if section == "generatorOptions" && re(r"^disableNameSuffixHash\s*:\s*true\b").is_match(&s) {
+        } else if section == "generatorOptions"
+            && re(r"^disableNameSuffixHash\s*:\s*true\b").is_match(&s)
+        {
             out.hash = false;
         }
     }
@@ -259,14 +334,20 @@ pub(crate) fn kustomization(text: &str, path: &str) -> Kustomization {
 
 /// The dotted key path of the YAML key on line i, from the keys above it by indentation.
 fn yaml_path(lines: &[&str], i: usize) -> Vec<String> {
-    let Some(m) = re(r"^(\s*)-?\s*([\w.-]+)\s*:").captures(lines[i]) else { return vec![] };
+    let Some(m) = re(r"^(\s*)-?\s*([\w.-]+)\s*:").captures(lines[i]) else {
+        return vec![];
+    };
     let mut path = vec![m[2].to_owned()];
     let mut ind_at = m[1].chars().count();
     for j in (0..i).rev() {
         let s = lines[j];
         let ind = indent(s);
         let st = lstrip(s);
-        if !baude_wire::py::strip(s).is_empty() && !st.starts_with('#') && !st.starts_with("{{") && ind < ind_at {
+        if !baude_wire::py::strip(s).is_empty()
+            && !st.starts_with('#')
+            && !st.starts_with("{{")
+            && ind < ind_at
+        {
             if let Some(k) = re(r"^\s*-?\s*([\w.-]+)\s*:").captures(s) {
                 path.insert(0, k[1].to_owned());
             }
@@ -289,7 +370,10 @@ pub(crate) fn yaml_scalars(text: &str) -> HashMap<String, String> {
             && !lstrip(s).starts_with('-')
         {
             let value = scalar(&m[2]);
-            if !["|", ">", "{", "[", "&", "*"].iter().any(|p| value.starts_with(p)) {
+            if !["|", ">", "{", "[", "&", "*"]
+                .iter()
+                .any(|p| value.starts_with(p))
+            {
                 out.insert(yaml_path(&lines, i).join("."), value);
             }
         }
@@ -322,11 +406,23 @@ fn trunc63(s: &str) -> String {
 
 /// The name Helm's standard fullname helper gives a release of a chart.
 fn fullname(chart: &Chart, release: &str) -> String {
-    if let Some(f) = chart.values.get("fullnameOverride").filter(|f| !f.is_empty()) {
+    if let Some(f) = chart
+        .values
+        .get("fullnameOverride")
+        .filter(|f| !f.is_empty())
+    {
         return trunc63(f);
     }
-    let name = chart.values.get("nameOverride").filter(|n| !n.is_empty()).unwrap_or(&chart.name);
-    trunc63(&if release.contains(name.as_str()) { release.to_owned() } else { format!("{release}-{name}") })
+    let name = chart
+        .values
+        .get("nameOverride")
+        .filter(|n| !n.is_empty())
+        .unwrap_or(&chart.name);
+    trunc63(&if release.contains(name.as_str()) {
+        release.to_owned()
+    } else {
+        format!("{release}-{name}")
+    })
 }
 
 /// A Helm template's metadata.name as one release renders it, or None.
@@ -345,7 +441,11 @@ pub(crate) fn render(raw: &str, chart: &Chart, release: &str) -> Option<String> 
                 return Some(fullname(chart, release));
             }
             if helper.ends_with(".name") {
-                let n = chart.values.get("nameOverride").filter(|n| !n.is_empty()).unwrap_or(&chart.name);
+                let n = chart
+                    .values
+                    .get("nameOverride")
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(&chart.name);
                 return Some(trunc63(n));
             }
             return None;
@@ -361,9 +461,15 @@ pub(crate) fn render(raw: &str, chart: &Chart, release: &str) -> Option<String> 
         }
         if let Some(m) = re(r#"^printf\s+"((?:[^"\\]|\\.)*)"\s+(.*)$"#).captures(t) {
             let format = m[1].to_owned();
-            let args: Vec<&str> = re(r#"\([^()]*\)|"(?:[^"\\]|\\.)*"|\S+"#).find_iter(&m[2]).map(|x| x.as_str()).collect();
+            let args: Vec<&str> = re(r#"\([^()]*\)|"(?:[^"\\]|\\.)*"|\S+"#)
+                .find_iter(&m[2])
+                .map(|x| x.as_str())
+                .collect();
             let got: Vec<Option<String>> = args.iter().map(|a| term(a, chart, release)).collect();
-            if got.iter().any(Option::is_none) || format.matches("%s").count() != got.len() || re(r"%[^s]").is_match(&format) {
+            if got.iter().any(Option::is_none)
+                || format.matches("%s").count() != got.len()
+                || re(r"%[^s]").is_match(&format)
+            {
                 return None;
             }
             let mut out = String::new();
@@ -385,10 +491,16 @@ pub(crate) fn render(raw: &str, chart: &Chart, release: &str) -> Option<String> 
         for s in &stages[1..] {
             let cur = v?;
             v = Some(if let Some(m) = re(r"^trunc\s+(\d+)$").captures(s) {
-                cur.chars().take(m[1].parse().unwrap_or(usize::MAX)).collect()
+                cur.chars()
+                    .take(m[1].parse().unwrap_or(usize::MAX))
+                    .collect()
             } else if let Some(m) = re(r#"^trimSuffix\s+"([^"]*)"$"#).captures(s) {
                 let suffix = &m[1];
-                if !suffix.is_empty() && cur.ends_with(suffix) { cur[..cur.len() - suffix.len()].to_owned() } else { cur }
+                if !suffix.is_empty() && cur.ends_with(suffix) {
+                    cur[..cur.len() - suffix.len()].to_owned()
+                } else {
+                    cur
+                }
             } else if *s == "lower" {
                 cur.to_lowercase()
             } else if let Some(m) = re(r#"^default\s+"([^"]*)"$"#).captures(s) {
@@ -410,13 +522,17 @@ pub(crate) fn render(raw: &str, chart: &Chart, release: &str) -> Option<String> 
         at = whole.end();
     }
     out.push_str(&raw[at..]);
-    let name = baude_wire::py::strip(&out).trim_matches(|c| c == '"' || c == '\'').to_owned();
+    let name = baude_wire::py::strip(&out)
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_owned();
     is_kube_name(&name).then_some(name)
 }
 
 /// A templated name as a pattern and how many characters of it are literal.
 pub(crate) fn name_pattern(raw: &str) -> (String, usize) {
-    let text = baude_wire::py::strip(raw).trim_matches(|c| c == '"' || c == '\'').to_owned();
+    let text = baude_wire::py::strip(raw)
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_owned();
     let (mut regex, mut literal, mut at) = (String::new(), 0, 0);
     for m in action().captures_iter(&text) {
         let whole = m.get(0).unwrap();
@@ -436,13 +552,21 @@ pub(crate) fn name_pattern(raw: &str) -> (String, usize) {
 
 fn kubeconfig_named() -> Vec<PathBuf> {
     match std::env::var("KUBECONFIG") {
-        Ok(env) if !env.is_empty() => env.split(':').filter(|p| !p.is_empty()).map(crate::state::expand).collect(),
+        Ok(env) if !env.is_empty() => env
+            .split(':')
+            .filter(|p| !p.is_empty())
+            .map(crate::state::expand)
+            .collect(),
         _ => vec![crate::state::home().join(".kube/config")],
     }
 }
 
 fn kubeconfig_paths() -> Vec<PathBuf> {
-    kubeconfig_named().into_iter().filter(|p| p.is_file()).map(|p| crate::state::real(&p)).collect()
+    kubeconfig_named()
+        .into_iter()
+        .filter(|p| p.is_file())
+        .map(|p| crate::state::real(&p))
+        .collect()
 }
 
 fn kubeconfig_stamp() -> String {
@@ -450,7 +574,13 @@ fn kubeconfig_stamp() -> String {
     kubeconfig_named()
         .iter()
         .map(|p| match std::fs::metadata(p) {
-            Ok(st) => format!("{}:{}:{}:{}", p.display(), st.ino(), st.size(), st.mtime_nsec() + st.mtime() * 1_000_000_000),
+            Ok(st) => format!(
+                "{}:{}:{}:{}",
+                p.display(),
+                st.ino(),
+                st.size(),
+                st.mtime_nsec() + st.mtime() * 1_000_000_000
+            ),
             Err(_) => format!("{}:-", p.display()),
         })
         .collect::<Vec<_>>()
@@ -469,7 +599,9 @@ struct Entries {
 /// A kubeconfig's contexts and clusters by name, and its current context. Only those keys are read.
 fn kubeconfig_entries(path: &Path) -> Entries {
     let mut out = Entries::default();
-    let Ok(bytes) = std::fs::read(path) else { return out };
+    let Ok(bytes) = std::fs::read(path) else {
+        return out;
+    };
     let text = String::from_utf8_lossy(&bytes[..bytes.len().min(2 * 1024 * 1024)]).into_owned();
     let keep = ["cluster", "namespace", "user", "server"];
     if baude_wire::py::strip(&text).is_empty() {
@@ -494,14 +626,22 @@ fn kubeconfig_entries(path: &Path) -> Entries {
                             item.insert(k.clone(), v.clone());
                         }
                     }
-                    if section == "contexts" { out.contexts.push(item) } else { out.clusters.push(item) }
+                    if section == "contexts" {
+                        out.contexts.push(item)
+                    } else {
+                        out.clusters.push(item)
+                    }
                 }
             }
         }
         out.current = doc["current-context"].as_str().map(str::to_owned);
     } else {
         let lines = baude_wire::py::splitlines(&text);
-        let (mut section, mut item_indent, mut block): (Option<&str>, Option<usize>, Option<usize>) = (None, None, None);
+        let (mut section, mut item_indent, mut block): (
+            Option<&str>,
+            Option<usize>,
+            Option<usize>,
+        ) = (None, None, None);
         let mut has_item = false;
         for (n0, line) in lines.iter().enumerate() {
             let n = n0 + 1;
@@ -518,7 +658,9 @@ fn kubeconfig_entries(path: &Path) -> Entries {
             if ind == 0 && !line.starts_with('-') {
                 let (key, value) = line.split_once(':').unwrap_or((line, ""));
                 let key = baude_wire::py::strip(key);
-                section = ["contexts", "clusters", "users"].into_iter().find(|s| *s == key);
+                section = ["contexts", "clusters", "users"]
+                    .into_iter()
+                    .find(|s| *s == key);
                 has_item = false;
                 item_indent = None;
                 if key == "current-context" {
@@ -542,7 +684,9 @@ fn kubeconfig_entries(path: &Path) -> Entries {
                 s = baude_wire::py::strip(&s[1..]).to_owned();
                 col = ind + 2;
             }
-            let Some(m) = re(r"^([\w-]+)\s*:\s*(.*)$").captures(&s) else { continue };
+            let Some(m) = re(r"^([\w-]+)\s*:\s*(.*)$").captures(&s) else {
+                continue;
+            };
             if !has_item || m[2].is_empty() {
                 continue;
             }
@@ -564,7 +708,11 @@ fn kubeconfig_entries(path: &Path) -> Entries {
             if sec == "users" {
                 continue;
             }
-            let item = if sec == "contexts" { out.contexts.last_mut() } else { out.clusters.last_mut() };
+            let item = if sec == "contexts" {
+                out.contexts.last_mut()
+            } else {
+                out.clusters.last_mut()
+            };
             let Some(item) = item else { continue };
             if key == "name" && col <= item_indent.unwrap_or(0) + 2 && !item.contains_key("name") {
                 item.insert("name".into(), json!(value));
@@ -576,13 +724,19 @@ fn kubeconfig_entries(path: &Path) -> Entries {
     }
     let _ = users_seen;
     for c in &mut out.clusters {
-        if let Some(server) = c.get("server").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if let Some(server) = c
+            .get("server")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
             let cleaned = re(r"//[^/@\s]*@").replace_all(server, "//").into_owned();
             c.insert("server".into(), json!(cleaned));
         }
     }
-    out.contexts.retain(|e| e.get("name").is_some_and(crate::state::truthy));
-    out.clusters.retain(|e| e.get("name").is_some_and(crate::state::truthy));
+    out.contexts
+        .retain(|e| e.get("name").is_some_and(crate::state::truthy));
+    out.clusters
+        .retain(|e| e.get("name").is_some_and(crate::state::truthy));
     out
 }
 
@@ -597,15 +751,25 @@ pub(crate) fn docker(args: &[&str], timeout: u64) -> Result<String, String> {
     if std::env::var("BAUDE_HIDE_DEPS").is_ok_and(|h| h.split(',').any(|d| d.trim() == "docker")) {
         return Err("docker: not found".into());
     }
-    let program = crate::deps::program("docker").map_or_else(|| "docker".to_owned(), |p| p.display().to_string());
+    let program = crate::deps::program("docker")
+        .map_or_else(|| "docker".to_owned(), |p| p.display().to_string());
     let Some((code, out, err)) = output(Command::new(&program).args(args), timeout) else {
         return Err("docker: could not run it".into());
     };
-    let (out, err) = (String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned());
+    let (out, err) = (
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
+    );
     if code != 0 {
-        let said = if baude_wire::py::strip(&err).is_empty() { &out } else { &err };
+        let said = if baude_wire::py::strip(&err).is_empty() {
+            &out
+        } else {
+            &err
+        };
         let said = baude_wire::py::strip(said);
-        return Err(baude_wire::py::splitlines(said).last().map_or_else(|| format!("docker exited with {code}"), |l| (*l).to_owned()));
+        return Err(baude_wire::py::splitlines(said)
+            .last()
+            .map_or_else(|| format!("docker exited with {code}"), |l| (*l).to_owned()));
     }
     Ok(out)
 }
@@ -619,7 +783,11 @@ fn made_clusters() -> HashMap<u16, (String, String)> {
         return ports.clone();
     }
     let mut ports = HashMap::new();
-    let format = MADE_BY.iter().map(|(_, label, _)| format!("{{{{index .Config.Labels \"{label}\"}}}}")).collect::<Vec<_>>().join("\t")
+    let format = MADE_BY
+        .iter()
+        .map(|(_, label, _)| format!("{{{{index .Config.Labels \"{label}\"}}}}"))
+        .collect::<Vec<_>>()
+        .join("\t")
         + "\t{{json .HostConfig.PortBindings}}";
     if let Ok(ids) = docker(&["ps", "-aq"], 10) {
         let ids: Vec<&str> = ids.split_whitespace().collect();
@@ -628,14 +796,19 @@ fn made_clusters() -> HashMap<u16, (String, String)> {
             a.extend(&ids);
             for line in docker(&a, 10).unwrap_or_default().lines() {
                 let parts: Vec<&str> = line.split('\t').collect();
-                let Some((bindings, names)) = parts.split_last() else { continue };
-                let Ok(bindings) = serde_json::from_str::<Value>(bindings) else { continue };
+                let Some((bindings, names)) = parts.split_last() else {
+                    continue;
+                };
+                let Ok(bindings) = serde_json::from_str::<Value>(bindings) else {
+                    continue;
+                };
                 for ((tool, _, port), name) in MADE_BY.iter().zip(names) {
                     if name.is_empty() {
                         continue;
                     }
                     for b in bindings[*port].as_array().into_iter().flatten() {
-                        if let Some(p) = b["HostPort"].as_str().and_then(|p| p.parse::<u16>().ok()) {
+                        if let Some(p) = b["HostPort"].as_str().and_then(|p| p.parse::<u16>().ok())
+                        {
                             ports.insert(p, ((*tool).to_owned(), (*name).to_owned()));
                         }
                     }
@@ -649,11 +822,23 @@ fn made_clusters() -> HashMap<u16, (String, String)> {
 
 /// Whether a cluster's API server is on this machine.
 pub(crate) fn local(server: Option<&str>) -> bool {
-    let host = server.and_then(|s| url::Url::parse(s).ok()).and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
-    let host = host.trim_start_matches('[').trim_end_matches(']').to_owned();
+    let host = server
+        .and_then(|s| url::Url::parse(s).ok())
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned();
     [
-        "localhost", "127.0.0.1", "0.0.0.0", "::1", "host.docker.internal", "host.k3d.internal",
-        "kubernetes.docker.internal", "host.minikube.internal",
+        "localhost",
+        "127.0.0.1",
+        "0.0.0.0",
+        "::1",
+        "host.docker.internal",
+        "host.k3d.internal",
+        "kubernetes.docker.internal",
+        "host.minikube.internal",
     ]
     .contains(&host.as_str())
         || host.ends_with(".localhost")
@@ -665,10 +850,16 @@ pub(crate) fn made_as(c: &Map<String, Value>) -> Option<(String, String)> {
     let server = c.get("server").and_then(Value::as_str).unwrap_or("");
     let parts = url::Url::parse(server).ok();
     if local(Some(server)) {
-        let port = parts.as_ref().and_then(url::Url::port_or_known_default).unwrap_or(443);
+        let port = parts
+            .as_ref()
+            .and_then(url::Url::port_or_known_default)
+            .unwrap_or(443);
         return made_clusters().get(&port).cloned();
     }
-    let host = parts.as_ref().and_then(|p| p.host_str().map(str::to_owned)).unwrap_or_default();
+    let host = parts
+        .as_ref()
+        .and_then(|p| p.host_str().map(str::to_owned))
+        .unwrap_or_default();
     for n in [c.get("cluster"), c.get("name")] {
         let n = n.and_then(Value::as_str).unwrap_or("");
         if let Some(m) = re(r"^arn:aws[\w-]*:eks:([\w-]+):\d{12}:cluster/([\w.-]+)$").captures(n)
@@ -729,11 +920,21 @@ pub(crate) fn contexts() -> Vec<Map<String, Value>> {
             let servers: HashMap<String, Value> = e
                 .clusters
                 .iter()
-                .map(|c| (c["name"].as_str().unwrap_or("").to_owned(), c.get("server").cloned().unwrap_or(Value::Null)))
+                .map(|c| {
+                    (
+                        c["name"].as_str().unwrap_or("").to_owned(),
+                        c.get("server").cloned().unwrap_or(Value::Null),
+                    )
+                })
                 .collect();
             for c in &e.contexts {
                 let mut c = c.clone();
-                let server = c.get("cluster").and_then(Value::as_str).and_then(|n| servers.get(n)).cloned().unwrap_or(Value::Null);
+                let server = c
+                    .get("cluster")
+                    .and_then(Value::as_str)
+                    .and_then(|n| servers.get(n))
+                    .cloned()
+                    .unwrap_or(Value::Null);
                 c.insert("server".into(), server);
                 c.insert("kubeconfig".into(), json!(p.display().to_string()));
                 out.push(c);
@@ -746,14 +947,20 @@ pub(crate) fn contexts() -> Vec<Map<String, Value>> {
                 let mut item = Map::new();
                 item.insert("name".into(), c["name"].clone());
                 item.insert("cluster".into(), c["name"].clone());
-                item.insert("server".into(), c.get("server").cloned().unwrap_or(Value::Null));
+                item.insert(
+                    "server".into(),
+                    c.get("server").cloned().unwrap_or(Value::Null),
+                );
                 item.insert("kubeconfig".into(), json!(p.display().to_string()));
                 item.insert("line".into(), c.get("line").cloned().unwrap_or(Value::Null));
                 item.insert("cluster_only".into(), json!(true));
                 out.push(item);
             }
             for c in &mut out {
-                c.insert("current".into(), json!(Some(c["name"].as_str().unwrap_or("")) == current.as_deref()));
+                c.insert(
+                    "current".into(),
+                    json!(Some(c["name"].as_str().unwrap_or("")) == current.as_deref()),
+                );
             }
         }
         if kubeconfig_stamp() == key {
@@ -785,7 +992,10 @@ pub(crate) fn kube_get(context: &str, args: &[&str], timeout: u64) -> Result<Str
     if code != 0 {
         let said = String::from_utf8_lossy(if err.is_empty() { &out } else { &err }).into_owned();
         let said = baude_wire::py::strip(&said);
-        return Err(baude_wire::py::splitlines(said).last().map_or_else(|| format!("kubectl exited with {code}"), |l| (*l).to_owned()));
+        return Err(baude_wire::py::splitlines(said).last().map_or_else(
+            || format!("kubectl exited with {code}"),
+            |l| (*l).to_owned(),
+        ));
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
@@ -800,7 +1010,10 @@ const RUNS: &[(&str, &str, &str)] = &[
 fn local_contexts() -> Vec<String> {
     contexts()
         .into_iter()
-        .filter(|c| !c.get("cluster_only").is_some_and(crate::state::truthy) && local(c.get("server").and_then(Value::as_str)))
+        .filter(|c| {
+            !c.get("cluster_only").is_some_and(crate::state::truthy)
+                && local(c.get("server").and_then(Value::as_str))
+        })
         .filter_map(|c| c["name"].as_str().map(str::to_owned))
         .collect()
 }
@@ -812,9 +1025,17 @@ pub(crate) fn running() -> Vec<Value> {
     let contexts = local_contexts();
     let stale: Vec<String> = {
         let k = kept.lock().unwrap();
-        contexts.iter().filter(|c| k.get(*c).is_none_or(|(at, _)| at.elapsed().as_secs_f64() >= 15.0)).cloned().collect()
+        contexts
+            .iter()
+            .filter(|c| {
+                k.get(*c)
+                    .is_none_or(|(at, _)| at.elapsed().as_secs_f64() >= 15.0)
+            })
+            .cloned()
+            .collect()
     };
-    let fetched: Mutex<HashMap<String, Vec<Value>>> = Mutex::new(stale.iter().map(|c| (c.clone(), vec![])).collect());
+    let fetched: Mutex<HashMap<String, Vec<Value>>> =
+        Mutex::new(stale.iter().map(|c| (c.clone(), vec![])).collect());
     std::thread::scope(|scope| {
         for c in &stale {
             for (_, kind, path) in RUNS {
@@ -822,7 +1043,9 @@ pub(crate) fn running() -> Vec<Value> {
                 scope.spawn(move || {
                     let items = kube_get(c, &["--raw", path, "--request-timeout=5s"], 10)
                         .ok()
-                        .and_then(|t| serde_json::from_str::<Value>(if t.is_empty() { "{}" } else { &t }).ok())
+                        .and_then(|t| {
+                            serde_json::from_str::<Value>(if t.is_empty() { "{}" } else { &t }).ok()
+                        })
                         .and_then(|v| v["items"].as_array().cloned())
                         .unwrap_or_default();
                     let mut f = fetched.lock().unwrap();
@@ -859,9 +1082,16 @@ pub(crate) fn running() -> Vec<Value> {
                 row
             })
             .collect();
-        let order = |r: &Value| RUNS.iter().position(|(n, _, _)| r["resource"] == *n).unwrap_or(9);
+        let order = |r: &Value| {
+            RUNS.iter()
+                .position(|(n, _, _)| r["resource"] == *n)
+                .unwrap_or(9)
+        };
         mine.sort_by(|a, b| {
-            order(a).cmp(&order(b)).then(a["namespace"].as_str().cmp(&b["namespace"].as_str())).then(a["name"].as_str().cmp(&b["name"].as_str()))
+            order(a)
+                .cmp(&order(b))
+                .then(a["namespace"].as_str().cmp(&b["namespace"].as_str()))
+                .then(a["name"].as_str().cmp(&b["name"].as_str()))
         });
         out.extend(mine);
     }
@@ -870,9 +1100,18 @@ pub(crate) fn running() -> Vec<Value> {
 
 /// Seconds since an RFC 3339 time, or None.
 fn seconds_since(ts: &Value, now: f64) -> Option<f64> {
-    let ts: String = ts.as_str().filter(|t| !t.is_empty())?.chars().take(19).collect();
+    let ts: String = ts
+        .as_str()
+        .filter(|t| !t.is_empty())?
+        .chars()
+        .take(19)
+        .collect();
     let when = jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", &ts).ok()?;
-    let when = when.to_zoned(jiff::tz::TimeZone::UTC).ok()?.timestamp().as_second() as f64;
+    let when = when
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .ok()?
+        .timestamp()
+        .as_second() as f64;
     Some((now - when).max(0.0))
 }
 
@@ -891,31 +1130,64 @@ pub(crate) fn fmt_age(s: Option<f64>) -> String {
 
 /// A workload's state in a few words, and whether it's all up.
 fn run_state(o: &Value) -> Vec<(&'static str, Value)> {
-    let num = |v: &Value, default: i64| if v.is_null() { default } else { v.as_i64().unwrap_or(default) };
+    let num = |v: &Value, default: i64| {
+        if v.is_null() {
+            default
+        } else {
+            v.as_i64().unwrap_or(default)
+        }
+    };
     if o["kind"] == "CronJob" {
         if crate::state::truthy(&o["spec"]["suspend"]) {
-            return vec![("state", json!(say("lookup.kube_suspended", &[]))), ("ok", json!(false))];
+            return vec![
+                ("state", json!(say("lookup.kube_suspended", &[]))),
+                ("ok", json!(false)),
+            ];
         }
         let now = crate::state::now();
         return match seconds_since(&o["status"]["lastScheduleTime"], now) {
             Some(last) => vec![
-                ("state", json!(say("lookup.kube_last_ran", &[("ago", json!(fmt_age(Some(last))))]))),
+                (
+                    "state",
+                    json!(say(
+                        "lookup.kube_last_ran",
+                        &[("ago", json!(fmt_age(Some(last))))]
+                    )),
+                ),
                 ("ok", json!(true)),
                 ("at", json!(now - last)),
             ],
-            None => vec![("state", json!(say("lookup.kube_not_run_yet", &[]))), ("ok", json!(true))],
+            None => vec![
+                ("state", json!(say("lookup.kube_not_run_yet", &[]))),
+                ("ok", json!(true)),
+            ],
         };
     }
     let (want, ready) = if o["kind"] == "DaemonSet" {
-        (num(&o["status"]["desiredNumberScheduled"], 0), num(&o["status"]["numberReady"], 0))
+        (
+            num(&o["status"]["desiredNumberScheduled"], 0),
+            num(&o["status"]["numberReady"], 0),
+        )
     } else {
-        (num(&o["spec"]["replicas"], 1), num(&o["status"]["readyReplicas"], 0))
+        (
+            num(&o["spec"]["replicas"], 1),
+            num(&o["status"]["readyReplicas"], 0),
+        )
     };
     if want == 0 {
-        return vec![("state", json!(say("lookup.kube_scaled_to_0", &[]))), ("ok", json!(false))];
+        return vec![
+            ("state", json!(say("lookup.kube_scaled_to_0", &[]))),
+            ("ok", json!(false)),
+        ];
     }
     vec![
-        ("state", json!(say("lookup.kube_ready", &[("ready", json!(ready)), ("want", json!(want))]))),
+        (
+            "state",
+            json!(say(
+                "lookup.kube_ready",
+                &[("ready", json!(ready)), ("want", json!(want))]
+            )),
+        ),
         ("ok", json!(ready >= want)),
     ]
 }
@@ -944,30 +1216,57 @@ fn pg_docker_servers() -> Result<Vec<DbServer>, String> {
     if ids.is_empty() {
         return Ok(vec![]);
     }
-    let mut a = vec!["inspect", "--format", "{{json .Name}} {{json .Config.Image}} {{json .Config.Env}}"];
+    let mut a = vec![
+        "inspect",
+        "--format",
+        "{{json .Name}} {{json .Config.Image}} {{json .Config.Env}}",
+    ];
     a.extend(&ids);
     let mut servers = Vec::new();
     for line in docker(&a, 30)?.lines() {
         let mut parts = line.splitn(3, ' ');
-        let (Some(name), Some(image), Some(env)) = (parts.next(), parts.next(), parts.next()) else { continue };
-        let (Ok(Value::String(name)), Ok(Value::String(image)), Ok(env)) =
-            (serde_json::from_str::<Value>(name), serde_json::from_str::<Value>(image), serde_json::from_str::<Value>(env))
+        let (Some(name), Some(image), Some(env)) = (parts.next(), parts.next(), parts.next())
         else {
+            continue;
+        };
+        let (Ok(Value::String(name)), Ok(Value::String(image)), Ok(env)) = (
+            serde_json::from_str::<Value>(name),
+            serde_json::from_str::<Value>(image),
+            serde_json::from_str::<Value>(env),
+        ) else {
             continue;
         };
         let env: HashMap<String, String> = env
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|e| e.as_str()?.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
+            .filter_map(|e| {
+                e.as_str()?
+                    .split_once('=')
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            })
             .collect();
         let (repo, _) = image_parts(&image);
         let container = name.trim_start_matches('/').to_owned();
         if repo == "arangodb" {
-            servers.push(DbServer { container, arango: true, user: String::new(), exec: None });
+            servers.push(DbServer {
+                container,
+                arango: true,
+                user: String::new(),
+                exec: None,
+            });
         } else if env.contains_key("PG_MAJOR") || env.contains_key("PGDATA") {
-            let user = env.get("POSTGRES_USER").filter(|u| !u.is_empty()).cloned().unwrap_or_else(|| "postgres".into());
-            servers.push(DbServer { container, arango: false, user, exec: None });
+            let user = env
+                .get("POSTGRES_USER")
+                .filter(|u| !u.is_empty())
+                .cloned()
+                .unwrap_or_else(|| "postgres".into());
+            servers.push(DbServer {
+                container,
+                arango: false,
+                user,
+                exec: None,
+            });
         }
     }
     servers.sort_by(|a, b| a.container.cmp(&b.container));
@@ -981,11 +1280,23 @@ fn pg_k8s_servers() -> Vec<DbServer> {
             .iter()
             .map(|c| {
                 scope.spawn(move || {
-                    let items = kube_get(c, &["pods", "--all-namespaces", "-o", "json", "--request-timeout=5s"], 10)
-                        .ok()
-                        .and_then(|t| serde_json::from_str::<Value>(if t.is_empty() { "{}" } else { &t }).ok())
-                        .and_then(|v| v["items"].as_array().cloned())
-                        .unwrap_or_default();
+                    let items = kube_get(
+                        c,
+                        &[
+                            "pods",
+                            "--all-namespaces",
+                            "-o",
+                            "json",
+                            "--request-timeout=5s",
+                        ],
+                        10,
+                    )
+                    .ok()
+                    .and_then(|t| {
+                        serde_json::from_str::<Value>(if t.is_empty() { "{}" } else { &t }).ok()
+                    })
+                    .and_then(|v| v["items"].as_array().cloned())
+                    .unwrap_or_default();
                     (c.clone(), items)
                 })
             })
@@ -1003,12 +1314,26 @@ fn pg_k8s_servers() -> Vec<DbServer> {
             for ctr in p["spec"]["containers"].as_array().into_iter().flatten() {
                 let (repo, _) = image_parts(ctr["image"].as_str().unwrap_or(""));
                 let exec = vec![
-                    tool("kubectl"), "--context".into(), c.clone(), "exec".into(), "-i".into(), "-n".into(), ns.clone(),
-                    pod.clone(), "-c".into(), ctr["name"].as_str().unwrap_or("").to_owned(), "--".into(),
+                    tool("kubectl"),
+                    "--context".into(),
+                    c.clone(),
+                    "exec".into(),
+                    "-i".into(),
+                    "-n".into(),
+                    ns.clone(),
+                    pod.clone(),
+                    "-c".into(),
+                    ctr["name"].as_str().unwrap_or("").to_owned(),
+                    "--".into(),
                 ];
                 let container = format!("{c}/{ns}/{pod}");
                 if repo == "arangodb" {
-                    out.push(DbServer { container, arango: true, user: String::new(), exec: Some(exec) });
+                    out.push(DbServer {
+                        container,
+                        arango: true,
+                        user: String::new(),
+                        exec: Some(exec),
+                    });
                     continue;
                 }
                 if !["postgres", "postgresql", "postgis"].contains(&repo.as_str()) {
@@ -1023,7 +1348,12 @@ fn pg_k8s_servers() -> Vec<DbServer> {
                     .filter(|u| !u.is_empty())
                     .unwrap_or("postgres")
                     .to_owned();
-                out.push(DbServer { container, arango: false, user, exec: Some(exec) });
+                out.push(DbServer {
+                    container,
+                    arango: false,
+                    user,
+                    exec: Some(exec),
+                });
             }
         }
     }
@@ -1036,7 +1366,10 @@ pub(crate) fn pg_servers() -> Result<Vec<DbServer>, String> {
     let (docker, k8s) = std::thread::scope(|scope| {
         let d = scope.spawn(pg_docker_servers);
         let k = scope.spawn(pg_k8s_servers);
-        (d.join().unwrap_or_else(|_| Ok(vec![])), k.join().unwrap_or_default())
+        (
+            d.join().unwrap_or_else(|_| Ok(vec![])),
+            k.join().unwrap_or_default(),
+        )
     });
     let (mut servers, error) = match docker {
         Ok(s) => (s, None),
@@ -1054,25 +1387,48 @@ pub(crate) fn pg_servers() -> Result<Vec<DbServer>, String> {
 /// psql's answer to sql, in a read-only transaction, in the server's container.
 pub(crate) fn pg_query(server: &DbServer, database: &str, sql: &str) -> Result<String, String> {
     let psql = [
-        "psql", "-X", "-q", "-U", &server.user, "-d", database, "-At", "-v", "ON_ERROR_STOP=1", "-c",
-        "begin transaction read only", "-c", sql, "-c", "rollback",
+        "psql",
+        "-X",
+        "-q",
+        "-U",
+        &server.user,
+        "-d",
+        database,
+        "-At",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-c",
+        "begin transaction read only",
+        "-c",
+        sql,
+        "-c",
+        "rollback",
     ];
     if let Some(exec) = &server.exec {
         let mut cmd = Command::new(&exec[0]);
-        cmd.args(&exec[1..]).args(["env", "PGOPTIONS=-c default_transaction_read_only=on"]).args(psql);
+        cmd.args(&exec[1..])
+            .args(["env", "PGOPTIONS=-c default_transaction_read_only=on"])
+            .args(psql);
         let Some((code, out, err)) = output(&mut cmd, 30) else {
             return Err(say("kube.kubectl_error", &[("error", json!("timed out"))]));
         };
         if code != 0 {
-            let said = String::from_utf8_lossy(if err.is_empty() { &out } else { &err }).into_owned();
+            let said =
+                String::from_utf8_lossy(if err.is_empty() { &out } else { &err }).into_owned();
             let said = baude_wire::py::strip(&said);
-            return Err(baude_wire::py::splitlines(said)
-                .last()
-                .map_or_else(|| say("kube.kubectl_exited", &[("code", json!(code))]), |l| (*l).to_owned()));
+            return Err(baude_wire::py::splitlines(said).last().map_or_else(
+                || say("kube.kubectl_exited", &[("code", json!(code))]),
+                |l| (*l).to_owned(),
+            ));
         }
         return Ok(String::from_utf8_lossy(&out).into_owned());
     }
-    let mut a = vec!["exec", "-e", "PGOPTIONS=-c default_transaction_read_only=on", &server.container];
+    let mut a = vec![
+        "exec",
+        "-e",
+        "PGOPTIONS=-c default_transaction_read_only=on",
+        &server.container,
+    ];
     a.extend(psql);
     docker(&a, 30)
 }
@@ -1084,7 +1440,8 @@ const ARANGO_SH: &str = "exec arangosh --quiet --console.history false --server.
 fn arango_eval(server: &DbServer, js: &str) -> Result<Value, String> {
     let prefix = server.exec.clone().unwrap_or_else(|| {
         vec![
-            crate::deps::program("docker").map_or_else(|| "docker".to_owned(), |p| p.display().to_string()),
+            crate::deps::program("docker")
+                .map_or_else(|| "docker".to_owned(), |p| p.display().to_string()),
             "exec".into(),
             "-i".into(),
             server.container.clone(),
@@ -1092,17 +1449,27 @@ fn arango_eval(server: &DbServer, js: &str) -> Result<Value, String> {
     });
     let program = format!("(function () {{{js}\n}})();").replace('@', "@@");
     let mut cmd = Command::new(&prefix[0]);
-    cmd.args(&prefix[1..]).args(["sh", "-c", ARANGO_SH, "sh", &program]);
-    let Some((code, out, err)) = output(&mut cmd, 90) else { return Err("arangosh: timed out".into()) };
+    cmd.args(&prefix[1..])
+        .args(["sh", "-c", ARANGO_SH, "sh", &program]);
+    let Some((code, out, err)) = output(&mut cmd, 90) else {
+        return Err("arangosh: timed out".into());
+    };
     let text = String::from_utf8_lossy(&out);
     let text = baude_wire::py::strip(&text);
     let start = text.find(['[', '{']);
     if code != 0 || start.is_none() {
         let all = format!("{}\n{}", String::from_utf8_lossy(&err), text);
-        let lines: Vec<&str> = baude_wire::py::splitlines(baude_wire::py::strip(&all)).into_iter().filter(|l| !baude_wire::py::strip(l).is_empty()).collect();
+        let lines: Vec<&str> = baude_wire::py::splitlines(baude_wire::py::strip(&all))
+            .into_iter()
+            .filter(|l| !baude_wire::py::strip(l).is_empty())
+            .collect();
         return Err(lines.last().map_or_else(
             || format!("arangosh exited with {code}"),
-            |l| re(r"^\S+ \[\d+\] \w+ \[\w+\] \{\w+\} ").replace(l, "").into_owned(),
+            |l| {
+                re(r"^\S+ \[\d+\] \w+ \[\w+\] \{\w+\} ")
+                    .replace(l, "")
+                    .into_owned()
+            },
         ));
     }
     serde_json::from_str(&text[start.unwrap()..]).map_err(|e| format!("arangosh: {e}"))
@@ -1112,7 +1479,13 @@ fn pg_databases(server: &DbServer) -> Vec<String> {
     if server.arango {
         return arango_eval(server, "print(JSON.stringify(db._databases()));")
             .ok()
-            .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|d| d.as_str().map(str::to_owned)).collect()))
+            .and_then(|v| {
+                v.as_array().map(|a| {
+                    a.iter()
+                        .filter_map(|d| d.as_str().map(str::to_owned))
+                        .collect()
+                })
+            })
             .unwrap_or_default();
     }
     let sql = "select datname from pg_database where not datistemplate and datallowconn order by 1";
@@ -1164,10 +1537,16 @@ out[n] = db._collections().map(c => c.name()).filter(c => !c.startsWith('_')); }
                 })
             })
             .collect();
-        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
     });
     let mut index: Index = Vec::new();
-    let mut add = |name: &str, place: (String, String, Option<String>)| match index.iter_mut().find(|(n, _)| n == name) {
+    let mut add = |name: &str, place: (String, String, Option<String>)| match index
+        .iter_mut()
+        .find(|(n, _)| n == name)
+    {
         Some((_, places)) => places.push(place),
         None => index.push((name.to_owned(), vec![place])),
     };
@@ -1194,10 +1573,23 @@ out[n] = db._collections().map(c => c.name()).filter(c => !c.startsWith('_')); }
 pub(crate) fn engines() -> HashMap<String, &'static str> {
     static SERVERS: Mutex<Option<(Instant, Vec<DbServer>)>> = Mutex::new(None);
     let mut kept = SERVERS.lock().unwrap();
-    if kept.as_ref().is_none_or(|(at, _)| at.elapsed().as_secs_f64() >= 30.0) {
+    if kept
+        .as_ref()
+        .is_none_or(|(at, _)| at.elapsed().as_secs_f64() >= 30.0)
+    {
         *kept = Some((Instant::now(), pg_servers().unwrap_or_default()));
     }
-    kept.as_ref().unwrap().1.iter().map(|s| (s.container.clone(), if s.arango { "ArangoDB" } else { "Postgres" })).collect()
+    kept.as_ref()
+        .unwrap()
+        .1
+        .iter()
+        .map(|s| {
+            (
+                s.container.clone(),
+                if s.arango { "ArangoDB" } else { "Postgres" },
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1206,13 +1598,23 @@ mod tests {
 
     #[test]
     fn manifests_and_names() {
-        let objs = manifest_objects("apiVersion: v1\nkind: Service\nmetadata:\n  name: web\n  namespace: shop\n  labels:\n    app: web\n---\nkind: Deployment\nmetadata:\n  name: api\n");
+        let objs = manifest_objects(
+            "apiVersion: v1\nkind: Service\nmetadata:\n  name: web\n  namespace: shop\n  labels:\n    app: web\n---\nkind: Deployment\nmetadata:\n  name: api\n",
+        );
         assert_eq!(objs.len(), 2);
         assert_eq!(objs[0].name, "web");
         assert_eq!(objs[0].namespace.as_deref(), Some("shop"));
         assert_eq!(objs[0].labels, vec![("app".to_owned(), "web".to_owned())]);
-        let chart = Chart { root: "c".into(), name: "app".into(), values: HashMap::new(), releases: vec![] };
-        assert_eq!(render("{{ include \"app.fullname\" . }}-runner", &chart, "prod").as_deref(), Some("prod-app-runner"));
+        let chart = Chart {
+            root: "c".into(),
+            name: "app".into(),
+            values: HashMap::new(),
+            releases: vec![],
+        };
+        assert_eq!(
+            render("{{ include \"app.fullname\" . }}-runner", &chart, "prod").as_deref(),
+            Some("prod-app-runner")
+        );
         assert_eq!(name_pattern("{{ .Release.Name }}-x").1, 2);
         assert_eq!(fmt_age(Some(185.0)), "3m05s");
     }

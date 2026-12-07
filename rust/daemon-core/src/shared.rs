@@ -59,7 +59,8 @@ pub(crate) fn folder(dir: &Path) -> PathBuf {
 }
 
 fn has_pages(entries: &[String], home: &str) -> bool {
-    entries.iter().any(|e| e != "Home.md" && e.ends_with(".md")) || !baude_wire::py::strip(home).is_empty()
+    entries.iter().any(|e| e != "Home.md" && e.ends_with(".md"))
+        || !baude_wire::py::strip(home).is_empty()
 }
 
 /// Is an error answer to bot_docs on SESSION a host's that has no Shared notebook at all?
@@ -88,7 +89,9 @@ fn header(text: &str) -> (BTreeMap<String, String>, &str) {
         if let Some((key, value)) = line.split_once(':') {
             let key = baude_wire::py::strip(key);
             if !key.is_empty() {
-                let value = baude_wire::py::strip(value).trim_matches('"').trim_matches('\'');
+                let value = baude_wire::py::strip(value)
+                    .trim_matches('"')
+                    .trim_matches('\'');
                 fields.insert(key.to_lowercase(), value.to_owned());
             }
         }
@@ -121,12 +124,17 @@ fn skills(pages: &BTreeMap<String, String>) -> BTreeMap<String, BTreeMap<String,
     for (path, text) in pages {
         let (fields, body) = header(text);
         let name = skill_name(path);
-        let Some(description) = fields.get("description").filter(|d| !d.is_empty()) else { continue };
+        let Some(description) = fields.get("description").filter(|d| !d.is_empty()) else {
+            continue;
+        };
         if name.is_empty() || out.contains_key(&name) {
             continue;
         }
         let mut files = BTreeMap::new();
-        files.insert("SKILL.md".to_owned(), format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}"));
+        files.insert(
+            "SKILL.md".to_owned(),
+            format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}"),
+        );
         let under = format!("{}/", &path[..path.len() - 3]);
         for (sub, subtext) in pages {
             if let Some(rel) = sub.strip_prefix(&under).filter(|r| *r != "SKILL.md") {
@@ -146,7 +154,12 @@ fn unchanged(at: &Path, files: &BTreeMap<String, String>) -> bool {
             if path.is_dir() && !entry.file_type()?.is_symlink() {
                 walk(&path, base, out)?;
             } else {
-                out.push(path.strip_prefix(base).unwrap().to_string_lossy().into_owned());
+                out.push(
+                    path.strip_prefix(base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
         }
         Ok(())
@@ -158,7 +171,9 @@ fn unchanged(at: &Path, files: &BTreeMap<String, String>) -> bool {
     there.retain(|p| p != MARK);
     there.sort();
     there == files.keys().cloned().collect::<Vec<_>>()
-        && files.iter().all(|(rel, text)| fs::read_to_string(at.join(rel)).is_ok_and(|t| &t == text))
+        && files
+            .iter()
+            .all(|(rel, text)| fs::read_to_string(at.join(rel)).is_ok_and(|t| &t == text))
 }
 
 /// The skills folders written to: Claude Code's and Codex's.
@@ -169,7 +184,11 @@ fn targets() -> Vec<PathBuf> {
 }
 
 /// wanted's skills written into each folder, those written before (the manifest's) that aren't wanted taken away.
-fn export(wanted: &BTreeMap<String, BTreeMap<String, String>>, folders: &[PathBuf], manifest: &Path) {
+fn export(
+    wanted: &BTreeMap<String, BTreeMap<String, String>>,
+    folders: &[PathBuf],
+    manifest: &Path,
+) {
     let before = read_json(manifest).unwrap_or(Value::Null);
     let mut after = Map::new();
     for folder in folders {
@@ -191,7 +210,10 @@ fn export(wanted: &BTreeMap<String, BTreeMap<String, String>>, folders: &[PathBu
             let at = folder.join(name);
             let ours = had.contains(name) || at.join(MARK).is_file();
             if at.symlink_metadata().is_ok() && !ours {
-                eprintln!("shared: {} is there already and isn't Shared's: left as it is", at.display());
+                eprintln!(
+                    "shared: {} is there already and isn't Shared's: left as it is",
+                    at.display()
+                );
                 continue;
             }
             if unchanged(&at, files) {
@@ -203,7 +225,10 @@ fn export(wanted: &BTreeMap<String, BTreeMap<String, String>>, folders: &[PathBu
                     fs::remove_dir_all(&at)?;
                 }
                 fs::create_dir_all(&at)?;
-                fs::write(at.join(MARK), "Written by Baude from the Shared notebook: edit the page there, not this.\n")?;
+                fs::write(
+                    at.join(MARK),
+                    "Written by Baude from the Shared notebook: edit the page there, not this.\n",
+                )?;
                 for (rel, text) in files {
                     let path = at.join(rel);
                     if rel.split('/').any(|p| p == ".." || p.is_empty()) || !path.starts_with(&at) {
@@ -228,7 +253,12 @@ fn export(wanted: &BTreeMap<String, BTreeMap<String, String>>, folders: &[PathBu
         }
         after.insert(key, json!(written));
     }
-    let _ = crate::atomic::write_json(manifest, &Value::Object(after), None, crate::atomic::Options::default());
+    let _ = crate::atomic::write_json(
+        manifest,
+        &Value::Object(after),
+        None,
+        crate::atomic::Options::default(),
+    );
 }
 
 impl Shared {
@@ -239,7 +269,11 @@ impl Shared {
         }
         self.pages = pages;
         self.where_ = found;
-        export(&skills(&self.pages), &targets(), &dir.join("shared-skills.json"));
+        export(
+            &skills(&self.pages),
+            &targets(),
+            &dir.join("shared-skills.json"),
+        );
     }
 
     /// When to read again sooner than REFRESH: AGAIN_S, then twice as long each time in a row it reaches too
@@ -270,8 +304,16 @@ pub(crate) fn told(server: &Server) -> Option<String> {
     if paths.is_empty() {
         return None;
     }
-    let named: Vec<&str> = paths.iter().take(TOLD_MAX).map(|p| &p[..p.len().saturating_sub(3)]).collect();
-    let more = if paths.len() > TOLD_MAX { format!(" (and {} more)", paths.len() - TOLD_MAX) } else { String::new() };
+    let named: Vec<&str> = paths
+        .iter()
+        .take(TOLD_MAX)
+        .map(|p| &p[..p.len().saturating_sub(3)])
+        .collect();
+    let more = if paths.len() > TOLD_MAX {
+        format!(" (and {} more)", paths.len() - TOLD_MAX)
+    } else {
+        String::new()
+    };
     Some(format!(
         "There are Shared docs, for every agent on every host. Their pages: {}{more}. Read the ones your work touches \
          with mcp__chat__shared_docs (action read, path e.g. \"{}\"); list them with action list. Pages with a \
@@ -340,7 +382,11 @@ async fn find(host: &Host) -> (Option<String>, bool) {
             .filter(|e| e["directory"] != true)
             .filter_map(|e| e["path"].as_str().map(str::to_owned))
             .collect();
-        let home = got[1].as_ref().ok().and_then(|h| h["text"].as_str()).unwrap_or_default();
+        let home = got[1]
+            .as_ref()
+            .ok()
+            .and_then(|h| h["text"].as_str())
+            .unwrap_or_default();
         if has_pages(&entries, home) {
             return (Some(member), true);
         }
@@ -358,7 +404,9 @@ async fn listed(host: &Host, at: &str) -> Option<Vec<String>> {
         return Some(local);
     }
     let asked = [json!({"op": "bot_docs", "session": SESSION, "action": "list"})];
-    let got = Mesh::ask_all(host, at, &asked, Duration::from_secs(10)).await.ok()?;
+    let got = Mesh::ask_all(host, at, &asked, Duration::from_secs(10))
+        .await
+        .ok()?;
     let listed = got.into_iter().next()?.ok()?;
     Some(
         listed["entries"]
@@ -407,15 +455,27 @@ async fn refresh(host: &Host) -> Option<Duration> {
         found = Some(at);
     }
     let at = found.unwrap();
-    let paths: Vec<String> = entries.unwrap().into_iter().filter(|p| p.ends_with(".md")).take(PAGES_MAX).collect();
+    let paths: Vec<String> = entries
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.ends_with(".md"))
+        .take(PAGES_MAX)
+        .collect();
     let before = {
         let server = host.lock().unwrap();
-        if server.shared.where_.as_deref() == Some(&at) { server.shared.pages.clone() } else { BTreeMap::new() }
+        if server.shared.where_.as_deref() == Some(&at) {
+            server.shared.pages.clone()
+        } else {
+            BTreeMap::new()
+        }
     };
     let read: Vec<(String, Result<String, String>)> = if at == me {
         let server = host.lock().unwrap();
         let docs = folder(&server.dir);
-        paths.iter().map(|p| (p.clone(), docs::local_read(&docs, p))).collect()
+        paths
+            .iter()
+            .map(|p| (p.clone(), docs::local_read(&docs, p)))
+            .collect()
     } else {
         let asked: Vec<Value> = paths
             .iter()
@@ -425,7 +485,10 @@ async fn refresh(host: &Host) -> Option<Duration> {
             Ok(got) => paths
                 .iter()
                 .cloned()
-                .zip(got.into_iter().map(|g| g.map(|v| v["text"].as_str().unwrap_or_default().to_owned())))
+                .zip(
+                    got.into_iter()
+                        .map(|g| g.map(|v| v["text"].as_str().unwrap_or_default().to_owned())),
+                )
                 .collect(),
             Err(_) => return host.lock().unwrap().shared.soon(),
         }
@@ -489,12 +552,16 @@ pub(crate) fn op(server: &mut Server, conn: u64, msg: &Value) -> Value {
                     server.shared.poke();
                     server.info_dirty = true;
                 }
-                reply(msg, "bot_docs", crate::sessions::keyed_session(SESSION, fields))
+                reply(
+                    msg,
+                    "bot_docs",
+                    crate::sessions::keyed_session(SESSION, fields),
+                )
             }
             Err(issue) => error(msg, issue),
         };
     }
-    let answer = crate::sessions::memory_reply(server, msg, &meta);
+    let answer = crate::sessions::memory_reply(server, msg, &meta, false);
     if !msg["text"].is_null() {
         server.shared.poke();
         server.info_dirty = true;

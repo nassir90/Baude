@@ -14,11 +14,7 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
-use crate::{
-    atomic,
-    state::bot_dir,
-    wording::say,
-};
+use crate::{atomic, state::bot_dir, wording::say};
 
 /// A Bot's memory: its docs' Home.
 pub(crate) const MEMORY: &str = "Home.md";
@@ -56,6 +52,34 @@ fn text_at(path: &Path) -> Result<Option<String>, Said> {
     }
 }
 
+/// What Python's generic handler answers for one of these raised (memory on a chat lets them through to it, as
+/// `{type}: {text}`): its OSError subclass by errno, UnicodeDecodeError, ValueError for the docs' own refusals, and
+/// OSError for git's failures (version_docs raises its stderr as one).
+pub(crate) fn raised(said: &str) -> String {
+    const VALUE_ERRORS: &[&str] = &[
+        "Bot docs cannot be a link",
+        "invalid Bot doc path",
+        "Bot doc path leaves docs",
+        "Bot doc cannot be a link",
+        "Bot doc text must be at most 1 MiB",
+    ];
+    let kind = if let Some(code) = said
+        .strip_prefix("[Errno ")
+        .and_then(|r| r.split(']').next()?.parse::<i32>().ok())
+    {
+        crate::state::os_error_name(&io::Error::from_raw_os_error(code))
+    } else if said.starts_with("'utf-8' codec can't decode") {
+        "UnicodeDecodeError"
+    } else if VALUE_ERRORS.contains(&said)
+        || said == crate::wording::say("host_errors.not_a_bot", &[])
+    {
+        "ValueError"
+    } else {
+        "OSError"
+    };
+    format!("{kind}: {said}")
+}
+
 /// What Python's UnicodeDecodeError says of a page that isn't UTF-8.
 fn undecoded(e: &std::string::FromUtf8Error) -> Said {
     let at = e.utf8_error().valid_up_to();
@@ -64,15 +88,15 @@ fn undecoded(e: &std::string::FromUtf8Error) -> Said {
 }
 
 fn is_link(path: &Path) -> bool {
-    path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())
+    path.symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
 }
 
 /// A page's path in docs, or why it can't be one (empty, `.` or `..` parts, a backslash, leaving docs, a link).
 pub(crate) fn doc_path(docs: &Path, name: &Value) -> Result<PathBuf, Said> {
-    let Some(name) = name
-        .as_str()
-        .filter(|n| !n.is_empty() && !n.contains('\\') && !n.split('/').any(|p| matches!(p, "" | "." | "..")))
-    else {
+    let Some(name) = name.as_str().filter(|n| {
+        !n.is_empty() && !n.contains('\\') && !n.split('/').any(|p| matches!(p, "" | "." | ".."))
+    }) else {
         return Err("invalid Bot doc path".into());
     };
     let path = docs.join(name);
@@ -119,18 +143,28 @@ fn fold_memory(old: &Path, home: &Path) -> Result<bool, Said> {
     let kept = text_at(home)?.unwrap_or_default();
     let (t, k) = (baude_wire::py::strip(&text), baude_wire::py::strip(&kept));
     if !k.is_empty() && !t.is_empty() && k != t {
-        write(home, &format!("{}\n\n{kept}", text.trim_end_matches('\n')), Some(0o600))?;
+        write(
+            home,
+            &format!("{}\n\n{kept}", text.trim_end_matches('\n')),
+            Some(0o600),
+        )?;
     } else if k.is_empty() {
         write(home, &text, Some(0o600))?;
     }
     fs::remove_file(old).map_err(|e| os(&e, old))?;
-    let snapshot = home.parent().and_then(Path::parent).map(|f| f.join("docs.seen.json"));
+    let snapshot = home
+        .parent()
+        .and_then(Path::parent)
+        .map(|f| f.join("docs.seen.json"));
     if let Some(snapshot) = snapshot
         && !is_link(&snapshot)
         && let Some(Value::Object(seen)) = crate::state::read_json(&snapshot)
         && (seen.contains_key(MEMORY) || seen.contains_key(OLD_MEMORY))
     {
-        let kept: Map<String, Value> = seen.into_iter().filter(|(k, _)| k != MEMORY && k != OLD_MEMORY).collect();
+        let kept: Map<String, Value> = seen
+            .into_iter()
+            .filter(|(k, _)| k != MEMORY && k != OLD_MEMORY)
+            .collect();
         save_seen(&snapshot, &kept)?;
     }
     Ok(true)
@@ -149,7 +183,10 @@ pub(crate) fn docs_folder(folder: &Path) -> Result<PathBuf, Said> {
     }
     crate::state::mkdir(&docs).map_err(|e| os(&e, &docs))?;
     let home = docs.join(MEMORY);
-    let folded = [fold_memory(&docs.join(OLD_MEMORY), &home)?, fold_memory(&folder.join(OLD_MEMORY), &home)?];
+    let folded = [
+        fold_memory(&docs.join(OLD_MEMORY), &home)?,
+        fold_memory(&folder.join(OLD_MEMORY), &home)?,
+    ];
     if home.symlink_metadata().is_err() {
         let _ = atomic::write(&home, b"", atomic::Options::default());
     }
@@ -166,7 +203,12 @@ static VERSIONED: Mutex<Option<HashMap<PathBuf, Vec<String>>>> = Mutex::new(None
 fn stamp(folder: &Path) -> Option<Vec<String>> {
     fn walk(root: &Path, out: &mut Vec<String>) -> io::Result<()> {
         let st = fs::symlink_metadata(root)?;
-        out.push(format!("{}\0\0{}\0{}", root.display(), st.len(), st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128));
+        out.push(format!(
+            "{}\0\0{}\0{}",
+            root.display(),
+            st.len(),
+            st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128
+        ));
         let mut dirs = Vec::new();
         let mut files = Vec::new();
         for entry in fs::read_dir(root)? {
@@ -180,7 +222,12 @@ fn stamp(folder: &Path) -> Option<Vec<String>> {
         files.sort();
         for f in files {
             let st = fs::symlink_metadata(&f)?;
-            out.push(format!("{}\0{}\0{}", f.display(), st.len(), st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128));
+            out.push(format!(
+                "{}\0{}\0{}",
+                f.display(),
+                st.len(),
+                st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128
+            ));
         }
         dirs.sort();
         for d in dirs {
@@ -202,32 +249,61 @@ pub(crate) fn version(folder: &Path) -> Result<(), Said> {
     let has_git = folder.join(".git").is_dir();
     let mut now_stamp = if has_git { stamp(folder) } else { None };
     if let Some(s) = &now_stamp
-        && VERSIONED.lock().unwrap().as_ref().and_then(|v| v.get(folder)) == Some(s)
+        && VERSIONED
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|v| v.get(folder))
+            == Some(s)
     {
         return Ok(());
     }
-    let git = |args: &[&str]| Command::new("git").arg("-C").arg(folder).args(args).output();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(folder)
+            .args(args)
+            .output()
+    };
     let fail = |out: std::process::Output| String::from_utf8_lossy(&out.stderr).into_owned();
     let check = |args: &[&str]| -> Result<(), Said> {
         let out = git(args).map_err(|e| os(&e, Path::new("git")))?;
-        if out.status.success() { Ok(()) } else { Err(fail(out)) }
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(fail(out))
+        }
     };
     if !has_git {
         check(&["init", "-q"])?;
         now_stamp = stamp(folder);
     }
     check(&["add", "-A", "--", "docs"])?;
-    let changed = git(&["diff", "--cached", "--quiet", "--", "docs"]).map_err(|e| os(&e, Path::new("git")))?;
+    let changed = git(&["diff", "--cached", "--quiet", "--", "docs"])
+        .map_err(|e| os(&e, Path::new("git")))?;
     match changed.status.code() {
         Some(0) => {}
         Some(1) => check(&[
-            "-c", "user.name=Baude", "-c", "user.email=baude@localhost", "commit", "-q", "-m", "Update Bot docs",
-            "--only", "--", "docs",
+            "-c",
+            "user.name=Baude",
+            "-c",
+            "user.email=baude@localhost",
+            "commit",
+            "-q",
+            "-m",
+            "Update Bot docs",
+            "--only",
+            "--",
+            "docs",
         ])?,
         _ => return Err(fail(changed)),
     }
     if let Some(s) = now_stamp {
-        VERSIONED.lock().unwrap().get_or_insert_with(HashMap::new).insert(folder.to_path_buf(), s);
+        VERSIONED
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .insert(folder.to_path_buf(), s);
     }
     Ok(())
 }
@@ -251,7 +327,12 @@ fn walk(docs: &Path, files_only: bool) -> Vec<(String, bool)> {
         }
         dirs.sort();
         files.sort();
-        let rel = |p: &Path| p.strip_prefix(docs).unwrap_or(p).to_string_lossy().into_owned();
+        let rel = |p: &Path| {
+            p.strip_prefix(docs)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .into_owned()
+        };
         if !files_only {
             out.extend(dirs.iter().map(|d| (rel(d), true)));
         }
@@ -338,7 +419,11 @@ impl Review {
                     .unwrap_or_default();
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                review.seen = review.current.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+                review.seen = review
+                    .current
+                    .iter()
+                    .map(|(k, v)| (k.clone(), json!(v)))
+                    .collect();
                 review.save()?;
             }
             Err(e) => return Err(os(&e, &review.snapshot)),
@@ -347,12 +432,18 @@ impl Review {
         let mut new_paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (name, text) in &review.seen {
             if !review.current.contains_key(name) && !review.skipped.contains(name) {
-                old_paths.entry(baude_wire::py::py_str(text)).or_default().push(name.clone());
+                old_paths
+                    .entry(baude_wire::py::py_str(text))
+                    .or_default()
+                    .push(name.clone());
             }
         }
         for (name, text) in &review.current {
             if !review.seen.contains_key(name) {
-                new_paths.entry(text.clone()).or_default().push(name.clone());
+                new_paths
+                    .entry(text.clone())
+                    .or_default()
+                    .push(name.clone());
             }
         }
         for (text, paths) in &new_paths {
@@ -396,7 +487,13 @@ impl Review {
             out.insert(name.clone(), json!(kind));
         }
         let memory = text_at(&self.docs.join(MEMORY))?;
-        let seen = text_at(&self.docs.parent().unwrap_or(&self.docs).join("memory.seen.md"))?;
+        let seen = text_at(
+            &self
+                .docs
+                .parent()
+                .unwrap_or(&self.docs)
+                .join("memory.seen.md"),
+        )?;
         if seen.is_some() && memory != seen {
             out.insert(MEMORY.into(), json!("edited"));
         }
@@ -421,16 +518,28 @@ impl Review {
         } else {
             Value::Null
         };
-        let encoded = baude_wire::py::dumps(&json!([name, text, seen, source, self.moved_from.contains(name)]));
-        let revision = hex::encode(ring::digest::digest(&ring::digest::SHA256, encoded.as_bytes()).as_ref());
-        Ok(json!({"path": name, "text": text.unwrap_or_default(), "seen": seen.unwrap_or_default(),
-                  "change": kind, "from": source, "revision": revision}))
+        let encoded = baude_wire::py::dumps(&json!([
+            name,
+            text,
+            seen,
+            source,
+            self.moved_from.contains(name)
+        ]));
+        let revision =
+            hex::encode(ring::digest::digest(&ring::digest::SHA256, encoded.as_bytes()).as_ref());
+        Ok(
+            json!({"path": name, "text": text.unwrap_or_default(), "seen": seen.unwrap_or_default(),
+                  "change": kind, "from": source, "revision": revision}),
+        )
     }
 
     fn decide(mut self, msg: &Value, name: &str, path: &Path) -> Result<Value, Said> {
         let before = self.read(name, path)?;
         let changed = || say("host_errors.doc_changed", &[]);
-        if !crate::state::truthy(&msg["revision"]) || msg["revision"] != before["revision"] || self.moved_from.contains(name) {
+        if !crate::state::truthy(&msg["revision"])
+            || msg["revision"] != before["revision"]
+            || self.moved_from.contains(name)
+        {
             return Err(changed());
         }
         let kind = before["change"].as_str().map(str::to_owned);
@@ -534,9 +643,9 @@ pub(crate) fn bot_docs(dir: &Path, meta: &Value, msg: &Value) -> Result<Value, S
 }
 
 fn mtime(path: &Path) -> Value {
-    fs::metadata(path)
-        .ok()
-        .map_or(Value::Null, |st| json!(st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128))
+    fs::metadata(path).ok().map_or(Value::Null, |st| {
+        json!(st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128)
+    })
 }
 
 /// A Bot's memory as it is: {text, seen, mtime, path}; seen made as the memory is if there's none.
@@ -567,7 +676,10 @@ pub(crate) fn memory(dir: &Path, meta: &Value, msg: &Value) -> Result<(Value, Op
         if let Some(base) = msg.get("base_mtime")
             && mtime(&path) != *base
         {
-            return Ok((memory_now(&path, &seen_path)?, Some(say("host_errors.memory_changed", &[]))));
+            return Ok((
+                memory_now(&path, &seen_path)?,
+                Some(say("host_errors.memory_changed", &[])),
+            ));
         }
         write(&path, &baude_wire::py::py_str(&msg["text"]), None)?;
         if !msg["seen"].is_null() {

@@ -2657,13 +2657,22 @@ pub(crate) fn run_of(server: &Server, msg: &Value) -> Option<(String, String, St
 
 /// Is the run being stopped (its Inbox waits end)?
 pub(crate) fn run_stopping(server: &Server, rid: &str) -> bool {
-    server.tasks.running.get(rid).is_none_or(|h| h.stop.is_some())
+    server
+        .tasks
+        .running
+        .get(rid)
+        .is_none_or(|h| h.stop.is_some())
 }
 
 /// An Inbox ask's request (inbox_raise, inbox_revise) of the run rid with its secrets masked in all it shows: its
 /// body, title, buttons, form and its pictures' names (Store.mask_ask).
 pub(crate) fn mask_ask(server: &Server, sid: &str, rid: &str, msg: &Value) -> Value {
-    let Some(st) = server.tasks.stores.get(sid).filter(|st| st.secrets.get(rid).is_some_and(|s| !s.is_empty())) else {
+    let Some(st) = server
+        .tasks
+        .stores
+        .get(sid)
+        .filter(|st| st.secrets.get(rid).is_some_and(|s| !s.is_empty()))
+    else {
         return msg.clone();
     };
     let named = |name: &Value| match name.as_str() {
@@ -2682,49 +2691,63 @@ pub(crate) fn mask_ask(server: &Server, sid: &str, rid: &str, msg: &Value) -> Va
             if let Some(name) = p["name"].as_str()
                 && named(&p["name"]) != json!(name)
             {
-                body = body.replace(&format!("]({name})"), &format!("]({})", py_str(&named(&p["name"]))));
+                body = body.replace(
+                    &format!("]({name})"),
+                    &format!("]({})", py_str(&named(&p["name"]))),
+                );
             }
         }
         out["body"] = json!(st.mask_str(rid, &body));
     }
     if let Some(buttons) = msg["buttons"].as_array() {
-        out["buttons"] = json!(buttons
-            .iter()
-            .map(|b| {
-                if !b.is_object() {
-                    return st.mask(rid, b);
-                }
-                let mut b = b.clone();
-                if b.get("label").is_some() {
-                    b["label"] = st.mask(rid, &b["label"]);
-                }
-                if b.get("picture").is_some() {
-                    b["picture"] = named(&b["picture"]);
-                }
-                b
-            })
-            .collect::<Vec<_>>());
+        out["buttons"] = json!(
+            buttons
+                .iter()
+                .map(|b| {
+                    if !b.is_object() {
+                        return st.mask(rid, b);
+                    }
+                    let mut b = b.clone();
+                    if b.get("label").is_some() {
+                        b["label"] = st.mask(rid, &b["label"]);
+                    }
+                    if b.get("picture").is_some() {
+                        b["picture"] = named(&b["picture"]);
+                    }
+                    b
+                })
+                .collect::<Vec<_>>()
+        );
     }
     if let Some(form) = msg["form"].as_array() {
         out["form"] = json!(st.mask_form(rid, form));
     }
     if let Some(pictures) = msg["pictures"].as_array() {
-        out["pictures"] = json!(pictures
-            .iter()
-            .map(|p| {
-                let mut p = p.clone();
-                if p.is_object() {
-                    p["name"] = named(&p["name"]);
-                }
-                p
-            })
-            .collect::<Vec<_>>());
+        out["pictures"] = json!(
+            pictures
+                .iter()
+                .map(|p| {
+                    let mut p = p.clone();
+                    if p.is_object() {
+                        p["name"] = named(&p["name"]);
+                    }
+                    p
+                })
+                .collect::<Vec<_>>()
+        );
     }
     out
 }
 
 /// A line in the run rid's log, if it's one of the Bot sid's runs.
-pub(crate) fn run_log(server: &Server, sid: &str, rid: &str, kind: &str, text: &str, values: Value) {
+pub(crate) fn run_log(
+    server: &Server,
+    sid: &str,
+    rid: &str,
+    kind: &str,
+    text: &str,
+    values: Value,
+) {
     if let Some(st) = server.tasks.stores.get(sid)
         && st.runs.contains_key(rid)
     {

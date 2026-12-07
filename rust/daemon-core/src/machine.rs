@@ -67,7 +67,8 @@ fn sysctl<T: Default>(name: &str) -> Option<T> {
 #[cfg(target_os = "macos")]
 fn mac_memory() -> Map<String, Value> {
     let mut out = Map::new();
-    let (Some(total), Some(page)) = (sysctl::<u64>("hw.memsize"), sysctl::<u64>("hw.pagesize")) else {
+    let (Some(total), Some(page)) = (sysctl::<u64>("hw.memsize"), sysctl::<u64>("hw.pagesize"))
+    else {
         return out;
     };
     out.insert("memory_total".into(), json!(total));
@@ -84,7 +85,8 @@ fn mac_memory() -> Map<String, Value> {
         ) == 0
         {
             // Activity Monitor's Memory Used: app memory (anonymous, less purgeable), wired and compressed
-            let used = (u64::from(vm.internal_page_count).saturating_sub(u64::from(vm.purgeable_count))
+            let used = (u64::from(vm.internal_page_count)
+                .saturating_sub(u64::from(vm.purgeable_count))
                 + u64::from(vm.wire_count)
                 + u64::from(vm.compressor_page_count))
                 * page;
@@ -126,7 +128,9 @@ fn linux_memory() -> Map<String, Value> {
                 )
             })
             .collect();
-        if let (Some(Some(total)), Some(Some(avail))) = (info.get("MemTotal"), info.get("MemAvailable")) {
+        if let (Some(Some(total)), Some(Some(avail))) =
+            (info.get("MemTotal"), info.get("MemAvailable"))
+        {
             out.insert("memory_total".into(), json!(total));
             out.insert("memory_used".into(), json!(*total as i64 - *avail as i64));
             if let Some(Some(swap)) = info.get("SwapTotal") {
@@ -176,7 +180,14 @@ pub(crate) fn proc_stats(pids: &[u32]) -> BTreeMap<u32, (f64, u64)> {
             unsafe {
                 let mut info: libc::proc_taskinfo = std::mem::zeroed();
                 let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
-                if libc::proc_pidinfo(pid as i32, libc::PROC_PIDTASKINFO, 0, (&raw mut info).cast(), size) == size {
+                if libc::proc_pidinfo(
+                    pid as i32,
+                    libc::PROC_PIDTASKINFO,
+                    0,
+                    (&raw mut info).cast(),
+                    size,
+                ) == size
+                {
                     out.insert(
                         pid,
                         (
@@ -191,7 +202,12 @@ pub(crate) fn proc_stats(pids: &[u32]) -> BTreeMap<u32, (f64, u64)> {
     #[cfg(not(target_os = "macos"))]
     {
         // SAFETY: sysconf only reads.
-        let (clk, page) = unsafe { (libc::sysconf(libc::_SC_CLK_TCK) as f64, libc::sysconf(libc::_SC_PAGESIZE) as u64) };
+        let (clk, page) = unsafe {
+            (
+                libc::sysconf(libc::_SC_CLK_TCK) as f64,
+                libc::sysconf(libc::_SC_PAGESIZE) as u64,
+            )
+        };
         for &pid in pids {
             let (Ok(stat), Ok(statm)) = (
                 fs::read_to_string(format!("/proc/{pid}/stat")),
@@ -199,7 +215,9 @@ pub(crate) fn proc_stats(pids: &[u32]) -> BTreeMap<u32, (f64, u64)> {
             ) else {
                 continue;
             };
-            let Some((_, rest)) = stat.rsplit_once(')') else { continue };
+            let Some((_, rest)) = stat.rsplit_once(')') else {
+                continue;
+            };
             let fields: Vec<&str> = rest.split_whitespace().collect();
             let (Some(Ok(utime)), Some(Ok(stime)), Some(Ok(rss))) = (
                 fields.get(11).map(|v| v.parse::<u64>()),
@@ -224,7 +242,10 @@ pub(crate) fn commands(pids: &[u32]) -> BTreeMap<u32, String> {
         }
         #[cfg(not(target_os = "macos"))]
         if let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) {
-            let raw: Vec<u8> = raw.into_iter().map(|b| if b == 0 { b' ' } else { b }).collect();
+            let raw: Vec<u8> = raw
+                .into_iter()
+                .map(|b| if b == 0 { b' ' } else { b })
+                .collect();
             out.insert(pid, String::from_utf8_lossy(&raw).into_owned());
         }
     }
@@ -237,18 +258,41 @@ fn mac_args(pid: u32) -> Option<String> {
     let mut size = 0usize;
     // SAFETY: the first call only asks the size; the second writes at most size bytes into buf.
     unsafe {
-        if libc::sysctl(mib.as_mut_ptr(), 3, std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) != 0 || size == 0 {
+        if libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        ) != 0
+            || size == 0
+        {
             return None;
         }
         let mut buf = vec![0u8; size];
-        if libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) != 0 {
+        if libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        ) != 0
+        {
             return None;
         }
         buf.truncate(size);
         let argc = u32::from_ne_bytes(buf.get(..4)?.try_into().ok()?) as usize;
         let rest = &buf[4..];
-        let after_path = rest.iter().position(|&b| b == 0).map_or(&rest[rest.len()..], |i| &rest[i + 1..]);
-        let start = after_path.iter().position(|&b| b != 0).unwrap_or(after_path.len());
+        let after_path = rest
+            .iter()
+            .position(|&b| b == 0)
+            .map_or(&rest[rest.len()..], |i| &rest[i + 1..]);
+        let start = after_path
+            .iter()
+            .position(|&b| b != 0)
+            .unwrap_or(after_path.len());
         let args: Vec<&[u8]> = after_path[start..].split(|&b| b == 0).take(argc).collect();
         Some(String::from_utf8_lossy(&args.join(&b' ')).into_owned())
     }
@@ -269,7 +313,10 @@ pub(crate) fn disk_space() -> Map<String, Value> {
             // shutil.disk_usage's: total f_blocks·f_frsize, used (f_blocks - f_bfree)·f_frsize
             let frsize = st.f_frsize as u64;
             out.insert("disk_total".into(), json!(st.f_blocks as u64 * frsize));
-            out.insert("disk_used".into(), json!((st.f_blocks as u64 - st.f_bfree as u64) * frsize));
+            out.insert(
+                "disk_used".into(),
+                json!((st.f_blocks as u64 - st.f_bfree as u64) * frsize),
+            );
         }
         None => {
             out.insert("disk_total".into(), Value::Null);
@@ -297,7 +344,9 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -312,23 +361,41 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
 pub(crate) fn disk_bytes() -> Option<(u64, u64)> {
     #[cfg(target_os = "macos")]
     {
-        let text = run("ioreg", &["-r", "-c", "IOBlockStorageDriver", "-k", "Statistics", "-d", "1"])?;
+        let text = run(
+            "ioreg",
+            &[
+                "-r",
+                "-c",
+                "IOBlockStorageDriver",
+                "-k",
+                "Statistics",
+                "-d",
+                "1",
+            ],
+        )?;
         let sum = |key: &str| -> u64 {
             let re = regex::Regex::new(&format!(r#""{}"=(\d+)"#, regex::escape(key))).unwrap();
-            re.captures_iter(&text).filter_map(|c| c[1].parse::<u64>().ok()).sum()
+            re.captures_iter(&text)
+                .filter_map(|c| c[1].parse::<u64>().ok())
+                .sum()
         };
         let (read, wrote) = (sum("Bytes (Read)"), sum("Bytes (Write)"));
         (!text.is_empty()).then_some((read, wrote))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let layered = |d: &str| fs::read_dir(format!("/sys/block/{d}/slaves")).is_ok_and(|mut r| r.next().is_some());
+        let layered = |d: &str| {
+            fs::read_dir(format!("/sys/block/{d}/slaves")).is_ok_and(|mut r| r.next().is_some())
+        };
         let disks: std::collections::BTreeSet<String> = fs::read_dir("/sys/block")
             .ok()?
             .filter_map(Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|d| {
-                !["loop", "ram", "zram", "dm-", "md", "nbd", "sr"].iter().any(|p| d.starts_with(p)) && !layered(d)
+                !["loop", "ram", "zram", "dm-", "md", "nbd", "sr"]
+                    .iter()
+                    .any(|p| d.starts_with(p))
+                    && !layered(d)
             })
             .collect();
         let (mut read, mut wrote) = (0u64, 0u64);
@@ -359,7 +426,10 @@ pub(crate) fn battery() -> Map<String, Value> {
             out.insert("battery".into(), json!(level));
             out.insert(
                 "battery_charging".into(),
-                json!(matches!(m[2].trim(), "charging" | "charged" | "finishing charge")),
+                json!(matches!(
+                    m[2].trim(),
+                    "charging" | "charged" | "finishing charge"
+                )),
             );
         }
     }
@@ -372,10 +442,15 @@ pub(crate) fn battery() -> Map<String, Value> {
             if read("type").ok().as_deref() != Some("Battery") {
                 continue;
             }
-            let Ok(Ok(level)) = read("capacity").map(|c| c.parse::<i64>()) else { continue };
+            let Ok(Ok(level)) = read("capacity").map(|c| c.parse::<i64>()) else {
+                continue;
+            };
             out.insert("battery".into(), json!(level));
             let Ok(status) = read("status") else { continue };
-            out.insert("battery_charging".into(), json!(matches!(status.as_str(), "Charging" | "Full")));
+            out.insert(
+                "battery_charging".into(),
+                json!(matches!(status.as_str(), "Charging" | "Full")),
+            );
             break;
         }
     }

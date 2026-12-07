@@ -175,7 +175,8 @@ impl Agent {
                 && let Some(told) = &told
             {
                 // (what the host tells every chat, after its own system prompt)
-                let system = text(option).map_or_else(|| told.clone(), |own| format!("{own}\n\n{told}"));
+                let system =
+                    text(option).map_or_else(|| told.clone(), |own| format!("{own}\n\n{told}"));
                 command.args([flag, &system]);
             } else if let Some(arg) = text(option) {
                 command.args([flag, arg]);
@@ -186,7 +187,10 @@ impl Agent {
             }
         }
         // (Claude's fast mode, as it was left, where its model and its claude have it: #440)
-        if session.meta["fast"] == true && crate::models::fast_capable(&session.meta["model"]) && has_flag(&exe, "--fast-mode") {
+        if session.meta["fast"] == true
+            && crate::models::fast_capable(&session.meta["model"])
+            && has_flag(&exe, "--fast-mode")
+        {
             command.args(["--fast-mode", "on"]);
         }
         if let Some(tools) = &tools {
@@ -209,7 +213,12 @@ impl Agent {
             .envs(&session.environment);
         // (its Claude account's sign-in: claude.py's claude_launch)
         let token = crate::accounts::claude_account(&session.meta, &mut command)?;
-        let agent = Self::run(command, Box::new(Claude), session.session_id().to_owned(), events);
+        let agent = Self::run(
+            command,
+            Box::new(Claude),
+            session.session_id().to_owned(),
+            events,
+        );
         drop(token);
         let agent = agent?;
         agent.send(
@@ -267,7 +276,14 @@ impl Agent {
                 }
                 for value in io.write.drain(..) {
                     if let Some(writer) = stdin.as_mut()
-                        && !matches!(tokio::time::timeout(Duration::from_secs(3), write_line(writer, &value)).await, Ok(Ok(())))
+                        && !matches!(
+                            tokio::time::timeout(
+                                Duration::from_secs(3),
+                                write_line(writer, &value)
+                            )
+                            .await,
+                            Ok(Ok(()))
+                        )
                     {
                         stdin.take();
                     }
@@ -389,27 +405,42 @@ pub(crate) fn executable(name: &Path) -> Option<PathBuf> {
 /// Does this claude know flag (an option of a newer one: --chrome)? Its file is searched for it, never run, once per
 /// version (its path, size and time): a claude too old for it would refuse to start with it.
 pub(crate) fn has_flag(exe: &Path, flag: &str) -> bool {
-    static FLAGS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(String, PathBuf, u64, i64), bool>>> =
-        std::sync::LazyLock::new(Default::default);
+    static FLAGS: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<(String, PathBuf, u64, i64), bool>>,
+    > = std::sync::LazyLock::new(Default::default);
     let path = executable(exe).unwrap_or_else(|| exe.to_owned());
-    let Ok(path) = fs::canonicalize(&path) else { return false };
-    let Ok(st) = fs::metadata(&path) else { return false };
+    let Ok(path) = fs::canonicalize(&path) else {
+        return false;
+    };
+    let Ok(st) = fs::metadata(&path) else {
+        return false;
+    };
     use std::os::unix::fs::MetadataExt;
-    let key = (flag.to_owned(), path.clone(), st.size(), st.mtime() * 1_000_000_000 + st.mtime_nsec());
+    let key = (
+        flag.to_owned(),
+        path.clone(),
+        st.size(),
+        st.mtime() * 1_000_000_000 + st.mtime_nsec(),
+    );
     if let Some(&known) = FLAGS.lock().unwrap().get(&key) {
         return known;
     }
-    let Ok(file) = fs::File::open(&path) else { return false };
+    let Ok(file) = fs::File::open(&path) else {
+        return false;
+    };
     // (an empty file can't be mapped: Python's mmap says ValueError, so no)
-    let Ok(map) = (unsafe { memmap2::Mmap::map(&file) }) else { return false };
+    let Ok(map) = (unsafe { memmap2::Mmap::map(&file) }) else {
+        return false;
+    };
     let known = memchr::memmem::find(&map, flag.as_bytes()).is_some();
     FLAGS.lock().unwrap().insert(key, known);
     known
 }
 
 pub(crate) fn claude() -> Option<PathBuf> {
-    static PASSED_OVER: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<std::ffi::OsString>>> =
-        std::sync::LazyLock::new(Default::default);
+    static PASSED_OVER: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashSet<std::ffi::OsString>>,
+    > = std::sync::LazyLock::new(Default::default);
     let named = env::var_os("BAUDE_CLAUDE").filter(|p| !p.is_empty());
     if let Some(found) = named.as_ref().and_then(|p| executable(Path::new(p))) {
         return Some(found);
@@ -418,37 +449,39 @@ pub(crate) fn claude() -> Option<PathBuf> {
         && PASSED_OVER.lock().unwrap().insert(named.clone())
     {
         // (said once, on stderr: the host process's, in its host.log)
-        eprintln!("BAUDE_CLAUDE={} isn't there to run: using the claude found without it", named.to_string_lossy());
+        eprintln!(
+            "BAUDE_CLAUDE={} isn't there to run: using the claude found without it",
+            named.to_string_lossy()
+        );
     }
-    executable(Path::new("claude"))
-        .or_else(|| {
-            if !cfg!(target_os = "macos") {
-                return None;
-            }
-            fs::read_dir(home().join("Library/Application Support/Claude/claude-code"))
-                .ok()?
-                .flatten()
-                .flat_map(|version| {
-                    let parsed = version.file_name().to_str().and_then(|name| {
-                        name.split('.')
-                            .map(str::parse::<u64>)
-                            .collect::<Result<Vec<_>, _>>()
-                            .ok()
-                    });
-                    fs::read_dir(version.path())
-                        .into_iter()
-                        .flatten()
-                        .flatten()
-                        .filter_map(move |build| {
-                            let path = build.path().join("claude.app/Contents/MacOS/claude");
-                            Some((
-                                parsed.clone()?,
-                                fs::metadata(&path).ok()?.modified().ok()?,
-                                executable(&path)?,
-                            ))
-                        })
-                })
-                .max()
-                .map(|(_, _, path)| path)
-        })
+    executable(Path::new("claude")).or_else(|| {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        fs::read_dir(home().join("Library/Application Support/Claude/claude-code"))
+            .ok()?
+            .flatten()
+            .flat_map(|version| {
+                let parsed = version.file_name().to_str().and_then(|name| {
+                    name.split('.')
+                        .map(str::parse::<u64>)
+                        .collect::<Result<Vec<_>, _>>()
+                        .ok()
+                });
+                fs::read_dir(version.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(move |build| {
+                        let path = build.path().join("claude.app/Contents/MacOS/claude");
+                        Some((
+                            parsed.clone()?,
+                            fs::metadata(&path).ok()?.modified().ok()?,
+                            executable(&path)?,
+                        ))
+                    })
+            })
+            .max()
+            .map(|(_, _, path)| path)
+    })
 }

@@ -58,16 +58,52 @@ fn failure(msg: &Value, issue: Failure) -> Value {
     }
 }
 
-
 /// The ops Python's serverrun.handle takes to its chats' path (after manage_refused), so one with no session is
 /// answered "no session None" there. in/close/kill/mcp/mcp_close/mcp_line are an agent run's or a relay's only on
 /// their connections; on any other they come here too.
 const SESSION_PATH: &[&str] = &[
-    "always_allow", "answer_task", "archive", "attach", "bot", "bot_docs", "bot_picture", "chat_size", "close",
-    "delete", "detach", "held", "in", "input", "kill", "mcp", "mcp_close", "mcp_line", "memory", "nest", "peek",
-    "persist", "queue", "rename", "resume_cancel", "rotate", "run_task", "seen", "senders", "set_cwd", "stop",
-    "subagents", "task", "task_bind", "task_choices", "task_run", "task_stop", "tasks", "transcript",
-    "trust_folder", "unarchive", "waits_on",
+    "always_allow",
+    "answer_task",
+    "archive",
+    "attach",
+    "bot",
+    "bot_docs",
+    "bot_picture",
+    "chat_size",
+    "close",
+    "delete",
+    "detach",
+    "held",
+    "in",
+    "input",
+    "kill",
+    "mcp",
+    "mcp_close",
+    "mcp_line",
+    "memory",
+    "nest",
+    "peek",
+    "persist",
+    "queue",
+    "rename",
+    "resume_cancel",
+    "rotate",
+    "run_task",
+    "seen",
+    "senders",
+    "set_cwd",
+    "stop",
+    "subagents",
+    "task",
+    "task_bind",
+    "task_choices",
+    "task_run",
+    "task_stop",
+    "tasks",
+    "transcript",
+    "trust_folder",
+    "unarchive",
+    "waits_on",
 ];
 
 pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
@@ -187,12 +223,24 @@ fn failure_said(issue: Failure) -> String {
 }
 
 /// What the host itself gives a chat (Python's take_input with no connection): value, from sender.
-pub(crate) fn take_input(server: &mut Server, sid: &str, value: Value, sender: Value) -> Result<(), String> {
+pub(crate) fn take_input(
+    server: &mut Server,
+    sid: &str,
+    value: Value,
+    sender: Value,
+) -> Result<(), String> {
     let Some(mut session) = server.sessions.remove(sid) else {
         return Err(format!("no session {sid}"));
     };
     let sender = crate::mesh::clean_sender(&sender);
-    let result = input(server, 0, &json!({"_sender": sender}), &mut session, value, false);
+    let result = input(
+        server,
+        0,
+        &json!({"_sender": sender}),
+        &mut session,
+        value,
+        false,
+    );
     server.sessions.insert(sid.to_owned(), session);
     result.map_err(failure_said)
 }
@@ -532,8 +580,10 @@ pub(crate) fn keyed_session(sid: &str, fields: Value) -> Value {
     Value::Object(out)
 }
 
-/// memory's answer for a Bot (or the Shared notebook: meta its owner's): its memory, or why it was refused.
-pub(crate) fn memory_reply(server: &Server, msg: &Value, meta: &Value) -> Value {
+/// memory's answer for a Bot (or the Shared notebook: meta its owner's): its memory, or why it was refused. raised: a
+/// failure said as Python's generic handler says what a chat's memory raised ({type}: {text}); else as the Shared
+/// notebook's catches it (its text).
+pub(crate) fn memory_reply(server: &Server, msg: &Value, meta: &Value, raised: bool) -> Value {
     let sid = meta["id"].as_str().unwrap_or_default();
     match crate::docs::memory(&server.dir, meta, msg) {
         Ok((fields, None)) => reply(msg, "memory", keyed_session(sid, fields)),
@@ -544,6 +594,7 @@ pub(crate) fn memory_reply(server: &Server, msg: &Value, meta: &Value) -> Value 
             out.extend(fields.as_object().cloned().unwrap_or_default());
             reply(msg, "error", Value::Object(out))
         }
+        Err(issue) if raised => error(msg, crate::docs::raised(&issue)),
         Err(issue) => error(msg, issue),
     }
 }
@@ -946,7 +997,7 @@ fn session_request(
             } else {
                 // Its docs changed: info's notes key with them.
                 server.info_dirty |= !msg["text"].is_null();
-                memory_reply(server, msg, &session.meta)
+                memory_reply(server, msg, &session.meta, true)
             }
         }
         "bot_docs" => match crate::docs::bot_docs(&server.dir, &session.meta, msg) {
@@ -1090,7 +1141,11 @@ fn save_draft(
             }
         }
     }
-    Ok(reply(msg, kind, crate::drafts::keyed("session", &sid, fields)))
+    Ok(reply(
+        msg,
+        kind,
+        crate::drafts::keyed("session", &sid, fields),
+    ))
 }
 
 fn read_file(server: &Server, conn: u64, msg: &Value) -> Value {
@@ -1345,7 +1400,11 @@ fn input(
                 };
                 value["response"]["response"]["updatedInput"] = held["request"]["input"].clone();
             }
-            if session.asks.remove(&rid).is_some_and(|held| held["request"]["tool_name"] == "AskUserQuestion") {
+            if session
+                .asks
+                .remove(&rid)
+                .is_some_and(|held| held["request"]["tool_name"] == "AskUserQuestion")
+            {
                 crate::inbox::question_closed(server, &sid, &rid, true);
             }
             session.ask_due.remove(&rid);
@@ -1412,12 +1471,16 @@ fn input(
                 // (Codex's effort: its model's own where the one kept isn't one it has; codex.rs)
                 let catalog = crate::codex::models(Some(&crate::accounts::profile(&session.meta)));
                 let model = text(&session.meta["model"]).unwrap_or_default().to_owned();
-                session.meta["effort"] = json!(crate::codex::effort(&catalog, &model, text(&session.meta["effort"]).map(str::to_owned)));
+                session.meta["effort"] = json!(crate::codex::effort(
+                    &catalog,
+                    &model,
+                    text(&session.meta["effort"]).map(str::to_owned)
+                ));
             }
             session.save(&server.dir)?;
             if kind == "rewind_conversation" {
                 session.queue_held = session.busy;
-                    ensure(server, session)?;
+                ensure(server, session)?;
             }
             if kind == "get_context_usage" && session.meta["context_usage"].is_object() {
                 // What it last said, categories too: the listing has its count only.
@@ -1438,7 +1501,13 @@ fn input(
                     "interrupt" => json!({"running":false}),
                     "get_context_usage" => session.meta["context_usage"].as_object().map_or_else(
                         // (Codex's: said by it as it goes, none yet)
-                        || if program(&session.meta["model"]) == "codex" { json!({"showWithoutLimit":true}) } else { json!({}) },
+                        || {
+                            if program(&session.meta["model"]) == "codex" {
+                                json!({"showWithoutLimit":true})
+                            } else {
+                                json!({})
+                            }
+                        },
                         |_| session.meta["context_usage"].clone(),
                     ),
                     _ => json!({}),
@@ -2243,7 +2312,10 @@ fn asks_gone(server: &mut Server, session: &mut Session) {
 
 /// Asks nobody answered in time, answered as the session's ask_default says; (session, request) of its questions'
 /// ones put in closed.
-pub(crate) fn resolve_asks(sessions: &mut BTreeMap<String, Session>, closed: &mut Vec<(String, String)>) -> bool {
+pub(crate) fn resolve_asks(
+    sessions: &mut BTreeMap<String, Session>,
+    closed: &mut Vec<(String, String)>,
+) -> bool {
     let now = Instant::now();
     let mut changed = false;
     for session in sessions.values_mut() {

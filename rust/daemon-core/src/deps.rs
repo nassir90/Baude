@@ -59,9 +59,15 @@ fn hidden() -> Vec<String> {
 /// The first runnable path (sorted, os.access X_OK, as Python's: a folder counts) that pattern, its ~ expanded, names.
 fn glob_first(pattern: &str) -> Option<PathBuf> {
     let path = expand(pattern);
-    let mut found: Vec<PathBuf> = glob::glob(&path.to_string_lossy()).ok()?.filter_map(Result::ok).collect();
+    let mut found: Vec<PathBuf> = glob::glob(&path.to_string_lossy())
+        .ok()?
+        .filter_map(Result::ok)
+        .collect();
     found.sort();
-    found.into_iter().find(|p| p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0))
+    found.into_iter().find(|p| {
+        p.metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    })
 }
 
 fn path_of(way: &Value) -> Option<PathBuf> {

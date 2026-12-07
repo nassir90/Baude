@@ -14,7 +14,8 @@ What the page is asked (--scene):
   browser-window       its browser moved out into its own window; the shot is of that window
 
 The live scenes run a real Emission (emission.py, WebKitGTK) that the sandboxed host starts for the Bot's profile, on
-TEST_PAGE (a file the scenes write): a button that says Clicked once clicked, a field that echoes what's typed.
+TEST_PAGE (a file the scenes write): a button that counts its clicks (\"Clicked 1×\": a page not loaded again
+would say 2 after the Python's shot), a field that echoes what's typed.
 """
 import json
 import os
@@ -75,7 +76,7 @@ def test_page():
 <body style="margin:0;font:18px sans-serif;background:#fff;color:#1f2328">
 <h1 style="position:absolute;left:40px;top:16px;margin:0;font-size:26px">Emission test page</h1>
 <button id=b style="position:absolute;left:40px;top:80px;width:220px;height:60px;font-size:20px"
- onclick="this.textContent='Clicked'">Click me</button>
+ onclick="this.n=(this.n||0)+1;this.textContent='Clicked '+this.n+'\u00d7'">Click me</button>
 <input id=t style="position:absolute;left:40px;top:170px;width:300px;height:40px;font-size:20px"
  oninput="document.getElementById('echo').textContent='Typed: '+this.value">
 <div id=echo style="position:absolute;left:40px;top:230px">Typed:</div>

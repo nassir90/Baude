@@ -26,7 +26,9 @@ def bot(host, name):
     """A Bot on the sandboxed host, its chat started as lab-mac's was (Juniper: the release notes; Fern: the roadmap)."""
     if name not in BOTS:
         prompt = {"Juniper": "Write the release notes for 2.4", "Fern": "Plan the Q1 roadmap"}[name]
-        BOTS[name] = host.start(prompt, bot=name)
+        sid = host.start(prompt, wait=False)
+        host.request({"op": "bot", "session": sid, "bot": {"name": name}})  # (made a Bot, as frame.py's is)
+        BOTS[name] = sid
     return BOTS[name]
 
 

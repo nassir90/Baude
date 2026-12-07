@@ -684,7 +684,7 @@ def bot_memory_open(win, bot, pages=False, pick=None):
     win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
     T.wait_for(lambda: win.session_id == bot and win.panel.memory_page.get_visible(), "the Bot open, its Memory")
     win.show_panel(True, "memory")
-    mem = win.panel.memory_page
+    mem = win.panel.memory
     T.wait_for(lambda: mem.editor is not None and mem.editor.get_sensitive(), "its memory read")
     if pages:
         T.wait_for(lambda: mem.bar.get_visible(), "its docs listed")

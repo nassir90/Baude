@@ -243,6 +243,9 @@ async fn main() -> ExitCode {
                 seed: 0x9e3779b97f4a7c15 ^ width as u64 ^ dark as u64,
             };
             let _ = chrome.call("Network.clearBrowserCookies", json!({})).await;
+            if let Err(error) = rig.reseed().await {
+                failures.push(format!("{}: the Inbox's fixtures: {error}", walk.name));
+            }
             let ok = walk
                 .step("emulate", chrome.emulate(width, height, dark, mobile).await)
                 .await
@@ -319,6 +322,9 @@ async fn main() -> ExitCode {
             {
                 walk.shot("inbox").await;
                 walk.check("inbox").await;
+                let _ = chrome.eval("(() => { const l = document.querySelector('.inbox-list'); l.scrollTop = l.scrollHeight; return true; })()").await;
+                walk.shot("inbox-groups").await;
+                let _ = chrome.eval("(() => { document.querySelector('.inbox-list').scrollTop = 0; return true; })()").await;
                 // An ask opened in its tab: its History, its box.
                 if walk
                     .step(

@@ -246,6 +246,43 @@ pub struct ChatRef {
     pub model: Option<ModelChoice>,
     /// Running: a Bot's task runs, each a row under it: Task “name”, and whether it's asking.
     pub runs: Vec<(String, bool)>,
+    /// How deep it sits under the chat that started it (spawned_by), when that one's in the same group.
+    pub depth: usize,
+}
+
+/// Each chat under the one that started it when that one's listed too, as the sidebar's forks are under theirs;
+/// the rest at the top, in the order given (inboxview.nested).
+fn nested(rows: Vec<ChatRef>) -> Vec<ChatRef> {
+    let ids: BTreeSet<(String, String)> = rows
+        .iter()
+        .map(|r| (r.host.clone(), r.chat.id.clone()))
+        .collect();
+    let parent = |r: &ChatRef| {
+        r.chat
+            .spawned_by
+            .clone()
+            .flatten()
+            .filter(|p| ids.contains(&(r.host.clone(), p.clone())))
+            .map(|p| (r.host.clone(), p))
+    };
+    let mut out = Vec::new();
+    fn walk(
+        rows: &[ChatRef],
+        under: Option<(String, String)>,
+        depth: usize,
+        parent: &dyn Fn(&ChatRef) -> Option<(String, String)>,
+        out: &mut Vec<ChatRef>,
+    ) {
+        for row in rows.iter().filter(|r| parent(r) == under) {
+            let mut row = row.clone();
+            row.depth = depth;
+            let key = (row.host.clone(), row.chat.id.clone());
+            out.push(row);
+            walk(rows, Some(key), depth + 1, parent, out);
+        }
+    }
+    walk(&rows, None, 0, &parent, &mut out);
+    out
 }
 
 /// A permission's title as its card names it: the call's own description or title, else its tool's name
@@ -443,6 +480,7 @@ pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
                 permission: None,
                 model,
                 runs: Vec::new(),
+                depth: 0,
             };
             if pending {
                 if asked_here(app, key, chat) {
@@ -486,6 +524,8 @@ pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
             }
         }
     }
+    out.pending = nested(std::mem::take(&mut out.pending));
+    out.running = nested(std::mem::take(&mut out.running));
     let nothing = out.asks.is_empty()
         && out.replied.is_empty()
         && out.dismissed.is_empty()

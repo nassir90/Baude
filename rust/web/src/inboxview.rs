@@ -228,7 +228,7 @@ fn InboxList() -> impl IntoView {
                     <ul class="navigation-sidebar">
                         <For
                             each=move || inbox.get().pending
-                            key=|c| (c.host.clone(), c.chat.id.clone(), c.dot, c.tag.clone(), c.model.as_ref().map(|m| m.label.clone()), c.runs.clone())
+                            key=|c| (c.host.clone(), c.chat.id.clone(), c.dot, c.tag.clone(), c.model.as_ref().map(|m| m.label.clone()), c.runs.clone(), c.depth)
                             children=|c| view! { <ChatRow row=c pending=true/> }
                         />
                     </ul>
@@ -237,7 +237,7 @@ fn InboxList() -> impl IntoView {
                     <ul class="navigation-sidebar">
                         <For
                             each=move || inbox.get().running
-                            key=|c| (c.host.clone(), c.chat.id.clone(), c.dot, c.tag.clone(), c.model.as_ref().map(|m| m.label.clone()), c.runs.clone())
+                            key=|c| (c.host.clone(), c.chat.id.clone(), c.dot, c.tag.clone(), c.model.as_ref().map(|m| m.label.clone()), c.runs.clone(), c.depth)
                             children=|c| view! { <ChatRow row=c pending=false/> }
                         />
                     </ul>
@@ -409,7 +409,7 @@ fn ChatRow(row: ChatRef, pending: bool) -> impl IntoView {
     };
     let runs = row.runs.clone();
     view! {
-        <li class="chat-row">
+        <li class="chat-row" class:sub-row={row.depth > 0} style:--depth=row.depth.to_string()>
             <div class="row-line">
                 <button type="button" class="row-button" on:click=open>
                     <span class="row-title">

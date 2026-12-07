@@ -343,3 +343,8 @@ mark.find-match { background: var(--find-match); color: #1e1e1e; border-radius: 
 .check-row { justify-content: flex-start; gap: 10px; cursor: pointer; }
 .check-row input { width: 18px; height: 18px; accent-color: var(--libadwaita-accent_bg_color); }
 .picture-unit > button { width: 100%; }
+/* a tree (Pending, Running): each chat under the one that started it, with its tree's line */
+.inbox-list .chat-row.sub-row { position: relative; padding-left: calc(var(--depth) * var(--rows-indent)); }
+.inbox-list .chat-row.sub-row::before { content: ""; position: absolute; top: 0; bottom: 50%;
+    left: calc((var(--depth) - 1) * var(--rows-indent) + var(--rows-start) + 4px); width: 8px;
+    border-left: 1px solid var(--baude-rule); border-bottom: 1px solid var(--baude-rule); }

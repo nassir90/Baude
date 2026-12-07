@@ -20,6 +20,9 @@ pub const PASSWORD: &str = "fixture password";
 
 pub struct Rig {
     pub url: String,
+    socket: PathBuf,
+    claude: PathBuf,
+    home: PathBuf,
     _folder: tempfile::TempDir,
     _runtime: tempfile::TempDir,
     _host: Child,
@@ -147,7 +150,7 @@ pub fn write_chats(
         let meta = json!({"id": id, "cwd": cwd, "model": "claude-opus-5-5", "effort": null, "mode": "default", "group": null,
             "title": title, "prompt": title, "created": 1_796_000_000.0 + made.len() as f64 * 60.0, "options": {},
             "fork_from": null, "ask_timeout": null, "ask_default": "deny", "ephemeral": false, "grace": null,
-            "spawned_by": null, "start_key": null, "draft": false});
+            "spawned_by": (id.ends_with("003")).then_some("0b1c2d3e-0000-4000-8000-000000000002"), "start_key": null, "draft": false});
         std::fs::write(kept.join(format!("{id}.json")), meta.to_string())?;
         made.push((id.to_owned(), title.to_owned()));
     }
@@ -254,9 +257,6 @@ impl Rig {
             let log = std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
             return Err(format!("the host didn't start:\n{log}"));
         }
-        seed_inbox(&socket, &claude, &home)
-            .await
-            .map_err(|e| format!("the Inbox's fixtures: {e}"))?;
         // The host command the server's streams run: the same host, its connect.
         let command = root.join("host-command");
         let mut script = String::from("#!/bin/sh\nexec env -i");
@@ -298,6 +298,9 @@ impl Rig {
             .map_err(|e| e.to_string())?;
         let dialling = tokio::spawn(dial::run(paired, command));
         Ok(Self {
+            socket: socket.clone(),
+            claude: claude.clone(),
+            home: home.clone(),
             url,
             _folder: folder,
             _runtime: runtime,
@@ -395,6 +398,13 @@ pub async fn probe(url: &str) -> Result<usize, String> {
             Some(Ok(_)) => {}
             other => return Err(format!("{other:?}")),
         }
+    }
+}
+
+impl Rig {
+    /// The Inbox's fixtures raised again: a walk's random clicks answer asks on the one host every walk shares.
+    pub async fn reseed(&self) -> Result<(), String> {
+        seed_inbox(&self.socket, &self.claude, &self.home).await
     }
 }
 
@@ -536,6 +546,9 @@ pub async fn seed_inbox(socket: &Path, claude: &Path, home: &Path) -> Result<(),
     host_says(socket, "", &[json!({"op": "inbox_dismiss", "ask": ask})])
         .await
         .ok();
+    // A chat another started (spawned_by), waiting on a permission too: under its starter in Pending's tree.
+    host_says(socket, "", &[json!({"op": "input", "session": "0b1c2d3e-0000-4000-8000-000000000003", "msg": {
+        "type": "user", "uuid": "33333333-3333-4333-8333-333333333333", "message": {"role": "user", "content": "list the files"}}})]).await?;
     // A chat waiting on a permission: the fake claude's listing turn asks for Bash.
     host_says(socket, "", &[json!({"op": "input", "session": "0b1c2d3e-0000-4000-8000-000000000001", "msg": {
         "type": "user", "uuid": "22222222-2222-4222-8222-222222222222", "message": {"role": "user", "content": "list the files"}}})]).await?;

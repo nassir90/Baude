@@ -283,7 +283,11 @@ pub fn AskView(ask: AskRef, cut: bool, #[prop(optional)] version: Option<usize>)
             </div>
         })}
         {(!picture_buttons.is_empty()).then(|| view! { <div class="picture-grid" class:hidden=move || tasting.get()>{picture_buttons}</div> })}
-        <div class="ask-buttons"><span class="twins" class:hidden=move || !tasting.get()>{twins}</span>{buttons_view}{dismiss}{remove}</div>
+        <div class="ask-buttons">
+            <span class="twins" class:hidden=move || !tasting.get()>{twins}</span>
+            {buttons_view}{dismiss}{remove}
+            {(!stopped).then(|| view! { <Forward ask=ask.clone() error=error/> })}
+        </div>
         <p class="error" role="alert" hidden=move || error.get().is_none()>{move || error.get()}</p>
     }
 }
@@ -492,5 +496,134 @@ fn AskBox(ask: AskRef, to: String) -> impl IntoView {
             </button>
         </form>
         <p class="error ask-box-error" role="alert" hidden=move || error.get().is_none()>{move || error.get()}</p>
+    }
+}
+
+/// Forward… (inboxview.forward_popover): every Bot in the mesh, narrowed by a search over their names and hosts
+/// (every word matched), the first lit as it opens and moved with ↑ ↓, a message to go with it, and Forward (or
+/// Enter on the lit Bot).
+#[component]
+fn Forward(ask: AskRef, error: RwSignal<Option<String>>) -> impl IntoView {
+    let shell = shell();
+    let open = RwSignal::new(false);
+    let query = RwSignal::new(String::new());
+    let note = RwSignal::new(String::new());
+    let lit = RwSignal::new(0usize);
+    let bots = {
+        let shell = shell.clone();
+        Memo::new(move |_| {
+            let words: Vec<String> = query
+                .get()
+                .to_lowercase()
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect();
+            shell.read(|app| {
+                client_core::inboxask::forward_bots(app)
+                    .into_iter()
+                    .filter(|bot| {
+                        let said = bot.words();
+                        words.iter().all(|w| said.contains(w.as_str()))
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+    };
+    let forward = {
+        let (shell, host, id) = (shell.clone(), ask.host.clone(), ask.ask.id.clone());
+        move |bot: client_core::inboxask::ForwardBot| {
+            let Some(client) = shell.network.client(&host) else {
+                return;
+            };
+            // (a Bot on another host is told by this app, through that host's connection)
+            let to = (bot.host != host)
+                .then(|| shell.network.client(&bot.host))
+                .flatten();
+            let (id, words) = (id.clone(), note.get_untracked());
+            open.set(false);
+            error.set(None);
+            spawn_local(async move {
+                if let Err(why) = client.inbox_forward(&id, &bot, &words, to.as_ref()).await {
+                    error.set(Some(say(
+                        "inbox.forward_failed",
+                        &[
+                            ("bot", bot.name.clone().into()),
+                            ("host", bot.host_label.clone().into()),
+                            ("why", why.to_string().into()),
+                        ],
+                    )));
+                }
+            });
+        }
+    };
+    let on_key = {
+        let forward = forward.clone();
+        move |e: leptos::ev::KeyboardEvent| match e.key().as_str() {
+            "ArrowDown" => {
+                e.prevent_default();
+                lit.update(|l| *l = (*l + 1).min(bots.with(|b| b.len().saturating_sub(1))));
+            }
+            "ArrowUp" => {
+                e.prevent_default();
+                lit.update(|l| *l = l.saturating_sub(1));
+            }
+            "Enter" => {
+                e.prevent_default();
+                if let Some(bot) = bots.with(|b| b.get(lit.get_untracked()).cloned()) {
+                    forward(bot);
+                }
+            }
+            "Escape" => open.set(false),
+            _ => {}
+        }
+    };
+    view! {
+        <div class="menu-anchor">
+            <button type="button" class="flat" title=say("inbox.forward_tip", &[]) aria-expanded=move || open.get().to_string()
+                on:click=move |_| { lit.set(0); open.update(|o| *o = !*o) }>
+                {say("inbox.forward_menu", &[])}
+                <Icon name="pan-down-symbolic"/>
+            </button>
+            <div class="popover forward-menu" hidden=move || !open.get() on:keydown=on_key>
+                <label class="search-entry">
+                    <Icon name="system-search-symbolic"/>
+                    <input type="search" placeholder=say("inbox.search_bots", &[]) aria-label=say("inbox.search_bots", &[])
+                        prop:value=query on:input=move |e| { query.set(event_target_value(&e)); lit.set(0) }/>
+                </label>
+                <ul role="listbox" aria-label=say("inbox.forward_menu", &[])>
+                    <For
+                        each=move || bots.get().into_iter().enumerate()
+                        key=|(i, bot)| (*i, bot.host.clone(), bot.session.clone())
+                        children={
+                            let forward = forward.clone();
+                            move |(i, bot)| {
+                                let forward = forward.clone();
+                                let here = Signal::derive(move || lit.get() == i);
+                                let label = bot.name.clone();
+                                let host = bot.host_label.clone();
+                                view! {
+                                    <li role="option" aria-selected=move || here.get().to_string()>
+                                        <button type="button" class="flat row-button" class:picked=here
+                                            on:click=move |_| forward(bot.clone())>
+                                            <span class="row-title">{label}</span>
+                                            <span class="row-tag">{host}</span>
+                                        </button>
+                                    </li>
+                                }
+                            }
+                        }
+                    />
+                </ul>
+                <input type="text" class="forward-note" placeholder=say("inbox.forward_note_hint", &[])
+                    aria-label=say("inbox.forward_note_hint", &[]) prop:value=note on:input=move |e| note.set(event_target_value(&e))/>
+                <button type="button" class="suggested-action" disabled=move || bots.with(Vec::is_empty)
+                    on:click={
+                        let forward = forward.clone();
+                        move |_| if let Some(bot) = bots.with(|b| b.get(lit.get_untracked()).cloned()) { forward(bot) }
+                    }>
+                    {say("browser.forward", &[])}
+                </button>
+            </div>
+        </div>
     }
 }

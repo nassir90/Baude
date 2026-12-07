@@ -7,6 +7,7 @@ use client_core::{
     copy::{Arg, say},
     inbox::{self, AskRef, ChatRef, Filters, Warning},
     rt,
+    wire::types::InboxAskStatus,
 };
 use leptos::{prelude::*, task::spawn_local};
 
@@ -41,12 +42,8 @@ pub fn InboxPage() -> impl IntoView {
                     },
                     rt::now(),
                 );
-                let every: Vec<&AskRef> = all
-                    .asks
-                    .iter()
-                    .chain(&all.replied)
-                    .chain(all.dismissed.iter().flat_map(|d| &d.asks))
-                    .collect();
+                // (an answered ask's tab closes: only those waiting, stopped or written back to keep theirs)
+                let every: Vec<&AskRef> = all.asks.iter().chain(&all.replied).collect();
                 items
                     .into_iter()
                     .filter_map(|item| {
@@ -471,10 +468,12 @@ fn AskCard(ask: AskRef) -> impl IntoView {
                     </button>
                 </h2>
                 <span class="dim-label caption">{when}</span>
-                {(!stopped && ask.needs_you()).then(|| view! { <span class="status-dot waiting" aria-hidden="true"></span> })}
             </header>
             <p class="dim-label caption ask-from">{ask.from_line()}</p>
-            <AskView ask=ask cut=true/>
+            {match ask.ask.status {
+                InboxAskStatus::Answered | InboxAskStatus::Withdrawn => view! { <Said ask=ask/> }.into_any(),
+                _ => view! { <AskView ask=ask cut=true/> }.into_any(),
+            }}
         </article>
     }
 }
@@ -564,5 +563,69 @@ fn Gallery(inbox: Memo<inbox::Inbox>) -> impl IntoView {
                 }
             />
         </div>
+    }
+}
+
+/// An answered ask's last word, in place of the ask (AskCard.done_summary): what was said (written, or the button
+/// pressed) as a bubble, Queued with Send now while its asker has yet to take it; else Dismissed (without telling)
+/// or Withdrawn.
+#[component]
+fn Said(ask: AskRef) -> impl IntoView {
+    let answer = ask.ask.answer.clone().flatten();
+    let queued = ask
+        .ask
+        .comments
+        .iter()
+        .flatten()
+        .rev()
+        .find(|c| c.pending)
+        .cloned();
+    let pressed = answer
+        .as_ref()
+        .filter(|a| a.button.as_i64().is_some_and(|b| b >= 0))
+        .map(|a| a.label.clone());
+    let said = queued
+        .as_ref()
+        .map(|c| c.text.clone())
+        .or_else(|| answer.as_ref().and_then(|a| a.text.clone().flatten()))
+        .or(pressed)
+        .filter(|s| !s.is_empty());
+    let withdrawn = ask.ask.status == InboxAskStatus::Withdrawn;
+    match (said, withdrawn) {
+        (Some(said), false) => {
+            let send_now = queued.map(|c| {
+                let (host, id) = (ask.host.clone(), ask.ask.id.clone());
+                view! {
+                    <span class="dim-label caption">{say("inbox.comment_pending", &[])}</span>
+                    <button type="button" class="flat" on:click=move |_| {
+                        let (id, comment) = (id.clone(), c.id.clone());
+                        if let Some(client) = shell().network.client(&host) {
+                            spawn_local(async move { let _ = client.inbox_send_now(&id, &comment).await; });
+                        }
+                    }>{say("inbox.send_comment_now", &[])}</button>
+                }
+            });
+            view! {
+                <div class="message user">
+                    <crate::markdownview::Markdown source=said class="user-bubble ask-comment"/>
+                </div>
+                <div class="ask-buttons">{send_now}</div>
+            }
+            .into_any()
+        }
+        _ => {
+            let quiet = answer
+                .as_ref()
+                .and_then(|a| a.quiet.flatten())
+                .unwrap_or(false);
+            let key = if withdrawn {
+                "inbox.withdrawn"
+            } else if quiet {
+                "inbox.dismissed_quietly"
+            } else {
+                "inbox.dismissed"
+            };
+            view! { <p class="dim-label">{say(key, &[])}</p> }.into_any()
+        }
     }
 }

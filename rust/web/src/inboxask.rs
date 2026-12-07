@@ -321,7 +321,7 @@ fn FieldRow(
     };
     let input = match field.r#type {
         TaskFieldType::Bool => view! {
-            <input type="checkbox" role="switch" disabled=disabled prop:checked={let c = current.clone(); move || c() == Value::Bool(true)}
+            <input type="checkbox" disabled=disabled prop:checked={let c = current.clone(); move || c() == Value::Bool(true)}
                 on:change={let s = set.clone(); move |e| s(Value::Bool(event_target_checked(&e)))}/>
         }
         .into_any(),
@@ -350,11 +350,10 @@ fn FieldRow(
         }
         .into_any(),
     };
-    view! {
-        <label class="entry-row field-row">
-            <span>{label}</span>
-            {input}
-        </label>
+    // (on/off: a check box before its label, the row toggling it; the rest: the label, then what's entered)
+    match field.r#type {
+        TaskFieldType::Bool => view! { <label class="entry-row field-row check-row">{input}<span>{label}</span></label> }.into_any(),
+        _ => view! { <label class="entry-row field-row"><span>{label}</span>{input}</label> }.into_any(),
     }
 }
 
@@ -410,7 +409,11 @@ pub fn AskPage(ask: AskRef) -> impl IntoView {
             <div class="ask-scroll">
                 <div class="chat-column">
                     <div class="ask-from-line">
-                        <span class="dim-label caption row-title">{ask.from_line()}</span>
+                        <button type="button" class="link-button dim-label caption row-title"
+                            on:click={
+                                let item = client_core::state::HostItem { host: ask.host.clone(), id: ask.ask.session.clone() };
+                                move |_| crate::sidebar::open_chat(item.clone())
+                            }>{ask.from_line()}</button>
                         {note.map(|note| view! { <span class="dim-label caption">{note}</span> })}
                         <div class="menu-anchor" on:keydown=move |e| if e.key() == "Escape" { menu.set(false) }>
                             <IconButton icon="view-more-symbolic" tip=say("inbox.more", &[]) on_click=move || menu.update(|m| *m = !*m)/>

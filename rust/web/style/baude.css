@@ -340,3 +340,6 @@ mark.find-match { background: var(--find-match); color: #1e1e1e; border-radius: 
 .ask-reply { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 2px 8px; opacity: 0.85; }
 .reply-bar { display: flex; align-items: center; gap: 8px; margin: 0 12px -6px; padding: 0 6px; }
 .composer-note { margin: 0 14px; }
+.check-row { justify-content: flex-start; gap: 10px; cursor: pointer; }
+.check-row input { width: 18px; height: 18px; accent-color: var(--libadwaita-accent_bg_color); }
+.picture-unit > button { width: 100%; }

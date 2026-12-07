@@ -282,6 +282,11 @@ pub(crate) fn local_read(docs: &Path, path: &str) -> Result<String, Said> {
 
 /// The current pages and their accepted copies (docsreview.Review). An unambiguous rename keeps its page as one
 /// change.
+/// The docs' review begun: docs.seen.json written as they are now if it isn't there (Python's Review(docs)).
+pub(crate) fn reviewed(docs: &Path) -> Result<(), Said> {
+    Review::new(docs).map(drop)
+}
+
 struct Review {
     docs: PathBuf,
     snapshot: PathBuf,

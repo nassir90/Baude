@@ -41,6 +41,7 @@ pub(crate) fn set(server: &Server, session: &mut Session, msg: &Value) -> Result
         let root = server.dir.join("bots");
         let before = bot_dir(&server.dir, &session.meta);
         let mut folder = before.clone();
+        let was_bot = session.meta["bot"].is_object();
         let previous_name = session.meta["bot"]["name"].as_str();
         if previous_name != Some(name.as_str()) && !session.busy {
             let base: String = name
@@ -110,7 +111,11 @@ pub(crate) fn set(server: &Server, session: &mut Session, msg: &Value) -> Result
         for key in ["bot_child_done", "bot_child_archive_at"] {
             session.meta.as_object_mut().unwrap().shift_remove(key);
         }
-        crate::docs::docs_folder(&folder)?;
+        let docs = crate::docs::docs_folder(&folder)?;
+        if !was_bot {
+            // (a new Bot: its docs as they are now are what its person's seen, docs.seen.json, as Python's Review)
+            crate::docs::reviewed(&docs)?;
+        }
         let seen = folder.join("memory.seen.md");
         if !seen.exists() {
             write_atomic(&seen, b"").map_err(|e| e.to_string())?;

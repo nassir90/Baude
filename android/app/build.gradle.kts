@@ -21,13 +21,15 @@ fun git(vararg args: String): String? = try {
 
 val FROM = 1010 // (1000, then 1010: a branch build, 1599, was published over main at 1595 on 2026-11-29)
 
-/** What goes into the APK (android/, emissioncontrol.py's scripts, schema/'s tokens and types): its commits count,
- * and emission.py's, where the scripts were (so the count never goes down). */
-val APP_PATHS = arrayOf("android", "emission.py", "emissioncontrol.py", "schema")
+/** What goes into the APK (android/ and schema/'s tokens, types, copy and emission scripts).
+ * VERSION_PATHS also counts historical commits to emission.py and emissioncontrol.py, where the emission
+ * scripts previously lived, so versionCode never goes down. */
+val APP_PATHS = arrayOf("android", "schema")
+val VERSION_PATHS = arrayOf("android", "emission.py", "emissioncontrol.py", "schema")
 
 /** The build's version, as Baude's Version is the commit it runs: (versionCode, versionName). versionCode is how many
  * commits (not merges) have changed what goes into the APK, so each build of main that changes it installs over the
- * one before (Update.kt; build_shots.py publishes it only if it's above the live one's), and one that doesn't keeps
+ * one before (Update.kt; build_shots.ts publishes it only if it's above the live one's), and one that doesn't keeps
  * its number; versionName is the short hash, "-dirty" if those files have changes not committed (never published).
  * Outside a full git checkout the build fails, unless it's given one: -PbaudeVersionCode=N. FROM is added to the
  * count: the builds published first counted every commit (889 by then), and a phone only takes a higher one. */
@@ -38,7 +40,7 @@ fun version(): Pair<Int, String> {
     val top = git("rev-parse", "--show-toplevel") ?: fail("there's no git checkout at ${rootDir.parentFile}")
     if (File(top).canonicalFile != rootDir.parentFile.canonicalFile) fail("${rootDir.parentFile} isn't a checkout's top")
     if (git("rev-parse", "--is-shallow-repository") != "false") fail("this checkout is shallow")
-    val count = git("rev-list", "--count", "--no-merges", "--full-history", "HEAD", "--", *APP_PATHS)?.toIntOrNull()
+    val count = git("rev-list", "--count", "--no-merges", "--full-history", "HEAD", "--", *VERSION_PATHS)?.toIntOrNull()
         ?: fail("git rev-list failed")
     val hash = git("rev-parse", "--short", "HEAD") ?: fail("git rev-parse failed")
     val dirty = git("status", "--porcelain", "--", *APP_PATHS) ?: fail("git status failed")
@@ -101,11 +103,11 @@ kotlin {
     jvmToolchain(17)
 }
 
-/** emissioncontrol.py's PAGE_JS, REPL_RUN, FRAME_RUN and FRAME_PAGE, as the phone's browser runs them (assets
- * emission/page.js, emission/repl.js, emission/frame.js, emission/frame-page.js): read from it as the app's built, so its pages are read and driven by the one script
- * Emission's are. */
+/** schema/emission/{page,repl,frame,frame-page}.js, as the phone's browser runs them (assets
+ * emission/page.js, emission/repl.js, emission/frame.js, emission/frame-page.js): shared with Emission, so both
+ * read and drive pages with the exact same scripts. */
 abstract class EmissionJs : DefaultTask() {
-    @get:InputFile abstract val source: RegularFileProperty
+    @get:InputDirectory abstract val source: DirectoryProperty
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
     private val EM_SIGNATURES = linkedMapOf("ref" to "el", "get" to "id", "read" to "(root, all, max, near)",
         "onscreen" to "()", "snap" to "()", "changes" to "async (id, most, max, came)", "met" to "w",
@@ -114,14 +116,15 @@ abstract class EmissionJs : DefaultTask() {
 
     @TaskAction
     fun write() {
-        val py = source.get().asFile.readText()
-        fun string(name: String): String {
-            val m = Regex("(?s)\\n$name = (r?)\"\"\"(.*?)\"\"\"").find(py) ?: throw GradleException("no $name in emissioncontrol.py")
-            return if (m.groupValues[1] == "r") m.groupValues[2] else m.groupValues[2].replace("\\\\", "\\")
+        val from = source.get().asFile
+        fun script(file: String): String {
+            val f = from.resolve(file)
+            if (!f.isFile) throw GradleException("no $file in ${from.path}")
+            return f.readText()
         }
-        val page = string("PAGE_JS")
+        val page = script("page.js")
         // (em's functions as the phone's Control calls them, and the text it changes as em's put in a page: the
-        // build fails if PAGE_JS's differ, so the Kotlin copied round it is looked at again)
+        // build fails if page.js's differ, so the Kotlin copied round it is looked at again)
         val returned = Regex("return \\{([a-zA-Z, ]+)\\};\\n\\}\\)\\(\\);").find(page)?.groupValues?.get(1)
             ?.split(",")?.map { it.trim() }
         if (returned != EM_SIGNATURES.keys.toList()) throw GradleException("PAGE_JS's em has changed: $returned")
@@ -132,14 +135,14 @@ abstract class EmissionJs : DefaultTask() {
         val dir = outputDir.get().asFile.resolve("emission")
         dir.mkdirs()
         dir.resolve("page.js").writeText(page)
-        dir.resolve("repl.js").writeText(string("REPL_RUN"))
-        dir.resolve("frame.js").writeText(string("FRAME_RUN"))
-        dir.resolve("frame-page.js").writeText(string("FRAME_PAGE"))
+        dir.resolve("repl.js").writeText(script("repl.js"))
+        dir.resolve("frame.js").writeText(script("frame.js"))
+        dir.resolve("frame-page.js").writeText(script("frame-page.js"))
     }
 }
 
 val emissionJs = tasks.register<EmissionJs>("emissionJs") {
-    source.set(rootProject.layout.projectDirectory.file("../emissioncontrol.py"))
+    source.set(rootProject.layout.projectDirectory.dir("../schema/emission"))
     outputDir.set(layout.buildDirectory.dir("generated/emissionJs"))
 }
 

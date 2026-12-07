@@ -12,7 +12,7 @@ import java.net.URL
 import java.security.MessageDigest
 
 /** The Baude site as the app's index of what's newer, one way of reading it for everything it lists: the app itself
- * (APP, build_shots.py's baude-android.json: Update) and the themes (THEMES, its publish_themes's themes.json:
+ * (APP, build_shots.ts's baude-android.json: Update) and the themes (THEMES, its publish_themes's themes.json:
  * SiteThemes). Both are looked at together, as the app starts, comes back in front and every hour (Update.check). */
 object SiteIndex {
     const val BASE = "https://mpts.ie/apps/baude/"

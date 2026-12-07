@@ -1,7 +1,7 @@
 """Settings → Rust daemon: this machine's host process as the Rust daemon (rust/, BaudeInternal#583) or Python's.
 
 On: the Rust daemon the Baude site publishes for this machine is downloaded (its feed, baude-daemon.json, says its
-version code, size and sha256, as baude-android.json does for the Android app: site/build_shots.py), checked to be that
+version code, size and sha256, as baude-android.json does for the Android app: site/build_shots.ts), checked to be that
 size and sha256, and `baude-daemon install --follow site --version-code N --checkout <this checkout>` puts it in
 ~/.local/bin/baude-headless (Python's kept); it then updates itself from the same feed. The running host process is
 quit, so the next start (this app's, or ssh's) is the Rust one.

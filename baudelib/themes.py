@@ -166,7 +166,7 @@ def newer(a, b):
     return bool(a) and parts(a) > parts(b)
 
 
-SITE_INDEX = "https://mpts.ie/apps/baude/themes.json"  # (the site's theme index: site/build_shots.py's publish_themes)
+SITE_INDEX = "https://mpts.ie/apps/baude/themes.json"  # (the site's theme index: site/build_shots.ts's publish_themes)
 SITE_EVERY_S = 3600  # (how often a host looks there, at most, as its themes are listed)
 _site = {"at": 0.0}
 

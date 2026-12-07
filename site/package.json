@@ -4,14 +4,17 @@
   "type": "module",
   "scripts": {
     "build:apk": "cd ../android && ./gradlew assembleDebug",
-    "build:shots": "python3 build_shots.py",
+    "build:shots": "node build_shots.ts",
     "dev": "npm run build:shots && cf dev",
     "build": "npm run build:apk && npm run build:shots && cf build",
     "deploy": "npm run build:apk && npm run build:shots && cf deploy"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "beta",
+    "@types/node": "^26.6.11",
     "cf": "^1.0.0-beta.5",
+    "fflate": "^0.8.4",
+    "sharp": "^0.35.6",
     "typescript": "^7.0.2",
     "vite": "^8.3.0"
   }

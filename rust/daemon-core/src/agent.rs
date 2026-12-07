@@ -6,7 +6,6 @@ use std::{
     time::Duration,
 };
 
-use baude_wire::write_line;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -83,6 +82,15 @@ impl Wire for Claude {
     fn input(&mut self, msg: Value, io: &mut Io) {
         io.write.push(msg);
     }
+}
+
+/// A line to the agent as Python's ClaudeProc writes it (json.dumps: its spacing, non-ASCII escaped).
+async fn write_py_line<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, value: &Value) -> io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut line = baude_wire::py::dumps(value).into_bytes();
+    line.push(b'\n');
+    writer.write_all(&line).await?;
+    writer.flush().await
 }
 
 pub(crate) struct Agent {
@@ -354,7 +362,7 @@ impl Agent {
                         && !matches!(
                             tokio::time::timeout(
                                 Duration::from_secs(3),
-                                write_line(writer, &value)
+                                write_py_line(writer, &value)
                             )
                             .await,
                             Ok(Ok(()))

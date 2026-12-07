@@ -56,6 +56,12 @@ impl Link {
         }
     }
 
+    /// Whether it's drawn shorter than where it goes (CONTRACTED: a pull request's pill as its number, an artifact as
+    /// its title): copied with its text, it's copied as where it goes.
+    pub fn contracted(&self) -> bool {
+        matches!(self, Link::Pr { bare: false, .. } | Link::Artifact(_))
+    }
+
     /// What its tooltip says: a file's full path, a URL.
     pub fn tooltip(&self) -> Option<String> {
         match self {

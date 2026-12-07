@@ -201,6 +201,7 @@ pub fn sel_label(markup: &str, links: Vec<Link>, ctx: &Ctx) -> gtk::Widget {
     let label = paragraph("");
     label.set_markup(markup);
     let links = Rc::new(links);
+    crate::chat_select::keep_links(&label, Rc::clone(&links));
     {
         let (links, actions) = (Rc::clone(&links), Rc::clone(&ctx.actions));
         label.connect_activate_link(move |_, uri| {
@@ -484,6 +485,7 @@ pub fn markdown_blocks(blocks: &[Block], ctx: &Ctx) -> gtk::Box {
                     .build();
                 let body = spans_label(spans, ctx, |m| m);
                 body.set_hexpand(true);
+                crate::chat_select::mark_item(&body, *depth, marker);
                 row.append(&mark);
                 row.append(&body);
                 row.upcast()
@@ -2609,6 +2611,8 @@ pub struct TranscriptView {
     /// What older chunks not built yet are built from (a long chat opened: its newest drawn first, the rest a chunk
     /// a frame from the bottom up, a spinner atop what's still to come: windowview.load_history, earlier_spin_at).
     pending: RefCell<Option<(History, Ctx)>>,
+    /// A selection across its text (chatfind.ChatSelection).
+    selection: Rc<crate::chat_select::ChatSelection>,
 }
 
 /// How many of a chat's last chunks are drawn at once as it opens; the rest come a frame at a time.
@@ -2648,6 +2652,7 @@ impl TranscriptView {
             slack: Cell::new(None),
             holding: Cell::new(false),
             pending: RefCell::default(),
+            selection: crate::chat_select::ChatSelection::new(root.upcast_ref(), &scroller),
         });
         // (after each frame's layout: the view held to the row at its top, then that row noted again)
         let weak = Rc::downgrade(&view);
@@ -2691,6 +2696,12 @@ impl TranscriptView {
 
     /// The history drawn: rows that didn't change kept, the rest drawn again. reset: all of it again.
     pub fn show(&self, history: &History, ctx: &Ctx, reset: bool) {
+        // (another chat: nothing selected; more of this one: its labels read again for what's selected next)
+        if reset {
+            self.selection.clear();
+        } else {
+            self.selection.forget_labels();
+        }
         let rows = history.rows();
         let now: Vec<(Row, Vec<Item>)> = rows
             .iter()

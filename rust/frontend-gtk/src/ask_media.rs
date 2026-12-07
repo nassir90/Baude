@@ -33,6 +33,8 @@ mod imp {
     pub struct Shaped {
         pub shape: Cell<(f32, f32)>,
         pub part: Cell<bool>,
+        /// A preview's: this size exactly.
+        pub fixed: Cell<Option<(i32, i32)>>,
         pub child: RefCell<Option<gtk::Picture>>,
     }
 
@@ -57,6 +59,10 @@ mod imp {
         }
 
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            if let Some((w, h)) = self.fixed.get() {
+                let n = if orientation == gtk::Orientation::Horizontal { w } else { h };
+                return (n, n, -1, -1);
+            }
             let (w, h) = self.shape.get();
             let obj = self.obj();
             let tallest = {
@@ -413,9 +419,12 @@ pub fn previews(shown: &Shown, show: &gtk::Button, ctx: &Ctx) -> gtk::Widget {
     let (strip, more) = ask_card::preview_strip(&all);
     let last = strip.len().saturating_sub(1);
     for (i, (media, width)) in strip.iter().enumerate() {
-        let pic = gtk::Picture::builder().can_shrink(true).content_fit(gtk::ContentFit::Cover).alternative_text(&media.alt).build();
-        pic.set_size_request(*width as i32, ask_card::PREVIEW_TALL as i32);
-        let frame = gtk::Overlay::builder().child(&pic).overflow(gtk::Overflow::Hidden).css_classes(["ask-preview"]).build();
+        let shaped = Shaped::new(media, true);
+        shaped.imp().fixed.set(Some((*width as i32, ask_card::PREVIEW_TALL as i32)));
+        shaped.remove_css_class("ask-picture");
+        let pic = shaped.picture();
+        pic.set_content_fit(gtk::ContentFit::Cover);
+        let frame = gtk::Overlay::builder().child(&shaped).valign(gtk::Align::Center).overflow(gtk::Overflow::Hidden).css_classes(["ask-preview"]).build();
         if let Some(n) = numbers.get(&media.name) {
             let badge = gtk::Label::builder()
                 .label(n.to_string())

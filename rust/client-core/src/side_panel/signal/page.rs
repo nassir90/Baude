@@ -470,9 +470,61 @@ pub enum Click {
     Schema,
     /// A name shaped like a commit hash not looked up yet: git is asked at once.
     CommitFirst,
+    /// What the reader says it is, in a popover (not in the code: why; an outside tool: what it is).
+    Explain(Ref),
 }
 
 pub fn click(signal: &Signal, surface: &str) -> Click {
+    click_in(signal, surface, None)
+}
+
+/// What a click on a link in a reply (message: its hash) does: where the reader placed it there first (open_ref's (a)
+/// and (b)), else as click.
+pub fn click_in(signal: &Signal, surface: &str, message: Option<&str>) -> Click {
+    let dec = message.and_then(|m| signal.with(|s| s.reader.decision(m, surface).cloned()));
+    if let Some(d) = dec {
+        if d.verdict == "link"
+            && let Some(path) = &d.path
+        {
+            let full = format!("{}/{path}", signal.root);
+            if matches!(d.role.as_deref(), Some("table" | "column")) {
+                return Click::Schema;
+            }
+            if matches!(d.kind.as_deref(), Some("service" | "k8s")) {
+                let mut r = Ref::new(surface, d.kind.as_deref().unwrap_or("service"), "resolved");
+                r.data.insert("name".into(), surface.into());
+                r.data.insert("note".into(), d.note.clone().unwrap_or_default().into());
+                r.locations.push(refs::Loc::new(d.role.as_deref().unwrap_or("definition"), path, d.line));
+                if !r.run_names().is_empty() {
+                    return Click::Explain(r);
+                }
+            }
+            return Click::Open { path: full, line: d.line };
+        }
+        if d.verdict == "not_in_code" {
+            let why = match d.why.as_deref() {
+                Some("proposed") => say("references.proposed", &[]),
+                Some("external") => say("references.external", &[]),
+                Some("elsewhere") => say("references.elsewhere", &[]),
+                _ => say("references.not_in_code", &[]),
+            };
+            let r = if d.why.as_deref() == Some("external") {
+                let mut r = Ref::new(surface, "external", "resolved");
+                r.data.insert("note".into(), d.note.clone().unwrap_or(why).into());
+                r
+            } else {
+                let mut r = Ref::new(surface, d.kind.as_deref().filter(|k| refs::kinds().iter().any(|(x, _, _)| x == k)).unwrap_or("symbol"), "not_found");
+                let mut first = why.chars();
+                let lower = first.next().map(|c| c.to_lowercase().collect::<String>()).unwrap_or_default() + first.as_str();
+                r.reason = match &d.note {
+                    Some(n) => format!("{lower}: {n}"),
+                    None => lower,
+                };
+                r
+            };
+            return Click::Explain(r);
+        }
+    }
     let r = signal.with(|s| s.refs.get(surface).cloned());
     if r.as_ref().is_none_or(|r| r.status == "pending") && names::hashlike(surface) {
         return Click::CommitFirst;

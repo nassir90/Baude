@@ -1465,7 +1465,11 @@ impl Shell {
             }
             let settled = quiet_since.is_some_and(|at| at.elapsed() > Duration::from_millis(1500));
             if start.elapsed() < Duration::from_secs(30)
-                && (!shell.window.is_mapped() || waiting_for_chat || !settled || revision == 0)
+                && (!shell.window.is_mapped()
+                    || waiting_for_chat
+                    || !settled
+                    || revision == 0
+                    || crate::side_panel::signal::settling(&shell))
             {
                 return glib::ControlFlow::Continue;
             }
@@ -1483,6 +1487,15 @@ impl Shell {
                 f64::from(window.width()),
                 f64::from(window.height()),
             );
+            // (the popovers open over it, each a surface of its own: drawn where they are, as the Python's shots have them)
+            for pop in crate::side_panel::signal::open_popovers(&shell) {
+                if let Some(at) = pop.compute_bounds(window) {
+                    shot.save();
+                    shot.translate(&gtk::graphene::Point::new(at.x(), at.y()));
+                    gtk::WidgetPaintable::new(Some(&pop)).snapshot(&shot, f64::from(pop.width()), f64::from(pop.height()));
+                    shot.restore();
+                }
+            }
             let saved = shot
                 .to_node()
                 .zip(window.renderer())

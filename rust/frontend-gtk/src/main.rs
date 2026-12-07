@@ -15,6 +15,12 @@ mod widgets;
 
 #[cfg(feature = "gtk")]
 fn main() -> std::process::ExitCode {
+    // (Signal's reader's tools: Claude Code starts this binary as their MCP server, relaying to the window's Signal)
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--signal-mcp") && args.len() > 2 {
+        client_core::side_panel::signal::reader::mcp_relay(std::path::Path::new(&args[2]));
+        return std::process::ExitCode::SUCCESS;
+    }
     app::run()
 }
 

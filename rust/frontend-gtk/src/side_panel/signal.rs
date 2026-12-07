@@ -51,6 +51,10 @@ struct Win {
     hovered: Option<String>,
     /// The popover open now.
     popover: Option<gtk::Popover>,
+    /// The chat's replies as they're drawn, in order (the reader's).
+    replies: Vec<String>,
+    /// The reply the link clicked last is in (its hash).
+    message: Option<String>,
 }
 
 thread_local! {
@@ -89,6 +93,7 @@ pub fn window(shell: &Rc<Shell>) {
             w.chat = item.clone();
             w.cwd = cwd.clone();
             w.queued.clear();
+            w.replies.clear();
             let (on, links) = core::chat_switches(item.as_ref().map(|i| i.id.as_str()));
             w.on = on;
             w.links = links;
@@ -106,6 +111,8 @@ pub fn window(shell: &Rc<Shell>) {
         }
         match ask.as_str() {
             "signal-on" => set_signal(shell, Some(true), None, false),
+            "signal-reader:off" => core::set_option("reader", false),
+            "signal-reader:on" => core::set_option("reader", true),
             "signal-links:off" => set_signal(shell, None, Some(false), false),
             "signal-menu" => {
                 let btn = shell.signal_btn.clone();
@@ -129,6 +136,34 @@ pub fn window(shell: &Rc<Shell>) {
     }
 }
 
+/// Whether Signal's still settling what the scenes asked (a shot waits): looking names up, or a card or popover
+/// asked for not open yet.
+pub fn settling(shell: &Rc<Shell>) -> bool {
+    let Some(signal) = signal() else { return false };
+    let pending = shell.scene.iter().any(|a| {
+        (a.starts_with("signal-pop:") || a.starts_with("signal-stale:") || a == "signal-menu")
+            && !with(|w| w.queued.contains(&format!("\u{1}{a}")))
+    });
+    let card = shell
+        .scene
+        .iter()
+        .filter_map(|a| a.strip_prefix("signal-card:"))
+        .any(|n| !shell.panel.pages.signal.showing(n));
+    signal.busy() || pending || card
+}
+
+/// The popovers open now (the header's, a link's): for the shots.
+pub fn open_popovers(shell: &Rc<Shell>) -> Vec<gtk::Popover> {
+    let mut out = Vec::new();
+    if let Some(pop) = shell.signal_btn.popover().filter(|p| p.is_visible()) {
+        out.push(pop);
+    }
+    if let Some(pop) = with(|w| w.popover.clone()).filter(|p| p.is_visible()) {
+        out.push(pop);
+    }
+    out
+}
+
 /// A name's link's popover opened, as a click on it would (the scenes' signal-pop): false till its link's drawn.
 fn scene_popover(shell: &Rc<Shell>, name: &str) -> bool {
     let Some(signal) = signal() else { return false };
@@ -149,9 +184,8 @@ fn scene_popover(shell: &Rc<Shell>, name: &str) -> bool {
             let x = ox as f64 + pos.x() as f64 / gtk::pango::SCALE as f64;
             let y = oy as f64 + (pos.y() + pos.height()) as f64 / gtk::pango::SCALE as f64;
             with(|w| w.pointer = (x, y));
-            let (label, shell, name) = (label.clone(), shell.clone(), name.to_owned());
-            glib::timeout_add_local_once(Duration::from_millis(300), move || open_ref(&shell, &signal, &name, &label));
-            return true;
+            open_ref(shell, &signal, name, label);
+            return with(|w| w.popover.is_some());
         }
         let mut child = w.first_child();
         while let Some(c) = child {
@@ -372,6 +406,14 @@ pub fn linked(text: &str) -> String {
             on,
         );
     }
+    // (the chat's replies in order, for the reader to read)
+    let replies = with(|w| {
+        if !w.replies.iter().any(|r| links::message_key(r) == links::message_key(text)) {
+            w.replies.push(text.to_owned());
+        }
+        w.replies.clone()
+    });
+    signal.follow_replies(&replies);
     if !show {
         return text.to_owned();
     }
@@ -382,9 +424,9 @@ pub fn linked(text: &str) -> String {
 /// A Signal link's markup round its text (ref_markup): its tooltip, faint while it's looked up, grey when it isn't
 /// found, amber and wavy when it's stale, its count after it when there are several. None for any other link.
 pub fn link_tags(uri: &str) -> Option<(String, String)> {
-    let (surface, _message) = links::decode(uri)?;
+    let (surface, message) = links::decode(uri)?;
     let signal = signal()?;
-    let (look, title, logo) = signal.with(|s| links::link_for(s, &surface, true).map(|(l, t, i, _)| (l, t, i)))?;
+    let (look, title, logo) = signal.with(|s| links::link_in(s, &surface, true, message.as_deref()).map(|(l, t, i, _)| (l, t, i)))?;
     let href = glib::markup_escape_text(uri);
     let tip = glib::markup_escape_text(&title);
     let (open, close) = match look {
@@ -429,7 +471,7 @@ pub fn with_logos(label: &gtk::Label) -> gtk::Widget {
             let href = after.split('"').nth(1).unwrap_or("");
             let href = href.replace("&amp;", "&");
             links::decode(&href)
-                .and_then(|(name, _)| signal.with(|s| links::link_for(s, &name, true).and_then(|(_, _, i, _)| i)))
+                .and_then(|(name, m)| signal.with(|s| links::link_in(s, &name, true, m.as_deref()).and_then(|(_, _, i, _)| i)))
                 .unwrap_or("code")
         })
         .collect();
@@ -446,8 +488,10 @@ pub fn with_logos(label: &gtk::Label) -> gtk::Widget {
     }
     label.set_attributes(Some(&attrs));
     let overlay = gtk::Overlay::builder().child(label).build();
+    let mut images = Vec::new();
     for (i, (at, logo)) in slots.iter().zip(logos).enumerate() {
-        let image = ref_icon(logo);
+        let image = gtk::Image::new();
+        images.push((image.clone(), logo));
         image.set_pixel_size(px);
         image.set_can_target(false);
         image.set_widget_name(&format!("logo:{i}:{at}"));
@@ -455,6 +499,18 @@ pub fn with_logos(label: &gtk::Label) -> gtk::Widget {
         image.set_valign(gtk::Align::Start);
         overlay.add_overlay(&image);
     }
+    // (painted in the text's colour once it's known: as the label's shown)
+    let label3 = label.clone();
+    overlay.connect_map(move |_| {
+        let c = label3.color();
+        let hex = format!("#{:02x}{:02x}{:02x}", (c.red() * 255.) as u8, (c.green() * 255.) as u8, (c.blue() * 255.) as u8);
+        let scale = label3.scale_factor().max(1);
+        for (image, logo) in &images {
+            if let Some(tex) = logo_texture(logo, &hex, px * scale) {
+                image.set_paintable(Some(&tex));
+            }
+        }
+    });
     let label2 = label.clone();
     overlay.connect_get_child_position(move |_, child| {
         let name = child.widget_name();
@@ -501,18 +557,21 @@ fn hover(uri: Option<String>) {
 
 /// A Signal link clicked (open_ref): true if it was one.
 pub fn activate(label: &gtk::Label, uri: &str) -> bool {
-    let Some((surface, _message)) = links::decode(uri) else {
+    let Some((surface, message)) = links::decode(uri) else {
         return false;
     };
     let (Some(shell), Some(signal)) = (shell(), signal()) else {
         return true;
     };
+    with(|w| w.message = message);
     open_ref(&shell, &signal, &surface, label);
     true
 }
 
 fn open_ref(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &gtk::Label) {
-    match page::click(signal, surface) {
+    let message = with(|w| w.message.clone());
+    match page::click_in(signal, surface, message.as_deref()) {
+        Click::Explain(r) => names_popover_of(shell, signal, page::card_of(&r, &signal.root), anchor),
         Click::Nothing => {}
         Click::Open { path, line: _ } => super::files::open_file(anchor, &path),
         Click::Lookup => lookup_popover(shell, signal, surface, anchor),
@@ -550,6 +609,10 @@ fn pointed(anchor: &gtk::Label) -> gdk::Rectangle {
 }
 
 fn popup(pop: &gtk::Popover, anchor: &gtk::Label) {
+    // (a reply drawn again since the click has a new label: the old one, out of the window, can't hold a popover)
+    if anchor.root().is_none() || !anchor.is_mapped() {
+        return;
+    }
     if let Some(old) = with(|w| w.popover.take()) {
         old.popdown();
     }
@@ -577,33 +640,19 @@ fn refresh_popover() {
     }
 }
 
-/// A link's logo (widgets.RefIcon: schema/icons/links, in the text's colour): its SVG as a symbolic icon of the theme.
-pub fn ref_icon(name: &str) -> gtk::Image {
-    thread_local! {
-        static READY: Cell<bool> = const { Cell::new(false) };
-    }
-    if !READY.get() {
-        READY.set(true);
-        let links = crate::app::icons_folder().join("links");
-        let dir = std::env::temp_dir().join(format!("baude-link-icons-{}", std::process::id()));
-        if std::fs::create_dir_all(&dir).is_ok()
-            && let Ok(read) = std::fs::read_dir(&links)
-        {
-            for e in read.flatten() {
-                let stem = e.path().file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                let _ = std::fs::copy(e.path(), dir.join(format!("baude-link-{stem}-symbolic.svg")));
-            }
-            if let Some(display) = gdk::Display::default() {
-                gtk::IconTheme::for_display(&display).add_search_path(&dir);
-            }
-        }
-    }
+/// A link's logo as a texture: its SVG (schema/icons/links) drawn in colour, px square.
+fn logo_texture(name: &str, colour: &str, px: i32) -> Option<gdk::Texture> {
     let file = match name {
         "pr_open" | "pr_merged" | "pr_closed" => "merge",
         "issue_closed" => "issue",
         other => other,
     };
-    gtk::Image::from_icon_name(&format!("baude-link-{file}-symbolic"))
+    let svg = std::fs::read_to_string(crate::app::icons_folder().join("links").join(format!("{file}.svg"))).ok()?;
+    let svg = svg.replace("currentColor", colour);
+    let stream = gtk::gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(svg.into_bytes()));
+    let pixbuf = gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale(&stream, px, px, true, gtk::gio::Cancellable::NONE).ok()?;
+    #[allow(deprecated)]
+    Some(gdk::Texture::for_pixbuf(&pixbuf))
 }
 
 fn markup_label(markup: &str) -> gtk::Label {
@@ -621,6 +670,12 @@ fn markup_label(markup: &str) -> gtk::Label {
 /// Open), its status line, a table of its places (each opens), and where it runs.
 fn names_popover(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &gtk::Label) {
     let Some(card) = page::card(signal, surface) else { return };
+    names_popover_of(shell, signal, card, anchor);
+}
+
+fn names_popover_of(shell: &Rc<Shell>, signal: &Arc<Signal>, card: page::Card, anchor: &gtk::Label) {
+    let surface = card.surface.clone();
+    let surface = surface.as_str();
     let pop = gtk::Popover::new();
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -675,7 +730,12 @@ fn names_popover(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor:
             if place.as_it_was {
                 row.set_opacity(0.6);
             }
-            row.append(&ref_icon(place.icon));
+            let logo = gtk::Image::builder().pixel_size(16).build();
+            let hex = if adw::StyleManager::default().is_dark() { "#ffffff" } else { "#2e3436" };
+            if let Some(tex) = logo_texture(place.icon, hex, 16 * anchor.scale_factor().max(1)) {
+                logo.set_paintable(Some(&tex));
+            }
+            row.append(&logo);
             let name = gtk::Label::builder()
                 .label(&place.name)
                 .xalign(0.)
@@ -835,6 +895,13 @@ pub struct View {
     current: RefCell<Option<String>>,
     syncing: Cell<bool>,
     drawn: RefCell<Option<(u64, String, String, bool)>>,
+    reader_row: adw::ActionRow,
+    reader_status: gtk::Box,
+    reader_page_status: gtk::Box,
+    reader_title: gtk::Label,
+    reader_info: gtk::Label,
+    reader_box: gtk::Box,
+    reader_drawn: Cell<usize>,
 }
 
 impl View {
@@ -892,6 +959,12 @@ impl View {
             .visible(false)
             .css_classes(["boxed-list"])
             .build();
+        // (the reader, an agent as a subagent is: its row, opening its chat on a page of its own)
+        let reader_row = adw::ActionRow::builder().activatable(true).title("Reader").subtitle_lines(2).build();
+        let reader_status = super::lists::status_box(client_core::side_panel::rows::Mark::Done);
+        reader_row.add_prefix(&reader_status);
+        reader_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        reader.append(&reader_row);
         top.append(&reader);
         let empty = super::widgets::empty("");
         empty.set_wrap(true);
@@ -913,6 +986,62 @@ impl View {
         let detail_body = gtk::Box::new(gtk::Orientation::Vertical, 8);
         detail.append(&super::widgets::scrolled(&detail_body));
         stack.add_named(&detail, Some("detail"));
+        // the reader's page: its row as its header (status, its model, what it's doing; back at the end), its chat set
+        // into the panel as a subagent's is
+        let reading = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let head = gtk::Box::builder().spacing(6).margin_start(15).margin_end(12).margin_top(6).margin_bottom(6).build();
+        let reader_page_status = super::lists::status_box(client_core::side_panel::rows::Mark::Done);
+        let titles = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .margin_start(6)
+            .build();
+        let reader_title = gtk::Label::builder().xalign(0.).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["heading"]).build();
+        let reader_info = gtk::Label::builder()
+            .xalign(0.)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .lines(2)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["dim-label", "caption"])
+            .build();
+        titles.append(&reader_title);
+        titles.append(&reader_info);
+        let reader_back = gtk::Button::builder()
+            .icon_name("go-previous-symbolic")
+            .tooltip_text(say("signal.all_names", &[]))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        head.append(&reader_page_status);
+        head.append(&titles);
+        head.append(&reader_back);
+        reading.append(&head);
+        let reader_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(12)
+            .margin_bottom(12)
+            .css_classes(["zoomable"])
+            .build();
+        let reader_scroll = gtk::ScrolledWindow::builder()
+            .child(&reader_box)
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        let inside = crate::app::inside(&reader_scroll, false);
+        inside.set_margin_start(0);
+        inside.set_margin_top(6);
+        reading.append(&inside);
+        stack.add_named(&reading, Some("reader"));
+        let stack2 = stack.clone();
+        reader_back.connect_clicked(move |_| stack2.set_visible_child_name("list"));
+        let stack3 = stack.clone();
+        reader.connect_row_activated(move |_, _| stack3.set_visible_child_name("reader"));
         let view = Self {
             stack: stack.clone(),
             search,
@@ -930,9 +1059,21 @@ impl View {
             current: RefCell::default(),
             syncing: Cell::new(false),
             drawn: RefCell::default(),
+            reader_row,
+            reader_status,
+            reader_page_status,
+            reader_title,
+            reader_info,
+            reader_box,
+            reader_drawn: Cell::new(usize::MAX),
         };
         back.connect_clicked(move |_| stack.set_visible_child_name("list"));
         view
+    }
+
+    /// Whether a name's card is shown.
+    pub fn showing(&self, surface: &str) -> bool {
+        self.current.borrow().as_deref() == Some(surface) && self.stack.visible_child_name().as_deref() == Some("detail")
     }
 
     pub fn sync_master(&self, on: bool) {
@@ -973,6 +1114,7 @@ impl View {
         };
         self.spinner.set_visible(on && signal.busy());
         self.now.set_label(&signal.status_text());
+        self.draw_reader(&signal, on);
         let home = std::env::var("HOME").ok();
         let listing = page::listing(&signal, &chat, &want, home.as_deref());
         self.summary.set_label(&listing.summary);
@@ -1026,10 +1168,77 @@ impl View {
             });
             self.groups.append(&list);
         }
-        if let Some(current) = self.current.borrow().clone()
+        let current = self.current.borrow().clone();
+        if let Some(current) = current
             && self.stack.visible_child_name().as_deref() == Some("detail")
         {
             self.fill_card(shell, &signal, &current);
+        }
+    }
+
+    /// The reader's row and page: its mark, its model, what it's doing; its chat (the lines added since drawn).
+    fn draw_reader(&self, signal: &Arc<Signal>, on: bool) {
+        use client_core::side_panel::rows::Mark;
+        let (shown, mark, title, line) = core::reader::row(signal, on);
+        self.reader.set_visible(shown);
+        if !shown && self.stack.visible_child_name().as_deref() == Some("reader") {
+            self.stack.set_visible_child_name("list");
+        }
+        let mark = match mark {
+            "running" => Mark::Running,
+            "error" => Mark::Failed,
+            "interrupted" => Mark::Interrupted,
+            _ => Mark::Done,
+        };
+        for slot in [&self.reader_status, &self.reader_page_status] {
+            super::lists::set_status(slot, mark);
+        }
+        self.reader_row.set_title(&title);
+        self.reader_row.set_subtitle(&glib::markup_escape_text(&line));
+        self.reader_title.set_label(&title);
+        self.reader_info.set_label(&line);
+        self.reader_info.set_visible(!line.is_empty());
+        let items = signal.with(|st| core::reader::items(&st.reader.chat));
+        if items.len() == self.reader_drawn.get() {
+            return;
+        }
+        self.reader_drawn.set(items.len());
+        while let Some(c) = self.reader_box.first_child() {
+            self.reader_box.remove(&c);
+        }
+        let clock = |when: f64| {
+            glib::DateTime::from_unix_local(when as i64)
+                .and_then(|t| t.format("%H:%M:%S"))
+                .map(|s| s.to_string())
+                .unwrap_or_default()
+        };
+        for item in items {
+            let widget: gtk::Widget = match item {
+                core::reader::Item::Line { kind, text, when } => gtk::Label::builder()
+                    .label(&text)
+                    .xalign(0.)
+                    .wrap(true)
+                    .selectable(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
+                    .css_classes([if kind == "refused" { "reader-refused" } else { "reader-part" }])
+                    .tooltip_text(clock(when))
+                    .build()
+                    .upcast(),
+                core::reader::Item::Glossary { markup, when } => gtk::Label::builder()
+                    .label(&markup)
+                    .use_markup(true)
+                    .xalign(0.)
+                    .wrap(true)
+                    .selectable(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
+                    .css_classes(["reader-glossary"])
+                    .tooltip_text(clock(when))
+                    .build()
+                    .upcast(),
+                core::reader::Item::Reply(text) => crate::chat::markdown(&text).upcast(),
+                core::reader::Item::Tool(call) => crate::chat::render(&client_core::history::ChatBlock::Tool(call)),
+            };
+            self.reader_box.append(&widget);
         }
     }
 
@@ -1180,7 +1389,20 @@ impl PanelPage for View {
             }
         });
         for (button, which) in self.options.iter().zip(["reader", "lsp", "tools"]) {
-            button.connect_toggled(move |b| core::set_option(which, b.is_active()));
+            button.connect_toggled(move |b| {
+                core::set_option(which, b.is_active());
+                if which == "reader"
+                    && let Some(s) = signal()
+                {
+                    if b.is_active() {
+                        s.start_reader();
+                        let replies = with(|w| w.replies.clone());
+                        s.follow_replies(&replies);
+                    } else {
+                        s.stop_reader();
+                    }
+                }
+            });
         }
         let weak = Rc::downgrade(shell);
         self.master.connect_state_set(move |_, on| {
@@ -1197,13 +1419,20 @@ impl PanelPage for View {
         window(shell);
         // (the scenes' asks: signal-card:NAME opens its card, signal-stale:NAME marks it stale)
         for ask in &shell.scene {
-            if let Some(name) = ask.strip_prefix("signal-card:")
-                && self.current.borrow().as_deref() != Some(name)
-                && signal().is_some_and(|s| s.with(|st| st.refs.get(name).is_some_and(|r| r.status != "pending")))
-            {
-                self.show_card(shell, name);
+            if let Some(name) = ask.strip_prefix("signal-card:") {
+                let shown = self.current.borrow().as_deref() == Some(name);
+                let ready = signal().is_some_and(|s| s.with(|st| st.refs.get(name).is_some_and(|r| r.status != "pending")));
+                if !shown && ready {
+                    self.show_card(shell, name);
+                }
             }
         }
         self.draw(shell);
+        // (signal-reader-open: the reader's page, once it's read something)
+        if shell.scene.iter().any(|a| a == "signal-reader-open") && self.reader.is_visible()
+            && self.stack.visible_child_name().as_deref() == Some("list")
+        {
+            self.stack.set_visible_child_name("reader");
+        }
     }
 }

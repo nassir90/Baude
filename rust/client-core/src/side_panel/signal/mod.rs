@@ -8,6 +8,7 @@ pub mod glossary;
 pub mod links;
 pub mod names;
 pub mod page;
+pub mod reader;
 pub mod refs;
 pub mod resolve;
 
@@ -121,6 +122,8 @@ pub struct State {
     pub generation: u64,
     /// The names given up on this run (not looked up again till Refresh).
     looked: BTreeSet<String>,
+    /// The reader: its chat, its decisions, its spending.
+    pub reader: reader::ReaderState,
 }
 
 pub struct Signal {
@@ -131,6 +134,9 @@ pub struct Signal {
     state: Mutex<State>,
     jobs: Mutex<mpsc::Sender<Job>>,
     changed: watch::Sender<u64>,
+    /// The reader's Claude Code session, and the socket its tools are asked over.
+    session: Mutex<Option<reader::Session>>,
+    tools_socket: Mutex<Option<std::path::PathBuf>>,
 }
 
 static SIGNALS: LazyLock<Mutex<HashMap<String, Arc<Signal>>>> = LazyLock::new(Default::default);
@@ -164,6 +170,8 @@ impl Signal {
             }),
             jobs: Mutex::new(tx),
             changed: watch::channel(0).0,
+            session: Mutex::new(None),
+            tools_socket: Mutex::new(None),
         });
         let worker = Arc::downgrade(&signal);
         let folder = folder.to_owned();
@@ -312,6 +320,7 @@ impl Signal {
             self.update(|st| {
                 st.halted = false;
                 st.looked.clear();
+                st.reader.stopped = false;
             });
             self.post(Job::Load);
         }
@@ -321,11 +330,18 @@ impl Signal {
     /// a toast) (Signal.stop).
     pub fn stop(&self) -> Vec<String> {
         let mut stopped = Vec::new();
+        let reading = self.with(|st| st.reader.part);
+        *self.session.lock().unwrap() = None;
         self.update(|st| {
             st.halted = true;
             if st.waiting > 0 {
                 stopped.push(format!("{} {} waiting", st.waiting, if st.waiting == 1 { "reply" } else { "replies" }));
             }
+            if let Some((_, a, b)) = reading {
+                stopped.push(format!("{}'s reading (replies {a} to {b})", refs::capitalise(&st.reader.model)));
+            }
+            st.reader.stopped = true;
+            st.reader.part = None;
             st.waiting = 0;
             st.activity = None;
             let entry = format!(
@@ -339,7 +355,7 @@ impl Signal {
 
     /// Whether it's working: a lookup, or replies waiting (ref_busy).
     pub fn busy(&self) -> bool {
-        self.with(|s| s.activity.is_some() || s.waiting > 0)
+        self.with(|s| s.activity.is_some() || s.waiting > 0 || (!s.halted && s.reader.part.is_some()))
     }
 
     /// One line on what it's doing: the Signal page's, and the header button's tooltip (status_text).

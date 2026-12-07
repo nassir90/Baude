@@ -75,12 +75,21 @@ pub fn decode(uri: &str) -> Option<(String, Option<String>)> {
 /// How text's name is linked, if it is (ref_link): a git name Signal knows exactly; else one shown before it's found
 /// (backticked, or strong), or found; never a cloud provider's, a plain word, nor code that isn't in the repository.
 pub fn link_for(state: &State, text: &str, backticked: bool) -> Option<(Look, String, Option<&'static str>, String)> {
+    link_in(state, text, backticked, None)
+}
+
+/// link_for in a reply (message: its hash): what the reader decided the name is there comes first (ref_decision_markup).
+pub fn link_in(state: &State, text: &str, backticked: bool, message: Option<&str>) -> Option<(Look, String, Option<&'static str>, String)> {
     let key = names::key(text);
     if names::cloud_provider(&key) {
         return None;
     }
     if backticked && regex::Regex::new(r"^#\d+$").unwrap().is_match(&key) {
         return None;
+    }
+    let exact = state.refs.get(&key).is_some_and(|r| matches!(r.kind.as_str(), "commit" | "branch" | "pr") && r.status == "resolved");
+    if !exact && let Some(dec) = message.and_then(|m| state.reader.decision(m, &key)) {
+        return decided(&key, dec);
     }
     let r = state.refs.get(&key)?;
     let git = matches!(r.kind.as_str(), "commit" | "branch" | "pr") && r.status == "resolved";
@@ -96,6 +105,35 @@ pub fn link_for(state: &State, text: &str, backticked: bool) -> Option<(Look, St
         }
     }
     Some(look(r))
+}
+
+/// A name as the reader placed it in a reply: where it is, or (not in the code) grey with why, an outside tool with
+/// its logo; nothing if it's plain English there.
+fn decided(surface: &str, d: &super::reader::Decision) -> Option<(Look, String, Option<&'static str>, String)> {
+    let why = |w: Option<&str>| match w {
+        Some("proposed") => crate::copy::say("references.proposed", &[]),
+        Some("external") => crate::copy::say("references.external", &[]),
+        Some("elsewhere") => crate::copy::say("references.elsewhere", &[]),
+        _ => crate::copy::say("references.not_in_code", &[]),
+    };
+    match d.verdict.as_str() {
+        "plain" => None,
+        "not_in_code" => {
+            let title = [Some(why(d.why.as_deref())), d.note.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            if d.why.as_deref() == Some("external") {
+                Some((Look::Found, title, Some("external"), surface.to_owned()))
+            } else {
+                Some((Look::NotFound, title, None, surface.to_owned()))
+            }
+        }
+        _ => {
+            let at = format!("{}{}", d.path.clone().unwrap_or_default(), d.line.map(|n| format!(":{n}")).unwrap_or_default());
+            let title = [d.note.clone(), Some(at)].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            let role = d.role.clone().unwrap_or_default();
+            let icon = super::refs::icon(d.kind.as_deref().unwrap_or("symbol"), &Default::default(), &[role.as_str()]);
+            Some((Look::Found, title, icon, surface.to_owned()))
+        }
+    }
 }
 
 fn look(r: &Ref) -> (Look, String, Option<&'static str>, String) {
@@ -133,7 +171,7 @@ pub fn links(state: &State, md: &str) -> Vec<Link> {
             let here = start + pos;
             let len = if code { part.len() + 2 } else { part.len() };
             if code {
-                if let Some((look, title, icon, surface)) = link_for(state, &part, true) {
+                if let Some((look, title, icon, surface)) = link_in(state, &part, true, Some(&message)) {
                     out.push(Link {
                         start: here,
                         end: here + len,
@@ -159,6 +197,15 @@ pub fn links(state: &State, md: &str) -> Vec<Link> {
                         found.push((i, i + k.len(), k.clone()));
                     }
                 }
+                // (and the names the reader linked in this reply's prose: "the job runner")
+                let decided: std::collections::BTreeSet<&String> = state.reader.decisions.values().map(|d| &d.surface).collect();
+                for k in decided {
+                    if k.len() >= 3 && state.reader.decision(&message, k).is_some_and(|d| d.verdict != "plain") {
+                        for (i, _) in part.match_indices(k.as_str()) {
+                            found.push((i, i + k.len(), k.clone()));
+                        }
+                    }
+                }
                 found.sort_by_key(|(s, e, _)| (*s, std::cmp::Reverse(*e)));
                 for (s, e, name) in found {
                     if skip.iter().any(|(a, b)| s < *b && e > *a) || taken.iter().any(|(a, b)| s < *b && e > *a) {
@@ -167,7 +214,7 @@ pub fn links(state: &State, md: &str) -> Vec<Link> {
                     if !word_edges(&part, s, e) {
                         continue;
                     }
-                    if let Some((look, title, icon, surface)) = link_for(state, &name, false) {
+                    if let Some((look, title, icon, surface)) = link_in(state, &name, false, Some(&message)) {
                         taken.push((s, e));
                         out.push(Link {
                             start: here + s,

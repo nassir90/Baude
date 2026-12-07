@@ -148,13 +148,25 @@ def signal_repo(host):
 
 def signal_page(host):
     sid = signal_repo(host)
-    return {"session": sid, "scene": ["signal-on", "signal-stale:loop.py:13", "panel:430"]}
+    return {"session": sid, "scene": ["signal-reader:off", "signal-on", "signal-stale:loop.py:13", "panel:430"]}
 
 
 def signal_popover(host):
     sid = signal_repo(host)
-    return {"session": sid, "scene": ["signal-on", "signal-stale:loop.py:13", "panel:430",
+    return {"session": sid, "scene": ["signal-reader:off", "signal-on", "signal-stale:loop.py:13", "panel:430",
                                       f"signal-card:{START}", "signal-pop:SVC_RUNNER_KEY"]}
+
+
+def signal_reader(host):
+    """The reader (the fake claude's) reading 37-signal's reply: its row on the page."""
+    sid = signal_repo(host)
+    return {"session": sid, "scene": ["signal-reader:on", "signal-on", "panel:430"]}
+
+
+def signal_reader_page(host):
+    """The reader's page: its chat (the part given, its lookups as tool cards, what the checks kept, done)."""
+    sid = signal_repo(host)
+    return {"session": sid, "scene": ["signal-reader:on", "signal-on", "panel:430", "signal-reader-open"]}
 
 
 def signal_off_py(app):
@@ -217,6 +229,9 @@ SCENES = [
     Scene("files-gallery", "files", files_gallery, py_build=files_gallery_py),
     Scene("signal-page", "refs", signal_page, python="37-signal", size=(1250 + SIDEBAR, H), settle=4),
     Scene("signal-popover", "refs", signal_popover, python="38-signal-popover", size=(1250 + SIDEBAR, H), settle=4),
+    # (the reader's: the Python scene's window has no transcript for its reader to read, so its page shows none)
+    Scene("signal-reader", "refs", signal_reader, python="37-signal", size=(1250 + SIDEBAR, H), settle=6),
+    Scene("signal-reader-page", "refs", signal_reader_page, python="37-signal", size=(1250 + SIDEBAR, H), settle=6),
     Scene("signal-off", "refs", signal_off, py_build=signal_off_py),
     Scene("signal-menu", "refs", signal_menu, py_build=signal_menu_py),
     Scene("signal-link-kinds", "refs", signal_link_kinds, python="37b-signal-link-kinds", settle=3),

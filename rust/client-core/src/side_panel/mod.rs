@@ -285,6 +285,8 @@ pub enum BackTo {
     Log,
     /// Signal's names.
     Names,
+    /// Signal's names, from its reader's page (a row's header: back at the end).
+    Reader,
 }
 
 impl BackTo {
@@ -295,7 +297,7 @@ impl BackTo {
                 BackTo::Processes => "side_panel.all_processes",
                 BackTo::SideQuestions => "side_questions.all",
                 BackTo::Log => "git.the_log",
-                BackTo::Names => "signal.all_names",
+                BackTo::Names | BackTo::Reader => "signal.all_names",
             },
             &[],
         )

@@ -55,6 +55,8 @@ pub struct Pop {
     surface: String,
     lookup: bool,
     at: Point<Pixels>,
+    /// What the reader says it is (not in the code, an outside tool), when that's what it shows.
+    explain: Option<client_core::side_panel::signal::Ref>,
 }
 
 #[derive(Default)]
@@ -69,6 +71,11 @@ struct Win {
     hovered: Option<String>,
     pop: Option<Pop>,
     menu: bool,
+    /// The chat's replies as they're drawn, in order (the reader's), and the reply the link clicked last is in.
+    replies: Vec<String>,
+    message: Option<String>,
+    /// The reader's page open.
+    reading: bool,
     /// The pointer's last place over a reply (where a popover points).
     pointer: Point<Pixels>,
     names_seen: usize,
@@ -114,6 +121,7 @@ pub fn window(shell: &mut Shell, cx: &mut Context<Shell>) {
             w.chat = item.clone();
             w.cwd = cwd.clone();
             w.queued.clear();
+            w.replies.clear();
             let (on, links) = core::chat_switches(item.as_ref().map(|i| i.id.as_str()));
             w.on = on;
             w.links = links;
@@ -130,6 +138,14 @@ pub fn window(shell: &mut Shell, cx: &mut Context<Shell>) {
         let done = match ask.as_str() {
             "signal-on" => {
                 set_signal(shell, Some(true), None, false, cx);
+                true
+            }
+            "signal-reader:off" => {
+                core::set_option("reader", false);
+                true
+            }
+            "signal-reader:on" => {
+                core::set_option("reader", true);
                 true
             }
             "signal-links:off" => {
@@ -162,7 +178,7 @@ pub fn window(shell: &mut Shell, cx: &mut Context<Shell>) {
                         let at = gpui::point(px(420.), px(150.));
                         with(|w| {
                             w.pointer = at;
-                            w.pop = Some(Pop { surface: name.to_owned(), lookup: false, at });
+                            w.pop = Some(Pop { surface: name.to_owned(), lookup: false, at, explain: None });
                         });
                     }
                     ready
@@ -371,6 +387,13 @@ fn reply_links(text: &str) -> Vec<Link> {
     if first {
         signal.queue(text, Mention { session: chat_id(), message, written_at: None }, Vec::new(), on);
     }
+    let replies = with(|w| {
+        if !w.replies.iter().any(|r| links::message_key(r) == links::message_key(text)) {
+            w.replies.push(text.to_owned());
+        }
+        w.replies.clone()
+    });
+    signal.follow_replies(&replies);
     if !show {
         return Vec::new();
     }
@@ -633,7 +656,10 @@ fn paragraph(
         text_runs.push(run);
     }
     let ranges: Vec<Range<usize>> = linked.iter().map(|(r, _)| r.clone()).collect();
-    let surfaces: Vec<(String, String)> = linked.iter().map(|(_, i)| (found[*i].surface.clone(), found[*i].title.clone())).collect();
+    let surfaces: Vec<(String, String, String)> = linked
+        .iter()
+        .map(|(_, i)| (found[*i].surface.clone(), found[*i].title.clone(), found[*i].href.clone()))
+        .collect();
     let (s1, s2, s3) = (surfaces.clone(), surfaces.clone(), surfaces);
     let (r2, r3) = (ranges.clone(), ranges.clone());
     let weak = shell.clone();
@@ -642,6 +668,7 @@ fn paragraph(
     let text = InteractiveText::new(SharedString::from(format!("reply:{index}:{n}")), styled)
         .on_click(ranges, move |i, window, cx| {
             let surface = s1[i].0.clone();
+            with(|w| w.message = links::decode(&s1[i].2).and_then(|(_, m)| m));
             let at = window.mouse_position();
             let _ = weak.update(cx, |this, cx| {
                 with(|w| w.pointer = at);
@@ -702,19 +729,21 @@ fn paragraph(
 /// A Signal link clicked (open_ref).
 fn open_ref(shell: &mut Shell, surface: &str, at: Point<Pixels>, cx: &mut Context<Shell>) {
     let Some(signal) = current() else { return };
-    match page::click(&signal, surface) {
+    let message = with(|w| w.message.clone());
+    match page::click_in(&signal, surface, message.as_deref()) {
+        Click::Explain(r) => with(|w| w.pop = Some(Pop { surface: surface.to_owned(), lookup: false, at, explain: Some(r) })),
         Click::Nothing => {}
         Click::Open { path, .. } => {
             super::files::open_file(shell, &path);
         }
-        Click::Lookup => with(|w| w.pop = Some(Pop { surface: surface.to_owned(), lookup: true, at })),
-        Click::Popover | Click::Schema => with(|w| w.pop = Some(Pop { surface: surface.to_owned(), lookup: false, at })),
+        Click::Lookup => with(|w| w.pop = Some(Pop { surface: surface.to_owned(), lookup: true, at, explain: None })),
+        Click::Popover | Click::Schema => with(|w| w.pop = Some(Pop { surface: surface.to_owned(), lookup: false, at, explain: None })),
         Click::Git { rev, sha, folder } => show_git(shell, rev, sha, folder, cx),
         Click::Url(url) => cx.open_url(&url),
         Click::Card => show_ref(shell, surface, cx),
         Click::CommitFirst => match page::commit_now(&signal, surface) {
             Some(sha) => show_git(shell, None, Some(sha), None, cx),
-            None => with(|w| w.pop = Some(Pop { surface: surface.to_owned(), lookup: true, at })),
+            None => with(|w| w.pop = Some(Pop { surface: surface.to_owned(), lookup: true, at, explain: None })),
         },
     }
     cx.notify();
@@ -741,6 +770,8 @@ pub fn overlay(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) 
     {
         let body = if pop.lookup {
             lookup_popover(&signal, &pop.surface, cx)
+        } else if let Some(r) = &pop.explain {
+            names_popover_of(shell, &signal, page::card_of(r, &signal.root), cx)
         } else {
             names_popover(shell, &signal, &pop.surface, cx)
         };
@@ -822,6 +853,13 @@ fn markup(text: &str, theme: &Theme, mono: &SharedString) -> AnyElement {
 
 fn names_popover(shell: &mut Shell, signal: &Arc<Signal>, surface: &str, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let card = page::card(signal, surface)?;
+    names_popover_of(shell, signal, card, cx)
+}
+
+fn names_popover_of(shell: &mut Shell, signal: &Arc<Signal>, card: page::Card, cx: &mut Context<Shell>) -> Option<AnyElement> {
+    let surface = card.surface.clone();
+    let surface = surface.as_str();
+    let _ = signal;
     let theme = cx.theme().clone();
     let mono = theme.mono_font_family.clone();
     let _ = shell;
@@ -1077,6 +1115,44 @@ pub fn render(
                 .when(on && signal.busy(), |el| el.child(gpui_component::spinner::Spinner::new().small()))
                 .child(div().flex_1().text_size(px(metrics.body * 0.9)).child(signal.status_text())),
         );
+    // (the reader, an agent as a subagent is: its row, opening its chat on a page of its own)
+    let (shown, mark, title, line) = core::reader::row(&signal, on);
+    if !shown {
+        with(|w| w.reading = false);
+    }
+    if shown && shell.side.scene.iter().any(|a| a == "signal-reader-open") && !shell.side.signal.scened.contains("signal-reader-open") {
+        shell.side.signal.scened.insert("signal-reader-open".into());
+        with(|w| w.reading = true);
+    }
+    if shown && with(|w| w.reading) {
+        return reader_page(skin, &signal, mark, &title, &line, metrics, &theme, window, cx);
+    }
+    if shown {
+        top = top.child(
+            widgets::boxed_list(skin, metrics, &theme).overflow_hidden().child(
+                row()
+                    .id("signal-reader-row")
+                    .gap(px(10.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.foreground.opacity(0.04)))
+                    .child(super::lists::mark(reader_mark(mark), &theme))
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(title.clone())
+                            .child(div().text_size(px(metrics.caption)).text_color(theme.muted_foreground).line_clamp(2).child(line.clone())),
+                    )
+                    .child(icon("adwaita/go-next-symbolic.svg").text_color(theme.muted_foreground))
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        with(|w| w.reading = true);
+                        cx.notify();
+                    })),
+            ),
+        );
+    }
     if !listing.any {
         top = top.child(div().py(px(24.)).text_center().text_color(theme.muted_foreground).child(say("signal.empty", &[])));
     }
@@ -1133,6 +1209,82 @@ pub fn render(
         .overflow_y_scroll()
         .p(px(10.))
         .child(top.child(groups))
+        .into_any_element()
+}
+
+fn reader_mark(mark: &str) -> client_core::side_panel::rows::Mark {
+    use client_core::side_panel::rows::Mark;
+    match mark {
+        "running" => Mark::Running,
+        "error" => Mark::Failed,
+        "interrupted" => Mark::Interrupted,
+        _ => Mark::Done,
+    }
+}
+
+/// The reader's page: its row as its header (back at the end), its chat set into the panel as a subagent's is.
+#[allow(clippy::too_many_arguments)]
+fn reader_page(
+    skin: &Rc<Skin>,
+    signal: &Arc<Signal>,
+    mark: &str,
+    title: &str,
+    line: &str,
+    metrics: Metrics,
+    theme: &Theme,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let header = widgets::detail_header(
+        "reader-back",
+        client_core::side_panel::BackTo::Reader,
+        Some(super::lists::mark(reader_mark(mark), theme)),
+        title.to_owned(),
+        (!line.is_empty()).then(|| line.to_owned()),
+        metrics,
+        theme,
+        |_, _, cx| {
+            with(|w| w.reading = false);
+            cx.refresh_windows();
+        },
+    );
+    let items = signal.with(|st| core::reader::items(&st.reader.chat));
+    let mono = theme.mono_font_family.clone();
+    let mut body = column().gap(px(8.)).p(px(12.));
+    for (i, item) in items.into_iter().enumerate() {
+        body = body.child(match item {
+            core::reader::Item::Line { kind, text, .. } => div()
+                .text_size(px(metrics.body * 0.8))
+                .when(kind == "refused", |el| el.text_color(theme.warning).ml(px(10.)))
+                .when(kind != "refused", |el| el.opacity(0.55).mt(px(4.)))
+                .child(text)
+                .into_any_element(),
+            core::reader::Item::Glossary { markup: m, .. } => div()
+                .ml(px(10.))
+                .pl(px(8.))
+                .border_l_2()
+                .border_color(theme.primary)
+                .text_size(px(metrics.body * 0.85))
+                .children(m.lines().map(|l| markup(l, theme, &mono)).collect::<Vec<_>>())
+                .into_any_element(),
+            core::reader::Item::Reply(text) => gpui_component::text::TextView::markdown(("reader-reply", i), text, window, cx)
+                .selectable(true)
+                .into_any_element(),
+            core::reader::Item::Tool(call) => column()
+                .rounded(px(metrics.card))
+                .border_1()
+                .border_color(theme.border)
+                .p(px(8.))
+                .gap(px(4.))
+                .child(row().gap(px(6.)).child(div().font_weight(FontWeight::BOLD).child(call.name.trim_start_matches("mcp__signal__").to_owned())).child(div().truncate().text_color(theme.muted_foreground).child(call.description.clone())))
+                .children(call.output.clone().map(|o| div().font_family(mono.clone()).text_size(px(metrics.caption)).text_color(theme.muted_foreground).child(o.chars().take(600).collect::<String>())))
+                .into_any_element(),
+        });
+    }
+    column()
+        .size_full()
+        .child(header)
+        .child(super::lists::inside(skin, theme).flex_1().min_h_0().child(div().id("reader-chat").size_full().overflow_y_scroll().child(body)))
         .into_any_element()
 }
 

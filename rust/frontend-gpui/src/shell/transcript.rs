@@ -202,6 +202,8 @@ struct SelState {
 }
 
 thread_local! {
+    /// Everything that opens drawn open (a scene's: every toggle, group and summary, as GTK's --open).
+    static OPEN_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The selection there is (one paragraph's at a time, as GTK's labels have it), to copy.
     static SELECTED: RefCell<Weak<RefCell<SelState>>> = RefCell::new(Weak::new());
 }
@@ -1284,8 +1286,9 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> AnyElement {
     let mut toggles = row_box().gap(px(4.)).flex_none();
     let input_key = format!("{id}:input");
     let output_key = format!("{id}:output");
-    let input_open = ctx.is_open(&input_key) || call.opened_to_ask();
-    let output_open = ctx.is_open(&output_key);
+    let all = OPEN_ALL.get();
+    let input_open = all || ctx.is_open(&input_key) || call.opened_to_ask();
+    let output_open = all || ctx.is_open(&output_key);
     if call.has_input() {
         let (key, row) = (input_key.clone(), ctx.row);
         toggles = toggles.child(toggle(
@@ -1863,7 +1866,7 @@ fn fold(
     body: impl FnOnce() -> AnyElement,
 ) -> AnyElement {
     let look = &ctx.look;
-    let open = ctx.is_open(&key) != opens;
+    let open = OPEN_ALL.get() || ctx.is_open(&key) != opens;
     let row = ctx.row;
     column()
         .py(px(2.))
@@ -2821,6 +2824,27 @@ impl super::Shell {
             }
         })
         .detach();
+    }
+
+    /// A transcript scene's state, once settled (BAUDE_SCENE, as GTK's scenes' --scroll 0 and --open): at the
+    /// chat's top (transcript-top, -more), everything open there too (transcript-open); else at its end.
+    pub(super) fn transcript_scene(&mut self, name: &str, cx: &mut gpui::Context<Self>) {
+        if name == "transcript-open" {
+            OPEN_ALL.set(true);
+            self.retake_rows();
+            let now = self.rows.len();
+            self.list.reset(now);
+        }
+        if matches!(
+            name,
+            "transcript-top" | "transcript-open" | "transcript-more"
+        ) {
+            self.list.scroll_to(gpui::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
     }
 
     /// A message reverted, tentatively (windowdrafts.revert_to): it and all after it hidden, what it said put in the

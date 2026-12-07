@@ -363,6 +363,7 @@ impl Shell {
                     eprintln!("scene tiles: {error}");
                 }
             }
+            other if other.starts_with("transcript-") => self.transcript_scene(other, cx),
             other => self.composer_scene(other, cx),
         }
     }

@@ -28,6 +28,7 @@ import screenshots as S  # noqa: E402
 from scenelib import SIDEBAR, sidebar_sessions  # noqa: E402
 import rust_shots_chrome as CHROME  # noqa: E402  (the chat chrome's scenes: #597)
 import rust_shots_composer as COMPOSER  # noqa: E402  (the composer's scenes: #597)
+import rust_shots_transcript as TRANSCRIPT  # noqa: E402  (the transcript's scenes: #597)
 
 SIZE = (1000 + SIDEBAR, 760)
 PROJ = os.path.join(T.TMP, "baude-app")
@@ -84,7 +85,8 @@ def fixtures():
 SCENES = [("chat", TURN, True, None), ("empty", None, False, None), ("long", LONG, False, None)] + [
     (name, {"chat": TURN, "long": LONG, "missing": CHROME.MISSING}[chat], False, name)
     for name, chat in CHROME.SCENES.items()] + [
-    (name, {"chat": TURN}.get(chat), False, name) for name, chat in COMPOSER.SCENES.items()]
+    (name, {"chat": TURN}.get(chat), False, name) for name, chat in COMPOSER.SCENES.items()] + [
+    (name, chat, False, name) for name, (chat, _where, _opened) in TRANSCRIPT.SCENES.items()]
 
 
 def python_shot(app, chat, panel, scheme, theme, path, scene=None):
@@ -108,7 +110,9 @@ def python_shot(app, chat, panel, scheme, theme, path, scene=None):
         if panel:
             win.show_panel(True)
         T.pump(1.5 if theme else 0.8)
-        if scene in COMPOSER.SCENES:
+        if scene in TRANSCRIPT.SCENES:
+            TRANSCRIPT.python_scene(win, scene, T.pump)
+        elif scene in COMPOSER.SCENES:
             COMPOSER.python_scene(win, scene, PROJ)
             T.pump(1.5)
         elif scene:
@@ -177,6 +181,7 @@ def main():
         assert wire.wait_for_socket(wire.socket_path(), 30), "the sandboxed host didn't start"
         fixtures()
         COMPOSER.files(PROJ)
+        TRANSCRIPT.fixtures(PROJ, record, write_chat)
         app = T.App()
         rows, failed = [], 0
         for theme in [None, *map(os.path.abspath, args.theme)]:

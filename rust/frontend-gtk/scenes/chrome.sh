@@ -23,8 +23,8 @@ ImageGrab.grab(xdisplay=sys.argv[1]).crop((0, 0, w, h)).save(sys.argv[2])' "$DIS
 chrome_shot() {  # scene theme mode
     local scene=$1 theme=$2 mode=$3 base chat
     base="$out/$scene-$theme-$mode"
-    chat=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import rust_shots_chrome as c; print(c.SCENES[sys.argv[2]])' \
-        "$root/tests" "$scene")
+    chat=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import rust_shots_chrome as c, rust_shots_composer as m
+print({**c.SCENES, **m.SCENES}[sys.argv[2]])' "$root/tests" "$scene")
     local both=(--size "$size" --cwd "$proj")
     case $chat in
         chat) both+=(--session "$(id login)") ;;
@@ -43,7 +43,9 @@ chrome_shot() {  # scene theme mode
     echo "drew $scene $theme $mode"
 }
 
-chrome_scenes=${CHROME_SCENES:-find menu rename trash groups zoom tiles missing}
+# (and the composer's: tests/rust_shots_composer.py, its files made in the project folder first)
+chrome_scenes=${CHROME_SCENES:-find menu rename trash groups zoom tiles missing typed slash mention attached queued model effort mode}
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import rust_shots_composer as m; m.files(sys.argv[2])' "$root/tests" "$proj"
 package=
 for mode in light dark; do
     for scene in $chrome_scenes; do chrome_shot "$scene" default "$mode"; done

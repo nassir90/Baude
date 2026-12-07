@@ -2279,6 +2279,32 @@ impl ShellActions {
 }
 
 impl Shell {
+    /// Where the Glossary looks (refpopovers.RefPalette): the open chat's host (or the one the sidebar's on) and the
+    /// folder its names are for.
+    pub fn glossary_place(&self) -> (Option<String>, String) {
+        let host = self.view.borrow().selected_chat.as_ref().map(|i| i.host.clone()).or_else(|| self.selection_host());
+        (host, self.cwd.borrow().to_string_lossy().into_owned())
+    }
+
+    /// A Glossary name opened (refpopovers.palette_open): a chat opened, a file or page as its link opens, anything
+    /// else said.
+    pub fn open_name(self: &Rc<Self>, name: &client_core::glossary::Name) {
+        let host = self.glossary_place().0;
+        let host_name = self.network.read(|app| {
+            host.as_ref()
+                .and_then(|h| app.hosts.remotes.get(h))
+                .and_then(|r| r.label().map(str::to_owned))
+                .unwrap_or_default()
+        });
+        match name.opens(&host_name) {
+            client_core::glossary::Opens::Chat(item) => self.open(item),
+            client_core::glossary::Opens::Link(link) => ShellActions(Rc::downgrade(self)).open_link(&link),
+            client_core::glossary::Opens::Say(text) => self.chrome.toast(&text),
+        }
+    }
+}
+
+impl Shell {
     /// An ask of the chat's replied to from its box (AskCard's Reply; windowproc.reply_to_ask): the bar over the box
     /// says so, and what's sent next goes to the ask (send_reply), not the chat.
     pub fn reply_to(self: &Rc<Self>, to: Option<client_core::ask_card::Replying>) {

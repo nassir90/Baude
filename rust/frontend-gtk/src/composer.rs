@@ -5,7 +5,7 @@
 
 mod keys;
 mod menus;
-mod pick;
+pub(crate) mod pick;
 mod status;
 mod wire;
 

@@ -1314,11 +1314,14 @@ fn shortcut_pressed(shell: &Rc<Shell>, shortcut: Shortcut) -> bool {
             shell.show_main("meta");
             true
         }
+        Shortcut::Palette => {
+            crate::glossary::show(shell);
+            true
+        }
         Shortcut::Send
         | Shortcut::Up
         | Shortcut::Settings
         | Shortcut::Feedback
-        | Shortcut::Palette
         | Shortcut::MetaShell
         | Shortcut::Maximise => false,
     }

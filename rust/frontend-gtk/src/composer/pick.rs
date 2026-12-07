@@ -270,7 +270,7 @@ impl PickList {
 }
 
 /// A row as every list of names shows it (widgets.RefRow): its logo, its name, a dim line about it.
-fn ref_row() -> gtk::Box {
+pub(crate) fn ref_row() -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     row.append(
         &gtk::Image::builder()
@@ -296,7 +296,7 @@ fn ref_row() -> gtk::Box {
     row
 }
 
-fn show_row(row: &gtk::Box, item: &Row) {
+pub(crate) fn show_row(row: &gtk::Box, item: &Row) {
     let Some(icon) = row.first_child().and_downcast::<gtk::Image>() else {
         return;
     };

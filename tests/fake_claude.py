@@ -716,6 +716,8 @@ def mcp_tool(which, name, args):
         p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n")
         p.stdin.flush()
         got = json.loads(p.stdout.readline())
+        if "result" not in got:
+            raise RuntimeError(f"{which} {method}: {got}")
     p.stdin.close()
     p.wait(10)
     return got["result"]["content"][0]["text"]

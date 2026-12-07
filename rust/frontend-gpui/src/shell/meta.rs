@@ -33,7 +33,6 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     switch::Switch,
-    text::TextView,
 };
 use serde_json::{Value, json};
 
@@ -955,8 +954,9 @@ impl Shell {
         };
         let mut line = row().gap(px(6.)).min_w_0().child(div().font_weight(FontWeight::BOLD).child(t.title.clone()));
         // (an edit's Input: its hunks, old on red and new on green, rather than its arguments)
-        if let Some((word, _, _)) = &t.input {
-            line = line.child(toggle(1, word, cx));
+        if !t.hunks.is_empty() || t.input.is_some() {
+            let word = t.input.as_ref().map_or_else(|| say("meta.input", &[]), |(w, _, _)| w.clone());
+            line = line.child(toggle(1, &word, cx));
         }
         if let Some((word, _)) = &t.output {
             line = line.child(toggle(2, word, cx));
@@ -1273,17 +1273,26 @@ impl Shell {
                 .child(
                     Button::new(("meta-form-cancel", key))
                         .small()
+                        // (as Adwaita's plain button: filled, not flat)
+                        .bg(theme.foreground.opacity(0.1))
                         .label(say("common.cancel", &[]))
                         .on_click(cx.listener(move |this, _, w, cx| this.meta_form_do(&cancel_id, false, w, cx))),
                 )
-                .child(
-                    Button::new(("meta-form-go", key))
-                        .small()
-                        .primary()
-                        .label(f.verb.clone())
-                        .disabled(!f.ready)
-                        .on_click(cx.listener(move |this, _, w, cx| this.meta_form_do(&go_id, true, w, cx))),
-                )
+                .child({
+                    // (not ready: the accent button at half strength, as Adwaita's insensitive suggested-action)
+                    let ready = f.ready;
+                    div().when(!ready, |el| el.opacity(0.5)).child(
+                        Button::new(("meta-form-go", key))
+                            .small()
+                            .primary()
+                            .label(f.verb.clone())
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                if ready {
+                                    this.meta_form_do(&go_id, true, w, cx)
+                                }
+                            })),
+                    )
+                })
         });
         let pinned = f.pinned;
         let pin_id = f.id.clone();
@@ -1388,12 +1397,7 @@ impl Shell {
 }
 
 fn markdown(id: &str, text: &str, dark: bool, window: &mut Window, cx: &mut App) -> AnyElement {
-    let mut style = gpui_component::text::TextViewStyle::default().paragraph_gap(gpui::rems(0.35));
-    style.is_dark = dark;
-    TextView::markdown(SharedString::from(id.to_owned()), text.to_owned(), window, cx)
-        .selectable(true)
-        .style(style)
-        .into_any_element()
+    super::view::markdown_view(SharedString::from(id.to_owned()), text, dark, window, cx).into_any_element()
 }
 
 /// Settings' boxed list, hollow and outlined (metalook's .meta-ui).

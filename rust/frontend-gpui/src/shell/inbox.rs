@@ -61,6 +61,10 @@ pub(super) struct InboxState {
     pub ask_menu: Option<AskMenu>,
     list_menu: Option<ListMenu>,
     pub images: HashMap<PictureKey, Arc<RenderImage>>,
+    /// The list's scroll (a scene's step takes it to its end).
+    list_scroll: gpui::ScrollHandle,
+    /// Taken to its end once next laid out.
+    to_foot: bool,
     pub viewer: Option<Viewer>,
     pub history_open: bool,
     pub thread_whole: bool,
@@ -130,6 +134,8 @@ impl InboxState {
             ask_menu: None,
             list_menu: None,
             images: HashMap::new(),
+            list_scroll: gpui::ScrollHandle::new(),
+            to_foot: false,
             viewer: None,
             history_open: false,
             thread_whole: false,
@@ -419,11 +425,17 @@ impl Shell {
         }
         let column_w = super::view::clamp_width(width, metrics.chat_max, metrics.chat_tighten);
         let full = self.setting_value("full_width").as_bool().unwrap_or(false);
+        if std::mem::take(&mut self.inbox.to_foot) {
+            // (once laid out with what was opened: its end's only known then)
+            let handle = self.inbox.list_scroll.clone();
+            window.on_next_frame(move |_, _| handle.scroll_to_bottom());
+        }
         div()
             .id("inbox-list")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.inbox.list_scroll)
             .child(
                 row()
                     .justify_center()
@@ -1121,7 +1133,11 @@ impl Shell {
                 let value = value.to_owned();
                 self.inbox.search.update(cx, |s, cx| s.set_value(value, window, cx));
             }
-            "dismissed-open" => self.save_setting("inbox_dismissed_open", json!(true), cx),
+            "dismissed-open" => {
+                self.save_setting("inbox_dismissed_open", json!(true), cx);
+                self.inbox.to_foot = true;
+            }
+            "inbox-foot" => self.inbox.to_foot = true,
             "bots-filter" => self.inbox.list_menu = Some(ListMenu::Bots),
             "show-more" => {
                 let lists = self.network.read(|app| inbox::lists(app, &Filter::default(), now(), &tz()));

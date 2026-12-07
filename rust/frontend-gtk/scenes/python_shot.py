@@ -96,6 +96,8 @@ def act(win, what):
             page.toggle_dismissed()
         adj = page.get_vadjustment()
         adj.set_value(adj.get_upper())
+        from gi.repository import GLib  # (again once laid out with Dismissed open: its end is only known then)
+        GLib.timeout_add(300, lambda: adj.set_value(adj.get_upper()) and False)
     elif name == "inbox-foot" and page is not None:
         adj = page.get_vadjustment()
         adj.set_value(adj.get_upper())

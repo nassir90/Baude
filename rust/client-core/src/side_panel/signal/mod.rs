@@ -1,0 +1,590 @@
+//! Signal (signalnames.Signal, windowsignal.WindowSignal): the names Claude's replies mention (files, code, commits,
+//! branches, env vars, routes, Kubernetes objects, tools…) looked up in the chat's repository on a worker thread, kept
+//! in its glossary (glossary.rs), drawn as links in replies (links.rs), listed on the side panel's Signal page and
+//! opened by a click (page.rs). Each chat has its own two switches: Show links (on for a new chat) and Activate
+//! Signal (off for a new chat).
+
+pub mod glossary;
+pub mod links;
+pub mod names;
+pub mod page;
+pub mod refs;
+pub mod resolve;
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::Path,
+    sync::{Arc, LazyLock, Mutex, mpsc},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde_json::{Value, json};
+use tokio::sync::watch;
+
+pub use refs::{Loc, Ref};
+
+use crate::{copy::say, side_panel::files};
+
+pub fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0., |d| d.as_secs_f64())
+}
+
+/// How long ago a time was, in short: just now, 5m ago, 3h ago… (widgets.time_ago).
+pub fn ago(at: f64) -> String {
+    let secs = (now() - at).max(0.) as i64;
+    for (n, key) in [
+        (365 * 86400, "time.years_ago"),
+        (30 * 86400, "time.months_ago"),
+        (7 * 86400, "time.weeks_ago"),
+        (86400, "time.days_ago"),
+        (3600, "time.hours_ago"),
+        (60, "time.minutes_ago"),
+    ] {
+        if secs >= n {
+            return say(key, &[("n", (secs / n).into())]);
+        }
+    }
+    say("time.just_now", &[])
+}
+
+// ------------------------------------------------------------------------------------------ each chat's switches --
+
+/// Chats whose switches are kept (the most recently changed: SIGNAL_CHATS).
+pub const SIGNAL_CHATS: usize = 500;
+
+/// A chat's two switches, (on, links): its own if it has some, else a new chat's (not activated, links shown)
+/// (WindowSignal.chat_signal, settings' signal_chats, shared with the Python app).
+pub fn chat_switches(chat: Option<&str>) -> (bool, bool) {
+    let kept = chat.and_then(|id| {
+        files::setting("signal_chats")?
+            .get(id)?
+            .as_array()
+            .filter(|a| a.len() == 2)
+            .map(|a| (a[0].as_bool().unwrap_or(false), a[1].as_bool().unwrap_or(true)))
+    });
+    kept.unwrap_or((false, true))
+}
+
+/// A chat's switches kept (keep_chat_signal): the last SIGNAL_CHATS chats'.
+pub fn keep_chat_switches(chat: &str, on: bool, links: bool) {
+    let mut chats: Vec<(String, Value)> = files::setting("signal_chats")
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(k, _)| k != chat)
+        .collect();
+    chats.push((chat.to_owned(), json!([on, links])));
+    let start = chats.len().saturating_sub(SIGNAL_CHATS);
+    let kept: serde_json::Map<String, Value> = chats.drain(start..).collect();
+    files::set_setting("signal_chats", Value::Object(kept));
+}
+
+// --------------------------------------------------------------------------------------------- one folder's Signal --
+
+/// What a reply's lookups were asked with: the chat, the reply's hash, when it was written.
+#[derive(Clone, Debug, Default)]
+pub struct Mention {
+    pub session: String,
+    pub message: String,
+    pub written_at: Option<f64>,
+}
+
+enum Job {
+    Load,
+    Resolve {
+        names: Vec<(String, &'static str, bool)>,
+        mention: Option<Mention>,
+        touched: Vec<String>,
+        keep: bool,
+    },
+    Stale(String),
+}
+
+/// What it's doing and has found, shared by the worker and the windows.
+#[derive(Default)]
+pub struct State {
+    pub refs: BTreeMap<String, Ref>,
+    /// Names shown (as pending) before they're found: backticked ones, the shapes rarely ordinary words.
+    pub strong: BTreeSet<String>,
+    /// Stopped (Activate Signal off): the worker drops what it's doing; links from what's known stay.
+    pub halted: bool,
+    /// What it's doing now (None: idle), replies waiting, read.
+    pub activity: Option<String>,
+    pub waiting: usize,
+    pub read: usize,
+    pub log: Vec<(f64, String)>,
+    /// Each chat's names, in the order its replies named them (WindowSignal.ref_surfaces).
+    pub chat_names: HashMap<String, Vec<String>>,
+    /// The replies drawn while it isn't running, linked again from the glossary once it's read.
+    pub generation: u64,
+    /// The names given up on this run (not looked up again till Refresh).
+    looked: BTreeSet<String>,
+}
+
+pub struct Signal {
+    pub folder: String,
+    pub root: String,
+    pub glossary_dir: String,
+    pub agents: resolve::Agents,
+    state: Mutex<State>,
+    jobs: Mutex<mpsc::Sender<Job>>,
+    changed: watch::Sender<u64>,
+}
+
+static SIGNALS: LazyLock<Mutex<HashMap<String, Arc<Signal>>>> = LazyLock::new(Default::default);
+
+impl Signal {
+    /// The Signal that searches folder (one a repository's checkout and package: signal_place), made halted (only
+    /// what's known drawn) if it's new and halted.
+    pub fn for_folder(folder: &str, halted: bool) -> Arc<Signal> {
+        let place = glossary::place(folder);
+        let key = format!("{}\u{1}{}\u{1}{}", place.store.display(), place.checkout, place.scope);
+        let mut all = SIGNALS.lock().unwrap();
+        if let Some(found) = all.get(&key) {
+            return found.clone();
+        }
+        let signal = Signal::start_new(folder, place, halted);
+        all.insert(key, signal.clone());
+        signal
+    }
+
+    fn start_new(folder: &str, place: glossary::Place, halted: bool) -> Arc<Signal> {
+        let (tx, rx) = mpsc::channel();
+        let root = place.top.clone().unwrap_or_else(|| folder.to_owned());
+        let signal = Arc::new(Signal {
+            folder: folder.to_owned(),
+            agents: resolve::Agents::read(&root),
+            root,
+            glossary_dir: place.store.to_string_lossy().into_owned(),
+            state: Mutex::new(State {
+                halted,
+                ..State::default()
+            }),
+            jobs: Mutex::new(tx),
+            changed: watch::channel(0).0,
+        });
+        let worker = Arc::downgrade(&signal);
+        let folder = folder.to_owned();
+        std::thread::Builder::new()
+            .name("baude-signal".into())
+            .spawn(move || work(worker, folder, place, rx))
+            .ok();
+        signal.post(Job::Load);
+        signal
+    }
+
+    fn post(&self, job: Job) {
+        let _ = self.jobs.lock().unwrap().send(job);
+    }
+
+    /// f given what it knows now.
+    pub fn with<R>(&self, f: impl FnOnce(&State) -> R) -> R {
+        f(&self.state.lock().unwrap())
+    }
+
+    fn update(&self, f: impl FnOnce(&mut State)) {
+        let generation = {
+            let mut st = self.state.lock().unwrap();
+            f(&mut st);
+            st.generation += 1;
+            st.generation
+        };
+        self.changed.send_replace(generation);
+    }
+
+    /// Told each time what it knows or is doing changes.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.with(|s| s.generation)
+    }
+
+    pub fn halted(&self) -> bool {
+        self.with(|s| s.halted)
+    }
+
+    /// Look up the names in a reply (Signal.queue): new ones show as pending at once. look false (Signal not
+    /// activated for the chat): only what's known is drawn, and the names found here aren't kept.
+    pub fn queue(&self, text: &str, mention: Mention, touched: Vec<String>, look: bool) -> Vec<String> {
+        let mut hints = BTreeMap::new();
+        let agents = self.agents.agent_names();
+        let skills = self.agents.skill_names();
+        let mut cands = names::candidates(text, &agents, &skills, &mut hints);
+        let catalogued = |n: &str| -> Option<&'static str> {
+            let st = self.state.lock().unwrap();
+            st.refs.get(n).filter(|r| r.found() && matches!(r.kind.as_str(), "file" | "branch" | "k8s")).map(|r| match r.kind.as_str() {
+                "file" => "file",
+                "branch" => "branch",
+                _ => "k8s",
+            })
+        };
+        for (s, c) in names::catalogue_hits(text, &catalogued) {
+            cands.entry(s).or_insert(c);
+        }
+        cands.retain(|s, _| !names::cloud_provider(s));
+        if cands.is_empty() {
+            return Vec::new();
+        }
+        let surfaces: Vec<String> = cands.keys().cloned().collect();
+        let halted = self.halted();
+        let mut todo = Vec::new();
+        self.update(|st| {
+            let list = st.chat_names.entry(mention.session.clone()).or_default();
+            for s in &surfaces {
+                if !list.contains(s) {
+                    list.push(s.clone());
+                }
+            }
+            for (s, c) in &cands {
+                if c.strong {
+                    st.strong.insert(s.clone());
+                }
+                let known = st.refs.get(s);
+                let local = known.is_some_and(|r| r.flag("local"));
+                if known.is_none() || (local && look && !halted) {
+                    if look && !halted {
+                        st.refs.insert(s.clone(), Ref::new(s, c.kind, "pending"));
+                    }
+                    if !st.looked.contains(s) || (local && look && !halted) {
+                        todo.push((s.clone(), c.kind, false));
+                    }
+                }
+            }
+            if look && !halted && !todo.is_empty() {
+                st.waiting += 1;
+            }
+        });
+        if !todo.is_empty() {
+            self.update(|st| st.looked.extend(todo.iter().map(|(s, _, _)| s.clone())));
+            self.post(Job::Resolve {
+                names: todo,
+                mention: Some(mention),
+                touched,
+                keep: look && !halted,
+            });
+        }
+        surfaces
+    }
+
+    /// Search again, whatever was found or given up on before (Signal.refresh).
+    pub fn refresh(&self, surfaces: &[String]) {
+        let mut todo = Vec::new();
+        self.update(|st| {
+            for s in surfaces {
+                let kind = st
+                    .refs
+                    .get(s)
+                    .map(|r| {
+                        if matches!(r.kind.as_str(), "tool" | "subagent" | "skill") {
+                            static_kind(&r.kind)
+                        } else {
+                            names::kind(s).unwrap_or(static_kind(&r.kind))
+                        }
+                    })
+                    .unwrap_or("file");
+                st.refs.insert(s.clone(), Ref::new(s, kind, "pending"));
+                todo.push((s.clone(), kind, true));
+            }
+        });
+        if !todo.is_empty() {
+            self.post(Job::Resolve {
+                names: todo,
+                mention: None,
+                touched: Vec::new(),
+                keep: !self.halted(),
+            });
+        }
+    }
+
+    pub fn mark_stale(&self, surface: &str) {
+        self.post(Job::Stale(surface.to_owned()));
+    }
+
+    /// Turned on again after stop: the glossary read again (Signal.start).
+    pub fn start(&self) {
+        if self.halted() {
+            self.update(|st| {
+                st.halted = false;
+                st.looked.clear();
+            });
+            self.post(Job::Load);
+        }
+    }
+
+    /// Turned off: what's waiting dropped, the lookup in progress let go. What's found stays. What was stopped (for
+    /// a toast) (Signal.stop).
+    pub fn stop(&self) -> Vec<String> {
+        let mut stopped = Vec::new();
+        self.update(|st| {
+            st.halted = true;
+            if st.waiting > 0 {
+                stopped.push(format!("{} {} waiting", st.waiting, if st.waiting == 1 { "reply" } else { "replies" }));
+            }
+            st.waiting = 0;
+            st.activity = None;
+            let entry = format!(
+                "Turned off{}",
+                if stopped.is_empty() { String::new() } else { format!(": stopped {}", stopped.join(", ")) }
+            );
+            st.log.push((now(), entry));
+        });
+        stopped
+    }
+
+    /// Whether it's working: a lookup, or replies waiting (ref_busy).
+    pub fn busy(&self) -> bool {
+        self.with(|s| s.activity.is_some() || s.waiting > 0)
+    }
+
+    /// One line on what it's doing: the Signal page's, and the header button's tooltip (status_text).
+    pub fn status_text(&self) -> String {
+        self.with(|s| {
+            if s.halted {
+                return say("common.not_running", &[]);
+            }
+            let now = s.activity.clone().unwrap_or_else(|| if s.waiting > 0 { "Waiting to start".into() } else { String::new() });
+            let more = if s.waiting > 0 {
+                format!("{} {} waiting", s.waiting, if s.waiting == 1 { "reply" } else { "replies" })
+            } else {
+                String::new()
+            };
+            let read = format!("{} {} read", s.read, if s.read == 1 { "reply" } else { "replies" });
+            [now, more, read].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")
+        })
+    }
+
+    /// Where a location is now (Signal.locate): its full path, its line, and how ("same", "moved", "lost").
+    pub fn locate(&self, loc: &Loc) -> (String, Option<i64>, &'static str) {
+        locate(&self.root, loc)
+    }
+
+    /// A location opened where it is now: moved, it's anchored again; lost, the name's marked stale. None if lost.
+    pub fn open_location(&self, surface: &str, index: usize) -> Option<(String, Option<i64>)> {
+        let loc = self.with(|s| s.refs.get(surface).and_then(|r| r.locations.get(index).cloned()))?;
+        let (full, line, how) = self.locate(&loc);
+        match how {
+            "lost" => {
+                self.mark_stale(surface);
+                None
+            }
+            "moved" => {
+                self.update(|st| {
+                    if let Some(l) = st.refs.get_mut(surface).and_then(|r| r.locations.get_mut(index)) {
+                        l.line = line;
+                    }
+                });
+                Some((full, line))
+            }
+            _ => Some((full, line)),
+        }
+    }
+}
+
+fn static_kind(kind: &str) -> &'static str {
+    match kind {
+        "file" => "file",
+        "commit" => "commit",
+        "branch" => "branch",
+        "pr" => "pr",
+        "env" => "env",
+        "constant" => "constant",
+        "symbol" => "symbol",
+        "config" => "config",
+        "service" => "service",
+        "k8s" => "k8s",
+        "package" => "package",
+        "cli" => "cli",
+        "external" => "external",
+        "tool" => "tool",
+        "subagent" => "subagent",
+        "skill" => "skill",
+        "route" => "route",
+        _ => "symbol",
+    }
+}
+
+/// The lines around a location's, as read when it was looked up (signaltools._anchor's snippet: three each side).
+fn anchor(root: &str, loc: &mut Loc) {
+    loc.resolved_at = Some(now());
+    loc.state = Some("committed".into());
+    let Some(line) = loc.line else { return };
+    let full = Path::new(root).join(&loc.path);
+    let Ok(bytes) = std::fs::read(&full) else { return };
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(resolve::BLOB_LIMIT)]).into_owned();
+    let lines: Vec<&str> = text.lines().collect();
+    let start = (line - 3).max(1) as usize;
+    let end = ((line + 3) as usize).min(lines.len());
+    if start <= end && start >= 1 {
+        loc.snippet = Some(lines[start - 1..end].join("\n"));
+        loc.snippet_start = Some(start as i64);
+    }
+}
+
+/// Where a location is now: the line it cited if it reads as it did, else where that line's gone, else lost.
+pub fn locate(root: &str, loc: &Loc) -> (String, Option<i64>, &'static str) {
+    let full = if loc.path.starts_with('/') {
+        loc.path.clone()
+    } else {
+        Path::new(root).join(&loc.path).to_string_lossy().into_owned()
+    };
+    let (Some(line), Some(snippet), Some(start)) = (loc.line, loc.snippet.as_ref(), loc.snippet_start) else {
+        return (full.clone(), loc.line, if Path::new(&full).exists() { "same" } else { "lost" });
+    };
+    let Some(want) = snippet.lines().nth((line - start) as usize) else {
+        return (full, Some(line), "same");
+    };
+    let Ok(text) = std::fs::read_to_string(&full) else {
+        return (full, Some(line), "lost");
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.get((line - 1) as usize).is_some_and(|l| l.trim() == want.trim()) {
+        return (full, Some(line), "same");
+    }
+    if want.trim().is_empty() {
+        return (full, Some(line), "same");
+    }
+    let hits: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.trim() == want.trim())
+        .map(|(i, _)| i)
+        .collect();
+    match hits.iter().min_by_key(|i| (**i as i64 - (line - 1)).abs()) {
+        Some(i) => (full, Some(*i as i64 + 1), "moved"),
+        None => (full, Some(line), "lost"),
+    }
+}
+
+/// The worker: the glossary read, names looked up, each kept and posted as it's found (Signal._run).
+fn work(signal: std::sync::Weak<Signal>, folder: String, place: glossary::Place, rx: mpsc::Receiver<Job>) {
+    let mut glossary = glossary::Glossary::new(place);
+    while let Ok(job) = rx.recv() {
+        let Some(signal) = signal.upgrade() else { return };
+        match job {
+            Job::Load => {
+                let halted = signal.halted();
+                if halted && !glossary.exists() {
+                    continue; // (only showing links, and there's no glossary here: none is made)
+                }
+                signal.update(|st| st.activity = Some("Opening the glossary…".into()));
+                let known = glossary.load_all();
+                let n = known.len();
+                signal.update(|st| {
+                    for r in known {
+                        let keep = st.refs.get(&r.surface).is_some_and(|old| old.status == "pending" && !halted);
+                        if !keep {
+                            st.refs.insert(r.surface.clone(), r);
+                        }
+                    }
+                    st.activity = None;
+                    st.log.push((now(), format!("Glossary {}: {n} names known.", glossary.path().display())));
+                });
+            }
+            Job::Stale(surface) => {
+                signal.update(|st| {
+                    if let Some(r) = st.refs.get_mut(&surface) {
+                        r.status = "stale".into();
+                    }
+                });
+                if let Some(r) = signal.with(|s| s.refs.get(&surface).cloned()) {
+                    glossary.save(&r, false, None);
+                }
+            }
+            Job::Resolve { names, mention, touched, keep } => {
+                let mut repo = resolve::Repo::new(&folder);
+                let total = names.len();
+                for (i, (surface, kind, force)) in names.into_iter().enumerate() {
+                    if keep && signal.halted() {
+                        break;
+                    }
+                    let known = if force || matches!(kind, "tool" | "subagent" | "skill") {
+                        None
+                    } else {
+                        glossary.load(&surface).filter(|r| r.status != "not_found" && r.status != "pending")
+                    };
+                    let found = match known {
+                        Some(r) => r,
+                        None => {
+                            signal.update(|st| {
+                                st.activity = Some(format!(
+                                    "Looking up {surface} ({}), {} of {total}",
+                                    refs::kind_word(kind).to_lowercase(),
+                                    i + 1
+                                ))
+                            });
+                            let mut r = repo.resolve(&surface, kind, &touched, &signal.agents);
+                            for loc in &mut r.locations {
+                                anchor(&repo.root, loc);
+                            }
+                            if !keep {
+                                r.data.insert("local".into(), json!(true));
+                            }
+                            r
+                        }
+                    };
+                    let mut found = found;
+                    if let Some(m) = &mention {
+                        found.written_at = found.written_at.or(m.written_at);
+                    }
+                    if keep {
+                        glossary.save(
+                            &found,
+                            true,
+                            mention.as_ref().map(|m| (m.session.as_str(), m.message.as_str(), m.written_at)),
+                        );
+                    }
+                    let entry = format!(
+                        "{}: {surface} ({}): {}",
+                        match found.status.as_str() {
+                            "resolved" => "Found",
+                            "ambiguous" => "Several matches",
+                            "not_found" => "Not found",
+                            other => other,
+                        },
+                        refs::kind_word(&found.kind).to_lowercase(),
+                        found.summary().trim_start_matches("Not found: ")
+                    );
+                    signal.update(|st| {
+                        // (a name not found that isn't shown before it's found stays out of the lists and links)
+                        if keep || found.found() || st.strong.contains(&surface) {
+                            st.refs.insert(surface.clone(), found);
+                        }
+                        st.log.push((now(), entry));
+                        let cut = st.log.len().saturating_sub(400);
+                        st.log.drain(..cut);
+                    });
+                }
+                signal.update(|st| {
+                    st.activity = None;
+                    if keep && mention.is_some() {
+                        st.waiting = st.waiting.saturating_sub(1);
+                        st.read += 1;
+                    }
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_that_moved_is_found_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        std::fs::write(dir.path().join("a.py"), "x\ny\ndef tick():\n    pass\n").unwrap();
+        let mut loc = Loc::new("function", "a.py", Some(3));
+        anchor(&root, &mut loc);
+        assert_eq!(locate(&root, &loc).2, "same");
+        std::fs::write(dir.path().join("a.py"), "x\nnew\ny\ndef tick():\n    pass\n").unwrap();
+        assert_eq!(locate(&root, &loc), (format!("{root}/a.py"), Some(4), "moved"));
+        std::fs::write(dir.path().join("a.py"), "x\ny\n").unwrap();
+        assert_eq!(locate(&root, &loc).2, "lost");
+    }
+}

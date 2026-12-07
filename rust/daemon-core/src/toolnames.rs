@@ -598,3 +598,16 @@ pub(crate) fn doing(name: &str, inp: &Value) -> String {
         .take(200)
         .collect()
 }
+
+#[cfg(test)]
+mod doing_tests {
+    /// Each call as Python's toolnames.doing says it (doing_cases.json: [name, input, said], made by it).
+    #[test]
+    fn doing_as_python_says_it() {
+        let cases: Vec<(String, serde_json::Value, String)> =
+            serde_json::from_str(include_str!("doing_cases.json")).unwrap();
+        for (name, inp, said) in cases {
+            assert_eq!(super::doing(&name, &inp), said, "{name} {inp}");
+        }
+    }
+}

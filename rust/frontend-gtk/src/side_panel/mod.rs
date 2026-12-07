@@ -446,8 +446,15 @@ impl SidePanel {
     /// page shown drawn.
     pub fn refresh(&self, shell: &Rc<Shell>) {
         let chat = shell.current_chat();
+        // (the page to show worked out from the one shown before its button's hidden: GTK shows the first page left
+        // as soon as the shown one's hidden, and that one, Memory, is a Bot's chat's too)
+        let was = self.page();
         for (page, added) in &self.stack_pages {
             added.set_visible(page.shown_for(chat.as_ref()));
+        }
+        let after = core::page_for(chat.as_ref(), was);
+        if after != self.page() {
+            self.stack.set_visible_child_name(after.key());
         }
         self.dress_shelf(shell);
         if chat.is_some()

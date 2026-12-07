@@ -1159,7 +1159,7 @@ fn run_page(
             let color = match dot {
                 Dot::Working => theme.muted_foreground,
                 Dot::Waiting => theme.warning,
-                _ => theme.info,
+                _ => theme.primary,
             };
             let host = shell
                 .side

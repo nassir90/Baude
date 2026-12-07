@@ -288,6 +288,70 @@ pub(crate) fn missing(key: &str) -> Option<Value> {
     (got["present"] != true).then_some(got)
 }
 
+/// How long a program found stays found for missing_seen without a look again.
+const SEEN_FRESH: Duration = Duration::from_secs(30);
+/// How long a program not found stays not found for missing_seen (a chat's start after another's looks again).
+const MISSING_FRESH: Duration = Duration::from_secs(5);
+
+/// When each program was last looked for by missing_seen (and whether a look's under way), and what it found.
+static SEEN: Mutex<Option<HashMap<String, (Instant, bool, Option<Value>)>>> = Mutex::new(None);
+
+fn look_seen(key: &str) -> Option<Value> {
+    let got = missing(key);
+    SEEN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_default()
+        .insert(key.to_owned(), (Instant::now(), false, got.clone()));
+    got
+}
+
+/// missing, for callers under the server's lock (a chat's start): a program found before is taken as still there
+/// (its search, a walk of the places it's installed, done again on a thread once it's SEEN_FRESH old); one not found
+/// (or never looked for) is looked for now, unless it was MISSING_FRESH ago, so one just installed is found at once.
+pub(crate) fn missing_seen(key: &str) -> Option<Value> {
+    let mut seen = SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match seen.get_or_insert_default().get_mut(key) {
+        Some((at, looking, None)) => {
+            if at.elapsed() >= SEEN_FRESH && !*looking {
+                *looking = true;
+                let key = key.to_owned();
+                let spawned =
+                    std::thread::Builder::new()
+                        .name("deps-seen".into())
+                        .spawn(move || {
+                            // (a look that panics is taken as done: looked for again SEEN_FRESH on)
+                            if std::panic::catch_unwind(|| look_seen(&key)).is_err()
+                                && let Some(entry) = SEEN
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .get_or_insert_default()
+                                    .get_mut(&key)
+                            {
+                                *entry = (Instant::now(), false, None);
+                            }
+                        });
+                if spawned.is_err() {
+                    *looking = false;
+                }
+            }
+            return None;
+        }
+        Some((at, _, Some(said))) if at.elapsed() < MISSING_FRESH => return Some(said.clone()),
+        _ => {}
+    }
+    drop(seen);
+    look_seen(key)
+}
+
+/// The programs a chat's start looks for, looked for now (off the server's lock: at its start).
+pub(crate) fn look_for_programs() {
+    for key in ["claude", "codex", "antigravity"] {
+        look_seen(key);
+    }
+}
+
 /// What a feature can't do without it, in a line (deps.say): what's missing and how it's installed.
 pub(crate) fn say(dep: &Value, feature: &str) -> String {
     let name = wording::say(feature, &[]);

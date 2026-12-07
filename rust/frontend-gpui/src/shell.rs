@@ -34,6 +34,7 @@ use gpui_component::{
 use crate::assets::Assets;
 use client_core::copy::say;
 
+pub(crate) mod docs_pane;
 mod scene;
 mod side_panel;
 mod skin;

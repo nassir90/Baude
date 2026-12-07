@@ -152,18 +152,6 @@ pub fn settling(shell: &Rc<Shell>) -> bool {
     signal.busy() || pending || card
 }
 
-/// The popovers open now (the header's, a link's): for the shots.
-pub fn open_popovers(shell: &Rc<Shell>) -> Vec<gtk::Popover> {
-    let mut out = Vec::new();
-    if let Some(pop) = shell.signal_btn.popover().filter(|p| p.is_visible()) {
-        out.push(pop);
-    }
-    if let Some(pop) = with(|w| w.popover.clone()).filter(|p| p.is_visible()) {
-        out.push(pop);
-    }
-    out
-}
-
 /// A name's link's popover opened, as a click on it would (the scenes' signal-pop): false till its link's drawn.
 fn scene_popover(shell: &Rc<Shell>, name: &str) -> bool {
     let Some(signal) = signal() else { return false };

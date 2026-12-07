@@ -5,6 +5,14 @@ mod app;
 #[cfg(feature = "gtk")]
 mod chat;
 #[cfg(feature = "gtk")]
+mod docs_pane;
+#[cfg(feature = "gtk")]
+mod host_ask;
+#[cfg(feature = "gtk")]
+mod page_editor;
+#[cfg(feature = "gtk")]
+mod review_bar;
+#[cfg(feature = "gtk")]
 mod side_panel;
 #[cfg(feature = "gtk")]
 mod sidebar;

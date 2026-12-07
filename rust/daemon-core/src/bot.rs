@@ -491,8 +491,12 @@ fn memory_of(server: &Server, meta: &Value) -> Result<(std::path::PathBuf, Strin
             .lock()
             .unwrap()
             .get_or_insert_default()
-            .insert(folder);
+            .insert(folder.clone());
     }
+    // (its docs kept in its folder's git history as it's read, as Python's bot_memory keeps them; git off the lock)
+    std::thread::spawn(move || {
+        let _ = crate::docs::version(&folder);
+    });
     let path = docs.join(crate::docs::MEMORY);
     let st = match fs::metadata(&path) {
         Ok(st) => st,

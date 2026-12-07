@@ -38,6 +38,11 @@ fn started(server: &Server) -> Option<String> {
         .clone()
 }
 
+/// What a restart starts from now on (release.rs: a release put in place).
+pub(crate) fn set_restart_exe(exe: PathBuf) {
+    *RESTART_EXE.lock().unwrap() = Some(exe);
+}
+
 /// The binary a restart starts: the one an update built, else this one.
 pub fn restart_exe() -> Option<PathBuf> {
     RESTART_EXE.lock().unwrap().clone()
@@ -110,6 +115,10 @@ pub(crate) fn check(
     root: &Path,
     follow: bool,
 ) -> (Option<String>, Option<&'static str>) {
+    if crate::install::follows_release() {
+        // (installed from a release: the newest release's, not a checkout's; install.rs)
+        return crate::release::check();
+    }
     if !follow {
         git(root, &["fetch", "--quiet"], 60); // (failing, offline or no credentials: what's here still counts)
     }
@@ -166,6 +175,13 @@ fn builds(root: &Path) -> bool {
     let release = std::env::current_exe()
         .ok()
         .is_some_and(|e| e.components().any(|c| c.as_os_str() == "release"));
+    // (the target dir the installed binary's in, install.json's (a checkout's install); else CARGO_TARGET_DIR's, else rust/target)
+    let installed = crate::install::installed()
+        .and_then(|i| i["exe"].as_str().map(PathBuf::from))
+        .and_then(|e| e.parent()?.parent().map(Path::to_path_buf));
+    let target = installed
+        .or_else(|| std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| rust.join("target"));
     let mut cmd = match std::env::var("BAUDE_BUILD").ok().filter(|b| !b.is_empty()) {
         Some(build) => {
             let mut cmd = Command::new("/bin/sh");
@@ -176,10 +192,15 @@ fn builds(root: &Path) -> bool {
             let mut cmd = Command::new("cargo");
             cmd.args(["build", "--quiet", "-p", "baude-daemon"])
                 .current_dir(&rust)
+                .env("CARGO_TARGET_DIR", &target)
                 .env("CARGO_BUILD_JOBS", "3")
                 .env("CARGO_INCREMENTAL", "0");
             if release {
                 cmd.arg("--release");
+            }
+            if cfg!(feature = "runtime") {
+                // (built as this one was: baude-daemon's integrations, which turn daemon-core's runtime on)
+                cmd.args(["--features", "integrations"]);
             }
             cmd
         }
@@ -188,8 +209,6 @@ fn builds(root: &Path) -> bool {
         log("update: not restarting onto a version that won't build");
         return false;
     }
-    let target =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| rust.join("target"), PathBuf::from);
     let built = target
         .join(if release { "release" } else { "debug" })
         .join("baude-daemon");
@@ -341,10 +360,15 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
                 Option<Instant>,
             ) = (None, None, None);
             loop {
+                let every = if crate::install::follows_release() {
+                    crate::release::CHECK_S
+                } else {
+                    CHECK_S
+                };
                 std::thread::sleep(Duration::from_secs(if ready.is_some() {
                     READY_S
                 } else {
-                    CHECK_S
+                    every
                 }));
                 let Some(host) = weak.upgrade() else { return };
                 let (started, root) = {
@@ -369,6 +393,7 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
                     continue;
                 }
                 if let Some(r) = ready.clone()
+                    && !crate::install::follows_release()
                     && looked.is_some_and(|l| l.elapsed().as_secs() >= CHECK_S)
                     && git(&root, &["rev-parse", "HEAD"], 5).as_deref() != Some(r.as_str())
                 {

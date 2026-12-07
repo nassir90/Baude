@@ -72,6 +72,9 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      # (what the daemon says it is, and compares releases with as it updates itself: install.rs, release.rs)
+      BAUDE_RELEASE: ${{ needs.plan.outputs.version }}
+      BAUDE_COMMIT: ${{ github.sha }}
       # A row's known gap: its build is tried, and a failure is reported in the release notes without failing the run.
       GAP: ${{ matrix.gap }}
     steps:
@@ -222,6 +225,8 @@ jobs:
       - name: Publish pre-release
         run: |
           ls dist/* >/dev/null || { echo "::error::No package built"; exit 1; }
+          # (each daemon tarball's SHA-256 beside it: what an installed daemon checks an update against)
+          (cd dist && for f in baude-daemon-*.tar.gz; do [ -e "$f" ] && sha256sum "$f" > "$f.sha256"; done; true)
           gh release create "rust-v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --latest=false --title "$(cat title.txt)" --notes-file notes.md
 

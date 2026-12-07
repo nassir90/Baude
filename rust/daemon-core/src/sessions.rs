@@ -197,8 +197,9 @@ pub(crate) fn can_run(server: &Server, model: &Value) -> bool {
             .is_some_and(|ms| ms.iter().any(|m| m["id"] == member.as_str()));
     }
     match program(model) {
-        "claude" => agent::claude().is_some(),
-        "codex" => agent::executable(Path::new("codex")).is_some(),
+        // (Claude's: always, as server.py's has it: one with no claude here starts, and its turn says what's missing)
+        "claude" => true,
+        "codex" => crate::codex::exe().is_some(),
         // (agy here isn't every Antigravity model: one it lists, (none listed: agy here gone))
         "antigravity" => {
             crate::antigravity::exe().is_some()
@@ -207,9 +208,17 @@ pub(crate) fn can_run(server: &Server, model: &Value) -> bool {
                     listed.is_empty() || listed.iter().any(|m| m["value"] == *model)
                 })
         }
-        // (one Ollama or an endpoint serves, with pi here; else one of this machine's providers' models)
-        _ => model.as_str().is_some_and(crate::agentproxy::can_run_here),
+        // (server.py's: one Ollama or an endpoint serves, with pi here; one of this machine's providers' models, or
+        // one the host lists, as found now)
+        _ => model.as_str().is_some_and(crate::agentproxy::can_run_here) || listed(server, model),
     }
+}
+
+fn listed(server: &Server, model: &Value) -> bool {
+    server
+        .models
+        .as_array()
+        .is_some_and(|models| models.iter().any(|m| m["value"] == *model))
 }
 
 /// Whether a model's program takes a message mid-turn (Python's PROGRAMS' steers).
@@ -1453,6 +1462,17 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
             );
         }
         server.dirty = true;
+    }
+    let program_name = program(&session.meta["model"]);
+    if matches!(program_name, "claude" | "codex" | "antigravity")
+        && let Some(dep) = crate::deps::missing_seen(program_name)
+    {
+        let feature = if program_name == "claude" {
+            "report.claude".to_owned()
+        } else {
+            format!("programs.{program_name}")
+        };
+        return Err(invalid(crate::deps::say(&dep, &feature)));
     }
     let resumed = session.transcript(&server.dir).is_some();
     // (a new agent, its model's perhaps: how it says what it writes learned again; nothing of the last one's going)

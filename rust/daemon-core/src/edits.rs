@@ -43,7 +43,11 @@ fn base_name(text: &Value) -> String {
 
 fn full_name(notebook: &Value) -> String {
     let name = base_name(&notebook["name"]);
-    if name.is_empty() { "Untitled".into() } else { name }
+    if name.is_empty() {
+        "Untitled".into()
+    } else {
+        name
+    }
 }
 
 fn short_page(name: &str) -> &str {
@@ -92,7 +96,11 @@ type Piece = (usize, usize, usize, usize, Option<usize>);
 /// A page's text as it reads with edits applied, and its pieces. t: an edit's time, by its index.
 fn staged(text: &[char], spans: &[Span], t: &dyn Fn(usize) -> f64) -> (Chars, Vec<Piece>) {
     let mut sorted: Vec<&Span> = spans.iter().collect();
-    sorted.sort_by(|x, y| (x.0, !x.1.is_empty()).cmp(&(y.0, !y.1.is_empty())).then(t(x.3).total_cmp(&t(y.3))));
+    sorted.sort_by(|x, y| {
+        (x.0, !x.1.is_empty())
+            .cmp(&(y.0, !y.1.is_empty()))
+            .then(t(x.3).total_cmp(&t(y.3)))
+    });
     let (mut out, mut pieces, mut at, mut pos) = (Chars::new(), Vec::new(), 0usize, 0usize);
     for (start, old, new, edit) in sorted {
         let start = *start;
@@ -110,7 +118,13 @@ fn staged(text: &[char], spans: &[Span], t: &dyn Fn(usize) -> f64) -> (Chars, Ve
         at = start + old.len();
     }
     out.extend_from_slice(slice(text, at, text.len()));
-    pieces.push((pos, pos + text.len().saturating_sub(at), at, text.len(), None));
+    pieces.push((
+        pos,
+        pos + text.len().saturating_sub(at),
+        at,
+        text.len(),
+        None,
+    ));
     (out, pieces)
 }
 
@@ -137,7 +151,11 @@ fn kept_at(pieces: &[Piece], at: usize, last: bool) -> Option<usize> {
             }
         }
     }
-    if last { places.into_iter().max() } else { places.into_iter().min() }
+    if last {
+        places.into_iter().max()
+    } else {
+        places.into_iter().min()
+    }
 }
 
 /// Every place want starts in text, not overlapping (re.finditer of it escaped).
@@ -156,7 +174,11 @@ fn find_all(text: &[char], want: &[char]) -> Vec<usize> {
 }
 
 /// Where a proposed change goes: (offset, the text it replaces), or why not.
-fn place_change(text: &[char], old: &[char], near: Option<usize>) -> Result<(usize, Chars), String> {
+fn place_change(
+    text: &[char],
+    old: &[char],
+    near: Option<usize>,
+) -> Result<(usize, Chars), String> {
     if old.is_empty() {
         return Ok((text.len(), Chars::new()));
     }
@@ -172,7 +194,10 @@ fn place_change(text: &[char], old: &[char], near: Option<usize>) -> Result<(usi
         let at = find_all(text, &want);
         if at.len() == 1 || !at.is_empty() && near.is_some() {
             let pick = match near {
-                Some(near) => *at.iter().min_by_key(|i| (**i as i64 - near as i64).abs()).unwrap(),
+                Some(near) => *at
+                    .iter()
+                    .min_by_key(|i| (**i as i64 - near as i64).abs())
+                    .unwrap(),
                 None => at[0],
             };
             return Ok((pick, want));
@@ -184,7 +209,10 @@ fn place_change(text: &[char], old: &[char], near: Option<usize>) -> Result<(usi
             ));
         }
     }
-    Err("old_text isn't in the page as it is now: copy it exactly from the page as it is now.".into())
+    Err(
+        "old_text isn't in the page as it is now: copy it exactly from the page as it is now."
+            .into(),
+    )
 }
 
 enum Plan {
@@ -212,13 +240,21 @@ fn who(by: &Value) -> Option<String> {
         Value::String(t) => t.clone(),
         other => baude_wire::py::py_str(other),
     };
-    let by: String = baude_wire::py::split(&by).join(" ").chars().take(80).collect();
+    let by: String = baude_wire::py::split(&by)
+        .join(" ")
+        .chars()
+        .take(80)
+        .collect();
     (!by.is_empty()).then_some(by)
 }
 
 impl<'a> Edits<'a> {
     pub fn new(edits: &'a mut Vec<Value>, books: &'a [Value]) -> Self {
-        Self { edits, books, changed: false }
+        Self {
+            edits,
+            books,
+            changed: false,
+        }
     }
 
     fn book(&self, msg: &Value) -> Result<&'a Value, String> {
@@ -226,22 +262,41 @@ impl<'a> Edits<'a> {
         self.books
             .iter()
             .find(|t| t["id"] == json!(name))
-            .or_else(|| self.books.iter().find(|t| full_name(t).to_lowercase() == name.to_lowercase()))
-            .ok_or_else(|| format!("There's no notebook {}: list_notebooks lists them.", baude_wire::py::repr(&json!(name))))
+            .or_else(|| {
+                self.books
+                    .iter()
+                    .find(|t| full_name(t).to_lowercase() == name.to_lowercase())
+            })
+            .ok_or_else(|| {
+                format!(
+                    "There's no notebook {}: list_notebooks lists them.",
+                    baude_wire::py::repr(&json!(name))
+                )
+            })
     }
 
     fn page(&self, nb: &Value, name: &Value) -> Result<String, String> {
         let empty = Map::new();
         let pages = nb["pages"].as_object().unwrap_or(&empty);
         page_named(pages, name).ok_or_else(|| {
-            let listed: Vec<&str> = sorted_pages(pages.keys().map(String::as_str)).into_iter().take(40).collect();
-            format!("There's no page {} in {}. Its pages: {}.", baude_wire::py::repr(name), full_name(nb), listed.join(", "))
+            let listed: Vec<&str> = sorted_pages(pages.keys().map(String::as_str))
+                .into_iter()
+                .take(40)
+                .collect();
+            format!(
+                "There's no page {} in {}. Its pages: {}.",
+                baude_wire::py::repr(name),
+                full_name(nb),
+                listed.join(", ")
+            )
         })
     }
 
     fn waiting(&self, nb: &Value) -> Vec<usize> {
         (0..self.edits.len())
-            .filter(|&i| self.edits[i]["notebook"] == nb["id"] && self.edits[i]["status"] == "pending")
+            .filter(|&i| {
+                self.edits[i]["notebook"] == nb["id"] && self.edits[i]["status"] == "pending"
+            })
             .collect()
     }
 
@@ -265,7 +320,9 @@ impl<'a> Edits<'a> {
             } else if slice(&text, start, start + old.len()) == old.as_slice() {
                 Some(start)
             } else {
-                place_change(&text, &old, p["start"].as_u64().map(|n| n as usize)).ok().map(|(at, _)| at)
+                place_change(&text, &old, p["start"].as_u64().map(|n| n as usize))
+                    .ok()
+                    .map(|(at, _)| at)
             };
             if let Some(at) = at {
                 out.push((at, old, chars(s(&p["new"])), i));
@@ -282,7 +339,13 @@ impl<'a> Edits<'a> {
         self.waiting(nb)
             .into_iter()
             .find(|&i| self.edits[i]["id"] == json!(want))
-            .ok_or_else(|| format!("No edit with the id {} is waiting in {}.", baude_wire::py::repr(&msg["id"]), full_name(nb)))
+            .ok_or_else(|| {
+                format!(
+                    "No edit with the id {} is waiting in {}.",
+                    baude_wire::py::repr(&msg["id"]),
+                    full_name(nb)
+                )
+            })
     }
 
     fn done(&mut self, i: usize, took_in: Vec<Value>) -> Value {
@@ -295,7 +358,9 @@ impl<'a> Edits<'a> {
         if !took_in.is_empty() {
             out["took_in"] = json!(took_in);
         }
-        let decided: Vec<usize> = (0..self.edits.len()).filter(|&i| self.edits[i]["status"] != "pending").collect();
+        let decided: Vec<usize> = (0..self.edits.len())
+            .filter(|&i| self.edits[i]["status"] != "pending")
+            .collect();
         let drop = decided.len().saturating_sub(DECIDED_KEPT);
         for &i in decided[..drop].iter().rev() {
             self.edits.remove(i);
@@ -303,7 +368,14 @@ impl<'a> Edits<'a> {
         out
     }
 
-    fn plan_propose(&self, text: &[char], spans: &[Span], old: &[char], new: &[char], near: Option<usize>) -> Result<Plan, String> {
+    fn plan_propose(
+        &self,
+        text: &[char],
+        spans: &[Span],
+        old: &[char],
+        new: &[char],
+        near: Option<usize>,
+    ) -> Result<Plan, String> {
         if old == new {
             return Err("new_text is old_text: that changes nothing.".into());
         }
@@ -321,12 +393,18 @@ impl<'a> Edits<'a> {
             Ok(p) => p,
             Err(found) => {
                 let stripped = chars(baude_wire::py::strip(&string(old)));
-                if [old.to_vec(), stripped].iter().any(|w| !w.is_empty() && !find_all(&view, w).is_empty()) {
+                if [old.to_vec(), stripped]
+                    .iter()
+                    .any(|w| !w.is_empty() && !find_all(&view, w).is_empty())
+                {
                     return Err(found);
                 }
                 let (k, kept_found) = place_change(text, old, near).map_err(|_| found)?;
                 let end = k + kept_found.len();
-                let hit: Vec<&Span> = spans.iter().filter(|x| x.0 < end && x.0 + x.1.len() > k).collect();
+                let hit: Vec<&Span> = spans
+                    .iter()
+                    .filter(|x| x.0 < end && x.0 + x.1.len() > k)
+                    .collect();
                 if hit.is_empty() {
                     return Ok(Plan::Add(k, kept_found, new.to_vec()));
                 }
@@ -335,27 +413,49 @@ impl<'a> Edits<'a> {
                 let mut merged = slice(text, k0, k).to_vec();
                 merged.extend_from_slice(new);
                 merged.extend_from_slice(slice(text, end, k1));
-                return Ok(Plan::Merge(hit.iter().map(|x| x.3).collect(), Some(k0), slice(text, k0, k1).to_vec(), merged));
+                return Ok(Plan::Merge(
+                    hit.iter().map(|x| x.3).collect(),
+                    Some(k0),
+                    slice(text, k0, k1).to_vec(),
+                    merged,
+                ));
             }
         };
         let end = at + found.len();
         let hit: Vec<&Piece> = pieces
             .iter()
-            .filter(|p| p.4.is_some() && (p.0 < end && p.1 > at || p.0 == p.1 && at < p.0 && p.0 < end))
+            .filter(|p| {
+                p.4.is_some() && (p.0 < end && p.1 > at || p.0 == p.1 && at < p.0 && p.0 < end)
+            })
             .collect();
-        let cut = |a: Option<usize>, b: Option<usize>| slice(text, a.unwrap_or(0), b.unwrap_or(text.len())).to_vec();
+        let cut = |a: Option<usize>, b: Option<usize>| {
+            slice(text, a.unwrap_or(0), b.unwrap_or(text.len())).to_vec()
+        };
         if hit.is_empty() {
             let (k0, k1) = (kept_at(&pieces, at, true), kept_at(&pieces, end, false));
             return Ok(Plan::Add(k0.unwrap_or(0), cut(k0, k1), new.to_vec()));
         }
         let s0 = at.min(hit[0].0);
         let s1 = end.max(hit[hit.len() - 1].1);
-        let k0 = if s0 == hit[0].0 { Some(hit[0].2) } else { kept_at(&pieces, at, true) };
-        let k1 = if s1 == hit[hit.len() - 1].1 { Some(hit[hit.len() - 1].3) } else { kept_at(&pieces, end, false) };
+        let k0 = if s0 == hit[0].0 {
+            Some(hit[0].2)
+        } else {
+            kept_at(&pieces, at, true)
+        };
+        let k1 = if s1 == hit[hit.len() - 1].1 {
+            Some(hit[hit.len() - 1].3)
+        } else {
+            kept_at(&pieces, end, false)
+        };
         let mut merged = slice(&view, s0, at).to_vec();
         merged.extend_from_slice(new);
         merged.extend_from_slice(slice(&view, end, s1));
-        Ok(Plan::Merge(hit.iter().map(|p| p.4.unwrap()).collect(), k0, cut(k0, k1), merged))
+        Ok(Plan::Merge(
+            hit.iter().map(|p| p.4.unwrap()).collect(),
+            k0,
+            cut(k0, k1),
+            merged,
+        ))
     }
 
     pub fn propose(&mut self, msg: &Value) -> Result<Value, String> {
@@ -407,9 +507,16 @@ impl<'a> Edits<'a> {
         let mut new = chars(&text_of(msg, "new_text").unwrap_or_default());
         let old_text = text_of(msg, "old_text");
         let p_old = chars(s(&p["old"]));
-        if p_old.is_empty() && !old_text.as_deref().is_some_and(|o| !o.is_empty()) && new.first() != Some(&'\n') {
+        if p_old.is_empty()
+            && !old_text.as_deref().is_some_and(|o| !o.is_empty())
+            && new.first() != Some(&'\n')
+        {
             let pt = self.t(i);
-            let before: Vec<Span> = sp.iter().filter(|x| x.3 != i && (!x.1.is_empty() || self.t(x.3) < pt)).cloned().collect();
+            let before: Vec<Span> = sp
+                .iter()
+                .filter(|x| x.3 != i && (!x.1.is_empty() || self.t(x.3) < pt))
+                .cloned()
+                .collect();
             let t = |j| self.t(j);
             let view = staged(&text, &before, &t).0;
             if !view.is_empty() && view.last() != Some(&'\n') {
@@ -418,10 +525,19 @@ impl<'a> Edits<'a> {
         }
         let mut fields = None;
         if let Some(old_text) = old_text.filter(|o| chars(o) != p_old) {
-            let near = sp.iter().find(|x| x.3 == i).map(|x| x.0).or_else(|| p["start"].as_u64().map(|n| n as usize));
+            let near = sp
+                .iter()
+                .find(|x| x.3 == i)
+                .map(|x| x.0)
+                .or_else(|| p["start"].as_u64().map(|n| n as usize));
             let (at, old) = place_change(&text, &chars(&old_text), near)?;
-            if sp.iter().any(|x| x.3 != i && x.0 < at + old.len() && x.0 + x.1.len() > at) {
-                return Err("That's in the passage another pending edit replaces: revise that one.".into());
+            if sp
+                .iter()
+                .any(|x| x.3 != i && x.0 < at + old.len() && x.0 + x.1.len() > at)
+            {
+                return Err(
+                    "That's in the passage another pending edit replaces: revise that one.".into(),
+                );
             }
             fields = Some((old, at));
         }
@@ -447,7 +563,11 @@ impl<'a> Edits<'a> {
     pub fn decide(&mut self, msg: &Value) -> Result<Value, String> {
         let nb = self.book(msg)?;
         let i = self.waiting_named(nb, msg)?;
-        self.edits[i]["status"] = json!(if crate::state::truthy(&msg["accept"]) { "accepted" } else { "rejected" });
+        self.edits[i]["status"] = json!(if crate::state::truthy(&msg["accept"]) {
+            "accepted"
+        } else {
+            "rejected"
+        });
         Ok(self.done(i, vec![]))
     }
 
@@ -483,13 +603,20 @@ impl<'a> Edits<'a> {
         let books: Vec<&Value> = if crate::state::truthy(&msg["notebook"]) {
             vec![self.book(msg)?]
         } else {
-            self.books.iter().filter(|b| crate::state::truthy(&b["id"])).collect()
+            self.books
+                .iter()
+                .filter(|b| crate::state::truthy(&b["id"]))
+                .collect()
         };
         let all = crate::state::truthy(&msg["all"]);
         let (mut out, mut decided) = (Vec::new(), Vec::new());
         for nb in books {
             let waiting = self.waiting(nb);
-            let page = if crate::state::truthy(&msg["page"]) { Some(self.page(nb, &msg["page"])?) } else { None };
+            let page = if crate::state::truthy(&msg["page"]) {
+                Some(self.page(nb, &msg["page"])?)
+            } else {
+                None
+            };
             let pages: Vec<String> = sorted_pages(
                 waiting
                     .iter()
@@ -543,7 +670,10 @@ pub(crate) fn imported(saved: &Value) -> Vec<Value> {
         .filter(|t| t.is_object() && crate::state::truthy(&t["id"]))
         .collect();
     let ids: Vec<&Value> = books.iter().map(|t| &t["id"]).collect();
-    let mut sources: Vec<(Value, &Value)> = books.iter().map(|t| (t["id"].clone(), &t["messages"])).collect();
+    let mut sources: Vec<(Value, &Value)> = books
+        .iter()
+        .map(|t| (t["id"].clone(), &t["messages"]))
+        .collect();
     sources.push((Value::Null, &saved["meta"]["messages"]));
     let (mut out, mut seen) = (Vec::new(), Vec::new());
     for (nb_id, messages) in sources {

@@ -21,6 +21,7 @@ mod docs;
 mod drafts;
 mod edits;
 mod emission;
+mod fileuri;
 mod fixes;
 mod forms;
 mod gitread;

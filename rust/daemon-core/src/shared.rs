@@ -59,7 +59,8 @@ pub(crate) fn folder(dir: &Path) -> PathBuf {
 }
 
 fn has_pages(entries: &[String], home: &str) -> bool {
-    entries.iter().any(|e| e != "Home.md" && e.ends_with(".md")) || !baude_wire::py::strip(home).is_empty()
+    entries.iter().any(|e| e != "Home.md" && e.ends_with(".md"))
+        || !baude_wire::py::strip(home).is_empty()
 }
 
 /// Is an error answer to bot_docs on SESSION a host's that has no Shared notebook at all?
@@ -88,7 +89,9 @@ fn header(text: &str) -> (BTreeMap<String, String>, &str) {
         if let Some((key, value)) = line.split_once(':') {
             let key = baude_wire::py::strip(key);
             if !key.is_empty() {
-                let value = baude_wire::py::strip(value).trim_matches('"').trim_matches('\'');
+                let value = baude_wire::py::strip(value)
+                    .trim_matches('"')
+                    .trim_matches('\'');
                 fields.insert(key.to_lowercase(), value.to_owned());
             }
         }
@@ -121,12 +124,17 @@ fn skills(pages: &BTreeMap<String, String>) -> BTreeMap<String, BTreeMap<String,
     for (path, text) in pages {
         let (fields, body) = header(text);
         let name = skill_name(path);
-        let Some(description) = fields.get("description").filter(|d| !d.is_empty()) else { continue };
+        let Some(description) = fields.get("description").filter(|d| !d.is_empty()) else {
+            continue;
+        };
         if name.is_empty() || out.contains_key(&name) {
             continue;
         }
         let mut files = BTreeMap::new();
-        files.insert("SKILL.md".to_owned(), format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}"));
+        files.insert(
+            "SKILL.md".to_owned(),
+            format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}"),
+        );
         let under = format!("{}/", &path[..path.len() - 3]);
         for (sub, subtext) in pages {
             if let Some(rel) = sub.strip_prefix(&under).filter(|r| *r != "SKILL.md") {
@@ -146,7 +154,12 @@ fn unchanged(at: &Path, files: &BTreeMap<String, String>) -> bool {
             if path.is_dir() && !entry.file_type()?.is_symlink() {
                 walk(&path, base, out)?;
             } else {
-                out.push(path.strip_prefix(base).unwrap().to_string_lossy().into_owned());
+                out.push(
+                    path.strip_prefix(base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
             }
         }
         Ok(())
@@ -158,7 +171,9 @@ fn unchanged(at: &Path, files: &BTreeMap<String, String>) -> bool {
     there.retain(|p| p != MARK);
     there.sort();
     there == files.keys().cloned().collect::<Vec<_>>()
-        && files.iter().all(|(rel, text)| fs::read_to_string(at.join(rel)).is_ok_and(|t| &t == text))
+        && files
+            .iter()
+            .all(|(rel, text)| fs::read_to_string(at.join(rel)).is_ok_and(|t| &t == text))
 }
 
 /// The skills folders written to: Claude Code's and Codex's.
@@ -169,7 +184,11 @@ fn targets() -> Vec<PathBuf> {
 }
 
 /// wanted's skills written into each folder, those written before (the manifest's) that aren't wanted taken away.
-fn export(wanted: &BTreeMap<String, BTreeMap<String, String>>, folders: &[PathBuf], manifest: &Path) {
+fn export(
+    wanted: &BTreeMap<String, BTreeMap<String, String>>,
+    folders: &[PathBuf],
+    manifest: &Path,
+) {
     let before = read_json(manifest).unwrap_or(Value::Null);
     let mut after = Map::new();
     for folder in folders {
@@ -191,7 +210,10 @@ fn export(wanted: &BTreeMap<String, BTreeMap<String, String>>, folders: &[PathBu
             let at = folder.join(name);
             let ours = had.contains(name) || at.join(MARK).is_file();
             if at.symlink_metadata().is_ok() && !ours {
-                eprintln!("shared: {} is there already and isn't Shared's: left as it is", at.display());
+                eprintln!(
+                    "shared: {} is there already and isn't Shared's: left as it is",
+                    at.display()
+                );
                 continue;
             }
             if unchanged(&at, files) {
@@ -203,7 +225,10 @@ fn export(wanted: &BTreeMap<String, BTreeMap<String, String>>, folders: &[PathBu
                     fs::remove_dir_all(&at)?;
                 }
                 fs::create_dir_all(&at)?;
-                fs::write(at.join(MARK), "Written by Baude from the Shared notebook: edit the page there, not this.\n")?;
+                fs::write(
+                    at.join(MARK),
+                    "Written by Baude from the Shared notebook: edit the page there, not this.\n",
+                )?;
                 for (rel, text) in files {
                     let path = at.join(rel);
                     if rel.split('/').any(|p| p == ".." || p.is_empty()) || !path.starts_with(&at) {
@@ -228,18 +253,33 @@ fn export(wanted: &BTreeMap<String, BTreeMap<String, String>>, folders: &[PathBu
         }
         after.insert(key, json!(written));
     }
-    let _ = crate::atomic::write_json(manifest, &Value::Object(after), None, crate::atomic::Options::default());
+    let _ = crate::atomic::write_json(
+        manifest,
+        &Value::Object(after),
+        None,
+        crate::atomic::Options::default(),
+    );
 }
 
 impl Shared {
-    fn keep(&mut self, dir: &Path, pages: BTreeMap<String, String>, found: Option<String>) {
+    /// The pages kept, and where; what to write out of them as skills (written_out, after the host's lock's let go
+    /// of: files written).
+    fn keep(
+        &mut self,
+        dir: &Path,
+        pages: BTreeMap<String, String>,
+        found: Option<String>,
+    ) -> Exported {
         self.misses = 0;
         if found.is_some() {
             self.none_anywhere = false;
         }
         self.pages = pages;
         self.where_ = found;
-        export(&skills(&self.pages), &targets(), &dir.join("shared-skills.json"));
+        Exported {
+            skills: skills(&self.pages),
+            manifest: dir.join("shared-skills.json"),
+        }
     }
 
     /// When to read again sooner than REFRESH: AGAIN_S, then twice as long each time in a row it reaches too
@@ -257,6 +297,20 @@ impl Shared {
     }
 }
 
+/// Skills to write out of the pages kept (keep's): written off the host's lock.
+struct Exported {
+    skills: BTreeMap<String, BTreeMap<String, String>>,
+    manifest: PathBuf,
+}
+
+/// The skills written out, on a blocking thread (the host's lock not held: files written).
+async fn written_out(exported: Exported) {
+    let _ = tokio::task::spawn_blocking(move || {
+        export(&exported.skills, &targets(), &exported.manifest)
+    })
+    .await;
+}
+
 /// Is this host's own the Shared notebook to show and write in: it keeps it, or it's sure none has pages.
 pub(crate) fn here(server: &Server) -> bool {
     let s = &server.shared;
@@ -270,8 +324,16 @@ pub(crate) fn told(server: &Server) -> Option<String> {
     if paths.is_empty() {
         return None;
     }
-    let named: Vec<&str> = paths.iter().take(TOLD_MAX).map(|p| &p[..p.len().saturating_sub(3)]).collect();
-    let more = if paths.len() > TOLD_MAX { format!(" (and {} more)", paths.len() - TOLD_MAX) } else { String::new() };
+    let named: Vec<&str> = paths
+        .iter()
+        .take(TOLD_MAX)
+        .map(|p| &p[..p.len().saturating_sub(3)])
+        .collect();
+    let more = if paths.len() > TOLD_MAX {
+        format!(" (and {} more)", paths.len() - TOLD_MAX)
+    } else {
+        String::new()
+    };
     Some(format!(
         "There are Shared docs, for every agent on every host. Their pages: {}{more}. Read the ones your work touches \
          with mcp__chat__shared_docs (action read, path e.g. \"{}\"); list them with action list. Pages with a \
@@ -282,12 +344,8 @@ pub(crate) fn told(server: &Server) -> Option<String> {
     ))
 }
 
-/// The Shared notebook as one of Record's notebooks, if it's this host's to show: {id: bot:shared, name, pages}.
-pub(crate) fn notebook(server: &Server) -> Option<Value> {
-    if !here(server) {
-        return None;
-    }
-    let dir = &server.dir;
+/// The Shared notebook as one of Record's notebooks, read from the docs folder off the lock: {id: bot:shared, name, pages}.
+pub(crate) fn notebook_read(dir: &Path) -> Value {
     let mut local = BTreeMap::new();
     local.insert("Home.md".to_owned(), local_read(dir, "Home.md"));
     for path in local_list(dir) {
@@ -299,17 +357,26 @@ pub(crate) fn notebook(server: &Server) -> Option<Value> {
         .filter(|(p, _)| p.ends_with(".md"))
         .map(|(p, t)| (p[..p.len() - 3].replace('/', ":"), json!(t)))
         .collect();
-    Some(json!({"id": format!("bot:{SESSION}"), "name": NOTEBOOK, "pages": pages}))
+    json!({"id": format!("bot:{SESSION}"), "name": NOTEBOOK, "pages": pages})
 }
 
 /// (the host that keeps it, whether that's sure).
 async fn find(host: &Host) -> (Option<String>, bool) {
+    let (dir, me) = {
+        let server = host.lock().unwrap();
+        (server.dir.clone(), server.id().to_owned())
+    };
+    // (this host's own pages looked at off the host's lock)
+    if tokio::task::spawn_blocking(move || {
+        has_pages(&local_list(&dir), &local_read(&dir, "Home.md"))
+    })
+    .await
+    .unwrap_or(false)
+    {
+        return (Some(me), true);
+    }
     let (me, members, sure) = {
         let server = host.lock().unwrap();
-        let dir = &server.dir;
-        if has_pages(&local_list(dir), &local_read(dir, "Home.md")) {
-            return (Some(server.id().to_owned()), true);
-        }
         let members = server.mesh.nearest(server.id());
         let sure = !members.is_empty() || !server.mesh.has_outs();
         (server.id().to_owned(), members, sure)
@@ -340,7 +407,11 @@ async fn find(host: &Host) -> (Option<String>, bool) {
             .filter(|e| e["directory"] != true)
             .filter_map(|e| e["path"].as_str().map(str::to_owned))
             .collect();
-        let home = got[1].as_ref().ok().and_then(|h| h["text"].as_str()).unwrap_or_default();
+        let home = got[1]
+            .as_ref()
+            .ok()
+            .and_then(|h| h["text"].as_str())
+            .unwrap_or_default();
         if has_pages(&entries, home) {
             return (Some(member), true);
         }
@@ -350,15 +421,20 @@ async fn find(host: &Host) -> (Option<String>, bool) {
 
 /// The pages listed on the host that keeps it: their paths, or None if it couldn't be asked.
 async fn listed(host: &Host, at: &str) -> Option<Vec<String>> {
-    let local = {
+    let here = {
         let server = host.lock().unwrap();
-        (server.id() == at).then(|| local_list(&server.dir))
+        (server.id() == at).then(|| server.dir.clone())
     };
-    if let Some(local) = local {
-        return Some(local);
+    if let Some(dir) = here {
+        // (its pages listed off the host's lock)
+        return tokio::task::spawn_blocking(move || local_list(&dir))
+            .await
+            .ok();
     }
     let asked = [json!({"op": "bot_docs", "session": SESSION, "action": "list"})];
-    let got = Mesh::ask_all(host, at, &asked, Duration::from_secs(10)).await.ok()?;
+    let got = Mesh::ask_all(host, at, &asked, Duration::from_secs(10))
+        .await
+        .ok()?;
     let listed = got.into_iter().next()?.ok()?;
     Some(
         listed["entries"]
@@ -391,14 +467,17 @@ async fn refresh(host: &Host) -> Option<Duration> {
     if found.is_none() {
         let (at, sure) = find(host).await;
         let Some(at) = at else {
-            let mut server = host.lock().unwrap();
-            if sure {
+            let exported = {
+                let mut server = host.lock().unwrap();
+                if !sure {
+                    return server.shared.soon();
+                }
                 server.shared.none_anywhere = true;
                 let dir = server.dir.clone();
-                server.shared.keep(&dir, BTreeMap::new(), None);
-                return None;
-            }
-            return server.shared.soon();
+                server.shared.keep(&dir, BTreeMap::new(), None)
+            };
+            written_out(exported).await;
+            return None;
         };
         entries = listed(host, &at).await;
         if entries.is_none() {
@@ -407,15 +486,32 @@ async fn refresh(host: &Host) -> Option<Duration> {
         found = Some(at);
     }
     let at = found.unwrap();
-    let paths: Vec<String> = entries.unwrap().into_iter().filter(|p| p.ends_with(".md")).take(PAGES_MAX).collect();
+    let paths: Vec<String> = entries
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.ends_with(".md"))
+        .take(PAGES_MAX)
+        .collect();
     let before = {
         let server = host.lock().unwrap();
-        if server.shared.where_.as_deref() == Some(&at) { server.shared.pages.clone() } else { BTreeMap::new() }
+        if server.shared.where_.as_deref() == Some(&at) {
+            server.shared.pages.clone()
+        } else {
+            BTreeMap::new()
+        }
     };
     let read: Vec<(String, Result<String, String>)> = if at == me {
-        let server = host.lock().unwrap();
-        let docs = folder(&server.dir);
-        paths.iter().map(|p| (p.clone(), docs::local_read(&docs, p))).collect()
+        // (its own pages read off the host's lock)
+        let docs = folder(&host.lock().unwrap().dir);
+        let asked = paths.clone();
+        tokio::task::spawn_blocking(move || {
+            asked
+                .iter()
+                .map(|p| (p.clone(), docs::local_read(&docs, p)))
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
     } else {
         let asked: Vec<Value> = paths
             .iter()
@@ -425,7 +521,10 @@ async fn refresh(host: &Host) -> Option<Duration> {
             Ok(got) => paths
                 .iter()
                 .cloned()
-                .zip(got.into_iter().map(|g| g.map(|v| v["text"].as_str().unwrap_or_default().to_owned())))
+                .zip(
+                    got.into_iter()
+                        .map(|g| g.map(|v| v["text"].as_str().unwrap_or_default().to_owned())),
+                )
                 .collect(),
             Err(_) => return host.lock().unwrap().shared.soon(),
         }
@@ -441,9 +540,12 @@ async fn refresh(host: &Host) -> Option<Duration> {
         };
         pages.insert(path, text);
     }
-    let mut server = host.lock().unwrap();
-    let dir = server.dir.clone();
-    server.shared.keep(&dir, pages, Some(at));
+    let exported = {
+        let mut server = host.lock().unwrap();
+        let dir = server.dir.clone();
+        server.shared.keep(&dir, pages, Some(at))
+    };
+    written_out(exported).await;
     None
 }
 
@@ -471,7 +573,7 @@ pub(crate) fn start(host: &Host) {
 }
 
 /// bot_docs and memory on this host's Shared notebook (session SESSION), answered as a Bot's docs are.
-pub(crate) fn op(server: &mut Server, conn: u64, msg: &Value) -> Value {
+pub(crate) fn op(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
     let write = if msg["op"] == "memory" {
         !msg["text"].is_null() || !msg["seen"].is_null()
     } else {
@@ -479,25 +581,40 @@ pub(crate) fn op(server: &mut Server, conn: u64, msg: &Value) -> Value {
     };
     let cap = if write { "manage_write" } else { "manage_read" };
     if !server.allowed(conn, cap, None) {
-        return deny(msg, cap);
+        return Some(deny(msg, cap));
     }
-    let meta = owner();
+    let (meta, dir, request) = (owner(), server.dir.clone(), msg.clone());
     if msg["op"] == "bot_docs" {
-        return match docs::bot_docs(&server.dir, &meta, msg) {
-            Ok(fields) => {
-                if matches!(msg["action"].as_str(), Some("write" | "review")) {
+        let changed = matches!(msg["action"].as_str(), Some("write" | "review"));
+        return crate::sessions::docs_off_lock(
+            server,
+            conn,
+            move || match docs::bot_docs(&dir, &meta, &request) {
+                Ok(fields) => reply(
+                    &request,
+                    "bot_docs",
+                    crate::sessions::keyed_session(SESSION, fields),
+                ),
+                Err(issue) => error(&request, issue),
+            },
+            move |server, answer| {
+                if changed && answer["op"] == "bot_docs" {
                     server.shared.poke();
                     server.info_dirty = true;
                 }
-                reply(msg, "bot_docs", crate::sessions::keyed_session(SESSION, fields))
+            },
+        );
+    }
+    let written = !msg["text"].is_null();
+    crate::sessions::docs_off_lock(
+        server,
+        conn,
+        move || crate::sessions::memory_reply(&dir, &request, &meta, false),
+        move |server, _| {
+            if written {
+                server.shared.poke();
+                server.info_dirty = true;
             }
-            Err(issue) => error(msg, issue),
-        };
-    }
-    let answer = crate::sessions::memory_reply(server, msg, &meta);
-    if !msg["text"].is_null() {
-        server.shared.poke();
-        server.info_dirty = true;
-    }
-    answer
+        },
+    )
 }

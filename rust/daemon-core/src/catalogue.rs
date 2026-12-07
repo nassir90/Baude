@@ -28,21 +28,44 @@ const BLOB_LIMIT: usize = 4 * 1024 * 1024;
 const NON_GIT_GREP_BYTES: usize = 512_000;
 const CATALOGUE_KINDS: &[&str] = &["k8s", "symbol", "branch", "file"];
 const SKIP_DIRS: &[&str] = &[
-    "node_modules", "__pycache__", "target", "build", "dist", "venv", "vendor", "Pods",
+    "node_modules",
+    "__pycache__",
+    "target",
+    "build",
+    "dist",
+    "venv",
+    "vendor",
+    "Pods",
 ];
-const HOME_SKIP_DIRS: &[&str] = &["Library", "Applications", "Movies", "Music", "Pictures", "Public", "Trash"];
+const HOME_SKIP_DIRS: &[&str] = &[
+    "Library",
+    "Applications",
+    "Movies",
+    "Music",
+    "Pictures",
+    "Public",
+    "Trash",
+];
 const BINARY_EXTS: &[&str] = &[
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".icns", ".pdf", ".zip", ".gz", ".tar", ".bz2", ".xz", ".7z",
-    ".dmg", ".pkg", ".sqlite", ".db", ".mp4", ".mov", ".webm", ".mp3", ".wav", ".flac", ".o", ".a", ".so", ".dylib",
-    ".dll", ".exe", ".pyc", ".pyo", ".class", ".jar", ".apk", ".woff", ".woff2", ".ttf", ".otf", ".rlib", ".rmeta",
-    ".wasm", ".bin",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".icns", ".pdf", ".zip", ".gz", ".tar",
+    ".bz2", ".xz", ".7z", ".dmg", ".pkg", ".sqlite", ".db", ".mp4", ".mov", ".webm", ".mp3",
+    ".wav", ".flac", ".o", ".a", ".so", ".dylib", ".dll", ".exe", ".pyc", ".pyo", ".class", ".jar",
+    ".apk", ".woff", ".woff2", ".ttf", ".otf", ".rlib", ".rmeta", ".wasm", ".bin",
 ];
-const SCOPE_MARKERS: &[&str] = &["pyproject.toml", "setup.py", "setup.cfg", "package.json", "tsconfig.json"];
+const SCOPE_MARKERS: &[&str] = &[
+    "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+    "package.json",
+    "tsconfig.json",
+];
 
 fn re(pattern: &'static str) -> &'static Regex {
     static CACHE: OnceLock<Mutex<HashMap<&'static str, &'static Regex>>> = OnceLock::new();
     let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
-    cache.entry(pattern).or_insert_with(|| Box::leak(Box::new(Regex::new(pattern).unwrap())))
+    cache
+        .entry(pattern)
+        .or_insert_with(|| Box::leak(Box::new(Regex::new(pattern).unwrap())))
 }
 
 fn join(root: &str, rel: &str) -> String {
@@ -52,7 +75,11 @@ fn join(root: &str, rel: &str) -> String {
     if root.is_empty() {
         return rel.to_owned();
     }
-    if root.ends_with('/') { format!("{root}{rel}") } else { format!("{root}/{rel}") }
+    if root.ends_with('/') {
+        format!("{root}{rel}")
+    } else {
+        format!("{root}/{rel}")
+    }
 }
 
 fn dirname(p: &str) -> &str {
@@ -88,7 +115,11 @@ fn normpath(p: &str) -> String {
 /// Python's fnmatch.fnmatch (case-sensitive here, as on macOS and Linux Python's normcase leaves it).
 fn fnmatch(name: &str, pattern: &str) -> bool {
     // (* and ? match / too, and a leading dot, as fnmatch's do; a pattern glob can't read is taken as itself)
-    let options = glob::MatchOptions { case_sensitive: true, require_literal_separator: false, require_literal_leading_dot: false };
+    let options = glob::MatchOptions {
+        case_sensitive: true,
+        require_literal_separator: false,
+        require_literal_leading_dot: false,
+    };
     glob::Pattern::new(pattern).map_or(name == pattern, |p| p.matches_with(name, options))
 }
 
@@ -108,9 +139,15 @@ fn signal_place(folder: &str) -> Place {
         return p.clone();
     }
     let f = Path::new(folder);
-    let top = git(Some(f), &["rev-parse", "--show-toplevel"], 20).map(|t| t.trim().to_owned()).unwrap_or_default();
+    let top = git(Some(f), &["rev-parse", "--show-toplevel"], 20)
+        .map(|t| t.trim().to_owned())
+        .unwrap_or_default();
     let place = if top.is_empty() {
-        Place { store: f.join(".baude"), checkout: String::new(), scope: String::new() }
+        Place {
+            store: f.join(".baude"),
+            checkout: String::new(),
+            scope: String::new(),
+        }
     } else {
         let top = crate::state::real(Path::new(&top)).display().to_string();
         let common = git(Some(f), &["rev-parse", "--git-common-dir"], 20)
@@ -118,7 +155,11 @@ fn signal_place(folder: &str) -> Place {
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| ".git".into());
         let common = crate::state::real(&f.join(common)).display().to_string();
-        let main = if basename(&common) == ".git" { dirname(&common).to_owned() } else { top.clone() };
+        let main = if basename(&common) == ".git" {
+            dirname(&common).to_owned()
+        } else {
+            top.clone()
+        };
         let (mut scope, mut d) = (String::new(), folder.to_owned());
         while d.starts_with(&format!("{top}/")) {
             if SCOPE_MARKERS.iter().any(|m| Path::new(&d).join(m).exists()) {
@@ -133,7 +174,10 @@ fn signal_place(folder: &str) -> Place {
             scope,
         }
     };
-    places.lock().unwrap().insert(folder.to_owned(), place.clone());
+    places
+        .lock()
+        .unwrap()
+        .insert(folder.to_owned(), place.clone());
     place
 }
 
@@ -160,17 +204,25 @@ const REF_KIND_KEYS: &[(&str, &str)] = &[
 ];
 
 fn ref_kind(kind: &str) -> Option<String> {
-    REF_KIND_KEYS.iter().find(|(k, _)| *k == kind).map(|(_, key)| say(key, &[]))
+    REF_KIND_KEYS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, key)| say(key, &[]))
 }
 
 /// An ISO time as local '17 Oct 2026, 14:03'.
 fn ref_date(iso: &Value) -> String {
-    let Some(iso) = iso.as_str().filter(|s| !s.is_empty()) else { return String::new() };
+    let Some(iso) = iso.as_str().filter(|s| !s.is_empty()) else {
+        return String::new();
+    };
     let text = iso.replace('Z', "+00:00");
     let parsed = text
         .parse::<jiff::Timestamp>()
         .map(|t| t.to_zoned(jiff::tz::TimeZone::system()))
-        .or_else(|_| text.parse::<jiff::civil::DateTime>().and_then(|d| d.to_zoned(jiff::tz::TimeZone::system())));
+        .or_else(|_| {
+            text.parse::<jiff::civil::DateTime>()
+                .and_then(|d| d.to_zoned(jiff::tz::TimeZone::system()))
+        });
     match parsed {
         Ok(z) => format!("{} {}", z.day(), z.strftime("%b %Y, %H:%M")),
         Err(_) => iso.to_owned(),
@@ -189,14 +241,21 @@ struct Ref {
 
 impl Ref {
     fn from_row(r: baude_glossary::Row) -> Self {
-        let canonical = r.canonical.filter(|c| !c.is_empty()).unwrap_or_else(|| r.surface.clone());
+        let canonical = r
+            .canonical
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| r.surface.clone());
         Ref {
             surface: r.surface,
             kind: r.kind.unwrap_or_default(),
             status: r.status.unwrap_or_else(|| "pending".into()),
             canonical,
             reason: r.reason.unwrap_or_default(),
-            data: r.data.as_deref().and_then(|d| serde_json::from_str(d).ok()).unwrap_or(json!({})),
+            data: r
+                .data
+                .as_deref()
+                .and_then(|d| serde_json::from_str(d).ok())
+                .unwrap_or(json!({})),
             locations: r.locations,
         }
     }
@@ -204,7 +263,11 @@ impl Ref {
     fn env_counts(&self) -> String {
         let mut c: Vec<(String, usize)> = Vec::new();
         for l in &self.locations {
-            let role = l.get("role").and_then(Value::as_str).unwrap_or("").to_owned();
+            let role = l
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
             match c.iter_mut().find(|(r, _)| *r == role) {
                 Some((_, n)) => *n += 1,
                 None => c.push((role, 1)),
@@ -212,9 +275,17 @@ impl Ref {
         }
         let said: Vec<String> = ["secret source", "set", "read"]
             .iter()
-            .filter_map(|r| c.iter().find(|(k, _)| k == r).map(|(_, n)| format!("{n} {r}")))
+            .filter_map(|r| {
+                c.iter()
+                    .find(|(k, _)| k == r)
+                    .map(|(_, n)| format!("{n} {r}"))
+            })
             .collect();
-        if said.is_empty() { say("lookup.env_var_mentioned", &[]) } else { said.join(", ") }
+        if said.is_empty() {
+            say("lookup.env_var_mentioned", &[])
+        } else {
+            said.join(", ")
+        }
     }
 
     fn summary(&self) -> String {
@@ -226,7 +297,13 @@ impl Ref {
             "stale" => {
                 let t = say("lookup.stale", &[]);
                 let mut c = t.chars();
-                return format!("Stale: {}{}", c.next().map(|f| f.to_lowercase().to_string()).unwrap_or_default(), c.as_str());
+                return format!(
+                    "Stale: {}{}",
+                    c.next()
+                        .map(|f| f.to_lowercase().to_string())
+                        .unwrap_or_default(),
+                    c.as_str()
+                );
             }
             _ => {}
         }
@@ -236,55 +313,127 @@ impl Ref {
         if self.status == "ambiguous" {
             let n = json!(self.locations.len());
             if crate::state::truthy(&d["pick"]) {
-                return say("lookup.matches_pick", &[("n", n), ("pick", d["pick"].clone()), ("why", json!(self.reason))]);
+                return say(
+                    "lookup.matches_pick",
+                    &[
+                        ("n", n),
+                        ("pick", d["pick"].clone()),
+                        ("why", json!(self.reason)),
+                    ],
+                );
             }
             return say("lookup.matches", &[("n", n), ("why", json!(self.reason))]);
         }
-        let num = |k: &str| if d[k].is_null() { "0".to_owned() } else { baude_wire::py::py_str(&d[k]) };
+        let num = |k: &str| {
+            if d[k].is_null() {
+                "0".to_owned()
+            } else {
+                baude_wire::py::py_str(&d[k])
+            }
+        };
         match self.kind.as_str() {
-            "commit" => return format!("{} ({}, +{} −{})", s("subject"), ref_date(&d["date"]), num("added"), num("removed")),
+            "commit" => {
+                return format!(
+                    "{} ({}, +{} −{})",
+                    s("subject"),
+                    ref_date(&d["date"]),
+                    num("added"),
+                    num("removed")
+                );
+            }
             "branch" => return format!("{} ({})", s("subject"), ref_date(&d["date"])),
             "pr" => {
-                let state = if crate::state::truthy(&d["state"]) { baude_wire::py::py_str(&d["state"]) } else { say("lookup.on_github", &[]) };
-                let title = if crate::state::truthy(&d["title"]) { baude_wire::py::py_str(&d["title"]) } else { String::new() };
-                return format!("#{} {title} ({state})", baude_wire::py::py_str(&d["number"])).replace("  ", " ");
+                let state = if crate::state::truthy(&d["state"]) {
+                    baude_wire::py::py_str(&d["state"])
+                } else {
+                    say("lookup.on_github", &[])
+                };
+                let title = if crate::state::truthy(&d["title"]) {
+                    baude_wire::py::py_str(&d["title"])
+                } else {
+                    String::new()
+                };
+                return format!(
+                    "#{} {title} ({state})",
+                    baude_wire::py::py_str(&d["number"])
+                )
+                .replace("  ", " ");
             }
-            "env" => return say("lookup.env_var_counts", &[("counts", json!(self.env_counts()))]),
+            "env" => {
+                return say(
+                    "lookup.env_var_counts",
+                    &[("counts", json!(self.env_counts()))],
+                );
+            }
             "tool" => {
                 let inputs = d["input"].as_array().map_or(0, Vec::len);
-                let name = if crate::state::truthy(&d["tool"]) { baude_wire::py::py_str(&d["tool"]) } else { self.canonical.clone() };
+                let name = if crate::state::truthy(&d["tool"]) {
+                    baude_wire::py::py_str(&d["tool"])
+                } else {
+                    self.canonical.clone()
+                };
                 let mut out = if inputs > 0 {
-                    say("lookup.tool_inputs", &[("name", json!(name)), ("n", json!(inputs))])
+                    say(
+                        "lookup.tool_inputs",
+                        &[("name", json!(name)), ("n", json!(inputs))],
+                    )
                 } else {
                     say("lookup.tool_named", &[("name", json!(name))])
                 };
                 if crate::state::truthy(&d["description"]) {
-                    out += &format!(" · {}", s("description").chars().take(90).collect::<String>());
+                    out += &format!(
+                        " · {}",
+                        s("description").chars().take(90).collect::<String>()
+                    );
                 }
                 return out;
             }
             "subagent" | "skill" => {
-                let mut out = format!("{} {}", ref_kind(&self.kind).unwrap_or_default(), self.canonical);
+                let mut out = format!(
+                    "{} {}",
+                    ref_kind(&self.kind).unwrap_or_default(),
+                    self.canonical
+                );
                 if crate::state::truthy(&d["description"]) {
-                    out += &format!(" · {}", s("description").chars().take(90).collect::<String>());
+                    out += &format!(
+                        " · {}",
+                        s("description").chars().take(90).collect::<String>()
+                    );
                 }
                 return out;
             }
             _ => {}
         }
         let has_note = crate::state::truthy(&d["note"]);
-        if matches!(self.kind.as_str(), "service" | "k8s" | "package" | "cli" | "external") || (has_note && self.locations.is_empty()) {
+        if matches!(
+            self.kind.as_str(),
+            "service" | "k8s" | "package" | "cli" | "external"
+        ) || (has_note && self.locations.is_empty())
+        {
             let where_ = self.locations.first().map_or(String::new(), |loc| {
                 let path = loc.get("path").and_then(Value::as_str).unwrap_or("");
-                let path = if path.starts_with('/') { basename(path) } else { path };
-                let line = loc.get("line").filter(|l| crate::state::truthy(l)).map_or(String::new(), |l| format!(":{}", baude_wire::py::py_str(l)));
+                let path = if path.starts_with('/') {
+                    basename(path)
+                } else {
+                    path
+                };
+                let line = loc
+                    .get("line")
+                    .filter(|l| crate::state::truthy(l))
+                    .map_or(String::new(), |l| format!(":{}", baude_wire::py::py_str(l)));
                 format!(" ({path}{line})")
             });
-            let head = if has_note { s("note") } else { ref_kind(&self.kind).unwrap_or_else(|| say("common.name", &[])) };
+            let head = if has_note {
+                s("note")
+            } else {
+                ref_kind(&self.kind).unwrap_or_else(|| say("common.name", &[]))
+            };
             return head + &where_;
         }
-        if matches!(self.kind.as_str(), "constant" | "route" | "symbol" | "config")
-            && let Some(loc) = self.locations.first()
+        if matches!(
+            self.kind.as_str(),
+            "constant" | "route" | "symbol" | "config"
+        ) && let Some(loc) = self.locations.first()
         {
             let get = |k: &str| loc.get(k).cloned().unwrap_or(Value::Null);
             let mut where_ = get("path").as_str().unwrap_or("").to_owned();
@@ -296,9 +445,19 @@ impl Ref {
             }
             let role = baude_wire::py::capitalize(get("role").as_str().unwrap_or(""));
             if crate::state::truthy(&get("rev")) {
-                return say("lookup.located_on", &[("role", json!(role)), ("where", json!(where_)), ("rev", get("rev"))]);
+                return say(
+                    "lookup.located_on",
+                    &[
+                        ("role", json!(role)),
+                        ("where", json!(where_)),
+                        ("rev", get("rev")),
+                    ],
+                );
             }
-            return say("lookup.located", &[("role", json!(role)), ("where", json!(where_))]);
+            return say(
+                "lookup.located",
+                &[("role", json!(role)), ("where", json!(where_))],
+            );
         }
         self.canonical.clone()
     }
@@ -306,7 +465,9 @@ impl Ref {
     fn line(&self) -> String {
         let upper_first = |t: &str| {
             let mut c = t.chars();
-            c.next().map(|f| f.to_uppercase().to_string() + c.as_str()).unwrap_or_default()
+            c.next()
+                .map(|f| f.to_uppercase().to_string() + c.as_str())
+                .unwrap_or_default()
         };
         if self.status == "not_found" {
             return upper_first(&self.reason);
@@ -325,17 +486,32 @@ impl Ref {
     }
 
     fn icon(&self) -> Value {
-        let roles: Vec<&str> = self.locations.iter().filter_map(|l| l.get("role").and_then(Value::as_str)).collect();
+        let roles: Vec<&str> = self
+            .locations
+            .iter()
+            .filter_map(|l| l.get("role").and_then(Value::as_str))
+            .collect();
         let live = &self.data["db"];
         if self.kind == "pr" && crate::state::truthy(&self.data["state"]) {
             let state = self.data["state"].as_str().unwrap_or("").to_lowercase();
-            return json!(lookupgit::github_icon(crate::state::truthy(&self.data["issue"]), &state));
+            return json!(lookupgit::github_icon(
+                crate::state::truthy(&self.data["issue"]),
+                &state
+            ));
         }
         if crate::state::truthy(live) || roles.iter().any(|r| *r == "table" || *r == "column") {
-            return json!(if live["engine"] == "ArangoDB" { "arango" } else { "db" });
+            return json!(if live["engine"] == "ArangoDB" {
+                "arango"
+            } else {
+                "db"
+            });
         }
         if self.kind == "file" {
-            return json!(if roles.contains(&"folder") { "folder" } else { "file" });
+            return json!(if roles.contains(&"folder") {
+                "folder"
+            } else {
+                "file"
+            });
         }
         let icon = match self.kind.as_str() {
             "commit" | "branch" | "pr" => "git",
@@ -374,16 +550,34 @@ struct Catalogue {
 }
 
 impl Catalogue {
-    fn add(&mut self, name: &str, kind: &str, what: &str, where_: &str, hint: Option<&str>, db: Option<Value>, at: Option<f64>) {
+    fn add(
+        &mut self,
+        name: &str,
+        kind: &str,
+        what: &str,
+        where_: &str,
+        hint: Option<&str>,
+        db: Option<Value>,
+        at: Option<f64>,
+    ) {
         let n = name.chars().count();
-        if name.is_empty() || n < 2 || kind != "file" && (n > 120 || name.contains('{') || name.starts_with('_')) {
+        if name.is_empty()
+            || n < 2
+            || kind != "file" && (n > 120 || name.contains('{') || name.starts_with('_'))
+        {
             return;
         }
         if !self.entries.contains_key(name) {
             self.order.push(name.to_owned());
             self.entries.insert(
                 name.to_owned(),
-                Entry { kind: kind.into(), hint: hint.map(str::to_owned), sources: vec![], db: vec![], at: None },
+                Entry {
+                    kind: kind.into(),
+                    hint: hint.map(str::to_owned),
+                    sources: vec![],
+                    db: vec![],
+                    at: None,
+                },
             );
         }
         let e = self.entries.get_mut(name).unwrap();
@@ -412,7 +606,15 @@ impl Catalogue {
         let mut out = Map::new();
         out.insert("kind".into(), json!(e.kind));
         out.insert("hint".into(), json!(e.hint));
-        out.insert("sources".into(), json!(e.sources.iter().map(|(w, h)| json!([w, h])).collect::<Vec<_>>()));
+        out.insert(
+            "sources".into(),
+            json!(
+                e.sources
+                    .iter()
+                    .map(|(w, h)| json!([w, h]))
+                    .collect::<Vec<_>>()
+            ),
+        );
         if !e.db.is_empty() {
             out.insert("db".into(), json!(e.db));
         }
@@ -464,9 +666,13 @@ struct Names {
 impl Names {
     fn new(folder: &str) -> Self {
         let place = signal_place(folder);
-        let top = git(Some(Path::new(folder)), &["rev-parse", "--show-toplevel"], 20)
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty());
+        let top = git(
+            Some(Path::new(folder)),
+            &["rev-parse", "--show-toplevel"],
+            20,
+        )
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty());
         Names {
             folder: folder.to_owned(),
             root: top.clone().unwrap_or_else(|| folder.to_owned()),
@@ -478,7 +684,9 @@ impl Names {
     }
 
     fn text(&self, path: &str) -> String {
-        let Ok(bytes) = std::fs::read(join(&self.root, path)) else { return String::new() };
+        let Ok(bytes) = std::fs::read(join(&self.root, path)) else {
+            return String::new();
+        };
         String::from_utf8_lossy(&bytes[..bytes.len().min(BLOB_LIMIT)]).into_owned()
     }
 
@@ -490,7 +698,12 @@ impl Names {
         let tp = Path::new(top);
         let head = git(Some(tp), &["rev-parse", "HEAD"], 20).unwrap_or_default();
         let head = head.trim();
-        let raw = git(Some(tp), &["status", "--porcelain=v1", "-z", "--untracked-files=all"], 20).unwrap_or_default();
+        let raw = git(
+            Some(tp),
+            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            20,
+        )
+        .unwrap_or_default();
         let parts: Vec<&str> = raw.split('\0').collect();
         let (mut status, mut i) = (Vec::new(), 0);
         while i < parts.len() {
@@ -518,7 +731,12 @@ impl Names {
         h.digest().to_string()
     }
 
-    fn index<T: Send + Sync + 'static>(&mut self, name: &str, fp: &str, build: impl FnOnce(&mut Self) -> T) -> Arc<T> {
+    fn index<T: Send + Sync + 'static>(
+        &mut self,
+        name: &str,
+        fp: &str,
+        build: impl FnOnce(&mut Self) -> T,
+    ) -> Arc<T> {
         let key = (name.to_owned(), fp.to_owned());
         if let Some(got) = self.cache.get(&key) {
             return got.clone().downcast::<T>().unwrap();
@@ -532,29 +750,47 @@ impl Names {
     fn files(&mut self, fp: &str) -> Arc<Files> {
         self.index("files", fp, |me| {
             let files: Vec<String> = if let Some(top) = &me.top {
-                git(Some(Path::new(top)), &["ls-files", "-z", "-co", "--exclude-standard"], 20)
-                    .unwrap_or_default()
-                    .split('\0')
-                    .filter(|f| !f.is_empty())
-                    .map(str::to_owned)
-                    .collect()
+                git(
+                    Some(Path::new(top)),
+                    &["ls-files", "-z", "-co", "--exclude-standard"],
+                    20,
+                )
+                .unwrap_or_default()
+                .split('\0')
+                .filter(|f| !f.is_empty())
+                .map(str::to_owned)
+                .collect()
             } else {
-                let is_home = crate::state::real(Path::new(&me.root)) == crate::state::real(&crate::state::home());
+                let is_home = crate::state::real(Path::new(&me.root))
+                    == crate::state::real(&crate::state::home());
                 let (mut files, mut queue) = (Vec::new(), VecDeque::from([String::new()]));
                 while let Some(rel) = queue.pop_front() {
                     if files.len() >= NON_GIT_FILE_LIMIT {
                         break;
                     }
-                    let full = if rel.is_empty() { me.root.clone() } else { join(&me.root, &rel) };
-                    let Ok(dir) = std::fs::read_dir(&full) else { continue };
+                    let full = if rel.is_empty() {
+                        me.root.clone()
+                    } else {
+                        join(&me.root, &rel)
+                    };
+                    let Ok(dir) = std::fs::read_dir(&full) else {
+                        continue;
+                    };
                     let entries: Vec<_> = dir.filter_map(Result::ok).collect();
                     let mut subdirs = Vec::new();
                     for e in entries {
                         let name = e.file_name().to_string_lossy().into_owned();
                         let Ok(ft) = e.file_type() else { continue };
-                        let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+                        let p = if rel.is_empty() {
+                            name.clone()
+                        } else {
+                            format!("{rel}/{name}")
+                        };
                         if ft.is_dir() {
-                            let skip = SKIP_DIRS.contains(&name.as_str()) || (is_home && rel.is_empty() && HOME_SKIP_DIRS.contains(&name.as_str()));
+                            let skip = SKIP_DIRS.contains(&name.as_str())
+                                || (is_home
+                                    && rel.is_empty()
+                                    && HOME_SKIP_DIRS.contains(&name.as_str()));
                             if !name.starts_with('.') && !skip {
                                 subdirs.push(p);
                             }
@@ -590,7 +826,14 @@ impl Names {
     }
 
     /// git grep-style args matched over a folder outside git's files.
-    fn scan_non_git(&mut self, args: &[&str], paths: &[&str], limit: Option<usize>, files_only: bool, fp: &str) -> Vec<(String, usize, String)> {
+    fn scan_non_git(
+        &mut self,
+        args: &[&str],
+        paths: &[&str],
+        limit: Option<usize>,
+        files_only: bool,
+        fp: &str,
+    ) -> Vec<(String, usize, String)> {
         let (mut fixed, mut word, mut pats, mut i) = (false, false, Vec::new(), 0);
         while i < args.len() {
             match args[i] {
@@ -613,9 +856,21 @@ impl Names {
         let rx = if raw {
             None
         } else {
-            let parts: Vec<String> =
-                pats.iter().map(|p| if fixed { regex::escape(p) } else { p.replace("[[:space:]]", r"\s") }).collect();
-            let mut expr = parts.iter().map(|p| format!("(?:{p})")).collect::<Vec<_>>().join("|");
+            let parts: Vec<String> = pats
+                .iter()
+                .map(|p| {
+                    if fixed {
+                        regex::escape(p)
+                    } else {
+                        p.replace("[[:space:]]", r"\s")
+                    }
+                })
+                .collect();
+            let mut expr = parts
+                .iter()
+                .map(|p| format!("(?:{p})"))
+                .collect::<Vec<_>>()
+                .join("|");
             if word {
                 expr = format!(r"(?:^|[^\w])(?:{expr})(?:$|[^\w])");
             }
@@ -624,26 +879,41 @@ impl Names {
                 Err(_) => return vec![],
             }
         };
-        let want: Vec<&str> = paths.iter().copied().filter(|p| !p.starts_with(":(")).collect();
+        let want: Vec<&str> = paths
+            .iter()
+            .copied()
+            .filter(|p| !p.starts_with(":("))
+            .collect();
         let files = self.files(fp);
         let mut hits = Vec::new();
         for path in &files.files {
             let base = basename(path);
-            let ext = base.rfind('.').filter(|i| *i > 0).map_or(String::new(), |i| base[i..].to_lowercase());
-            if base.ends_with(".lock") || base.ends_with("-lock.json") || base.ends_with(".min.js") || BINARY_EXTS.contains(&ext.as_str()) {
+            let ext = base
+                .rfind('.')
+                .filter(|i| *i > 0)
+                .map_or(String::new(), |i| base[i..].to_lowercase());
+            if base.ends_with(".lock")
+                || base.ends_with("-lock.json")
+                || base.ends_with(".min.js")
+                || BINARY_EXTS.contains(&ext.as_str())
+            {
                 continue;
             }
             if !want.is_empty() && !want.iter().any(|g| fnmatch(base, g) || fnmatch(path, g)) {
                 continue;
             }
-            let Ok(bytes) = std::fs::read(join(&self.root, path)) else { continue };
+            let Ok(bytes) = std::fs::read(join(&self.root, path)) else {
+                continue;
+            };
             if bytes[..bytes.len().min(8192)].contains(&0) {
                 continue;
             }
             let data = &bytes[..bytes.len().min(NON_GIT_GREP_BYTES)];
             let matches = |hay: &[u8]| match &rx {
                 Some(r) => r.is_match(hay),
-                None => pats.iter().any(|p| hay.windows(p.len()).any(|w| w == p.as_bytes())),
+                None => pats
+                    .iter()
+                    .any(|p| hay.windows(p.len()).any(|w| w == p.as_bytes())),
             };
             if !matches(data) {
                 continue;
@@ -654,7 +924,11 @@ impl Names {
             }
             for (n, line) in data.split(|&b| b == b'\n').enumerate() {
                 if matches(line) {
-                    hits.push((path.clone(), n + 1, String::from_utf8_lossy(line).into_owned()));
+                    hits.push((
+                        path.clone(),
+                        n + 1,
+                        String::from_utf8_lossy(line).into_owned(),
+                    ));
                     if limit.is_some_and(|l| hits.len() >= l) {
                         return hits;
                     }
@@ -665,34 +939,57 @@ impl Names {
     }
 
     fn grep(&mut self, args: &[&str], limit: usize, fp: &str) -> Vec<(String, usize, String)> {
-        let Some(top) = self.top.clone() else { return self.scan_non_git(args, &[], Some(limit), false, fp) };
+        let Some(top) = self.top.clone() else {
+            return self.scan_non_git(args, &[], Some(limit), false, fp);
+        };
         let _ = top;
         let mut cmd = vec!["grep", "-n", "-I", "--untracked"];
         cmd.extend(args);
-        cmd.extend(["--", ".", ":(exclude)*.lock", ":(exclude)*-lock.json", ":(exclude)*.min.js", ":(exclude).baude"]);
+        cmd.extend([
+            "--",
+            ".",
+            ":(exclude)*.lock",
+            ":(exclude)*-lock.json",
+            ":(exclude)*.min.js",
+            ":(exclude).baude",
+        ]);
         let out = git_ok(&self.root, &cmd);
         out.lines()
             .take(limit)
             .filter_map(|line| {
                 let mut parts = line.splitn(3, ':');
                 let (p, n, t) = (parts.next()?, parts.next()?, parts.next()?);
-                n.parse::<usize>().ok().filter(|_| n.bytes().all(|b| b.is_ascii_digit())).map(|n| (p.to_owned(), n, t.to_owned()))
+                n.parse::<usize>()
+                    .ok()
+                    .filter(|_| n.bytes().all(|b| b.is_ascii_digit()))
+                    .map(|n| (p.to_owned(), n, t.to_owned()))
             })
             .collect()
     }
 
     fn grep_files(&mut self, args: &[&str], paths: &[&str], fp: &str) -> Vec<String> {
         if self.top.is_none() {
-            let mut out: Vec<String> = self.scan_non_git(args, paths, None, true, fp).into_iter().map(|h| h.0).collect();
+            let mut out: Vec<String> = self
+                .scan_non_git(args, paths, None, true, fp)
+                .into_iter()
+                .map(|h| h.0)
+                .collect();
             out.dedup();
             return out;
         }
         let mut cmd = vec!["grep", "-l", "-I", "--untracked"];
         cmd.extend(args);
         cmd.push("--");
-        if paths.is_empty() { cmd.push(".") } else { cmd.extend(paths) }
+        if paths.is_empty() {
+            cmd.push(".")
+        } else {
+            cmd.extend(paths)
+        }
         cmd.push(":(exclude).baude");
-        let mut out: Vec<String> = git_ok(&self.root, &cmd).lines().map(str::to_owned).collect();
+        let mut out: Vec<String> = git_ok(&self.root, &cmd)
+            .lines()
+            .map(str::to_owned)
+            .collect();
         out.sort();
         out.dedup();
         out
@@ -704,10 +1001,16 @@ impl Names {
             return;
         }
         let mut seen: HashSet<(String, String)> = HashSet::new();
-        for (path, n, text) in self.grep(&["-F", "-e", "helm upgrade", "-e", "helm install"], 2000, fp) {
+        for (path, n, text) in self.grep(
+            &["-F", "-e", "helm upgrade", "-e", "helm install"],
+            2000,
+            fp,
+        ) {
             let file = self.text(&path);
             let lines = baude_wire::py::splitlines(&file);
-            let Some(at) = text.find("helm ") else { continue };
+            let Some(at) = text.find("helm ") else {
+                continue;
+            };
             let mut cmd = text[at..].to_owned();
             let mut j = n;
             while cmd.trim_end().ends_with('\\') && j < lines.len().min(n + 12) {
@@ -715,28 +1018,64 @@ impl Names {
                 cmd = format!("{} {}", &t[..t.len() - 1], baude_wire::py::strip(lines[j]));
                 j += 1;
             }
-            let first = re(r"\s(?:&&|\|\||\||#)\s|[;`]").split(&cmd).next().unwrap_or("").to_owned();
-            let words: Vec<String> = first.split_whitespace().map(|w| w.trim_matches(|c| c == '"' || c == '\'').to_owned()).collect();
+            let first = re(r"\s(?:&&|\|\||\||#)\s|[;`]")
+                .split(&cmd)
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            let words: Vec<String> = first
+                .split_whitespace()
+                .map(|w| w.trim_matches(|c| c == '"' || c == '\'').to_owned())
+                .collect();
             let (opts, pos) = kube::args(&words);
-            if pos.len() < 3 || !(pos[0] == "upgrade" || pos[0] == "install") || re(r"[$<{*]").is_match(&(pos[1].clone() + &pos[2])) || !kube::is_kube_name(&pos[1]) {
+            if pos.len() < 3
+                || !(pos[0] == "upgrade" || pos[0] == "install")
+                || re(r"[$<{*]").is_match(&(pos[1].clone() + &pos[2]))
+                || !kube::is_kube_name(&pos[1])
+            {
                 continue;
             }
             let release = pos[1].clone();
-            let arg = { let a = pos[2].trim_end_matches('/'); if a.is_empty() { ".".to_owned() } else { a.to_owned() } };
+            let arg = {
+                let a = pos[2].trim_end_matches('/');
+                if a.is_empty() {
+                    ".".to_owned()
+                } else {
+                    a.to_owned()
+                }
+            };
             let mut near: Vec<String> = vec![normpath(&join(dirname(&path), &arg)), normpath(&arg)];
             if near.iter().any(|x| x == ".") {
                 near.push(String::new());
             }
-            let root = charts.iter().map(|c| c.root.clone()).find(|r| near.contains(r)).or_else(|| {
-                let tail = format!("/{}", arg.trim_start_matches(['.', '/']));
-                charts.iter().map(|c| c.root.clone()).find(|r| !r.is_empty() && r.ends_with(&tail))
-            });
+            let root = charts
+                .iter()
+                .map(|c| c.root.clone())
+                .find(|r| near.contains(r))
+                .or_else(|| {
+                    let tail = format!("/{}", arg.trim_start_matches(['.', '/']));
+                    charts
+                        .iter()
+                        .map(|c| c.root.clone())
+                        .find(|r| !r.is_empty() && r.ends_with(&tail))
+                });
             let Some(root) = root else { continue };
             if !seen.insert((release.clone(), root.clone())) {
                 continue;
             }
-            let ns = opts.iter().find(|(f, _)| f == "-n").or_else(|| opts.iter().find(|(f, _)| f == "--namespace")).map(|(_, v)| v.clone()).filter(|v| !v.is_empty());
-            let r = Release { release, chart: root.clone(), namespace: ns.filter(|n| kube::is_kube_name(n)), path: path.clone(), line: n };
+            let ns = opts
+                .iter()
+                .find(|(f, _)| f == "-n")
+                .or_else(|| opts.iter().find(|(f, _)| f == "--namespace"))
+                .map(|(_, v)| v.clone())
+                .filter(|v| !v.is_empty());
+            let r = Release {
+                release,
+                chart: root.clone(),
+                namespace: ns.filter(|n| kube::is_kube_name(n)),
+                path: path.clone(),
+                line: n,
+            };
             if let Some(c) = charts.iter_mut().find(|c| c.root == root) {
                 c.releases.push(r);
             }
@@ -750,25 +1089,59 @@ impl Names {
             let fp = fp_owned.as_str();
             let files = me.files(fp);
             let mut charts: Vec<Chart> = Vec::new();
-            for f in files.by_name.iter().find(|(b, _)| b == "Chart.yaml").map(|(_, p)| p.clone()).unwrap_or_default() {
+            for f in files
+                .by_name
+                .iter()
+                .find(|(b, _)| b == "Chart.yaml")
+                .map(|(_, p)| p.clone())
+                .unwrap_or_default()
+            {
                 let root = dirname(&f).to_owned();
                 let text = me.text(&f);
-                let name = re(r"(?m)^name:\s*[\x22']?([\w.-]+)").captures(&text).map(|m| m[1].to_owned());
+                let name = re(r"(?m)^name:\s*[\x22']?([\w.-]+)")
+                    .captures(&text)
+                    .map(|m| m[1].to_owned());
                 let mut vfiles: Vec<&String> = files
                     .files
                     .iter()
-                    .filter(|x| dirname(x) == root && re(r"^values[\w.-]*\.ya?ml$").is_match(basename(x)))
+                    .filter(|x| {
+                        dirname(x) == root && re(r"^values[\w.-]*\.ya?ml$").is_match(basename(x))
+                    })
                     .collect();
-                vfiles.sort_by_key(|x| (!matches!(basename(x), "values.yaml" | "values.yml"), (*x).clone()));
-                let default = vfiles.iter().find(|x| matches!(basename(x), "values.yaml" | "values.yml"));
-                let values = default.map(|d| kube::yaml_scalars(&me.text(d))).unwrap_or_default();
-                let fallback = if basename(&root).is_empty() { "chart".to_owned() } else { basename(&root).to_owned() };
-                charts.push(Chart { root, name: name.unwrap_or(fallback), values, releases: vec![] });
+                vfiles.sort_by_key(|x| {
+                    (
+                        !matches!(basename(x), "values.yaml" | "values.yml"),
+                        (*x).clone(),
+                    )
+                });
+                let default = vfiles
+                    .iter()
+                    .find(|x| matches!(basename(x), "values.yaml" | "values.yml"));
+                let values = default
+                    .map(|d| kube::yaml_scalars(&me.text(d)))
+                    .unwrap_or_default();
+                let fallback = if basename(&root).is_empty() {
+                    "chart".to_owned()
+                } else {
+                    basename(&root).to_owned()
+                };
+                charts.push(Chart {
+                    root,
+                    name: name.unwrap_or(fallback),
+                    values,
+                    releases: vec![],
+                });
             }
             me.kube_releases(&mut charts, fp);
             let mut kz: Vec<(String, kube::Kustomization)> = Vec::new();
             for b in ["kustomization.yaml", "kustomization.yml", "Kustomization"] {
-                for f in files.by_name.iter().find(|(n, _)| n == b).map(|(_, p)| p.clone()).unwrap_or_default() {
+                for f in files
+                    .by_name
+                    .iter()
+                    .find(|(n, _)| n == b)
+                    .map(|(_, p)| p.clone())
+                    .unwrap_or_default()
+                {
                     let d = dirname(&f).to_owned();
                     let k = kube::kustomization(&me.text(&f), &f);
                     match kz.iter_mut().find(|(x, _)| *x == d) {
@@ -777,14 +1150,29 @@ impl Names {
                     }
                 }
             }
-            let resource = |d: &str, r: &str| if d.is_empty() { normpath(r) } else { normpath(&join(d, r)) };
+            let resource = |d: &str, r: &str| {
+                if d.is_empty() {
+                    normpath(r)
+                } else {
+                    normpath(&join(d, r))
+                }
+            };
             let mut objects: Vec<KubeObject> = Vec::new();
             let mut by_file: HashMap<String, Vec<KubeObject>> = HashMap::new();
             let mut manifests = me.grep_files(&["-e", "^kind:"], &["*.yaml", "*.yml"], fp);
             manifests.sort();
             manifests.truncate(5000);
             for path in manifests {
-                let chart = charts.iter().find(|c| path.starts_with(&format!("{}templates/", if c.root.is_empty() { String::new() } else { format!("{}/", c.root) })));
+                let chart = charts.iter().find(|c| {
+                    path.starts_with(&format!(
+                        "{}templates/",
+                        if c.root.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{}/", c.root)
+                        }
+                    ))
+                });
                 for o in kube::manifest_objects(&me.text(&path)) {
                     let base = KubeObject {
                         kind: o.kind.clone(),
@@ -796,21 +1184,39 @@ impl Names {
                         namespace: o.namespace.clone(),
                     };
                     if !kube::action().is_match(&o.name) {
-                        let made = KubeObject { names: vec![(o.name.clone(), String::new())], ..base };
+                        let made = KubeObject {
+                            names: vec![(o.name.clone(), String::new())],
+                            ..base
+                        };
                         by_file.entry(path.clone()).or_default().push(made.clone());
                         objects.push(made);
                     } else if let Some(chart) = chart {
                         for r in &chart.releases {
                             if let Some(n) = kube::render(&o.name, chart, &r.release) {
-                                objects.push(KubeObject { names: vec![(n, format!("release {}", r.release))], resolver: "helm", ..base.clone() });
+                                objects.push(KubeObject {
+                                    names: vec![(n, format!("release {}", r.release))],
+                                    resolver: "helm",
+                                    ..base.clone()
+                                });
                             }
                         }
-                        objects.push(KubeObject { resolver: "helm", ..base });
+                        objects.push(KubeObject {
+                            resolver: "helm",
+                            ..base
+                        });
                     }
                 }
             }
-            fn emitted(d: &str, seen: &[String], kz: &[(String, kube::Kustomization)], by_file: &HashMap<String, Vec<KubeObject>>, resource: &dyn Fn(&str, &str) -> String) -> Vec<KubeObject> {
-                let Some((_, k)) = kz.iter().find(|(x, _)| x == d) else { return vec![] };
+            fn emitted(
+                d: &str,
+                seen: &[String],
+                kz: &[(String, kube::Kustomization)],
+                by_file: &HashMap<String, Vec<KubeObject>>,
+                resource: &dyn Fn(&str, &str) -> String,
+            ) -> Vec<KubeObject> {
+                let Some((_, k)) = kz.iter().find(|(x, _)| x == d) else {
+                    return vec![];
+                };
                 let mut out = Vec::new();
                 for r in &k.resources {
                     let p = resource(d, r);
@@ -843,7 +1249,16 @@ impl Names {
                         .flatten()
                         .collect();
                         let place = if d.is_empty() { "." } else { d };
-                        o.names = o.names.iter().map(|(n, _)| (format!("{}{n}{}", k.prefix, k.suffix), format!("kustomize overlay {place} ({})", how.join(", ")))).collect();
+                        o.names = o
+                            .names
+                            .iter()
+                            .map(|(n, _)| {
+                                (
+                                    format!("{}{n}{}", k.prefix, k.suffix),
+                                    format!("kustomize overlay {place} ({})", how.join(", ")),
+                                )
+                            })
+                            .collect();
                         o.overlay = Some(place.to_owned());
                     }
                     if k.namespace.is_some() {
@@ -876,15 +1291,27 @@ impl Names {
         let files = self.files(&fp);
         let top = self.top.clone().unwrap_or_else(|| self.root.clone());
         let changed = |p: &str| -> Option<f64> {
-            std::fs::metadata(join(&top, p)).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64())
+            std::fs::metadata(join(&top, p))
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs_f64())
         };
         let file_word = say("lookup.file", &[]);
         for (base, paths) in &files.by_name {
             let named = base.trim_matches('.').contains('.') && paths.len() <= 3;
             let times: Vec<Option<f64>> = paths.iter().map(|p| changed(p)).collect();
             if named {
-                let where_ = if paths.len() == 1 { paths[0].clone() } else { format!("{} files", paths.len()) };
-                let at = times.iter().flatten().copied().fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.max(t))));
+                let where_ = if paths.len() == 1 {
+                    paths[0].clone()
+                } else {
+                    format!("{} files", paths.len())
+                };
+                let at = times
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.max(t))));
                 cat.add(base, "file", &file_word, &where_, None, None, at);
             }
             if !named || paths.len() > 1 {
@@ -895,11 +1322,22 @@ impl Names {
         }
         if let Some(top) = &self.top {
             let branch_word = say("lookup.branch", &[]);
-            let refs = git(Some(Path::new(top)), &["for-each-ref", "--format=%(refname:short) %(committerdate:unix)", "refs/heads", "refs/remotes"], 20).unwrap_or_default();
+            let refs = git(
+                Some(Path::new(top)),
+                &[
+                    "for-each-ref",
+                    "--format=%(refname:short) %(committerdate:unix)",
+                    "refs/heads",
+                    "refs/remotes",
+                ],
+                20,
+            )
+            .unwrap_or_default();
             for line in refs.lines() {
                 let (b, when) = line.rsplit_once(' ').unwrap_or(("", line));
                 if !b.is_empty() && b != "HEAD" && !b.ends_with("/HEAD") {
-                    let at = (!when.is_empty() && when.bytes().all(|c| c.is_ascii_digit())).then(|| when.parse::<f64>().unwrap_or(0.0));
+                    let at = (!when.is_empty() && when.bytes().all(|c| c.is_ascii_digit()))
+                        .then(|| when.parse::<f64>().unwrap_or(0.0));
                     cat.add(b, "branch", &branch_word, "", None, None, at);
                 }
             }
@@ -913,10 +1351,22 @@ impl Names {
         }
         for c in kube::contexts() {
             let name = c["name"].as_str().unwrap_or("");
-            let what = if c.get("cluster_only").is_some_and(crate::state::truthy) { say("lookup.kubeconfig_cluster", &[]) } else { say("lookup.kubeconfig_context", &[]) };
+            let what = if c.get("cluster_only").is_some_and(crate::state::truthy) {
+                say("lookup.kubeconfig_cluster", &[])
+            } else {
+                say("lookup.kubeconfig_context", &[])
+            };
             cat.add(name, "k8s", &what, "", Some("context"), None, None);
             if let Some((tool, made)) = kube::made_as(&c) {
-                cat.add(&made, "k8s", &say("lookup.made_cluster", &[("tool", json!(tool))]), name, Some("context"), None, None);
+                cat.add(
+                    &made,
+                    "k8s",
+                    &say("lookup.made_cluster", &[("tool", json!(tool))]),
+                    name,
+                    Some("context"),
+                    None,
+                    None,
+                );
             }
         }
         for r in kube::running() {
@@ -924,7 +1374,11 @@ impl Names {
                 r["name"].as_str().unwrap_or(""),
                 "k8s",
                 &format!("{} running", r["kind"].as_str().unwrap_or("")),
-                &format!("{} · {}", r["context"].as_str().unwrap_or(""), r["namespace"].as_str().unwrap_or("")),
+                &format!(
+                    "{} · {}",
+                    r["context"].as_str().unwrap_or(""),
+                    r["namespace"].as_str().unwrap_or("")
+                ),
                 None,
                 None,
                 None,
@@ -935,8 +1389,16 @@ impl Names {
             let engines = kube::engines();
             for (name, places) in names {
                 for (container, db, table) in places.into_iter().take(8) {
-                    let what = if table.is_some() { "Database table" } else { "Database" };
-                    let where_ = if table.is_some() { format!("{db} ({container})") } else { container.clone() };
+                    let what = if table.is_some() {
+                        "Database table"
+                    } else {
+                        "Database"
+                    };
+                    let where_ = if table.is_some() {
+                        format!("{db} ({container})")
+                    } else {
+                        container.clone()
+                    };
                     let engine = engines.get(&container).copied().unwrap_or("Postgres");
                     let info = json!({"table": table, "database": db, "container": container, "engine": engine});
                     cat.add(&name, "symbol", what, &where_, None, Some(info), None);
@@ -948,13 +1410,21 @@ impl Names {
 
     fn glossary(&self) -> Vec<Ref> {
         let path = self.place.store.join("signal.db");
-        let olds: Vec<PathBuf> = self.olds.iter().map(|d| d.join("signal.db")).filter(|p| p.exists() && *p != path).collect();
+        let olds: Vec<PathBuf> = self
+            .olds
+            .iter()
+            .map(|d| d.join("signal.db"))
+            .filter(|p| p.exists() && *p != path)
+            .collect();
         let mut paths: Vec<&Path> = Vec::new();
         if path.exists() {
             paths.push(&path);
         }
         paths.extend(olds.iter().map(PathBuf::as_path));
-        baude_glossary::glossary(&paths, &self.place.checkout, &self.place.scope).into_iter().map(Ref::from_row).collect()
+        baude_glossary::glossary(&paths, &self.place.checkout, &self.place.scope)
+            .into_iter()
+            .map(Ref::from_row)
+            .collect()
     }
 }
 
@@ -967,7 +1437,6 @@ fn git_ok(root: &str, args: &[&str]) -> String {
         _ => String::new(),
     }
 }
-
 
 // ---- one folder's catalogue, made when asked
 
@@ -991,7 +1460,12 @@ fn folder_for(real: &str) -> Arc<Folder> {
         .lock()
         .unwrap()
         .entry(real.to_owned())
-        .or_insert_with(|| Arc::new(Folder { names: Mutex::new(Names::new(real)), made: Mutex::new(Made::default()) }))
+        .or_insert_with(|| {
+            Arc::new(Folder {
+                names: Mutex::new(Names::new(real)),
+                made: Mutex::new(Made::default()),
+            })
+        })
         .clone()
 }
 
@@ -1005,18 +1479,20 @@ impl Folder {
         if !made.busy && crate::state::now() - made.at > CATALOGUE_TTL {
             made.busy = true;
             let me = self.clone();
-            let _ = std::thread::Builder::new().name("lookup-catalogue".into()).spawn(move || {
-                let (refs, catalogue) = {
-                    let mut names = me.names.lock().unwrap();
-                    let refs = names.glossary();
-                    (refs, names.make_catalogue())
-                };
-                let mut made = me.made.lock().unwrap();
-                made.refs = refs;
-                made.catalogue = catalogue;
-                made.at = crate::state::now();
-                made.busy = false;
-            });
+            let _ = std::thread::Builder::new()
+                .name("lookup-catalogue".into())
+                .spawn(move || {
+                    let (refs, catalogue) = {
+                        let mut names = me.names.lock().unwrap();
+                        let refs = names.glossary();
+                        (refs, names.make_catalogue())
+                    };
+                    let mut made = me.made.lock().unwrap();
+                    made.refs = refs;
+                    made.catalogue = catalogue;
+                    made.at = crate::state::now();
+                    made.busy = false;
+                });
         }
     }
 
@@ -1024,7 +1500,10 @@ impl Folder {
     fn items(&self) -> Vec<Value> {
         let root = self.root();
         let github = lookupgit::github().listed(&root).unwrap_or_default();
-        let on_github: HashSet<String> = github.iter().filter_map(|it| it["surface"].as_str().map(str::to_owned)).collect();
+        let on_github: HashSet<String> = github
+            .iter()
+            .filter_map(|it| it["surface"].as_str().map(str::to_owned))
+            .collect();
         let made = self.made.lock().unwrap();
         let mut out = Vec::new();
         let mut listed: HashSet<&str> = HashSet::new();
@@ -1036,7 +1515,10 @@ impl Folder {
                 continue;
             }
             listed.insert(&r.surface);
-            let at = r.locations.iter().find(|l| l.get("path").is_some_and(crate::state::truthy));
+            let at = r
+                .locations
+                .iter()
+                .find(|l| l.get("path").is_some_and(crate::state::truthy));
             out.push(json!({
                 "surface": r.surface, "canonical": r.canonical, "faint": false, "icon": r.icon(),
                 "what": ref_kind(&r.kind).unwrap_or_else(|| r.kind.clone()), "summary": r.line(), "kind": r.kind,
@@ -1050,7 +1532,11 @@ impl Folder {
                 continue;
             }
             let e = &made.catalogue.entries[name];
-            let sources = if e.sources.is_empty() { vec![(say("common.name", &[]), String::new())] } else { e.sources.clone() };
+            let sources = if e.sources.is_empty() {
+                vec![(say("common.name", &[]), String::new())]
+            } else {
+                e.sources.clone()
+            };
             let (what, where_) = &sources[0];
             let icon = match e.kind.as_str() {
                 "k8s" => "k8s",
@@ -1059,10 +1545,19 @@ impl Folder {
                 _ if what.starts_with("Database") => "db",
                 _ => "code",
             };
-            let more = if sources.len() > 1 { say("lookup.more", &[("n", json!(sources.len() - 1))]) } else { String::new() };
-            let path = (e.kind == "file" && !where_.is_empty() && !re(r"^\d+ files$").is_match(where_))
-                || (e.kind == "k8s" && where_.contains('/') && !what.ends_with(" running"));
-            let place = if path && e.kind == "file" { dirname(where_).to_owned() } else { where_.clone() };
+            let more = if sources.len() > 1 {
+                say("lookup.more", &[("n", json!(sources.len() - 1))])
+            } else {
+                String::new()
+            };
+            let path =
+                (e.kind == "file" && !where_.is_empty() && !re(r"^\d+ files$").is_match(where_))
+                    || (e.kind == "k8s" && where_.contains('/') && !what.ends_with(" running"));
+            let place = if path && e.kind == "file" {
+                dirname(where_).to_owned()
+            } else {
+                where_.clone()
+            };
             let summary = format!("{place}{more}");
             let summary = summary.strip_prefix(" · ").unwrap_or(&summary).to_owned();
             out.push(json!({
@@ -1084,12 +1579,23 @@ fn catalogued_kube(item: &Value) -> bool {
 /// The first time a folder's catalogue was asked for (GitHub's first read of it waited for from then).
 fn first_asked(root: &str) -> Instant {
     static ASKED: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
-    *ASKED.get_or_init(Default::default).lock().unwrap().entry(root.to_owned()).or_insert_with(Instant::now)
+    *ASKED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .entry(root.to_owned())
+        .or_insert_with(Instant::now)
 }
 
 /// catalogue's answer (but op and req), for a folder of one of its sessions' (folders: theirs, real), the items a
 /// connection may see (kube: its clusters'; dbs: its databases').
-pub(crate) fn answer(cwd: &Value, wait: bool, folders: &[PathBuf], kube_ok: bool, dbs_ok: bool) -> Map<String, Value> {
+pub(crate) fn answer(
+    cwd: &Value,
+    wait: bool,
+    folders: &[PathBuf],
+    kube_ok: bool,
+    dbs_ok: bool,
+) -> Map<String, Value> {
     let mut out = Map::new();
     out.insert("cwd".into(), cwd.clone());
     let path = cwd.as_str().map(crate::state::expand);
@@ -1102,7 +1608,10 @@ pub(crate) fn answer(cwd: &Value, wait: bool, folders: &[PathBuf], kube_ok: bool
     let inside = folders.iter().any(|f| real == *f || real.starts_with(f));
     if !inside || !real.is_dir() {
         out.insert("items".into(), json!([]));
-        out.insert("error".into(), json!(say("host_errors.not_session_folder", &[])));
+        out.insert(
+            "error".into(),
+            json!(say("host_errors.not_session_folder", &[])),
+        );
         return out;
     }
     let real = real.display().to_string();
@@ -1139,7 +1648,15 @@ pub(crate) fn answer(cwd: &Value, wait: bool, folders: &[PathBuf], kube_ok: bool
                     e.insert(k.into(), v.clone());
                 }
             }
-            e.insert("sources".into(), json!(entry["sources"].as_array().map(|s| s.iter().take(1).cloned().collect::<Vec<_>>()).unwrap_or_default()));
+            e.insert(
+                "sources".into(),
+                json!(
+                    entry["sources"]
+                        .as_array()
+                        .map(|s| s.iter().take(1).cloned().collect::<Vec<_>>())
+                        .unwrap_or_default()
+                ),
+            );
             it["entry"] = Value::Object(e);
         }
         if (kube_ok || !catalogued_kube(&it)) && (dbs_ok || it["icon"] != "db") {

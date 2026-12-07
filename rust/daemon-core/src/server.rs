@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     env, fs,
     io::{self, Read, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -109,6 +109,8 @@ pub(crate) struct Server {
     pub inbox: crate::inbox::Inbox,
     pub shared: crate::shared::Shared,
     pub notes: crate::notes::Notes,
+    /// peek's, by chat: shared by every head that asks within PEEK_FRESH, one fetch at a time (sessions::peek_cached).
+    pub peeked: std::collections::HashMap<String, crate::sessions::Peeked>,
     pub usage_alerts: crate::usagealerts::UsageAlerts,
     pub deciders: std::sync::Arc<crate::deciders::Deciders>,
     pub updated: BTreeMap<String, Instant>,
@@ -165,7 +167,7 @@ impl Server {
             .sessions
             .values()
             .filter(|s| s.meta["ephemeral"] != true && (archived || s.meta["archived"] != true))
-            .map(|s| s.listing(&self.dir))
+            .map(|s| crate::bot::listing(self, s))
             .collect();
         listing.sort_by(|a, b| {
             b["said"]
@@ -367,12 +369,17 @@ impl Server {
             return;
         }
         self.expire_drafts();
+        if counted_since() {
+            self.info_dirty = true;
+        }
         let mut closed = Vec::new();
         self.dirty |= sessions::resolve_asks(&mut self.sessions, &mut closed);
         for (sid, rid) in closed {
             crate::inbox::question_closed(self, &sid, &rid, false);
         }
         sessions::rename_overdue(self);
+        crate::bot::archive_children(self);
+        sessions::send_ready(self);
         crate::notes::look(self);
         if self.inbox.woken || crate::inbox::due(self) {
             crate::inbox::deliver(self);
@@ -573,27 +580,47 @@ enum Dispatch {
 fn restore_wanted(server: &Server, conn: u64, msg: &Value) -> Option<(String, Option<PathBuf>)> {
     let sent = &msg["msg"];
     let runs = match msg["op"].as_str()? {
-        "input" => sent["type"] == "user" || sent["type"] == "control_request" && sent["request"]["subtype"] == "rewind_conversation",
+        "input" => {
+            sent["type"] == "user"
+                || sent["type"] == "control_request"
+                    && sent["request"]["subtype"] == "rewind_conversation"
+        }
         "held" => truthy(&msg["send"]),
         _ => false,
     };
-    let session = server.sessions.get(id(&msg["session"])?).filter(|s| runs && s.deleting.is_none())?;
+    let session = server
+        .sessions
+        .get(id(&msg["session"])?)
+        .filter(|s| runs && s.deleting.is_none())?;
     let cwd = text(&session.meta["cwd"]).filter(|c| !Path::new(c).is_dir())?;
-    server.allowed(conn, "manage_write", Some(session)).then(|| (cwd.to_owned(), session.transcript(&server.dir)))
+    server
+        .allowed(conn, "manage_write", Some(session))
+        .then(|| (cwd.to_owned(), session.transcript(&server.dir)))
 }
 
 /// What a restore made of a chat's folder, said: its watchers told it's back, or msg's error if it can't be.
 /// False if msg's not to be taken now.
-fn restored(host: &Host, conn: u64, msg: &Value, cwd: &str, got: Result<Option<String>, crate::worktree::Gone>) -> bool {
+fn restored(
+    host: &Host,
+    conn: u64,
+    msg: &Value,
+    cwd: &str,
+    got: Result<Option<String>, crate::worktree::Gone>,
+) -> bool {
     let server = host.lock().unwrap();
     match got {
         Ok(None) => true,
         Ok(Some(branch)) => {
             let sid = msg["session"].as_str().unwrap_or_default();
             eprintln!("baude-server: made {cwd} again, on {branch}, for {sid}");
-            let note = json!({"op": "claude", "session": sid, "msg": crate::worktree::note(cwd, &branch)});
+            let note =
+                json!({"op": "claude", "session": sid, "msg": crate::worktree::note(cwd, &branch)});
             let mut told: Vec<u64> = server.sessions.get(sid).map_or_else(Vec::new, |s| {
-                s.viewers.iter().filter(|(_, live)| **live).map(|(c, _)| *c).collect()
+                s.viewers
+                    .iter()
+                    .filter(|(_, live)| **live)
+                    .map(|(c, _)| *c)
+                    .collect()
             });
             if !told.contains(&conn) {
                 told.push(conn);
@@ -626,9 +653,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
     if server.stopped {
         return Dispatch::Continue;
     }
-    if !restored
-        && let Some((cwd, transcript)) = restore_wanted(&server, conn, &msg)
-    {
+    if !restored && let Some((cwd, transcript)) = restore_wanted(&server, conn, &msg) {
         return Dispatch::Restore(msg, cwd, transcript);
     }
     let op = msg["op"].as_str().unwrap().to_owned();
@@ -698,9 +723,13 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         // (the Inbox's, notes', feedback's and deciders' ops, chatless: checked as they come, as Python's are)
         "notes" if msg["action"] == "write" => Some("manage_write"),
         "notes" | "edits" => Some("manage_read"),
-        "edit_propose" | "edit_revise" | "edit_withdraw" | "edit_decide" | "edit_adopt" => Some("manage_write"),
+        "edit_propose" | "edit_revise" | "edit_withdraw" | "edit_decide" | "edit_adopt" => {
+            Some("manage_write")
+        }
         "feedback" => Some("access_write"),
-        "deciders" if matches!(msg["what"].as_str(), Some("add" | "remove" | "test")) => Some("access_write"),
+        "deciders" if matches!(msg["what"].as_str(), Some("add" | "remove" | "test")) => {
+            Some("access_write")
+        }
         "deciders" | "decide" => Some("providers"),
         "fixes" if matches!(msg["what"].as_str(), Some("list" | "shot")) => Some("access_read"),
         "fixes" => Some("access_write"),
@@ -824,7 +853,11 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         "search_chats" => crate::search::op(host, &server, conn, &msg),
         "autofix" => {
             let session = text(&msg["session"]).and_then(|sid| server.sessions.get(sid));
-            let cap = if msg["on"].is_null() { "manage_read" } else { "manage_write" };
+            let cap = if msg["on"].is_null() {
+                "manage_read"
+            } else {
+                "manage_write"
+            };
             if session.is_some_and(|s| !server.allowed(conn, cap, Some(s))) {
                 Some(deny(&msg, cap))
             } else {
@@ -853,7 +886,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             None
         }
         "bot_docs" | "memory" if msg["session"] == crate::shared::SESSION => {
-            Some(crate::shared::op(&mut server, conn, &msg))
+            crate::shared::op(&mut server, conn, &msg)
         }
         _ if crate::inbox::OPS.contains(&op) || op == "draft_save" && !msg["ask"].is_null() => {
             crate::inbox::op(host, &mut server, conn, &msg)
@@ -921,18 +954,104 @@ fn multiplex(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
     None
 }
 
+/// A commit git here hasn't, to count how far behind something is: origin fetched at most this often (FETCH_S).
+const FETCH_S: Duration = Duration::from_secs(300);
+
+/// What behind has counted ((commit, newest) → its count, None till it's counted), when one git couldn't count is
+/// asked for again, the counter's queue, and whether a count's come in since the heads were last told (Python's
+/// Mesh.counted, retry, counting).
+#[derive(Default)]
+struct Counts {
+    counted: HashMap<(String, String), Option<u64>>,
+    retry: HashMap<(String, String), Instant>,
+    queue: Option<mpsc::UnboundedSender<(PathBuf, String, String)>>,
+}
+
+static COUNTS: std::sync::LazyLock<Mutex<Counts>> = std::sync::LazyLock::new(Default::default);
+static COUNTED_NEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How many commits commit lacks of newest, if git here has counted them; None if it can't (or hasn't yet: asked for,
+/// counted off the lock by count_behind, and heads told once it has: counted_since).
 pub(crate) fn behind(checkout: &Path, commit: Option<&str>, newest: Option<&str>) -> Option<u64> {
     let (commit, newest) = commit.zip(newest)?;
     if commit == newest {
         return Some(0);
     }
-    let range = format!("{commit}..{newest}");
-    output(
-        "git",
-        &["-C", checkout.to_str()?, "rev-list", "--count", &range],
-    )?
-    .parse()
-    .ok()
+    let key = (commit.to_owned(), newest.to_owned());
+    let mut counts = COUNTS.lock().unwrap();
+    let due = counts
+        .retry
+        .get(&key)
+        .is_some_and(|at| Instant::now() >= *at);
+    if !counts.counted.contains_key(&key) || due {
+        counts.retry.remove(&key);
+        counts.counted.insert(key.clone(), None);
+        if counts.queue.is_none()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            let (tx, rx) = mpsc::unbounded_channel();
+            rt.spawn(count_behind(rx));
+            counts.queue = Some(tx);
+        }
+        if let Some(queue) = &counts.queue {
+            let _ = queue.send((checkout.to_owned(), key.0.clone(), key.1.clone()));
+        }
+    }
+    counts.counted[&key]
+}
+
+/// Whether a count's come in since this was last asked (the heads to be told: info again).
+pub(crate) fn counted_since() -> bool {
+    COUNTED_NEW.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// git's answer in a checkout, stripped, or None if it failed or took longer than limit.
+async fn git_in(checkout: &Path, args: &[&str], limit: Duration) -> Option<String> {
+    let out = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(checkout)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = timeout(limit, out).await.ok()?.ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// What behind asks for, counted by git here, one at a time. One git here can't count (it hasn't one of the
+/// commits: this checkout's never fetched them) is counted again once origin's fetched, at most every FETCH_S; the
+/// checkout itself isn't moved (Python's Mesh._count).
+async fn count_behind(mut asked: mpsc::UnboundedReceiver<(PathBuf, String, String)>) {
+    let mut fetched: Option<Instant> = None;
+    while let Some((checkout, commit, newest)) = asked.recv().await {
+        let range = format!("{commit}..{newest}");
+        let count = ["rev-list", "--count", range.as_str()];
+        let mut n = git_in(&checkout, &count, Duration::from_secs(10)).await;
+        if n.is_none() && fetched.is_none_or(|at| at.elapsed() >= FETCH_S) {
+            fetched = Some(Instant::now());
+            git_in(
+                &checkout,
+                &["fetch", "-q", "origin"],
+                Duration::from_secs(120),
+            )
+            .await;
+            n = git_in(&checkout, &count, Duration::from_secs(10)).await;
+        }
+        let key = (commit, newest);
+        let mut counts = COUNTS.lock().unwrap();
+        match n.and_then(|n| n.parse::<u64>().ok()) {
+            Some(n) => {
+                counts.counted.insert(key, Some(n));
+                COUNTED_NEW.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            None => {
+                counts.retry.insert(key, Instant::now() + FETCH_S); // (asked for again once origin can be fetched again)
+            }
+        }
+    }
 }
 
 pub(crate) fn mesh_commit(value: &Value) -> Option<&str> {
@@ -1052,7 +1171,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let mut sig_term = signal(SignalKind::terminate())?;
     let mut sig_int = signal(SignalKind::interrupt())?;
     let mut sig_bind = signal(SignalKind::user_defined1())?;
-    let host = output("hostname", &[]).unwrap_or_else(|| "localhost".to_owned());
+    let host = crate::state::hostname();
     let _lock = lock(&options.state, &host)?;
     let me = options.state.join("server.json");
     let mut identity = read_json(&me)
@@ -1116,6 +1235,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         inbox,
         shared: crate::shared::Shared::default(),
         notes: crate::notes::Notes::new(),
+        peeked: std::collections::HashMap::new(),
         usage_alerts: crate::usagealerts::UsageAlerts::load(&options.state),
         deciders: crate::deciders::Deciders::load(&options.state),
         checkout,
@@ -1160,19 +1280,16 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         io::stdout().flush()?;
     }
     {
-        let mut server = local.lock().unwrap();
-        let dir = server.dir.clone();
-        for session in server.sessions.values_mut() {
-            if let Err(issue) = crate::bot::recover(&dir, session) {
-                eprintln!("baude-server: {issue}");
-            }
-        }
+        // (each Bot's folder by its name, its memory its docs' Home)
+        crate::bot::settle(&mut local.lock().unwrap());
     }
     Mesh::start(&local);
     crate::hostsetup::start(&local, &options.socket);
     crate::selfupdate::updater(&local, options.auto_update, options.follow_checkout);
     crate::shared::start(&local);
     crate::autofix::start(&local);
+    // (queues a restart cut short: sent as at a turn's end, hostqueue.send_left)
+    sessions::send_left(&mut local.lock().unwrap());
     crate::tasks::start(&local, &options.socket);
     tokio::spawn(watch_health(local.clone()));
     let mut connections = tokio::task::JoinSet::new();

@@ -216,6 +216,17 @@ pub(crate) fn output(program: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// The machine's name, as Python's socket.gethostname() says it (no `hostname` program: a PATH without one too).
+pub(crate) fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most buf.len() bytes into buf.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return "localhost".to_owned();
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
 pub(crate) fn read_json(path: &Path) -> Option<Value> {
     let data = fs::read(path).ok()?;
     serde_json::from_slice(&data).ok()
@@ -334,6 +345,22 @@ pub(crate) struct Session {
     pub deleting: Option<(u64, Value)>,
     pub track: crate::track::Track,
     pub queue_held: bool,
+    /// Its queue kept past a turn a revert stopped (hostqueue's queue_left): sent at the next turn's end or a send-now.
+    pub queue_left: bool,
+    /// Its agent sent a follow-up at the turn going on (not one the host keeps): one more turn of its own to come.
+    pub sent_at_turn: bool,
+    /// A remote Bot's Home.md, fetched for its child before its agent starts (prefetch_bot_memory).
+    pub remote_bot_memory: Option<String>,
+    /// At its browser's tools now (Emission's: what its browser glows for), and whose call's begun (None: its own,
+    /// else a subagent's Agent call id): serverstate's acting, acting_by.
+    pub acting: bool,
+    pub acting_by: BTreeMap<Option<String>, bool>,
+    /// Its agent streams what it writes (text come whole after is what was streamed already).
+    pub streamed: bool,
+    /// Its turn's latest tool calls in plain words ({text, at}, the newest last): Inbox Running's lines (#492).
+    pub doing: Vec<Value>,
+    /// What its turn's tools looked at: browser, terminal ({at, id?}), Running's pictures (#492).
+    pub peeks: BTreeMap<String, Value>,
     pub scan: TranscriptInfo,
     /// The request id of the host's own get_context_usage still unanswered.
     pub context_route: Option<String>,
@@ -342,6 +369,15 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    /// What its turn's tools looked at, of this turn (peek's).
+    pub fn this_turns_peeks(&self) -> BTreeMap<String, Value> {
+        self.peeks
+            .iter()
+            .filter(|(_, v)| v["at"].as_f64().unwrap_or(0.0) >= self.turn_began.unwrap_or(0.0))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+
     pub fn session_id(&self) -> &str {
         self.meta["id"].as_str().expect("validated session ID")
     }
@@ -357,17 +393,34 @@ impl Session {
     }
 
     pub fn transcript(&self, dir: &Path) -> Option<PathBuf> {
+        self.transcript_finder(dir).find()
+    }
+
+    /// Where to look for its transcript, taken under the lock and looked for (find) off it.
+    pub(crate) fn transcript_finder(&self, dir: &Path) -> TranscriptFinder {
         if self.keeps_transcript() {
             let path = dir
                 .join("transcripts")
                 .join(format!("{}.jsonl", self.session_id()));
-            return path.is_file().then_some(path);
+            return TranscriptFinder::Kept(path);
         }
-        self.meta["path"]
-            .as_str()
-            .map(PathBuf::from)
-            .filter(|p| p.is_file())
-            .or_else(|| find_transcript(id(&self.meta["cli_id"]).unwrap_or(self.session_id())))
+        TranscriptFinder::Agent {
+            path: self.meta["path"].as_str().map(PathBuf::from),
+            cli_id: id(&self.meta["cli_id"])
+                .unwrap_or(self.session_id())
+                .to_owned(),
+        }
+    }
+
+    /// Its title as the listing gives it: its own, its transcript's, else its prompt cut at 90.
+    pub(crate) fn title(&self) -> Value {
+        let prompt = tidy(self.meta["prompt"].as_str().unwrap_or_default(), 90);
+        let info_title = self.scan.title();
+        json!(
+            text(&self.meta["title"])
+                .or(info_title.as_deref())
+                .or_else(|| (!prompt.is_empty()).then_some(prompt.as_str()))
+        )
     }
 
     pub fn keeps_transcript(&self) -> bool {
@@ -422,11 +475,7 @@ impl Session {
         } else {
             json!({"id": "chats", "name": "Chats"})
         };
-        let prompt = tidy(self.meta["prompt"].as_str().unwrap_or_default(), 90);
-        let info_title = info.title();
-        let title = text(&self.meta["title"])
-            .or(info_title.as_deref())
-            .or_else(|| (!prompt.is_empty()).then_some(prompt.as_str()));
+        let title = self.title();
         let mut context = self.meta["context_usage"].clone();
         if let Some(context) = context.as_object_mut() {
             context.shift_remove("categories");
@@ -444,8 +493,14 @@ impl Session {
             "state": if self.process.is_none() {"stopped"} else if !self.asks.is_empty() {"waiting"} else if self.busy {"working"} else {"idle"},
             "prompts": info.prompts, "transcript": path,
             "subagents": subagents(path.as_deref().filter(|_| !self.keeps_transcript())).values().map(|st| mtime_ns(st)).max().unwrap_or(0),
-            "commands": self.running_commands(), "running_tasks": self.track.running_tasks(), "task_asks": listed.0, "task_runs": listed.1, "autofix": crate::autofix::listing(&self.meta["autofix"]), "acting": false,
-            "doing": [], "peeks": [], "on_phone": crate::phones::on_phone(self.session_id()), "elsewhere": false, "account": account.0,
+            "commands": self.running_commands(), "running_tasks": self.track.running_tasks(), "task_asks": listed.0, "task_runs": listed.1, "autofix": crate::autofix::listing(&self.meta["autofix"]),
+            "acting": self.acting && self.busy && self.asks.is_empty(),
+            "doing": if self.busy && self.asks.is_empty() {
+                self.doing.iter().filter(|d| d["at"].as_f64().unwrap_or(0.0) >= self.turn_began.unwrap_or(0.0)).cloned().collect()
+            } else { vec![] },
+            "peeks": if self.busy && self.asks.is_empty() {
+                self.this_turns_peeks().into_keys().collect()
+            } else { vec![] }, "on_phone": crate::phones::on_phone(self.session_id()), "elsewhere": false, "account": account.0,
             "account_gone": account.1, "account_disabled": account.2, "account_exhausted": crate::hostresume::listed(dir, &self.meta).0, "account_resets": crate::hostresume::listed(dir, &self.meta).1,
             "context": context, "bot": bot_name.map(|name| json!({"name": name, "since": bot["since"], "picture": fs::metadata(bot_dir(dir,&self.meta).join("picture")).ok().map(|st| mtime(&st))})),
             "rotated": if bot_name.is_some() {self.meta["rotated"].clone()} else {Value::Null},
@@ -668,6 +723,26 @@ pub(crate) fn bot_dir(dir: &Path, meta: &Value) -> PathBuf {
         .join(meta["id"].as_str().unwrap_or_default())
 }
 
+/// A session's transcript to look for (Session.transcript_finder).
+pub(crate) enum TranscriptFinder {
+    Kept(PathBuf),
+    Agent {
+        path: Option<PathBuf>,
+        cli_id: String,
+    },
+}
+
+impl TranscriptFinder {
+    pub(crate) fn find(self) -> Option<PathBuf> {
+        match self {
+            TranscriptFinder::Kept(path) => path.is_file().then_some(path),
+            TranscriptFinder::Agent { path, cli_id } => path
+                .filter(|p| p.is_file())
+                .or_else(|| find_transcript(&cli_id)),
+        }
+    }
+}
+
 pub(crate) fn find_transcript(sid: &str) -> Option<PathBuf> {
     let config = env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|v| !v.is_empty())
@@ -708,16 +783,30 @@ impl TranscriptInfo {
     /// Its title as Python's transcripts.scan_session gives it: a rename, else an agent name, else a summary, else
     /// its first (or last) prompt, plain and cut at 90.
     pub(crate) fn title(&self) -> Option<String> {
-        if let Some(t) = self.title.as_ref().or(self.agent_name.as_ref()).or(self.summary.as_ref()) {
+        if let Some(t) = self
+            .title
+            .as_ref()
+            .or(self.agent_name.as_ref())
+            .or(self.summary.as_ref())
+        {
             return Some(t.clone());
         }
-        let first = clean_prompt(self.first_prompt.as_deref().or(self.last_prompt.as_deref()).unwrap_or_default());
+        let first = clean_prompt(
+            self.first_prompt
+                .as_deref()
+                .or(self.last_prompt.as_deref())
+                .unwrap_or_default(),
+        );
         let first = plain(&first.split_whitespace().collect::<Vec<_>>().join(" "));
         if first.is_empty() {
             return None;
         }
         let cut: String = first.chars().take(90).collect();
-        Some(if first.chars().count() > 90 { cut + "…" } else { cut })
+        Some(if first.chars().count() > 90 {
+            cut + "…"
+        } else {
+            cut
+        })
     }
 
     fn read(&mut self, path: Option<&Path>, stat: Option<&fs::Metadata>) {
@@ -789,7 +878,14 @@ impl TranscriptInfo {
 }
 
 const STOPPED: &str = "[Request interrupted by user";
-const NOT_TYPED: &[&str] = &["<system-reminder", "<local-command", "Caveat:", "<task-notification", "<ci-monitor-event", STOPPED];
+const NOT_TYPED: &[&str] = &[
+    "<system-reminder",
+    "<local-command",
+    "Caveat:",
+    "<task-notification",
+    "<ci-monitor-event",
+    STOPPED,
+];
 
 /// The parts of a user message the person wrote (Python's _prompt_texts): text blocks, leading reminders taken off,
 /// injected text left out.
@@ -806,7 +902,9 @@ fn prompt_texts(content: &Value) -> Vec<String> {
     texts
         .into_iter()
         .map(strip_reminders)
-        .filter(|t| !t.trim().is_empty() && !NOT_TYPED.iter().any(|n| t.trim_start().starts_with(n)))
+        .filter(|t| {
+            !t.trim().is_empty() && !NOT_TYPED.iter().any(|n| t.trim_start().starts_with(n))
+        })
         .map(str::to_owned)
         .collect()
 }
@@ -828,7 +926,11 @@ fn strip_reminders(text: &str) -> &str {
 
 /// A user record the person typed (Python's _is_prompt).
 fn is_prompt(rec: &Value) -> bool {
-    if rec["type"] != "user" || truthy(&rec["isMeta"]) || truthy(&rec["isSidechain"]) || truthy(&rec["isCompactSummary"]) {
+    if rec["type"] != "user"
+        || truthy(&rec["isMeta"])
+        || truthy(&rec["isSidechain"])
+        || truthy(&rec["isCompactSummary"])
+    {
         return false;
     }
     let content = &rec["message"]["content"];
@@ -848,7 +950,9 @@ fn command_text(text: &str) -> String {
         Some(text[start..start + end].trim().to_owned())
     };
     match tag("command-name") {
-        Some(name) => format!("{name} {}", tag("command-args").unwrap_or_default()).trim().to_owned(),
+        Some(name) => format!("{name} {}", tag("command-args").unwrap_or_default())
+            .trim()
+            .to_owned(),
         None => text.to_owned(),
     }
 }
@@ -858,7 +962,10 @@ fn clean_prompt(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     loop {
-        let at = [rest.find("<pasted_content"), rest.find("</pasted_content")].into_iter().flatten().min();
+        let at = [rest.find("<pasted_content"), rest.find("</pasted_content")]
+            .into_iter()
+            .flatten()
+            .min();
         let Some(i) = at else { break };
         let Some(j) = rest[i..].find('>') else { break };
         out.push_str(&rest[..i]);
@@ -870,8 +977,15 @@ fn clean_prompt(text: &str) -> String {
 
 /// Markdown marks taken out, as titles are plain text: **, __, `, ~~ anywhere, a heading's #s at the start.
 fn plain(text: &str) -> String {
-    let text = if text.starts_with('#') { text.trim_start_matches('#').trim_start() } else { text };
-    text.replace("**", "").replace("__", "").replace('`', "").replace("~~", "")
+    let text = if text.starts_with('#') {
+        text.trim_start_matches('#').trim_start()
+    } else {
+        text
+    };
+    text.replace("**", "")
+        .replace("__", "")
+        .replace('`', "")
+        .replace("~~", "")
 }
 
 #[cfg(test)]
@@ -881,13 +995,18 @@ mod title_tests {
     #[test]
     fn a_transcripts_title_is_pythons() {
         let mut info = TranscriptInfo::default();
-        info.first_prompt = Some(command_text(&prompt_texts(&serde_json::json!([
-            {"type": "text", "text": "<system-reminder>x</system-reminder>\n## **list**   the <pasted_content id=1>files</pasted_content>"}
-        ]))[0]));
+        info.first_prompt = Some(command_text(
+            &prompt_texts(&serde_json::json!([
+                {"type": "text", "text": "<system-reminder>x</system-reminder>\n## **list**   the <pasted_content id=1>files</pasted_content>"}
+            ]))[0],
+        ));
         assert_eq!(info.title().as_deref(), Some("list the files"));
         info.summary = Some("Summed".into());
         assert_eq!(info.title().as_deref(), Some("Summed"));
-        assert_eq!(command_text("<command-name>/foo</command-name><command-args> x </command-args>"), "/foo x");
+        assert_eq!(
+            command_text("<command-name>/foo</command-name><command-args> x </command-args>"),
+            "/foo x"
+        );
     }
 }
 

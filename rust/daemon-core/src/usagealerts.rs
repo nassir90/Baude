@@ -54,19 +54,30 @@ fn limits(server: &Server, key: &str) -> Vec<baude_accounts::Limit> {
 fn subscriptions(server: &Server) -> Vec<Subscription> {
     let mut chats: BTreeMap<(String, String), u64> = BTreeMap::new();
     for s in server.sessions.values() {
-        let Some(key) = crate::accounts::subscription(&s.meta) else { continue };
+        let Some(key) = crate::accounts::subscription(&s.meta) else {
+            continue;
+        };
         if crate::state::truthy(&s.meta["archived"]) {
             continue;
         }
         let working = s.process.is_some() && s.asks.is_empty() && s.busy;
-        *chats.entry((key.clone(), baude_accounts::key_provider(&key))).or_default() += u64::from(working);
+        *chats
+            .entry((key.clone(), baude_accounts::key_provider(&key)))
+            .or_default() += u64::from(working);
     }
     chats
         .into_iter()
         .map(|((key, provider), running)| {
-            let name = baude_accounts::account(&key).and_then(|a| a["name"].as_str().map(str::to_owned));
+            let name =
+                baude_accounts::account(&key).and_then(|a| a["name"].as_str().map(str::to_owned));
             let limits = limits(server, &key);
-            Subscription { key, provider, name, running, limits }
+            Subscription {
+                key,
+                provider,
+                name,
+                running,
+                limits,
+            }
         })
         .collect()
 }
@@ -74,7 +85,11 @@ fn subscriptions(server: &Server) -> Vec<Subscription> {
 /// Python's round() of a float: halves to even.
 fn round(f: f64) -> i64 {
     let r = f.round();
-    if (f - f.trunc()).abs() == 0.5 && (r as i64) % 2 != 0 { (r - f.signum()) as i64 } else { r as i64 }
+    if (f - f.trunc()).abs() == 0.5 && (r as i64) % 2 != 0 {
+        (r - f.signum()) as i64
+    } else {
+        r as i64
+    }
 }
 
 impl UsageAlerts {
@@ -89,13 +104,25 @@ impl UsageAlerts {
                 }
             }
         }
-        Self { items: Vec::new(), dismissed }
+        Self {
+            items: Vec::new(),
+            dismissed,
+        }
     }
 
     fn write(&self, dir: &std::path::Path) {
-        let mut all: Vec<Value> = self.dismissed.iter().map(|(k, w, r)| json!([k, w, r])).collect();
+        let mut all: Vec<Value> = self
+            .dismissed
+            .iter()
+            .map(|(k, w, r)| json!([k, w, r]))
+            .collect();
         all.sort_by(|a, b| py_cmp(a, b));
-        let _ = crate::atomic::write_json(&dir.join(FILE), &json!(all), None, crate::atomic::Options::default());
+        let _ = crate::atomic::write_json(
+            &dir.join(FILE),
+            &json!(all),
+            None,
+            crate::atomic::Options::default(),
+        );
     }
 }
 
@@ -103,7 +130,11 @@ impl UsageAlerts {
 /// can't order None against numbers; ties kept as they are).
 fn py_cmp(a: &Value, b: &Value) -> std::cmp::Ordering {
     let key = |v: &Value| -> (String, String, Option<i64>) {
-        (crate::state::text(&v[0]).unwrap_or_default().to_owned(), crate::state::text(&v[1]).unwrap_or_default().to_owned(), v[2].as_i64())
+        (
+            crate::state::text(&v[0]).unwrap_or_default().to_owned(),
+            crate::state::text(&v[1]).unwrap_or_default().to_owned(),
+            v[2].as_i64(),
+        )
     };
     key(a).cmp(&key(b))
 }
@@ -117,13 +148,22 @@ pub(crate) fn look(server: &mut Server) {
     for sub in &subscriptions {
         for (window, percent, resets) in &sub.limits {
             let resets = resets.map(round);
-            if !baude_accounts::WHOLE_WINDOWS.contains(&window.as_str()) || *percent < ALERT_AT || resets.is_some_and(|r| (r as f64) <= at) {
+            if !baude_accounts::WHOLE_WINDOWS.contains(&window.as_str())
+                || *percent < ALERT_AT
+                || resets.is_some_and(|r| (r as f64) <= at)
+            {
                 continue;
             }
-            if alerts.dismissed.contains(&(json!(sub.key), json!(window), resets)) {
+            if alerts
+                .dismissed
+                .contains(&(json!(sub.key), json!(window), resets))
+            {
                 continue;
             }
-            let name = sub.name.clone().unwrap_or_else(|| baude_wire::py::capitalize(&sub.provider));
+            let name = sub
+                .name
+                .clone()
+                .unwrap_or_else(|| baude_wire::py::capitalize(&sub.provider));
             let mut item = json!({"key": sub.key, "provider": sub.provider, "window": window, "percent": round(*percent),
                                   "name": name, "chats": sub.running});
             if let Some(r) = resets {
@@ -133,7 +173,9 @@ pub(crate) fn look(server: &mut Server) {
         }
     }
     let alerts = &mut server.usage_alerts;
-    alerts.dismissed.retain(|d| d.2.is_none_or(|r| r as f64 > at));
+    alerts
+        .dismissed
+        .retain(|d| d.2.is_none_or(|r| r as f64 > at));
     if alerts.items != items {
         alerts.items = items;
         server.info_dirty = true;

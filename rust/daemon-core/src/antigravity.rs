@@ -23,20 +23,38 @@ const POLL: Duration = Duration::from_secs(1);
 const MOST_OUTPUT: usize = 32_000;
 const INIT_RID: &str = "baude_1"; // (the core's initialize: what its answer's for)
 const ISOLATION_KEYS: [&str; 7] = [
-    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "ANTIGRAVITY_CREDENTIAL_SCOPE", "ANTIGRAVITY_GEMINI_DIR",
-    "ANTIGRAVITY_APP_DATA_DIR", "JETSKI_OAUTH_TOKEN", "GEMINI_API_KEY", "AGY_ADC_AUTH",
+    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+    "ANTIGRAVITY_CREDENTIAL_SCOPE",
+    "ANTIGRAVITY_GEMINI_DIR",
+    "ANTIGRAVITY_APP_DATA_DIR",
+    "JETSKI_OAUTH_TOKEN",
+    "GEMINI_API_KEY",
+    "AGY_ADC_AUTH",
 ];
-const WEB_SEARCH_NAMES: [&str; 7] =
-    ["search_web", "web_search", "websearch", "search web", "search the web", "web search", "google_web_search"];
-pub(crate) const NATIVE: [(&str, &str); 5] =
-    [("default", "default"), ("acceptEdits", "accept-edits"), ("plan", "plan"), ("auto", "auto"), ("bypassPermissions", "default")];
+const WEB_SEARCH_NAMES: [&str; 7] = [
+    "search_web",
+    "web_search",
+    "websearch",
+    "search web",
+    "search the web",
+    "web search",
+    "google_web_search",
+];
+pub(crate) const NATIVE: [(&str, &str); 5] = [
+    ("default", "default"),
+    ("acceptEdits", "accept-edits"),
+    ("plan", "plan"),
+    ("auto", "auto"),
+    ("bypassPermissions", "default"),
+];
 
 // (agy's word that its subscription's quota is used up, said as a reply of the model's, its turn ending as any does:
 // "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h50m55s.")
 static QUOTA_SAID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)quota reached\b[^\n]*?\bResets in\s+(?:(?P<h>\d+)h)?\s*(?:(?P<m>\d+)m)?\s*(?:(?P<s>\d+)s)?").unwrap()
 });
-static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)").unwrap());
+static VERSION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)").unwrap());
 
 fn truthy(v: &Value) -> bool {
     crate::state::truthy(v)
@@ -47,7 +65,9 @@ fn said(v: &Value) -> String {
 }
 
 fn now() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 pub(crate) fn native(mode: &str) -> Option<&'static str> {
@@ -56,7 +76,11 @@ pub(crate) fn native(mode: &str) -> Option<&'static str> {
 
 /// A mode an Antigravity chat can be in: one of agy's, else Manual.
 pub(crate) fn mode(mode: Option<&str>) -> &'static str {
-    NATIVE.iter().map(|(m, _)| *m).find(|m| Some(*m) == mode).unwrap_or("default")
+    NATIVE
+        .iter()
+        .map(|(m, _)| *m)
+        .find(|m| Some(*m) == mode)
+        .unwrap_or("default")
 }
 
 /// A user message's content as ACP prompt blocks, or why it can't be one.
@@ -100,7 +124,9 @@ pub(crate) fn choices(options: &[Value]) -> Vec<Value> {
             _ => vec![],
         };
         for entry in entries {
-            let Some(value) = entry["value"].as_str().filter(|v| !v.is_empty()) else { continue };
+            let Some(value) = entry["value"].as_str().filter(|v| !v.is_empty()) else {
+                continue;
+            };
             if !seen.insert(value.to_owned()) {
                 continue;
             }
@@ -135,17 +161,36 @@ fn supported_version(value: Option<&str>) -> bool {
 pub(crate) fn quota_reset(text: &str, at: f64) -> Option<f64> {
     let m = QUOTA_SAID.captures(text)?;
     let part = |k: &str| m.name(k).map(|g| g.as_str().parse::<f64>().unwrap_or(0.0));
-    if ["h", "m", "s"].iter().all(|k| m.name(k).is_none_or(|g| g.as_str().is_empty())) {
+    if ["h", "m", "s"]
+        .iter()
+        .all(|k| m.name(k).is_none_or(|g| g.as_str().is_empty()))
+    {
         return None;
     }
-    Some(at + part("h").unwrap_or(0.0) * 3600.0 + part("m").unwrap_or(0.0) * 60.0 + part("s").unwrap_or(0.0))
+    Some(
+        at + part("h").unwrap_or(0.0) * 3600.0
+            + part("m").unwrap_or(0.0) * 60.0
+            + part("s").unwrap_or(0.0),
+    )
 }
 
 /// An ACP tool_call or request_permission object as Baude's canonical (name, input).
 fn normalize_tool(update: &Value) -> (String, Value) {
-    let title = if truthy(&update["title"]) { said(&update["title"]) } else { "Antigravity tool".to_owned() };
-    let raw = if truthy(&update["rawInput"]) { update["rawInput"].clone() } else { json!({}) };
-    let inp = if raw.is_object() { raw } else { json!({"input": raw}) };
+    let title = if truthy(&update["title"]) {
+        said(&update["title"])
+    } else {
+        "Antigravity tool".to_owned()
+    };
+    let raw = if truthy(&update["rawInput"]) {
+        update["rawInput"].clone()
+    } else {
+        json!({})
+    };
+    let inp = if raw.is_object() {
+        raw
+    } else {
+        json!({"input": raw})
+    };
     if WEB_SEARCH_NAMES.contains(&baude_wire::py::strip(&title).to_lowercase().as_str()) {
         return ("WebSearch".into(), inp);
     }
@@ -159,16 +204,30 @@ fn tool_output(update: &Value) -> String {
             continue;
         }
         let inner = &part["content"];
-        if let Some(t) = inner["text"].as_str().filter(|t| !t.is_empty() && inner.is_object()) {
+        if let Some(t) = inner["text"]
+            .as_str()
+            .filter(|t| !t.is_empty() && inner.is_object())
+        {
             parts.push(t.to_owned());
         } else if let Some(t) = part["text"].as_str().filter(|t| !t.is_empty()) {
             parts.push(t.to_owned());
         }
     }
     let output = parts.join("\n");
-    if output.is_empty() && let Some(raw) = update.get("rawOutput").filter(|r| !r.is_null()) {
+    if output.is_empty()
+        && let Some(raw) = update.get("rawOutput").filter(|r| !r.is_null())
+    {
         return raw.as_str().map_or_else(
-            || baude_wire::py::write(raw, baude_wire::py::Style { ascii: false, indent: Some(2), ..Default::default() }),
+            || {
+                baude_wire::py::write(
+                    raw,
+                    baude_wire::py::Style {
+                        ascii: false,
+                        indent: Some(2),
+                        ..Default::default()
+                    },
+                )
+            },
             str::to_owned,
         );
     }
@@ -176,14 +235,25 @@ fn tool_output(update: &Value) -> String {
 }
 
 fn realpath(path: &str) -> String {
-    let expanded = if let Some(rest) = path.strip_prefix("~/") { crate::state::home().join(rest) } else if path == "~" { crate::state::home() } else { PathBuf::from(path) };
-    std::fs::canonicalize(&expanded).unwrap_or(expanded).to_string_lossy().into_owned()
+    let expanded = if let Some(rest) = path.strip_prefix("~/") {
+        crate::state::home().join(rest)
+    } else if path == "~" {
+        crate::state::home()
+    } else {
+        PathBuf::from(path)
+    };
+    std::fs::canonicalize(&expanded)
+        .unwrap_or(expanded)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The isolated Gemini directory of a named account (or BAUDE_ANTIGRAVITY_HOME), or None for the CLI's own sign-in.
 pub(crate) fn resolve_home(profile: &str) -> Option<String> {
     let home = if profile.is_empty() {
-        std::env::var("BAUDE_ANTIGRAVITY_HOME").ok().filter(|h| !h.is_empty())
+        std::env::var("BAUDE_ANTIGRAVITY_HOME")
+            .ok()
+            .filter(|h| !h.is_empty())
     } else {
         baude_accounts::antigravity_home(profile).ok()
     };
@@ -198,16 +268,29 @@ fn credential_scope(home: &str) -> String {
 
 /// (argv, env) for `agy acp` (or `agy acp --login`), each account's credentials kept apart: an isolated home its own
 /// file-backed tokens in its --gemini-dir under a scope of its own; none, the CLI's own sign-in.
-pub(crate) fn launch_spec(exe: &Path, home: Option<&str>, extra: &std::collections::BTreeMap<String, String>, login: bool) -> (Vec<String>, std::collections::BTreeMap<String, String>) {
+pub(crate) fn launch_spec(
+    exe: &Path,
+    home: Option<&str>,
+    extra: &std::collections::BTreeMap<String, String>,
+    login: bool,
+) -> (Vec<String>, std::collections::BTreeMap<String, String>) {
     let mut args = vec![exe.to_string_lossy().into_owned(), "acp".into()];
     let mut env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     env.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
     env.retain(|k, _| !ISOLATION_KEYS.contains(&k.as_str()));
     if let Some(home) = home.filter(|h| !h.is_empty()) {
         let real = realpath(home);
-        args.extend(["--gemini-dir".into(), real.clone(), "--app-data-dir".into(), "antigravity-acp".into()]);
+        args.extend([
+            "--gemini-dir".into(),
+            real.clone(),
+            "--app-data-dir".into(),
+            "antigravity-acp".into(),
+        ]);
         env.insert("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "1".into());
-        env.insert("ANTIGRAVITY_CREDENTIAL_SCOPE".into(), credential_scope(&real));
+        env.insert(
+            "ANTIGRAVITY_CREDENTIAL_SCOPE".into(),
+            credential_scope(&real),
+        );
     }
     if login {
         args.push("--login".into());
@@ -218,8 +301,13 @@ pub(crate) fn launch_spec(exe: &Path, home: Option<&str>, extra: &std::collectio
 /// Where agy keeps its conversations: an account's isolated directory's, else the CLI's own sign-in's.
 fn brain_dir(home: Option<&str>) -> PathBuf {
     match home {
-        Some(home) => Path::new(&realpath(home)).join("antigravity-acp").join("brain"),
-        None => crate::state::home().join(".gemini").join("antigravity-cli").join("brain"),
+        Some(home) => Path::new(&realpath(home))
+            .join("antigravity-acp")
+            .join("brain"),
+        None => crate::state::home()
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain"),
     }
 }
 
@@ -232,7 +320,10 @@ pub(crate) fn exe() -> Option<PathBuf> {
 }
 
 fn arg(value: &Value) -> Value {
-    value.as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| value.clone())
+    value
+        .as_str()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_else(|| value.clone())
 }
 
 // ---- agy's subagents, followed in its own records (#341)
@@ -257,8 +348,24 @@ struct Subagents {
 impl Subagents {
     fn started(&mut self, io: &mut Io, tool_id: &str, inp: &Value) {
         let task = format!("agy-{tool_id}");
-        let role = if truthy(&inp["description"]) { said(&inp["description"]) } else { String::new() };
-        self.calls.push((tool_id.to_owned(), Call { task: task.clone(), role, since: now(), conv: None, offset: 0, tools: VecDeque::new(), done: false, report: None }));
+        let role = if truthy(&inp["description"]) {
+            said(&inp["description"])
+        } else {
+            String::new()
+        };
+        self.calls.push((
+            tool_id.to_owned(),
+            Call {
+                task: task.clone(),
+                role,
+                since: now(),
+                conv: None,
+                offset: 0,
+                tools: VecDeque::new(),
+                done: false,
+                report: None,
+            },
+        ));
         let mut m = json!({"type": "system", "subtype": "task_started", "task_id": task, "tool_use_id": tool_id, "task_type": "local_agent",
             "description": if truthy(&inp["description"]) { inp["description"].clone() } else { json!("Subagent") }});
         if truthy(&inp["subagent_type"]) {
@@ -296,16 +403,29 @@ impl Subagents {
     }
 
     fn find(&self, thread: Option<&str>, call: &Call) -> Option<String> {
-        let folder = self.brain.join(thread?).join(".system_generated").join("subagents");
+        let folder = self
+            .brain
+            .join(thread?)
+            .join(".system_generated")
+            .join("subagents");
         let mut found = vec![];
         for entry in std::fs::read_dir(folder).ok()?.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let Ok(rec) = std::fs::read(&path).map_err(|_| ()).and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|_| ())) else { continue };
-            let Ok(made) = std::fs::metadata(&path).and_then(|m| m.modified()) else { continue };
-            let made = made.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+            let Ok(rec) = std::fs::read(&path)
+                .map_err(|_| ())
+                .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|_| ()))
+            else {
+                continue;
+            };
+            let Ok(made) = std::fs::metadata(&path).and_then(|m| m.modified()) else {
+                continue;
+            };
+            let made = made
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64());
             let role = rec["subagentDescriptor"]["role"].as_str().unwrap_or("");
             if let Some(conv) = rec["conversationId"].as_str()
                 && !self.taken.contains(conv)
@@ -315,18 +435,31 @@ impl Subagents {
                 found.push((made, conv.to_owned()));
             }
         }
-        found.into_iter().min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)).map(|f| f.1)
+        found
+            .into_iter()
+            .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|f| f.1)
     }
 }
 
 fn read(brain: &Path, io: &mut Io, tool_id: &str, call: &mut Call) {
-    let path = brain.join(call.conv.as_deref().unwrap()).join(".system_generated").join("logs").join("transcript.jsonl");
-    let Ok(mut f) = std::fs::File::open(path) else { return };
+    let path = brain
+        .join(call.conv.as_deref().unwrap())
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return;
+    };
     let mut data = vec![];
-    if std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(call.offset)).is_err() || std::io::Read::read_to_end(&mut f, &mut data).is_err() {
+    if std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(call.offset)).is_err()
+        || std::io::Read::read_to_end(&mut f, &mut data).is_err()
+    {
         return;
     }
-    let Some(end) = data.iter().rposition(|b| *b == b'\n') else { return };
+    let Some(end) = data.iter().rposition(|b| *b == b'\n') else {
+        return;
+    };
     call.offset += end as u64 + 1;
     for line in data[..end].split(|b| *b == b'\n') {
         if let Ok(step) = serde_json::from_slice::<Value>(line)
@@ -340,26 +473,48 @@ fn read(brain: &Path, io: &mut Io, tool_id: &str, call: &mut Call) {
 /// One of a subagent's steps, told as its message: the model's words and tool calls, a tool's result, and its report
 /// sent back (its summary, the task over).
 fn step_of(io: &mut Io, tool_id: &str, call: &mut Call, step: &Value) {
-    let at = step.get("step_index").map_or("None".to_owned(), baude_wire::py::repr);
+    let at = step
+        .get("step_index")
+        .map_or("None".to_owned(), baude_wire::py::repr);
     match step["type"].as_str() {
         Some("PLANNER_RESPONSE") => {
             let mut content = vec![];
-            if let Some(text) = step["content"].as_str().filter(|t| !baude_wire::py::strip(t).is_empty()) {
+            if let Some(text) = step["content"]
+                .as_str()
+                .filter(|t| !baude_wire::py::strip(t).is_empty())
+            {
                 content.push(json!({"type": "text", "text": text}));
             }
-            for (i, tc) in step["tool_calls"].as_array().into_iter().flatten().enumerate() {
+            for (i, tc) in step["tool_calls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
                 if !tc.is_object() {
                     continue;
                 }
-                let args: Map<String, Value> = tc["args"].as_object().map(|a| a.iter().map(|(k, v)| (k.clone(), arg(v))).collect()).unwrap_or_default();
-                let raw = if truthy(&tc["name"]) { said(&tc["name"]) } else { "tool".to_owned() };
-                if raw == "send_message" && let Some(m) = args.get("Message").and_then(Value::as_str) {
+                let args: Map<String, Value> = tc["args"]
+                    .as_object()
+                    .map(|a| a.iter().map(|(k, v)| (k.clone(), arg(v))).collect())
+                    .unwrap_or_default();
+                let raw = if truthy(&tc["name"]) {
+                    said(&tc["name"])
+                } else {
+                    "tool".to_owned()
+                };
+                if raw == "send_message"
+                    && let Some(m) = args.get("Message").and_then(Value::as_str)
+                {
                     call.report = Some(m.to_owned());
                 }
                 let (name, inp) = if raw != "send_message" {
                     crate::toolnames::normalize_call(&raw, &Value::Object(args), None, Some(true))
                 } else {
-                    ("SendMessage".to_owned(), json!({"message": args.get("Message").cloned().unwrap_or(Value::Null), "to": args.get("Recipient").cloned().unwrap_or(Value::Null)}))
+                    (
+                        "SendMessage".to_owned(),
+                        json!({"message": args.get("Message").cloned().unwrap_or(Value::Null), "to": args.get("Recipient").cloned().unwrap_or(Value::Null)}),
+                    )
                 };
                 let cid = format!("{tool_id}:{at}:{i}");
                 call.tools.push_back(cid.clone());
@@ -373,10 +528,20 @@ fn step_of(io: &mut Io, tool_id: &str, call: &mut Call, step: &Value) {
         Some("GENERIC") if !call.tools.is_empty() => {
             let cid = call.tools.pop_front().unwrap();
             let error = step["status"] == "ERROR";
-            let text = if error { &step["error"] } else { &step["content"] };
-            let text = if truthy(text) { said(text) } else { String::new() };
+            let text = if error {
+                &step["error"]
+            } else {
+                &step["content"]
+            };
+            let text = if truthy(text) {
+                said(text)
+            } else {
+                String::new()
+            };
             let chars: Vec<char> = text.chars().collect();
-            let tail: String = chars[chars.len().saturating_sub(MOST_OUTPUT)..].iter().collect();
+            let tail: String = chars[chars.len().saturating_sub(MOST_OUTPUT)..]
+                .iter()
+                .collect();
             io.emit.push(json!({"type": "user", "parent_tool_use_id": tool_id, "message": {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": cid, "content": tail, "is_error": error}]}}));
             if call.report.is_some() && call.tools.is_empty() && !call.done {
@@ -417,14 +582,20 @@ enum Then {
 
 /// agent_tools's {name: {command, args, env}} as ACP's McpServerStdio list.
 pub(crate) fn mcp_servers(servers: &Value) -> Vec<Value> {
-    let Some(servers) = servers.as_object() else { return vec![] };
+    let Some(servers) = servers.as_object() else {
+        return vec![];
+    };
     servers
         .iter()
         .filter(|(_, entry)| entry.is_object() && truthy(&entry["command"]))
         .map(|(name, entry)| {
             let env: Vec<Value> = entry["env"]
                 .as_object()
-                .map(|env| env.iter().map(|(k, v)| json!({"name": k, "value": baude_wire::py::py_str(v)})).collect())
+                .map(|env| {
+                    env.iter()
+                        .map(|(k, v)| json!({"name": k, "value": baude_wire::py::py_str(v)}))
+                        .collect()
+                })
                 .unwrap_or_default();
             let args = entry["args"].as_array().cloned().unwrap_or_default();
             json!({"name": name, "command": entry["command"], "args": args, "env": env})
@@ -466,12 +637,23 @@ pub(crate) struct AgyWire {
     stopped: bool,
 }
 
-pub(crate) fn spawn(start: Start, extra_env: &std::collections::BTreeMap<String, String>) -> Result<(tokio::process::Command, AgyWire), String> {
+pub(crate) fn spawn(
+    start: Start,
+    extra_env: &std::collections::BTreeMap<String, String>,
+) -> Result<(tokio::process::Command, AgyWire), String> {
     let exe = exe().ok_or_else(|| "Antigravity isn't installed".to_owned())?;
-    let home = start.home.clone().map(|h| realpath(&h)).or_else(|| resolve_home(&start.profile));
+    let home = start
+        .home
+        .clone()
+        .map(|h| realpath(&h))
+        .or_else(|| resolve_home(&start.profile));
     let (args, env) = launch_spec(&exe, home.as_deref(), extra_env, false);
     let mut command = tokio::process::Command::new(&args[0]);
-    command.args(&args[1..]).current_dir(&start.cwd).env_clear().envs(env);
+    command
+        .args(&args[1..])
+        .current_dir(&start.cwd)
+        .env_clear()
+        .envs(env);
     Ok((command, wire(start, home.as_deref())))
 }
 
@@ -505,7 +687,11 @@ fn wire(start: Start, home: Option<&str>) -> AgyWire {
         asks: vec![],
         context_usage: json!({}),
         last_text: String::new(),
-        subagents: Subagents { brain: brain_dir(home), calls: vec![], taken: HashSet::new() },
+        subagents: Subagents {
+            brain: brain_dir(home),
+            calls: vec![],
+            taken: HashSet::new(),
+        },
         poll_at: None,
         stopped: false,
     }
@@ -535,30 +721,49 @@ impl AgyWire {
 
     fn write(&self, io: &mut Io, msg: Value) {
         let mut v = json!({"jsonrpc": "2.0"});
-        v.as_object_mut().unwrap().extend(msg.as_object().cloned().unwrap_or_default());
+        v.as_object_mut()
+            .unwrap()
+            .extend(msg.as_object().cloned().unwrap_or_default());
         io.write.push(v);
     }
 
     fn rpc(&mut self, io: &mut Io, method: &str, params: Value, then: Then) -> u64 {
         self.ids += 1;
         self.pending.insert(self.ids, then);
-        self.write(io, json!({"id": self.ids, "method": method, "params": params}));
+        self.write(
+            io,
+            json!({"id": self.ids, "method": method, "params": params}),
+        );
         self.ids
     }
 
     fn reply(&self, io: &mut Io, rid: &Value, result: Option<Value>, error: Option<&str>) {
         let response = match error {
             Some(error) => json!({"request_id": rid, "subtype": "error", "error": error}),
-            None => json!({"request_id": rid, "subtype": "success", "response": result.unwrap_or(json!({}))}),
+            None => {
+                json!({"request_id": rid, "subtype": "success", "response": result.unwrap_or(json!({}))})
+            }
         };
         emit(io, "control_response", json!({"response": response}));
     }
 
     fn result(&mut self, io: &mut Io, error: Option<&str>, interrupted: bool) {
-        let duration = self.started_at.map_or(0, |at| at.elapsed().as_millis() as u64);
-        let subtype = if interrupted { "error_during_execution" } else if error.is_some() { "error" } else { "success" };
-        emit(io, "result", json!({"subtype": subtype, "result": error.map_or(self.last_text.clone(), str::to_owned),
-            "is_error": error.is_some(), "duration_ms": duration, "num_turns": 1, "usage": {}}));
+        let duration = self
+            .started_at
+            .map_or(0, |at| at.elapsed().as_millis() as u64);
+        let subtype = if interrupted {
+            "error_during_execution"
+        } else if error.is_some() {
+            "error"
+        } else {
+            "success"
+        };
+        emit(
+            io,
+            "result",
+            json!({"subtype": subtype, "result": error.map_or(self.last_text.clone(), str::to_owned),
+            "is_error": error.is_some(), "duration_ms": duration, "num_turns": 1, "usage": {}}),
+        );
     }
 
     fn fail(&mut self, io: &mut Io, error: &str) {
@@ -582,14 +787,24 @@ impl AgyWire {
         }
         let version = result["agentInfo"]["version"].as_str();
         if !supported_version(version) {
-            let v = result["agentInfo"].get("version").map_or("None".to_owned(), said);
-            return self.fail(io, &format!("Antigravity {v} cannot serve Baude; update agy to 1.5.1 or later"));
+            let v = result["agentInfo"]
+                .get("version")
+                .map_or("None".to_owned(), said);
+            return self.fail(
+                io,
+                &format!("Antigravity {v} cannot serve Baude; update agy to 1.5.1 or later"),
+            );
         }
-        let caps = if truthy(&result["agentCapabilities"]) { result["agentCapabilities"].clone() } else { json!({}) };
+        let caps = if truthy(&result["agentCapabilities"]) {
+            result["agentCapabilities"].clone()
+        } else {
+            json!({})
+        };
         let mut params = json!({"cwd": self.cwd, "mcpServers": self.servers});
         if let Some(told) = self.instructions.clone().filter(|t| !t.is_empty()) {
             if !caps["sessionCapabilities"]["systemPrompt"].is_null() {
-                params["systemPrompt"] = json!({"mode": "append", "content": [{"type": "text", "text": told}]});
+                params["systemPrompt"] =
+                    json!({"mode": "append", "content": [{"type": "text", "text": told}]});
                 self.instructions = None;
             } else if truthy(&caps["_meta"]["antigravity"]["systemPrompt"]["append"]) {
                 params["_meta"] = json!({"antigravity": {"systemPrompt": {"append": told}}});
@@ -613,30 +828,64 @@ impl AgyWire {
     }
 
     fn opened(&mut self, io: &mut Io, result: &Value) {
-        self.thread = result["sessionId"].as_str().filter(|s| !s.is_empty()).map(str::to_owned).or_else(|| self.resume.clone());
+        self.thread = result["sessionId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| self.resume.clone());
         if self.thread.is_none() {
             return self.fail(io, "Antigravity did not return a session ID");
         }
-        self.set_config(io, result["configOptions"].as_array().cloned().unwrap_or_default());
-        let modes = if truthy(&result["modes"]) { result["modes"].clone() } else { json!({}) };
-        self.available_modes = modes["availableModes"].as_array().cloned().unwrap_or_default();
+        self.set_config(
+            io,
+            result["configOptions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        let modes = if truthy(&result["modes"]) {
+            result["modes"].clone()
+        } else {
+            json!({})
+        };
+        self.available_modes = modes["availableModes"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         if let Some(why) = self.unoffered(&self.mode.clone()) {
             return self.fail(io, &why);
         }
         let native = native(&self.mode).unwrap_or("default");
-        let current = modes["currentModeId"].as_str().filter(|m| !m.is_empty()).unwrap_or("default");
+        let current = modes["currentModeId"]
+            .as_str()
+            .filter(|m| !m.is_empty())
+            .unwrap_or("default");
         if native != current {
             // (agy opens and resumes each session in Default)
-            self.rpc(io, "session/set_mode", json!({"sessionId": self.thread, "modeId": native}), Then::SetMode(None));
+            self.rpc(
+                io,
+                "session/set_mode",
+                json!({"sessionId": self.thread, "modeId": native}),
+                Then::SetMode(None),
+            );
         } else {
             self.select_model(io, None);
         }
     }
 
     fn ready(&mut self, io: &mut Io) {
-        emit(io, "system", json!({"subtype": "init", "session_id": self.thread, "model": self.model}));
-        self.reply(io, &json!(INIT_RID), Some(json!({"current_permission_mode": self.mode, "commands": [],
-            "applied": {"model": self.model, "effort": null}})), None);
+        emit(
+            io,
+            "system",
+            json!({"subtype": "init", "session_id": self.thread, "model": self.model}),
+        );
+        self.reply(
+            io,
+            &json!(INIT_RID),
+            Some(json!({"current_permission_mode": self.mode, "commands": [],
+            "applied": {"model": self.model, "effort": null}})),
+            None,
+        );
         self.advance(io);
     }
 
@@ -646,7 +895,9 @@ impl AgyWire {
             return Some(format!("Unsupported Antigravity permission mode: {mode}"));
         };
         if native != "default" && !self.available_modes.iter().any(|m| m["id"] == native) {
-            return Some(format!("This Antigravity runtime does not offer {native} mode"));
+            return Some(format!(
+                "This Antigravity runtime does not offer {native} mode"
+            ));
         }
         None
     }
@@ -656,7 +907,11 @@ impl AgyWire {
         let choices = model_options(&self.config);
         if !choices.is_empty() {
             // (the host's catalog for this account: models.rs's picker, hello's list)
-            emit(io, "_agy_models", json!({"choices": choices, "profile": self.profile}));
+            emit(
+                io,
+                "_agy_models",
+                json!({"choices": choices, "profile": self.profile}),
+            );
         }
     }
 
@@ -667,13 +922,33 @@ impl AgyWire {
             return self.model_done(io, for_rid, None);
         }
         let choices = model_options(&self.config);
-        if !choices.is_empty() && !choices.iter().any(|c| c["resolvedModel"] == wanted.as_str()) {
-            return self.model_done(io, for_rid, Some(format!("Antigravity model {wanted} is unavailable for this account")));
+        if !choices.is_empty()
+            && !choices
+                .iter()
+                .any(|c| c["resolvedModel"] == wanted.as_str())
+        {
+            return self.model_done(
+                io,
+                for_rid,
+                Some(format!(
+                    "Antigravity model {wanted} is unavailable for this account"
+                )),
+            );
         }
         if !self.config.is_empty() {
-            self.rpc(io, "session/set_config_option", json!({"sessionId": self.thread, "configId": "model", "value": wanted}), Then::Model(for_rid, true));
+            self.rpc(
+                io,
+                "session/set_config_option",
+                json!({"sessionId": self.thread, "configId": "model", "value": wanted}),
+                Then::Model(for_rid, true),
+            );
         } else {
-            self.rpc(io, "session/set_model", json!({"sessionId": self.thread, "modelId": wanted}), Then::Model(for_rid, false));
+            self.rpc(
+                io,
+                "session/set_model",
+                json!({"sessionId": self.thread, "modelId": wanted}),
+                Then::Model(for_rid, false),
+            );
         }
     }
 
@@ -711,7 +986,12 @@ impl AgyWire {
         if let Some(told) = self.instructions.take().filter(|t| !t.is_empty()) {
             prompt.insert(0, json!({"type": "text", "text": told}));
         }
-        let rid = self.rpc(io, "session/prompt", json!({"sessionId": self.thread, "prompt": prompt}), Then::Prompt(None));
+        let rid = self.rpc(
+            io,
+            "session/prompt",
+            json!({"sessionId": self.thread, "prompt": prompt}),
+            Then::Prompt(None),
+        );
         self.prompts.insert(rid);
     }
 
@@ -723,7 +1003,12 @@ impl AgyWire {
             return;
         };
         self.split = true;
-        let rid = self.rpc(io, "session/prompt", json!({"sessionId": self.thread, "prompt": prompt}), Then::Prompt(Some(msg)));
+        let rid = self.rpc(
+            io,
+            "session/prompt",
+            json!({"sessionId": self.thread, "prompt": prompt}),
+            Then::Prompt(Some(msg)),
+        );
         self.prompts.insert(rid);
     }
 
@@ -736,7 +1021,10 @@ impl AgyWire {
         if !self.prompts.is_empty() || !self.turn {
             return;
         }
-        let (error, interrupted) = (self.turn_error.clone(), self.turn_cancelled && self.turn_error.is_none());
+        let (error, interrupted) = (
+            self.turn_error.clone(),
+            self.turn_cancelled && self.turn_error.is_none(),
+        );
         self.finish(io, error, interrupted);
     }
 
@@ -747,7 +1035,11 @@ impl AgyWire {
             return;
         }
         if !self.turn {
-            if matches!(kind, "tool_call" | "tool_call_update") && update["toolCallId"].as_str().is_some_and(|t| self.tools.contains_key(t)) {
+            if matches!(kind, "tool_call" | "tool_call_update")
+                && update["toolCallId"]
+                    .as_str()
+                    .is_some_and(|t| self.tools.contains_key(t))
+            {
                 return;
             }
             self.begin();
@@ -766,10 +1058,17 @@ impl AgyWire {
         self.flush_thought(io);
         self.flush_text(io);
         let mut error = error;
-        if error.is_none() && !interrupted && let Some(reset) = quota_reset(&self.last_text, now()) {
+        if error.is_none()
+            && !interrupted
+            && let Some(reset) = quota_reset(&self.last_text, now())
+        {
             // (its quota notice: the turn a usage limit's stopped, as Claude's and Codex's are, BaudeInternal#346)
             emit(io, "_limit_reset", json!({"reset": reset}));
-            emit(io, "_agy_exhausted", json!({"reset": reset, "profile": self.profile, "model": self.model}));
+            emit(
+                io,
+                "_agy_exhausted",
+                json!({"reset": reset, "profile": self.profile, "model": self.model}),
+            );
             error = Some(baude_wire::py::strip(&self.last_text).to_owned());
         }
         self.turn = false;
@@ -798,40 +1097,70 @@ impl AgyWire {
         if self.text_parts.is_empty() {
             let id = new_id();
             self.text_id = Some(id.clone());
-            emit(io, "stream_event", json!({"event": {"type": "message_start", "message": {"id": id}}}));
-            emit(io, "stream_event", json!({"event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text"}}}));
+            emit(
+                io,
+                "stream_event",
+                json!({"event": {"type": "message_start", "message": {"id": id}}}),
+            );
+            emit(
+                io,
+                "stream_event",
+                json!({"event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text"}}}),
+            );
         }
         self.text_parts.push(text.clone());
         self.last_text.push_str(&text);
-        emit(io, "stream_event", json!({"event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}}));
+        emit(
+            io,
+            "stream_event",
+            json!({"event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}}),
+        );
     }
 
     fn flush_thought(&mut self, io: &mut Io) {
         if !self.thought_parts.is_empty() {
-            emit(io, "assistant", json!({"message": {"id": new_id(), "role": "assistant", "model": self.model,
-                "content": [{"type": "thinking", "thinking": self.thought_parts.concat()}]}}));
+            emit(
+                io,
+                "assistant",
+                json!({"message": {"id": new_id(), "role": "assistant", "model": self.model,
+                "content": [{"type": "thinking", "thinking": self.thought_parts.concat()}]}}),
+            );
             self.thought_parts.clear();
         }
     }
 
     fn flush_text(&mut self, io: &mut Io) {
         if !self.text_parts.is_empty() {
-            emit(io, "assistant", json!({"message": {"id": self.text_id, "role": "assistant", "model": self.model,
-                "content": [{"type": "text", "text": self.text_parts.concat()}]}}));
+            emit(
+                io,
+                "assistant",
+                json!({"message": {"id": self.text_id, "role": "assistant", "model": self.model,
+                "content": [{"type": "text", "text": self.text_parts.concat()}]}}),
+            );
             self.text_parts.clear();
             self.text_id = None;
         }
     }
 
     fn tool(&mut self, io: &mut Io, update: &Value) {
-        let Some(tool_id) = update["toolCallId"].as_str().filter(|t| !t.is_empty()).map(str::to_owned) else { return };
+        let Some(tool_id) = update["toolCallId"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+        else {
+            return;
+        };
         if !self.tools.contains_key(&tool_id) {
             self.flush_thought(io);
             self.flush_text(io);
             let (name, inp) = normalize_tool(update);
             self.tools.insert(tool_id.clone(), name.clone());
-            emit(io, "assistant", json!({"message": {"id": tool_id, "role": "assistant", "content": [
-                {"type": "tool_use", "id": tool_id, "name": name, "input": inp}]}}));
+            emit(
+                io,
+                "assistant",
+                json!({"message": {"id": tool_id, "role": "assistant", "content": [
+                {"type": "tool_use", "id": tool_id, "name": name, "input": inp}]}}),
+            );
             if name == "Agent" {
                 self.subagents.started(io, &tool_id, &inp);
             }
@@ -840,48 +1169,102 @@ impl AgyWire {
             let mut output = tool_output(update);
             let chars: Vec<char> = output.chars().collect();
             if chars.len() > MOST_OUTPUT {
-                output = format!("[Earlier output truncated]\n{}", chars[chars.len() - MOST_OUTPUT..].iter().collect::<String>());
+                output = format!(
+                    "[Earlier output truncated]\n{}",
+                    chars[chars.len() - MOST_OUTPUT..]
+                        .iter()
+                        .collect::<String>()
+                );
             }
-            emit(io, "user", json!({"message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_id,
-                "content": output, "is_error": update["status"] == "failed"}]}}));
+            emit(
+                io,
+                "user",
+                json!({"message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_id,
+                "content": output, "is_error": update["status"] == "failed"}]}}),
+            );
             self.tools.remove(&tool_id);
         }
     }
 
     fn event(&mut self, io: &mut Io, method: &str, rid: Option<Value>, params: &Value) {
         if method == "session/update" {
-            if params.get("sessionId").and_then(Value::as_str) != self.thread.as_deref() || self.thread.is_none() {
+            if params.get("sessionId").and_then(Value::as_str) != self.thread.as_deref()
+                || self.thread.is_none()
+            {
                 return;
             }
-            let update = if truthy(&params["update"]) { params["update"].clone() } else { json!({}) };
+            let update = if truthy(&params["update"]) {
+                params["update"].clone()
+            } else {
+                json!({})
+            };
             let kind = update["sessionUpdate"].as_str().unwrap_or("").to_owned();
-            if matches!(kind.as_str(), "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update") {
+            if matches!(
+                kind.as_str(),
+                "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update"
+            ) {
                 self.said_unprompted(&kind, &update);
             }
             match kind.as_str() {
                 "agent_message_chunk" => self.text(io, &update, false),
                 "agent_thought_chunk" => self.text(io, &update, true),
                 "tool_call" | "tool_call_update" => self.tool(io, &update),
-                "config_option_update" => self.set_config(io, update["configOptions"].as_array().cloned().unwrap_or_default()),
+                "config_option_update" => self.set_config(
+                    io,
+                    update["configOptions"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
                 "usage_update" => {
                     self.context_usage = json!({"totalTokens": update.get("used").cloned().unwrap_or(Value::Null),
                         "maxTokens": update.get("size").cloned().unwrap_or(Value::Null), "showWithoutLimit": true});
-                    emit(io, "system", json!({"subtype": "codex_context", "usage": self.context_usage}));
-                    let cost = if update["cost"].is_object() { update["cost"].clone() } else { json!({}) };
-                    if let (Some(used), Some(size)) = (update["used"].as_i64(), update["size"].as_i64()) {
+                    emit(
+                        io,
+                        "system",
+                        json!({"subtype": "codex_context", "usage": self.context_usage}),
+                    );
+                    let cost = if update["cost"].is_object() {
+                        update["cost"].clone()
+                    } else {
+                        json!({})
+                    };
+                    if let (Some(used), Some(size)) =
+                        (update["used"].as_i64(), update["size"].as_i64())
+                    {
                         let amount = cost["amount"].as_f64();
-                        if let Err(e) = baude_accounts::note_antigravity_usage(&self.profile, self.thread.as_deref().unwrap_or(""), used, size, amount, cost["currency"].as_str()) {
-                            emit(io, "_stderr", json!({"text": format!("Antigravity usage could not be saved: {}", crate::accounts::said(&e))}));
+                        if let Err(e) = baude_accounts::note_antigravity_usage(
+                            &self.profile,
+                            self.thread.as_deref().unwrap_or(""),
+                            used,
+                            size,
+                            amount,
+                            cost["currency"].as_str(),
+                        ) {
+                            emit(
+                                io,
+                                "_stderr",
+                                json!({"text": format!("Antigravity usage could not be saved: {}", crate::accounts::said(&e))}),
+                            );
                         }
                     }
                 }
                 _ => {}
             }
-        } else if method == "session/request_permission" && let Some(rid) = rid {
-            let tool = if truthy(&params["toolCall"]) { params["toolCall"].clone() } else { json!({}) };
+        } else if method == "session/request_permission"
+            && let Some(rid) = rid
+        {
+            let tool = if truthy(&params["toolCall"]) {
+                params["toolCall"].clone()
+            } else {
+                json!({})
+            };
             let options = params["options"].as_array().cloned().unwrap_or_default();
             if self.mode == "bypassPermissions" || self.auto_allowed(&tool) {
-                let choice = options.iter().find(|o| o["kind"] == "allow_once").or_else(|| options.iter().find(|o| o["kind"] == "allow_always"));
+                let choice = options
+                    .iter()
+                    .find(|o| o["kind"] == "allow_once")
+                    .or_else(|| options.iter().find(|o| o["kind"] == "allow_always"));
                 if let Some(choice) = choice {
                     return self.write(io, json!({"id": rid, "result": {"outcome": {"outcome": "selected", "optionId": choice["optionId"]}}}));
                 }
@@ -891,8 +1274,12 @@ impl AgyWire {
                 self.asks.push((key, rid.clone(), Value::Array(options)));
             }
             let (name, inp) = normalize_tool(&tool);
-            emit(io, "control_request", json!({"request_id": rid, "request": {"subtype": "can_use_tool", "tool_name": name,
-                "input": inp, "tool_use_id": tool.get("toolCallId").cloned().unwrap_or(Value::Null)}}));
+            emit(
+                io,
+                "control_request",
+                json!({"request_id": rid, "request": {"subtype": "can_use_tool", "tool_name": name,
+                "input": inp, "tool_use_id": tool.get("toolCallId").cloned().unwrap_or(Value::Null)}}),
+            );
         } else if let Some(rid) = rid {
             self.write(io, json!({"id": rid, "error": {"code": -32601, "message": format!("Unsupported Antigravity request: {method}")}}));
         }
@@ -900,15 +1287,27 @@ impl AgyWire {
 
     fn decide(&mut self, io: &mut Io, rid: &Value, allowed: bool) {
         let key = crate::sessions::ask_key(rid);
-        let (rid, options) = match self.asks.iter().position(|(k, _, _)| Some(k) == key.as_ref()) {
+        let (rid, options) = match self
+            .asks
+            .iter()
+            .position(|(k, _, _)| Some(k) == key.as_ref())
+        {
             Some(i) => {
                 let (_, rid, options) = self.asks.remove(i);
                 (rid, options)
             }
             None => (rid.clone(), json!([])),
         };
-        let kinds: &[&str] = if allowed { &["allow_once", "allow_always"] } else { &["reject_once", "reject_always"] };
-        let choice = options.as_array().into_iter().flatten().find(|o| o["kind"].as_str().is_some_and(|k| kinds.contains(&k)));
+        let kinds: &[&str] = if allowed {
+            &["allow_once", "allow_always"]
+        } else {
+            &["reject_once", "reject_always"]
+        };
+        let choice = options
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|o| o["kind"].as_str().is_some_and(|k| kinds.contains(&k)));
         let outcome = match choice {
             Some(c) => json!({"outcome": "selected", "optionId": c["optionId"]}),
             None => json!({"outcome": "cancelled"}),
@@ -919,47 +1318,95 @@ impl AgyWire {
     fn request(&mut self, io: &mut Io, rid: &Value, request: &Value) {
         let subtype = request.get("subtype").unwrap_or(&Value::Null);
         match subtype.as_str() {
-            Some("get_context_usage") => self.reply(io, rid, Some(self.context_usage.clone()), None),
-            Some("get_settings") => self.reply(io, rid, Some(json!({"applied": {"model": self.model, "effort": null}})), None),
+            Some("get_context_usage") => {
+                self.reply(io, rid, Some(self.context_usage.clone()), None)
+            }
+            Some("get_settings") => self.reply(
+                io,
+                rid,
+                Some(json!({"applied": {"model": self.model, "effort": null}})),
+                None,
+            ),
             Some("interrupt") => {
                 if self.own_turn.is_some() {
                     // (agy's own: no prompt to cancel, so over now)
-                    self.write(io, json!({"method": "session/cancel", "params": {"sessionId": self.thread}}));
+                    self.write(
+                        io,
+                        json!({"method": "session/cancel", "params": {"sessionId": self.thread}}),
+                    );
                     self.reply(io, rid, Some(json!({"running": true})), None);
                     return self.own_turn_quiet(io, true);
                 }
                 if self.turn {
                     for (_, ask, _) in std::mem::take(&mut self.asks) {
-                        self.write(io, json!({"id": ask, "result": {"outcome": {"outcome": "cancelled"}}}));
+                        self.write(
+                            io,
+                            json!({"id": ask, "result": {"outcome": {"outcome": "cancelled"}}}),
+                        );
                     }
-                    self.write(io, json!({"method": "session/cancel", "params": {"sessionId": self.thread}}));
+                    self.write(
+                        io,
+                        json!({"method": "session/cancel", "params": {"sessionId": self.thread}}),
+                    );
                 }
                 self.reply(io, rid, Some(json!({"running": self.turn})), None);
             }
-            Some("set_model") if said(request.get("model").unwrap_or(&json!(""))).starts_with("antigravity/") => {
+            Some("set_model")
+                if said(request.get("model").unwrap_or(&json!(""))).starts_with("antigravity/") =>
+            {
                 self.model = said(&request["model"]);
                 self.select_model(io, Some(rid.clone()));
             }
             Some("set_permission_mode") => {
-                let wanted = if truthy(&request["mode"]) { said(&request["mode"]) } else { "default".to_owned() };
+                let wanted = if truthy(&request["mode"]) {
+                    said(&request["mode"])
+                } else {
+                    "default".to_owned()
+                };
                 if self.unoffered(&wanted).is_some() {
-                    return self.reply(io, rid, None, Some("Antigravity does not support that permission mode"));
+                    return self.reply(
+                        io,
+                        rid,
+                        None,
+                        Some("Antigravity does not support that permission mode"),
+                    );
                 }
                 let native = native(&wanted).unwrap();
-                self.rpc(io, "session/set_mode", json!({"sessionId": self.thread, "modeId": native}), Then::SetMode(Some((rid.clone(), wanted))));
+                self.rpc(
+                    io,
+                    "session/set_mode",
+                    json!({"sessionId": self.thread, "modeId": native}),
+                    Then::SetMode(Some((rid.clone(), wanted))),
+                );
             }
             Some("apply_flag_settings") => self.reply(io, rid, None, None),
-            _ => self.reply(io, rid, None, Some(&format!("Antigravity backend does not support {}", said(subtype)))),
+            _ => self.reply(
+                io,
+                rid,
+                None,
+                Some(&format!(
+                    "Antigravity backend does not support {}",
+                    said(subtype)
+                )),
+            ),
         }
     }
 
     fn answered(&mut self, io: &mut Io, rid: &Value, msg: &Value) {
-        let Some(then) = rid.as_u64().and_then(|r| self.pending.remove(&r)) else { return };
+        let Some(then) = rid.as_u64().and_then(|r| self.pending.remove(&r)) else {
+            return;
+        };
         let error = msg.get("error").map(|e| {
             let e = e.as_object().cloned().unwrap_or_default();
-            e.get("message").filter(|m| truthy(m)).map_or("Antigravity request failed".to_owned(), said)
+            e.get("message")
+                .filter(|m| truthy(m))
+                .map_or("Antigravity request failed".to_owned(), said)
         });
-        let result = msg.get("result").filter(|r| truthy(r)).cloned().unwrap_or(json!({}));
+        let result = msg
+            .get("result")
+            .filter(|r| truthy(r))
+            .cloned()
+            .unwrap_or(json!({}));
         let rid = rid.as_u64().unwrap();
         match (then, error) {
             (Then::Initialized, None) => self.initialized(io, &result),
@@ -975,10 +1422,16 @@ impl AgyWire {
                 self.mode = wanted;
                 self.reply(io, &for_rid, None, None);
             }
-            (Then::SetMode(Some((for_rid, _))), Some(e)) => self.reply(io, &for_rid, None, Some(&e)),
+            (Then::SetMode(Some((for_rid, _))), Some(e)) => {
+                self.reply(io, &for_rid, None, Some(&e))
+            }
             (Then::Model(for_rid, by_config), None) => {
                 if by_config {
-                    let options = result["configOptions"].as_array().filter(|o| !o.is_empty()).cloned().unwrap_or_else(|| self.config.clone());
+                    let options = result["configOptions"]
+                        .as_array()
+                        .filter(|o| !o.is_empty())
+                        .cloned()
+                        .unwrap_or_else(|| self.config.clone());
                     self.set_config(io, options);
                 }
                 self.model_done(io, for_rid, None);
@@ -986,7 +1439,8 @@ impl AgyWire {
             (Then::Model(for_rid, _), Some(e)) => self.model_done(io, for_rid, Some(e)),
             (Then::Prompt(steer), None) => {
                 let reason = result.get("stopReason").cloned().unwrap_or(Value::Null);
-                let error = (!reason.is_null() && reason != "end_turn" && reason != "cancelled").then(|| said(&reason));
+                let error = (!reason.is_null() && reason != "end_turn" && reason != "cancelled")
+                    .then(|| said(&reason));
                 drop(steer);
                 self.prompt_over(io, rid, error, reason == "cancelled");
             }
@@ -1036,7 +1490,11 @@ impl Wire for AgyWire {
         let rid = msg.get("id").filter(|r| !r.is_null()).cloned();
         match msg.get("method").filter(|m| truthy(m)) {
             Some(method) => {
-                let params = msg.get("params").filter(|p| truthy(p)).cloned().unwrap_or(json!({}));
+                let params = msg
+                    .get("params")
+                    .filter(|p| truthy(p))
+                    .cloned()
+                    .unwrap_or(json!({}));
                 self.event(io, &said(method), rid, &params);
             }
             None => self.answered(io, rid.as_ref().unwrap_or(&Value::Null), &msg),
@@ -1056,9 +1514,15 @@ impl Wire for AgyWire {
             }
             Some("control_response") => {
                 let answer = &msg["response"];
-                self.decide(io, &answer["request_id"].clone(), answer["response"]["behavior"] == "allow");
+                self.decide(
+                    io,
+                    &answer["request_id"].clone(),
+                    answer["response"]["behavior"] == "allow",
+                );
             }
-            Some("control_request") => self.request(io, &msg["request_id"].clone(), &msg["request"].clone()),
+            Some("control_request") => {
+                self.request(io, &msg["request_id"].clone(), &msg["request"].clone())
+            }
             _ => {}
         }
         self.rewake(io);
@@ -1082,16 +1546,37 @@ impl Wire for AgyWire {
 
 /// Whether an account (profile; or an isolated directory, home) is signed in, and the models its agy offers: a
 /// disposable ACP session asked, in a folder of its own, for at most timeout.
-pub(crate) fn probe(exe: &Path, profile: &str, home: Option<&str>, timeout: Duration) -> (bool, Vec<Value>) {
-    let Ok(folder) = tempfile_dir() else { return (false, vec![]) };
+pub(crate) fn probe(
+    exe: &Path,
+    profile: &str,
+    home: Option<&str>,
+    timeout: Duration,
+) -> (bool, Vec<Value>) {
+    let Ok(folder) = tempfile_dir() else {
+        return (false, vec![]);
+    };
     let home = home.map(realpath).or_else(|| resolve_home(profile));
     let (args, env) = launch_spec(exe, home.as_deref(), &Default::default(), false);
-    let start = Start { cwd: folder.to_string_lossy().into_owned(), model: "antigravity/default".into(), resume: None,
-        mode: "default".into(), instructions: None, profile: profile.to_owned(), home: home.clone(), servers: vec![], allowed_tools: vec![] };
+    let start = Start {
+        cwd: folder.to_string_lossy().into_owned(),
+        model: "antigravity/default".into(),
+        resume: None,
+        mode: "default".into(),
+        instructions: None,
+        profile: profile.to_owned(),
+        home: home.clone(),
+        servers: vec![],
+        allowed_tools: vec![],
+    };
     let mut wire = wire(start, home.as_deref());
     let mut cmd = std::process::Command::new(&args[0]);
-    cmd.args(&args[1..]).current_dir(&folder).env_clear().envs(env)
-        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    cmd.args(&args[1..])
+        .current_dir(&folder)
+        .env_clear()
+        .envs(env)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let (mut authed, mut found) = (false, vec![]);
     if let Ok(mut child) = cmd.spawn() {
@@ -1099,7 +1584,9 @@ pub(crate) fn probe(exe: &Path, profile: &str, home: Option<&str>, timeout: Dura
         let stdout = child.stdout.take().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)).map_while(Result::ok) {
+            for line in
+                std::io::BufRead::lines(std::io::BufReader::new(stdout)).map_while(Result::ok)
+            {
                 if tx.send(line).is_err() {
                     return;
                 }
@@ -1199,12 +1686,22 @@ pub(crate) fn models(profile: Option<&str>) -> Vec<Value> {
     }
     let profile = profile.map_or_else(|| baude_accounts::selected("antigravity"), str::to_owned);
     let mut c = CATALOGS.lock().unwrap();
-    if !c.refreshing.contains(&profile) && c.refresh_at.get(&profile).is_none_or(|at| Instant::now() >= *at) {
+    if !c.refreshing.contains(&profile)
+        && c.refresh_at
+            .get(&profile)
+            .is_none_or(|at| Instant::now() >= *at)
+    {
         c.refreshing.insert(profile.clone());
         let p = profile.clone();
-        std::thread::Builder::new().name("agy-models".into()).spawn(move || refresh(&exe, &p)).ok();
+        std::thread::Builder::new()
+            .name("agy-models".into())
+            .spawn(move || refresh(&exe, &p))
+            .ok();
     }
-    c.by_profile.get(&profile).cloned().unwrap_or_else(|| vec![default_choice()])
+    c.by_profile
+        .get(&profile)
+        .cloned()
+        .unwrap_or_else(|| vec![default_choice()])
 }
 
 fn refresh(exe: &Path, profile: &str) {
@@ -1212,7 +1709,10 @@ fn refresh(exe: &Path, profile: &str) {
     let (signed_in, choices) = probe(exe, profile, None, Duration::from_secs(90));
     let again = {
         let mut c = CATALOGS.lock().unwrap();
-        c.refresh_at.insert(profile.to_owned(), Instant::now() + Duration::from_secs(if signed_in { 300 } else { 600 }));
+        c.refresh_at.insert(
+            profile.to_owned(),
+            Instant::now() + Duration::from_secs(if signed_in { 300 } else { 600 }),
+        );
         c.refreshing.remove(profile);
         let mut was_changed = false;
         if profile.is_empty() {
@@ -1261,7 +1761,10 @@ pub(crate) fn cli_signed_in() -> bool {
     let mut c = CATALOGS.lock().unwrap();
     if !c.refreshing.contains("") && c.refresh_at.get("").is_none_or(|at| Instant::now() >= *at) {
         c.refreshing.insert(String::new());
-        std::thread::Builder::new().name("agy-models".into()).spawn(move || refresh(&exe, "")).ok();
+        std::thread::Builder::new()
+            .name("agy-models".into())
+            .spawn(move || refresh(&exe, ""))
+            .ok();
     }
     c.cli_authed
 }
@@ -1275,7 +1778,11 @@ pub(crate) fn signed_in(server: &mut Server, profile: &str) {
         let chosen = baude_accounts::selected("antigravity");
         let stuck = chosen != profile
             && (baude_accounts::disabled(&baude_accounts::usage_key("antigravity", &chosen))
-                || if chosen.is_empty() { !c.cli_authed } else { baude_accounts::account(&chosen).is_none() });
+                || if chosen.is_empty() {
+                    !c.cli_authed
+                } else {
+                    baude_accounts::account(&chosen).is_none()
+                });
         drop(c);
         if stuck && !profile.is_empty() {
             crate::accounts::account_kept(server, "antigravity", profile);
@@ -1307,7 +1814,10 @@ pub(crate) fn model_update(choices: Vec<Value>, profile: &str) -> bool {
     }
     if !choices.is_empty() && c.by_profile.get(profile) != Some(&choices) {
         c.by_profile.insert(profile.to_owned(), choices);
-        c.refresh_at.insert(profile.to_owned(), Instant::now() + Duration::from_secs(300));
+        c.refresh_at.insert(
+            profile.to_owned(),
+            Instant::now() + Duration::from_secs(300),
+        );
         was_changed = true;
     }
     was_changed

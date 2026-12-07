@@ -29,10 +29,12 @@ static STARTED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new()
 /// The commit the running code is from: its own checkout's as it started (BAUDE_CHECKOUT's HEAD then, for a copy).
 fn started(server: &Server) -> Option<String> {
     STARTED
-        .get_or_init(|| match std::env::var_os("BAUDE_CHECKOUT").filter(|s| !s.is_empty()) {
-            Some(root) => git(Path::new(&root), &["rev-parse", "HEAD"], 5),
-            None => server.commit.clone(),
-        })
+        .get_or_init(
+            || match std::env::var_os("BAUDE_CHECKOUT").filter(|s| !s.is_empty()) {
+                Some(root) => git(Path::new(&root), &["rev-parse", "HEAD"], 5),
+                None => server.commit.clone(),
+            },
+        )
         .clone()
 }
 
@@ -52,26 +54,40 @@ fn log(text: &str) {
 
 /// The checkout this host's code is from (BAUDE_CHECKOUT, for a copy of it to try updates in; else its own).
 pub(crate) fn root(server: &Server) -> PathBuf {
-    std::env::var_os("BAUDE_CHECKOUT").filter(|s| !s.is_empty()).map_or_else(|| server.checkout.clone(), PathBuf::from)
+    std::env::var_os("BAUDE_CHECKOUT")
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| server.checkout.clone(), PathBuf::from)
 }
 
 /// git in root: what it printed, stripped, or None if it failed (or took longer than timeout).
 pub(crate) fn git(root: &Path, args: &[&str], timeout: u64) -> Option<String> {
     let mut cmd = Command::new(crate::lookupgit::git_exe());
-    cmd.arg("-C").arg(root).args(args).stdin(Stdio::null())
-        .env("GIT_TERMINAL_PROMPT", "0").env("SSH_ASKPASS_REQUIRE", "never").env("GCM_INTERACTIVE", "never");
+    cmd.arg("-C")
+        .arg(root)
+        .args(args)
+        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("GCM_INTERACTIVE", "never");
     let (code, out, _) = crate::lookupgit::output(&mut cmd, timeout)?;
     (code == 0).then(|| baude_wire::py::strip(&String::from_utf8_lossy(&out)).to_owned())
 }
 
 /// Not turned off for this process (BAUDE_UPDATE=0, off, no, false).
 fn allowed() -> bool {
-    !matches!(std::env::var("BAUDE_UPDATE").unwrap_or_else(|_| "1".into()).to_lowercase().as_str(), "0" | "off" | "no" | "false")
+    !matches!(
+        std::env::var("BAUDE_UPDATE")
+            .unwrap_or_else(|_| "1".into())
+            .to_lowercase()
+            .as_str(),
+        "0" | "off" | "no" | "false"
+    )
 }
 
 /// Settings → Auto restart on update, as Baude on this machine last saved it.
 fn setting_on() -> bool {
-    crate::state::read_json(&crate::models::settings_path()).is_some_and(|s| s["auto_update"] == true)
+    crate::state::read_json(&crate::models::settings_path())
+        .is_some_and(|s| s["auto_update"] == true)
 }
 
 fn host_enabled(asked: bool) -> bool {
@@ -80,7 +96,12 @@ fn host_enabled(asked: bool) -> bool {
 
 fn ahead_of(root: &Path, head: Option<&str>, up: Option<&str>) -> bool {
     matches!((head, up), (Some(h), Some(u)) if !h.is_empty() && !u.is_empty() && u != h)
-        && git(root, &["merge-base", "--is-ancestor", "HEAD", up.unwrap()], 30).is_some()
+        && git(
+            root,
+            &["merge-base", "--is-ancestor", "HEAD", up.unwrap()],
+            30,
+        )
+        .is_some()
 }
 
 fn clean(root: &Path) -> bool {
@@ -99,14 +120,29 @@ pub(crate) fn check(started: Option<&str>, root: &Path, follow: bool) -> (Option
     }
     let is_clean = clean(root);
     let mut head = git(root, &["rev-parse", "HEAD"], 30);
-    let up = if follow { None } else { git(root, &["rev-parse", "@{upstream}"], 30) };
+    let up = if follow {
+        None
+    } else {
+        git(root, &["rev-parse", "@{upstream}"], 30)
+    };
     let ahead = ahead_of(root, head.as_deref(), up.as_deref());
-    let Some(h) = head.clone().filter(|h| !h.is_empty()) else { return (None, None) };
+    let Some(h) = head.clone().filter(|h| !h.is_empty()) else {
+        return (None, None);
+    };
     if !is_clean {
-        return (None, (ahead || Some(h.as_str()) != started).then_some("dirty"));
+        return (
+            None,
+            (ahead || Some(h.as_str()) != started).then_some("dirty"),
+        );
     }
     if ahead {
-        if git(root, &["merge", "--ff-only", "--quiet", up.as_deref().unwrap()], 30).is_none() {
+        if git(
+            root,
+            &["merge", "--ff-only", "--quiet", up.as_deref().unwrap()],
+            30,
+        )
+        .is_none()
+        {
             return (None, Some("diverged"));
         }
         head = git(root, &["rev-parse", "HEAD"], 30);
@@ -175,7 +211,9 @@ fn builds(root: &Path) -> bool {
 /// process it started (rustc, the linker, a BAUDE_BUILD script's) stopped with it.
 fn built_in(cmd: &mut Command, timeout: Duration) -> bool {
     use std::os::unix::process::CommandExt;
-    let Ok(mut child) = cmd.stdin(Stdio::null()).process_group(0).spawn() else { return false };
+    let Ok(mut child) = cmd.stdin(Stdio::null()).process_group(0).spawn() else {
+        return false;
+    };
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
@@ -194,12 +232,18 @@ fn built_in(cmd: &mut Command, timeout: Duration) -> bool {
 
 /// How many commits new has that old hadn't (0 if it can't say).
 fn new_commits(root: &Path, old: &str, new: &str) -> u64 {
-    git(root, &["rev-list", "--count", &format!("{old}..{new}")], 5).and_then(|n| n.parse().ok()).unwrap_or(0)
+    git(root, &["rev-list", "--count", &format!("{old}..{new}")], 5)
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
 }
 
 /// A restart kept (by: "head" or "update"; to: the commit an update's onto), gone through once nothing's running and
 /// no head's holding it (the server's tick). The restart as info says it.
-pub(crate) fn restart_when_free(server: &mut Server, by: &'static str, to: Option<String>) -> Value {
+pub(crate) fn restart_when_free(
+    server: &mut Server,
+    by: &'static str,
+    to: Option<String>,
+) -> Value {
     if !server.restart_requested() {
         server.setup.restart_owners.clear();
         server.setup.restart_to = None;
@@ -234,7 +278,11 @@ pub(crate) fn restart_state(server: &Server) -> Value {
         return Value::Null;
     }
     let owners = &server.setup.restart_owners;
-    let by = if owners.is_empty() || owners.contains("head") { "head" } else { "update" };
+    let by = if owners.is_empty() || owners.contains("head") {
+        "head"
+    } else {
+        "update"
+    };
     let mut out = json!({"by": by});
     if let Some(to) = &server.setup.restart_to {
         out["to"] = json!(to);
@@ -254,21 +302,35 @@ pub(crate) fn update(host: &Host, server: &Server, tx: Sender, msg: &Value) {
         .spawn(move || {
             let (commit, why) = check(started.as_deref(), &root, false);
             let Some(commit) = commit else {
-                let key = why.map_or("mesh_versions.update_none".to_owned(), |w| format!("mesh_versions.update_{w}"));
+                let key = why.map_or("mesh_versions.update_none".to_owned(), |w| {
+                    format!("mesh_versions.update_{w}")
+                });
                 let mut e = error(&msg, crate::wording::say(&key, &[]));
                 e["plain"] = json!(true);
                 let _ = tx.send(e);
                 return;
             };
-            log(&format!("update: {}, asked by a head", &commit[..12.min(commit.len())]));
+            log(&format!(
+                "update: {}, asked by a head",
+                &commit[..12.min(commit.len())]
+            ));
             let Some(host) = weak.upgrade() else { return };
             let mut server = host.lock().unwrap();
             let state = restart_when_free(&mut server, "head", Some(commit.clone()));
-            let heads: Vec<u64> = server.connections.iter().filter(|(_, c)| c.origin.is_none() && c.subscribed).map(|(id, _)| *id).collect();
+            let heads: Vec<u64> = server
+                .connections
+                .iter()
+                .filter(|(_, c)| c.origin.is_none() && c.subscribed)
+                .map(|(id, _)| *id)
+                .collect();
             for c in heads {
                 server.send(c, json!({"op": "apps_update", "to": commit}));
             }
-            let _ = tx.send(reply(&msg, "updating", json!({"to": commit, "restart": state})));
+            let _ = tx.send(reply(
+                &msg,
+                "updating",
+                json!({"to": commit, "restart": state}),
+            ));
         })
         .ok();
 }
@@ -281,7 +343,11 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
     std::thread::Builder::new()
         .name("updater".into())
         .spawn(move || {
-            let (mut ready, mut waited, mut looked): (Option<String>, Option<Value>, Option<Instant>) = (None, None, None);
+            let (mut ready, mut waited, mut looked): (
+                Option<String>,
+                Option<Value>,
+                Option<Instant>,
+            ) = (None, None, None);
             loop {
                 let every = if crate::install::follows_release() { crate::release::CHECK_S } else { CHECK_S };
                 std::thread::sleep(Duration::from_secs(if ready.is_some() { READY_S } else { every }));
@@ -296,7 +362,10 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
                 if !host_enabled(asked) {
                     let mut server = host.lock().unwrap();
                     if let Some(r) = &ready {
-                        log(&format!("update to {} not waited for: updates turned off", &r[..12.min(r.len())]));
+                        log(&format!(
+                            "update to {} not waited for: updates turned off",
+                            &r[..12.min(r.len())]
+                        ));
                         drop_restart(&mut server, "update");
                     }
                     ready = None;
@@ -320,8 +389,12 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
                     looked = Some(Instant::now());
                     let Some(r) = found else { continue };
                     let n = started.as_deref().map_or(0, |s| new_commits(&root, s, &r));
-                    log(&format!("update: {}, {n} commit{} after {}", &r[..12.min(r.len())], if n != 1 { "s" } else { "" },
-                                 started.as_deref().map_or("?", |s| &s[..12.min(s.len())])));
+                    log(&format!(
+                        "update: {}, {n} commit{} after {}",
+                        &r[..12.min(r.len())],
+                        if n != 1 { "s" } else { "" },
+                        started.as_deref().map_or("?", |s| &s[..12.min(s.len())])
+                    ));
                     restart_when_free(&mut host.lock().unwrap(), "update", Some(r.clone()));
                     ready = Some(r);
                 }
@@ -339,10 +412,16 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
 
 /// Every command its sessions' agents are running: [{session, what}].
 fn running(server: &Server) -> Vec<Value> {
-    server.sessions.values().flat_map(|s| {
-        let sid = s.session_id().to_owned();
-        s.running_commands().into_iter().map(move |c| json!({"session": sid, "what": c["what"]}))
-    }).collect()
+    server
+        .sessions
+        .values()
+        .flat_map(|s| {
+            let sid = s.session_id().to_owned();
+            s.running_commands()
+                .into_iter()
+                .map(move |c| json!({"session": sid, "what": c["what"]}))
+        })
+        .collect()
 }
 
 fn set_update(server: &mut Server, update: Value) {

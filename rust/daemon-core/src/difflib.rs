@@ -22,7 +22,12 @@ fn longest<T: Eq + Hash>(
             if j >= bhi {
                 break;
             }
-            let k = j.checked_sub(1).and_then(|p| j2len.get(&p)).copied().unwrap_or(0) + 1;
+            let k = j
+                .checked_sub(1)
+                .and_then(|p| j2len.get(&p))
+                .copied()
+                .unwrap_or(0)
+                + 1;
             next.insert(j, k);
             if k > bestsize {
                 (besti, bestj, bestsize) = (i + 1 - k, j + 1 - k, k);

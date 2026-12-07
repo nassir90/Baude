@@ -19,9 +19,19 @@ pub(crate) fn set_checkout(checkout: &Path) {
 
 fn parts(entity: &str, items: &Value, copies: &mut HashMap<String, Vec<(String, String)>>) {
     for p in items.as_array().into_iter().flatten() {
-        let Some(name) = p["name"].as_str() else { continue };
-        for key in p["copy"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            copies.entry(key.to_owned()).or_default().push((entity.to_owned(), name.to_owned()));
+        let Some(name) = p["name"].as_str() else {
+            continue;
+        };
+        for key in p["copy"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            copies
+                .entry(key.to_owned())
+                .or_default()
+                .push((entity.to_owned(), name.to_owned()));
         }
         parts(entity, &p["parts"], copies);
     }
@@ -30,7 +40,9 @@ fn parts(entity: &str, items: &Value, copies: &mut HashMap<String, Vec<(String, 
 fn copies() -> &'static HashMap<String, Vec<(String, String)>> {
     COPY.get_or_init(|| {
         let mut copies = HashMap::new();
-        let Some(dir) = CHECKOUT.get().map(|c| c.join("schema/ui")) else { return copies };
+        let Some(dir) = CHECKOUT.get().map(|c| c.join("schema/ui")) else {
+            return copies;
+        };
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -40,8 +52,14 @@ fn copies() -> &'static HashMap<String, Vec<(String, String)>> {
             .collect();
         files.sort();
         for path in files {
-            let Some(entry) = crate::state::read_json(&path) else { continue };
-            let entity = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let Some(entry) = crate::state::read_json(&path) else {
+                continue;
+            };
+            let entity = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
             parts(&entity, &entry["parts"], &mut copies);
         }
         copies
@@ -50,7 +68,11 @@ fn copies() -> &'static HashMap<String, Vec<(String, String)>> {
 
 /// The part of entity whose copy has key, or None.
 pub(crate) fn part_by_copy(entity: &str, key: &str) -> Option<String> {
-    copies().get(key)?.iter().find(|(e, _)| e == entity).map(|(_, p)| p.clone())
+    copies()
+        .get(key)?
+        .iter()
+        .find(|(e, _)| e == entity)
+        .map(|(_, p)| p.clone())
 }
 
 /// The checkout the host runs from, once it's set.

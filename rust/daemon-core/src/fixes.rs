@@ -23,9 +23,9 @@ use crate::{
 };
 
 const PRIVATE_FEEDBACK: &[(&str, &str)] = &[("nassir90/Baude", "nassir90/BaudeInternal")];
-const ISSUE_FIELDS: &str = "number,title,body,state,stateReason,author,createdAt,updatedAt,url,comments";
-const PR_FIELDS: &str =
-    "number,title,state,isDraft,headRefName,headRefOid,isCrossRepository,url,mergedAt,updatedAt,closingIssuesReferences";
+const ISSUE_FIELDS: &str =
+    "number,title,body,state,stateReason,author,createdAt,updatedAt,url,comments";
+const PR_FIELDS: &str = "number,title,state,isDraft,headRefName,headRefOid,isCrossRepository,url,mergedAt,updatedAt,closingIssuesReferences";
 const TRUSTED: &[&str] = &["OWNER", "MEMBER", "COLLABORATOR"];
 const LIST_LIMIT: &str = "100";
 const STALE_S: f64 = (45 * 60 + 5 * 60) as f64;
@@ -56,13 +56,19 @@ pub(crate) struct Where {
 
 impl Where {
     pub fn of(checkout: &Path) -> Self {
-        let root = std::env::var_os("BAUDE_FIX_ROOT").map_or_else(|| checkout.to_path_buf(), PathBuf::from);
-        Self { root, here: checkout.to_path_buf() }
+        let root = std::env::var_os("BAUDE_FIX_ROOT")
+            .map_or_else(|| checkout.to_path_buf(), PathBuf::from);
+        Self {
+            root,
+            here: checkout.to_path_buf(),
+        }
     }
 }
 
 fn data_dir(parts: &[&str]) -> PathBuf {
-    parts.iter().fold(xdg("XDG_DATA_HOME", ".local/share"), |p, part| p.join(part))
+    parts
+        .iter()
+        .fold(xdg("XDG_DATA_HOME", ".local/share"), |p, part| p.join(part))
 }
 
 fn fixes_home() -> PathBuf {
@@ -74,7 +80,10 @@ pub(crate) fn gh_path() -> Option<PathBuf> {
         return (!gh.is_empty()).then(|| PathBuf::from(gh));
     }
     crate::agent::executable(Path::new("gh")).or_else(|| {
-        ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].iter().map(PathBuf::from).find(|p| crate::agent::executable(p).is_some())
+        ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| crate::agent::executable(p).is_some())
     })
 }
 
@@ -91,7 +100,12 @@ fn gh_fix() -> &'static str {
         return "brew install gh";
     }
     let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
-    let id = release.lines().find_map(|l| l.strip_prefix("ID=")).unwrap_or_default().trim_matches('"').to_owned();
+    let id = release
+        .lines()
+        .find_map(|l| l.strip_prefix("ID="))
+        .unwrap_or_default()
+        .trim_matches('"')
+        .to_owned();
     match id.as_str() {
         "fedora" | "rhel" | "centos" => "sudo dnf install gh",
         "arch" | "manjaro" | "endeavouros" => "sudo pacman -S github-cli",
@@ -105,9 +119,23 @@ pub(crate) fn gh_missing(feature: &str) -> String {
     let name = say(feature, &[]).trim_end_matches('…').to_owned();
     let fix = gh_fix();
     if fix.is_empty() {
-        return say("deps.needs_link", &[("feature", json!(name)), ("dep", json!("GitHub CLI")), ("link", json!("https://cli.github.com"))]);
+        return say(
+            "deps.needs_link",
+            &[
+                ("feature", json!(name)),
+                ("dep", json!("GitHub CLI")),
+                ("link", json!("https://cli.github.com")),
+            ],
+        );
     }
-    say("deps.needs_fix", &[("feature", json!(name)), ("dep", json!("GitHub CLI")), ("fix", json!(fix))])
+    say(
+        "deps.needs_fix",
+        &[
+            ("feature", json!(name)),
+            ("dep", json!("GitHub CLI")),
+            ("fix", json!(fix)),
+        ],
+    )
 }
 
 /// gh, given body on its stdin: (it worked, what it printed or its error).
@@ -136,12 +164,22 @@ fn gh(args: &[&str], body: Option<&str>, timeout: u64, feature: &str) -> (bool, 
         Err(e) => return (false, e),
     };
     let ok = out.status.success();
-    let said = if ok || out.stderr.is_empty() { &out.stdout } else { &out.stderr };
-    (ok, baude_wire::py::strip(&String::from_utf8_lossy(said)).to_owned())
+    let said = if ok || out.stderr.is_empty() {
+        &out.stdout
+    } else {
+        &out.stderr
+    };
+    (
+        ok,
+        baude_wire::py::strip(&String::from_utf8_lossy(said)).to_owned(),
+    )
 }
 
 /// The child's output, or the error Python's subprocess.run gives once its timeout's past (the child killed).
-pub(crate) fn wait_output(mut child: std::process::Child, timeout: Duration) -> Result<std::process::Output, String> {
+pub(crate) fn wait_output(
+    mut child: std::process::Child,
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
     use std::io::Read;
     let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
     let reader = std::thread::spawn(move || {
@@ -166,12 +204,20 @@ pub(crate) fn wait_output(mut child: std::process::Child, timeout: Duration) -> 
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("Command '{:?}' timed out after {} seconds", "gh", timeout.as_secs()));
+                return Err(format!(
+                    "Command '{:?}' timed out after {} seconds",
+                    "gh",
+                    timeout.as_secs()
+                ));
             }
             Err(e) => return Err(e.to_string()),
         }
     };
-    Ok(std::process::Output { status, stdout: reader.join().unwrap_or_default(), stderr: err_reader.join().unwrap_or_default() })
+    Ok(std::process::Output {
+        status,
+        stdout: reader.join().unwrap_or_default(),
+        stderr: err_reader.join().unwrap_or_default(),
+    })
 }
 
 fn must_gh(args: &[&str], body: Option<&str>, timeout: u64) -> Result<String, String> {
@@ -179,7 +225,11 @@ fn must_gh(args: &[&str], body: Option<&str>, timeout: u64) -> Result<String, St
     if ok {
         Ok(out)
     } else if out.is_empty() {
-        Err(format!("gh {} {} failed", args[0], args.get(1).unwrap_or(&"")))
+        Err(format!(
+            "gh {} {} failed",
+            args[0],
+            args.get(1).unwrap_or(&"")
+        ))
     } else {
         Err(out)
     }
@@ -208,7 +258,11 @@ fn code_repo(root: &Path) -> Option<String> {
     let rest = rest.trim_end_matches('/');
     let rest = rest.strip_suffix(".git").unwrap_or(rest);
     let (owner, name) = rest.split_once('/')?;
-    let ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    };
     (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
 }
 
@@ -222,7 +276,12 @@ fn submit_issue_target(root: &Path) -> Option<String> {
     let seen = match seen {
         Some(seen) => seen,
         None => {
-            let (ok, out) = gh(&["repo", "view", private, "--json", "name"], None, 20, "window.ongoing_feedback");
+            let (ok, out) = gh(
+                &["repo", "view", private, "--json", "name"],
+                None,
+                20,
+                "window.ongoing_feedback",
+            );
             if !ok && !out.contains("Could not resolve to a Repository") {
                 return None;
             }
@@ -246,7 +305,11 @@ fn key_of(repo: &str, number: &Value, code: &str) -> Value {
     if repo == code {
         number.clone()
     } else {
-        json!(format!("{}-{}", repo.split_once('/').map_or(repo, |(_, n)| n), baude_wire::py::py_str(number)))
+        json!(format!(
+            "{}-{}",
+            repo.split_once('/').map_or(repo, |(_, n)| n),
+            baude_wire::py::py_str(number)
+        ))
     }
 }
 
@@ -256,7 +319,9 @@ fn is_key(text: &str) -> bool {
             !n.is_empty()
                 && n.chars().all(|c| c.is_ascii_digit())
                 && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-                && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+                && name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
         })
 }
 
@@ -265,11 +330,17 @@ fn parse_key(value: &Value) -> Result<Value, String> {
     if !is_key(&text) {
         return Err(format!("not a fix: {text}"));
     }
-    Ok(if text.chars().all(|c| c.is_ascii_digit()) { json!(text.parse::<i64>().unwrap_or(0)) } else { json!(text) })
+    Ok(if text.chars().all(|c| c.is_ascii_digit()) {
+        json!(text.parse::<i64>().unwrap_or(0))
+    } else {
+        json!(text)
+    })
 }
 
 fn fix_key(item: &Value) -> Value {
-    item.get("key").cloned().unwrap_or_else(|| item["number"].clone())
+    item.get("key")
+        .cloned()
+        .unwrap_or_else(|| item["number"].clone())
 }
 
 fn fix_dir(key: &Value) -> PathBuf {
@@ -277,12 +348,14 @@ fn fix_dir(key: &Value) -> PathBuf {
 }
 
 fn machine() -> String {
-    let host = crate::state::output("hostname", &[]).unwrap_or_default();
+    let host = crate::state::hostname();
     host.split('.').next().unwrap_or_default().trim().to_owned()
 }
 
 fn read_state(key: &Value) -> Value {
-    read_json(&fix_dir(key).join("fix.json")).filter(Value::is_object).unwrap_or_else(|| json!({}))
+    read_json(&fix_dir(key).join("fix.json"))
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
 }
 
 fn write_state(key: &Value, changes: Value) -> Result<(), String> {
@@ -291,9 +364,17 @@ fn write_state(key: &Value, changes: Value) -> Result<(), String> {
         state[k] = v.clone();
     }
     let path = fix_dir(key).join("fix.json");
-    crate::atomic::write_json(&path, &state, None, crate::atomic::Options { mode: None, strict: true })
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    crate::atomic::write_json(
+        &path,
+        &state,
+        None,
+        crate::atomic::Options {
+            mode: None,
+            strict: true,
+        },
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 /// A round's process is running on this machine.
@@ -301,7 +382,8 @@ fn running_here(key: &Value) -> bool {
     let Some(pid) = read_state(key)["pid"].as_i64().filter(|p| *p != 0) else {
         return false;
     };
-    crate::state::output("ps", &["-p", &pid.to_string(), "-o", "command="]).is_some_and(|out| out.contains("fixes.py"))
+    crate::state::output("ps", &["-p", &pid.to_string(), "-o", "command="])
+        .is_some_and(|out| out.contains("fixes.py"))
 }
 
 fn epoch(iso: &Value) -> f64 {
@@ -314,7 +396,9 @@ fn parse_mark(body: &str) -> Option<Value> {
     let mut mark: Value = serde_json::from_str(&body[start..end]).ok()?;
     if !mark.is_object()
         || !mark["round"].is_i64()
-        || !mark["state"].as_str().is_some_and(|st| HEADINGS.iter().any(|(k, _)| *k == st))
+        || !mark["state"]
+            .as_str()
+            .is_some_and(|st| HEADINGS.iter().any(|(k, _)| *k == st))
     {
         return None;
     }
@@ -324,8 +408,18 @@ fn parse_mark(body: &str) -> Option<Value> {
         .flatten()
         .filter(|s| s.is_object())
         .map(|s| {
-            let side = |k: &str| if shot_path_ok(&s[k]) { s[k].clone() } else { Value::Null };
-            let label = if truthy(&s["label"]) { baude_wire::py::py_str(&s["label"]) } else { String::new() };
+            let side = |k: &str| {
+                if shot_path_ok(&s[k]) {
+                    s[k].clone()
+                } else {
+                    Value::Null
+                }
+            };
+            let label = if truthy(&s["label"]) {
+                baude_wire::py::py_str(&s["label"])
+            } else {
+                String::new()
+            };
             json!({"label": label, "before": side("before"), "after": side("after")})
         })
         .collect();
@@ -334,33 +428,57 @@ fn parse_mark(body: &str) -> Option<Value> {
 }
 
 fn shot_path_ok(path: &Value) -> bool {
-    let Some(path) = path.as_str() else { return false };
+    let Some(path) = path.as_str() else {
+        return false;
+    };
     let parts: Vec<&str> = path.split('/').collect();
     parts.len() == 3
         && is_key(parts[0])
         && !parts[1].is_empty()
         && parts[1].chars().all(|c| c.is_ascii_digit())
-        && parts[2].strip_suffix(".png").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-'))
+        && parts[2].strip_suffix(".png").is_some_and(|n| {
+            !n.is_empty()
+                && n.chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+        })
 }
 
 fn comment_text(body: &str) -> String {
     let Some(start) = body.find("<!-- baude-fix {") else {
         return baude_wire::py::strip(body).to_owned();
     };
-    let end = body[start..].find(" -->").map_or(body.len(), |e| start + e + 4);
+    let end = body[start..]
+        .find(" -->")
+        .map_or(body.len(), |e| start + e + 4);
     let rest = format!("{}{}", &body[..start], &body[end..]);
     let rest = rest.split(TEXT_END).next().unwrap_or_default();
     let rest = baude_wire::py::strip(rest);
-    let rest = if rest.starts_with("### ") { rest.split_once('\n').map_or("", |(_, r)| r) } else { rest };
+    let rest = if rest.starts_with("### ") {
+        rest.split_once('\n').map_or("", |(_, r)| r)
+    } else {
+        rest
+    };
     baude_wire::py::strip(rest).to_owned()
 }
 
 fn round_body(repo: &str, state: &str, round: i64, machine: &str) -> String {
     let mark = json!({"state": state, "round": round, "machine": machine});
-    let line = format!("<!-- baude-fix {} -->", baude_wire::py::dumps_unicode(&mark).replace("--", "-\\u002d"));
-    let heading = HEADINGS.iter().find(|(k, _)| *k == state).map_or(state, |(_, h)| h);
+    let line = format!(
+        "<!-- baude-fix {} -->",
+        baude_wire::py::dumps_unicode(&mark).replace("--", "-\\u002d")
+    );
+    let heading = HEADINGS
+        .iter()
+        .find(|(k, _)| *k == state)
+        .map_or(state, |(_, h)| h);
     let _ = repo;
-    format!("{line}\n### {}\n\n\n\n{TEXT_END}", baude_wire::py::capitalize(heading)).trim().to_owned() + "\n"
+    format!(
+        "{line}\n### {}\n\n\n\n{TEXT_END}",
+        baude_wire::py::capitalize(heading)
+    )
+    .trim()
+    .to_owned()
+        + "\n"
 }
 
 fn pr_of(key: &Value, prs: &[Value]) -> Option<Value> {
@@ -373,9 +491,14 @@ fn pr_of(key: &Value, prs: &[Value]) -> Option<Value> {
     let mut best: Option<&Value> = None;
     for p in prs.iter().filter(|p| {
         p["headRefName"] == json!(branch) && !truthy(&p["isCrossRepository"])
-            || p["closingIssuesReferences"].as_array().into_iter().flatten().any(|i| i["number"] == *key)
+            || p["closingIssuesReferences"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|i| i["number"] == *key)
     }) {
-        let better = best.is_none_or(|b| (rank(p), epoch(&p["updatedAt"])) > (rank(b), epoch(&b["updatedAt"])));
+        let better = best
+            .is_none_or(|b| (rank(p), epoch(&p["updatedAt"])) > (rank(b), epoch(&b["updatedAt"])));
         if better {
             best = Some(p);
         }
@@ -384,10 +507,19 @@ fn pr_of(key: &Value, prs: &[Value]) -> Option<Value> {
 }
 
 fn status_of(issue: &Value, pr: Option<&Value>, working: bool) -> &'static str {
-    let reason = issue["stateReason"].as_str().unwrap_or_default().to_uppercase();
+    let reason = issue["stateReason"]
+        .as_str()
+        .unwrap_or_default()
+        .to_uppercase();
     let merged = pr.is_some_and(|p| truthy(&p["mergedAt"])) && reason != "REOPENED";
     if issue["state"] == "CLOSED" {
-        return if reason == "NOT_PLANNED" { "rejected" } else if merged { "merged" } else { "closed" };
+        return if reason == "NOT_PLANNED" {
+            "rejected"
+        } else if merged {
+            "merged"
+        } else {
+            "closed"
+        };
     }
     if merged {
         return "merged";
@@ -396,7 +528,13 @@ fn status_of(issue: &Value, pr: Option<&Value>, working: bool) -> &'static str {
         return "working";
     }
     match pr {
-        Some(p) if p["state"] == "OPEN" => if truthy(&p["isDraft"]) { "working" } else { "ready" },
+        Some(p) if p["state"] == "OPEN" => {
+            if truthy(&p["isDraft"]) {
+                "working"
+            } else {
+                "ready"
+            }
+        }
         _ => "open",
     }
 }
@@ -405,14 +543,20 @@ fn item_of(issue: &Value, prs: &[Value], key: Value, location: &str) -> Value {
     let at_now = now();
     let mut thread = Vec::new();
     for c in issue["comments"].as_array().into_iter().flatten() {
-        let trusted = c["authorAssociation"].as_str().is_some_and(|a| TRUSTED.contains(&a));
+        let trusted = c["authorAssociation"]
+            .as_str()
+            .is_some_and(|a| TRUSTED.contains(&a));
         let body = c["body"].as_str().unwrap_or_default();
         thread.push(json!({"author": text(&c["author"]["login"]).unwrap_or_default(), "at": baude_wire::py::float(epoch(&c["createdAt"])),
                            "text": comment_text(body), "mark": if trusted { parse_mark(body) } else { None },
                            "trusted": trusted}));
     }
     let marks: Vec<&Value> = thread.iter().filter(|e| truthy(&e["mark"])).collect();
-    let rounds = marks.iter().filter_map(|e| e["mark"]["round"].as_i64()).max().unwrap_or(0);
+    let rounds = marks
+        .iter()
+        .filter_map(|e| e["mark"]["round"].as_i64())
+        .max()
+        .unwrap_or(0);
     let here = running_here(&key);
     let me = machine();
     let mut going: Vec<(Value, i64, &Value)> = Vec::new();
@@ -454,12 +598,27 @@ fn can_write(repo: &str) -> bool {
     if let Some(&known) = CAN_WRITE.lock().unwrap().get(repo) {
         return known;
     }
-    let (ok, out) = gh(&["repo", "view", repo, "--json", "viewerPermission", "--jq", ".viewerPermission"], None, 20,
-                       "window.ongoing_feedback");
+    let (ok, out) = gh(
+        &[
+            "repo",
+            "view",
+            repo,
+            "--json",
+            "viewerPermission",
+            "--jq",
+            ".viewerPermission",
+        ],
+        None,
+        20,
+        "window.ongoing_feedback",
+    );
     if !ok {
         return false;
     }
-    let yes = matches!(out.trim().to_uppercase().as_str(), "ADMIN" | "MAINTAIN" | "WRITE");
+    let yes = matches!(
+        out.trim().to_uppercase().as_str(),
+        "ADMIN" | "MAINTAIN" | "WRITE"
+    );
     CAN_WRITE.lock().unwrap().insert(repo.to_owned(), yes);
     yes
 }
@@ -467,20 +626,56 @@ fn can_write(repo: &str) -> bool {
 fn load(w: &Where, target: &str) -> Result<Value, String> {
     let code = code_repo(&w.root).unwrap_or_else(|| target.to_owned());
     let locations = issue_locations(target, &code);
-    let parse = |out: String| serde_json::from_str::<Value>(if out.is_empty() { "[]" } else { &out }).map_err(|e| e.to_string());
-    let prs = parse(must_gh(&["pr", "list", "--repo", &code, "--state", "all", "--limit", LIST_LIMIT, "--json", PR_FIELDS], None, 60)?)?;
+    let parse = |out: String| {
+        serde_json::from_str::<Value>(if out.is_empty() { "[]" } else { &out })
+            .map_err(|e| e.to_string())
+    };
+    let prs = parse(must_gh(
+        &[
+            "pr", "list", "--repo", &code, "--state", "all", "--limit", LIST_LIMIT, "--json",
+            PR_FIELDS,
+        ],
+        None,
+        60,
+    )?)?;
     let prs = prs.as_array().cloned().unwrap_or_default();
     let mut items = Vec::new();
     for location in &locations {
-        let issues = parse(must_gh(&["issue", "list", "--repo", location, "--state", "all", "--limit", LIST_LIMIT, "--json", ISSUE_FIELDS], None, 60)?)?;
+        let issues = parse(must_gh(
+            &[
+                "issue",
+                "list",
+                "--repo",
+                location,
+                "--state",
+                "all",
+                "--limit",
+                LIST_LIMIT,
+                "--json",
+                ISSUE_FIELDS,
+            ],
+            None,
+            60,
+        )?)?;
         for i in issues.as_array().into_iter().flatten() {
-            items.push(item_of(i, &prs, key_of(location, &i["number"], &code), location));
+            items.push(item_of(
+                i,
+                &prs,
+                key_of(location, &i["number"], &code),
+                location,
+            ));
         }
     }
     items.sort_by(|a, b| {
         let key = |i: &Value| {
             let s = i["status"].as_str().unwrap_or_default();
-            (ONGOING.iter().position(|o| *o == s).unwrap_or(ONGOING.len()), -i["updated"].as_f64().unwrap_or(0.0))
+            (
+                ONGOING
+                    .iter()
+                    .position(|o| *o == s)
+                    .unwrap_or(ONGOING.len()),
+                -i["updated"].as_f64().unwrap_or(0.0),
+            )
         };
         let (ka, kb) = (key(a), key(b));
         ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1))
@@ -494,7 +689,12 @@ fn save_list(repo: &str, data: &Value) {
     kept["repo"] = json!(repo);
     kept["read"] = baude_wire::py::float(now());
     let _ = fs::create_dir_all(fixes_home());
-    let _ = crate::atomic::write_json(&fixes_home().join("issues.json"), &kept, None, crate::atomic::Options::default());
+    let _ = crate::atomic::write_json(
+        &fixes_home().join("issues.json"),
+        &kept,
+        None,
+        crate::atomic::Options::default(),
+    );
 }
 
 fn location_of(item: &Value, repo: &str) -> String {
@@ -515,8 +715,13 @@ fn start_fix(w: &Where, key: &Value, reply_text: Option<&str>) -> Result<(), Str
     }
     let dir = fix_dir(key);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let log = fs::OpenOptions::new().create(true).append(true).open(dir.join("log")).map_err(|e| e.to_string())?;
-    let mut command = Command::new(std::env::var_os("BAUDE_PYTHON").unwrap_or_else(|| "python3".into()));
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("log"))
+        .map_err(|e| e.to_string())?;
+    let mut command =
+        Command::new(std::env::var_os("BAUDE_PYTHON").unwrap_or_else(|| "python3".into()));
     command
         .arg(w.here.join("fixes.py"))
         .arg("fix")
@@ -579,9 +784,19 @@ fn repo(w: &Where) -> Option<String> {
     {
         return found.clone();
     }
-    let mut found = if gh_path().is_some() { submit_issue_target(&w.root) } else { None };
+    let mut found = if gh_path().is_some() {
+        submit_issue_target(&w.root)
+    } else {
+        None
+    };
     if let Some(r) = &found
-        && !gh(&["api", &format!("repos/{r}"), "--silent"], None, 20, "window.ongoing_feedback").0
+        && !gh(
+            &["api", &format!("repos/{r}"), "--silent"],
+            None,
+            20,
+            "window.ongoing_feedback",
+        )
+        .0
     {
         found = None;
     }
@@ -612,8 +827,14 @@ fn fixes_do(w: &Where, what: &str, msg: &Value) -> Result<Value, String> {
             None => json!({"error": "no image"}),
         });
     }
-    if !matches!(what, "merge" | "discard" | "reopen" | "reply" | "fix" | "stop") {
-        return Err(format!("fixes doesn't take {}", baude_wire::py::repr(&msg["what"])));
+    if !matches!(
+        what,
+        "merge" | "discard" | "reopen" | "reply" | "fix" | "stop"
+    ) {
+        return Err(format!(
+            "fixes doesn't take {}",
+            baude_wire::py::repr(&msg["what"])
+        ));
     }
     let item = &msg["item"];
     if !item.is_object() || item.get("number").is_none() {
@@ -635,7 +856,15 @@ fn fixes_do(w: &Where, what: &str, msg: &Value) -> Result<Value, String> {
         "merge" => {
             let pr = &item["pr"];
             let pr_n = baude_wire::py::py_str(&pr["number"]);
-            let mut args = vec!["pr", "merge", &pr_n, "--repo", &code, "--merge", "--delete-branch"];
+            let mut args = vec![
+                "pr",
+                "merge",
+                &pr_n,
+                "--repo",
+                &code,
+                "--merge",
+                "--delete-branch",
+            ];
             let sha = text(&pr["sha"]).unwrap_or_default().to_owned();
             if !sha.is_empty() {
                 args.extend(["--match-head-commit", &sha]);
@@ -644,26 +873,79 @@ fn fixes_do(w: &Where, what: &str, msg: &Value) -> Result<Value, String> {
             remove_worktree(w, &key);
             if code != location {
                 let url = text(&pr["url"]).map_or_else(|| format!("{code}#{pr_n}"), str::to_owned);
-                gh(&["issue", "close", &number, "--repo", &location, "--comment", &format!("Merged: {url}")], None, 60,
-                   "window.ongoing_feedback");
+                gh(
+                    &[
+                        "issue",
+                        "close",
+                        &number,
+                        "--repo",
+                        &location,
+                        "--comment",
+                        &format!("Merged: {url}"),
+                    ],
+                    None,
+                    60,
+                    "window.ongoing_feedback",
+                );
             }
         }
         "discard" => {
             let pr_n = baude_wire::py::py_str(&item["pr"]["number"]);
-            must_gh(&["pr", "close", &pr_n, "--repo", &code, "--delete-branch", "--comment", "Discarded from Baude."], None, 120)?;
+            must_gh(
+                &[
+                    "pr",
+                    "close",
+                    &pr_n,
+                    "--repo",
+                    &code,
+                    "--delete-branch",
+                    "--comment",
+                    "Discarded from Baude.",
+                ],
+                None,
+                120,
+            )?;
             let round = item["rounds"].as_i64().unwrap_or(0).max(1);
             let body = round_body(&code, "discarded", round, &machine());
-            must_gh(&["issue", "comment", &number, "--repo", &location, "--body-file", "-"], Some(&body), 60)?;
+            must_gh(
+                &[
+                    "issue",
+                    "comment",
+                    &number,
+                    "--repo",
+                    &location,
+                    "--body-file",
+                    "-",
+                ],
+                Some(&body),
+                60,
+            )?;
             remove_worktree(w, &key);
         }
         "reopen" => {
             must_gh(&["issue", "reopen", &number, "--repo", &location], None, 60)?;
         }
         "reply" => {
-            let Some(said) = msg["text"].as_str().map(baude_wire::py::strip).filter(|t| !t.is_empty()) else {
+            let Some(said) = msg["text"]
+                .as_str()
+                .map(baude_wire::py::strip)
+                .filter(|t| !t.is_empty())
+            else {
                 return Err("reply needs its text".into());
             };
-            must_gh(&["issue", "comment", &number, "--repo", &location, "--body-file", "-"], Some(said), 60)?;
+            must_gh(
+                &[
+                    "issue",
+                    "comment",
+                    &number,
+                    "--repo",
+                    &location,
+                    "--body-file",
+                    "-",
+                ],
+                Some(said),
+                60,
+            )?;
             start_fix(w, &key, Some(said))?;
         }
         "fix" => start_fix(w, &key, None)?,
@@ -693,7 +975,9 @@ pub(crate) fn fixes(host: &Host, conn: u64, msg: &Value, checkout: &Path) {
     let (host, msg) = (host.clone(), msg.clone());
     tokio::task::spawn_blocking(move || {
         let fields = fixes_answer(&w, &msg);
-        host.lock().unwrap().send(conn, reply(&msg, "fixes", fields));
+        host.lock()
+            .unwrap()
+            .send(conn, reply(&msg, "fixes", fields));
     });
 }
 
@@ -713,22 +997,36 @@ fn captures(given: &Value) -> Result<Vec<(Vec<u8>, i64, i64, Value)>, String> {
         if png.len() > max.div_ceil(3) * 4 {
             return Err("feedback capture exceeds the image limit".into());
         }
-        let png = base64::engine::general_purpose::STANDARD.decode(png).map_err(|_| "feedback capture isn't base64".to_owned())?;
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(png)
+            .map_err(|_| "feedback capture isn't base64".to_owned())?;
         if png.len() > max || crate::imagehead::mime_of(&png) != Some("image/png") {
             return Err("feedback capture isn't a PNG within the image limit".into());
         }
-        let size = |v: &Value| v.as_i64().filter(|n| !v.is_boolean() && (1..=10000).contains(n));
+        let size = |v: &Value| {
+            v.as_i64()
+                .filter(|n| !v.is_boolean() && (1..=10000).contains(n))
+        };
         let (Some(width), Some(height)) = (size(&cap["width"]), size(&cap["height"])) else {
             return Err("feedback capture has no size".into());
         };
-        let regions = if truthy(&cap["regions"]) { cap["regions"].clone() } else { json!([]) };
+        let regions = if truthy(&cap["regions"]) {
+            cap["regions"].clone()
+        } else {
+            json!([])
+        };
         let bad = !regions.as_array().is_some_and(|r| {
             r.len() <= 20
                 && r.iter().all(|r| {
                     r.as_array().is_some_and(|r| {
                         r.len() == 4 && r.iter().all(Value::is_i64) && {
                             let v: Vec<i64> = r.iter().map(|n| n.as_i64().unwrap()).collect();
-                            v[0] >= 0 && v[1] >= 0 && v[2] > 0 && v[3] > 0 && v[0] + v[2] <= width && v[1] + v[3] <= height
+                            v[0] >= 0
+                                && v[1] >= 0
+                                && v[2] > 0
+                                && v[3] > 0
+                                && v[0] + v[2] <= width
+                                && v[1] + v[3] <= height
                         }
                     })
                 })
@@ -749,13 +1047,25 @@ fn feedback_run(w: &Where, dir: &Path, me_name: &str, msg: &Value) -> (&'static 
     if truthy(&msg["check"]) {
         return ("feedback_target", json!({"repo": repo}));
     }
-    let context: Vec<String> = msg["context"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(str::to_owned)).collect();
+    let context: Vec<String> = msg["context"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c.as_str().map(str::to_owned))
+        .collect();
     let caps = match captures(&msg["captures"]) {
         Ok(caps) => caps,
         Err(e) => return fail(e),
     };
-    let note = msg["note"].as_str().filter(|n| crate::state::id(&json!(n)).is_some());
-    let (Some(said), Some(note)) = (msg["text"].as_str().filter(|t| !baude_wire::py::strip(t).is_empty() || !caps.is_empty()), note) else {
+    let note = msg["note"]
+        .as_str()
+        .filter(|n| crate::state::id(&json!(n)).is_some());
+    let (Some(said), Some(note)) = (
+        msg["text"]
+            .as_str()
+            .filter(|t| !baude_wire::py::strip(t).is_empty() || !caps.is_empty()),
+        note,
+    ) else {
         return fail("feedback needs its text and its note's id".into());
     };
     let first = baude_wire::py::splitlines(said)
@@ -766,7 +1076,13 @@ fn feedback_run(w: &Where, dir: &Path, me_name: &str, msg: &Value) -> (&'static 
     let title = if first.chars().count() <= 90 {
         first
     } else {
-        first.chars().take(89).collect::<String>().trim_end().to_owned() + "…"
+        first
+            .chars()
+            .take(89)
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+            + "…"
     };
     let token = format!("`baude-note-{note}`");
     let mark = format!("_Sent from Baude for Android's Send Feedback, through {me_name}_ {token}");
@@ -787,9 +1103,15 @@ fn feedback_run(w: &Where, dir: &Path, me_name: &str, msg: &Value) -> (&'static 
         std::thread::sleep(Duration::from_millis(200));
     };
     let filed_path = dir.join("feedback-filed.json");
-    let filed = read_json(&filed_path).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let filed = read_json(&filed_path)
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
     let unclaim = || {
-        FILING.lock().unwrap().get_or_insert_with(BTreeMap::new).remove(note);
+        FILING
+            .lock()
+            .unwrap()
+            .get_or_insert_with(BTreeMap::new)
+            .remove(note);
     };
     if let Some(made) = filed.get(note) {
         if mine {
@@ -804,7 +1126,9 @@ fn feedback_run(w: &Where, dir: &Path, me_name: &str, msg: &Value) -> (&'static 
     if !mine {
         return fail(say("host_errors.feedback_filing", &[]));
     }
-    let result = file(w, dir, note, said, &context, &caps, &title, &mark, &token, &repo);
+    let result = file(
+        w, dir, note, said, &context, &caps, &title, &mark, &token, &repo,
+    );
     unclaim();
     result
 }
@@ -827,8 +1151,17 @@ fn file(
     if let Err(e) = fs::create_dir_all(&folder) {
         return fail(e.to_string());
     }
-    let mut lines = vec![format!("# Feedback {}", local_time("%Y-%m-%d %H:%M")), String::new(), baude_wire::py::strip(said).to_owned(), String::new()];
-    let context_lines: Vec<String> = context.iter().take(20).map(|c| format!("- {}", c.chars().take(300).collect::<String>())).collect();
+    let mut lines = vec![
+        format!("# Feedback {}", local_time("%Y-%m-%d %H:%M")),
+        String::new(),
+        baude_wire::py::strip(said).to_owned(),
+        String::new(),
+    ];
+    let context_lines: Vec<String> = context
+        .iter()
+        .take(20)
+        .map(|c| format!("- {}", c.chars().take(300).collect::<String>()))
+        .collect();
     if !context.is_empty() {
         lines.extend(["## Context".to_owned(), String::new()]);
         lines.extend(context_lines.iter().cloned());
@@ -837,19 +1170,44 @@ fn file(
     for (n, (png, ..)) in caps.iter().enumerate() {
         let n = n + 1;
         let _ = fs::write(folder.join(format!("capture-{n}.png")), png);
-        lines.extend([format!("## Capture {n}"), String::new(), format!("![capture {n}](capture-{n}.png)"), String::new()]);
+        lines.extend([
+            format!("## Capture {n}"),
+            String::new(),
+            format!("![capture {n}](capture-{n}.png)"),
+            String::new(),
+        ]);
     }
-    let _ = crate::state::write_strict(&folder.join("feedback.md"), lines.join("\n").as_bytes(), None);
+    let _ = crate::state::write_strict(
+        &folder.join("feedback.md"),
+        lines.join("\n").as_bytes(),
+        None,
+    );
     let shots: Vec<Value> = caps
         .iter()
         .enumerate()
         .map(|(n, (_, w, h, r))| json!({"image": format!("capture-{}.png", n + 1), "size": [w, h], "regions": r, "text": []}))
         .collect();
-    let _ = crate::atomic::write_json(&folder.join("captures.json"), &json!(shots), Some(1), crate::atomic::Options { mode: None, strict: true });
-    let shown = if caps.is_empty() { BTreeMap::new() } else { upload_note_pictures(&w.root, &folder, repo, &format!("baude-note-{note}")) };
+    let _ = crate::atomic::write_json(
+        &folder.join("captures.json"),
+        &json!(shots),
+        Some(1),
+        crate::atomic::Options {
+            mode: None,
+            strict: true,
+        },
+    );
+    let shown = if caps.is_empty() {
+        BTreeMap::new()
+    } else {
+        upload_note_pictures(&w.root, &folder, repo, &format!("baude-note-{note}"))
+    };
     let mut body: String = {
         let t = baude_wire::py::strip(said);
-        if t.is_empty() { "(no text)".to_owned() } else { t.chars().take(60000).collect() }
+        if t.is_empty() {
+            "(no text)".to_owned()
+        } else {
+            t.chars().take(60000).collect()
+        }
     };
     if !context.is_empty() {
         body += &format!("\n\n## Context\n{}", context_lines.join("\n"));
@@ -857,46 +1215,130 @@ fn file(
     for n in 1..=caps.len() {
         body += &match shown.get(&n) {
             Some(at) => format!("\n\n## Capture {n}\n\n![capture {n}]({at})"),
-            None => format!("\n\n## Capture {n}\n\n_(Capture {n}: kept with the note in Baude, not uploaded.)_"),
+            None => format!(
+                "\n\n## Capture {n}\n\n_(Capture {n}: kept with the note in Baude, not uploaded.)_"
+            ),
         };
     }
     body += &format!("\n\n{mark}\n");
     let search = format!("\"baude-note-{note}\" in:body");
-    let (ok, out) = gh(&["issue", "list", "--repo", repo, "--state", "all", "--limit", "5", "--search", &search, "--json", "number,url,body"],
-                       None, 60, "fixes.send_feedback");
+    let (ok, out) = gh(
+        &[
+            "issue",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "all",
+            "--limit",
+            "5",
+            "--search",
+            &search,
+            "--json",
+            "number,url,body",
+        ],
+        None,
+        60,
+        "fixes.send_feedback",
+    );
     if !ok {
-        return fail(if out.is_empty() { say("host_errors.gh_list_failed", &[]) } else { out });
+        return fail(if out.is_empty() {
+            say("host_errors.gh_list_failed", &[])
+        } else {
+            out
+        });
     }
     let mut made = serde_json::from_str::<Value>(if out.is_empty() { "[]" } else { &out })
         .ok()
         .and_then(|l| l.as_array().cloned())
-        .and_then(|l| l.into_iter().find(|i| i["body"].as_str().unwrap_or_default().trim_end().ends_with(token)));
+        .and_then(|l| {
+            l.into_iter().find(|i| {
+                i["body"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim_end()
+                    .ends_with(token)
+            })
+        });
     if made.is_none() {
-        let (ok, out) = gh(&["issue", "create", "--repo", repo, "--title", title, "--body-file", "-"], Some(&body), 60, "fixes.send_feedback");
-        let url = ok.then(|| out.lines().find(|l| l.starts_with("https://")).map(str::to_owned)).flatten();
+        let (ok, out) = gh(
+            &[
+                "issue",
+                "create",
+                "--repo",
+                repo,
+                "--title",
+                title,
+                "--body-file",
+                "-",
+            ],
+            Some(&body),
+            60,
+            "fixes.send_feedback",
+        );
+        let url = ok
+            .then(|| {
+                out.lines()
+                    .find(|l| l.starts_with("https://"))
+                    .map(str::to_owned)
+            })
+            .flatten();
         let Some(url) = url else {
-            return fail(if out.is_empty() { say("host_errors.gh_create_failed", &[]) } else { out });
+            return fail(if out.is_empty() {
+                say("host_errors.gh_create_failed", &[])
+            } else {
+                out
+            });
         };
-        let number = url.split("/issues/").nth(1).and_then(|n| n.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<i64>().ok());
+        let number = url.split("/issues/").nth(1).and_then(|n| {
+            n.chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+                .parse::<i64>()
+                .ok()
+        });
         made = Some(json!({"url": url, "number": number}));
     }
     let made = made.unwrap();
-    let entry = json!({"url": made["url"], "number": made.get("number").cloned().unwrap_or(Value::Null)});
+    let entry =
+        json!({"url": made["url"], "number": made.get("number").cloned().unwrap_or(Value::Null)});
     let filed_path = dir.join("feedback-filed.json");
-    let mut filed = read_json(&filed_path).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let mut filed = read_json(&filed_path)
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
     filed[note] = entry.clone();
-    let _ = crate::atomic::write_json(&filed_path, &filed, Some(1), crate::atomic::Options::default());
-    let _ = crate::atomic::write_json(&folder.join("issue.json"), &json!({"url": entry["url"], "number": entry["number"], "repo": repo}),
-                                      Some(1), crate::atomic::Options::default());
-    eprintln!("feedback {note} filed on {repo}: {}", baude_wire::py::py_str(&entry["url"]));
-    ("feedback_filed", json!({"url": entry["url"], "number": entry["number"], "repo": repo}))
+    let _ = crate::atomic::write_json(
+        &filed_path,
+        &filed,
+        Some(1),
+        crate::atomic::Options::default(),
+    );
+    let _ = crate::atomic::write_json(
+        &folder.join("issue.json"),
+        &json!({"url": entry["url"], "number": entry["number"], "repo": repo}),
+        Some(1),
+        crate::atomic::Options::default(),
+    );
+    eprintln!(
+        "feedback {note} filed on {repo}: {}",
+        baude_wire::py::py_str(&entry["url"])
+    );
+    (
+        "feedback_filed",
+        json!({"url": entry["url"], "number": entry["number"], "repo": repo}),
+    )
 }
 
 const NOTE_PICTURES_BRANCH: &str = "feedback-shots";
 
 /// fixes.upload_note_pictures: a note's captures (each one's marked picture if it has one) put on repo's
 /// NOTE_PICTURES_BRANCH under its mark, never on the code's own (public) repo: {capture number: its address}.
-fn upload_note_pictures(root: &Path, folder: &Path, repo: &str, mark: &str) -> BTreeMap<usize, String> {
+fn upload_note_pictures(
+    root: &Path,
+    folder: &Path,
+    repo: &str,
+    mark: &str,
+) -> BTreeMap<usize, String> {
     let mut made = BTreeMap::new();
     if code_repo(root).as_deref() == Some(repo) {
         return made;
@@ -908,14 +1350,20 @@ fn upload_note_pictures(root: &Path, folder: &Path, repo: &str, mark: &str) -> B
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let n = name.strip_prefix("capture-")?.strip_suffix(".png")?;
-            (n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty()).then(|| n.parse().ok()).flatten()
+            (n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty())
+                .then(|| n.parse().ok())
+                .flatten()
         })
         .collect();
     numbers.sort();
     let mut pics = Vec::new();
     for n in numbers {
         let marked = format!("capture-{n}-marked.png");
-        let name = if folder.join(&marked).exists() { marked } else { format!("capture-{n}.png") };
+        let name = if folder.join(&marked).exists() {
+            marked
+        } else {
+            format!("capture-{n}.png")
+        };
         if let Ok(data) = fs::read(folder.join(&name)) {
             pics.push((n, name, data));
         }
@@ -927,10 +1375,24 @@ fn upload_note_pictures(root: &Path, folder: &Path, repo: &str, mark: &str) -> B
         let path = format!("{mark}/{name}");
         let body = baude_wire::py::dumps(&json!({"message": format!("{mark}: {name}"),
             "content": base64::engine::general_purpose::STANDARD.encode(data), "branch": NOTE_PICTURES_BRANCH}));
-        let (ok, out) = gh(&["api", "-X", "PUT", &format!("repos/{repo}/contents/{path}"), "--input", "-"], Some(&body), 60,
-                           "fixes.send_feedback");
+        let (ok, out) = gh(
+            &[
+                "api",
+                "-X",
+                "PUT",
+                &format!("repos/{repo}/contents/{path}"),
+                "--input",
+                "-",
+            ],
+            Some(&body),
+            60,
+            "fixes.send_feedback",
+        );
         if ok || out.contains("wasn't supplied") {
-            made.insert(n, format!("https://github.com/{repo}/blob/{NOTE_PICTURES_BRANCH}/{path}?raw=true"));
+            made.insert(
+                n,
+                format!("https://github.com/{repo}/blob/{NOTE_PICTURES_BRANCH}/{path}?raw=true"),
+            );
         }
     }
     made
@@ -942,24 +1404,57 @@ fn note_pictures_branch(repo: &str) -> bool {
     if gh(&["api", &branch_ref], None, 60, feature).0 {
         return true;
     }
-    let (ok, default) = gh(&["api", &format!("repos/{repo}"), "--jq", ".default_branch"], None, 60, feature);
+    let (ok, default) = gh(
+        &["api", &format!("repos/{repo}"), "--jq", ".default_branch"],
+        None,
+        60,
+        feature,
+    );
     if !ok || default.is_empty() {
         return false;
     }
     let head = format!("repos/{repo}/git/ref/heads/{default}");
     let (mut ok, mut sha) = gh(&["api", &head, "--jq", ".object.sha"], None, 60, feature);
     if !ok && sha.to_lowercase().contains("empty") {
-        let readme = base64::engine::general_purpose::STANDARD
-            .encode(b"Pictures of notes filed by Baude's Send Feedback, on the feedback-shots branch.\n");
-        let body = baude_wire::py::dumps(&json!({"message": "Pictures of Send Feedback's notes", "content": readme}));
-        gh(&["api", "-X", "PUT", &format!("repos/{repo}/contents/README.md"), "--input", "-"], Some(&body), 60, feature);
+        let readme = base64::engine::general_purpose::STANDARD.encode(
+            b"Pictures of notes filed by Baude's Send Feedback, on the feedback-shots branch.\n",
+        );
+        let body = baude_wire::py::dumps(
+            &json!({"message": "Pictures of Send Feedback's notes", "content": readme}),
+        );
+        gh(
+            &[
+                "api",
+                "-X",
+                "PUT",
+                &format!("repos/{repo}/contents/README.md"),
+                "--input",
+                "-",
+            ],
+            Some(&body),
+            60,
+            feature,
+        );
         (ok, sha) = gh(&["api", &head, "--jq", ".object.sha"], None, 60, feature);
     }
     if !ok || sha.is_empty() {
         return false;
     }
-    let (made, _) = gh(&["api", "-X", "POST", &format!("repos/{repo}/git/refs"), "-f", &format!("ref=refs/heads/{NOTE_PICTURES_BRANCH}"),
-                         "-f", &format!("sha={sha}")], None, 60, feature);
+    let (made, _) = gh(
+        &[
+            "api",
+            "-X",
+            "POST",
+            &format!("repos/{repo}/git/refs"),
+            "-f",
+            &format!("ref=refs/heads/{NOTE_PICTURES_BRANCH}"),
+            "-f",
+            &format!("sha={sha}"),
+        ],
+        None,
+        60,
+        feature,
+    );
     made || gh(&["api", &branch_ref], None, 60, feature).0
 }
 
@@ -977,12 +1472,28 @@ fn local_time(format: &str) -> String {
 }
 
 /// feedback: a head's note filed by this host's gh, on a thread of its own.
-pub(crate) fn feedback(host: &Host, conn: u64, msg: &Value, checkout: &Path, dir: &Path, me_name: &str) {
+pub(crate) fn feedback(
+    host: &Host,
+    conn: u64,
+    msg: &Value,
+    checkout: &Path,
+    dir: &Path,
+    me_name: &str,
+) {
     let w = Where::of(checkout);
-    let (host, msg, dir, me_name) = (host.clone(), msg.clone(), dir.to_path_buf(), me_name.to_owned());
+    let (host, msg, dir, me_name) = (
+        host.clone(),
+        msg.clone(),
+        dir.to_path_buf(),
+        me_name.to_owned(),
+    );
     tokio::task::spawn_blocking(move || {
         let (kind, fields) = feedback_run(&w, &dir, &me_name, &msg);
-        let answer = if kind == "error" { error(&msg, fields["error"].as_str().unwrap_or_default()) } else { reply(&msg, kind, fields) };
+        let answer = if kind == "error" {
+            error(&msg, fields["error"].as_str().unwrap_or_default())
+        } else {
+            reply(&msg, kind, fields)
+        };
         host.lock().unwrap().send(conn, answer);
     });
 }

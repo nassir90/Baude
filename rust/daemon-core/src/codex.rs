@@ -22,7 +22,10 @@ const LEVELS: [&str; 5] = ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"];
 const MAX_IMAGE: u64 = 8 << 20; // (bytes of a picture Codex looked at, at most, shown in its chat)
 // Codex's own housekeeping (usage reporting, telemetry): nothing the user can do about it, at any level.
 const QUIET_TARGETS: [&str; 3] = ["codex_analytics", "codex_otel", "codex_feedback"];
-const SIGN_IN_ERRORS: [&str; 2] = ["codex account authentication required", "chatgpt authentication required"];
+const SIGN_IN_ERRORS: [&str; 2] = [
+    "codex account authentication required",
+    "chatgpt authentication required",
+];
 pub(crate) const MODES: [&str; 3] = ["default", "auto", "bypassPermissions"];
 
 static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").unwrap());
@@ -30,13 +33,20 @@ static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-
 // ::git-stage{cwd="…"}: its title said in italics, one with none left out, BaudeInternal#511)
 static DIRECTIVE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^[ \t]*::([a-z][\w-]*)\{([^\n]*)\}[ \t]*$\n?").unwrap());
-static DIRECTIVE_TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\btitle="((?:[^"\\]|\\.)*)""#).unwrap());
-static NOT_SUPPORTED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"The '([^']+)' model is not supported when using Codex with a ChatGPT account").unwrap());
-static UNKNOWN_PROCESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"write_stdin failed: Unknown process id\b").unwrap());
+static DIRECTIVE_TITLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"\btitle="((?:[^"\\]|\\.)*)""#).unwrap());
+static NOT_SUPPORTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"The '([^']+)' model is not supported when using Codex with a ChatGPT account")
+        .unwrap()
+});
+static UNKNOWN_PROCESS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"write_stdin failed: Unknown process id\b").unwrap());
 // (its tracing log as plain text: "2026-11-28T13:37:40.022626Z ERROR codex_core::tools::router: error=apply_patch …")
 static PLAIN_LOG: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:\d{4}-\d\d-\d\dT\S+\s+)?(TRACE|DEBUG|INFO|WARN|ERROR)\s+([A-Za-z_][\w:]*):\s?(.*)$").unwrap()
+    Regex::new(
+        r"^(?:\d{4}-\d\d-\d\dT\S+\s+)?(TRACE|DEBUG|INFO|WARN|ERROR)\s+([A-Za-z_][\w:]*):\s?(.*)$",
+    )
+    .unwrap()
 });
 
 fn lstrip(s: &str) -> &str {
@@ -61,28 +71,55 @@ fn said(v: &Value) -> String {
 }
 
 fn now() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 /// Manual and automatic review use the same workspace sandbox; writable: folders it may write besides its own
 /// (a Bot's memory's), a turn's (a thread's are its config's: writable_config).
-pub(crate) fn permission_params(mode: &str, turn: bool, read_only: bool, writable: &[String]) -> Map<String, Value> {
+pub(crate) fn permission_params(
+    mode: &str,
+    turn: bool,
+    read_only: bool,
+    writable: &[String],
+) -> Map<String, Value> {
     let mut params = Map::new();
     if read_only {
         params.insert("approvalPolicy".into(), json!("on-request"));
         params.insert("approvalsReviewer".into(), json!("user"));
         if turn {
-            params.insert("sandboxPolicy".into(), json!({"type": "readOnly", "networkAccess": false}));
+            params.insert(
+                "sandboxPolicy".into(),
+                json!({"type": "readOnly", "networkAccess": false}),
+            );
         } else {
             params.insert("sandbox".into(), json!("read-only"));
         }
         return params;
     }
     let full = mode == "bypassPermissions";
-    params.insert("approvalPolicy".into(), json!(if full { "never" } else { "on-request" }));
-    params.insert("approvalsReviewer".into(), json!(if mode == "auto" { "auto_review" } else { "user" }));
+    params.insert(
+        "approvalPolicy".into(),
+        json!(if full { "never" } else { "on-request" }),
+    );
+    params.insert(
+        "approvalsReviewer".into(),
+        json!(if mode == "auto" {
+            "auto_review"
+        } else {
+            "user"
+        }),
+    );
     if !turn {
-        params.insert("sandbox".into(), json!(if full { "danger-full-access" } else { "workspace-write" }));
+        params.insert(
+            "sandbox".into(),
+            json!(if full {
+                "danger-full-access"
+            } else {
+                "workspace-write"
+            }),
+        );
     } else if full {
         params.insert("sandboxPolicy".into(), json!({"type": "dangerFullAccess"}));
     } else {
@@ -97,10 +134,17 @@ pub(crate) fn permission_params(mode: &str, turn: bool, read_only: bool, writabl
 
 /// A thread's config (thread/start's, thread/resume's) for the folders it may write besides its own
 /// (permission_params's writable): only where it writes in a workspace sandbox.
-pub(crate) fn writable_config(mode: &str, writable: &[String], read_only: bool) -> Map<String, Value> {
+pub(crate) fn writable_config(
+    mode: &str,
+    writable: &[String],
+    read_only: bool,
+) -> Map<String, Value> {
     let mut config = Map::new();
     if !(read_only || writable.is_empty() || mode == "bypassPermissions") {
-        config.insert("sandbox_workspace_write".into(), json!({"writable_roots": writable}));
+        config.insert(
+            "sandbox_workspace_write".into(),
+            json!({"writable_roots": writable}),
+        );
     }
     config
 }
@@ -116,7 +160,11 @@ pub(crate) fn directives(text: &str) -> String {
                 return String::new();
             };
             let words = strip(&title[1].replace("\\\"", "\"")).replace('*', "\\*");
-            if words.is_empty() { String::new() } else { format!("*{words}*\n") }
+            if words.is_empty() {
+                String::new()
+            } else {
+                format!("*{words}*\n")
+            }
         })
         .into_owned()
 }
@@ -136,7 +184,11 @@ fn log_record(line: &str) -> Option<(String, String, Map<String, Value>)> {
         return None;
     }
     let target = said(record.get("target").unwrap_or(&json!("")));
-    Some((level, target, record["fields"].as_object().cloned().unwrap_or_default()))
+    Some((
+        level,
+        target,
+        record["fields"].as_object().cloned().unwrap_or_default(),
+    ))
 }
 
 /// An error message on one line: an HTTP error's JSON body down to its own message, cut to a sentence's size.
@@ -146,7 +198,11 @@ pub(crate) fn plain(message: &str, limit: usize) -> String {
         && let Ok(parsed) = serde_json::from_str::<Value>(&format!("{{{body}"))
         && let Some(error) = parsed.as_object().and_then(|o| o.get("error"))
     {
-        let inner = if error.is_object() { error.get("message").cloned().unwrap_or(Value::Null) } else { error.clone() };
+        let inner = if error.is_object() {
+            error.get("message").cloned().unwrap_or(Value::Null)
+        } else {
+            error.clone()
+        };
         if let Some(inner) = inner.as_str().filter(|s| !strip(s).is_empty()) {
             message = format!("{head}: {inner}");
         }
@@ -171,7 +227,10 @@ fn continues(line: &str) -> bool {
 /// developers: warnings and below are dropped, but for the few that say something the user can act on (kind
 /// "model": the chat's model, (id, name), isn't one this account can use); errors are kept, as one plain line
 /// ("error"). Lines that aren't its log (a crash, say) are shown as they are ("raw").
-pub(crate) fn stderr_notice(line: &str, model: Option<(&str, &str)>) -> Option<(&'static str, String)> {
+pub(crate) fn stderr_notice(
+    line: &str,
+    model: Option<(&str, &str)>,
+) -> Option<(&'static str, String)> {
     let line = ANSI.replace_all(line, "");
     let line = rstrip(&line);
     if strip(line).is_empty() {
@@ -182,12 +241,21 @@ pub(crate) fn stderr_notice(line: &str, model: Option<(&str, &str)>) -> Option<(
     };
     if continues(line) {
         let message = said(fields.get("message").unwrap_or(&json!("")));
-        fields.insert("message".into(), json!(rstrip(&message).trim_end_matches(':')));
+        fields.insert(
+            "message".into(),
+            json!(rstrip(&message).trim_end_matches(':')),
+        );
     }
     let message = said(fields.get("message").unwrap_or(&json!("")));
     if let Some(m) = NOT_SUPPORTED.captures(&message) {
         return match model {
-            Some((id, name)) if &m[1] == id => Some(("model", say("model_providers.codex_unsupported", &[("model", json!(name))]))),
+            Some((id, name)) if &m[1] == id => Some((
+                "model",
+                say(
+                    "model_providers.codex_unsupported",
+                    &[("model", json!(name))],
+                ),
+            )),
             _ => None, // (another model's: one it tried ahead, say, not the one this chat asks for)
         };
     }
@@ -201,30 +269,56 @@ pub(crate) fn stderr_notice(line: &str, model: Option<(&str, &str)>) -> Option<(
             .map(|(k, v)| format!("{k}={}", python_str(v)))
             .collect::<Vec<_>>()
             .join(" ");
-        if joined.is_empty() { format!("an error in {}", if target.is_empty() { "Codex" } else { &target }) } else { joined }
+        if joined.is_empty() {
+            format!(
+                "an error in {}",
+                if target.is_empty() { "Codex" } else { &target }
+            )
+        } else {
+            joined
+        }
     } else {
         message
     };
-    let plainly = UNKNOWN_PROCESS.is_match(&message).then(|| say("model_providers.codex_process_ended", &[]));
-    Some(("error", format!("Codex: {}", plainly.unwrap_or_else(|| plain(&message, 300)))))
+    let plainly = UNKNOWN_PROCESS
+        .is_match(&message)
+        .then(|| say("model_providers.codex_process_ended", &[]));
+    Some((
+        "error",
+        format!("Codex: {}", plainly.unwrap_or_else(|| plain(&message, 300))),
+    ))
 }
 
 /// A value as an f-string says it (a dict's or list's repr).
 fn python_str(v: &Value) -> String {
-    if v.is_string() { said(v) } else { baude_wire::py::repr(v) }
+    if v.is_string() {
+        said(v)
+    } else {
+        baude_wire::py::repr(v)
+    }
 }
 
 // (a TokenUsageBreakdown's: its inputTokens has its cached and cache-written ones in it, its outputTokens its
 // reasoning)
-const USED: [&str; 4] = ["inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens"];
+const USED: [&str; 4] = [
+    "inputTokens",
+    "cachedInputTokens",
+    "cacheWriteInputTokens",
+    "outputTokens",
+];
 
 fn tokens(v: &Value) -> i64 {
-    v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).unwrap_or(0)
+    v.as_i64()
+        .or_else(|| v.as_f64().map(|f| f as i64))
+        .unwrap_or(0)
 }
 
 /// A turn's tokens, the thread's totals before it (before) and after (now), in a Claude Code result's usage's
 /// shape: input not read from a cache or written to it apart from those that were.
-pub(crate) fn turn_usage(before: Option<&Map<String, Value>>, now: Option<&Map<String, Value>>) -> Value {
+pub(crate) fn turn_usage(
+    before: Option<&Map<String, Value>>,
+    now: Option<&Map<String, Value>>,
+) -> Value {
     let d = |k: &str| match now {
         Some(now) if !now.is_empty() => {
             (now.get(k).map_or(0, tokens) - before.and_then(|b| b.get(k)).map_or(0, tokens)).max(0)
@@ -253,13 +347,19 @@ pub(crate) fn user_input(content: &Value) -> Result<Vec<Value>, String> {
             items.push(json!({"type": "text", "text": block["text"], "text_elements": []}));
         } else if kind == "image" {
             let source = &block["source"];
-            if !source.is_object() || source["type"] != "base64" || !source["media_type"].is_string() || !source["data"].is_string() {
+            if !source.is_object()
+                || source["type"] != "base64"
+                || !source["media_type"].is_string()
+                || !source["data"].is_string()
+            {
                 return Err("Codex images must have a base64 source".into());
             }
             items.push(json!({"type": "image", "url": format!("data:{};base64,{}", said(&source["media_type"]), said(&source["data"]))}));
         } else {
             let kind = block.get("type").map_or("None".to_owned(), python_str);
-            return Err(format!("Codex does not support {kind} attachments in Baude"));
+            return Err(format!(
+                "Codex does not support {kind} attachments in Baude"
+            ));
         }
     }
     Ok(items)
@@ -273,7 +373,8 @@ fn unwrap_shell(command: &str) -> String {
     }
     if let Some(parts) = shlex::split(&text)
         && parts.len() == 3
-        && ["sh", "bash", "zsh", "dash", "fish"].contains(&parts[0].rsplit('/').next().unwrap_or(""))
+        && ["sh", "bash", "zsh", "dash", "fish"]
+            .contains(&parts[0].rsplit('/').next().unwrap_or(""))
         && ["-c", "-lc", "-cl"].contains(&parts[1].as_str())
     {
         text = strip(&parts[2]).to_owned();
@@ -305,12 +406,24 @@ pub(crate) fn command_summary(item: &Value) -> String {
         }
         let line = match act["type"].as_str() {
             Some("read") => {
-                let target = strip(if truthy(&act["path"]) { text_of(act, "path") } else { text_of(act, "name") });
-                if target.is_empty() { "Read file".to_owned() } else { format!("Read {target}") }
+                let target = strip(if truthy(&act["path"]) {
+                    text_of(act, "path")
+                } else {
+                    text_of(act, "name")
+                });
+                if target.is_empty() {
+                    "Read file".to_owned()
+                } else {
+                    format!("Read {target}")
+                }
             }
             Some("listFiles") => {
                 let target = strip(text_of(act, "path"));
-                if target.is_empty() { "List files".to_owned() } else { format!("List {target}") }
+                if target.is_empty() {
+                    "List files".to_owned()
+                } else {
+                    format!("List {target}")
+                }
             }
             Some("search") => {
                 let (q, p) = (strip(text_of(act, "query")), strip(text_of(act, "path")));
@@ -342,23 +455,49 @@ fn tool(item: &Value) -> Option<(String, Value, Value)> {
             if !desc.is_empty() {
                 inp["description"] = json!(desc);
             }
-            let out = if truthy(&item["aggregatedOutput"]) { item["aggregatedOutput"].clone() } else { json!("") };
+            let out = if truthy(&item["aggregatedOutput"]) {
+                item["aggregatedOutput"].clone()
+            } else {
+                json!("")
+            };
             Some(("Bash".into(), inp, out))
         }
         "fileChange" => {
-            let out = if truthy(&item["status"]) { item["status"].clone() } else { json!("") };
-            Some(("Codex file changes".into(), json!({"changes": item.get("changes").cloned().unwrap_or(json!([]))}), out))
+            let out = if truthy(&item["status"]) {
+                item["status"].clone()
+            } else {
+                json!("")
+            };
+            Some((
+                "Codex file changes".into(),
+                json!({"changes": item.get("changes").cloned().unwrap_or(json!([]))}),
+                out,
+            ))
         }
         "mcpToolCall" => {
-            let args = if truthy(&item["arguments"]) { item["arguments"].clone() } else { json!({}) };
-            Some((format!("mcp__{}__{}", said(&item["server"]), said(&item["tool"])), args, mcp_output(item)))
+            let args = if truthy(&item["arguments"]) {
+                item["arguments"].clone()
+            } else {
+                json!({})
+            };
+            Some((
+                format!("mcp__{}__{}", said(&item["server"]), said(&item["tool"])),
+                args,
+                mcp_output(item),
+            ))
         }
         _ => None,
     }
 }
 
 fn dumps(v: &Value) -> String {
-    baude_wire::py::write(v, baude_wire::py::Style { ascii: false, ..Default::default() })
+    baude_wire::py::write(
+        v,
+        baude_wire::py::Style {
+            ascii: false,
+            ..Default::default()
+        },
+    )
 }
 
 /// An MCP tool call's result as its tool_result's content, as Claude Code's is: its text and pictures as blocks of
@@ -367,12 +506,20 @@ fn mcp_output(item: &Value) -> Value {
     let error = &item["error"];
     if truthy(error) {
         if error.is_object() {
-            return if truthy(&error["message"]) { error["message"].clone() } else { json!(dumps(error)) };
+            return if truthy(&error["message"]) {
+                error["message"].clone()
+            } else {
+                json!(dumps(error))
+            };
         }
         return json!(said(error));
     }
     let empty = json!({});
-    let result = if item["result"].is_object() { &item["result"] } else { &empty };
+    let result = if item["result"].is_object() {
+        &item["result"]
+    } else {
+        &empty
+    };
     let mut blocks = vec![];
     for c in result["content"].as_array().into_iter().flatten() {
         if !c.is_object() {
@@ -381,7 +528,11 @@ fn mcp_output(item: &Value) -> Value {
         if c["type"] == "text" {
             blocks.push(json!({"type": "text", "text": if truthy(&c["text"]) { said(&c["text"]) } else { String::new() }}));
         } else if c["type"] == "image" && c["data"].is_string() {
-            let kind = if truthy(&c["mimeType"]) { c["mimeType"].clone() } else { json!("image/png") };
+            let kind = if truthy(&c["mimeType"]) {
+                c["mimeType"].clone()
+            } else {
+                json!("image/png")
+            };
             blocks.push(json!({"type": "image", "source": {"type": "base64", "media_type": kind, "data": c["data"]}}));
         } else {
             blocks.push(json!({"type": "text", "text": dumps(c)}));
@@ -404,8 +555,14 @@ pub(crate) fn choices(entries: &[Value]) -> Vec<Value> {
     let mut choices = vec![];
     let mut seen = HashSet::new();
     for entry in entries {
-        let id = if truthy(&entry["model"]) { &entry["model"] } else { &entry["id"] };
-        let Some(id) = id.as_str().filter(|id| !id.is_empty() && *id != "default") else { continue };
+        let id = if truthy(&entry["model"]) {
+            &entry["model"]
+        } else {
+            &entry["id"]
+        };
+        let Some(id) = id.as_str().filter(|id| !id.is_empty() && *id != "default") else {
+            continue;
+        };
         if seen.contains(id) || truthy(&entry["hidden"]) {
             continue;
         }
@@ -417,9 +574,16 @@ pub(crate) fn choices(entries: &[Value]) -> Vec<Value> {
             .filter(|o| truthy(&o["reasoningEffort"]))
             .map(|o| o["reasoningEffort"].clone())
             .collect();
-        let mut name = if truthy(&entry["displayName"]) { said(&entry["displayName"]) } else { id.to_owned() };
+        let mut name = if truthy(&entry["displayName"]) {
+            said(&entry["displayName"])
+        } else {
+            id.to_owned()
+        };
         if name.to_uppercase().starts_with("GPT-") {
-            name = format!("GPT {}", name.chars().skip(4).collect::<String>().replace('-', " "));
+            name = format!(
+                "GPT {}",
+                name.chars().skip(4).collect::<String>().replace('-', " ")
+            );
             if let Some((prefix, variant)) = name.rsplit_once(' ')
                 && ["sol", "astra", "terra", "luna"].contains(&variant.to_lowercase().as_str())
             {
@@ -452,7 +616,11 @@ fn title(word: &str) -> String {
     let mut out = String::new();
     let mut start = true;
     for c in word.chars() {
-        if start { out.extend(c.to_uppercase()) } else { out.extend(c.to_lowercase()) }
+        if start {
+            out.extend(c.to_uppercase())
+        } else {
+            out.extend(c.to_lowercase())
+        }
         start = !c.is_alphabetic();
     }
     out
@@ -460,18 +628,36 @@ fn title(word: &str) -> String {
 
 /// The selected model's own effort default where a prior setting doesn't apply.
 pub(crate) fn effort(catalog: &[Value], value: &str, effort: Option<String>) -> Option<String> {
-    let Some(choice) = catalog.iter().find(|m| m["value"] == value).filter(|c| truthy(&c["resolvedModel"])) else {
+    let Some(choice) = catalog
+        .iter()
+        .find(|m| m["value"] == value)
+        .filter(|c| truthy(&c["resolvedModel"]))
+    else {
         return effort;
     };
-    let levels = choice["supportedEffortLevels"].as_array().cloned().unwrap_or_default();
-    if effort.as_ref().is_some_and(|e| levels.iter().any(|l| l == e.as_str())) {
+    let levels = choice["supportedEffortLevels"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if effort
+        .as_ref()
+        .is_some_and(|e| levels.iter().any(|l| l == e.as_str()))
+    {
         return effort;
     }
-    if levels.is_empty() { None } else { choice["defaultEffort"].as_str().map(str::to_owned) }
+    if levels.is_empty() {
+        None
+    } else {
+        choice["defaultEffort"].as_str().map(str::to_owned)
+    }
 }
 
 pub(crate) fn mode(mode: Option<&str>) -> &'static str {
-    MODES.iter().copied().find(|m| Some(*m) == mode).unwrap_or("default")
+    MODES
+        .iter()
+        .copied()
+        .find(|m| Some(*m) == mode)
+        .unwrap_or("default")
 }
 
 /// codex, unless Settings → Dependencies hides it.
@@ -489,7 +675,11 @@ struct Catalogs {
 }
 
 static CATALOGS: LazyLock<Mutex<Catalogs>> = LazyLock::new(|| {
-    Mutex::new(Catalogs { by_profile: HashMap::new(), refresh_at: HashMap::new(), refreshing: HashSet::new() })
+    Mutex::new(Catalogs {
+        by_profile: HashMap::new(),
+        refresh_at: HashMap::new(),
+        refreshing: HashSet::new(),
+    })
 });
 static HOST: Mutex<Option<Weak<Mutex<Server>>>> = Mutex::new(None);
 
@@ -504,12 +694,22 @@ pub(crate) fn models(profile: Option<&str>) -> Vec<Value> {
     let Some(exe) = exe() else { return vec![] };
     let profile = profile.map_or_else(|| baude_accounts::selected("codex"), str::to_owned);
     let mut c = CATALOGS.lock().unwrap();
-    if !c.refreshing.contains(&profile) && c.refresh_at.get(&profile).is_none_or(|at| Instant::now() >= *at) {
+    if !c.refreshing.contains(&profile)
+        && c.refresh_at
+            .get(&profile)
+            .is_none_or(|at| Instant::now() >= *at)
+    {
         c.refreshing.insert(profile.clone());
         let p = profile.clone();
-        std::thread::Builder::new().name("codex-models".into()).spawn(move || refresh(&exe, &p)).ok();
+        std::thread::Builder::new()
+            .name("codex-models".into())
+            .spawn(move || refresh(&exe, &p))
+            .ok();
     }
-    c.by_profile.get(&profile).cloned().unwrap_or_else(|| vec![default_choice()])
+    c.by_profile
+        .get(&profile)
+        .cloned()
+        .unwrap_or_else(|| vec![default_choice()])
 }
 
 fn refresh(exe: &Path, profile: &str) {
@@ -522,7 +722,10 @@ fn refresh(exe: &Path, profile: &str) {
     };
     let changed = {
         let mut c = CATALOGS.lock().unwrap();
-        c.refresh_at.insert(profile.to_owned(), Instant::now() + Duration::from_secs(retry));
+        c.refresh_at.insert(
+            profile.to_owned(),
+            Instant::now() + Duration::from_secs(retry),
+        );
         c.refreshing.remove(profile);
         match found {
             Some(found) if c.by_profile.get(profile) != Some(&found) => {
@@ -571,7 +774,9 @@ pub(crate) fn environment(
     }
     let mut env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     env.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
-    baude_accounts::codex_environment(&env, Some(profile)).map(Some).map_err(|e| crate::accounts::said(&e))
+    baude_accounts::codex_environment(&env, Some(profile))
+        .map(Some)
+        .map_err(|e| crate::accounts::said(&e))
 }
 
 /// A short-lived App Server: initialized, one exchange run through `talk`, then killed.
@@ -593,12 +798,16 @@ impl OneOff {
         if let Some(env) = environment(&Default::default(), profile)? {
             cmd.env_clear().envs(env);
         }
-        let mut child = cmd.spawn().map_err(|e| crate::state::os_text(&e, Some(exe)))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| crate::state::os_text(&e, Some(exe)))?;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
         let (tx, lines) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)).map_while(Result::ok) {
+            for line in
+                std::io::BufRead::lines(std::io::BufReader::new(stdout)).map_while(Result::ok)
+            {
                 if let Ok(v) = serde_json::from_str::<Value>(&line)
                     && v.is_object()
                     && tx.send(Some(v)).is_err()
@@ -608,7 +817,12 @@ impl OneOff {
             }
             let _ = tx.send(None);
         });
-        Ok(Self { child, stdin, lines, ids: 0 })
+        Ok(Self {
+            child,
+            stdin,
+            lines,
+            ids: 0,
+        })
     }
 
     fn write(&mut self, v: &Value) {
@@ -642,14 +856,23 @@ impl OneOff {
                     }
                     if let Some(error) = msg.get("error") {
                         let e = error.as_object().cloned().unwrap_or_default();
-                        let message = e.get("message").filter(|m| truthy(m)).map_or("Codex request failed".to_owned(), said);
+                        let message = e
+                            .get("message")
+                            .filter(|m| truthy(m))
+                            .map_or("Codex request failed".to_owned(), said);
                         return Err(Fail::Said(e.get("code").and_then(Value::as_i64), message));
                     }
-                    return Ok(msg.get("result").filter(|r| truthy(r)).cloned().unwrap_or(json!({})));
+                    return Ok(msg
+                        .get("result")
+                        .filter(|r| truthy(r))
+                        .cloned()
+                        .unwrap_or(json!({})));
                 }
                 Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     let code = self.child.wait().ok().and_then(|s| {
-                        s.code().or_else(|| std::os::unix::process::ExitStatusExt::signal(&s).map(|n| -n))
+                        s.code().or_else(|| {
+                            std::os::unix::process::ExitStatusExt::signal(&s).map(|n| -n)
+                        })
                     });
                     return Err(Fail::Exited(code));
                 }
@@ -659,7 +882,11 @@ impl OneOff {
     }
 
     fn initialize(&mut self, deadline: Instant) -> Result<(), Fail> {
-        self.rpc("initialize", json!({"clientInfo": {"name": "baude", "version": "0.1"}}), deadline)?;
+        self.rpc(
+            "initialize",
+            json!({"clientInfo": {"name": "baude", "version": "0.1"}}),
+            deadline,
+        )?;
         self.write(&json!({"method": "initialized"}));
         Ok(())
     }
@@ -689,11 +916,18 @@ enum Fail {
 }
 
 fn exited(code: Option<i32>) -> String {
-    format!("App Server exited ({})", code.map_or("None".to_owned(), |c| c.to_string()))
+    format!(
+        "App Server exited ({})",
+        code.map_or("None".to_owned(), |c| c.to_string())
+    )
 }
 
 /// The visible model catalog, without starting a Codex thread.
-pub(crate) fn list_models(exe: &Path, profile: &str, timeout: Duration) -> Result<Vec<Value>, String> {
+pub(crate) fn list_models(
+    exe: &Path,
+    profile: &str,
+    timeout: Duration,
+) -> Result<Vec<Value>, String> {
     let deadline = Instant::now() + timeout;
     let mut app = OneOff::start(exe, profile)?;
     let fail = |f: Fail| match f {
@@ -720,7 +954,11 @@ pub(crate) fn list_models(exe: &Path, profile: &str, timeout: Duration) -> Resul
 
 /// Codex's App Server asked for a plan's limits: it refreshes an expired login first. None for a sign-in with no
 /// ChatGPT plan.
-fn rate_limits_app_server(exe: &Path, profile: &str, timeout: Duration) -> Result<Option<Value>, String> {
+fn rate_limits_app_server(
+    exe: &Path,
+    profile: &str,
+    timeout: Duration,
+) -> Result<Option<Value>, String> {
     let deadline = Instant::now() + timeout;
     let mut app = OneOff::start(exe, profile)?;
     let timed_out = || "Codex rate limits timed out".to_owned();
@@ -730,11 +968,19 @@ fn rate_limits_app_server(exe: &Path, profile: &str, timeout: Duration) -> Resul
         Err(Fail::Timeout) => return Err(timed_out()),
         Ok(()) => {}
     }
-    match app.rpc("account/rateLimits/read", json!({"excludeResetCreditDetails": true}), deadline) {
+    match app.rpc(
+        "account/rateLimits/read",
+        json!({"excludeResetCreditDetails": true}),
+        deadline,
+    ) {
         Ok(result) => Ok(result.get("rateLimits").filter(|s| s.is_object()).cloned()),
         Err(Fail::Said(code, m)) => {
             let lower = m.to_lowercase();
-            if code == Some(-32600) && SIGN_IN_ERRORS.iter().any(|t| lower.contains(t)) { Ok(None) } else { Err(m) }
+            if code == Some(-32600) && SIGN_IN_ERRORS.iter().any(|t| lower.contains(t)) {
+                Ok(None)
+            } else {
+                Err(m)
+            }
         }
         Err(Fail::Exited(code)) => Err(exited(code)),
         Err(Fail::Timeout) => Err(timed_out()),
@@ -749,25 +995,47 @@ pub(crate) enum LimitsError {
 /// A ChatGPT plan's Codex quota, read directly, without starting an agent or waiting for a turn. Codex owns its
 /// rotating OAuth credentials: on an expired access token its App Server refreshes them and gives that reading.
 /// API-key accounts have no ChatGPT subscription quota (None).
-pub(crate) fn rate_limits(exe: Option<&Path>, profile: &str, timeout: Duration) -> Result<Option<Value>, LimitsError> {
+pub(crate) fn rate_limits(
+    exe: Option<&Path>,
+    profile: &str,
+    timeout: Duration,
+) -> Result<Option<Value>, LimitsError> {
     let home = if profile.is_empty() {
-        std::env::var("CODEX_HOME").ok().filter(|h| !h.is_empty()).unwrap_or_else(|| crate::state::home().join(".codex").to_string_lossy().into_owned())
+        std::env::var("CODEX_HOME")
+            .ok()
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| {
+                crate::state::home()
+                    .join(".codex")
+                    .to_string_lossy()
+                    .into_owned()
+            })
     } else {
-        baude_accounts::codex_home(profile).map_err(|e| LimitsError::Failed(crate::accounts::said(&e)))?
+        baude_accounts::codex_home(profile)
+            .map_err(|e| LimitsError::Failed(crate::accounts::said(&e)))?
     };
     let path = Path::new(&home).join("auth.json");
-    let auth = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let auth = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
     if auth.is_none() && !profile.is_empty() {
         return Err(LimitsError::SignedOut);
     }
     let tokens = auth.as_ref().filter(|a| a.is_object()).and_then(|auth| {
-        if auth["auth_mode"] == "apikey" || (truthy(&auth["OPENAI_API_KEY"]) && !truthy(&auth["tokens"])) {
+        if auth["auth_mode"] == "apikey"
+            || (truthy(&auth["OPENAI_API_KEY"]) && !truthy(&auth["tokens"]))
+        {
             return None;
         }
-        let tokens = if truthy(&auth["tokens"]) { auth["tokens"].clone() } else { json!({}) };
+        let tokens = if truthy(&auth["tokens"]) {
+            auth["tokens"].clone()
+        } else {
+            json!({})
+        };
         truthy(&tokens["access_token"]).then_some(tokens)
     });
-    let app = |exe: &Path| rate_limits_app_server(exe, profile, timeout).map_err(LimitsError::Failed);
+    let app =
+        |exe: &Path| rate_limits_app_server(exe, profile, timeout).map_err(LimitsError::Failed);
     let Some(tokens) = tokens else {
         return match exe {
             Some(exe) if !path.is_file() => app(exe),
@@ -777,9 +1045,15 @@ pub(crate) fn rate_limits(exe: Option<&Path>, profile: &str, timeout: Duration) 
     match fetch_usage(&tokens, timeout) {
         Ok(snapshot) => Ok(snapshot),
         Err(Usage::Status(401)) if exe.is_some() => app(exe.unwrap()),
-        Err(Usage::Status(code)) => Err(LimitsError::Failed(format!("Codex usage request failed ({code})"))),
-        Err(Usage::Other(e)) => Err(LimitsError::Failed(format!("Codex usage request failed: {e}"))),
-        Err(Usage::Invalid) => Err(LimitsError::Failed("Codex returned invalid usage data".into())),
+        Err(Usage::Status(code)) => Err(LimitsError::Failed(format!(
+            "Codex usage request failed ({code})"
+        ))),
+        Err(Usage::Other(e)) => Err(LimitsError::Failed(format!(
+            "Codex usage request failed: {e}"
+        ))),
+        Err(Usage::Invalid) => Err(LimitsError::Failed(
+            "Codex returned invalid usage data".into(),
+        )),
     }
 }
 
@@ -790,10 +1064,17 @@ enum Usage {
 }
 
 fn fetch_usage(tokens: &Value, timeout: Duration) -> Result<Option<Value>, Usage> {
-    let agent = ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false).build().new_agent();
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
     let mut req = ureq::http::Request::builder()
         .uri("https://chatgpt.com/backend-api/wham/usage")
-        .header("Authorization", format!("Bearer {}", said(&tokens["access_token"])))
+        .header(
+            "Authorization",
+            format!("Bearer {}", said(&tokens["access_token"])),
+        )
         .header("Accept", "application/json")
         .header("User-Agent", "codex-cli")
         .header("Origin", "https://chatgpt.com")
@@ -802,21 +1083,35 @@ fn fetch_usage(tokens: &Value, timeout: Duration) -> Result<Option<Value>, Usage
         req = req.header("ChatGPT-Account-Id", said(&tokens["account_id"]));
     }
     let req = req.body(()).map_err(|e| Usage::Other(e.to_string()))?;
-    let mut resp = agent.run(req).map_err(|e| Usage::Other(format!("<urlopen error {}>", crate::providers::reason(&e))))?;
+    let mut resp = agent
+        .run(req)
+        .map_err(|e| Usage::Other(format!("<urlopen error {}>", crate::providers::reason(&e))))?;
     if resp.status().as_u16() >= 400 {
         return Err(Usage::Status(resp.status().as_u16()));
     }
-    let body = resp.body_mut().with_config().limit(16 << 20).read_to_vec().map_err(|e| Usage::Other(e.to_string()))?;
+    let body = resp
+        .body_mut()
+        .with_config()
+        .limit(16 << 20)
+        .read_to_vec()
+        .map_err(|e| Usage::Other(e.to_string()))?;
     let body: Value = serde_json::from_slice(&body).map_err(|e| Usage::Other(e.to_string()))?;
     if !body.is_object() {
         return Err(Usage::Invalid);
     }
-    let limit = [&body["rate_limit"], &body["rate_limits"]].into_iter().find(|l| truthy(l)).cloned().unwrap_or(json!({}));
+    let limit = [&body["rate_limit"], &body["rate_limits"]]
+        .into_iter()
+        .find(|l| truthy(l))
+        .cloned()
+        .unwrap_or(json!({}));
     if !limit.is_object() {
         return Err(Usage::Invalid);
     }
     let mut snapshot = Map::new();
-    for (source, target) in [("primary_window", "primary"), ("secondary_window", "secondary")] {
+    for (source, target) in [
+        ("primary_window", "primary"),
+        ("secondary_window", "secondary"),
+    ] {
         let window = &limit[source];
         if window.is_object() {
             let seconds = window["limit_window_seconds"].as_i64();
@@ -842,12 +1137,26 @@ pub(crate) fn servers(servers: &Value, mode: &str, asked: &[&str]) -> Option<Val
         let mut e = entry.as_object().cloned().unwrap_or_default();
         e.insert("default_tools_approval_mode".into(), json!("approve"));
         if name == "chat" {
-            e.insert("tool_timeout_sec".into(), json!(crate::tools::chat::WAIT_MAX_S + 60));
+            e.insert(
+                "tool_timeout_sec".into(),
+                json!(crate::tools::chat::WAIT_MAX_S + 60),
+            );
         }
         if name == "mesh" {
-            e.insert("tool_timeout_sec".into(), json!(crate::tools::mesh::WAIT_MAX_S as i64 + 60));
+            e.insert(
+                "tool_timeout_sec".into(),
+                json!(crate::tools::mesh::WAIT_MAX_S as i64 + 60),
+            );
             if self::mode(Some(mode)) != "bypassPermissions" {
-                e.insert("tools".into(), Value::Object(asked.iter().map(|t| (t.to_string(), json!({"approval_mode": "prompt"}))).collect()));
+                e.insert(
+                    "tools".into(),
+                    Value::Object(
+                        asked
+                            .iter()
+                            .map(|t| (t.to_string(), json!({"approval_mode": "prompt"})))
+                            .collect(),
+                    ),
+                );
             }
         }
         out.insert(name.clone(), Value::Object(e));
@@ -920,10 +1229,15 @@ pub(crate) struct CodexWire {
 }
 
 /// A chat's Codex thread: its App Server's command and the Wire that speaks to it.
-pub(crate) fn spawn(start: Start, extra_env: &std::collections::BTreeMap<String, String>) -> Result<(tokio::process::Command, CodexWire), String> {
+pub(crate) fn spawn(
+    start: Start,
+    extra_env: &std::collections::BTreeMap<String, String>,
+) -> Result<(tokio::process::Command, CodexWire), String> {
     let exe = exe().ok_or_else(|| "Codex isn't installed".to_owned())?;
     let mut command = tokio::process::Command::new(&exe);
-    command.args(app_server_args(&start.profile)).current_dir(&start.cwd);
+    command
+        .args(app_server_args(&start.profile))
+        .current_dir(&start.cwd);
     match environment(extra_env, &start.profile)? {
         Some(env) => {
             command.env_clear().envs(env);
@@ -933,13 +1247,20 @@ pub(crate) fn spawn(start: Start, extra_env: &std::collections::BTreeMap<String,
         }
     }
     let read_only = start.ephemeral;
-    let mode = if read_only { "default".to_owned() } else { mode(Some(&start.mode)).to_owned() };
+    let mode = if read_only {
+        "default".to_owned()
+    } else {
+        mode(Some(&start.mode)).to_owned()
+    };
     let effort = effort(&start.catalog, &start.model, start.effort.clone());
     let mut params = Map::new();
     params.insert("cwd".into(), json!(start.cwd));
     params.extend(permission_params(&mode, false, read_only, &[]));
     if start.model != "codex/default" {
-        params.insert("model".into(), json!(start.model.trim_start_matches("codex/")));
+        params.insert(
+            "model".into(),
+            json!(start.model.trim_start_matches("codex/")),
+        );
     }
     if let Some(resume) = &start.resume {
         params.insert("threadId".into(), json!(resume));
@@ -1015,29 +1336,47 @@ impl CodexWire {
     fn rpc(&mut self, io: &mut Io, method: &str, params: Value, then: Pending) {
         self.ids += 1;
         self.pending.insert(self.ids, then);
-        io.write.push(json!({"id": self.ids, "method": method, "params": params}));
+        io.write
+            .push(json!({"id": self.ids, "method": method, "params": params}));
     }
 
     fn reply(&self, io: &mut Io, rid: &Value, result: Option<Value>, error: Option<&str>) {
         let response = match error {
             Some(error) => json!({"request_id": rid, "subtype": "error", "error": error}),
-            None => json!({"request_id": rid, "subtype": "success", "response": result.unwrap_or(json!({}))}),
+            None => {
+                json!({"request_id": rid, "subtype": "success", "response": result.unwrap_or(json!({}))})
+            }
         };
         emit(io, "control_response", json!({"response": response}));
     }
 
     fn reject(&self, io: &mut Io, rid: &Value, message: &str) {
-        io.write.push(json!({"id": rid, "error": {"code": -32601, "message": message}}));
+        io.write
+            .push(json!({"id": rid, "error": {"code": -32601, "message": message}}));
     }
 
     fn result(&mut self, io: &mut Io, error: Option<&str>, interrupted: bool, duration: Value) {
         let used = turn_usage(self.used_from.as_ref(), self.used.as_ref());
         self.used_from = None;
         self.used = None;
-        let subtype = if interrupted { "error_during_execution" } else if error.is_some() { "error" } else { "success" };
-        let duration = if truthy(&duration) { duration } else { json!(0) };
-        emit(io, "result", json!({"subtype": subtype, "result": error.map_or(self.last_text.clone(), str::to_owned),
-            "is_error": error.is_some(), "duration_ms": duration, "num_turns": 1, "usage": used}));
+        let subtype = if interrupted {
+            "error_during_execution"
+        } else if error.is_some() {
+            "error"
+        } else {
+            "success"
+        };
+        let duration = if truthy(&duration) {
+            duration
+        } else {
+            json!(0)
+        };
+        emit(
+            io,
+            "result",
+            json!({"subtype": subtype, "result": error.map_or(self.last_text.clone(), str::to_owned),
+            "is_error": error.is_some(), "duration_ms": duration, "num_turns": 1, "usage": used}),
+        );
     }
 
     /// It can't go on: its start refused, the turn ended with why, and it's stopped.
@@ -1051,24 +1390,39 @@ impl CodexWire {
     fn current_model(&self) -> Option<(String, String)> {
         let mut model = self.model.clone();
         if model == "codex/default" {
-            let resolved = self.catalog.iter().find(|m| m["value"] == model).map(|m| m["resolvedModel"].clone()).unwrap_or(Value::Null);
+            let resolved = self
+                .catalog
+                .iter()
+                .find(|m| m["value"] == model)
+                .map(|m| m["resolvedModel"].clone())
+                .unwrap_or(Value::Null);
             if !truthy(&resolved) {
                 return None;
             }
             model = format!("codex/{}", said(&resolved));
         }
         let id = model.trim_start_matches("codex/").to_owned();
-        let name = self.catalog.iter().find(|m| m["value"] == model.as_str()).map(|m| m["displayName"].clone()).unwrap_or(Value::Null);
+        let name = self
+            .catalog
+            .iter()
+            .find(|m| m["value"] == model.as_str())
+            .map(|m| m["displayName"].clone())
+            .unwrap_or(Value::Null);
         Some((id.clone(), if truthy(&name) { said(&name) } else { id }))
     }
 
     fn notice(&mut self, line: &str, io: &mut Io) {
-        if self.continuing && log_record(strip(&ANSI.replace_all(line, ""))).is_none() && !strip(line).is_empty() {
+        if self.continuing
+            && log_record(strip(&ANSI.replace_all(line, ""))).is_none()
+            && !strip(line).is_empty()
+        {
             return; // (the lines an error's ':' said follow: its one line says what's wrong, BaudeInternal#322)
         }
         self.continuing = continues(line);
         let model = self.current_model();
-        let Some((kind, text)) = stderr_notice(line, model.as_ref().map(|(a, b)| (a.as_str(), b.as_str()))) else {
+        let Some((kind, text)) =
+            stderr_notice(line, model.as_ref().map(|(a, b)| (a.as_str(), b.as_str())))
+        else {
             return;
         };
         if self.said.contains_key(&text) {
@@ -1084,24 +1438,54 @@ impl CodexWire {
 
     fn open(&mut self, io: &mut Io) {
         let resume = self.params.contains_key("threadId");
-        let method = if resume { "thread/resume" } else { "thread/start" };
-        self.rpc(io, method, Value::Object(self.params.clone()), Pending::Open { resume });
+        let method = if resume {
+            "thread/resume"
+        } else {
+            "thread/start"
+        };
+        self.rpc(
+            io,
+            method,
+            Value::Object(self.params.clone()),
+            Pending::Open { resume },
+        );
     }
 
     fn opened(&mut self, io: &mut Io, result: &Value) -> Result<(), String> {
         let thread = need(need(result, "thread")?, "id")?;
         self.thread = Some(said(thread));
-        let model = if truthy(&result["model"]) { result["model"].clone() } else { json!(self.model) };
-        emit(io, "system", json!({"subtype": "init", "session_id": thread, "model": model}));
-        self.reply(io, &json!(INIT_RID), Some(json!({"current_permission_mode": self.mode, "commands": [],
-            "applied": {"model": self.model, "effort": self.effort}})), None);
+        let model = if truthy(&result["model"]) {
+            result["model"].clone()
+        } else {
+            json!(self.model)
+        };
+        emit(
+            io,
+            "system",
+            json!({"subtype": "init", "session_id": thread, "model": model}),
+        );
+        self.reply(
+            io,
+            &json!(INIT_RID),
+            Some(json!({"current_permission_mode": self.mode, "commands": [],
+            "applied": {"model": self.model, "effort": self.effort}})),
+            None,
+        );
         self.advance(io);
         Ok(())
     }
 
-    fn event(&mut self, io: &mut Io, method: &str, rid: Option<Value>, params: &Value) -> Result<(), String> {
+    fn event(
+        &mut self,
+        io: &mut Io,
+        method: &str,
+        rid: Option<Value>,
+        params: &Value,
+    ) -> Result<(), String> {
         let thread = params.get("threadId").unwrap_or(&Value::Null);
-        if !thread.is_null() && (thread.as_str().is_none() || thread.as_str() != self.thread.as_deref()) {
+        if !thread.is_null()
+            && (thread.as_str().is_none() || thread.as_str() != self.thread.as_deref())
+        {
             if let Some(rid) = rid {
                 self.reject(io, &rid, "Request is for a different Codex thread");
             }
@@ -1124,7 +1508,11 @@ impl CodexWire {
                     }
                 }
                 self.steers.clear();
-                emit(io, "system", json!({"subtype": "codex_turn_started", "session_id": self.thread}));
+                emit(
+                    io,
+                    "system",
+                    json!({"subtype": "codex_turn_started", "session_id": self.thread}),
+                );
             }
             "turn/completed" => {
                 let turn = need(params, "turn")?.clone();
@@ -1136,36 +1524,76 @@ impl CodexWire {
                         return Ok(());
                     }
                 }
-                self.finish(io, error.as_deref(), turn.get("durationMs").cloned().unwrap_or(Value::Null), status == "interrupted");
+                self.finish(
+                    io,
+                    error.as_deref(),
+                    turn.get("durationMs").cloned().unwrap_or(Value::Null),
+                    status == "interrupted",
+                );
             }
             "account/rateLimits/updated" => {
                 let snapshot = params.get("rateLimits").cloned().unwrap_or(Value::Null);
-                if snapshot.is_object() && (snapshot["limitId"].is_null() || snapshot["limitId"] == "codex") {
+                if snapshot.is_object()
+                    && (snapshot["limitId"].is_null() || snapshot["limitId"] == "codex")
+                {
                     self.limits = Some(snapshot.clone());
                     self.limits_at = now();
                 }
                 if snapshot.is_object() && baude_accounts::codex_exhausted(&snapshot) {
                     // (its subscription used up: the host disables it, and stops its chats: accounts.rs)
-                    emit(io, "_codex_exhausted", json!({"reset": crate::hostresume::codex_reset(&snapshot), "profile": self.profile}));
+                    emit(
+                        io,
+                        "_codex_exhausted",
+                        json!({"reset": crate::hostresume::codex_reset(&snapshot), "profile": self.profile}),
+                    );
                 }
             }
             "thread/tokenUsage/updated" => {
-                let usage = if truthy(&params["tokenUsage"]) { params["tokenUsage"].clone() } else { json!({}) };
-                if let (Some(total), Some(last)) = (usage["total"].as_object(), usage["last"].as_object()) {
+                let usage = if truthy(&params["tokenUsage"]) {
+                    params["tokenUsage"].clone()
+                } else {
+                    json!({})
+                };
+                if let (Some(total), Some(last)) =
+                    (usage["total"].as_object(), usage["last"].as_object())
+                {
                     if self.used_from.is_none() {
-                        self.used_from = Some(USED.iter().map(|k| ((*k).to_owned(), json!(total.get(*k).map_or(0, tokens) - last.get(*k).map_or(0, tokens)))).collect());
+                        self.used_from = Some(
+                            USED.iter()
+                                .map(|k| {
+                                    (
+                                        (*k).to_owned(),
+                                        json!(
+                                            total.get(*k).map_or(0, tokens)
+                                                - last.get(*k).map_or(0, tokens)
+                                        ),
+                                    )
+                                })
+                                .collect(),
+                        );
                     }
-                    self.used = Some(USED.iter().map(|k| ((*k).to_owned(), json!(total.get(*k).map_or(0, tokens)))).collect());
+                    self.used = Some(
+                        USED.iter()
+                            .map(|k| ((*k).to_owned(), json!(total.get(*k).map_or(0, tokens))))
+                            .collect(),
+                    );
                 }
                 let used = &usage["last"]["totalTokens"];
                 if used.is_i64() || used.is_u64() {
                     self.context_usage = json!({"totalTokens": used, "maxTokens": usage.get("modelContextWindow").cloned().unwrap_or(Value::Null), "showWithoutLimit": true});
-                    emit(io, "system", json!({"subtype": "codex_context", "usage": self.context_usage}));
+                    emit(
+                        io,
+                        "system",
+                        json!({"subtype": "codex_context", "usage": self.context_usage}),
+                    );
                 }
             }
             "item/agentMessage/delta" => {
                 let item = said(need(params, "itemId")?);
-                let delta = need(params, "delta")?.as_str().ok_or("can only concatenate str")?.to_owned();
+                let delta = need(params, "delta")?
+                    .as_str()
+                    .ok_or("can only concatenate str")?
+                    .to_owned();
                 self.delta(io, &item, &delta, false);
             }
             "item/started" | "item/completed" => {
@@ -1185,12 +1613,22 @@ impl CodexWire {
     /// A job reading the plan's limits, where a failed turn's error says a usage limit stopped it and none's been read
     /// since it began (stopped_by_limit's fetch); else the reset's worked out now and None.
     fn stopped_by_limit(&mut self, turn: &Value) -> Option<Box<dyn FnOnce() -> Value + Send>> {
-        let said_limit = serde_json::to_string(&turn["error"]["codexErrorInfo"]).unwrap_or_default().contains("usageLimitExceeded");
-        let fresh = self.limits.clone().filter(|_| self.limits_at >= self.turn_at);
-        if fresh.is_none() && said_limit && let Some(exe) = exe() {
+        let said_limit = serde_json::to_string(&turn["error"]["codexErrorInfo"])
+            .unwrap_or_default()
+            .contains("usageLimitExceeded");
+        let fresh = self
+            .limits
+            .clone()
+            .filter(|_| self.limits_at >= self.turn_at);
+        if fresh.is_none()
+            && said_limit
+            && let Some(exe) = exe()
+        {
             let profile = self.profile.clone();
             return Some(Box::new(move || {
-                let fresh = rate_limits(Some(&exe), &profile, Duration::from_secs(10)).ok().flatten();
+                let fresh = rate_limits(Some(&exe), &profile, Duration::from_secs(10))
+                    .ok()
+                    .flatten();
                 json!({"fresh": fresh})
             }));
         }
@@ -1220,11 +1658,17 @@ impl CodexWire {
 
     fn advance(&mut self, io: &mut Io) {
         loop {
-            if self.thread.is_none() || self.turn.is_some() || self.starting || self.inputs.is_empty() {
+            if self.thread.is_none()
+                || self.turn.is_some()
+                || self.starting
+                || self.inputs.is_empty()
+            {
                 return;
             }
             let msg = self.inputs.pop_front().unwrap();
-            let input = msg.get("message").ok_or_else(|| "'message'".to_owned())
+            let input = msg
+                .get("message")
+                .ok_or_else(|| "'message'".to_owned())
                 .and_then(|m| m.get("content").ok_or_else(|| "'content'".to_owned()))
                 .and_then(user_input);
             let input = match input {
@@ -1240,13 +1684,24 @@ impl CodexWire {
             }
             if self.model != "codex/default" {
                 params["model"] = json!(self.model.trim_start_matches("codex/"));
-            } else if let Some(resolved) = self.catalog.iter().find(|m| m["value"] == self.model.as_str()).map(|m| &m["resolvedModel"]).filter(|r| truthy(r)) {
+            } else if let Some(resolved) = self
+                .catalog
+                .iter()
+                .find(|m| m["value"] == self.model.as_str())
+                .map(|m| &m["resolvedModel"])
+                .filter(|r| truthy(r))
+            {
                 params["model"] = resolved.clone();
             }
             if let Some(effort) = self.effort.as_ref().filter(|e| !e.is_empty()) {
                 params["effort"] = json!(effort);
             }
-            params.as_object_mut().unwrap().extend(permission_params(&self.mode, true, self.read_only, &self.writable));
+            params.as_object_mut().unwrap().extend(permission_params(
+                &self.mode,
+                true,
+                self.read_only,
+                &self.writable,
+            ));
             self.starting = true;
             self.forget(&["error", "raw"]); // (a turn's own: one that comes back on a later turn is said again)
             self.rpc(io, "turn/start", params, Pending::TurnStart);
@@ -1258,11 +1713,16 @@ impl CodexWire {
     /// turn of its own; one the turn's over before it's taken (or that Codex won't take into it) runs as the next
     /// turn.
     fn steer(&mut self, io: &mut Io, msg: Value) {
-        let input = msg.get("message").and_then(|m| m.get("content")).ok_or(()).and_then(|c| user_input(c).map_err(|_| ()));
+        let input = msg
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .ok_or(())
+            .and_then(|c| user_input(c).map_err(|_| ()));
         let Ok(input) = input else {
             return self.refused(io, msg); // (said as the turn it runs as fails, advance)
         };
-        let mut params = json!({"threadId": self.thread, "expectedTurnId": self.turn, "input": input});
+        let mut params =
+            json!({"threadId": self.thread, "expectedTurnId": self.turn, "input": input});
         if truthy(&msg["uuid"]) {
             params["clientUserMessageId"] = msg["uuid"].clone();
         }
@@ -1277,7 +1737,12 @@ impl CodexWire {
     fn interrupt(&mut self, io: &mut Io) {
         self.interrupting = self.turn.is_none() && (self.starting || !self.inputs.is_empty());
         if let Some(turn) = self.turn.clone() {
-            self.rpc(io, "turn/interrupt", json!({"threadId": self.thread, "turnId": turn}), Pending::Interrupt);
+            self.rpc(
+                io,
+                "turn/interrupt",
+                json!({"threadId": self.thread, "turnId": turn}),
+                Pending::Interrupt,
+            );
         }
     }
 
@@ -1288,8 +1753,11 @@ impl CodexWire {
         if !done {
             let start = text.rfind('\n').map_or(0, |i| i + 1);
             let tail = lstrip(&text[start..]);
-            if !text[start..].is_empty() && (tail.is_empty() || tail == ":" || tail.starts_with("::")) {
-                self.held.insert(item_id.to_owned(), text[start..].to_owned());
+            if !text[start..].is_empty()
+                && (tail.is_empty() || tail == ":" || tail.starts_with("::"))
+            {
+                self.held
+                    .insert(item_id.to_owned(), text[start..].to_owned());
                 text.truncate(start);
             }
         }
@@ -1301,20 +1769,40 @@ impl CodexWire {
             let index = self.indices;
             self.indices += 1;
             self.streams.insert(item_id.to_owned(), index);
-            emit(io, "stream_event", json!({"event": {"type": "message_start", "message": {"id": item_id}}}));
-            emit(io, "stream_event", json!({"event": {"type": "content_block_start", "index": index, "content_block": {"type": "text"}}}));
+            emit(
+                io,
+                "stream_event",
+                json!({"event": {"type": "message_start", "message": {"id": item_id}}}),
+            );
+            emit(
+                io,
+                "stream_event",
+                json!({"event": {"type": "content_block_start", "index": index, "content_block": {"type": "text"}}}),
+            );
         }
-        emit(io, "stream_event", json!({"event": {"type": "content_block_delta", "index": self.streams[item_id],
-            "delta": {"type": "text_delta", "text": text}}}));
+        emit(
+            io,
+            "stream_event",
+            json!({"event": {"type": "content_block_delta", "index": self.streams[item_id],
+            "delta": {"type": "text_delta", "text": text}}}),
+        );
     }
 
     fn assistant(&self, io: &mut Io, item_id: &str, block: Value) {
-        emit(io, "assistant", json!({"message": {"id": item_id, "role": "assistant", "content": [block]}}));
+        emit(
+            io,
+            "assistant",
+            json!({"message": {"id": item_id, "role": "assistant", "content": [block]}}),
+        );
     }
 
     fn tool_result(&self, io: &mut Io, item_id: &str, content: Value, is_error: bool) {
-        emit(io, "user", json!({"message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": item_id,
-            "content": content, "is_error": is_error}]}}));
+        emit(
+            io,
+            "user",
+            json!({"message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": item_id,
+            "content": content, "is_error": is_error}]}}),
+        );
     }
 
     fn item(&mut self, io: &mut Io, item: &Value, completed: bool) -> Result<(), String> {
@@ -1332,44 +1820,92 @@ impl CodexWire {
                 self.assistant(io, &item_id, json!({"type": "text", "text": text}));
             }
             "reasoning" if completed && truthy(&item["summary"]) => {
-                let summary: Vec<String> = item["summary"].as_array().into_iter().flatten().map(said).collect();
-                self.assistant(io, &item_id, json!({"type": "thinking", "thinking": summary.join("\n")}));
+                let summary: Vec<String> = item["summary"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(said)
+                    .collect();
+                self.assistant(
+                    io,
+                    &item_id,
+                    json!({"type": "thinking", "thinking": summary.join("\n")}),
+                );
             }
             "contextCompaction" => {
                 // (its conversation compacted: marked in the chat as Claude Code's is, #324)
                 if !completed {
-                    emit(io, "system", json!({"subtype": "status", "status": "compacting"}));
+                    emit(
+                        io,
+                        "system",
+                        json!({"subtype": "status", "status": "compacting"}),
+                    );
                 } else {
-                    emit(io, "system", json!({"subtype": "status", "status": null, "compact_result": "success"}));
-                    emit(io, "system", json!({"subtype": "compact_boundary", "compact_metadata": {"trigger": "auto"}}));
+                    emit(
+                        io,
+                        "system",
+                        json!({"subtype": "status", "status": null, "compact_result": "success"}),
+                    );
+                    emit(
+                        io,
+                        "system",
+                        json!({"subtype": "compact_boundary", "compact_metadata": {"trigger": "auto"}}),
+                    );
                 }
             }
             "imageView" if completed => self.view_image(io, &item_id, &item["path"]),
             "webSearch" if completed => {
-                let action_query = if item["action"].is_object() { item["action"]["query"].clone() } else { json!("") };
-                let query = [&item["query"], &action_query].into_iter().find(|q| truthy(q)).cloned().unwrap_or(json!(""));
+                let action_query = if item["action"].is_object() {
+                    item["action"]["query"].clone()
+                } else {
+                    json!("")
+                };
+                let query = [&item["query"], &action_query]
+                    .into_iter()
+                    .find(|q| truthy(q))
+                    .cloned()
+                    .unwrap_or(json!(""));
                 if self.tools.insert(item_id.clone()) {
                     self.assistant(io, &item_id, json!({"type": "tool_use", "id": item_id, "name": "WebSearch", "input": {"query": query}}));
                 }
-                let found: Vec<String> = item["results"].as_array().into_iter().flatten()
+                let found: Vec<String> = item["results"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
                     .filter(|r| r.is_object() && truthy(&r["url"]))
-                    .map(|r| format!("- [{}]({})", said(if truthy(&r["title"]) { &r["title"] } else { &r["url"] }), said(&r["url"])))
+                    .map(|r| {
+                        format!(
+                            "- [{}]({})",
+                            said(if truthy(&r["title"]) {
+                                &r["title"]
+                            } else {
+                                &r["url"]
+                            }),
+                            said(&r["url"])
+                        )
+                    })
                     .collect();
                 self.tool_result(io, &item_id, json!(found.join("\n")), false);
             }
             _ => {
                 if let Some((name, inp, output)) = tool(item) {
                     if kind == "fileChange" && !completed {
-                        self.patches.insert(item_id.clone(), need(item, "changes")?.clone());
+                        self.patches
+                            .insert(item_id.clone(), need(item, "changes")?.clone());
                     }
                     if completed {
                         self.patches.remove(&item_id);
                     }
                     if self.tools.insert(item_id.clone()) {
-                        self.assistant(io, &item_id, json!({"type": "tool_use", "id": item_id, "name": name, "input": inp}));
+                        self.assistant(
+                            io,
+                            &item_id,
+                            json!({"type": "tool_use", "id": item_id, "name": name, "input": inp}),
+                        );
                     }
                     if completed {
-                        let failed = matches!(item["status"].as_str(), Some("failed" | "declined")) || truthy(&item["exitCode"]);
+                        let failed = matches!(item["status"].as_str(), Some("failed" | "declined"))
+                            || truthy(&item["exitCode"]);
                         self.tool_result(io, &item_id, output, failed);
                     }
                 }
@@ -1388,55 +1924,110 @@ impl CodexWire {
         self.assistant(io, item_id, json!({"type": "tool_use", "id": item_id, "name": "Read", "input": {"file_path": path}}));
         let read = || -> std::io::Result<Vec<u8>> {
             let mut data = vec![];
-            std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(path)?, MAX_IMAGE + 1), &mut data)?;
+            std::io::Read::read_to_end(
+                &mut std::io::Read::take(std::fs::File::open(path)?, MAX_IMAGE + 1),
+                &mut data,
+            )?;
             if data.len() as u64 > MAX_IMAGE {
-                let name = Path::new(path).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-                return Err(std::io::Error::other(format!("{name} is too large to show")));
+                let name = Path::new(path)
+                    .file_name()
+                    .map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                return Err(std::io::Error::other(format!(
+                    "{name} is too large to show"
+                )));
             }
             Ok(data)
         };
         let (content, error) = match read() {
             Ok(data) => {
                 use base64::Engine;
-                (json!([{"type": "image", "source": {"type": "base64", "media_type": image_type(path),
-                    "data": base64::engine::general_purpose::STANDARD.encode(data)}}]), false)
+                (
+                    json!([{"type": "image", "source": {"type": "base64", "media_type": image_type(path),
+                    "data": base64::engine::general_purpose::STANDARD.encode(data)}}]),
+                    false,
+                )
             }
-            Err(e) => (json!(crate::state::os_text(&e, Some(Path::new(path)))), true),
+            Err(e) => (
+                json!(crate::state::os_text(&e, Some(Path::new(path)))),
+                true,
+            ),
         };
         self.tool_result(io, item_id, content, error);
     }
 
     fn approval(&mut self, io: &mut Io, method: &str, rid: Value, params: &Value) {
         let meta = &params["_meta"];
-        let (name, inp) = if method == "item/commandExecution/requestApproval" && truthy(&params["networkApprovalContext"]) {
-            ("Codex network access".to_owned(), params["networkApprovalContext"].clone())
-        } else if method == "item/commandExecution/requestApproval" && truthy(&params["command"]) && !truthy(&params["additionalPermissions"]) {
-            ("Bash".to_owned(), json!({"command": params["command"], "cwd": params.get("cwd").cloned().unwrap_or(Value::Null),
-                "description": command_summary(params)}))
-        } else if method == "item/fileChange/requestApproval" && !truthy(&params["grantRoot"])
+        let (name, inp) = if method == "item/commandExecution/requestApproval"
+            && truthy(&params["networkApprovalContext"])
+        {
+            (
+                "Codex network access".to_owned(),
+                params["networkApprovalContext"].clone(),
+            )
+        } else if method == "item/commandExecution/requestApproval"
+            && truthy(&params["command"])
+            && !truthy(&params["additionalPermissions"])
+        {
+            (
+                "Bash".to_owned(),
+                json!({"command": params["command"], "cwd": params.get("cwd").cloned().unwrap_or(Value::Null),
+                "description": command_summary(params)}),
+            )
+        } else if method == "item/fileChange/requestApproval"
+            && !truthy(&params["grantRoot"])
             && let Some(changes) = params["itemId"].as_str().and_then(|i| self.patches.get(i))
         {
-            ("Codex file changes".to_owned(), json!({"changes": changes, "reason": if truthy(&params["reason"]) { params["reason"].clone() } else { json!("") }}))
-        } else if method == "mcpServer/elicitation/request" && meta.is_object() && meta["codex_approval_kind"] == "mcp_tool_call" && meta["tool_name"].is_string() {
+            (
+                "Codex file changes".to_owned(),
+                json!({"changes": changes, "reason": if truthy(&params["reason"]) { params["reason"].clone() } else { json!("") }}),
+            )
+        } else if method == "mcpServer/elicitation/request"
+            && meta.is_object()
+            && meta["codex_approval_kind"] == "mcp_tool_call"
+            && meta["tool_name"].is_string()
+        {
             // (an MCP tool asked about: Claude Code's name for it, as its own ask's)
-            let inp = if meta["tool_params"].is_object() { meta["tool_params"].clone() } else { json!({}) };
-            (format!("mcp__{}__{}", said(params.get("serverName").unwrap_or(&Value::Null)), said(&meta["tool_name"])), inp)
+            let inp = if meta["tool_params"].is_object() {
+                meta["tool_params"].clone()
+            } else {
+                json!({})
+            };
+            (
+                format!(
+                    "mcp__{}__{}",
+                    said(params.get("serverName").unwrap_or(&Value::Null)),
+                    said(&meta["tool_name"])
+                ),
+                inp,
+            )
         } else {
             return self.reject(io, &rid, &format!("Unsupported Codex request: {method}"));
         };
         if let Some(key) = crate::sessions::ask_key(&rid) {
             self.asks.insert(key, (rid.clone(), params.clone()));
         }
-        let tool_use_id = if name == "Bash" { params.get("itemId").cloned().unwrap_or(Value::Null) } else { Value::Null };
-        emit(io, "control_request", json!({"request_id": rid, "request": {"subtype": "can_use_tool", "tool_name": name,
-            "input": inp, "tool_use_id": tool_use_id}}));
+        let tool_use_id = if name == "Bash" {
+            params.get("itemId").cloned().unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        emit(
+            io,
+            "control_request",
+            json!({"request_id": rid, "request": {"subtype": "can_use_tool", "tool_name": name,
+            "input": inp, "tool_use_id": tool_use_id}}),
+        );
     }
 
     /// At a turn: given it (steer); starting one, kept for it; else a turn of its own (false).
     fn steered(&mut self, io: &mut Io, msg: &Value) -> bool {
         if self.turn.is_some() && !self.interrupting {
             self.steer(io, msg.clone());
-        } else if self.starting && self.thread.is_some() && !self.interrupting && self.inputs.is_empty() {
+        } else if self.starting
+            && self.thread.is_some()
+            && !self.interrupting
+            && self.inputs.is_empty()
+        {
             self.steers.push(msg.clone());
         } else {
             return false;
@@ -1445,18 +2036,26 @@ impl CodexWire {
     }
 
     fn decide(&mut self, io: &mut Io, rid: &Value, allow: bool) {
-        let Some((rid, params)) = crate::sessions::ask_key(rid).and_then(|k| self.asks.remove(&k)) else { return };
+        let Some((rid, params)) = crate::sessions::ask_key(rid).and_then(|k| self.asks.remove(&k))
+        else {
+            return;
+        };
         let mut decision = if allow { "accept" } else { "decline" };
         if params.get("_meta").is_some() {
             // (an MCP tool's: an elicitation's answer)
-            return io.write.push(json!({"id": rid, "result": {"action": decision, "content": null}}));
+            return io
+                .write
+                .push(json!({"id": rid, "result": {"action": decision, "content": null}}));
         }
-        if let Some(available) = params["availableDecisions"].as_array().filter(|a| !a.is_empty())
+        if let Some(available) = params["availableDecisions"]
+            .as_array()
+            .filter(|a| !a.is_empty())
             && !available.iter().any(|d| d == decision)
         {
             decision = "cancel";
         }
-        io.write.push(json!({"id": rid, "result": {"decision": decision}}));
+        io.write
+            .push(json!({"id": rid, "result": {"decision": decision}}));
     }
 
     fn request(&mut self, io: &mut Io, rid: &Value, request: &Value) {
@@ -1464,38 +2063,63 @@ impl CodexWire {
         match subtype.as_str() {
             Some("get_context_usage") => {
                 // (as the host answers it for a Codex chat: what it last said, else that it has no limit to show)
-                let usage = if truthy(&self.context_usage) { self.context_usage.clone() } else { json!({"showWithoutLimit": true}) };
+                let usage = if truthy(&self.context_usage) {
+                    self.context_usage.clone()
+                } else {
+                    json!({"showWithoutLimit": true})
+                };
                 self.reply(io, rid, Some(usage), None)
             }
-            Some("get_settings") => self.reply(io, rid, Some(json!({"applied": {"model": self.model, "effort": self.effort}})), None),
+            Some("get_settings") => self.reply(
+                io,
+                rid,
+                Some(json!({"applied": {"model": self.model, "effort": self.effort}})),
+                None,
+            ),
             Some("interrupt") => {
                 self.interrupt(io);
                 self.reply(io, rid, None, None);
             }
-            Some("set_model") if said(request.get("model").unwrap_or(&Value::Null)).starts_with("codex/") => {
+            Some("set_model")
+                if said(request.get("model").unwrap_or(&Value::Null)).starts_with("codex/") =>
+            {
                 self.model = said(&request["model"]);
                 self.forget(&["model"]); // (back to a model it can't use: said again)
                 self.effort = effort(&self.catalog, &self.model, self.effort.clone());
                 self.reply(io, rid, None, None);
             }
-            Some("set_permission_mode") if request["mode"].as_str().is_some_and(|m| MODES.contains(&m)) => {
+            Some("set_permission_mode")
+                if request["mode"].as_str().is_some_and(|m| MODES.contains(&m)) =>
+            {
                 self.mode = said(&request["mode"]);
                 self.reply(io, rid, None, None);
             }
             Some("apply_flag_settings") => {
-                let level = request["settings"]["effortLevel"].as_str().map(str::to_owned);
+                let level = request["settings"]["effortLevel"]
+                    .as_str()
+                    .map(str::to_owned);
                 self.effort = effort(&self.catalog, &self.model, level);
                 self.reply(io, rid, None, None);
             }
-            _ => self.reply(io, rid, None, Some(&format!("Codex backend does not support {}", said(subtype)))),
+            _ => self.reply(
+                io,
+                rid,
+                None,
+                Some(&format!("Codex backend does not support {}", said(subtype))),
+            ),
         }
     }
 
     fn answered(&mut self, io: &mut Io, rid: &Value, msg: &Value) -> Result<(), String> {
-        let Some(then) = rid.as_u64().and_then(|r| self.pending.remove(&r)) else { return Ok(()) };
+        let Some(then) = rid.as_u64().and_then(|r| self.pending.remove(&r)) else {
+            return Ok(());
+        };
         if let Some(error) = msg.get("error") {
             let e = error.as_object().cloned().unwrap_or_default();
-            let message = e.get("message").filter(|m| truthy(m)).map_or("Codex request failed".to_owned(), said);
+            let message = e
+                .get("message")
+                .filter(|m| truthy(m))
+                .map_or("Codex request failed".to_owned(), said);
             match then {
                 Pending::Initialize | Pending::TurnStart => {
                     if matches!(then, Pending::TurnStart) {
@@ -1505,11 +2129,23 @@ impl CodexWire {
                     }
                 }
                 Pending::Open { resume } => {
-                    if resume && self.recover_empty && message.to_lowercase().contains("no rollout found") {
+                    if resume
+                        && self.recover_empty
+                        && message.to_lowercase().contains("no rollout found")
+                    {
                         self.params.remove("threadId");
                         self.params.remove("excludeTurns");
-                        emit(io, "system", json!({"subtype": "codex_discard_empty_thread"}));
-                        self.rpc(io, "thread/start", Value::Object(self.params.clone()), Pending::Open { resume: false });
+                        emit(
+                            io,
+                            "system",
+                            json!({"subtype": "codex_discard_empty_thread"}),
+                        );
+                        self.rpc(
+                            io,
+                            "thread/start",
+                            Value::Object(self.params.clone()),
+                            Pending::Open { resume: false },
+                        );
                     } else {
                         self.fail(io, &message);
                     }
@@ -1519,7 +2155,11 @@ impl CodexWire {
             }
             return Ok(());
         }
-        let result = msg.get("result").filter(|r| truthy(r)).cloned().unwrap_or(json!({}));
+        let result = msg
+            .get("result")
+            .filter(|r| truthy(r))
+            .cloned()
+            .unwrap_or(json!({}));
         match then {
             Pending::Initialize => {
                 io.write.push(json!({"method": "initialized"}));
@@ -1544,7 +2184,10 @@ fn reset_of(said_limit: bool, fresh: Option<&Value>) -> Option<f64> {
 
 /// A picture's type by its name, as Python's mimetypes guesses it; else PNG.
 fn image_type(path: &str) -> &'static str {
-    let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = Path::new(path)
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
     match ext.as_str() {
         "jpg" | "jpeg" | "jpe" => "image/jpeg",
         "gif" => "image/gif",
@@ -1562,7 +2205,12 @@ fn image_type(path: &str) -> &'static str {
 
 impl Wire for CodexWire {
     fn start(&mut self, io: &mut Io) {
-        self.rpc(io, "initialize", json!({"clientInfo": {"name": "baude", "version": "0.1"}}), Pending::Initialize);
+        self.rpc(
+            io,
+            "initialize",
+            json!({"clientInfo": {"name": "baude", "version": "0.1"}}),
+            Pending::Initialize,
+        );
     }
 
     fn out(&mut self, line: &str, io: &mut Io) {
@@ -1579,7 +2227,11 @@ impl Wire for CodexWire {
         let rid = msg.get("id").filter(|r| !r.is_null()).cloned();
         let done = match method {
             Some(method) => {
-                let params = msg.get("params").filter(|p| truthy(p)).cloned().unwrap_or(json!({}));
+                let params = msg
+                    .get("params")
+                    .filter(|p| truthy(p))
+                    .cloned()
+                    .unwrap_or(json!({}));
                 self.event(io, &said(method), rid, &params)
             }
             None => self.answered(io, rid.as_ref().unwrap_or(&Value::Null), &msg),
@@ -1605,9 +2257,15 @@ impl Wire for CodexWire {
             }
             Some("control_response") => {
                 let answer = &msg["response"];
-                self.decide(io, &answer["request_id"].clone(), answer["response"]["behavior"] == "allow");
+                self.decide(
+                    io,
+                    &answer["request_id"].clone(),
+                    answer["response"]["behavior"] == "allow",
+                );
             }
-            Some("control_request") => self.request(io, &msg["request_id"].clone(), &msg["request"].clone()),
+            Some("control_request") => {
+                self.request(io, &msg["request_id"].clone(), &msg["request"].clone())
+            }
             Some("_codex_catalog") => {
                 self.catalog = msg["catalog"].as_array().cloned().unwrap_or_default();
                 self.effort = effort(&self.catalog, &self.model, self.effort.clone());
@@ -1617,17 +2275,28 @@ impl Wire for CodexWire {
     }
 
     fn back(&mut self, back: Value, io: &mut Io) {
-        let Some(turn) = self.completing.take() else { return };
+        let Some(turn) = self.completing.take() else {
+            return;
+        };
         let fresh = back.get("fresh").filter(|f| !f.is_null());
         self.reset = reset_of(true, fresh);
         let (error, status) = completed_error(&turn);
-        self.finish(io, error.as_deref(), turn.get("durationMs").cloned().unwrap_or(Value::Null), status == "interrupted");
+        self.finish(
+            io,
+            error.as_deref(),
+            turn.get("durationMs").cloned().unwrap_or(Value::Null),
+            status == "interrupted",
+        );
     }
 }
 
 /// (its error, its status) of a turn's turn/completed.
 fn completed_error(turn: &Value) -> (Option<String>, String) {
-    let status = turn.get("status").filter(|s| !s.is_null()).map(said).unwrap_or_default();
+    let status = turn
+        .get("status")
+        .filter(|s| !s.is_null())
+        .map(said)
+        .unwrap_or_default();
     let message = &turn["error"]["message"];
     let error = if truthy(message) {
         Some(said(message))
@@ -1648,9 +2317,21 @@ mod tests {
     fn says_codex_as_codex_py_does() {
         let long = "x".repeat(400);
         assert_eq!(
-            [r#"unexpected status 400: {"error": {"message": "bad  model"}}"#, "a\n b  c", &long, r#"h: {"error": "plain text"}"#, "h: {not json"]
-                .map(|m| plain(m, 300)),
-            ["unexpected status 400: bad model".to_owned(), "a b c".into(), format!("{}…", "x".repeat(299)), "h: plain text".into(), "h: {not json".into()]
+            [
+                r#"unexpected status 400: {"error": {"message": "bad  model"}}"#,
+                "a\n b  c",
+                &long,
+                r#"h: {"error": "plain text"}"#,
+                "h: {not json"
+            ]
+            .map(|m| plain(m, 300)),
+            [
+                "unexpected status 400: bad model".to_owned(),
+                "a b c".into(),
+                format!("{}…", "x".repeat(299)),
+                "h: plain text".into(),
+                "h: {not json".into()
+            ]
         );
         let summaries = [
             json!({"reason": "why\nmore"}),
@@ -1658,9 +2339,23 @@ mod tests {
             json!({"commandActions": [{"type":"read","name":"a.py"},{"type":"read"},{"type":"search","path":"p"},{"type":"listFiles"},{"type":"x","command":"zsh -c 'ls'"}]}),
             json!({"command": "# only\n"}),
         ];
-        assert_eq!(summaries.map(|i| command_summary(&i)), ["why", "echo hi", "Read a.py; Read file; Search p; List files; ls", "# only"]);
         assert_eq!(
-            ["::git-stage{cwd=\"/x\"}\nok", "a\n  ::browser-complete{title=\"Done \\\"it\\\" *now*\"}  \nb", "no :: here", "::x{title=\"\"}"].map(directives),
+            summaries.map(|i| command_summary(&i)),
+            [
+                "why",
+                "echo hi",
+                "Read a.py; Read file; Search p; List files; ls",
+                "# only"
+            ]
+        );
+        assert_eq!(
+            [
+                "::git-stage{cwd=\"/x\"}\nok",
+                "a\n  ::browser-complete{title=\"Done \\\"it\\\" *now*\"}  \nb",
+                "no :: here",
+                "::x{title=\"\"}"
+            ]
+            .map(directives),
             ["ok", "a\n*Done \"it\" \\*now\\**\nb", "no :: here", ""]
         );
         let notices = [
@@ -1678,15 +2373,35 @@ mod tests {
         assert_eq!(notices[2].as_ref().unwrap().0, "model");
         assert_eq!(notices[3], Some(("raw", "panic!".into())));
         assert_eq!((notices[4].clone(), notices[5].clone()), (None, None));
-        assert_eq!(notices[6], Some(("error", "Codex: an error in Codex".into())));
         assert_eq!(
-            json!(choices(&[json!({"id":"gpt-5.5","displayName":"GPT-5.5-terra","supportedReasoningEfforts":[{"reasoningEffort":"low"}],"isDefault":false}), json!({"model":"o3","displayName":"o3"})])),
+            notices[6],
+            Some(("error", "Codex: an error in Codex".into()))
+        );
+        assert_eq!(
+            json!(choices(&[
+                json!({"id":"gpt-5.5","displayName":"GPT-5.5-terra","supportedReasoningEfforts":[{"reasoningEffort":"low"}],"isDefault":false}),
+                json!({"model":"o3","displayName":"o3"})
+            ])),
             json!([{"value": "codex/default", "displayName": "Codex (default model)"}, {"value": "codex/gpt-5.5", "resolvedModel": "gpt-5.5", "displayName": "GPT 5.5 Terra", "description": "", "supportsEffort": true, "supportedEffortLevels": ["low"], "defaultEffort": null, "isDefault": false}, {"value": "codex/o3", "resolvedModel": "o3", "displayName": "o3", "description": "", "supportsEffort": false, "supportedEffortLevels": [], "defaultEffort": null, "isDefault": false}])
         );
-        assert_eq!(user_input(&json!("hi")).unwrap(), vec![json!({"type": "text", "text": "hi", "text_elements": []})]);
         assert_eq!(
-            [json!(5), json!([1]), json!([{"type":"document"}]), json!([{"type":"image","source":{}}])].map(|b| user_input(&b).unwrap_err()),
-            ["Codex input must be text or a list of content blocks", "Invalid Codex content block", "Codex does not support document attachments in Baude", "Codex images must have a base64 source"]
+            user_input(&json!("hi")).unwrap(),
+            vec![json!({"type": "text", "text": "hi", "text_elements": []})]
+        );
+        assert_eq!(
+            [
+                json!(5),
+                json!([1]),
+                json!([{"type":"document"}]),
+                json!([{"type":"image","source":{}}])
+            ]
+            .map(|b| user_input(&b).unwrap_err()),
+            [
+                "Codex input must be text or a list of content blocks",
+                "Invalid Codex content block",
+                "Codex does not support document attachments in Baude",
+                "Codex images must have a base64 source"
+            ]
         );
     }
 }

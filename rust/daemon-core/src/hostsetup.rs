@@ -57,7 +57,9 @@ pub(crate) fn handle(
 ) -> Option<Option<Value>> {
     let op = msg["op"].as_str()?;
     // (an agent run here for this connection's caller: what it says to its program)
-    if matches!(op, "in" | "close" | "kill" | "mcp" | "mcp_close") && crate::agentproxy::runs_on(server, conn) {
+    if matches!(op, "in" | "close" | "kill" | "mcp" | "mcp_close")
+        && crate::agentproxy::runs_on(server, conn)
+    {
         crate::agentproxy::take(server, conn, msg);
         return Some(None);
     }
@@ -91,17 +93,31 @@ pub(crate) fn handle(
         "themes" | "theme_file" | "theme_save" | "theme_remove" => Some(crate::themes::handle(msg)),
         "catalogue" => {
             // (a member's: in the folder of a chat it reads; on a blocking task of its own, as it waits to be made)
-            if server.connections[&conn].origin.is_some() && !crate::hostops::managed_folder(server, conn, &msg["cwd"]) {
+            if server.connections[&conn].origin.is_some()
+                && !crate::hostops::managed_folder(server, conn, &msg["cwd"])
+            {
                 return Some(Some(deny(msg, "manage_read")));
             }
             let folders: Vec<std::path::PathBuf> = server
                 .sessions
                 .values()
-                .filter_map(|s| crate::state::text(&s.meta["cwd"]).map(|c| crate::state::real(std::path::Path::new(c))))
+                .filter_map(|s| {
+                    crate::state::text(&s.meta["cwd"])
+                        .map(|c| crate::state::real(std::path::Path::new(c)))
+                })
                 .collect();
-            let (kube, dbs) = (server.allowed(conn, "kube_read", None), server.allowed(conn, "databases", None));
+            let (kube, dbs) = (
+                server.allowed(conn, "kube_read", None),
+                server.allowed(conn, "databases", None),
+            );
             later(tx, msg, move |msg| {
-                let got = crate::catalogue::answer(&msg["cwd"], crate::state::truthy(&msg["wait"]), &folders, kube, dbs);
+                let got = crate::catalogue::answer(
+                    &msg["cwd"],
+                    crate::state::truthy(&msg["wait"]),
+                    &folders,
+                    kube,
+                    dbs,
+                );
                 Ok(reply(msg, "catalogue", Value::Object(got)))
             });
             None
@@ -136,13 +152,22 @@ pub(crate) fn handle(
             let chats = local_chats(server);
             later(tx, msg, move |msg| {
                 let failed = |e: std::io::Error| {
-                    format!("{}: {}", crate::state::os_error_name(&e), crate::state::os_text(&e, None))
+                    format!(
+                        "{}: {}",
+                        crate::state::os_error_name(&e),
+                        crate::state::os_text(&e, None)
+                    )
                 };
                 if msg["op"] == "telemetry_set" {
                     let state = telemetry.set(msg).map_err(failed)?;
-                    Ok(reply(msg, "telemetry_set", serde_json::json!({"state": state})))
+                    Ok(reply(
+                        msg,
+                        "telemetry_set",
+                        serde_json::json!({"state": state}),
+                    ))
                 } else {
-                    let out = telemetry.read(msg, &host_id, || crate::providers::local_models(&chats));
+                    let out =
+                        telemetry.read(msg, &host_id, || crate::providers::local_models(&chats));
                     Ok(reply(msg, "telemetry_read", Value::Object(out)))
                 }
             });
@@ -203,7 +228,10 @@ pub(crate) fn connection_gone(server: &mut Server, conn: u64) {
 /// The host's telemetry, made the first time it's asked.
 pub(crate) fn telemetry(server: &mut Server) -> std::sync::Arc<crate::telemetry::Telemetry> {
     if server.setup.telemetry.is_none() {
-        server.setup.telemetry = Some(crate::telemetry::Telemetry::new(&server.dir, server.commit.as_deref()));
+        server.setup.telemetry = Some(crate::telemetry::Telemetry::new(
+            &server.dir,
+            server.commit.as_deref(),
+        ));
     }
     server.setup.telemetry.clone().unwrap()
 }
@@ -258,7 +286,9 @@ fn refresh_providers(host: &Host) {
 
 /// A provider as the mesh is told of it (mesh.py's published): what it is and its models, no address or key.
 pub(crate) fn published(p: &Value) -> Value {
-    let cut = |v: &Value, n: usize| -> Value { serde_json::json!(v.as_str().unwrap_or("").chars().take(n).collect::<String>()) };
+    let cut = |v: &Value, n: usize| -> Value {
+        serde_json::json!(v.as_str().unwrap_or("").chars().take(n).collect::<String>())
+    };
     let text = |v: &Value| baude_wire::py::py_str(v);
     let models: Vec<Value> = p["models"]
         .as_array()
@@ -292,19 +322,32 @@ pub(crate) fn published(p: &Value) -> Value {
             out
         })
         .collect();
-    let kind = if crate::state::truthy(&p["kind"]) { text(&p["kind"]) } else { "openai".into() };
-    let name = if crate::state::truthy(&p["name"]) { text(&p["name"]) } else { text(&p["id"]) };
+    let kind = if crate::state::truthy(&p["kind"]) {
+        text(&p["kind"])
+    } else {
+        "openai".into()
+    };
+    let name = if crate::state::truthy(&p["name"]) {
+        text(&p["name"])
+    } else {
+        text(&p["id"])
+    };
     serde_json::json!({"id": p["id"], "kind": kind.chars().take(32).collect::<String>(),
         "name": name.chars().take(64).collect::<String>(), "http": crate::state::truthy(&p["base_url"]), "models": models})
 }
 
 /// This machine's providers for its info (mesh.providers_here): as published, with their base_url.
 pub(crate) fn providers_here(server: &Server) -> Value {
-    server.setup.providers.iter().map(|p| {
-        let mut out = published(p);
-        out["base_url"] = p["base_url"].clone();
-        out
-    }).collect()
+    server
+        .setup
+        .providers
+        .iter()
+        .map(|p| {
+            let mut out = published(p);
+            out["base_url"] = p["base_url"].clone();
+            out
+        })
+        .collect()
 }
 
 /// This machine's providers as the mesh is told of them.
@@ -335,7 +378,14 @@ pub(crate) fn info(server: &Server) -> (Value, Value) {
 /// A turn of a session of this host's ended (its result, msg): its tokens kept (telemetry's turn_ended).
 pub(crate) fn turn_ended(server: &mut Server, session: &mut crate::state::Session, msg: &Value) {
     if let Some(t) = &server.setup.telemetry {
-        t.turn(server.id(), session.session_id(), msg, &session.meta["model"], &session.meta["effort"], None);
+        t.turn(
+            server.id(),
+            session.session_id(),
+            msg,
+            &session.meta["model"],
+            &session.meta["effort"],
+            None,
+        );
     }
     // (a usage limit stopped it: resumed as it resets, if it's to be; the reset its agent said, this turn's only)
     let reset = server.setup.limit_resets.remove(session.session_id());
@@ -365,7 +415,10 @@ fn local_chats(server: &Server) -> Vec<Value> {
 /// What a session's called wherever it's named: a Bot's name alone, else its title (None if it has none).
 fn chat_name(s: &crate::state::Session) -> Value {
     if crate::state::truthy(&s.meta["bot"]) {
-        return s.meta["bot"]["name"].as_str().filter(|n| !n.is_empty()).map_or(serde_json::json!("Bot"), |n| serde_json::json!(n));
+        return s.meta["bot"]["name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .map_or(serde_json::json!("Bot"), |n| serde_json::json!(n));
     }
     let prompt = crate::state::tidy(s.meta["prompt"].as_str().unwrap_or_default(), 90);
     match crate::state::text(&s.meta["title"]) {
@@ -389,10 +442,15 @@ impl Asked {
         if msg["op"] == "hello" {
             self.hello = serde_json::json!({"app": msg["client"], "commit": msg["commit"], "here": msg["here"] == true});
         }
-        let trace = if msg["trace"].is_object() { msg["trace"].clone() } else { Value::Null };
+        let trace = if msg["trace"].is_object() {
+            msg["trace"].clone()
+        } else {
+            Value::Null
+        };
         let req = msg.get("req").cloned().unwrap_or(Value::Null);
         self.asked.retain(|(r, ..)| *r != req);
-        self.asked.push_back((req, msg.get("op").cloned().unwrap_or(Value::Null), trace));
+        self.asked
+            .push_back((req, msg.get("op").cloned().unwrap_or(Value::Null), trace));
         if self.asked.len() > 64 {
             self.asked.pop_front();
         }
@@ -407,8 +465,14 @@ pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
     }
     let (telemetry, origin, host_id) = {
         let server = host.lock().unwrap();
-        let Some(t) = server.setup.telemetry.clone() else { return };
-        let origin = server.connections.get(&conn).and_then(|c| c.origin.as_ref()).map(|o| o.member.clone());
+        let Some(t) = server.setup.telemetry.clone() else {
+            return;
+        };
+        let origin = server
+            .connections
+            .get(&conn)
+            .and_then(|c| c.origin.as_ref())
+            .map(|o| o.member.clone());
         (t, origin, server.id().to_owned())
     };
     let req = msg.get("req").cloned().unwrap_or(Value::Null);
@@ -417,11 +481,27 @@ pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
         Some((_, op, _)) => (op.clone(), untraced(asked, origin, &host_id)),
         None => (Value::Null, untraced(asked, origin, &host_id)),
     };
-    let code = [&msg["code"], &msg["denied"]].into_iter().find(|c| crate::state::truthy(c)).cloned().unwrap_or(Value::Null);
-    let type_ = if crate::state::truthy(&op) { baude_wire::py::py_str(&op) } else { "?".to_owned() };
-    let raw = if crate::state::truthy(&msg["error"]) { baude_wire::py::py_str(&msg["error"]) } else { String::new() };
+    let code = [&msg["code"], &msg["denied"]]
+        .into_iter()
+        .find(|c| crate::state::truthy(c))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let type_ = if crate::state::truthy(&op) {
+        baude_wire::py::py_str(&op)
+    } else {
+        "?".to_owned()
+    };
+    let raw = if crate::state::truthy(&msg["error"]) {
+        baude_wire::py::py_str(&msg["error"])
+    } else {
+        String::new()
+    };
     let message = errorbook_plain(&raw);
-    let key = if code.is_null() { errorbook_shape(&raw) } else { baude_wire::py::py_str(&code) };
+    let key = if code.is_null() {
+        errorbook_shape(&raw)
+    } else {
+        baude_wire::py::py_str(&code)
+    };
     let mut err = serde_json::json!({"kind": "wire", "type": type_.chars().take(300).collect::<String>(),
         "message": if message.is_empty() { type_.clone() } else { message },
         "fingerprint": format!("wire:{type_}:{key}"), "stack": [], "wire_op": op, "code": code});
@@ -433,28 +513,48 @@ pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
 
 fn untraced(asked: &Asked, origin: Option<String>, host_id: &str) -> Value {
     let hello = &asked.hello;
-    let app = hello["app"].as_str().filter(|a| !a.is_empty()).unwrap_or("?");
-    let here = origin.map(Value::from).unwrap_or(if hello["here"] == true { Value::from(host_id) } else { Value::Null });
+    let app = hello["app"]
+        .as_str()
+        .filter(|a| !a.is_empty())
+        .unwrap_or("?");
+    let here = origin.map(Value::from).unwrap_or(if hello["here"] == true {
+        Value::from(host_id)
+    } else {
+        Value::Null
+    });
     serde_json::json!({"from": {"app": app, "pid": null, "commit": hello["commit"], "host": here}})
 }
 
 /// errorbook.plain: text's first line, as an error's message says it.
 fn errorbook_plain(text: &str) -> String {
     let text = baude_wire::py::strip(text);
-    baude_wire::py::splitlines(text).first().map(|l| l.chars().take(300).collect()).unwrap_or_default()
+    baude_wire::py::splitlines(text)
+        .first()
+        .map(|l| l.chars().take(300).collect())
+        .unwrap_or_default()
 }
 
 /// errorbook.shape: the first line with numbers, addresses and ids each a #.
 fn errorbook_shape(text: &str) -> String {
     static NUMBERS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let re = NUMBERS.get_or_init(|| regex::Regex::new(r"0x[0-9a-fA-F]+|[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|\d+").unwrap());
-    re.replace_all(&errorbook_plain(text), "#").chars().take(120).collect()
+    let re = NUMBERS.get_or_init(|| {
+        regex::Regex::new(r"0x[0-9a-fA-F]+|[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|\d+").unwrap()
+    });
+    re.replace_all(&errorbook_plain(text), "#")
+        .chars()
+        .take(120)
+        .collect()
 }
 
 /// A chat's agent on a program that isn't claude (serversessions.py's ensure_proc for them): Codex's App Server
 /// (codex.rs), said to the session as claude's stream-json. Why it can't start, said.
-pub(crate) fn spawn_adapter(server: &mut Server, session: &mut crate::state::Session) -> Result<crate::agent::Agent, String> {
-    let model = crate::state::text(&session.meta["model"]).unwrap_or_default().to_owned();
+pub(crate) fn spawn_adapter(
+    server: &mut Server,
+    session: &mut crate::state::Session,
+) -> Result<crate::agent::Agent, String> {
+    let model = crate::state::text(&session.meta["model"])
+        .unwrap_or_default()
+        .to_owned();
     let tools = crate::agenttools::agent_tools(server, session);
     match crate::sessions::program(&session.meta["model"]) {
         "codex" => {
@@ -467,7 +567,11 @@ pub(crate) fn spawn_adapter(server: &mut Server, session: &mut crate::state::Ses
             let cli_id = crate::state::text(&session.meta["cli_id"]).map(str::to_owned);
             let start = crate::codex::Start {
                 cwd: session.meta["cwd"].as_str().unwrap_or(".").to_owned(),
-                effort: crate::codex::effort(&catalog, &model, crate::state::text(&session.meta["effort"]).map(str::to_owned)),
+                effort: crate::codex::effort(
+                    &catalog,
+                    &model,
+                    crate::state::text(&session.meta["effort"]).map(str::to_owned),
+                ),
                 model,
                 resume: cli_id.clone().filter(|_| !ephemeral),
                 ephemeral,
@@ -476,18 +580,34 @@ pub(crate) fn spawn_adapter(server: &mut Server, session: &mut crate::state::Ses
                 recover_empty: cli_id.is_some() && codex_empty_thread(server, session),
                 profile,
                 // (the host's MCP servers, as claude's; what it tells a chat as it starts: not given claude yet either)
-                servers: tools.as_ref().and_then(|t| crate::codex::servers(&t.config["mcpServers"], session.meta["mode"].as_str().unwrap_or("default"), &crate::agenttools::ASKED)),
-                instructions: None,
+                servers: tools.as_ref().and_then(|t| {
+                    crate::codex::servers(
+                        &t.config["mcpServers"],
+                        session.meta["mode"].as_str().unwrap_or("default"),
+                        &crate::agenttools::ASKED,
+                    )
+                }),
+                instructions: crate::bot::told(server, session).0,
                 // (a Bot's memory's folder its to edit, as the chat's own is, without asking)
                 writable: if crate::state::truthy(&session.meta["bot"]) {
-                    vec![crate::state::bot_dir(&server.dir, &session.meta).join("docs").display().to_string()]
+                    vec![
+                        crate::state::bot_dir(&server.dir, &session.meta)
+                            .join("docs")
+                            .display()
+                            .to_string(),
+                    ]
                 } else {
                     vec![]
                 },
             };
             let (command, wire) = crate::codex::spawn(start, &session.environment)?;
-            crate::agent::Agent::run(command, Box::new(wire), session.session_id().to_owned(), server.agents.clone())
-                .map_err(|e| crate::state::os_text(&e, None))
+            crate::agent::Agent::run(
+                command,
+                Box::new(wire),
+                session.session_id().to_owned(),
+                server.agents.clone(),
+            )
+            .map_err(|e| crate::state::os_text(&e, None))
         }
         "antigravity" => {
             if let Some(dep) = crate::deps::missing("antigravity") {
@@ -498,15 +618,23 @@ pub(crate) fn spawn_adapter(server: &mut Server, session: &mut crate::state::Ses
                 model,
                 resume: crate::state::text(&session.meta["cli_id"]).map(str::to_owned),
                 mode: crate::antigravity::mode(session.meta["mode"].as_str()).to_owned(),
-                instructions: None,
+                instructions: crate::bot::told(server, session).0,
                 profile: crate::accounts::profile(&session.meta),
                 home: None,
-                servers: tools.as_ref().map(|t| crate::antigravity::mcp_servers(&t.config["mcpServers"])).unwrap_or_default(),
+                servers: tools
+                    .as_ref()
+                    .map(|t| crate::antigravity::mcp_servers(&t.config["mcpServers"]))
+                    .unwrap_or_default(),
                 allowed_tools: tools.map(|t| t.rules).unwrap_or_default(),
             };
             let (command, wire) = crate::antigravity::spawn(start, &session.environment)?;
-            crate::agent::Agent::run(command, Box::new(wire), session.session_id().to_owned(), server.agents.clone())
-                .map_err(|e| crate::state::os_text(&e, None))
+            crate::agent::Agent::run(
+                command,
+                Box::new(wire),
+                session.session_id().to_owned(),
+                server.agents.clone(),
+            )
+            .map_err(|e| crate::state::os_text(&e, None))
         }
         _ => Err("this model's provider adapter is unavailable".into()),
     }
@@ -514,11 +642,17 @@ pub(crate) fn spawn_adapter(server: &mut Server, session: &mut crate::state::Ses
 
 /// Whether a chat's Codex thread id was kept by an older Baude before Codex had a rollout for it.
 fn codex_empty_thread(server: &Server, session: &crate::state::Session) -> bool {
-    if crate::state::truthy(&session.meta["codex_started"]) || crate::state::truthy(&session.meta["context_usage"]) {
+    if crate::state::truthy(&session.meta["codex_started"])
+        || crate::state::truthy(&session.meta["context_usage"])
+    {
         return false;
     }
-    let Some(path) = session.transcript(&server.dir) else { return true };
-    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let Some(path) = session.transcript(&server.dir) else {
+        return true;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
     let mut lines = vec![];
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         match serde_json::from_str::<Value>(line) {

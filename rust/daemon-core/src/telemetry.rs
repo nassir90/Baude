@@ -49,34 +49,113 @@ const COUNTS_FLUSH_S: f64 = 60.0;
 // (the wire's enums: schema/types, checked against it by the tests)
 const APPS: &[&str] = &["baude", "record", "phone", "emission"];
 const PROCS: &[&str] = &["host", "baude", "record", "emission", "multiplex", "phone"];
-const KINDS: &[&str] = &["chat_opened", "chat_front", "chat_left", "turn_sent", "turn_ended"];
+const KINDS: &[&str] = &[
+    "chat_opened",
+    "chat_front",
+    "chat_left",
+    "turn_sent",
+    "turn_ended",
+];
 const PROFILED: &[&str] = &["host", "baude", "record"];
 const WHAT: &[&str] = &[
-    "events", "metrics", "profiles", "usage", "errors", "counters", "counted", "links", "memory", "local_models",
+    "events",
+    "metrics",
+    "profiles",
+    "usage",
+    "errors",
+    "counters",
+    "counted",
+    "links",
+    "memory",
+    "local_models",
 ];
 const ERROR_APPS: &[&str] = &["host", "baude", "record", "phone", "emission"];
 const ERROR_KINDS: &[&str] = &[
-    "exception", "thread", "callback", "log", "wire", "agent_exit", "draft_save", "send", "page_load", "crash", "stall",
+    "exception",
+    "thread",
+    "callback",
+    "log",
+    "wire",
+    "agent_exit",
+    "draft_save",
+    "send",
+    "page_load",
+    "crash",
+    "stall",
 ];
 const CRUMB_ACTIONS: &[&str] = &["click", "menu", "open"];
-const COUNT_KINDS: &[&str] = &["part", "menu", "screen", "op", "callback", "function", "subprocess"];
+const COUNT_KINDS: &[&str] = &[
+    "part",
+    "menu",
+    "screen",
+    "op",
+    "callback",
+    "function",
+    "subprocess",
+];
 const FAILURES: &[&str] = &["nonzero", "signal", "timeout", "unstarted"];
 const LINK_APPS: &[&str] = &["phone", "baude", "record"];
 const LINK_KINDS: &[&str] = &[
-    "down", "failed", "up", "front", "back", "screen_on", "screen_off", "idle_on", "idle_off", "network", "frozen",
+    "down",
+    "failed",
+    "up",
+    "front",
+    "back",
+    "screen_on",
+    "screen_off",
+    "idle_on",
+    "idle_off",
+    "network",
+    "frozen",
 ];
 const LINK_PLACES: &[&str] = &["direct", "lan", "relay", "mesh"];
 const LINK_REASONS: &[&str] = &[
-    "let_go", "silent", "eof", "server_closed", "socket", "timeout", "refused", "dns", "auth", "key", "no_route",
+    "let_go",
+    "silent",
+    "eof",
+    "server_closed",
+    "socket",
+    "timeout",
+    "refused",
+    "dns",
+    "auth",
+    "key",
+    "no_route",
     "hello_refused",
 ];
-const LINK_CAUSES: &[&str] = &["network_lost", "network_changed", "frozen", "idle", "background", "screen_off"];
-const LINK_TEXT: &[&str] = &["host", "name", "error", "said", "network", "network_before", "trace"];
+const LINK_CAUSES: &[&str] = &[
+    "network_lost",
+    "network_changed",
+    "frozen",
+    "idle",
+    "background",
+    "screen_off",
+];
+const LINK_TEXT: &[&str] = &[
+    "host",
+    "name",
+    "error",
+    "said",
+    "network",
+    "network_before",
+    "trace",
+];
 const LINK_SECONDS: &[&str] = &["up_seconds", "down_seconds", "frozen_seconds"];
 const TEXT_MAX: usize = 200;
 const EVENT_TEXT: &[&str] = &["host", "session", "turn", "model", "effort"];
-const TOKENS: &[&str] = &["tokens_input", "tokens_cache_write", "tokens_cache_read", "tokens_out"];
-const EVENT_INT: &[&str] = &["tokens_input", "tokens_cache_write", "tokens_cache_read", "tokens_out", "tokens_in"];
+const TOKENS: &[&str] = &[
+    "tokens_input",
+    "tokens_cache_write",
+    "tokens_cache_read",
+    "tokens_out",
+];
+const EVENT_INT: &[&str] = &[
+    "tokens_input",
+    "tokens_cache_write",
+    "tokens_cache_read",
+    "tokens_out",
+    "tokens_in",
+];
 const USAGE_KINDS: &[(&str, &str)] = &[
     ("tokens_input", "input"),
     ("tokens_cache_write", "cache_write"),
@@ -84,10 +163,18 @@ const USAGE_KINDS: &[(&str, &str)] = &[
     ("tokens_out", "output"),
     ("tokens_in", "input_with_cache"),
 ];
-const ERROR_TEXT: &[&str] = &["file", "function", "commit", "first_commit", "screen", "part", "wire_op"];
+const ERROR_TEXT: &[&str] = &[
+    "file",
+    "function",
+    "commit",
+    "first_commit",
+    "screen",
+    "part",
+    "wire_op",
+];
 const ERROR_LATEST: &[&str] = &[
-    "message", "file", "line", "function", "stack", "commit", "wire", "screen", "part", "wire_op", "code", "crumbs",
-    "trace",
+    "message", "file", "line", "function", "stack", "commit", "wire", "screen", "part", "wire_op",
+    "code", "crumbs", "trace",
 ];
 const ERROR_TEXT_MAX: usize = 300; // (errorbook.TEXT_MAX)
 const STACK_MAX: usize = 20;
@@ -111,8 +198,15 @@ const WEIGHT_S: f64 = 0.1;
 const WEIGHT_MAX: f64 = 10.0;
 const WITHIN_KINDS: &[&str] = &["part", "menu", "op"];
 const OWN: &[&str] = &[
-    "telemetryview", "uitrack", "baudelib.telemetry", "baudelib.counters", "baudelib.funccount", "baudelib.errorbook",
-    "baudelib.lineprofile", "baudelib.uiindex", "baudelib.aim",
+    "telemetryview",
+    "uitrack",
+    "baudelib.telemetry",
+    "baudelib.counters",
+    "baudelib.funccount",
+    "baudelib.errorbook",
+    "baudelib.lineprofile",
+    "baudelib.uiindex",
+    "baudelib.aim",
 ];
 const ALIASES: &[&str] = &["opus", "sonnet", "haiku", "fable"];
 
@@ -120,14 +214,20 @@ const ALIASES: &[&str] = &["opus", "sonnet", "haiku", "fable"];
 fn lp_defaults(app: &str) -> &'static [&'static str] {
     match app {
         "host" => &["baudelib.serverrun.ServerRunning.handle"],
-        "baude" => &["windowview.WindowView.load_history", "markdownview.markdown_parse"],
+        "baude" => &[
+            "windowview.WindowView.load_history",
+            "markdownview.markdown_parse",
+        ],
         "record" => &["recordstore.Store.take", "markdownview.markdown_parse"],
         _ => &[],
     }
 }
 
 fn kept_days(kind: &str) -> i32 {
-    KEEP_DAYS.iter().find(|(k, _)| *k == kind).map_or(90, |(_, d)| *d)
+    KEEP_DAYS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map_or(90, |(_, d)| *d)
 }
 
 // ---- Python's types, as the telling has them
@@ -202,20 +302,39 @@ fn with_ver(mut out: Map<String, Value>, ver: Option<&Map<String, Value>>) -> Ma
 
 /// A turn's result's tokens, each kind apart (TOKENS).
 pub(crate) fn tokens_of(msg: &Value) -> Map<String, Value> {
-    let (parts, keys): (Vec<&Value>, [&str; 4]) = if let Some(by) = msg["model_usage_since_last_result"].as_object() {
-        (
-            by.values().filter(|m| m.is_object()).collect(),
-            ["inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens"],
-        )
-    } else {
-        (
-            if msg["usage"].is_object() { vec![&msg["usage"]] } else { vec![] },
-            ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"],
-        )
-    };
+    let (parts, keys): (Vec<&Value>, [&str; 4]) =
+        if let Some(by) = msg["model_usage_since_last_result"].as_object() {
+            (
+                by.values().filter(|m| m.is_object()).collect(),
+                [
+                    "inputTokens",
+                    "cacheCreationInputTokens",
+                    "cacheReadInputTokens",
+                    "outputTokens",
+                ],
+            )
+        } else {
+            (
+                if msg["usage"].is_object() {
+                    vec![&msg["usage"]]
+                } else {
+                    vec![]
+                },
+                [
+                    "input_tokens",
+                    "cache_creation_input_tokens",
+                    "cache_read_input_tokens",
+                    "output_tokens",
+                ],
+            )
+        };
     let mut out = Map::new();
     for (name, key) in TOKENS.iter().zip(keys) {
-        let sum: i64 = parts.iter().filter_map(|p| num(&p[key])).map(|n| (n.trunc() as i64).max(0)).sum();
+        let sum: i64 = parts
+            .iter()
+            .filter_map(|p| num(&p[key]))
+            .map(|n| (n.trunc() as i64).max(0))
+            .sum();
         out.insert((*name).into(), json!(sum));
     }
     out
@@ -259,7 +378,14 @@ fn link_of(x: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Option<Val
     let at = num(&x["at"])?;
     let mut out = Map::new();
     out.insert("at".into(), json!(round(at, 3)));
-    out.insert("app".into(), json!(if LINK_APPS.contains(&app) { app } else { "phone" }));
+    out.insert(
+        "app".into(),
+        json!(if LINK_APPS.contains(&app) {
+            app
+        } else {
+            "phone"
+        }),
+    );
     out.insert("kind".into(), x["kind"].clone());
     let mut out = with_ver(out, ver);
     for k in LINK_TEXT {
@@ -268,7 +394,11 @@ fn link_of(x: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Option<Val
             out.insert((*k).into(), v);
         }
     }
-    for (k, known) in [("place", LINK_PLACES), ("reason", LINK_REASONS), ("cause", LINK_CAUSES)] {
+    for (k, known) in [
+        ("place", LINK_PLACES),
+        ("reason", LINK_REASONS),
+        ("cause", LINK_CAUSES),
+    ] {
         if has(known, &x[k]) {
             out.insert(k.into(), x[k].clone());
         }
@@ -301,16 +431,20 @@ fn pick_of(x: &Value) -> Option<Value> {
     }
     let w = &x["within"];
     if has(WITHIN_KINDS, &w["kind"])
-        && let (Some(name), Some(s), Some(each)) = (w["name"].as_str(), num(&w["seconds"]), num(&w["each"]))
+        && let (Some(name), Some(s), Some(each)) =
+            (w["name"].as_str(), num(&w["seconds"]), num(&w["each"]))
     {
-        out["within"] = json!({"kind": w["kind"], "name": cut(name, 400), "seconds": s, "each": each});
+        out["within"] =
+            json!({"kind": w["kind"], "name": cut(name, 400), "seconds": s, "each": each});
     }
     Some(out)
 }
 
 /// A told profile as it's kept, or None.
 fn profile_of(p: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Option<Value> {
-    let (Some(at), Some(from)) = (num(&p["at"]), num(&p["from"])) else { return None };
+    let (Some(at), Some(from)) = (num(&p["at"]), num(&p["from"])) else {
+        return None;
+    };
     let lines: Vec<Value> = p["lines"]
         .as_array()?
         .iter()
@@ -330,7 +464,11 @@ fn profile_of(p: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Option<
     if lines.is_empty() {
         return None;
     }
-    let picked: Vec<Value> = list(&p["picked"]).iter().take(CANDIDATES).filter_map(pick_of).collect();
+    let picked: Vec<Value> = list(&p["picked"])
+        .iter()
+        .take(CANDIDATES)
+        .filter_map(pick_of)
+        .collect();
     let mut out = Map::new();
     out.insert("at".into(), json!(at));
     out.insert("from".into(), json!(from));
@@ -343,14 +481,17 @@ fn profile_of(p: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Option<
 /// A told function count's own time and what it ran within, as kept, or nothing.
 fn own_of(c: &Value) -> Map<String, Value> {
     let mut out = Map::new();
-    let Some(own) = num(&c["own"]).filter(|_| c["kind"] == "function") else { return out };
+    let Some(own) = num(&c["own"]).filter(|_| c["kind"] == "function") else {
+        return out;
+    };
     let within: Vec<Value> = list(&c["within"])
         .iter()
         .take(WITHIN_MAX)
         .filter_map(|w| {
             let (name, s) = (w["name"].as_str()?, num(&w["seconds"])?);
-            has(WITHIN_KINDS, &w["kind"])
-                .then(|| json!({"kind": w["kind"], "name": cut(name, NAME_MAX), "seconds": round(s, 6)}))
+            has(WITHIN_KINDS, &w["kind"]).then(
+                || json!({"kind": w["kind"], "name": cut(name, NAME_MAX), "seconds": round(s, 6)}),
+            )
         })
         .collect();
     out.insert("own".into(), json!(round(own.max(0.0), 6)));
@@ -379,10 +520,13 @@ fn failures_of(c: &Value) -> Map<String, Value> {
 
 /// A told row of counts as it's kept, or None.
 fn counters_of(row: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Option<Value> {
-    let (Some(at), Some(from)) = (num(&row["at"]), num(&row["from"])) else { return None };
+    let (Some(at), Some(from)) = (num(&row["at"]), num(&row["from"])) else {
+        return None;
+    };
     let mut counts = Vec::new();
     for c in row["counts"].as_array()?.iter().take(COUNTS_MAX) {
-        let (Some(name), Some(count), Some(seconds)) = (c["name"].as_str(), int(&c["count"]), num(&c["seconds"]))
+        let (Some(name), Some(count), Some(seconds)) =
+            (c["name"].as_str(), int(&c["count"]), num(&c["seconds"]))
         else {
             continue;
         };
@@ -403,7 +547,10 @@ fn counters_of(row: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Opti
         one.insert("name".into(), json!(name));
         one.insert("count".into(), json!(count));
         one.insert("seconds".into(), json!(round(seconds, 6)));
-        one.insert("max".into(), num(&c["max"]).map_or(Value::Null, |m| json!(round(m, 6))));
+        one.insert(
+            "max".into(),
+            num(&c["max"]).map_or(Value::Null, |m| json!(round(m, 6))),
+        );
         one.extend(own_of(c));
         one.extend(failures_of(c));
         counts.push(Value::Object(one));
@@ -422,7 +569,13 @@ fn counters_of(row: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Opti
 /// memsnap.memory_of: a told snapshot as it's kept, or None.
 fn memory_of(r: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Option<Value> {
     let at = num(&r["at"]).filter(|_| r.is_object())?;
-    let opt_int = |v: &Value| if num(v).is_some() { as_int(v) } else { Value::Null };
+    let opt_int = |v: &Value| {
+        if num(v).is_some() {
+            as_int(v)
+        } else {
+            Value::Null
+        }
+    };
     let mut out = Map::new();
     out.insert("at".into(), json!(round(at, 3)));
     out.insert("app".into(), json!(app));
@@ -495,7 +648,10 @@ fn crumb_of(c: &Value) -> Option<Value> {
 fn is_trace_id(v: &Value, span: bool) -> bool {
     let n = if span { 16 } else { 32 };
     v.as_str().is_some_and(|s| {
-        s.len() == n && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) && s.bytes().any(|b| b != b'0')
+        s.len() == n
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && s.bytes().any(|b| b != b'0')
     })
 }
 
@@ -516,7 +672,11 @@ fn trace_of(t: &Value) -> Value {
 }
 
 fn sender_key(s: &Value) -> (String, String, String) {
-    (s["app"].to_string(), s["host"].to_string(), s["commit"].to_string())
+    (
+        s["app"].to_string(),
+        s["host"].to_string(),
+        s["commit"].to_string(),
+    )
 }
 
 fn senders_of(rows: &Value) -> Vec<Value> {
@@ -527,7 +687,11 @@ fn senders_of(rows: &Value) -> Vec<Value> {
             let count = int(&s["count"]).filter(|c| *c > 0)?;
             let last = num(&s["last"])?;
             let mut out = from_of(s);
-            out["trace"] = if is_trace_id(&s["trace"], false) { s["trace"].clone() } else { Value::Null };
+            out["trace"] = if is_trace_id(&s["trace"], false) {
+                s["trace"].clone()
+            } else {
+                Value::Null
+            };
             out["count"] = json!(count);
             out["last"] = json!(round(last, 3));
             Some(out)
@@ -549,12 +713,18 @@ fn merge_senders(old: &[Value], new: &[Value]) -> Vec<Value> {
                     got["trace"] = s["trace"].clone();
                     got["last"] = s["last"].clone();
                 }
-                got["count"] = json!(got["count"].as_i64().unwrap_or(0) + s["count"].as_i64().unwrap_or(0));
+                got["count"] =
+                    json!(got["count"].as_i64().unwrap_or(0) + s["count"].as_i64().unwrap_or(0));
             }
         }
     }
     let mut out: Vec<Value> = out.into_iter().map(|(_, v)| v).collect();
-    out.sort_by(|a, b| b["last"].as_f64().partial_cmp(&a["last"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+    out.sort_by(|a, b| {
+        b["last"]
+            .as_f64()
+            .partial_cmp(&a["last"].as_f64())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     out.truncate(SENDERS_KEPT);
     out
 }
@@ -570,31 +740,59 @@ fn error_of(e: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Option<Va
     }
     let (first, last) = (num(&e["first"])?, num(&e["last"])?);
     let count = int(&e["count"]).filter(|c| *c >= 1)?;
-    let app = if has(ERROR_APPS, &e["app"]) && app == "host" { e["app"].as_str().unwrap_or(app) } else { app };
+    let app = if has(ERROR_APPS, &e["app"]) && app == "host" {
+        e["app"].as_str().unwrap_or(app)
+    } else {
+        app
+    };
     let message = text(&e["message"], ERROR_TEXT_MAX);
     let mut out = Map::new();
     out.insert("app".into(), json!(app));
     out.insert("kind".into(), e["kind"].clone());
     out.insert("fingerprint".into(), json!(cut(fingerprint, TEXT_MAX)));
     out.insert("type".into(), json!(cut(type_, TEXT_MAX)));
-    out.insert("message".into(), if message.is_null() { json!("") } else { message });
+    out.insert(
+        "message".into(),
+        if message.is_null() {
+            json!("")
+        } else {
+            message
+        },
+    );
     out.insert("count".into(), json!(count));
     out.insert("first".into(), json!(round(first, 3)));
     out.insert("last".into(), json!(round(last, 3)));
     for k in ERROR_TEXT {
         out.insert((*k).into(), text(&e[*k], TEXT_MAX));
     }
-    out.insert("line".into(), int(&e["line"]).map_or(Value::Null, |n| json!(n)));
-    out.insert("wire".into(), int(&e["wire"]).map_or(Value::Null, |n| json!(n)));
+    out.insert(
+        "line".into(),
+        int(&e["line"]).map_or(Value::Null, |n| json!(n)),
+    );
+    out.insert(
+        "wire".into(),
+        int(&e["wire"]).map_or(Value::Null, |n| json!(n)),
+    );
     out.insert(
         "code".into(),
-        if e["code"].is_string() || int(&e["code"]).is_some() { e["code"].clone() } else { Value::Null },
+        if e["code"].is_string() || int(&e["code"]).is_some() {
+            e["code"].clone()
+        } else {
+            Value::Null
+        },
     );
-    let stack: Vec<String> = list(&e["stack"]).iter().filter_map(Value::as_str).map(|x| cut(x, TEXT_MAX)).collect();
+    let stack: Vec<String> = list(&e["stack"])
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|x| cut(x, TEXT_MAX))
+        .collect();
     let stack = stack[stack.len().saturating_sub(STACK_MAX)..].to_vec();
     out.insert("stack".into(), json!(stack));
     let crumbs = list(&e["crumbs"]);
-    let crumbs: Vec<Value> = crumbs[crumbs.len().saturating_sub(CRUMBS_MAX)..].iter().filter_map(crumb_of).collect();
+    let crumbs: Vec<Value> = crumbs[crumbs.len().saturating_sub(CRUMBS_MAX)..]
+        .iter()
+        .filter_map(crumb_of)
+        .collect();
     out.insert("crumbs".into(), json!(crumbs));
     out.insert("trace".into(), trace_of(&e["trace"]));
     out.insert("senders".into(), json!(senders_of(&e["senders"])));
@@ -639,8 +837,11 @@ pub(crate) fn counted(rows: &[Value], legacy: &[(String, &str, String, i64, f64)
     };
     for r in rows {
         for c in list(&r["counts"]) {
-            let key: CountKey =
-                (r["app"].clone(), c["kind"].as_str().unwrap_or("").into(), c["name"].as_str().unwrap_or("").into());
+            let key: CountKey = (
+                r["app"].clone(),
+                c["kind"].as_str().unwrap_or("").into(),
+                c["name"].as_str().unwrap_or("").into(),
+            );
             let kt = key_text(&key);
             let i = slot(key, &mut out);
             let got = &mut out[i].1;
@@ -656,7 +857,10 @@ pub(crate) fn counted(rows: &[Value], legacy: &[(String, &str, String, i64, f64)
                 let mine = own.entry(kt.clone()).or_insert((0.0, Vec::new()));
                 mine.0 += c["own"].as_f64().unwrap_or(0.0);
                 for w in list(&c["within"]) {
-                    let wk = (w["kind"].as_str().unwrap_or("").to_owned(), w["name"].as_str().unwrap_or("").to_owned());
+                    let wk = (
+                        w["kind"].as_str().unwrap_or("").to_owned(),
+                        w["name"].as_str().unwrap_or("").to_owned(),
+                    );
                     let s = w["seconds"].as_f64().unwrap_or(0.0);
                     match mine.1.iter_mut().find(|(k, _)| *k == wk) {
                         Some((_, total)) => *total += s,
@@ -692,7 +896,14 @@ pub(crate) fn counted(rows: &[Value], legacy: &[(String, &str, String, i64, f64)
             row.insert("name".into(), json!(n));
             row.insert("count".into(), json!(c));
             row.insert("seconds".into(), json!(round(*s, 6)));
-            row.insert("max".into(), if *m != 0.0 { json!(round(*m, 6)) } else { Value::Null });
+            row.insert(
+                "max".into(),
+                if *m != 0.0 {
+                    json!(round(*m, 6))
+                } else {
+                    Value::Null
+                },
+            );
             if let Some((own_s, within)) = own.get(&kt) {
                 // (counters.own_of: the most first, WITHIN_MAX of them, those above 0)
                 let mut within = within.clone();
@@ -701,11 +912,15 @@ pub(crate) fn counted(rows: &[Value], legacy: &[(String, &str, String, i64, f64)
                 row.insert("own".into(), json!(round(*own_s, 6)));
                 row.insert(
                     "within".into(),
-                    json!(within
-                        .iter()
-                        .filter(|(_, s)| *s > 0.0)
-                        .map(|((k, n), s)| json!({"kind": k, "name": n, "seconds": round(*s, 6)}))
-                        .collect::<Vec<_>>()),
+                    json!(
+                        within
+                            .iter()
+                            .filter(|(_, s)| *s > 0.0)
+                            .map(
+                                |((k, n), s)| json!({"kind": k, "name": n, "seconds": round(*s, 6)})
+                            )
+                            .collect::<Vec<_>>()
+                    ),
                 );
             }
             if let Some(f) = failed.get(&kt) {
@@ -720,13 +935,22 @@ pub(crate) fn counted(rows: &[Value], legacy: &[(String, &str, String, i64, f64)
 fn aim_picks(app: &str, counted: &[Value], now: f64) -> Vec<Value> {
     let ours = |name: &str| {
         let (module, qual) = name.split_once(':').unwrap_or((name, ""));
-        OWN.contains(&module) || qual.rsplit('.').next().unwrap_or("").starts_with("telemetry")
+        OWN.contains(&module)
+            || qual
+                .rsplit('.')
+                .next()
+                .unwrap_or("")
+                .starts_with("telemetry")
     };
     let mut each: HashMap<(String, String), f64> = HashMap::new();
     for c in counted {
-        if c["app"] == app && has(WITHIN_KINDS, &c["kind"]) && c["count"].as_i64().unwrap_or(0) != 0 {
+        if c["app"] == app && has(WITHIN_KINDS, &c["kind"]) && c["count"].as_i64().unwrap_or(0) != 0
+        {
             each.insert(
-                (c["kind"].as_str().unwrap_or("").into(), c["name"].as_str().unwrap_or("").into()),
+                (
+                    c["kind"].as_str().unwrap_or("").into(),
+                    c["name"].as_str().unwrap_or("").into(),
+                ),
                 c["seconds"].as_f64().unwrap_or(0.0) / c["count"].as_f64().unwrap_or(1.0),
             );
         }
@@ -734,7 +958,12 @@ fn aim_picks(app: &str, counted: &[Value], now: f64) -> Vec<Value> {
     let mut scored: Vec<(f64, Value)> = Vec::new();
     for c in counted {
         let name = c["name"].as_str().unwrap_or("");
-        if c["app"] != app || c["kind"] != "function" || !name.contains(':') || name.contains('<') || ours(name) {
+        if c["app"] != app
+            || c["kind"] != "function"
+            || !name.contains(':')
+            || name.contains('<')
+            || ours(name)
+        {
             continue;
         }
         let own = c["own"].as_f64().unwrap_or(0.0);
@@ -744,7 +973,10 @@ fn aim_picks(app: &str, counted: &[Value], now: f64) -> Vec<Value> {
         let (mut score, mut most, mut most_w): (f64, Option<Value>, f64) = (own, None, 0.0);
         for w in list(&c["within"]) {
             let mean = *each
-                .get(&(w["kind"].as_str().unwrap_or("").into(), w["name"].as_str().unwrap_or("").into()))
+                .get(&(
+                    w["kind"].as_str().unwrap_or("").into(),
+                    w["name"].as_str().unwrap_or("").into(),
+                ))
                 .unwrap_or(&0.0);
             let weighted = w["seconds"].as_f64().unwrap_or(0.0) * (mean / WEIGHT_S).min(WEIGHT_MAX);
             score += weighted;
@@ -766,7 +998,11 @@ fn aim_picks(app: &str, counted: &[Value], now: f64) -> Vec<Value> {
             .unwrap_or(std::cmp::Ordering::Equal)
             .then(a.1["function"].as_str().cmp(&b.1["function"].as_str()))
     });
-    let mut found: Vec<Value> = scored.into_iter().take(CANDIDATES).map(|(_, p)| p).collect();
+    let mut found: Vec<Value> = scored
+        .into_iter()
+        .take(CANDIDATES)
+        .map(|(_, p)| p)
+        .collect();
     found.sort_by(|a, b| a["function"].as_str().cmp(&b["function"].as_str()));
     if found.is_empty() {
         return found;
@@ -801,13 +1037,21 @@ fn family_of(model: &Value) -> Option<&'static str> {
 /// The model a turn ran on, as one name for it.
 pub(crate) fn model_of(msg: &Value, model: &Value) -> Value {
     for key in ["model_usage_since_last_result", "modelUsage"] {
-        let Some(by) = msg[key].as_object().filter(|b| !b.is_empty()) else { continue };
+        let Some(by) = msg[key].as_object().filter(|b| !b.is_empty()) else {
+            continue;
+        };
         let used: Vec<(&String, &Value)> = by.iter().filter(|(k, _)| !k.is_empty()).collect();
         let out = |v: &Value| v["outputTokens"].as_f64().unwrap_or(0.0);
         let fam = family_of(model);
-        let same: Vec<&(&String, &Value)> =
-            used.iter().filter(|(k, _)| family_of(&json!(k)).is_some() && family_of(&json!(k)) == fam).collect();
-        let pool: Vec<&(&String, &Value)> = if same.is_empty() { used.iter().collect() } else { same };
+        let same: Vec<&(&String, &Value)> = used
+            .iter()
+            .filter(|(k, _)| family_of(&json!(k)).is_some() && family_of(&json!(k)) == fam)
+            .collect();
+        let pool: Vec<&(&String, &Value)> = if same.is_empty() {
+            used.iter().collect()
+        } else {
+            same
+        };
         // (max: the first of the most)
         let mut best: Option<&(&String, &Value)> = None;
         for kv in pool {
@@ -839,23 +1083,43 @@ pub(crate) fn usage(events: &[Value]) -> Value {
     let mut ids: HashMap<&str, Vec<(f64, String)>> = HashMap::new();
     let mut sorted: Vec<&Value> = events.iter().collect();
     sorted.sort_by(|a, b| {
-        a["at"].as_f64().unwrap_or(0.0).partial_cmp(&b["at"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal)
+        a["at"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .partial_cmp(&b["at"].as_f64().unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
     });
     for e in sorted {
         if let Some(m) = e["model"].as_str().filter(|m| m.starts_with("claude-"))
             && let Some(f) = family_of(&e["model"])
         {
-            ids.entry(f).or_default().push((e["at"].as_f64().unwrap_or(0.0), m.to_owned()));
+            ids.entry(f)
+                .or_default()
+                .push((e["at"].as_f64().unwrap_or(0.0), m.to_owned()));
         }
     }
     let name = |model: &Value, at: f64| -> Value {
-        let Some(m) = model.as_str() else { return model.clone() };
+        let Some(m) = model.as_str() else {
+            return model.clone();
+        };
         if m.starts_with("claude-") {
             return model.clone();
         }
-        let Some(f) = family_of(model) else { return model.clone() };
-        let later: Vec<&String> = ids.get(f).into_iter().flatten().filter(|(t, _)| *t >= at).map(|(_, m)| m).collect();
-        let long: Vec<&String> = later.iter().filter(|m| m.contains("[1m]")).copied().collect();
+        let Some(f) = family_of(model) else {
+            return model.clone();
+        };
+        let later: Vec<&String> = ids
+            .get(f)
+            .into_iter()
+            .flatten()
+            .filter(|(t, _)| *t >= at)
+            .map(|(_, m)| m)
+            .collect();
+        let long: Vec<&String> = later
+            .iter()
+            .filter(|m| m.contains("[1m]"))
+            .copied()
+            .collect();
         let pick: String = if m.contains("[1m]") && !long.is_empty() {
             long[0].clone()
         } else {
@@ -906,7 +1170,11 @@ pub(crate) fn usage(events: &[Value]) -> Value {
         if e.get("model").is_some_and(crate::state::truthy) {
             let model = name(&e["model"], at);
             add(&mut models, json!([model, null]), e);
-            add(&mut combos, json!([model, e.get("effort").cloned().unwrap_or(Value::Null)]), e);
+            add(
+                &mut combos,
+                json!([model, e.get("effort").cloned().unwrap_or(Value::Null)]),
+                e,
+            );
         }
     }
     days.sort_by(|a, b| a.0.as_str().cmp(&b.0.as_str()));
@@ -1063,9 +1331,20 @@ fn roll_counts(rows: &[Value], span: i64) -> Vec<Value> {
                 })
                 .collect();
             let summed = counted(&with_app, &[]);
-            let at = these.iter().filter_map(|r| r["at"].as_f64()).fold(f64::MIN, f64::max);
-            let from = these.iter().filter_map(|r| r["from"].as_f64()).fold(f64::MAX, f64::min);
-            let pick = |r: &Value, v: f64| these.iter().find(|x| x[if r.is_null() { "at" } else { "from" }].as_f64() == Some(v)).map(|x| x[if r.is_null() { "at" } else { "from" }].clone());
+            let at = these
+                .iter()
+                .filter_map(|r| r["at"].as_f64())
+                .fold(f64::MIN, f64::max);
+            let from = these
+                .iter()
+                .filter_map(|r| r["from"].as_f64())
+                .fold(f64::MAX, f64::min);
+            let pick = |r: &Value, v: f64| {
+                these
+                    .iter()
+                    .find(|x| x[if r.is_null() { "at" } else { "from" }].as_f64() == Some(v))
+                    .map(|x| x[if r.is_null() { "at" } else { "from" }].clone())
+            };
             let mut row = Map::new();
             row.insert("at".into(), pick(&Value::Null, at).unwrap_or(json!(at)));
             row.insert("from".into(), pick(&json!(1), from).unwrap_or(json!(from)));
@@ -1075,18 +1354,23 @@ fn roll_counts(rows: &[Value], span: i64) -> Vec<Value> {
             row.insert("wire".into(), wire);
             row.insert(
                 "counts".into(),
-                json!(summed
-                    .into_iter()
-                    .map(|c| {
-                        let mut out = Map::new();
-                        for k in ["kind", "name", "count", "seconds", "max", "failures", "own", "within"] {
-                            if let Some(v) = c.get(k) {
-                                out.insert(k.into(), v.clone());
+                json!(
+                    summed
+                        .into_iter()
+                        .map(|c| {
+                            let mut out = Map::new();
+                            for k in [
+                                "kind", "name", "count", "seconds", "max", "failures", "own",
+                                "within",
+                            ] {
+                                if let Some(v) = c.get(k) {
+                                    out.insert(k.into(), v.clone());
+                                }
                             }
-                        }
-                        Value::Object(out)
-                    })
-                    .collect::<Vec<_>>()),
+                            Value::Object(out)
+                        })
+                        .collect::<Vec<_>>()
+                ),
             );
             Value::Object(row)
         })
@@ -1243,7 +1527,11 @@ fn tail_since(path: &Path, start: f64) -> std::io::Result<Vec<String>> {
         buf.clear();
         (&mut f).take(end - at).read_to_end(&mut buf)?;
         let parts: Vec<&[u8]> = buf.splitn(3, |&b| b == b'\n').collect();
-        let first = if at > 0 && parts.len() > 1 { parts[1] } else { parts[0] };
+        let first = if at > 0 && parts.len() > 1 {
+            parts[1]
+        } else {
+            parts[0]
+        };
         match serde_json::from_slice::<Value>(first) {
             Ok(v) if v.is_object() => {
                 if v.get("at").and_then(Value::as_f64).unwrap_or(start) < start {
@@ -1255,7 +1543,11 @@ fn tail_since(path: &Path, start: f64) -> std::io::Result<Vec<String>> {
     }
     let text = String::from_utf8_lossy(&buf);
     let lines: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
-    Ok(if at > 0 { lines.into_iter().skip(1).collect() } else { lines })
+    Ok(if at > 0 {
+        lines.into_iter().skip(1).collect()
+    } else {
+        lines
+    })
 }
 
 // ---- the host's
@@ -1331,19 +1623,29 @@ pub(crate) struct Telemetry {
 impl Telemetry {
     pub(crate) fn new(state_dir: &Path, commit: Option<&str>) -> Arc<Self> {
         let dir = state_dir.join("telemetry");
-        let kept = crate::state::read_json(&dir.join("state.json")).filter(Value::is_object).unwrap_or(json!({}));
+        let kept = crate::state::read_json(&dir.join("state.json"))
+            .filter(Value::is_object)
+            .unwrap_or(json!({}));
         let on = kept["on"] != json!(false);
         let named = kept["named"].as_object().cloned().unwrap_or_default();
         let named = PROFILED
             .iter()
             .filter_map(|a| {
                 named.get(*a).and_then(Value::as_array).map(|fs| {
-                    ((*a).to_owned(), fs.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect())
+                    (
+                        (*a).to_owned(),
+                        fs.iter()
+                            .filter_map(|f| f.as_str().map(str::to_owned))
+                            .collect(),
+                    )
                 })
             })
             .collect();
         Arc::new_cyclic(|me| Self {
-            ver: version(&commit.map_or(Value::Null, |c| json!(c)), &json!(baude_wire::constants::VERSION)),
+            ver: version(
+                &commit.map_or(Value::Null, |c| json!(c)),
+                &json!(baude_wire::constants::VERSION),
+            ),
             inner: Mutex::new(Inner {
                 on,
                 profiling: kept["line_profiling"] == json!(true),
@@ -1362,9 +1664,15 @@ impl Telemetry {
                 found: Vec::new(),
                 wake: Arc::new(Wake::default()),
             }),
-            errs: Mutex::new(Errs { errs: None, due: false }),
+            errs: Mutex::new(Errs {
+                errs: None,
+                due: false,
+            }),
             write_lock: Mutex::new(()),
-            counts: Mutex::new(Counts { counts: Vec::new(), since: crate::state::now() }),
+            counts: Mutex::new(Counts {
+                counts: Vec::new(),
+                since: crate::state::now(),
+            }),
             host: Mutex::new(Weak::new()),
             dir,
             me: me.clone(),
@@ -1411,12 +1719,20 @@ impl Telemetry {
             .picked
             .iter()
             .find(|(a, _)| a == app)
-            .map(|(_, ps)| ps.iter().filter_map(|p| p["function"].as_str().map(str::to_owned)).collect())
+            .map(|(_, ps)| {
+                ps.iter()
+                    .filter_map(|p| p["function"].as_str().map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default();
         if !picked.is_empty() {
             return picked;
         }
-        lp_defaults(app).iter().filter(|f| !OWN.iter().any(|o| f.starts_with(o))).map(|f| (*f).to_owned()).collect()
+        lp_defaults(app)
+            .iter()
+            .filter(|f| !OWN.iter().any(|o| f.starts_with(o)))
+            .map(|f| (*f).to_owned())
+            .collect()
     }
 
     /// As the wire's TelemetryState has it.
@@ -1449,12 +1765,22 @@ impl Telemetry {
         let mut set: Vec<&(String, String)> = inner.fronts.iter().map(|(_, f)| f).collect();
         set.sort();
         set.dedup();
-        json!(set.into_iter().map(|(h, s)| json!({"host": h, "session": s})).collect::<Vec<_>>())
+        json!(
+            set.into_iter()
+                .map(|(h, s)| json!({"host": h, "session": s}))
+                .collect::<Vec<_>>()
+        )
     }
 
     /// The pids sampled (the host's, and each app's that's told it).
     pub(crate) fn pids(&self) -> Vec<u32> {
-        self.inner.lock().unwrap().pids.iter().map(|(p, _)| *p).collect()
+        self.inner
+            .lock()
+            .unwrap()
+            .pids
+            .iter()
+            .map(|(p, _)| *p)
+            .collect()
     }
 
     /// Those of its machine's processes that tell it nothing (Emission's, Multiplex's), sampled too.
@@ -1500,7 +1826,9 @@ impl Telemetry {
         if (on || machine)
             && let Some(me) = self.me.upgrade()
         {
-            let _ = std::thread::Builder::new().name("telemetry".into()).spawn(move || me.sampling(&wake, on));
+            let _ = std::thread::Builder::new()
+                .name("telemetry".into())
+                .spawn(move || me.sampling(&wake, on));
         }
     }
 
@@ -1545,7 +1873,12 @@ impl Telemetry {
                     inner.errors.remove(app);
                 } else if let Some(fs) = msg["functions"].as_array() {
                     let mut names: Vec<String> = Vec::new();
-                    for f in fs.iter().filter_map(Value::as_str).map(str::trim).filter(|f| !f.is_empty()) {
+                    for f in fs
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|f| !f.is_empty())
+                    {
                         if !names.iter().any(|n| n == f) {
                             names.push(f.to_owned());
                         }
@@ -1583,7 +1916,9 @@ impl Telemetry {
 
     /// An app's telling kept (while it's on): whether Info's telemetry or front changed.
     pub(crate) fn keep(&self, msg: &Value) -> std::io::Result<bool> {
-        let Some(app) = msg["app"].as_str().filter(|a| APPS.contains(a)) else { return Ok(false) };
+        let Some(app) = msg["app"].as_str().filter(|a| APPS.contains(a)) else {
+            return Ok(false);
+        };
         let mut changed = false;
         let on = {
             let mut inner = self.inner.lock().unwrap();
@@ -1606,11 +1941,20 @@ impl Telemetry {
                 }
             };
             if new && let Some((cpu, _)) = machine::proc_stats(&[pid]).get(&pid) {
-                self.inner.lock().unwrap().cpu.entry(pid).or_insert((crate::state::now(), *cpu));
+                self.inner
+                    .lock()
+                    .unwrap()
+                    .cpu
+                    .entry(pid)
+                    .or_insert((crate::state::now(), *cpu));
             }
         }
         if PROFILED.contains(&app) {
-            let error = if msg["profile_error"].is_string() { msg["profile_error"].clone() } else { Value::Null };
+            let error = if msg["profile_error"].is_string() {
+                msg["profile_error"].clone()
+            } else {
+                Value::Null
+            };
             let mut inner = self.inner.lock().unwrap();
             if inner.errors.get(app).unwrap_or(&Value::Null) != &error {
                 inner.errors.insert(app.to_owned(), error);
@@ -1627,13 +1971,19 @@ impl Telemetry {
         if !PROFILED.contains(&app) && app != "phone" {
             return Ok(changed);
         }
-        let links: Vec<Value> =
-            list(&msg["links"]).iter().take(EVENTS_MAX).filter_map(|x| link_of(x, app, Some(&ver))).collect();
+        let links: Vec<Value> = list(&msg["links"])
+            .iter()
+            .take(EVENTS_MAX)
+            .filter_map(|x| link_of(x, app, Some(&ver)))
+            .collect();
         if !links.is_empty() {
             self.write("links", links)?;
         }
-        let events: Vec<Value> =
-            list(&msg["events"]).iter().take(EVENTS_MAX).filter_map(|x| event_of(x, app, Some(&ver))).collect();
+        let events: Vec<Value> = list(&msg["events"])
+            .iter()
+            .take(EVENTS_MAX)
+            .filter_map(|x| event_of(x, app, Some(&ver)))
+            .collect();
         if !events.is_empty() {
             self.write("events", events.clone())?;
             if let Some(pid) = int(&msg["pid"])
@@ -1658,7 +2008,15 @@ impl Telemetry {
 
     /// A turn of a session of this host's ended: kept as the host's own turn_ended.
     #[allow(dead_code)]
-    pub(crate) fn turn(&self, host_id: &str, session_id: &str, msg: &Value, model: &Value, effort: &Value, began: Option<f64>) {
+    pub(crate) fn turn(
+        &self,
+        host_id: &str,
+        session_id: &str,
+        msg: &Value,
+        model: &Value,
+        effort: &Value,
+        began: Option<f64>,
+    ) {
         if !self.inner.lock().unwrap().on {
             return;
         }
@@ -1679,10 +2037,19 @@ impl Telemetry {
 
     fn follow_front(&self, pid: u32, events: &[Value]) -> bool {
         let mut inner = self.inner.lock().unwrap();
-        let get = |inner: &Inner| inner.fronts.iter().find(|(p, _)| *p == pid).map(|(_, f)| f.clone());
+        let get = |inner: &Inner| {
+            inner
+                .fronts
+                .iter()
+                .find(|(p, _)| *p == pid)
+                .map(|(_, f)| f.clone())
+        };
         let before = get(&inner);
         for e in events {
-            let here = (e["host"].as_str().unwrap_or("").to_owned(), e["session"].as_str().unwrap_or("").to_owned());
+            let here = (
+                e["host"].as_str().unwrap_or("").to_owned(),
+                e["session"].as_str().unwrap_or("").to_owned(),
+            );
             if e["kind"] == "chat_front" {
                 match inner.fronts.iter_mut().find(|(p, _)| *p == pid) {
                     Some((_, f)) => *f = here,
@@ -1713,11 +2080,18 @@ impl Telemetry {
     fn read_errs(&self, errs: &mut Errs) {
         if errs.errs.is_none() {
             let kept = crate::state::read_json(&self.dir.join("errors.json"));
-            let kept = kept.as_ref().map(|k| list(&k["errors"]).to_vec()).unwrap_or_default();
+            let kept = kept
+                .as_ref()
+                .map(|k| list(&k["errors"]).to_vec())
+                .unwrap_or_default();
             let mut out: Vec<(String, Value)> = Vec::new();
             for e in kept {
                 if e["fingerprint"].is_string() && e.get("app").is_some_and(crate::state::truthy) {
-                    let key = format!("{}:{}", crate::wording::plain(&e["app"]), e["fingerprint"].as_str().unwrap_or(""));
+                    let key = format!(
+                        "{}:{}",
+                        crate::wording::plain(&e["app"]),
+                        e["fingerprint"].as_str().unwrap_or("")
+                    );
                     match out.iter_mut().find(|(k, _)| *k == key) {
                         Some((_, got)) => *got = e,
                         None => out.push((key, e)),
@@ -1730,13 +2104,22 @@ impl Telemetry {
 
     fn cap_errors(errs: &mut Vec<(String, Value)>) {
         if errs.len() > ERRORS_KEPT {
-            errs.sort_by(|a, b| b.1["last"].as_f64().partial_cmp(&a.1["last"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+            errs.sort_by(|a, b| {
+                b.1["last"]
+                    .as_f64()
+                    .partial_cmp(&a.1["last"].as_f64())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
             errs.truncate(ERRORS_KEPT);
         }
     }
 
     fn keep_errors(&self, errors: &[Value], app: &str, ver: Option<&Map<String, Value>>) {
-        let rows: Vec<Value> = errors.iter().take(PENDING_MAX).filter_map(|e| error_of(e, app, ver)).collect();
+        let rows: Vec<Value> = errors
+            .iter()
+            .take(PENDING_MAX)
+            .filter_map(|e| error_of(e, app, ver))
+            .collect();
         if rows.is_empty() {
             return;
         }
@@ -1745,7 +2128,11 @@ impl Telemetry {
             self.read_errs(&mut guard);
             let errs = guard.errs.as_mut().unwrap();
             for r in rows {
-                let key = format!("{}:{}", r["app"].as_str().unwrap_or(""), r["fingerprint"].as_str().unwrap_or(""));
+                let key = format!(
+                    "{}:{}",
+                    r["app"].as_str().unwrap_or(""),
+                    r["fingerprint"].as_str().unwrap_or("")
+                );
                 let Some((_, got)) = errs.iter_mut().find(|(k, _)| *k == key) else {
                     errs.push((key, r));
                     continue;
@@ -1756,13 +2143,26 @@ impl Telemetry {
                     }
                 }
                 if !list(&r["senders"]).is_empty() {
-                    got["senders"] = json!(merge_senders(list(&got["senders"]), list(&r["senders"])));
+                    got["senders"] =
+                        json!(merge_senders(list(&got["senders"]), list(&r["senders"])));
                 }
-                let first = got["first"].as_f64().unwrap_or(0.0).min(r["first"].as_f64().unwrap_or(0.0));
-                let last = got["last"].as_f64().unwrap_or(0.0).max(r["last"].as_f64().unwrap_or(0.0));
+                let first = got["first"]
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    .min(r["first"].as_f64().unwrap_or(0.0));
+                let last = got["last"]
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    .max(r["last"].as_f64().unwrap_or(0.0));
                 let count = got["count"].as_i64().unwrap_or(0) + r["count"].as_i64().unwrap_or(0);
                 // (min/max keep whichever of the two it was, int or float, as Python's do)
-                let pick = |a: &Value, b: &Value, v: f64| if a.as_f64() == Some(v) { a.clone() } else { b.clone() };
+                let pick = |a: &Value, b: &Value, v: f64| {
+                    if a.as_f64() == Some(v) {
+                        a.clone()
+                    } else {
+                        b.clone()
+                    }
+                };
                 got["first"] = pick(&got["first"], &r["first"], first);
                 got["last"] = pick(&got["last"], &r["last"], last);
                 got["count"] = json!(count);
@@ -1777,10 +2177,12 @@ impl Telemetry {
         if !errs.due {
             errs.due = true;
             if let Some(me) = self.me.upgrade() {
-                let _ = std::thread::Builder::new().name("telemetry".into()).spawn(move || {
-                    std::thread::sleep(Duration::from_secs_f64(ERRORS_FLUSH_S));
-                    me.flush_errors();
-                });
+                let _ = std::thread::Builder::new()
+                    .name("telemetry".into())
+                    .spawn(move || {
+                        std::thread::sleep(Duration::from_secs_f64(ERRORS_FLUSH_S));
+                        me.flush_errors();
+                    });
             }
         }
     }
@@ -1788,15 +2190,21 @@ impl Telemetry {
     fn flush_errors(&self) {
         let mut guard = self.errs.lock().unwrap();
         guard.due = false;
-        let Some(errs) = guard.errs.as_mut() else { return };
+        let Some(errs) = guard.errs.as_mut() else {
+            return;
+        };
         let old = crate::state::now() - f64::from(kept_days("errors")) * 86400.0;
         errs.retain(|(_, e)| e["last"].as_f64().unwrap_or(0.0) >= old);
         Self::cap_errors(errs);
         let body = json!({"errors": errs.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>()});
-        let written = crate::state::mkdir(&self.dir)
-            .and_then(|()| crate::state::write_atomic(&self.dir.join("errors.json"), &compact(&body)));
+        let written = crate::state::mkdir(&self.dir).and_then(|()| {
+            crate::state::write_atomic(&self.dir.join("errors.json"), &compact(&body))
+        });
         if let Err(e) = written {
-            eprintln!("baude-server: telemetry: errors not written: {}", crate::state::os_text(&e, None));
+            eprintln!(
+                "baude-server: telemetry: errors not written: {}",
+                crate::state::os_text(&e, None)
+            );
         }
     }
 
@@ -1809,10 +2217,18 @@ impl Telemetry {
             .unwrap()
             .iter()
             .map(|(_, e)| e.clone())
-            .filter(|e| e["last"].as_f64().unwrap_or(0.0) >= start && e["first"].as_f64().unwrap_or(0.0) <= end)
+            .filter(|e| {
+                e["last"].as_f64().unwrap_or(0.0) >= start
+                    && e["first"].as_f64().unwrap_or(0.0) <= end
+            })
             .collect();
         drop(guard);
-        rows.sort_by(|a, b| b["last"].as_f64().partial_cmp(&a["last"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+        rows.sort_by(|a, b| {
+            b["last"]
+                .as_f64()
+                .partial_cmp(&a["last"].as_f64())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         if limit > 0 {
             rows.truncate(limit);
         }
@@ -1877,7 +2293,11 @@ impl Telemetry {
         let _held = self.write_lock.lock().unwrap();
         for (day, bytes) in by_day {
             let path = folder.join(format!("{day}.jsonl"));
-            let mut f = fs::OpenOptions::new().append(true).create(true).open(&path).map_err(|e| crate::state::os_error(e, &path))?;
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&path)
+                .map_err(|e| crate::state::os_error(e, &path))?;
             f.write_all(&bytes)?;
         }
         let today = local_date(crate::state::now());
@@ -1893,17 +2313,29 @@ impl Telemetry {
     /// (write_lock held) Day files older than they're kept, gone; old samples and counts rolled up.
     fn prune(&self, today: jiff::civil::Date) {
         let age_of = |name: &str| -> Option<i32> {
-            let day: jiff::civil::Date = name.strip_suffix(".jsonl").unwrap_or(name).parse().ok()?;
+            let day: jiff::civil::Date =
+                name.strip_suffix(".jsonl").unwrap_or(name).parse().ok()?;
             Some((today - day).get_days())
         };
         for kind in ["metrics", "counters", "memory"] {
-            let Ok(dir) = fs::read_dir(self.dir.join(kind)) else { continue };
-            let mut names: Vec<String> = dir.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            let Ok(dir) = fs::read_dir(self.dir.join(kind)) else {
+                continue;
+            };
+            let mut names: Vec<String> = dir
+                .filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
             names.sort();
             for name in names {
                 let Some(age) = age_of(&name) else { continue };
                 let span = if kind == "memory" {
-                    if age > HOUR_AFTER_DAYS { MEMORY_SPANS.1 } else if age > MINUTE_AFTER_DAYS { MEMORY_SPANS.0 } else { 0 }
+                    if age > HOUR_AFTER_DAYS {
+                        MEMORY_SPANS.1
+                    } else if age > MINUTE_AFTER_DAYS {
+                        MEMORY_SPANS.0
+                    } else {
+                        0
+                    }
                 } else if age > HOUR_AFTER_DAYS {
                     3600
                 } else if age > MINUTE_AFTER_DAYS && kind == "metrics" {
@@ -1914,12 +2346,17 @@ impl Telemetry {
                 if span != 0
                     && let Err(e) = roll_file(&self.dir.join(kind).join(&name), kind, span)
                 {
-                    eprintln!("baude-server: telemetry: {name} not rolled up: {}", crate::state::os_text(&e, None));
+                    eprintln!(
+                        "baude-server: telemetry: {name} not rolled up: {}",
+                        crate::state::os_text(&e, None)
+                    );
                 }
             }
         }
         for (kind, days) in KEEP_DAYS {
-            let Ok(dir) = fs::read_dir(self.dir.join(kind)) else { continue };
+            let Ok(dir) = fs::read_dir(self.dir.join(kind)) else {
+                continue;
+            };
             for e in dir.filter_map(Result::ok) {
                 let name = e.file_name().to_string_lossy().into_owned();
                 // (date.fromisoformat's days, a "YYYY-MM-DD.jsonl" only)
@@ -1942,8 +2379,22 @@ impl Telemetry {
                 && now - t > 0.0
                 && now - t <= DISK_GAP_S
             {
-                out.insert("disk_read".into(), json!(((r as f64 - r0 as f64) / (now - t)).round_ties_even().max(0.0) as i64));
-                out.insert("disk_write".into(), json!(((w as f64 - w0 as f64) / (now - t)).round_ties_even().max(0.0) as i64));
+                out.insert(
+                    "disk_read".into(),
+                    json!(
+                        ((r as f64 - r0 as f64) / (now - t))
+                            .round_ties_even()
+                            .max(0.0) as i64
+                    ),
+                );
+                out.insert(
+                    "disk_write".into(),
+                    json!(
+                        ((w as f64 - w0 as f64) / (now - t))
+                            .round_ties_even()
+                            .max(0.0) as i64
+                    ),
+                );
             }
         }
         out
@@ -1953,14 +2404,24 @@ impl Telemetry {
     fn sample(&self, procs: bool) -> Value {
         let mut row = Map::new();
         let found: Vec<(u32, String)> = if procs {
-            let found: Vec<(u32, String)> =
-                self.inner.lock().unwrap().found.iter().filter(|(_, a)| PROCS.contains(&a.as_str())).cloned().collect();
+            let found: Vec<(u32, String)> = self
+                .inner
+                .lock()
+                .unwrap()
+                .found
+                .iter()
+                .filter(|(_, a)| PROCS.contains(&a.as_str()))
+                .cloned()
+                .collect();
             let mut pids: Vec<u32> = found.iter().map(|(p, _)| *p).collect();
             pids.sort_unstable();
             let cmds = machine::commands(&pids);
             found
                 .into_iter()
-                .filter(|(p, a)| cmds.get(p).is_some_and(|c| c.to_lowercase().contains(a.as_str())))
+                .filter(|(p, a)| {
+                    cmds.get(p)
+                        .is_some_and(|c| c.to_lowercase().contains(a.as_str()))
+                })
                 .collect()
         } else {
             vec![]
@@ -2001,7 +2462,9 @@ impl Telemetry {
                 };
                 let before = self.inner.lock().unwrap().cpu.insert(pid, (now, cpu_s));
                 let cpu = match before {
-                    Some((t, c)) if now > t => json!(round((cpu_s - c).max(0.0) / (now - t) * 100.0, 1)),
+                    Some((t, c)) if now > t => {
+                        json!(round((cpu_s - c).max(0.0) / (now - t) * 100.0, 1))
+                    }
                     _ => Value::Null,
                 };
                 procs_out.push(json!({"app": app, "pid": pid, "cpu": cpu, "rss": rss}));
@@ -2042,7 +2505,12 @@ impl Telemetry {
         let pids = self.pids();
         let now = crate::state::now();
         for (pid, (cpu_s, _)) in machine::proc_stats(&pids) {
-            self.inner.lock().unwrap().cpu.entry(pid).or_insert((now, cpu_s));
+            self.inner
+                .lock()
+                .unwrap()
+                .cpu
+                .entry(pid)
+                .or_insert((now, cpu_s));
         }
         loop {
             let away = self.away();
@@ -2061,12 +2529,18 @@ impl Telemetry {
                     self.changed();
                 }
             }
-            let with_procs = procs_at.is_none_or(|t| t.elapsed().as_secs_f64() >= if away { AWAY_PROCS_S } else { PROCS_S });
+            let with_procs = procs_at.is_none_or(|t| {
+                t.elapsed().as_secs_f64() >= if away { AWAY_PROCS_S } else { PROCS_S }
+            });
             if with_procs {
                 procs_at = Some(Instant::now());
             }
             if let Err(e) = self.write("metrics", vec![self.sample(with_procs)]) {
-                eprintln!("baude-server: telemetry: {}: {}", crate::state::os_error_name(&e), crate::state::os_text(&e, None));
+                eprintln!(
+                    "baude-server: telemetry: {}: {}",
+                    crate::state::os_error_name(&e),
+                    crate::state::os_text(&e, None)
+                );
             }
         }
     }
@@ -2080,17 +2554,23 @@ impl Telemetry {
         let last = local_date(end);
         let keep = kept_days(kind);
         if (last - day).get_days() > keep {
-            day = last.checked_sub(jiff::Span::new().days(keep)).unwrap_or(day);
+            day = last
+                .checked_sub(jiff::Span::new().days(keep))
+                .unwrap_or(day);
         }
         while day <= last {
             let path = self.dir.join(kind).join(format!("{day}.jsonl"));
             let lines: Vec<String> = if kind == "metrics" || kind == "memory" {
                 tail_since(&path, start).unwrap_or_default()
             } else {
-                fs::read_to_string(&path).map(|t| t.split_inclusive('\n').map(str::to_owned).collect()).unwrap_or_default()
+                fs::read_to_string(&path)
+                    .map(|t| t.split_inclusive('\n').map(str::to_owned).collect())
+                    .unwrap_or_default()
             };
             for line in lines {
-                let Ok(r) = serde_json::from_str::<Value>(&line) else { continue };
+                let Ok(r) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
                 if let Some(at) = num(&r["at"]).filter(|_| r.is_object())
                     && start <= at
                     && at <= end
@@ -2101,7 +2581,12 @@ impl Telemetry {
             let Ok(next) = day.tomorrow() else { break };
             day = next;
         }
-        out.sort_by(|a, b| a["at"].as_f64().partial_cmp(&b["at"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+        out.sort_by(|a, b| {
+            a["at"]
+                .as_f64()
+                .partial_cmp(&b["at"].as_f64())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         if limit > 0 && out.len() > limit {
             out.drain(..out.len() - limit);
         }
@@ -2111,15 +2596,23 @@ impl Telemetry {
     /// What Baude kept before counts, in telemetry/YYYY-MM-DD.jsonl: (app, kind, name, count, seconds) each.
     fn legacy(&self, start: f64, end: f64) -> Vec<(String, &'static str, String, i64, f64)> {
         let mut out = Vec::new();
-        let Ok(dir) = fs::read_dir(&self.dir) else { return out };
+        let Ok(dir) = fs::read_dir(&self.dir) else {
+            return out;
+        };
         for e in dir.filter_map(Result::ok) {
             if !e.file_name().to_string_lossy().ends_with(".jsonl") {
                 continue;
             }
-            let Ok(text) = fs::read_to_string(e.path()) else { continue };
+            let Ok(text) = fs::read_to_string(e.path()) else {
+                continue;
+            };
             for line in text.lines() {
-                let Ok(d) = serde_json::from_str::<Value>(line) else { continue };
-                let Some(at) = num(&d["at"]).filter(|_| d.is_object()) else { continue };
+                let Ok(d) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                let Some(at) = num(&d["at"]).filter(|_| d.is_object()) else {
+                    continue;
+                };
                 if !(start <= at && at <= end) || !has(APPS, &d["app"]) {
                     continue;
                 }
@@ -2140,19 +2633,30 @@ impl Telemetry {
     }
 
     /// telemetry_read's answer (but op and req).
-    pub(crate) fn read(&self, msg: &Value, host_id: &str, local_models: impl FnOnce() -> Value) -> Map<String, Value> {
+    pub(crate) fn read(
+        &self,
+        msg: &Value,
+        host_id: &str,
+        local_models: impl FnOnce() -> Value,
+    ) -> Map<String, Value> {
         let now = crate::state::now();
         let start = num(&msg["from"]).unwrap_or(now - 86400.0);
         let end = num(&msg["to"]).unwrap_or_else(crate::state::now);
         let limit = int(&msg["limit"]).map_or(LIMIT, |l| l.clamp(1, 100_000) as usize);
-        let what: Vec<&str> = list(&msg["what"]).iter().filter_map(Value::as_str).filter(|w| WHAT.contains(w)).collect();
+        let what: Vec<&str> = list(&msg["what"])
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|w| WHAT.contains(w))
+            .collect();
         let has_lp = crate::deps::missing("line_profiler").is_none();
         self.inner.lock().unwrap().has_lp = has_lp;
         let mut out = Map::new();
         out.insert("host".into(), json!(host_id));
         out.insert("state".into(), self.state());
         let mut cut_short = Vec::new();
-        for kind in ["events", "links", "metrics", "profiles", "counters", "memory"] {
+        for kind in [
+            "events", "links", "metrics", "profiles", "counters", "memory",
+        ] {
             if what.contains(&kind) {
                 let mut rows = self.rows(kind, start, end, 0);
                 if rows.len() > limit {
@@ -2177,7 +2681,10 @@ impl Telemetry {
             out.insert("local_models".into(), local_models());
         }
         if what.contains(&"counted") {
-            let mut rows = counted(&self.rows("counters", start, end, 0), &self.legacy(start, end));
+            let mut rows = counted(
+                &self.rows("counters", start, end, 0),
+                &self.legacy(start, end),
+            );
             if rows.len() > limit {
                 cut_short.push("counted");
                 rows.truncate(limit);
@@ -2193,13 +2700,25 @@ impl Telemetry {
 
 /// json.dumps(value, separators=(",", ":")) as bytes.
 fn compact(value: &Value) -> Vec<u8> {
-    baude_wire::py::write(value, baude_wire::py::Style { compact: true, ascii: true, ..Default::default() }).into_bytes()
+    baude_wire::py::write(
+        value,
+        baude_wire::py::Style {
+            compact: true,
+            ascii: true,
+            ..Default::default()
+        },
+    )
+    .into_bytes()
 }
 
 /// os.makedirs(path, mode=0o700, exist_ok=True)
 fn mkdirs(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(path).map_err(|e| crate::state::os_error(e, path))
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .map_err(|e| crate::state::os_error(e, path))
 }
 
 #[cfg(test)]
@@ -2208,28 +2727,74 @@ mod tests {
 
     fn schema_enum(file: &str, path: &[&str]) -> Vec<String> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/types");
-        let doc: Value = serde_json::from_str(&fs::read_to_string(dir.join(file)).unwrap()).unwrap();
+        let doc: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join(file)).unwrap()).unwrap();
         let mut v = &doc;
         for p in path {
             v = &v[*p];
         }
-        list(v).iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()
+        list(v)
+            .iter()
+            .filter_map(|x| x.as_str().map(str::to_owned))
+            .collect()
     }
 
     #[test]
     fn enums_are_the_wires() {
-        let check = |ours: &[&str], file: &str, path: &[&str]| assert_eq!(ours, schema_enum(file, path), "{file}");
-        check(APPS, "Telemetry.request.json", &["properties", "app", "enum"]);
+        let check = |ours: &[&str], file: &str, path: &[&str]| {
+            assert_eq!(ours, schema_enum(file, path), "{file}")
+        };
+        check(
+            APPS,
+            "Telemetry.request.json",
+            &["properties", "app", "enum"],
+        );
         check(PROCS, "TelemetryProc.json", &["properties", "app", "enum"]);
-        check(KINDS, "TelemetryEvent.json", &["properties", "kind", "enum"]);
-        check(PROFILED, "TelemetryProfiling.json", &["properties", "app", "enum"]);
-        check(WHAT, "TelemetryRead.request.json", &["properties", "what", "items", "enum"]);
-        check(ERROR_APPS, "TelemetryError.json", &["properties", "app", "enum"]);
-        check(ERROR_KINDS, "TelemetryError.json", &["properties", "kind", "enum"]);
-        check(CRUMB_ACTIONS, "TelemetryCrumb.json", &["properties", "action", "enum"]);
-        check(COUNT_KINDS, "TelemetryCount.json", &["properties", "kind", "enum"]);
-        check(LINK_APPS, "TelemetryLink.json", &["properties", "app", "enum"]);
-        check(LINK_KINDS, "TelemetryLink.json", &["properties", "kind", "enum"]);
+        check(
+            KINDS,
+            "TelemetryEvent.json",
+            &["properties", "kind", "enum"],
+        );
+        check(
+            PROFILED,
+            "TelemetryProfiling.json",
+            &["properties", "app", "enum"],
+        );
+        check(
+            WHAT,
+            "TelemetryRead.request.json",
+            &["properties", "what", "items", "enum"],
+        );
+        check(
+            ERROR_APPS,
+            "TelemetryError.json",
+            &["properties", "app", "enum"],
+        );
+        check(
+            ERROR_KINDS,
+            "TelemetryError.json",
+            &["properties", "kind", "enum"],
+        );
+        check(
+            CRUMB_ACTIONS,
+            "TelemetryCrumb.json",
+            &["properties", "action", "enum"],
+        );
+        check(
+            COUNT_KINDS,
+            "TelemetryCount.json",
+            &["properties", "kind", "enum"],
+        );
+        check(
+            LINK_APPS,
+            "TelemetryLink.json",
+            &["properties", "app", "enum"],
+        );
+        check(
+            LINK_KINDS,
+            "TelemetryLink.json",
+            &["properties", "kind", "enum"],
+        );
     }
 
     #[test]
@@ -2238,7 +2803,11 @@ mod tests {
             json!({"at": at, "app": "host", "kind": "turn_ended", "host": "h", "session": "s", "turn": turn,
                    "model": model, "tokens_input": 10, "tokens_out": 5})
         };
-        let got = usage(&[e(100.0, "opus", "a"), e(200.0, "claude-opus-5-5", "b"), e(300.0, "claude-opus-5-5", "b")]);
+        let got = usage(&[
+            e(100.0, "opus", "a"),
+            e(200.0, "claude-opus-5-5", "b"),
+            e(300.0, "claude-opus-5-5", "b"),
+        ]);
         assert_eq!(got["models"][0]["model"], "claude-opus-5-5");
         assert_eq!(got["models"][0]["turns"], 2);
         assert_eq!(got["models"][0]["tokens"], 30);
@@ -2252,7 +2821,14 @@ mod tests {
             String::from_utf8(compact(&got)).unwrap(),
             r#"{"at":5.0,"app":"baude","kind":"chat_front","commit":"abcdef123456","wire":57,"host":"h","session":"s","seconds":1.235}"#
         );
-        assert!(event_of(&json!({"at": 5, "kind": "chat_front", "host": "h"}), "baude", None).is_none());
+        assert!(
+            event_of(
+                &json!({"at": 5, "kind": "chat_front", "host": "h"}),
+                "baude",
+                None
+            )
+            .is_none()
+        );
     }
 
     #[test]

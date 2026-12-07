@@ -3,11 +3,7 @@
 //! meta) and the host sends it MESSAGE then. A subscription that disabled itself as it was exhausted is enabled again
 //! as its limit resets (due). Resumes that keep failing back off and stop after MAX_RUNS till a turn succeeds.
 
-use std::{
-    collections::HashMap,
-    sync::Mutex,
-    time::Duration,
-};
+use std::{collections::HashMap, sync::Mutex, time::Duration};
 
 use serde_json::{Value, json};
 
@@ -27,7 +23,8 @@ type Family = (String, Option<&'static str>);
 /// (subscription, model family) -> (when the usage limit a turn ended on resets, when that was said).
 static LIMIT_SAID: Mutex<Option<HashMap<Family, (f64, f64)>>> = Mutex::new(None);
 /// (subscription, model family) -> (when worked out, the answer): exhausted's, kept EXHAUSTED_FOR.
-static EXHAUSTED_SEEN: Mutex<Option<HashMap<Family, (f64, Option<Option<f64>>)>>> = Mutex::new(None);
+static EXHAUSTED_SEEN: Mutex<Option<HashMap<Family, (f64, Option<Option<f64>>)>>> =
+    Mutex::new(None);
 
 fn log(text: &str) {
     eprintln!("baude-server: {text}");
@@ -59,20 +56,34 @@ pub(crate) fn said_reset(text: &str, at: Option<f64>) -> Option<f64> {
     let zone = TimeZone::get(&m["zone"]).ok()?;
     let h: i64 = m["hour"].parse().ok()?;
     let hour = match m.name("half") {
-        Some(half) => h % 12 + if half.as_str().eq_ignore_ascii_case("pm") { 12 } else { 0 },
+        Some(half) => {
+            h % 12
+                + if half.as_str().eq_ignore_ascii_case("pm") {
+                    12
+                } else {
+                    0
+                }
+        }
         None => h,
     };
     if hour > 23 {
         return None;
     }
-    let minute: i64 = m.name("minute").map_or(Some(0), |x| x.as_str().parse().ok())?;
+    let minute: i64 = m
+        .name("minute")
+        .map_or(Some(0), |x| x.as_str().parse().ok())?;
     let stamp = jiff::Timestamp::from_microsecond((at.unwrap_or_else(now) * 1e6) as i64).ok()?;
     let here = stamp.to_zoned(zone.clone());
     let time = civil::time(hour as i8, minute as i8, 0, 0);
     let to = |date: civil::Date| date.to_datetime(time).to_zoned(zone.clone()).ok();
     let at = if let Some(month) = m.name("month") {
-        let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        let month = names.iter().position(|n| n.eq_ignore_ascii_case(month.as_str()))? as i8 + 1;
+        let names = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let month = names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(month.as_str()))? as i8
+            + 1;
         let day: i8 = m["day"].parse().ok()?;
         let date = civil::Date::new(here.year(), month, day).ok()?;
         let at = to(date)?;
@@ -83,21 +94,37 @@ pub(crate) fn said_reset(text: &str, at: Option<f64>) -> Option<f64> {
         }
     } else {
         let at = to(here.date())?;
-        if at < here.checked_sub(5.minutes()).ok()? { at.checked_add(1.day()).ok()? } else { at }
+        if at < here.checked_sub(5.minutes()).ok()? {
+            at.checked_add(1.day()).ok()?
+        } else {
+            at
+        }
     };
     Some(at.timestamp().as_microsecond() as f64 / 1e6)
 }
 
 /// When a Codex rate-limit snapshot's used-up windows reset (the latest; where none is at 100%, the latest of all).
 pub(crate) fn codex_reset(snapshot: &Value) -> Option<f64> {
-    let windows: Vec<&Value> = [&snapshot["primary"], &snapshot["secondary"]].into_iter().filter(|w| w.is_object()).collect();
-    let full: Vec<&Value> = windows.iter().copied().filter(|w| w["usedPercent"].as_f64().unwrap_or(0.0) >= 100.0).collect();
+    let windows: Vec<&Value> = [&snapshot["primary"], &snapshot["secondary"]]
+        .into_iter()
+        .filter(|w| w.is_object())
+        .collect();
+    let full: Vec<&Value> = windows
+        .iter()
+        .copied()
+        .filter(|w| w["usedPercent"].as_f64().unwrap_or(0.0) >= 100.0)
+        .collect();
     let pick = if full.is_empty() { windows } else { full };
-    pick.iter().filter_map(|w| store::reset_time(&w["resetsAt"])).reduce(f64::max)
+    pick.iter()
+        .filter_map(|w| store::reset_time(&w["resetsAt"]))
+        .reduce(f64::max)
 }
 
 fn family(key: &str, model: &Value) -> Family {
-    (key.to_owned(), store::model_family(&store::key_provider(key), model.as_str()))
+    (
+        key.to_owned(),
+        store::model_family(&store::key_provider(key), model.as_str()),
+    )
 }
 
 fn auto_resume(key: &str) -> bool {
@@ -123,23 +150,35 @@ pub(crate) fn wanted(meta: &Value) -> bool {
 pub(crate) fn keep(server: &mut Server, s: &mut Session, reset: Option<f64>) -> Option<f64> {
     let reset = reset?;
     let key = crate::accounts::subscription(&s.meta)?;
-    if crate::state::truthy(&s.meta["ephemeral"]) || crate::state::truthy(&s.meta["task_run"]) || !auto_resume(&key) || !allowed(&key) {
+    if crate::state::truthy(&s.meta["ephemeral"])
+        || crate::state::truthy(&s.meta["task_run"])
+        || !auto_resume(&key)
+        || !allowed(&key)
+    {
         return None;
     }
     let tried = s.meta["resumed"].clone();
     let n = tried["n"].as_i64().unwrap_or(0);
     if n >= MAX_RUNS {
-        log(&format!("{}: its resume not kept: {n} in a row didn't get a turn through", s.session_id()));
+        log(&format!(
+            "{}: its resume not kept: {n} in a row didn't get a turn through",
+            s.session_id()
+        ));
         return None;
     }
     let mut at = after(reset);
     if n > 0 {
-        at = at.max(round(tried["at"].as_f64().unwrap_or(0.0) + BACKOFF * 2f64.powi(n as i32 - 1)));
+        at = at.max(round(
+            tried["at"].as_f64().unwrap_or(0.0) + BACKOFF * 2f64.powi(n as i32 - 1),
+        ));
     }
     s.meta["resume_at"] = json!(at as i64);
     let _ = s.save(&server.dir);
     server.dirty = true;
-    log(&format!("{}: a usage limit stopped its turn: resumed at {at}", s.session_id()));
+    log(&format!(
+        "{}: a usage limit stopped its turn: resumed at {at}",
+        s.session_id()
+    ));
     Some(at)
 }
 
@@ -148,23 +187,47 @@ pub(crate) fn keep(server: &mut Server, s: &mut Session, reset: Option<f64>) -> 
 pub(crate) fn turn_over(server: &mut Server, s: &mut Session, reset: Option<f64>, msg: &Value) {
     let model = s.meta["model"].clone();
     if !crate::state::truthy(&msg["is_error"]) {
-        if s.meta.as_object_mut().and_then(|m| m.shift_remove("resumed")).is_some() {
+        if s.meta
+            .as_object_mut()
+            .and_then(|m| m.shift_remove("resumed"))
+            .is_some()
+        {
             let _ = s.save(&server.dir);
         }
         if let Some(key) = crate::accounts::subscription(&s.meta) {
             let f = family(&key, &model);
-            if LIMIT_SAID.lock().unwrap().get_or_insert_with(HashMap::new).remove(&f).is_some() {
-                EXHAUSTED_SEEN.lock().unwrap().get_or_insert_with(HashMap::new).remove(&f);
+            if LIMIT_SAID
+                .lock()
+                .unwrap()
+                .get_or_insert_with(HashMap::new)
+                .remove(&f)
+                .is_some()
+            {
+                EXHAUSTED_SEEN
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(HashMap::new)
+                    .remove(&f);
                 server.dirty = true;
             }
         }
         return;
     }
     let reset = reset.or_else(|| msg["result"].as_str().and_then(|r| said_reset(r, None)));
-    let (Some(reset), Some(key)) = (reset, crate::accounts::subscription(&s.meta)) else { return };
+    let (Some(reset), Some(key)) = (reset, crate::accounts::subscription(&s.meta)) else {
+        return;
+    };
     let f = family(&key, &model);
-    LIMIT_SAID.lock().unwrap().get_or_insert_with(HashMap::new).insert(f.clone(), (reset, now()));
-    EXHAUSTED_SEEN.lock().unwrap().get_or_insert_with(HashMap::new).remove(&f);
+    LIMIT_SAID
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(f.clone(), (reset, now()));
+    EXHAUSTED_SEEN
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .remove(&f);
     server.dirty = true;
     if auto_off(&key) == Some(None) {
         let _ = store::mark_auto_off(&key, Some(after(reset)));
@@ -176,14 +239,21 @@ fn spent(dir: &std::path::Path, key: &str, model: Option<&str>) -> Option<Vec<st
     let read = crate::accounts::last_usage().remove(key);
     let seen = crate::accounts::seen_limits(dir, key);
     let provider = store::key_provider(key);
-    [read.map(|r| r.1), seen.map(|s| s.0)].into_iter().flatten().find(|l| store::limits_exhausted(l, &provider, model))
+    [read.map(|r| r.1), seen.map(|s| s.0)]
+        .into_iter()
+        .flatten()
+        .find(|l| store::limits_exhausted(l, &provider, model))
 }
 
 /// Whether a subscription is exhausted for model, and till when: None where it isn't, else Some(resets).
 pub(crate) fn exhausted(dir: &std::path::Path, key: &str, model: &Value) -> Option<Option<f64>> {
     let t = now();
     let f = family(key, model);
-    if let Some((at, answer)) = EXHAUSTED_SEEN.lock().unwrap().get_or_insert_with(HashMap::new).get(&f)
+    if let Some((at, answer)) = EXHAUSTED_SEEN
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .get(&f)
         && t - at < EXHAUSTED_FOR
     {
         return *answer;
@@ -191,7 +261,12 @@ pub(crate) fn exhausted(dir: &std::path::Path, key: &str, model: &Value) -> Opti
     let provider = store::key_provider(key);
     let off = auto_off(key);
     let limits = spent(dir, key, model.as_str());
-    let mut said = LIMIT_SAID.lock().unwrap().get_or_insert_with(HashMap::new).get(&f).copied();
+    let mut said = LIMIT_SAID
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .get(&f)
+        .copied();
     let read = crate::accounts::last_usage().remove(key);
     if let (Some(s), Some(r)) = (said, &read)
         && r.0 > s.1
@@ -199,11 +274,17 @@ pub(crate) fn exhausted(dir: &std::path::Path, key: &str, model: &Value) -> Opti
     {
         said = None; // (read since, and not exhausted: it reset early)
     }
-    let times: Vec<f64> = [said.map(|s| s.0), off.flatten(), limits.as_ref().and_then(|l| store::limits_reset(l, &provider, model.as_str()))]
-        .into_iter()
-        .flatten()
-        .filter(|x| *x > t)
-        .collect();
+    let times: Vec<f64> = [
+        said.map(|s| s.0),
+        off.flatten(),
+        limits
+            .as_ref()
+            .and_then(|l| store::limits_reset(l, &provider, model.as_str())),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|x| *x > t)
+    .collect();
     let answer = if let Some(m) = times.into_iter().reduce(f64::max) {
         Some(Some(m))
     } else if off.is_some() {
@@ -211,7 +292,11 @@ pub(crate) fn exhausted(dir: &std::path::Path, key: &str, model: &Value) -> Opti
     } else {
         None
     };
-    EXHAUSTED_SEEN.lock().unwrap().get_or_insert_with(HashMap::new).insert(f, (t, answer));
+    EXHAUSTED_SEEN
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(f, (t, answer));
     answer
 }
 
@@ -228,12 +313,20 @@ pub(crate) fn listed(dir: &std::path::Path, meta: &Value) -> (bool, Value) {
 
 /// The subscriptions' switches changed: exhaustion worked out again.
 pub(crate) fn forget() {
-    EXHAUSTED_SEEN.lock().unwrap().get_or_insert_with(HashMap::new).clear();
+    EXHAUSTED_SEEN
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .clear();
 }
 
 /// A chat's resume let go of.
 pub(crate) fn drop_resume(server: &mut Server, s: &mut Session) {
-    if s.meta.as_object_mut().and_then(|m| m.shift_remove("resume_at")).is_some() {
+    if s.meta
+        .as_object_mut()
+        .and_then(|m| m.shift_remove("resume_at"))
+        .is_some()
+    {
         let _ = s.save(&server.dir);
         server.dirty = true;
     }
@@ -242,9 +335,16 @@ pub(crate) fn drop_resume(server: &mut Server, s: &mut Session) {
 /// The subscriptions' switches changed: the resumes no longer wanted let go of.
 pub(crate) fn switched(server: &mut Server) {
     forget();
-    let ids: Vec<String> = server.sessions.iter().filter(|(_, s)| !s.meta["resume_at"].is_null() && !wanted(&s.meta)).map(|(k, _)| k.clone()).collect();
+    let ids: Vec<String> = server
+        .sessions
+        .iter()
+        .filter(|(_, s)| !s.meta["resume_at"].is_null() && !wanted(&s.meta))
+        .map(|(k, _)| k.clone())
+        .collect();
     for id in ids {
-        let Some(mut s) = server.sessions.remove(&id) else { continue };
+        let Some(mut s) = server.sessions.remove(&id) else {
+            continue;
+        };
         drop_resume(server, &mut s);
         server.sessions.insert(id, s);
     }
@@ -287,7 +387,9 @@ fn due(server: &mut Server, enabled: bool) -> Option<f64> {
         .sessions
         .iter()
         .filter_map(|(id, s)| {
-            let at = s.meta["resume_at"].as_f64().filter(|_| !s.meta["resume_at"].is_boolean())?;
+            let at = s.meta["resume_at"]
+                .as_f64()
+                .filter(|_| !s.meta["resume_at"].is_boolean())?;
             if at > t {
                 waits.push(at - t);
                 None
@@ -305,11 +407,18 @@ fn due(server: &mut Server, enabled: bool) -> Option<f64> {
 /// A chat's resume due: MESSAGE sent it as its user's would be, unless something's going in it, it isn't wanted now,
 /// or it's archived or going.
 fn send(server: &mut Server, id: &str) {
-    let Some(mut s) = server.sessions.remove(id) else { return };
+    let Some(mut s) = server.sessions.remove(id) else {
+        return;
+    };
     drop_resume(server, &mut s);
-    let skip = s.busy || s.deleting.is_some() || crate::state::truthy(&s.meta["archived"]) || !wanted(&s.meta);
+    let skip = s.busy
+        || s.deleting.is_some()
+        || crate::state::truthy(&s.meta["archived"])
+        || !wanted(&s.meta);
     let busy = s.busy;
-    let queued = s.meta["queue"]["turns"].as_array().is_some_and(|t| !t.is_empty());
+    let queued = s.meta["queue"]["turns"]
+        .as_array()
+        .is_some_and(|t| !t.is_empty());
     if !skip && queued {
         // (what was queued while it was out carries it on: one turn, not two)
         s.meta.as_object_mut().unwrap().shift_remove("queue_paused");
@@ -317,7 +426,10 @@ fn send(server: &mut Server, id: &str) {
     }
     server.sessions.insert(id.to_owned(), s);
     if skip {
-        return log(&format!("{id}: its resume not sent: {}", if busy { "busy" } else { "not wanted now" }));
+        return log(&format!(
+            "{id}: its resume not sent: {}",
+            if busy { "busy" } else { "not wanted now" }
+        ));
     }
     if queued {
         return;
@@ -342,17 +454,25 @@ pub(crate) fn watch(host: &Host) {
     let weak = std::sync::Arc::downgrade(host);
     tokio::spawn(async move {
         loop {
-            if weak.upgrade().is_none_or(|host| host.lock().unwrap().stopped) {
+            if weak
+                .upgrade()
+                .is_none_or(|host| host.lock().unwrap().stopped)
+            {
                 return;
             }
-            let (store_wait, enabled) = tokio::task::spawn_blocking(reenable).await.unwrap_or((None, false));
+            let (store_wait, enabled) = tokio::task::spawn_blocking(reenable)
+                .await
+                .unwrap_or((None, false));
             let wait = {
                 let Some(host) = weak.upgrade() else { return };
                 let mut server = host.lock().unwrap();
                 if server.stopped {
                     return;
                 }
-                [due(&mut server, enabled), store_wait].into_iter().flatten().reduce(f64::min)
+                [due(&mut server, enabled), store_wait]
+                    .into_iter()
+                    .flatten()
+                    .reduce(f64::min)
             };
             let wait = wait.map_or(30.0, |w| w.clamp(1.0, 30.0));
             tokio::time::sleep(Duration::from_secs_f64(wait)).await;
@@ -368,11 +488,28 @@ mod tests {
     fn resets_said_as_python_reads_them() {
         // (values from baudelib/hostresume.py's said_reset with the same now)
         let now = 1_765_000_000.0; // 2025-12-06T05:46:40Z
-        assert_eq!(said_reset("You've hit your 5-hour limit · resets 3:20pm (Europe/Dublin)", Some(now)), Some(1765034400.0));
-        assert_eq!(said_reset("resets Dec 1, 9am (Europe/Dublin)", Some(now)), Some(1796115600.0));
-        assert_eq!(said_reset("resets 5am (UTC)", Some(now)), Some(1765083600.0));
+        assert_eq!(
+            said_reset(
+                "You've hit your 5-hour limit · resets 3:20pm (Europe/Dublin)",
+                Some(now)
+            ),
+            Some(1765034400.0)
+        );
+        assert_eq!(
+            said_reset("resets Dec 1, 9am (Europe/Dublin)", Some(now)),
+            Some(1796115600.0)
+        );
+        assert_eq!(
+            said_reset("resets 5am (UTC)", Some(now)),
+            Some(1765083600.0)
+        );
         assert_eq!(said_reset("resets 25 (UTC)", Some(now)), None);
         assert_eq!(said_reset("resets 3pm (Nowhere/Here)", Some(now)), None);
-        assert_eq!(codex_reset(&json!({"primary": {"usedPercent": 100, "resetsAt": 1765000500}, "secondary": {"usedPercent": 20, "resetsAt": 1765900000}})), Some(1765000500.0));
+        assert_eq!(
+            codex_reset(
+                &json!({"primary": {"usedPercent": 100, "resetsAt": 1765000500}, "secondary": {"usedPercent": 20, "resetsAt": 1765900000}})
+            ),
+            Some(1765000500.0)
+        );
     }
 }

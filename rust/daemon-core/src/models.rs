@@ -51,7 +51,10 @@ fn executable(path: &Path) -> bool {
 pub(crate) fn apple_exe() -> Option<PathBuf> {
     let exe = env::var_os("BAUDE_APPLE_CLAUDE")
         .filter(|s| !s.is_empty())
-        .map_or_else(|| repo().join("apple-claude/.build/release/apple-claude"), PathBuf::from);
+        .map_or_else(
+            || repo().join("apple-claude/.build/release/apple-claude"),
+            PathBuf::from,
+        );
     executable(&exe).then_some(exe)
 }
 
@@ -61,7 +64,8 @@ pub(crate) fn settings_path() -> PathBuf {
 }
 
 fn entry(m: &Value) -> Value {
-    let mut out = json!({"value": m["value"], "resolvedModel": m["repo"], "displayName": m["displayName"]});
+    let mut out =
+        json!({"value": m["value"], "resolvedModel": m["repo"], "displayName": m["displayName"]});
     if truthy(&m["thinking"]) {
         out.as_object_mut().unwrap().extend(effort());
     }
@@ -90,12 +94,17 @@ fn mlx_own() -> Vec<Value> {
 }
 
 fn settings() -> Value {
-    read_json(&settings_path()).filter(Value::is_object).unwrap_or_else(|| json!({}))
+    read_json(&settings_path())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
 }
 
 /// The MLX models settings.json adds (mlx_models), named as models.json's are.
 pub(crate) fn mlx_added() -> Vec<Value> {
-    let own: BTreeSet<String> = mlx_own().iter().filter_map(|m| m["value"].as_str().map(str::to_owned)).collect();
+    let own: BTreeSet<String> = mlx_own()
+        .iter()
+        .filter_map(|m| m["value"].as_str().map(str::to_owned))
+        .collect();
     let st = settings();
     st["mlx_models"]
         .as_array()
@@ -121,11 +130,19 @@ pub(crate) fn mlx_list() -> Vec<Value> {
     let mut named = mlx_own();
     for m in mlx_added() {
         let mut with = json!({"input": ["text"]});
-        with.as_object_mut().unwrap().extend(m.as_object().unwrap().clone());
+        with.as_object_mut()
+            .unwrap()
+            .extend(m.as_object().unwrap().clone());
         named.push(with);
     }
-    let repos: BTreeSet<String> = named.iter().filter_map(|m| m["repo"].as_str().map(str::to_owned)).collect();
-    let values: BTreeSet<String> = named.iter().filter_map(|m| m["value"].as_str().map(str::to_owned)).collect();
+    let repos: BTreeSet<String> = named
+        .iter()
+        .filter_map(|m| m["repo"].as_str().map(str::to_owned))
+        .collect();
+    let values: BTreeSet<String> = named
+        .iter()
+        .filter_map(|m| m["value"].as_str().map(str::to_owned))
+        .collect();
     named.extend(mlx_found(&repos, values));
     named
 }
@@ -141,7 +158,10 @@ pub(crate) fn hf_hub() -> PathBuf {
     }
     env::var_os("HF_HOME")
         .filter(|s| !s.is_empty())
-        .map_or_else(|| xdg("XDG_CACHE_HOME", ".cache").join("huggingface"), PathBuf::from)
+        .map_or_else(
+            || xdg("XDG_CACHE_HOME", ".cache").join("huggingface"),
+            PathBuf::from,
+        )
         .join("hub")
 }
 
@@ -153,7 +173,9 @@ fn expanduser(p: &str) -> PathBuf {
 pub(crate) fn mlx_dirs() -> Vec<PathBuf> {
     let st = settings();
     let mut out = vec![
-        env::var("LMSTUDIO_MODELS_DIR").map(PathBuf::from).unwrap_or_default(),
+        env::var("LMSTUDIO_MODELS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_default(),
         home().join(".lmstudio/models"),
         home().join(".cache/lm-studio/models"),
     ];
@@ -174,14 +196,20 @@ pub(crate) fn mlx_dirs() -> Vec<PathBuf> {
 }
 
 fn names(dir: &Path) -> std::io::Result<Vec<String>> {
-    let mut out: Vec<String> =
-        fs::read_dir(dir)?.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let mut out: Vec<String> = fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
     out.sort();
     Ok(out)
 }
 
 fn talks(snap: &Path) -> bool {
-    if names(snap).unwrap_or_default().iter().any(|n| n.starts_with("chat_template.")) {
+    if names(snap)
+        .unwrap_or_default()
+        .iter()
+        .any(|n| n.starts_with("chat_template."))
+    {
         return true;
     }
     read_json(&snap.join("tokenizer_config.json")).is_some_and(|k| truthy(&k["chat_template"]))
@@ -199,13 +227,22 @@ fn mlx_folder(snap: &Path) -> Option<(u64, bool)> {
         .filter(|n| n.ends_with(".safetensors") && snap.join(n).exists())
         .collect();
     let shards: BTreeSet<String> = read_json(&snap.join("model.safetensors.index.json"))
-        .and_then(|i| i["weight_map"].as_object().map(|w| w.values().filter_map(|v| v.as_str().map(str::to_owned)).collect()))
+        .and_then(|i| {
+            i["weight_map"].as_object().map(|w| {
+                w.values()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+        })
         .unwrap_or_default();
     let have: BTreeSet<String> = weights.iter().cloned().collect();
     if have.is_empty() || !shards.is_subset(&have) {
         return None;
     }
-    let size = weights.iter().map(|w| fs::metadata(snap.join(w)).map_or(0, |m| m.len())).sum();
+    let size = weights
+        .iter()
+        .map(|w| fs::metadata(snap.join(w)).map_or(0, |m| m.len()))
+        .sum();
     Some((size, config.get("vision_config").is_some()))
 }
 
@@ -219,7 +256,11 @@ pub(crate) fn hub_snapshot(path: &Path) -> Option<PathBuf> {
             .filter_map(Result::ok)
             .map(|e| e.path())
             .filter(|p| p.is_dir())
-            .max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH)),
+            .max_by_key(|p| {
+                fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(SystemTime::UNIX_EPOCH)
+            }),
     };
     snap.filter(|s| s.is_dir())
 }
@@ -237,22 +278,38 @@ fn scan_downloaded() -> Vec<Downloaded> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     let mut one = |repo: String, snap: &Path, place: &'static str, out: &mut Vec<Downloaded>| {
-        let Some((size, vision)) = mlx_folder(snap) else { return };
+        let Some((size, vision)) = mlx_folder(snap) else {
+            return;
+        };
         let real = fs::canonicalize(snap).unwrap_or_else(|_| snap.to_owned());
         if seen.insert(real) {
-            let name = repo.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_owned();
-            out.push(Downloaded { repo, name, size, vision, place });
+            let name = repo
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            out.push(Downloaded {
+                repo,
+                name,
+                size,
+                vision,
+                place,
+            });
         }
     };
-    let hub = |root: &Path, out: &mut Vec<Downloaded>, one: &mut dyn FnMut(String, &Path, &'static str, &mut Vec<Downloaded>)| {
-        for d in names(root).unwrap_or_default() {
-            if let Some(rest) = d.strip_prefix("models--").filter(|r| r.contains("--"))
-                && let Some(snap) = hub_snapshot(&root.join(&d))
-            {
-                one(rest.replacen("--", "/", 1), &snap, "Hugging Face", out);
+    let hub =
+        |root: &Path,
+         out: &mut Vec<Downloaded>,
+         one: &mut dyn FnMut(String, &Path, &'static str, &mut Vec<Downloaded>)| {
+            for d in names(root).unwrap_or_default() {
+                if let Some(rest) = d.strip_prefix("models--").filter(|r| r.contains("--"))
+                    && let Some(snap) = hub_snapshot(&root.join(&d))
+                {
+                    one(rest.replacen("--", "/", 1), &snap, "Hugging Face", out);
+                }
             }
-        }
-    };
+        };
     hub(&hf_hub(), &mut out, &mut one);
     let lm: BTreeSet<PathBuf> = [".lmstudio/models", ".cache/lm-studio/models"]
         .iter()
@@ -263,7 +320,13 @@ fn scan_downloaded() -> Vec<Downloaded> {
         .collect();
     for root in mlx_dirs() {
         let real = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
-        let place = if lm.contains(&real) || root.to_string_lossy().to_lowercase().replace('-', "").contains("lmstudio") {
+        let place = if lm.contains(&real)
+            || root
+                .to_string_lossy()
+                .to_lowercase()
+                .replace('-', "")
+                .contains("lmstudio")
+        {
             "LM Studio"
         } else {
             "folder"
@@ -271,7 +334,9 @@ fn scan_downloaded() -> Vec<Downloaded> {
         let mut todo = std::collections::VecDeque::from([(root, 0)]);
         while let Some((d, depth)) = todo.pop_front() {
             let Ok(ns) = names(&d) else { continue };
-            if d.file_name().is_some_and(|n| n == "hub") || ns.iter().any(|n| n.starts_with("models--")) {
+            if d.file_name().is_some_and(|n| n == "hub")
+                || ns.iter().any(|n| n.starts_with("models--"))
+            {
                 hub(&d, &mut out, &mut one);
                 continue;
             }
@@ -304,7 +369,9 @@ pub(crate) fn downloaded() -> Vec<Downloaded> {
         })
         .collect();
     let mut found = FOUND.lock().unwrap();
-    let stale = found.as_ref().is_none_or(|(k, at, _)| *k != key || at.elapsed().as_secs() > FOUND_AGE_S);
+    let stale = found
+        .as_ref()
+        .is_none_or(|(k, at, _)| *k != key || at.elapsed().as_secs() > FOUND_AGE_S);
     if stale {
         *found = Some((key, Instant::now(), scan_downloaded()));
     }
@@ -313,7 +380,10 @@ pub(crate) fn downloaded() -> Vec<Downloaded> {
 
 fn slug(s: &str) -> String {
     let re = regex::Regex::new(r"[^a-z0-9.]+").unwrap();
-    format!("mlx-{}", re.replace_all(&s.to_lowercase(), "-").trim_matches('-'))
+    format!(
+        "mlx-{}",
+        re.replace_all(&s.to_lowercase(), "-").trim_matches('-')
+    )
 }
 
 /// The MLX models downloaded here that models.json and settings.json don't name, as models.json would have them.
@@ -345,7 +415,9 @@ pub(crate) fn is_downloaded(repo: &str) -> bool {
     if path.is_absolute() {
         return path.is_dir();
     }
-    hf_hub().join(format!("models--{}", repo.replace('/', "--"))).is_dir()
+    hf_hub()
+        .join(format!("models--{}", repo.replace('/', "--")))
+        .is_dir()
 }
 
 /// Where pi is installed and pi-claude keeps its logs, MLX server's keeper and sessions.
@@ -370,7 +442,11 @@ pub(crate) fn pi_installed() -> bool {
 
 /// Where pi-claude keeps MLX's server, behind its gate.
 pub(crate) fn mlx_port() -> u16 {
-    env::var("BAUDE_MLX_PORT").ok().and_then(|p| p.parse().ok()).filter(|p| *p != 0).unwrap_or(48151)
+    env::var("BAUDE_MLX_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .filter(|p| *p != 0)
+        .unwrap_or(48151)
 }
 
 fn which(name: &str) -> Option<PathBuf> {
@@ -389,19 +465,37 @@ pub(crate) fn mlx_missing() -> Vec<String> {
     let mut out = Vec::new();
     if !pi_installed() {
         let pi = pi_path();
-        let folder = pi.parent().and_then(Path::parent).and_then(Path::parent).unwrap_or(Path::new(""));
-        out.push(say("model_providers.pi_missing", &[("folder", json!(folder.to_string_lossy()))]));
+        let folder = pi
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .unwrap_or(Path::new(""));
+        out.push(say(
+            "model_providers.pi_missing",
+            &[("folder", json!(folder.to_string_lossy()))],
+        ));
     }
     if mlx_server().is_none() {
-        let lm = which("mlx_lm.server").is_some() || executable(&home().join(".local/bin/mlx_lm.server"));
-        out.push(say(if lm { "model_providers.mlx_vlm_missing_lm" } else { "model_providers.mlx_vlm_missing" }, &[]));
+        let lm = which("mlx_lm.server").is_some()
+            || executable(&home().join(".local/bin/mlx_lm.server"));
+        out.push(say(
+            if lm {
+                "model_providers.mlx_vlm_missing_lm"
+            } else {
+                "model_providers.mlx_vlm_missing"
+            },
+            &[],
+        ));
     }
     out
 }
 
 /// mlx_models whose weights are here.
 pub(crate) fn downloaded_models() -> Vec<Value> {
-    mlx_models().into_iter().filter(|m| m["resolvedModel"].as_str().is_some_and(is_downloaded)).collect()
+    mlx_models()
+        .into_iter()
+        .filter(|m| m["resolvedModel"].as_str().is_some_and(is_downloaded))
+        .collect()
 }
 
 /// (the member of the mesh, its value there) of a model run on another host as an agent.
@@ -413,7 +507,9 @@ pub(crate) fn proxied(value: &Value) -> Option<(String, String)> {
 
 /// The program a model runs on: claude, codex, antigravity, apple, or pi.
 pub(crate) fn model_program(value: &Value) -> &'static str {
-    let Some(v) = value.as_str() else { return "claude" };
+    let Some(v) = value.as_str() else {
+        return "claude";
+    };
     if matches!(v, "opus" | "sonnet" | "haiku" | "fable") || v.starts_with("claude-") {
         return "claude";
     }
@@ -452,7 +548,10 @@ mod tests {
         assert_eq!(model_program(&json!("agent/abc/apple")), "apple");
         assert_eq!(model_program(&json!("codex/default")), "codex");
         assert_eq!(slug("Qwen3 4B_MLX"), "mlx-qwen3-4b-mlx");
-        assert_eq!(proxied(&json!("agent/m/x/y")), Some(("m".into(), "x/y".into())));
+        assert_eq!(
+            proxied(&json!("agent/m/x/y")),
+            Some(("m".into(), "x/y".into()))
+        );
     }
 }
 

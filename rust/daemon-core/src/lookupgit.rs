@@ -32,7 +32,8 @@ const GITHUB_SCAN_S: f64 = 300.0;
 pub(crate) fn git_exe() -> &'static str {
     static GIT: OnceLock<String> = OnceLock::new();
     GIT.get_or_init(|| {
-        let mut path = crate::deps::which("git").map_or_else(|| "git".to_owned(), |p| p.display().to_string());
+        let mut path =
+            crate::deps::which("git").map_or_else(|| "git".to_owned(), |p| p.display().to_string());
         if cfg!(target_os = "macos") && path == "/usr/bin/git" {
             let found = output(Command::new("xcrun").args(["--find", "git"]), 10)
                 .map(|(_, out, _)| String::from_utf8_lossy(&out).trim().to_owned())
@@ -52,7 +53,12 @@ fn is_executable(path: &Path) -> bool {
 
 /// A program's (exit code, stdout, stderr), killed after timeout seconds (None then, or if it couldn't start).
 pub(crate) fn output(cmd: &mut Command, timeout: u64) -> Option<(i32, Vec<u8>, Vec<u8>)> {
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
     let mut out = child.stdout.take()?;
     let mut err = child.stderr.take()?;
     let reader = std::thread::spawn(move || {
@@ -69,7 +75,9 @@ pub(crate) fn output(cmd: &mut Command, timeout: u64) -> Option<(i32, Vec<u8>, V
     let code = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.code().unwrap_or(-1),
-            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -77,7 +85,11 @@ pub(crate) fn output(cmd: &mut Command, timeout: u64) -> Option<(i32, Vec<u8>, V
             }
         }
     };
-    Some((code, reader.join().unwrap_or_default(), err_reader.join().unwrap_or_default()))
+    Some((
+        code,
+        reader.join().unwrap_or_default(),
+        err_reader.join().unwrap_or_default(),
+    ))
 }
 
 /// git's output in cwd (by -C), or None if it failed or git isn't there.
@@ -103,7 +115,11 @@ pub(crate) fn git_raw(cwd: Option<&Path>, args: &[&str], timeout: u64) -> Option
 /// A pull request's logo, or an issue's.
 pub(crate) fn github_icon(issue: bool, state: &str) -> &'static str {
     if issue {
-        return if state == "closed" { "issue_closed" } else { "issue" };
+        return if state == "closed" {
+            "issue_closed"
+        } else {
+            "issue"
+        };
     }
     match state {
         "merged" => "pr_merged",
@@ -118,21 +134,32 @@ pub(crate) fn gh_path() -> Option<PathBuf> {
         return (!gh.is_empty()).then(|| PathBuf::from(gh));
     }
     crate::deps::which("gh").or_else(|| {
-        ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].iter().map(PathBuf::from).find(|p| is_executable(p))
+        ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| is_executable(p))
     })
 }
 
 fn github_remote() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?:^|[/@])(?:www\.)?github\.com[:/]([\w-][\w.-]*/[\w-][\w.-]*?)(?:\.git)?/?$").unwrap()
+        Regex::new(r"(?:^|[/@])(?:www\.)?github\.com[:/]([\w-][\w.-]*/[\w-][\w.-]*?)(?:\.git)?/?$")
+            .unwrap()
     })
 }
 
 /// The GitHub repositories a checkout came from: its origin's and its upstream's, else the first it has.
 fn github_remotes(checkout: &Path) -> Vec<String> {
     let mut named: Vec<(String, String)> = Vec::new();
-    for line in git(Some(checkout), &["config", "--get-regexp", r"^remote\..*\.url$"], 5).unwrap_or_default().lines() {
+    for line in git(
+        Some(checkout),
+        &["config", "--get-regexp", r"^remote\..*\.url$"],
+        5,
+    )
+    .unwrap_or_default()
+    .lines()
+    {
         let (key, url) = line.split_once(' ').unwrap_or((line, ""));
         if let Some(m) = github_remote().captures(url.trim())
             && !m[1].contains("..")
@@ -144,8 +171,10 @@ fn github_remotes(checkout: &Path) -> Vec<String> {
             }
         }
     }
-    let mut wanted: Vec<String> =
-        ["origin", "upstream"].iter().filter_map(|n| named.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone())).collect();
+    let mut wanted: Vec<String> = ["origin", "upstream"]
+        .iter()
+        .filter_map(|n| named.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()))
+        .collect();
     if wanted.is_empty() {
         wanted = named.into_iter().take(1).map(|(_, v)| v).collect();
     }
@@ -166,21 +195,39 @@ fn github_checkout(folder: &Path) -> Option<String> {
 }
 
 /// GitHub's answer to a GET of path: (status, headers lower case, body, gh's exit code).
-fn gh_get(path: &str, etag: Option<&str>) -> (Option<u16>, HashMap<String, String>, Vec<u8>, Option<i32>) {
-    let Some(exe) = gh_path() else { return (None, HashMap::new(), Vec::new(), None) };
+fn gh_get(
+    path: &str,
+    etag: Option<&str>,
+) -> (Option<u16>, HashMap<String, String>, Vec<u8>, Option<i32>) {
+    let Some(exe) = gh_path() else {
+        return (None, HashMap::new(), Vec::new(), None);
+    };
     let mut cmd = Command::new(exe);
-    cmd.args(["api", "--hostname", "github.com", "--method", "GET", "-i", "-H", "Accept: application/vnd.github+json"]);
+    cmd.args([
+        "api",
+        "--hostname",
+        "github.com",
+        "--method",
+        "GET",
+        "-i",
+        "-H",
+        "Accept: application/vnd.github+json",
+    ]);
     if let Some(etag) = etag.filter(|e| !e.is_empty()) {
         cmd.args(["-H", &format!("If-None-Match: {etag}")]);
     }
-    cmd.arg(path).env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1");
+    cmd.arg(path)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1");
     let Some((code, out, _)) = output(&mut cmd, GITHUB_TIMEOUT_S) else {
         return (None, HashMap::new(), Vec::new(), None);
     };
     static STATUS: OnceLock<regex::bytes::Regex> = OnceLock::new();
     static SPLIT: OnceLock<regex::bytes::Regex> = OnceLock::new();
     let status = STATUS.get_or_init(|| regex::bytes::Regex::new(r"^HTTP/[\d.]+ (\d+)").unwrap());
-    let Some(m) = status.captures(&out) else { return (None, HashMap::new(), Vec::new(), Some(code)) };
+    let Some(m) = status.captures(&out) else {
+        return (None, HashMap::new(), Vec::new(), Some(code));
+    };
     let status: u16 = String::from_utf8_lossy(&m[1]).parse().unwrap_or(0);
     let split = SPLIT.get_or_init(|| regex::bytes::Regex::new(r"\r?\n\r?\n").unwrap());
     let (head, body) = match split.find(&out) {
@@ -201,8 +248,17 @@ fn github_kept(p: &Value) -> Option<Value> {
     let pr = p.get("pull_request").is_some() || p.get("merged_at").is_some();
     static SPACE: OnceLock<Regex> = OnceLock::new();
     let space = SPACE.get_or_init(|| Regex::new(r"\s+").unwrap());
-    let title: String = space.replace_all(p["title"].as_str().unwrap_or(""), " ").trim().chars().take(300).collect();
-    let pull = if p.get("pull_request").is_some_and(crate::state::truthy) { &p["pull_request"] } else { p };
+    let title: String = space
+        .replace_all(p["title"].as_str().unwrap_or(""), " ")
+        .trim()
+        .chars()
+        .take(300)
+        .collect();
+    let pull = if p.get("pull_request").is_some_and(crate::state::truthy) {
+        &p["pull_request"]
+    } else {
+        p
+    };
     let state = if crate::state::truthy(&pull["merged_at"]) {
         "merged"
     } else if p["state"] == "closed" {
@@ -210,13 +266,19 @@ fn github_kept(p: &Value) -> Option<Value> {
     } else {
         "open"
     };
-    Some(json!({"number": number, "title": title, "pr": pr, "state": state, "draft": crate::state::truthy(&p["draft"]),
-                "updated": p["updated_at"].as_str().filter(|u| !u.is_empty()).unwrap_or("")}))
+    Some(
+        json!({"number": number, "title": title, "pr": pr, "state": state, "draft": crate::state::truthy(&p["draft"]),
+                "updated": p["updated_at"].as_str().filter(|u| !u.is_empty()).unwrap_or("")}),
+    )
 }
 
 /// An item of the catalogue's for a pull request or an issue kept.
 fn github_listing(repo: &str, kept: &Value) -> Value {
-    let (number, pr, state) = (&kept["number"], kept["pr"] == true, kept["state"].as_str().unwrap_or("open"));
+    let (number, pr, state) = (
+        &kept["number"],
+        kept["pr"] == true,
+        kept["state"].as_str().unwrap_or("open"),
+    );
     let what = if pr {
         match state {
             "merged" => say("lookup.merged_pull_request", &[]),
@@ -229,7 +291,10 @@ fn github_listing(repo: &str, kept: &Value) -> Value {
     } else {
         say("lookup.issue", &[])
     };
-    let url = format!("https://github.com/{repo}/{}/{number}", if pr { "pull" } else { "issues" });
+    let url = format!(
+        "https://github.com/{repo}/{}/{number}",
+        if pr { "pull" } else { "issues" }
+    );
     let surface = format!("{repo}#{number}");
     let mut github = kept.clone();
     github["repo"] = json!(repo);
@@ -309,20 +374,22 @@ impl GitHub {
         let mut running = self.running.lock().unwrap();
         if !*running {
             *running = true;
-            let _ = std::thread::Builder::new().name("lookup-github".into()).spawn(move || {
-                loop {
-                    let folders = std::mem::take(&mut *self.todo.lock().unwrap());
-                    if folders.is_empty() {
-                        let mut running = self.running.lock().unwrap();
-                        if self.todo.lock().unwrap().is_empty() {
-                            *running = false;
-                            return;
+            let _ = std::thread::Builder::new()
+                .name("lookup-github".into())
+                .spawn(move || {
+                    loop {
+                        let folders = std::mem::take(&mut *self.todo.lock().unwrap());
+                        if folders.is_empty() {
+                            let mut running = self.running.lock().unwrap();
+                            if self.todo.lock().unwrap().is_empty() {
+                                *running = false;
+                                return;
+                            }
+                            continue;
                         }
-                        continue;
+                        self.round(&folders);
                     }
-                    self.round(&folders);
-                }
-            });
+                });
         }
     }
 
@@ -351,7 +418,11 @@ impl GitHub {
                     break;
                 }
                 let r = &st.repos[repo];
-                let wait = if r.etags.get("recent").is_some_and(crate::state::truthy) { every } else { GITHUB_PLAIN_S };
+                let wait = if r.etags.get("recent").is_some_and(crate::state::truthy) {
+                    every
+                } else {
+                    GITHUB_PLAIN_S
+                };
                 now >= r.paused && now - r.looked >= wait
             };
             if due {
@@ -394,7 +465,10 @@ impl GitHub {
             }
         }
         let top = github_checkout(Path::new(folder));
-        let mut repos = top.as_deref().map(|t| github_remotes(Path::new(t))).unwrap_or_default();
+        let mut repos = top
+            .as_deref()
+            .map(|t| github_remotes(Path::new(t)))
+            .unwrap_or_default();
         repos.truncate(GITHUB_REPOS);
         let mut keys = vec![folder.to_owned()];
         if let Some(t) = top
@@ -403,7 +477,12 @@ impl GitHub {
             keys.push(t);
         }
         let mut st = self.state.lock().unwrap();
-        let known = InFolder { repos: repos.clone(), at: crate::state::now(), keys, parts: None };
+        let known = InFolder {
+            repos: repos.clone(),
+            at: crate::state::now(),
+            keys,
+            parts: None,
+        };
         match st.folders.iter_mut().find(|(f, _)| f == folder) {
             Some((_, k)) => {
                 let parts = k.parts.take();
@@ -416,8 +495,15 @@ impl GitHub {
     }
 
     fn read(&self, repo: &str) {
-        self.state.lock().unwrap().repos.get_mut(repo).unwrap().looked = crate::state::now();
-        let query_recent = format!("state=all&sort=updated&direction=desc&per_page={GITHUB_RECENT}");
+        self.state
+            .lock()
+            .unwrap()
+            .repos
+            .get_mut(repo)
+            .unwrap()
+            .looked = crate::state::now();
+        let query_recent =
+            format!("state=all&sort=updated&direction=desc&per_page={GITHUB_RECENT}");
         let mut recent = self.get(repo, "recent", &query_recent);
         if recent == "no issues" {
             {
@@ -429,17 +515,33 @@ impl GitHub {
             recent = self.get(repo, "recent", &query_recent);
         }
         if recent == "changed" {
-            self.state.lock().unwrap().repos.get_mut(repo).unwrap().open_due = true;
+            self.state
+                .lock()
+                .unwrap()
+                .repos
+                .get_mut(repo)
+                .unwrap()
+                .open_due = true;
         }
         let open_due = self.state.lock().unwrap().repos[repo].open_due;
         if matches!(recent, "changed" | "same")
             && open_due
             && matches!(
-                self.get(repo, "open", &format!("state=open&sort=updated&direction=desc&per_page={GITHUB_OPEN}")),
+                self.get(
+                    repo,
+                    "open",
+                    &format!("state=open&sort=updated&direction=desc&per_page={GITHUB_OPEN}")
+                ),
                 "changed" | "same"
             )
         {
-            self.state.lock().unwrap().repos.get_mut(repo).unwrap().open_due = false;
+            self.state
+                .lock()
+                .unwrap()
+                .repos
+                .get_mut(repo)
+                .unwrap()
+                .open_due = false;
         }
     }
 
@@ -447,9 +549,18 @@ impl GitHub {
         let (pulls, etag) = {
             let st = self.state.lock().unwrap();
             let r = &st.repos[repo];
-            (r.pulls, r.etags.get(which).and_then(Value::as_str).map(str::to_owned))
+            (
+                r.pulls,
+                r.etags
+                    .get(which)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            )
         };
-        let path = format!("repos/{repo}/{}?{query}", if pulls { "pulls" } else { "issues" });
+        let path = format!(
+            "repos/{repo}/{}?{query}",
+            if pulls { "pulls" } else { "issues" }
+        );
         let (status, head, body, code) = gh_get(&path, etag.as_deref());
         let now = crate::state::now();
         let mut st = self.state.lock().unwrap();
@@ -465,14 +576,26 @@ impl GitHub {
         };
         st.fails = 0;
         st.out = false;
-        let left = head.get("x-ratelimit-remaining").cloned().unwrap_or_default();
-        let reset: f64 = head.get("x-ratelimit-reset").and_then(|v| v.parse().ok()).unwrap_or(0.0);
-        let wait: f64 = head.get("retry-after").and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        let left = head
+            .get("x-ratelimit-remaining")
+            .cloned()
+            .unwrap_or_default();
+        let reset: f64 = head
+            .get("x-ratelimit-reset")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0);
+        let wait: f64 = head
+            .get("retry-after")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0);
         if (status == 403 || status == 429) && (wait != 0.0 || left == "0") {
             st.paused = (now + wait).max(reset).max(now + GITHUB_LOOK_S);
             return "failed";
         }
-        if !left.is_empty() && left.bytes().all(|b| b.is_ascii_digit()) && left.parse::<i64>().unwrap_or(0) < GITHUB_KEEP {
+        if !left.is_empty()
+            && left.bytes().all(|b| b.is_ascii_digit())
+            && left.parse::<i64>().unwrap_or(0) < GITHUB_KEEP
+        {
             st.paused = st.paused.max(reset);
         }
         if status == 304 {
@@ -493,15 +616,30 @@ impl GitHub {
             }
             return "gone";
         }
-        let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&body) else { return "failed" };
-        let Some(kept) = items.iter().map(github_kept).collect::<Option<Vec<Value>>>() else { return "failed" };
-        let same = if which == "recent" { kept == r.recent } else { kept == r.open };
+        let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&body) else {
+            return "failed";
+        };
+        let Some(kept) = items
+            .iter()
+            .map(github_kept)
+            .collect::<Option<Vec<Value>>>()
+        else {
+            return "failed";
+        };
+        let same = if which == "recent" {
+            kept == r.recent
+        } else {
+            kept == r.open
+        };
         if which == "recent" {
             r.recent = kept;
         } else {
             r.open = kept;
         }
-        r.etags.insert(which.into(), json!(head.get("etag").cloned().unwrap_or_default()));
+        r.etags.insert(
+            which.into(),
+            json!(head.get("etag").cloned().unwrap_or_default()),
+        );
         if !same {
             r.listing = listing(repo, &r.recent, &r.open);
         }
@@ -524,7 +662,10 @@ fn listing(repo: &str, recent: &[Value], open: &[Value]) -> Vec<Value> {
     }
     let mut items: Vec<&Value> = latest.into_iter().map(|(_, v)| v).collect();
     items.sort_by(|a, b| b["updated"].as_str().cmp(&a["updated"].as_str()));
-    items.into_iter().map(|it| github_listing(repo, it)).collect()
+    items
+        .into_iter()
+        .map(|it| github_listing(repo, it))
+        .collect()
 }
 
 /// What's listed for each folder as things are: nothing while signed out.
@@ -533,12 +674,22 @@ fn publish(st: &mut State) {
     let mut updates: Vec<(Vec<String>, Vec<Value>)> = Vec::new();
     let State { folders, repos, .. } = st;
     for (_, folder) in folders.iter_mut() {
-        let parts: Vec<&Repo> = if out { vec![] } else { folder.repos.iter().filter_map(|r| repos.get(r)).collect() };
+        let parts: Vec<&Repo> = if out {
+            vec![]
+        } else {
+            folder.repos.iter().filter_map(|r| repos.get(r)).collect()
+        };
         // (a list is a new one only if one of its parts changed: their ids are their listings' addresses)
-        let ids: Vec<usize> = parts.iter().map(|r| r.listing.as_ptr() as usize ^ r.listing.len()).collect();
+        let ids: Vec<usize> = parts
+            .iter()
+            .map(|r| r.listing.as_ptr() as usize ^ r.listing.len())
+            .collect();
         if folder.parts.as_ref() != Some(&ids) {
             folder.parts = Some(ids);
-            let made: Vec<Value> = parts.iter().flat_map(|r| r.listing.iter().cloned()).collect();
+            let made: Vec<Value> = parts
+                .iter()
+                .flat_map(|r| r.listing.iter().cloned())
+                .collect();
             updates.push((folder.keys.clone(), made));
         }
     }
@@ -554,8 +705,13 @@ fn publish(st: &mut State) {
 
 fn path_of(repo: &str) -> PathBuf {
     let cache = crate::state::xdg("XDG_CACHE_HOME", ".cache");
-    let quoted: String = url::form_urlencoded::byte_serialize(repo.as_bytes()).collect::<String>().replace('+', "%20");
-    cache.join("baude").join("github").join(format!("{quoted}.json"))
+    let quoted: String = url::form_urlencoded::byte_serialize(repo.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    cache
+        .join("baude")
+        .join("github")
+        .join(format!("{quoted}.json"))
 }
 
 fn load(repo: &str) -> Repo {
@@ -570,7 +726,11 @@ fn load(repo: &str) -> Repo {
         pulls: false,
     };
     if let Some(kept) = crate::state::read_json(&path_of(repo))
-        && let (Some(recent), Some(open), Some(etags)) = (kept["recent"].as_array(), kept["open"].as_array(), kept["etags"].as_object())
+        && let (Some(recent), Some(open), Some(etags)) = (
+            kept["recent"].as_array(),
+            kept["open"].as_array(),
+            kept["etags"].as_object(),
+        )
     {
         r.listing = listing(repo, recent, open);
         r.recent = recent.clone();

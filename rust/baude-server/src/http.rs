@@ -200,20 +200,23 @@ async fn hosts(State(app): State<App>, headers: HeaderMap, upgrade: WebSocketUpg
     upgrade.on_upgrade(move |socket| async move {
         let (mut tx, mut rx) = socket.split();
         let mut changes = app.relay.changes();
+        let mut send = true;
         loop {
             if app.relay.store.signed_in(&token).is_none() {
-                let _ = tx
-                    .send(crate::relay::close(&copy::say("server.signed_out")))
-                    .await;
+                let _ = tx.send(crate::relay::close(&copy::say("server.signed_out"))).await;
                 return;
             }
-            let listing = serde_json::to_string(&app.relay.listing(&account)).unwrap_or_default();
-            if tx.send(Message::Text(listing.into())).await.is_err() {
-                return;
+            if send {
+                let listing = serde_json::to_string(&app.relay.listing(&account)).unwrap_or_default();
+                if tx.send(Message::Text(listing.into())).await.is_err() {
+                    return;
+                }
             }
+            // (sent again on a change; the sign-in looked at again every PING_S too, so one that's ended closes it)
             tokio::select! {
-                changed = changes.changed() => if changed.is_err() { return },
-                message = rx.next() => if !matches!(message, Some(Ok(_))) { return },
+                changed = changes.changed() => { if changed.is_err() { return } send = true; }
+                message = rx.next() => { if !matches!(message, Some(Ok(_))) { return } send = false; }
+                _ = tokio::time::sleep(std::time::Duration::from_secs(baude_wire::constants::PING_S as u64)) => send = false,
             }
         }
     })
@@ -226,7 +229,10 @@ async fn connect(
     upgrade: WebSocketUpgrade,
 ) -> Response {
     match account(&app, &headers) {
-        Ok(account) => upgrade.on_upgrade(move |socket| app.relay.connect(account, id, socket)),
+        Ok(account) => {
+            let token = cookie_token(&headers).unwrap_or_default();
+            upgrade.on_upgrade(move |socket| app.relay.connect(account, token, id, socket))
+        }
         Err(refused) => refused,
     }
 }

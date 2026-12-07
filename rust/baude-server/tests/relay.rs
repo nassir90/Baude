@@ -251,12 +251,29 @@ async fn a_host_dialled_in_is_reached_through_the_server() {
         assert_eq!(next(&mut b).await.unwrap(), format!("{{\"b\":{n}}}"));
     }
 
+    // The host dials in again (its control socket replaced): connections it carried before still work, and
+    // unpairing still ends them.
+    dialling.abort();
+    let dialling = tokio::spawn(dial::run(paired.clone(), command.clone()));
+    loop {
+        let listing: Value = serde_json::from_str(&next(&mut hosts).await.unwrap()).unwrap();
+        if listing["hosts"][0]["online"] == true {
+            break;
+        }
+    }
+    a.send(Message::Text("{\"again\":1}".into())).await.unwrap();
+    assert_eq!(next(&mut a).await.unwrap(), "{\"again\":1}");
+
     // Unpaired: the connection ends and the host's token stops working.
     let gone = delete(&url, &format!("/api/hosts/{}", paired.id), &cookie, &origin).await;
     assert_eq!(gone, 204);
     assert!(next(&mut a).await.is_err());
-    let listing: Value = serde_json::from_str(&next(&mut hosts).await.unwrap()).unwrap();
-    assert_eq!(listing["hosts"], json!([]));
+    loop {
+        let listing: Value = serde_json::from_str(&next(&mut hosts).await.unwrap()).unwrap();
+        if listing["hosts"] == json!([]) {
+            break;
+        }
+    }
     let mut request = format!("{}/api/dial", url.replace("http://", "ws://"))
         .into_client_request()
         .unwrap();
@@ -265,6 +282,33 @@ async fn a_host_dialled_in_is_reached_through_the_server() {
         HeaderValue::from_str(&format!("Bearer {}", paired.token)).unwrap(),
     );
     assert!(connect_async(request).await.is_err());
+    dialling.abort();
+
+    // Signing out ends the connections opened under that sign-in.
+    let (_, _, pairing) = post(&url, "/api/pairings", Some(&cookie), &origin, json!({})).await;
+    let second = dial::pair(&url, pairing["code"].as_str().unwrap(), "Second")
+        .await
+        .unwrap();
+    let dialling = tokio::spawn(dial::run(second.clone(), command.clone()));
+    loop {
+        let listing: Value = serde_json::from_str(&next(&mut hosts).await.unwrap()).unwrap();
+        if listing["hosts"][0]["online"] == true {
+            break;
+        }
+    }
+    let mut c = socket(
+        &url,
+        &format!("/api/hosts/{}/connect", second.id),
+        &cookie,
+        &origin,
+    )
+    .await;
+    c.send(Message::Text("{\"c\":1}".into())).await.unwrap();
+    assert_eq!(next(&mut c).await.unwrap(), "{\"c\":1}");
+    let (status, _, _) = post(&url, "/api/logout", Some(&cookie), &origin, json!({})).await;
+    assert_eq!(status, 204);
+    assert!(next(&mut c).await.is_err());
+    assert!(next(&mut hosts).await.is_err());
 
     dialling.abort();
     let _ = std::fs::remove_dir_all(folder);
@@ -286,4 +330,28 @@ async fn delete(url: &str, path: &str, cookie: &str, origin: &str) -> u16 {
     })
     .await
     .unwrap()
+}
+
+/// `baude-server account` changes the file while the server runs: the server takes the change up, and doesn't
+/// write over it.
+#[test]
+fn the_account_command_reaches_a_running_server() {
+    let folder = tempfile::tempdir().unwrap();
+    let server = Store::open(folder.path()).unwrap();
+    server.add_account("ada", "correct horse").unwrap();
+    let token = server.sign_in("ada", "correct horse").unwrap();
+    let command = Store::open(folder.path()).unwrap();
+    command.add_account("bob", "battery staple").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    command.set_password("ada", "new password!").unwrap();
+    assert!(server.signed_in(&token).is_none());
+    assert!(server.sign_in("bob", "battery staple").is_some());
+    command.remove_account("bob").unwrap();
+    assert!(server.sign_in("bob", "battery staple").is_none());
+    assert!(
+        !Store::open(folder.path())
+            .unwrap()
+            .accounts()
+            .contains(&"bob".to_owned())
+    );
 }

@@ -115,8 +115,11 @@ button.circular { border-radius: 9999px; }
 .chat-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .chat-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column-reverse; }
 .chat-column { width: 100%; max-width: calc(var(--gap-chat-max) + 2 * var(--gap-chat-h)); margin: 0 auto auto;
-    padding: var(--gap-chat-v) var(--gap-chat-h); display: flex; flex-direction: column; gap: var(--gap-message); }
-.message { content-visibility: auto; contain-intrinsic-size: auto 40px; }
+    padding: var(--gap-chat-v) var(--gap-chat-h); }
+/* (block layout, not flex: a message added is laid out alone, not with every one before it; a run out of view is
+   skipped altogether) */
+.run { content-visibility: auto; contain-intrinsic-size: auto 3000px; }
+.run + .run, .message + .message { margin-top: var(--gap-message); }
 .message.user { display: flex; justify-content: flex-end; }
 .user-bubble { background: color-mix(in srgb, var(--libadwaita-accent_bg_color) 15%, transparent);
     border-radius: var(--radius-bubble); padding: var(--gap-bubble-v) var(--gap-bubble-h); max-width: 80%; }

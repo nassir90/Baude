@@ -65,6 +65,9 @@ struct Code {
 pub struct Store {
     file: Option<PathBuf>,
     data: Mutex<Data>,
+    /// When the file was last read or written here: one changed since (by `baude-server account` while the
+    /// server runs) is read again before anything else is done, so it's never written over.
+    read_at: Mutex<Option<SystemTime>>,
     codes: Mutex<HashMap<String, Code>>,
 }
 
@@ -102,12 +105,9 @@ impl Store {
     pub fn open(folder: &Path) -> io::Result<Self> {
         own_folder(folder)?;
         let file = folder.join("server.json");
-        let data = match fs::read(&file) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Data::default(),
-            Err(error) => return Err(error),
-        };
+        let data = read(&file)?;
         Ok(Self {
+            read_at: Mutex::new(modified(&file)),
             file: Some(file),
             data: Mutex::new(data),
             codes: Mutex::default(),
@@ -119,12 +119,24 @@ impl Store {
         Self {
             file: None,
             data: Mutex::default(),
+            read_at: Mutex::default(),
             codes: Mutex::default(),
         }
     }
 
     fn lock(&self) -> MutexGuard<'_, Data> {
-        self.data.lock().unwrap()
+        let mut data = self.data.lock().unwrap();
+        if let Some(file) = &self.file {
+            let mut read_at = self.read_at.lock().unwrap();
+            let now = modified(file);
+            if now != *read_at
+                && let Ok(fresh) = read(file)
+            {
+                *data = fresh;
+                *read_at = now;
+            }
+        }
+        data
     }
 
     fn save(&self, data: &Data) -> io::Result<()> {
@@ -135,7 +147,9 @@ impl Store {
         bytes.push(b'\n');
         let fresh = file.with_extension("json.new");
         write_private(&fresh, &bytes)?;
-        fs::rename(&fresh, file)
+        fs::rename(&fresh, file)?;
+        *self.read_at.lock().unwrap() = modified(file);
+        Ok(())
     }
 
     pub fn add_account(&self, name: &str, password: &str) -> Result<(), Refused> {
@@ -346,6 +360,18 @@ impl Store {
             let _ = self.save(&data);
         }
     }
+}
+
+fn read(file: &Path) -> io::Result<Data> {
+    match fs::read(file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Data::default()),
+        Err(error) => Err(error),
+    }
+}
+
+fn modified(file: &Path) -> Option<SystemTime> {
+    fs::metadata(file).and_then(|meta| meta.modified()).ok()
 }
 
 fn own_folder(folder: &Path) -> io::Result<()> {

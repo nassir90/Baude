@@ -34,6 +34,9 @@ use gpui::{
 };
 use gpui_component::{Disableable, Sizable};
 
+mod ask_card;
+pub use ask_card::{prepare as prepare_ask, prepare_all as prepare_asks_all, reply_bar, replying, set_replying};
+
 // ------------------------------------------------------------------------------------------------ look
 
 /// What the transcript's drawn with: the theme's colours (GTK's named ones, as baude.css uses them) and sizes
@@ -61,6 +64,10 @@ pub struct Look {
     pub dark: bool,
     /// What a code block's at most (2/3 of the chat's height, at least 160).
     pub code_max: f32,
+    /// The accent palette (schema/tokens accent.*: an ask's buttons' colours).
+    pub palette: Vec<(&'static str, Hsla)>,
+    /// What the transcript's drawn on (a cut ask's body fades into it).
+    pub bg: Hsla,
 }
 
 impl Look {
@@ -103,6 +110,11 @@ impl Look {
             code_radius: n("radius.code", 6.),
             dark,
             code_max: (chat_height * 2. / 3.).max(160.),
+            palette: ["blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate"]
+                .into_iter()
+                .map(|c| (c, color(&format!("accent.{c}"), theme.primary)))
+                .collect(),
+            bg: color("baude.inside", theme.background),
         }
     }
 }
@@ -131,6 +143,18 @@ pub enum Act {
     OpenChat(client_core::state::HostItem),
     /// A passing word at the window's foot (a mesh card whose chat isn't listed here).
     Toast(String),
+    /// Something done to an Inbox ask from its card, on its host (its host and id).
+    Ask(String, String, client_core::ask_card::Act),
+    /// The same, from a menu of its card, which closes (its key in the open state).
+    AskThen(String, String, client_core::ask_card::Act, String),
+    /// An ask's button pressed, with its form's values.
+    AskPress(String, String, usize),
+    /// Forward…'s Forward: the Bot picked and the message (its menu's key).
+    Forward(String, String, String),
+    /// An ask answered in words from the chat's box (its card's Reply).
+    Reply(client_core::ask_card::Replying),
+    /// An ask opened as the Inbox opens it (its card's title).
+    OpenAsk(String, String),
 }
 
 /// How the transcript draws: where its paths are, the chat's repository, what's open, what it asks.
@@ -1375,13 +1399,19 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> AnyElement {
     if call.state.spins() && call.asking.is_none() {
         line = line.child(spinner(look));
     }
-    let mut card = column()
-        .border_1()
-        .border_color(border)
-        .rounded(px(look.card_radius))
-        .px(px(10.))
-        .py(px(6.))
-        .child(line);
+    // (its ask in the call's place while it's in the Inbox, drawn as a call is: inboxview.AskInChat)
+    let ask_call = call.ask.as_ref().and(call.inbox.as_ref());
+    let mut card = if ask_call.is_some() {
+        column()
+    } else {
+        column()
+            .border_1()
+            .border_color(border)
+            .rounded(px(look.card_radius))
+            .px(px(10.))
+            .py(px(6.))
+            .child(line)
+    };
     if input_open && call.has_input() {
         let mut col = column().gap(px(6.)).mt(px(6.)).mb(px(2.));
         for (n, part) in tool::input_view(&call.name, &call.input).iter().enumerate() {
@@ -1419,6 +1449,11 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> AnyElement {
             ));
         }
         card = card.child(media);
+    }
+    if let Some(shown) = ask_call {
+        card = card.child(ask_card::in_chat(shown, ctx));
+    } else if call.ask.is_some() && call.inbox_seen {
+        card = card.child(ask_card::answered(ctx));
     }
     if call.asking.is_some() {
         card = card.child(ask_buttons(call, ctx));
@@ -1718,6 +1753,10 @@ fn button(id: String, word: String, kind: Option<&'static str>) -> gpui_componen
 /// Allow / Always allow <tool> / Deny under a card asking (PermissionPrompt), or AskUserQuestion's form.
 fn ask_buttons(call: &ToolCall, ctx: &Ctx) -> AnyElement {
     if call.base() == "AskUserQuestion" {
+        // (its host's ask of it, as the Inbox shows it, in the form's place once it's there: one form, #477)
+        if let Some(shown) = &call.inbox {
+            return div().mt(px(8.)).child(ask_card::in_chat(shown, ctx)).into_any_element();
+        }
         return question_form(call, ctx);
     }
     let title = tool::describe(&call.name)
@@ -2750,10 +2789,120 @@ impl super::Shell {
                 });
             }
             Act::Revert(uuid) => self.revert_to(uuid, window, cx),
+            Act::Ask(host, ask, act) => self.ask_act(host, ask, act, cx),
+            Act::AskThen(host, ask, act, menu) => {
+                self.opened.borrow_mut().remove(&menu);
+                self.ask_act(host, ask, act, cx);
+                self.redraw_rows();
+            }
+            Act::AskPress(host, ask, button) => {
+                let Some(shown) = self.history.tool_calls().find_map(|c| c.inbox.clone().filter(|s| s.ask.id == ask))
+                else {
+                    return;
+                };
+                if !shown.live() {
+                    return;
+                }
+                let values = ask_card::values(&shown);
+                let version = shown.version();
+                self.ask_act(host, ask, client_core::ask_card::Act::Press { button, values, version }, cx);
+            }
+            Act::Forward(host, ask, menu) => {
+                let Some(shown) = self.history.tool_calls().find_map(|c| c.inbox.clone().filter(|s| s.ask.id == ask))
+                else {
+                    return;
+                };
+                self.opened.borrow_mut().remove(&menu);
+                if let Some((bot, note)) = ask_card::forward_choice(&shown, &ask_card::bots(), window, cx) {
+                    self.ask_act(host, ask, client_core::ask_card::Act::Forward { bot, note }, cx);
+                }
+                self.redraw_rows();
+            }
+            Act::Reply(to) => {
+                ask_card::set_replying(Some(to));
+                self.focus_box(window, cx);
+            }
+            Act::OpenAsk(host, ask) => {
+                self.view.open_ask(client_core::state::HostItem { host, id: ask });
+                cx.notify();
+            }
             // (sign-in is the chat chrome's, the Subagents page the side panel's: not drawn here yet)
             Act::SignIn | Act::Subagent(_) => {}
         }
         cx.notify();
+    }
+
+    /// Something done to an Inbox ask on its host; its host's refusal said, as the Inbox says it (a toast).
+    fn ask_act(&mut self, host: String, ask: String, act: client_core::ask_card::Act, cx: &mut gpui::Context<Self>) {
+        let network = self.network.clone();
+        let task = self
+            .runtime
+            .spawn(async move { client_core::ask_card::run(&network, &host, &ask, act).await });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Err(why)) = task.await {
+                let _ = weak.update(cx, |this, cx| {
+                    this.chrome.toast(why, None, 4);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Every row drawn again (a menu of a card opened or closed).
+    fn redraw_rows(&mut self) {
+        let n = self.rows.len();
+        self.list.splice(0..n, n);
+    }
+
+    /// The boxes the chat's asks' cards need, made before the rows are drawn (they need the window), a model's answer
+    /// put in them, and the Bots there are.
+    pub(super) fn prepare_asks(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        let shown: Vec<client_core::ask_card::Shown> =
+            self.history.tool_calls().filter_map(|c| c.inbox.clone()).collect();
+        for s in &shown {
+            ask_card::prepare(s, window, cx);
+            ask_card::fill(s, window, cx);
+        }
+        let bots = if shown.is_empty() { Vec::new() } else { self.network.read(client_core::ask_card::bots) };
+        ask_card::prepare_all(bots, cx);
+    }
+
+    /// What's written sent to the ask being replied to (windowproc.send_reply), if one is and it's for it (not one of
+    /// Baude's /commands): put back, and said, if its host won't take it. Whether it took it (send does nothing more).
+    pub(super) fn send_reply(&mut self, text: &str, cx: &mut gpui::Context<Self>) -> bool {
+        use client_core::ask_card::{Replying, act};
+        let Some(to) = ask_card::replying() else { return false };
+        let kept = self.composer.state.atts.clone();
+        if !Replying::takes(text, kept.len()) {
+            return false;
+        }
+        let Some(client) = self.network.client(&to.host) else { return false };
+        let blocks: Vec<serde_json::Value> = kept.iter().filter_map(|a| a.block()).collect();
+        self.put_box("", None, cx);
+        self.composer.state.atts.clear();
+        ask_card::set_replying(None);
+        let (typed, ask) = (text.trim().to_owned(), to.ask.clone());
+        let said = typed.clone();
+        let task = self.runtime.spawn(async move { act::say(&client, &ask, &said, blocks).await });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Err(error)) = task.await {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.box_text(cx).is_empty() {
+                        // (what's been written since is kept)
+                        this.put_box(&typed, None, cx);
+                    }
+                    if this.composer.state.atts.is_empty() {
+                        this.composer.state.atts = kept;
+                    }
+                    this.chrome.toast(error.to_string(), None, 4);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+        true
     }
 
     /// Something sent to the open chat's agent through its host; what goes wrong said in the status line.

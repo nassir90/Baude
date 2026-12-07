@@ -163,6 +163,8 @@ impl Render for Shell {
         let header = self.header(&skin, metrics, cx);
         let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
         self.show_scene(metrics, window);
+        // (the boxes the chat's asks' cards need, made here: they need the window)
+        self.prepare_asks(window, cx);
         let body = self.chat(&skin, metrics, window, cx);
         let body = self.chrome_chat(body, cx);
         let panel = self

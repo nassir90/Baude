@@ -568,6 +568,17 @@ impl Shell {
         // (each mesh call's chat as the hosts here list it: its card's title, state, ›)
         self.network
             .read(|app| history.set_meshes(app, me.as_deref()));
+        // (each ask the chat's calls made, as its host's Inbox has it: in its call's place, or its form's)
+        if let Some(item) = self.view.selected_chat.clone() {
+            self.network
+                .read(|app| history.set_inbox(app, &item.host, &item.id));
+        }
+        // (the ask replied to answered elsewhere meanwhile: the box the chat's again)
+        if let Some(to) = transcript::replying()
+            && !self.network.read(|app| to.still(app))
+        {
+            transcript::set_replying(None);
+        }
         if chat
             .as_ref()
             .is_none_or(|c| c.state != Some(client_core::wire::types::SessionState::Working))

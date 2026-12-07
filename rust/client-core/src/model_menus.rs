@@ -1109,10 +1109,12 @@ impl EffortMenu {
             };
         }
         let default = info.and_then(|m| m["defaultEffort"].as_str());
+        // (none chosen and no default: the first level, as the Python picker's dropdown shows its first choice)
         let selected = chosen
             .filter(|c| levels.iter().any(|l| l == c))
             .or(default.filter(|d| levels.iter().any(|l| l == d)))
-            .map(str::to_owned);
+            .map(str::to_owned)
+            .or_else(|| levels.first().cloned());
         Self {
             face: selected
                 .as_deref()

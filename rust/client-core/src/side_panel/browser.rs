@@ -292,6 +292,8 @@ pub struct Pane {
     still: bool,
     /// A scene's state set: what the watch says of it let be.
     scene_state: bool,
+    /// A scene's Bot at its tools (browser-acting).
+    scene_acting: bool,
     scroll_due: bool,
     press: Option<Press>,
     clicks: Clicks,
@@ -359,6 +361,7 @@ impl Pane {
             size_due: false,
             still: false,
             scene_state: false,
+            scene_acting: false,
             scroll_due: false,
             press: None,
             clicks: Clicks::default(),
@@ -705,9 +708,10 @@ impl Pane {
         let acting = listed.as_ref().is_some_and(|s| {
             s.acting.unwrap_or(false) && s.state == Some(SessionState::Working)
         }) && !self.is_out()
-            && alive;
+            && alive
+            || self.scene_acting;
         self.acting = acting;
-        self.pointer.set_acting(acting && self.watch.is_some());
+        self.pointer.set_acting(acting && (self.watch.is_some() || self.scene_acting));
     }
 
     // ----------------------------------------------------------------------------------------- what comes --
@@ -1307,6 +1311,7 @@ impl Pane {
             return true;
         }
         if ask == "browser-acting" {
+            self.scene_acting = true;
             self.acting = true;
             self.pointer.set_acting(true);
             self.pointer

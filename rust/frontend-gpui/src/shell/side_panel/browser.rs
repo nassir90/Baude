@@ -478,10 +478,10 @@ impl Render for BrowserPane {
         .disabled(!drives)
         .on_click(cx.listener(|this, _, _, cx| this.act(Pane::reload, cx)));
         let address = div()
+            .flex()
             .flex_1()
-            .flex_grow()
             .min_w(px(core::ADDRESS_PX as f32))
-            .child(Input::new(&self.address).small().w_full().disabled(!drives));
+            .child(div().flex_1().min_w_0().child(Input::new(&self.address).small().w_full().disabled(!drives)));
         let new = flat_icon("b-new", "adwaita/tab-new-symbolic.svg", say("browser.new_tab", &[]))
             .disabled(!drives)
             .on_click(cx.listener(|this, _, _, cx| this.act(Pane::new_tab, cx)));
@@ -803,6 +803,8 @@ impl Render for BrowserPane {
                 let mut page = div()
                     .id("b-page")
                     .relative()
+                    .flex_1()
+                    .min_h_0()
                     .size_full()
                     .overflow_hidden()
                     .track_focus(&self.focus)
@@ -836,8 +838,12 @@ impl Render for BrowserPane {
                         }
                     }));
                 if let Some((_, image)) = &self.image {
+                    // (laid over the page's whole area, kept in proportion, centred: whatever's above it takes)
                     page = page.child(
                         img(image.clone())
+                            .absolute()
+                            .top_0()
+                            .left_0()
                             .size_full()
                             .object_fit(gpui::ObjectFit::Contain),
                     );

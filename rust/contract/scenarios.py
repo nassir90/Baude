@@ -417,6 +417,92 @@ def join_as_host(d):
                                    "version": hello.__globals__["_version"]()}}, conn="peer", quiet=1.5, timeout=4)
 
 
+@case("update_sandboxed", setup=["checkout"])
+def update_sandboxed(d):
+    """update, on the sandbox's clone of the checkout (its origin a bare repository in the sandbox, never the real
+    one): nothing newer; newer, but a tracked file's changed here. Neither restarts the daemon (one that would, onto
+    a newer commit, builds and re-executes it: not done here)."""
+    hello(d)
+    d.step({"op": "update"}, timeout=60)
+    d.fixture("checkout_ahead")
+    d.step({"op": "update"}, timeout=60)
+
+
+@case("login_flow", setup=["proj"])
+def login_flow(d):
+    """claude auth login run for a head (the fake claude's): a code that's refused, then one that signs in; its
+    status after. The fake's sign-in mark is in the sandbox's TMPDIR."""
+    hello(d)
+    d.step({"op": "login", "args": ["auth", "login"]}, conn="login", quiet=2)
+    d.step({"op": "login_code", "code": "good#fixture"}, conn="login", quiet=2)
+    d.drop(conn="login")
+    d.step({"op": "login", "args": ["auth", "status", "--json"]}, conn="status", quiet=2)
+    d.drop(conn="status")
+    d.step({"op": "login", "args": ["auth", "login"]}, conn="again", quiet=2)
+    d.step({"op": "login_code", "code": "no-hash"}, conn="again", quiet=2)
+    d.drop(conn="again")
+    d.step({"op": "login_code", "code": "good#late"}, quiet=1)
+
+
+@case("themes_files")
+def themes_files(d):
+    """The theme files a head keeps here: saved, saved over, read, listed, removed; names that aren't one's."""
+    hello(d)
+    d.step({"op": "themes"})
+    d.step({"op": "theme_save", "name": "fixture", "css": "window { color: red; }"})
+    d.step({"op": "theme_save", "name": "fixture", "css": "window { color: blue; }"})
+    d.step({"op": "theme_save", "name": "Second one", "css": ""})
+    d.step({"op": "themes"})
+    d.step({"op": "theme_file", "name": "fixture"})
+    d.step({"op": "theme_file", "name": "missing"})
+    for bad in ("../escape", "a/b", "", ".hidden"):
+        d.step({"op": "theme_save", "name": bad, "css": "x"})
+        d.step({"op": "theme_file", "name": bad})
+        d.step({"op": "theme_remove", "name": bad})
+    d.step({"op": "theme_remove", "name": "fixture"})
+    d.step({"op": "theme_remove", "name": "fixture"})
+    d.step({"op": "themes"})
+
+
+@case("catalogue_folders", setup=["proj"])
+def catalogue_folders(d):
+    """The catalogue (what a chat's @ offers) of a git project, waited for and not; of a plain folder; of one
+    that isn't there."""
+    hello(d)
+    proj = os.path.join(d.sb.home, "proj")
+    d.step({"op": "catalogue", "cwd": proj, "wait": True}, timeout=90)
+    d.step({"op": "catalogue", "cwd": proj}, timeout=30)
+    d.fixture("plain_folder")
+    plain = os.path.join(d.sb.home, "plain")
+    d.step({"op": "catalogue", "cwd": plain, "wait": True}, timeout=90)
+    d.step({"op": "catalogue", "cwd": os.path.join(d.sb.home, "missing"), "wait": True}, timeout=30)
+
+
+@case("infer_ollama", setup=["ollama"])
+def infer_ollama(d):
+    """infer and agent with a (fake) Ollama here: its models looked at through infer; requests that aren't one's
+    refused; an agent asked of a model that's Claude's, or that this host can't run."""
+    hello(d)
+    d.step({"op": "infer", "provider": "ollama", "method": "GET", "path": "/models"}, conn="infer", quiet=1.5)
+    d.drop(conn="infer")
+    d.step({"op": "infer", "provider": "ollama", "method": "POST", "path": "/chat/completions",
+            "headers": {"Content-Type": "application/json", "X-Dropped": "1"},
+            "body": base64.b64encode(b'{"model": "fixture:1b", "messages": []}').decode()}, conn="infer", quiet=1.5)
+    d.drop(conn="infer")
+    d.step({"op": "infer", "provider": "ollama", "method": "GET", "path": "/nothing"}, conn="infer", quiet=1.5)
+    d.drop(conn="infer")
+    for bad in ({"method": "GET", "path": "/../etc"}, {"method": "DELETE", "path": "/models"},
+                {"method": "GET", "path": "http://elsewhere/"}, {"method": "POST", "path": "/chat/completions",
+                                                                 "body": "not base64!"}):
+        d.step({"op": "infer", "provider": "ollama", **bad}, conn="infer", quiet=1)
+        d.drop(conn="infer")
+    d.step({"op": "infer", "provider": "nothing", "method": "GET", "path": "/models"}, conn="infer", quiet=1)
+    d.drop(conn="infer")
+    for model in ("opus", "claude-sonnet-5-5", "ollama/fixture:1b", "mlx-community/nothing"):
+        d.step({"op": "agent", "model": model}, conn="agent", quiet=1.5)
+        d.drop(conn="agent")
+
+
 def _version():
     from baudelib import wire
     return wire.VERSION

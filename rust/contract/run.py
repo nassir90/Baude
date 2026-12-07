@@ -36,6 +36,9 @@ def replay(case, command, keep=False, checkout=None):
                     problems.append((i, "_bind_file", [("", "the file", str(e))]))
                     break
                 continue
+            if step["send"].get("op") == "_fixture":
+                d.fixture(step["send"]["name"], step["daemon"])
+                continue
             if step["send"].get("op") == "_stop_daemon":
                 d.stop_daemon(step["daemon"])
                 continue

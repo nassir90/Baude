@@ -46,7 +46,10 @@ COALESCED = {"sessions"}  # (a listing of the whole state, sent a moment after c
 # from an answer's or event's top, [*] for any index.)
 VOLATILE = (".server.health.memory.host", ".server.notes", ".server.edits", ".state.health.memory.host",
             ".session.size", ".session.written", ".session.ended.size", ".sessions[*].size",
-            ".sessions[*].written", ".sessions[*].ended.size", ".health.memory.host")
+            ".sessions[*].written", ".sessions[*].ended.size", ".health.memory.host",
+            # (the machine's: its memory, and what its health says of it, a disk nearly full)
+            ".server.health.memory.total", ".server.health.items", ".state.health.memory.total",
+            ".state.health.items", ".health.memory.total", ".health.items")
 VOLATILE_OPS = {"turn_ended": (".size",)}  # (by the message's op: a turn's transcript size in bytes)
 TIMED_FILES = ("$STATE/telemetry/memory/", "$STATE/telemetry/metrics/", "$STATE/telemetry/counters/",
                "$STATE/heartbeat.json")  # (written on a timer: there only if the case ran long enough)

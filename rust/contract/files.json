@@ -73,6 +73,21 @@
    ]
   },
   {
+   "path": "$DATA/baude/themes/Second one/theme.css",
+   "format": "empty",
+   "by": [
+    "themes_files"
+   ],
+   "named_at": [
+    "baudelib/emissionlink.py:27",
+    "baudelib/models.py:250",
+    "baudelib/models.py:555",
+    "baudelib/paths.py:29",
+    "baudelib/serverrun.py:728",
+    "baudelib/serverstate.py:72"
+   ]
+  },
+  {
    "path": "$HOME/.claude/projects/<project>/fake-session-0001.jsonl",
    "format": "jsonl",
    "by": [
@@ -130,6 +145,19 @@
    ]
   },
   {
+   "path": "$HOME/plain/docs/a.md",
+   "format": "markdown",
+   "by": [
+    "catalogue_folders"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:2033",
+    "baudelib/serverrun.py:2081",
+    "baudelib/serverrun.py:40",
+    "baudelib/serversessions.py:1771"
+   ]
+  },
+  {
    "path": "$RUN/<name>.sock",
    "format": "unix socket",
    "by": [
@@ -137,18 +165,23 @@
     "agent_relays",
     "bot_tasks",
     "bots_nest_and_tools",
+    "catalogue_folders",
     "core_chat",
     "host_reads",
     "inbox_chat_asks",
+    "infer_ollama",
     "interrupt_and_held",
     "join_as_host",
+    "login_flow",
     "mesh_two_hosts",
     "notes_shared",
     "question_ask",
     "refusals",
     "resume_after_restart",
     "telemetry",
-    "terminal"
+    "terminal",
+    "themes_files",
+    "update_sandboxed"
    ],
    "named_at": []
   },
@@ -360,18 +393,23 @@
     "agent_relays",
     "bot_tasks",
     "bots_nest_and_tools",
+    "catalogue_folders",
     "core_chat",
     "host_reads",
     "inbox_chat_asks",
+    "infer_ollama",
     "interrupt_and_held",
     "join_as_host",
+    "login_flow",
     "mesh_two_hosts",
     "notes_shared",
     "question_ask",
     "refusals",
     "resume_after_restart",
     "telemetry",
-    "terminal"
+    "terminal",
+    "themes_files",
+    "update_sandboxed"
    ],
    "keys": [
     "at",
@@ -387,11 +425,14 @@
     "agent_relays",
     "bot_tasks",
     "bots_nest_and_tools",
+    "catalogue_folders",
     "core_chat",
     "host_reads",
     "inbox_chat_asks",
+    "infer_ollama",
     "interrupt_and_held",
     "join_as_host",
+    "login_flow",
     "mesh_two_hosts",
     "notes_shared",
     "question_ask",
@@ -399,7 +440,9 @@
     "refusals",
     "resume_after_restart",
     "telemetry",
-    "terminal"
+    "terminal",
+    "themes_files",
+    "update_sandboxed"
    ],
    "keys": "json int",
    "named_at": [
@@ -444,11 +487,14 @@
     "agent_relays",
     "bot_tasks",
     "bots_nest_and_tools",
+    "catalogue_folders",
     "core_chat",
     "host_reads",
     "inbox_chat_asks",
+    "infer_ollama",
     "interrupt_and_held",
     "join_as_host",
+    "login_flow",
     "mesh_two_hosts",
     "notes_shared",
     "question_ask",
@@ -456,7 +502,9 @@
     "refusals",
     "resume_after_restart",
     "telemetry",
-    "terminal"
+    "terminal",
+    "themes_files",
+    "update_sandboxed"
    ],
    "named_at": []
   },
@@ -495,11 +543,14 @@
     "agent_relays",
     "bot_tasks",
     "bots_nest_and_tools",
+    "catalogue_folders",
     "core_chat",
     "host_reads",
     "inbox_chat_asks",
+    "infer_ollama",
     "interrupt_and_held",
     "join_as_host",
+    "login_flow",
     "mesh_two_hosts",
     "notes_shared",
     "question_ask",
@@ -507,7 +558,9 @@
     "refusals",
     "resume_after_restart",
     "telemetry",
-    "terminal"
+    "terminal",
+    "themes_files",
+    "update_sandboxed"
    ],
    "keys": [
     "claude_models",
@@ -594,11 +647,14 @@
     "agent_relays",
     "bot_tasks",
     "bots_nest_and_tools",
+    "catalogue_folders",
     "core_chat",
     "host_reads",
     "inbox_chat_asks",
+    "infer_ollama",
     "interrupt_and_held",
     "join_as_host",
+    "login_flow",
     "mesh_two_hosts",
     "notes_shared",
     "question_ask",
@@ -606,7 +662,9 @@
     "refusals",
     "resume_after_restart",
     "telemetry",
-    "terminal"
+    "terminal",
+    "themes_files",
+    "update_sandboxed"
    ],
    "keys": [
     "<path>"
@@ -666,6 +724,7 @@
    "path": "$STATE/telemetry/counters/<date>.jsonl",
    "format": "jsonl",
    "by": [
+    "login_flow",
     "quit_restart",
     "refusals",
     "resume_after_restart"
@@ -691,8 +750,11 @@
     "bots_nest_and_tools",
     "host_reads",
     "inbox_chat_asks",
+    "infer_ollama",
     "interrupt_and_held",
-    "refusals"
+    "refusals",
+    "themes_files",
+    "update_sandboxed"
    ],
    "keys": [
     "errors"
@@ -739,7 +801,10 @@
     "access_accounts",
     "bot_tasks",
     "host_reads",
-    "refusals"
+    "infer_ollama",
+    "login_flow",
+    "refusals",
+    "themes_files"
    ],
    "keys": [
     "app",
@@ -763,7 +828,10 @@
     "access_accounts",
     "bot_tasks",
     "host_reads",
-    "refusals"
+    "infer_ollama",
+    "login_flow",
+    "refusals",
+    "themes_files"
    ],
    "keys": [
     "at",

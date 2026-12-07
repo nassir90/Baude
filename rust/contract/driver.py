@@ -43,6 +43,8 @@ class Driver:
     def setup(self, names):
         for n in names:
             sandbox.SETUPS[n](self.sb)
+        if getattr(self.sb, "ollama_host", None):  # (its port: another each run)
+            self.names.paths.insert(0, (self.sb.ollama_host, "$OLLAMA"))
 
     def daemon(self, name="alpha"):
         if name not in self.daemons:
@@ -65,6 +67,12 @@ class Driver:
         if (d := self.daemons.pop(name, None)) is not None:
             self.sb.stop(d[0])
         self.steps.append({"daemon": name, "conn": "main", "send": {"op": "_stop_daemon"}, "answers": [],
+                           "events": [], "wait": {"answers": 0}})
+
+    def fixture(self, name, daemon="alpha"):
+        """A change to the sandbox between steps (sandbox.FIXTURES), kept as a step ({"op": "_fixture"})."""
+        sandbox.FIXTURES[name](self.sb)
+        self.steps.append({"daemon": daemon, "conn": "main", "send": {"op": "_fixture", "name": name}, "answers": [],
                            "events": [], "wait": {"answers": 0}})
 
     def bind_file(self, path, daemon="alpha", conn="main"):

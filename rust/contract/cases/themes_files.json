@@ -1,0 +1,734 @@
+{
+ "name": "themes_files",
+ "setup": [],
+ "daemons": [
+  "alpha"
+ ],
+ "steps": [
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "hello",
+    "client": "tool",
+    "version": 57,
+    "req": 1
+   },
+   "answers": [
+    {
+     "op": "hello",
+     "req": 1,
+     "server": {
+      "id": "$uuid_1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$int",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$COMMIT",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$COMMIT"
+      },
+      "notes": ":da39a3ee5e6b",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [
+        {
+         "kind": "memory",
+         "level": "warning"
+        }
+       ],
+       "memory": {
+        "total": 51539607552,
+        "host": "$int",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "themes",
+    "req": 2
+   },
+   "answers": [
+    {
+     "op": "themes",
+     "req": 2,
+     "themes": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_save",
+    "name": "fixture",
+    "css": "window { color: red; }",
+    "req": 3
+   },
+   "answers": [
+    {
+     "op": "theme_save",
+     "req": 3,
+     "theme": {
+      "name": "fixture",
+      "css": "window { color: red; }",
+      "light": {},
+      "dark": {}
+     },
+     "before": null
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_save",
+    "name": "fixture",
+    "css": "window { color: blue; }",
+    "req": 4
+   },
+   "answers": [
+    {
+     "op": "theme_save",
+     "req": 4,
+     "theme": {
+      "name": "fixture",
+      "css": "window { color: blue; }",
+      "light": {},
+      "dark": {}
+     },
+     "before": {
+      "css": "window { color: red; }",
+      "tokens": null
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_save",
+    "name": "Second one",
+    "css": "",
+    "req": 5
+   },
+   "answers": [
+    {
+     "op": "theme_save",
+     "req": 5,
+     "theme": {
+      "name": "Second one",
+      "css": "",
+      "light": {},
+      "dark": {}
+     },
+     "before": null
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "themes",
+    "req": 6
+   },
+   "answers": [
+    {
+     "op": "themes",
+     "req": 6,
+     "themes": [
+      {
+       "name": "fixture",
+       "css": "window { color: blue; }",
+       "light": {},
+       "dark": {}
+      },
+      {
+       "name": "Second one",
+       "css": "",
+       "light": {},
+       "dark": {}
+      }
+     ]
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_file",
+    "name": "fixture",
+    "req": 7
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 7,
+     "error": "fixture has no package."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_file",
+    "name": "missing",
+    "req": 8
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 8,
+     "error": "missing has no package."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_save",
+    "name": "../escape",
+    "css": "x",
+    "req": 9
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 9,
+     "error": "A theme's name is 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_file",
+    "name": "../escape",
+    "req": 10
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 10,
+     "error": "A theme's name is 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_remove",
+    "name": "../escape",
+    "req": 11
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 11,
+     "error": "A theme's name is 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_save",
+    "name": "a/b",
+    "css": "x",
+    "req": 12
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 12,
+     "error": "A theme's name is 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_file",
+    "name": "a/b",
+    "req": 13
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 13,
+     "error": "A theme's name is 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_remove",
+    "name": "a/b",
+    "req": 14
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 14,
+     "error": "A theme's name is 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_save",
+    "name": "",
+    "css": "x",
+    "req": 15
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 15,
+     "error": "A theme's name is 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_file",
+    "name": "",
+    "req": 16
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 16,
+     "error": "A theme's name is 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_remove",
+    "name": "",
+    "req": 17
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 17,
+     "error": "A theme's name is 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_save",
+    "name": ".hidden",
+    "css": "x",
+    "req": 18
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 18,
+     "error": "A theme's name is 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_file",
+    "name": ".hidden",
+    "req": 19
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 19,
+     "error": "A theme's name is 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_remove",
+    "name": ".hidden",
+    "req": 20
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 20,
+     "error": "A theme's name is 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_remove",
+    "name": "fixture",
+    "req": 21
+   },
+   "answers": [
+    {
+     "op": "theme_remove",
+     "req": 21,
+     "before": {
+      "css": "window { color: blue; }",
+      "tokens": null
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_remove",
+    "name": "fixture",
+    "req": 22
+   },
+   "answers": [
+    {
+     "op": "theme_remove",
+     "req": 22,
+     "before": null
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "themes",
+    "req": 23
+   },
+   "answers": [
+    {
+     "op": "themes",
+     "req": 23,
+     "themes": [
+      {
+       "name": "Second one",
+       "css": "",
+       "light": {},
+       "dark": {}
+      }
+     ]
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  }
+ ],
+ "files": {
+  "$DATA/baude/themes/Second one/theme.css": {
+   "format": "empty",
+   "required": true
+  },
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  },
+  "$STATE/telemetry/errors.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "errors"
+   ]
+  },
+  "$STATE/telemetry/memory/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "app",
+    "at",
+    "commit",
+    "held",
+    "objects",
+    "pid",
+    "took",
+    "totals",
+    "wire"
+   ]
+  },
+  "$STATE/telemetry/metrics/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "at",
+    "battery",
+    "battery_charging",
+    "commit",
+    "disk_read",
+    "disk_total",
+    "disk_used",
+    "disk_write",
+    "load",
+    "memory_pressure",
+    "memory_stall",
+    "memory_total",
+    "memory_used",
+    "procs",
+    "swap_total",
+    "swap_used",
+    "wire"
+   ]
+  }
+ },
+ "late": []
+}

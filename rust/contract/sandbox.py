@@ -4,6 +4,7 @@ stand-ins), so nothing of the machine's own state is read, written or connected 
 
 A daemon command is any argv; it's started with --state, --socket, --name and --group appended after the literal
 word {serve} if it has one, else after the whole command (baude_headless.py serve takes them so)."""
+import http.server
 import json
 import os
 import shutil
@@ -85,12 +86,15 @@ class Sandbox:
                 f.write(f"#!/bin/sh\nexec {sys.executable} {os.path.join(TESTS, script)} \"$@\"\n")
             os.chmod(path, 0o755)
         self.logs = os.path.join(self.root, "logs")
+        self.tmp = os.path.join(self.root, "tmp")  # (TMPDIR: the fake claude's sign-in mark, agent runs' folders)
         os.makedirs(self.logs)
+        os.makedirs(self.tmp)
         self.procs = []
+        self.checkout = None  # (setup_checkout's clone, if the case has one)
+        self.ollama = None  # (setup_ollama's fake server)
 
     def env(self, **extra):
-        e = {k: v for k, v in os.environ.items() if k in ("LANG", "LC_ALL", "TERM", "USER", "LOGNAME", "SHELL",
-                                                         "TMPDIR")}
+        e = {k: v for k, v in os.environ.items() if k in ("LANG", "LC_ALL", "TERM", "USER", "LOGNAME", "SHELL")}
         e.update(HOME=self.home, XDG_CONFIG_HOME=self.xdg["config"], XDG_DATA_HOME=self.xdg["data"],
                  XDG_STATE_HOME=self.xdg["state"], XDG_CACHE_HOME=self.xdg["cache"], XDG_RUNTIME_DIR=self.run,
                  BAUDE_RUNTIME_DIR=self.run, BAUDE_SSH="false", BAUDE_MENU_BAR="0",
@@ -98,13 +102,20 @@ class Sandbox:
                  BAUDE_CLAUDE=os.path.join(self.bin, "claude"), BAUDE_KUBECTL=os.path.join(self.bin, "kubectl"),
                  BAUDE_HELM=os.path.join(self.bin, "helm"), BAUDE_DOCKER=os.path.join(self.bin, "docker"),
                  BAUDE_UPDATE="0", BAUDE_AUTOFIX_EVERY="0",
+                 # (the agent CLIs with no fake here: never found, though the Python daemon widens PATH with
+                 # /opt/homebrew/bin and the like, and looks for agy in its app's folder)
+                 BAUDE_HIDE_DEPS="codex,antigravity",
                  FAKE_CLAUDE_LOG=os.path.join(self.logs, "claude.log"),
                  FAKE_KUBECTL_LOG=os.path.join(self.logs, "kubectl.log"),
                  FAKE_DOCKER_LOG=os.path.join(self.logs, "docker.log"),
                  FAKE_GH_STATE=os.path.join(self.root, "gh.json"),
                  GIT_CONFIG_GLOBAL=os.path.join(self.home, ".gitconfig"), GIT_CONFIG_NOSYSTEM="1",
                  CLAUDE_CONFIG_DIR=os.path.join(self.home, ".claude"), FAKE_CLAUDE_TRANSCRIPTS="1",
-                 PYTHONDONTWRITEBYTECODE="1", OLLAMA_HOST="127.0.0.1:9", PATH=":".join([self.bin, *_system_path(self.root)]))
+                 PYTHONDONTWRITEBYTECODE="1", TMPDIR=self.tmp,
+                 OLLAMA_HOST=getattr(self, "ollama_host", None) or "127.0.0.1:9",
+                 PATH=":".join([self.bin, *_system_path(self.root)]))
+        if self.checkout:  # (the daemon's checkout a clone in the sandbox: the Rust daemon's, as its update looks at it)
+            e["BAUDE_CHECKOUT"] = self.checkout
         e.update(extra)
         return e
 
@@ -118,6 +129,9 @@ class Sandbox:
             argv = command[:i] + args + command[i + 1:]
         else:
             argv = list(command) + args
+        if self.checkout:  # (the Python daemon run from the clone: its update looks at its own checkout)
+            argv = [os.path.join(self.checkout, os.path.relpath(a, ROOT)) if a.startswith(ROOT + os.sep) else a
+                    for a in argv]
         log = open(os.path.join(self.logs, f"daemon-{name}.log"), "ab")
         proc = subprocess.Popen(argv, cwd=self.home, env=self.env(**extra), stdin=subprocess.DEVNULL, stdout=log,
                                 stderr=subprocess.STDOUT, start_new_session=True)
@@ -155,6 +169,8 @@ class Sandbox:
     def close(self, keep=False):
         for p in self.procs:
             self.stop(p)
+        if self.ollama is not None:
+            self.ollama.shutdown()
         if not keep:
             shutil.rmtree(self.root, ignore_errors=True)
             shutil.rmtree(self.run, ignore_errors=True)
@@ -248,4 +264,95 @@ def setup_gh(sb):
         json.dump({"viewer": "fixture", "issues": [], "prs": [], "calls": []}, f)
 
 
-SETUPS = {"proj": setup_proj, "kube": setup_kube, "gh": setup_gh}
+GIT_ENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "Fixture",
+           "GIT_AUTHOR_EMAIL": "fixture@example.com", "GIT_COMMITTER_NAME": "Fixture",
+           "GIT_COMMITTER_EMAIL": "fixture@example.com", "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+           "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"}
+
+
+def setup_checkout(sb):
+    """checkout/: a clone of this checkout's HEAD, the daemon's own for the case (update fetches and fast-forwards
+    it, never the real one), its origin origin.git, a bare repository in the sandbox at the same commit."""
+    origin, sb.checkout = os.path.join(sb.root, "origin.git"), os.path.join(sb.root, "checkout")
+    env = {**GIT_ENV, "HOME": sb.home}
+    run = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True, env=env)  # noqa: E731
+    run("clone", "-q", "--bare", "--no-local", "--single-branch", ROOT, origin)
+    run("clone", "-q", origin, sb.checkout)
+
+
+def _checkout_git(sb, *args):
+    subprocess.run(["git", "-C", sb.checkout, *args], check=True, capture_output=True, env={**GIT_ENV, "HOME": sb.home})
+
+
+def fixture_checkout_ahead(sb):
+    """A newer commit on origin (from a second clone), and a tracked file changed in the checkout."""
+    other = os.path.join(sb.root, "other")
+    _checkout_git(sb, "clone", "-q", os.path.join(sb.root, "origin.git"), other)
+    with open(os.path.join(other, "README.md"), "a") as f:
+        f.write("\nA newer commit.\n")
+    for a in (("commit", "-qam", "Newer"), ("push", "-q", "origin", "HEAD")):
+        subprocess.run(["git", "-C", other, *a], check=True, capture_output=True, env={**GIT_ENV, "HOME": sb.home})
+    with open(os.path.join(sb.checkout, "README.md"), "a") as f:
+        f.write("\nChanged here.\n")
+
+
+def fixture_plain_folder(sb):
+    """home/plain: a folder that isn't a git repository, with a doc in it."""
+    os.makedirs(os.path.join(sb.home, "plain", "docs"), exist_ok=True)
+    with open(os.path.join(sb.home, "plain", "docs", "a.md"), "w") as f:
+        f.write("# A\n")
+
+
+class _Ollama(http.server.BaseHTTPRequestHandler):
+    """A stand-in for Ollama's server: one model, fixture:1b; what it's asked kept in the sandbox's logs."""
+    MODEL = {"name": "fixture:1b", "model": "fixture:1b", "size": 1000000, "digest": "0" * 64,
+             "details": {"family": "fixture", "parameter_size": "1B", "quantization_level": "Q4_0"}}
+
+    def _json(self, body, status=200):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/api/version":
+            return self._json({"version": "0.0.0-fixture"})
+        if self.path == "/api/tags":
+            return self._json({"models": [self.MODEL]})
+        if self.path == "/api/ps":
+            return self._json({"models": []})
+        if self.path == "/v1/models":  # (its OpenAI-compatible API: what infer asks of it)
+            return self._json({"object": "list", "data": [{"id": "fixture:1b", "object": "model", "owned_by": "x"}]})
+        return self._json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        size = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(size) or b"{}")
+        if self.path == "/api/show":
+            return self._json({"details": self.MODEL["details"], "capabilities": ["completion"],
+                               "model_info": {"fixture.context_length": 4096}})
+        if self.path == "/v1/chat/completions":
+            return self._json({"id": "chatcmpl-fixture", "object": "chat.completion", "model": body.get("model"),
+                               "choices": [{"index": 0, "finish_reason": "stop",
+                                            "message": {"role": "assistant", "content": "OK"}}]})
+        if self.path in ("/api/generate", "/api/chat"):
+            return self._json({"model": body.get("model"), "response": "OK", "done": True})
+        return self._json({"error": "not found"}, 404)
+
+    def log_message(self, *a):
+        pass
+
+
+def setup_ollama(sb):
+    """A fake Ollama on a free port of 127.0.0.1, in a thread of the runner's: OLLAMA_HOST says where."""
+    import threading
+    sb.ollama = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Ollama)
+    threading.Thread(target=sb.ollama.serve_forever, daemon=True).start()
+    sb.ollama_host = f"127.0.0.1:{sb.ollama.server_address[1]}"
+
+
+SETUPS = {"proj": setup_proj, "kube": setup_kube, "gh": setup_gh, "checkout": setup_checkout, "ollama": setup_ollama}
+# What a case does to its sandbox between steps ({"op": "_fixture", "name": ...}), as a user would.
+FIXTURES = {"checkout_ahead": fixture_checkout_ahead, "plain_folder": fixture_plain_folder}

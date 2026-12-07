@@ -42,6 +42,12 @@
    "repo"
   ]
  },
+ "$DATA/baude/themes/Second one/theme.css": {
+  "format": "empty",
+  "by": [
+   "themes_files"
+  ]
+ },
  "$HOME/.claude/projects/<project>/fake-session-0001.jsonl": {
   "format": "jsonl",
   "by": [
@@ -82,6 +88,12 @@
    "records"
   ]
  },
+ "$HOME/plain/docs/a.md": {
+  "format": "markdown",
+  "by": [
+   "catalogue_folders"
+  ]
+ },
  "$RUN/<name>.sock": {
   "format": "unix socket",
   "by": [
@@ -89,18 +101,23 @@
    "agent_relays",
    "bot_tasks",
    "bots_nest_and_tools",
+   "catalogue_folders",
    "core_chat",
    "host_reads",
    "inbox_chat_asks",
+   "infer_ollama",
    "interrupt_and_held",
    "join_as_host",
+   "login_flow",
    "mesh_two_hosts",
    "notes_shared",
    "question_ask",
    "refusals",
    "resume_after_restart",
    "telemetry",
-   "terminal"
+   "terminal",
+   "themes_files",
+   "update_sandboxed"
   ]
  },
  "$RUN/mesh-endpoints.json": {
@@ -229,18 +246,23 @@
    "agent_relays",
    "bot_tasks",
    "bots_nest_and_tools",
+   "catalogue_folders",
    "core_chat",
    "host_reads",
    "inbox_chat_asks",
+   "infer_ollama",
    "interrupt_and_held",
    "join_as_host",
+   "login_flow",
    "mesh_two_hosts",
    "notes_shared",
    "question_ask",
    "refusals",
    "resume_after_restart",
    "telemetry",
-   "terminal"
+   "terminal",
+   "themes_files",
+   "update_sandboxed"
   ],
   "keys": [
    "at",
@@ -254,11 +276,14 @@
    "agent_relays",
    "bot_tasks",
    "bots_nest_and_tools",
+   "catalogue_folders",
    "core_chat",
    "host_reads",
    "inbox_chat_asks",
+   "infer_ollama",
    "interrupt_and_held",
    "join_as_host",
+   "login_flow",
    "mesh_two_hosts",
    "notes_shared",
    "question_ask",
@@ -266,7 +291,9 @@
    "refusals",
    "resume_after_restart",
    "telemetry",
-   "terminal"
+   "terminal",
+   "themes_files",
+   "update_sandboxed"
   ],
   "keys": "json int"
  },
@@ -300,11 +327,14 @@
    "agent_relays",
    "bot_tasks",
    "bots_nest_and_tools",
+   "catalogue_folders",
    "core_chat",
    "host_reads",
    "inbox_chat_asks",
+   "infer_ollama",
    "interrupt_and_held",
    "join_as_host",
+   "login_flow",
    "mesh_two_hosts",
    "notes_shared",
    "question_ask",
@@ -312,7 +342,9 @@
    "refusals",
    "resume_after_restart",
    "telemetry",
-   "terminal"
+   "terminal",
+   "themes_files",
+   "update_sandboxed"
   ]
  },
  "$STATE/mesh-pins.json": {
@@ -341,11 +373,14 @@
    "agent_relays",
    "bot_tasks",
    "bots_nest_and_tools",
+   "catalogue_folders",
    "core_chat",
    "host_reads",
    "inbox_chat_asks",
+   "infer_ollama",
    "interrupt_and_held",
    "join_as_host",
+   "login_flow",
    "mesh_two_hosts",
    "notes_shared",
    "question_ask",
@@ -353,7 +388,9 @@
    "refusals",
    "resume_after_restart",
    "telemetry",
-   "terminal"
+   "terminal",
+   "themes_files",
+   "update_sandboxed"
   ],
   "keys": [
    "claude_models",
@@ -424,11 +461,14 @@
    "agent_relays",
    "bot_tasks",
    "bots_nest_and_tools",
+   "catalogue_folders",
    "core_chat",
    "host_reads",
    "inbox_chat_asks",
+   "infer_ollama",
    "interrupt_and_held",
    "join_as_host",
+   "login_flow",
    "mesh_two_hosts",
    "notes_shared",
    "question_ask",
@@ -436,7 +476,9 @@
    "refusals",
    "resume_after_restart",
    "telemetry",
-   "terminal"
+   "terminal",
+   "themes_files",
+   "update_sandboxed"
   ],
   "keys": [
    "<path>"
@@ -463,6 +505,7 @@
  "$STATE/telemetry/counters/<date>.jsonl": {
   "format": "jsonl",
   "by": [
+   "login_flow",
    "quit_restart",
    "refusals",
    "resume_after_restart"
@@ -484,8 +527,11 @@
    "bots_nest_and_tools",
    "host_reads",
    "inbox_chat_asks",
+   "infer_ollama",
    "interrupt_and_held",
-   "refusals"
+   "refusals",
+   "themes_files",
+   "update_sandboxed"
   ],
   "keys": [
    "errors"
@@ -522,7 +568,10 @@
    "access_accounts",
    "bot_tasks",
    "host_reads",
-   "refusals"
+   "infer_ollama",
+   "login_flow",
+   "refusals",
+   "themes_files"
   ],
   "keys": [
    "app",
@@ -542,7 +591,10 @@
    "access_accounts",
    "bot_tasks",
    "host_reads",
-   "refusals"
+   "infer_ollama",
+   "login_flow",
+   "refusals",
+   "themes_files"
   ],
   "keys": [
    "at",

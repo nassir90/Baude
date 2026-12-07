@@ -35,7 +35,10 @@ Each case gets a fresh one (`sandbox.py`): a temp `HOME` and XDG folders, `BAUDE
 repo's fakes from `tests/` as `claude`, `kubectl`, `helm`, `docker` and `gh`. `CLAUDE_CONFIG_DIR` is the sandbox's,
 so the fake claude's transcripts go there. A daemon is started in its own process group and only that group is
 stopped. Setups (`proj`: a git repository with fixed dates, so the same hashes each run; `kube`: the fake cluster's
-kubeconfig; `gh`: the fake gh's state) are named in each case and made by the runner.
+kubeconfig; `gh`: the fake gh's state) are named in each case and made by the runner. `TMPDIR` is the sandbox's too (the fake claude's sign-in mark), and
+`BAUDE_HIDE_DEPS` hides `codex` and `antigravity`, which have no fake: the Python daemon widens `PATH` with
+`/opt/homebrew/bin` and the like, and looks for `agy` in its app's folder. A `_fixture` step changes the sandbox
+between steps as a user would (`sandbox.FIXTURES`: a newer commit on the checkout's origin, a plain folder).
 
 ## Cases
 
@@ -88,7 +91,10 @@ text is on the wire, so it's part of the contract.
 Sent only in `refusals` (so only their schema checks are compared):
 
 - `browser_open`, `emission`, `emission_watch`: they start Emission (a WebKit browser window) for a Bot's profile.
-- `update`: it fetches and fast-forwards the daemon's own checkout, then restarts onto it.
+- `update` onto a newer commit: it fast-forwards the daemon's own checkout, then builds and restarts onto it.
+  `update_sandboxed` covers what it says with nothing newer and with a newer commit but a changed checkout: the
+  daemon's checkout there is a clone in the sandbox (`checkout` setup; `BAUDE_CHECKOUT` for the Rust daemon, the
+  Python one run from the clone), its origin a bare repository beside it, never the real one.
 - `restart` with `do: now`: the daemon re-executes itself, out of the sandbox's process group.
 
 Sent only where they're refused:
@@ -96,4 +102,7 @@ Sent only where they're refused:
 - `close`, `in`, `kill`, `mcp`, `mcp_close` and `mcp_line`: sent on a connection that isn't an agent run's or a
   relay's; driving an agent run needs a local model provider (`apple-claude`, `pi-claude`), which the sandbox
   doesn't have.
-- `agent`, `infer`, `files`, `mcp_relay`: asked of a model provider or agent run that isn't there.
+- `files`, `mcp_relay`: asked of a model file or agent run that isn't there.
+- `agent`: refused for a Claude model and one this host can't run (`infer_ollama`); running one needs `pi-claude`.
+  `infer` is answered by a fake Ollama (`ollama` setup: a stand-in server on a free port, `OLLAMA_HOST` its
+  address, said as `$OLLAMA`).

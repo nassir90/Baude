@@ -204,13 +204,19 @@ _answer("SIGNAL DB REPLY", DB_REPLY)
 
 
 def _db_env():
-    """A local cluster with Postgres in a pod (tests/fake_kubectl.py's k3d-dev: relay, its relay_gen_job table), for
-    the host's databases and Signal's (set before the host starts: it reads them as it runs)."""
-    import kube_fixture as kf
-    if os.environ.get("KUBECONFIG", "").startswith(T.TMP):
+    """A local cluster with Postgres in a pod (tests/fake_kubectl.py's k3d-dev at 0.0.0.0: relay, its relay_gen_job
+    table), and Docker the fake's (no real container read), for the host's databases and Signal's (set before the
+    host starts: it reads them as it runs), as test_baude's database tests have them."""
+    if os.environ.get("FAKE_KUBECTL_PG"):
         return
-    os.environ.update(KUBECONFIG=kf.make_kubeconfig(os.path.join(T.TMP, "signal-kubeconfig")),
-                      BAUDE_KUBECTL=os.path.join(T.HERE, "fake_kubectl.py"), FAKE_KUBECTL_PG="1")
+    kubeconfig = os.path.join(T.TMP, "signal-kubeconfig")
+    with open(kubeconfig, "w") as f:
+        f.write("apiVersion: v1\nkind: Config\nclusters:\n- cluster:\n    server: https://0.0.0.0:6443\n  name: k3d-dev\n"
+                "contexts:\n- context:\n    cluster: k3d-dev\n    user: dev\n  name: k3d-dev\ncurrent-context: k3d-dev\n"
+                "users:\n- name: dev\n")
+    os.chmod(kubeconfig, 0o600)
+    os.environ.update(KUBECONFIG=kubeconfig, BAUDE_KUBECTL=os.path.join(T.HERE, "fake_kubectl.py"), FAKE_KUBECTL_PG="1",
+                      BAUDE_DOCKER=os.path.join(T.HERE, "fake_docker.py"))
 
 
 _db_env()
@@ -283,11 +289,11 @@ def _lsp_repo():
 
 
 def signal_lsp_py(app):
-    import baude
+    from widgets import save_settings
     _lsp_repo()
-    baude.save_settings(signal_lsp=True)
+    save_settings(signal_lsp=True)
     win = app.window(opts(cwd=LSP_PROJ))
-    win.connect("destroy", lambda *_: baude.save_settings(signal_lsp=None))
+    win.connect("destroy", lambda *_: save_settings(signal_lsp=None))
     win.signal_run.set_active(True)
     getattr(win.toasts, "dismiss_all", lambda: None)()
     win.render_assistant([{"type": "text", "text": "It reads `previous.job_id` before it claims the next one."}])

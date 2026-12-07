@@ -606,6 +606,8 @@ impl Composer {
         self.scroll.vadjustment().connect_value_changed(move |_| {
             if let Some(me) = weak.upgrade() {
                 me.card.queue_allocate();
+                // (all of it drawn again: a scroll of a pixel or two left a row of the text where it was)
+                me.card.queue_draw();
             }
         });
         // (the scrollbar shown once the text's past the box's most, hidden under it: after this layout)

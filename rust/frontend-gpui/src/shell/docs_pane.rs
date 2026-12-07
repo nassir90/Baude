@@ -787,7 +787,7 @@ impl DocsPane {
         let core = &self.core;
         let written = |name: &str| {
             let p = core.page_named(name);
-            core.has_file(&p) || core.pages().is_empty()
+            core.has_file(&p)
         };
         let looks = page::line_looks(&kept_text, &written);
         let editing = self.editing.as_ref().map(|e| (e.line, e.input.clone()));
@@ -1449,19 +1449,10 @@ impl Render for DocsPane {
     }
 }
 
-/// A diff colour from the tokens (diff.added, diff.removed, …: the light theme's, as Record draws a change) and the
-/// alpha a token gives (diff.added-text-alpha), if it names one.
+/// A diff colour from the tokens (client_core::review's one diff palette) and the alpha a token gives, if it names one.
 pub fn diff_token(kind: &str, alpha: Option<&str>) -> ([u8; 3], f32) {
-    thread_local!(static TOKENS: Option<baude_theme::Theme> =
-        baude_theme::Theme::from_files("Default", None, None).ok());
-    TOKENS.with(|t| {
-        let t = t.as_ref();
-        let [r, g, b, _] = t
-            .and_then(|t| t.color(baude_theme::Mode::Light, &format!("diff.{kind}")))
-            .map_or([128, 128, 128, 255], |c| c.0);
-        let a = alpha
-            .and_then(|path| t?.number(baude_theme::Mode::Light, path))
-            .unwrap_or(1.);
-        ([r, g, b], a)
-    })
+    let a = alpha
+        .and_then(|path| client_core::review::diff_number(path.trim_start_matches("diff.")))
+        .unwrap_or(1.) as f32;
+    (client_core::review::diff_color(kind), a)
 }

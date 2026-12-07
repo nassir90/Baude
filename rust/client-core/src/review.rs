@@ -149,3 +149,48 @@ mod tests {
         assert!(!whole.can_step());
     }
 }
+
+/// One diff palette for every page an agent changes (Memory, Record, Meta: P729): a diff colour's RGB from
+/// schema/tokens (diff.added, diff.removed, diff.moved, diff.edited; the light set's, as Record draws a change on its
+/// page in light and dark alike), and a number token (diff.added-text-alpha, diff.mark-alpha, diff.hold-ms).
+pub fn diff_color(kind: &str) -> [u8; 3] {
+    let docs = tokens();
+    let hex = ["light.tokens.json", "base.tokens.json"].iter().find_map(|doc| {
+        docs.get(*doc)?["diff"][kind]["$value"]["hex"]
+            .as_str()
+            .map(str::to_owned)
+    });
+    hex.and_then(|h| {
+        let h = h.trim_start_matches('#');
+        let n = u32::from_str_radix(h.get(..6)?, 16).ok()?;
+        Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+    })
+    .unwrap_or([128, 128, 128])
+}
+
+pub fn diff_number(name: &str) -> Option<f64> {
+    let docs = tokens();
+    ["light.tokens.json", "base.tokens.json"]
+        .iter()
+        .find_map(|doc| docs.get(*doc)?["diff"][name]["$value"].as_f64())
+}
+
+fn tokens() -> &'static std::collections::BTreeMap<&'static str, serde_json::Value> {
+    static DOCS: std::sync::OnceLock<std::collections::BTreeMap<&'static str, serde_json::Value>> =
+        std::sync::OnceLock::new();
+    DOCS.get_or_init(|| {
+        baude_tokens::DOCUMENTS
+            .iter()
+            .filter_map(|(name, text)| Some((*name, serde_json::from_str(text).ok()?)))
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod palette_tests {
+    #[test]
+    fn diff_colours_found() {
+        assert_ne!(super::diff_color("removed"), [128, 128, 128]);
+        assert_eq!(super::diff_number("added-text-alpha"), Some(0.22));
+    }
+}

@@ -38,8 +38,8 @@ mod imp {
     /// The text view with what's drawn over its unseen markers: a list's bullets, a rule (recordui.NotesView).
     #[derive(Default)]
     pub struct NotesView {
-        /// (offset, kind): "bullet", "hollow", "rule".
-        pub marks: RefCell<Vec<(i32, &'static str)>>,
+        /// (offset, kind, list level): "bullet", "hollow", "rule".
+        pub marks: RefCell<Vec<(i32, &'static str, i32)>>,
     }
 
     #[glib::object_subclass]
@@ -61,7 +61,7 @@ mod imp {
             let view = self.obj();
             let buffer = view.buffer();
             let color = view.color();
-            for (offset, kind) in self.marks.borrow().iter() {
+            for (offset, kind, level) in self.marks.borrow().iter() {
                 let it = buffer.iter_at_offset(*offset);
                 let (here, _) = view.cursor_locations(Some(&it));
                 if *kind == "rule" {
@@ -562,13 +562,14 @@ impl PageEditor {
                     marks.push((
                         line_start + line[..at].chars().count() as i32,
                         if level % 2 == 1 { "hollow" } else { "bullet" },
+                        level as i32,
                     ));
                 }
                 LineKind::Item { level, .. } => whole(&format!("inum{level}")),
                 LineKind::ItemMore => whole("item0"),
                 LineKind::Quote => whole("quote"),
                 LineKind::Code { .. } => whole("pre"),
-                LineKind::Rule if !here => marks.push((line_start, "rule")),
+                LineKind::Rule if !here => marks.push((line_start, "rule", 0)),
                 _ => {}
             }
             for (range, kind) in &look.spans {
@@ -616,19 +617,10 @@ impl PageEditor {
     }
 }
 
-/// A diff colour from the tokens (diff.added, diff.removed, …: the light theme's, as Record draws a change) and the
-/// alpha a token gives (diff.added-text-alpha), if it names one.
+/// A diff colour from the tokens (client_core::review's one diff palette) and the alpha a token gives, if it names one.
 pub fn diff_token(kind: &str, alpha: Option<&str>) -> ([u8; 3], f32) {
-    thread_local!(static TOKENS: Option<baude_theme::Theme> =
-        baude_theme::Theme::from_files("Default", None, None).ok());
-    TOKENS.with(|t| {
-        let t = t.as_ref();
-        let [r, g, b, _] = t
-            .and_then(|t| t.color(baude_theme::Mode::Light, &format!("diff.{kind}")))
-            .map_or([128, 128, 128, 255], |c| c.0);
-        let a = alpha
-            .and_then(|path| t?.number(baude_theme::Mode::Light, path))
-            .unwrap_or(1.);
-        ([r, g, b], a)
-    })
+    let a = alpha
+        .and_then(|path| client_core::review::diff_number(path.trim_start_matches("diff.")))
+        .unwrap_or(1.) as f32;
+    (client_core::review::diff_color(kind), a)
 }

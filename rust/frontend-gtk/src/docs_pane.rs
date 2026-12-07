@@ -213,6 +213,7 @@ impl DocsPane {
         main.append(&review.root);
         *pane.review.borrow_mut() = Some(review);
         let slide = PaneSlide::new(&split, &tree_scroll, &[tree_btn.clone()], false);
+        slide.set_open_size(200);
         *pane.slide.borrow_mut() = Some(slide);
         let weak = Rc::downgrade(&pane);
         tree_scroll.connect_visible_notify(move |w| {
@@ -291,7 +292,7 @@ impl DocsPane {
             weak.upgrade().is_none_or(|pane| {
                 let core = pane.core.borrow();
                 let page = core.page_named(name);
-                core.has_file(&page) || core.pages().is_empty()
+                core.has_file(&page)
             })
         });
         let weak = Rc::downgrade(&pane);

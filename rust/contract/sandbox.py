@@ -44,9 +44,13 @@ def machine_names():
     return out
 
 
+REAL_CLIS = ("claude", "codex", "agy", "antigravity", "gemini", "ollama")
+
+
 def _system_path():
-    """The system's folders, less any holding a real claude (never run here)."""
-    return [d for d in SYSTEM_PATH if os.path.isdir(d) and not os.path.exists(os.path.join(d, "claude"))]
+    """The system's folders, less any holding a real agent CLI (never run here)."""
+    return [d for d in SYSTEM_PATH if os.path.isdir(d)
+            and not any(os.path.exists(os.path.join(d, c)) for c in REAL_CLIS)]
 
 
 class Sandbox:
@@ -86,7 +90,7 @@ class Sandbox:
                  FAKE_GH_STATE=os.path.join(self.root, "gh.json"),
                  GIT_CONFIG_GLOBAL=os.path.join(self.home, ".gitconfig"), GIT_CONFIG_NOSYSTEM="1",
                  CLAUDE_CONFIG_DIR=os.path.join(self.home, ".claude"), FAKE_CLAUDE_TRANSCRIPTS="1",
-                 PYTHONDONTWRITEBYTECODE="1", PATH=":".join([self.bin, *_system_path()]))
+                 PYTHONDONTWRITEBYTECODE="1", OLLAMA_HOST="127.0.0.1:9", PATH=":".join([self.bin, *_system_path()]))
         e.update(extra)
         return e
 

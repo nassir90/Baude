@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeSet, sync::OnceLock};
 
-use regex::Regex;
+use regex_lite::Regex;
 use serde_json::{Value, json};
 
 use crate::state::AppState;

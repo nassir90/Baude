@@ -14,8 +14,8 @@ use leptos::{prelude::*, task::spawn_local};
 use client_core::copy::say;
 
 use crate::{
-    chatview::ChatPane, mainmenu::MainMenu, server, sidebar::Sidebar, signin::SignIn, style,
-    widgets::IconButton,
+    chatview::ChatPane, inboxview::InboxPage, mainmenu::MainMenu, server, sidebar::Sidebar,
+    signin::SignIn, style, widgets::IconButton,
 };
 
 #[derive(Clone)]
@@ -103,12 +103,15 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
     let title = {
         let shell = shell.clone();
         move || {
+            if view.with(|v| v.inbox_open) {
+                return Some(say("inbox.title", &[]));
+            }
             let chat = view.with(|v| v.selected_chat.clone())?;
             shell.read(|app| app.session(&chat).map(client_core::desktop::chat_title))
         }
     };
     provide_context(shell);
-    let chat_open = move || view.with(|v| v.selected_chat.is_some());
+    let chat_open = move || view.with(|v| v.selected_chat.is_some() || v.inbox_open);
     view! {
         <div class="baude-window" class:chat-open=chat_open>
             <header class="headerbar baude-frame">
@@ -118,7 +121,9 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
                             <IconButton
                                 icon="go-previous-symbolic"
                                 tip=say("browser.back", &[])
-                                on_click=move || view.update(|v| v.selected_chat = None)
+                                on_click=move || view.update(|v| {
+                                    if v.inbox_open { v.inbox_open = false } else { v.selected_chat = None }
+                                })
                             />
                         </span>
                     </Show>
@@ -136,7 +141,9 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
             <main class="window-body">
                 <Sidebar/>
                 <div class="baude-main baude-inside">
-                    <ChatPane/>
+                    <Show when=move || view.with(|v| v.inbox_open) fallback=|| view! { <ChatPane/> }>
+                        <InboxPage/>
+                    </Show>
                 </div>
             </main>
         </div>

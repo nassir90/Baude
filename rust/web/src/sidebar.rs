@@ -30,6 +30,7 @@ pub fn Sidebar() -> impl IntoView {
     view! {
         <nav class="session-sidebar baude-sidebar baude-frame" aria-label=say("sidebar.sessions", &[])>
             <div class="sidebar-top">
+                <InboxRow/>
                 <label class="search-entry">
                     <Icon name="system-search-symbolic"/>
                     <input
@@ -177,5 +178,28 @@ pub fn open_chat(item: HostItem) {
         spawn_local(async move {
             let _ = client.attach_chat(&item.id, true).await;
         });
+    }
+}
+
+/// The Inbox's row over Search sessions (inboxview.InboxRow): its icon, its name, and how many things wait on you.
+#[component]
+fn InboxRow() -> impl IntoView {
+    let shell = shell();
+    let view = shell.view;
+    let count = Memo::new(move |_| shell.read(client_core::inbox::waiting_count));
+    let open = move || view.with(|v| v.inbox_open);
+    view! {
+        <button
+            type="button"
+            class="flat sidebar-action"
+            class:selected=open
+            title=say("inbox.tip", &[])
+            aria-current=move || open().then_some("page")
+            on:click=move |_| view.update(|v| v.inbox_open = true)
+        >
+            <Icon name="mail-unread-symbolic"/>
+            <span class="row-title">{say("inbox.title", &[])}</span>
+            <span class="dim-label" hidden=move || count.get() == 0>{move || count.get().to_string()}</span>
+        </button>
     }
 }

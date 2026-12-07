@@ -102,3 +102,52 @@ pub fn now() -> f64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |elapsed| elapsed.as_secs_f64())
 }
+
+/// A moment in local time, as far as the apps say it: its day (counted from 1970-01-01 there), date and clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Local {
+    pub day: i64,
+    pub month: u8,
+    pub date: u8,
+    pub hour: u8,
+    pub minute: u8,
+    /// Monday is 0.
+    pub weekday: u8,
+}
+
+/// A moment in local time: the system's time zone natively, the browser's in the page (which so needs no time
+/// zone database of its own).
+pub fn local(at: f64) -> Option<Local> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let at = jiff::Timestamp::from_second(at as i64).ok()?;
+        let offset = jiff::tz::TimeZone::system().to_offset(at);
+        let time = offset.to_datetime(at);
+        let day = (at.as_second() + i64::from(offset.seconds())).div_euclid(86_400);
+        Some(Local {
+            day,
+            month: time.month() as u8,
+            date: time.day() as u8,
+            hour: time.hour() as u8,
+            minute: time.minute() as u8,
+            weekday: time.weekday().to_monday_zero_offset() as u8,
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let date = js_sys::Date::new(&(at * 1000.0).into());
+        if date.get_time().is_nan() {
+            return None;
+        }
+        // (getTimezoneOffset is minutes behind UTC)
+        let offset = -(date.get_timezone_offset() * 60.0) as i64;
+        Some(Local {
+            day: (at as i64 + offset).div_euclid(86_400),
+            month: date.get_month() as u8 + 1,
+            date: date.get_date() as u8,
+            hour: date.get_hours() as u8,
+            minute: date.get_minutes() as u8,
+            weekday: ((date.get_day() + 6) % 7) as u8,
+        })
+    }
+}

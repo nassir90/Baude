@@ -285,6 +285,28 @@ async fn main() -> ExitCode {
                 walk.shot("sessions").await;
                 walk.check("sessions").await;
             }
+            // The Inbox: the fixture asks, Queued and Dismissed, Pending's chat waiting on Bash.
+            let _ = chrome.eval("[...document.querySelectorAll('.sidebar-action')].find(b => b.textContent.includes('Inbox'))?.click()").await;
+            if walk
+                .step(
+                    "inbox",
+                    chrome
+                        .wait_for(
+                            "document.querySelectorAll('.ask-card').length >= 2",
+                            "the Inbox's asks",
+                        )
+                        .await,
+                )
+                .await
+            {
+                walk.shot("inbox").await;
+                walk.check("inbox").await;
+            }
+            if mobile {
+                let _ = chrome
+                    .eval("document.querySelector('.headerbar .start button')?.click()")
+                    .await;
+            }
             let _ = chrome.eval(&click_text("list the files")).await;
             if walk
                 .step(

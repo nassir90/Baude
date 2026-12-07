@@ -6,6 +6,8 @@
 
 mod app;
 mod chatview;
+mod hostfilter;
+mod inboxview;
 mod mainmenu;
 mod markdownview;
 mod server;

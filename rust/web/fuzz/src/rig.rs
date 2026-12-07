@@ -254,6 +254,9 @@ impl Rig {
             let log = std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
             return Err(format!("the host didn't start:\n{log}"));
         }
+        seed_inbox(&socket)
+            .await
+            .map_err(|e| format!("the Inbox's fixtures: {e}"))?;
         // The host command the server's streams run: the same host, its connect.
         let command = root.join("host-command");
         let mut script = String::from("#!/bin/sh\nexec env -i");
@@ -393,4 +396,82 @@ pub async fn probe(url: &str) -> Result<usize, String> {
             other => return Err(format!("{other:?}")),
         }
     }
+}
+
+/// One line-delimited JSON exchange on the host's own socket, as a chat's own tools make it.
+async fn host_says(socket: &Path, chat: &str, messages: &[Value]) -> Result<Vec<Value>, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let stream = tokio::net::UnixStream::connect(socket)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (read, mut write) = stream.into_split();
+    let mut lines = BufReader::new(read).lines();
+    let mut hello = json!({"op": "hello", "client": "baude", "version": baude_wire::constants::VERSION, "here": true});
+    if !chat.is_empty() {
+        hello["as"] = json!(chat);
+    }
+    let mut out = Vec::new();
+    for (n, message) in std::iter::once(&hello).chain(messages).enumerate() {
+        let mut message = message.clone();
+        message["req"] = json!(n + 1);
+        write
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        loop {
+            let line = tokio::time::timeout(Duration::from_secs(15), lines.next_line())
+                .await
+                .map_err(|_| format!("no answer to {}", message["op"]))?
+                .map_err(|e| e.to_string())?
+                .ok_or("the host closed the socket")?;
+            let reply: Value = serde_json::from_str(&line).unwrap_or_default();
+            if reply["req"] == json!(n + 1) {
+                if reply["op"] == "error" {
+                    return Err(format!("{}: {}", message["op"], reply["error"]));
+                }
+                out.push(reply);
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The Inbox's fixtures: two asks a chat raised (one with a form, one long), one dismissed, and a chat left waiting
+/// on a permission.
+pub async fn seed_inbox(socket: &Path) -> Result<(), String> {
+    let chat = "0b1c2d3e-0000-4000-8000-000000000002";
+    let body = "The checkout total is off by the delivery fee on orders over €50.\n\n\
+        I can fix it in `cart/total.py` and add a test for the threshold.\n\n| Order | Shown | Right |\n|---|---|---|\n\
+        | €49 | €53.50 | €53.50 |\n| €51 | €55.50 | €51.00 |\n\nShall I go ahead?";
+    host_says(socket, chat, &[
+        json!({"op": "inbox_raise", "session": chat, "title": "Fix the delivery fee over €50?", "body": body,
+               "buttons": [{"label": "Fix it", "style": "primary"}, {"label": "Not now"}],
+               "form": [{"name": "branch", "label": "Branch", "type": "choice", "choices": ["main", "fix/total"], "default": "fix/total"},
+                        {"name": "test", "label": "Add a test", "type": "bool", "default": true}]}),
+        json!({"op": "inbox_raise", "session": chat, "title": "Which payment provider?",
+               "body": "Stripe charges 1.4% here, the bank's terminal a flat 20c. Most orders are under €15.",
+               "buttons": [{"label": "Stripe"}, {"label": "The bank's"}]}),
+    ]).await?;
+    let raised = host_says(
+        socket,
+        chat,
+        &[
+            json!({"op": "inbox_raise", "session": chat, "title": "Rename the shop?",
+        "body": "A shorter name would fit the receipts.", "buttons": [{"label": "Rename"}]}),
+        ],
+    )
+    .await?;
+    let ask = raised
+        .last()
+        .and_then(|r| r["ask"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    host_says(socket, "", &[json!({"op": "inbox_dismiss", "ask": ask})])
+        .await
+        .ok();
+    // A chat waiting on a permission: the fake claude's listing turn asks for Bash.
+    host_says(socket, "", &[json!({"op": "input", "session": "0b1c2d3e-0000-4000-8000-000000000001", "msg": {
+        "type": "user", "uuid": "22222222-2222-4222-8222-222222222222", "message": {"role": "user", "content": "list the files"}}})]).await?;
+    Ok(())
 }

@@ -1197,6 +1197,7 @@ impl Inner {
         }
         let repo = view.is_repo();
         self.picker.set_visible(repo);
+        self.list_scroll.set_visible(repo || view.page.is_none());
         let (name, more, tip) = view.picker();
         self.picked_name.set_label(&name);
         self.picked_more.set_label(more.as_deref().unwrap_or(""));

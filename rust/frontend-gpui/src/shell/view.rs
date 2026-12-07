@@ -159,6 +159,7 @@ impl Render for Shell {
         let header = self.header(&skin, metrics, cx);
         let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
         self.show_scene(metrics, window);
+        self.shared_seen(cx);
         let body = match self.view.main {
             MainPage::Chat => self.chat(&skin, metrics, window, cx).into_any_element(),
             MainPage::Inbox => self.inbox_view(&skin, metrics, window, cx),

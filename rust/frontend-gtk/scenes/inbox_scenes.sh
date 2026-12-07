@@ -68,6 +68,28 @@ for name, ring in (("1-before.png", None), ("1-after.png", (53, 132, 228))):
     im.save(os.path.join(sys.argv[3], name))
 PY
 export BAUDE_GH=$sandbox/fake-gh FAKE_GH_STATE=$sandbox/fake-gh.json FAKE_GH_SIGNED_IN=1
+# the Shared notebook, as its host keeps it (state_dir/shared/docs): Home and two pages
+mkdir -p "$XDG_STATE_HOME/baude/shared/docs/Projects"
+cat >"$XDG_STATE_HOME/baude/shared/docs/Home.md" <<'MD'
+# Shared
+
+What every agent on every host is told of. Keep it short: link pages for the detail.
+
+- **Releases** go out from `main` on Tuesdays; see [[Projects:Releases]].
+- Ask before touching anything under `infra/`.
+MD
+cat >"$XDG_STATE_HOME/baude/shared/docs/Projects/Releases.md" <<'MD'
+# Releases
+
+1. Tag `main` as `vX.Y`.
+2. Run the release task on lab-mac and wait for its ask.
+3. Post the notes in #releases.
+MD
+cat >"$XDG_STATE_HOME/baude/shared/docs/Style.md" <<'MD'
+# Style
+
+Plain words, short sentences. Say what happened, not that something "went".
+MD
 
 display=:$((90 + RANDOM % 400))
 setsid Xvfb "$display" -screen 0 1700x1100x24 -nolisten tcp >/dev/null 2>&1 &
@@ -178,6 +200,7 @@ SCENE_LIST=(
     "feedback-working|feedback|feedback:select:11"
     "feedback-all|feedback|feedback:all feedback:select:7"
     "feedback-merge|feedback|feedback:merge"
+    "shared-docs|shared|"
 )
 
 run_scenes() {  # theme

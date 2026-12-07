@@ -15,6 +15,11 @@ case $app in
   *) echo "unknown app $app" >&2; exit 2 ;;
 esac
 stem="baude-$app-$version-$target"
+# (the companion apps built beside a desktop: put beside its binary, where Baude and the daemon look for them)
+companions=()
+if [ "$app" != daemon ]; then
+  for c in emission multiplex record; do [ -f "target/release/$c" ] && companions+=("target/release/$c"); done
+fi
 dist=$PWD/dist stage=$PWD/target/stage/$stem
 rm -rf "$stage" && mkdir -p "$dist" "$stage"
 
@@ -27,10 +32,12 @@ case $target in
       cargo packager -p "$crate" --release --formats app --out-dir "$stage"
       bundle="$stage/$product.app"
       [ "$app" = gtk ] && "$here/macos-gtk-runtime.sh" "$bundle"
+      for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$bundle/Contents/MacOS/"; done
       ditto -c -k --keepParent "$bundle" "$dist/$stem.zip"
     fi ;;
   *-linux-*)
     cp "target/release/$crate" "$stage/"
+    for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$stage/"; done
     tar -C "$(dirname "$stage")" -czf "$dist/$stem.tar.gz" "$stem" ;;
   *-windows-*)
     mkdir -p "$stage/bin"

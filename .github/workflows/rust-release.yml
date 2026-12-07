@@ -152,6 +152,12 @@ jobs:
             gtk) cargo build --release -p frontend-gtk --features gtk ;;
             gpui) cargo build --release -p frontend-gpui --features "${FEATURES:-gpui}" ;;
           esac
+          # (the companion apps beside the desktop, drawn by the same frontend: Emission, Multiplex and Record on
+          # Linux and with GPUI on macOS; not yet on Windows, nor gtk-rs on macOS, which has no WebKitGTK or VTE)
+          case "${{ matrix.app }}-${{ runner.os }}" in
+            gtk-Linux) cargo build --release -p emission -p multiplex -p record --features emission/gtk,multiplex/gtk,record/gtk ;;
+            gpui-Linux|gpui-macOS) cargo build --release -p emission -p multiplex -p record --features "emission/${FEATURES:-gpui},multiplex/${FEATURES:-gpui},record/${FEATURES:-gpui}" ;;
+          esac
 
       - name: cargo-packager
         if: steps.build.outcome == 'success' && runner.os == 'macOS' && matrix.app != 'daemon'

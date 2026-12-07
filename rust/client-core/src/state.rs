@@ -471,6 +471,16 @@ pub struct HostItem {
     pub id: String,
 }
 
+/// How the sessions sidebar groups chats (sessionsidebar.group_by: P870, P306).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarGroupBy {
+    #[default]
+    Folder,
+    Created,
+    Updated,
+}
+
 /// One window's navigation state, independent of host connections and widget instances.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -483,6 +493,7 @@ pub struct ViewState {
     pub dismissed_inbox_open: bool,
     pub sidebar_groups: BTreeSet<String>,
     pub sidebar_hosts: BTreeSet<String>,
+    pub sidebar_group_by: SidebarGroupBy,
     pub inbox_hosts: BTreeSet<String>,
     /// The Inbox's search, and the Bots its filter picked (none: every one).
     pub inbox_query: String,

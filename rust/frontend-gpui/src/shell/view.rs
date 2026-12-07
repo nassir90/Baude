@@ -17,8 +17,9 @@ use gpui::{
     StyledImage, Window, anchored, deferred, div, img, list, prelude::FluentBuilder, px, relative,
     svg,
 };
+use client_core::hosts::{AddHost, HostAction, deactivated_note};
 use gpui_component::{
-    ActiveTheme, IconName, Selectable, Sizable, TitleBar,
+    ActiveTheme, Disableable, IconName, Selectable, Sizable, TitleBar,
     button::{Button, ButtonVariants},
     input::Input,
     text::{TextView, TextViewStyle},
@@ -139,6 +140,10 @@ fn row() -> Div {
     div().flex().flex_row().items_center().min_w_0()
 }
 
+pub(super) fn icon_of(path: &'static str) -> gpui::Svg {
+    icon(path)
+}
+
 fn icon(path: &'static str) -> gpui::Svg {
     svg().path(path).size(px(16.)).flex_shrink_0()
 }
@@ -167,6 +172,12 @@ impl Render for Shell {
             *self.main_entries.borrow_mut() = Some(entries);
         }
         let theme = cx.theme().clone();
+        // (what went wrong, kept for the health light's Recent)
+        if let Some(failure) = self.failure.clone()
+            && self.notices.recent().first().is_none_or(|n| n.words != failure)
+        {
+            self.notices.push(failure, None);
+        }
         let skin = self.skin.clone();
         skin.set_dark(theme.mode.is_dark());
         let metrics = Metrics::of(&self.package);
@@ -182,6 +193,7 @@ impl Render for Shell {
             .side_panel_open
             .then(|| self.side_panel(&skin, metrics, cx));
         // (a click outside an open menu closes it; the menu itself hangs from its button)
+        let over = self.views.open.map(|which| self.views_view(which, window, cx));
         let dismiss = self.menu.map(|_| {
             div()
                 .id("dismiss-menu")
@@ -256,6 +268,7 @@ impl Render for Shell {
                     .children(capture),
             )
             .children(dismiss)
+            .children(over)
             .children(overlays)
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_send_feedback))
@@ -494,15 +507,9 @@ impl Shell {
             .map(|chat| chat.fast == Some(true))
             .unwrap_or(self.draft_options.fast);
         let has_efforts = selected.is_some_and(|m| !m.efforts.is_empty());
-        let unhealthy = !self.frame.problems.is_empty();
-        let health_tip = if unhealthy {
-            say(
-                "health.tip_items",
-                &[("n", self.frame.problems.len().into())],
-            )
-        } else {
-            say("health.tip", &[])
-        };
+        let light = client_core::health::light(&self.frame.health);
+        let unhealthy = light.warn;
+        let health_tip = light.tip.clone();
         let mut menu = self
             .menu
             .map(|open| (open, self.menu_view(open, cx).into_any_element()));
@@ -669,6 +676,25 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.setting(ChatSetting::Fast(!fast), cx)
                         })),
+                ))
+            })
+            .when(self.frame.providers.visible(), |el| {
+                let choices = &self.frame.providers;
+                el.child(hang(
+                    wear(
+                        "provider",
+                        &model_look,
+                        false,
+                        dropdown("provider-button", &model_look, choices.label(None), !choices.only())
+                            .tooltip(choices.tip())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if !this.frame.providers.only() {
+                                    this.toggle_menu(Menu::Provider, cx)
+                                }
+                            })),
+                    ),
+                    menu_for(Menu::Provider),
+                    true,
                 ))
             })
             .child(hang(
@@ -899,8 +925,19 @@ impl Shell {
                             )
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Host, cx)),
+                            )
+                            // (right-click: its host menu, sessionsidebar.host_menu)
+                            .on_mouse_down(
+                                gpui::MouseButton::Right,
+                                cx.listener(|this, _, _, cx| {
+                                    this.menu = Some(Menu::HostMenu);
+                                    cx.notify();
+                                }),
                             ),
-                        menu_for(Menu::Host),
+                        {
+                            let (a, b, c) = (menu_for(Menu::Host), menu_for(Menu::HostMenu), menu_for(Menu::AddHost));
+                            a.or(b).or(c)
+                        },
                         true,
                     )),
             )
@@ -942,6 +979,8 @@ impl Shell {
             .pb(px(12.))
             .gap(px(if dressed { 8. } else { 0. }));
         let folder_ink = skin.header_ink().filter(|_| dressed);
+        let words = desktop::query_words(&self.view.sidebar_query);
+        let found = self.token_color("found.match", theme.mode.is_dark());
         for group in &self.frame.groups {
             let folded = self.view.folded_groups.contains(&group.key);
             let key = group.key.clone();
@@ -1004,7 +1043,12 @@ impl Shell {
                     .id(SharedString::from(format!("{}:{}", chat.host, chat.id)))
                     .gap(px(8.))
                     .pl(indent)
-                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    // (a title too long for the row fades out where it's cut; what's searched for shaded: B-42, P780)
+                    .child(div().flex_1().min_w_0().child(super::fade::fade_text(
+                        title.to_string(),
+                        desktop::find_spans(&title, &words),
+                        found,
+                    )))
                     .children(dot.map(|color| div().size(px(8.)).rounded_full().bg(color)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1063,21 +1107,124 @@ impl Shell {
             .overflow_y_scroll();
         match menu {
             Menu::Health => {
-                let lines: Vec<String> = if self.frame.problems.is_empty() {
-                    self.frame
-                        .hosts
-                        .iter()
-                        .map(|h| match &h.link {
-                            Some(link) => format!("{}: {link}", h.label),
-                            None => h.label.clone(),
-                        })
-                        .collect()
-                } else {
-                    self.frame.problems.clone()
-                };
-                for line in lines {
-                    entries = entries.child(div().p(px(8.)).text_sm().child(line));
+                let list = client_core::health::list(&self.frame.health, &self.frame.health_host, &self.notices);
+                let heading = |text: String| div().px(px(8.)).pt(px(6.)).font_weight(FontWeight::BOLD).child(text);
+                if let Some(title) = list.title.clone() {
+                    entries = entries.child(heading(title));
+                    for item in &list.items {
+                        entries = entries.child(
+                            row()
+                                .gap(px(10.))
+                                .p(px(8.))
+                                .child(icon_of(if item.icon == "drive-harddisk-symbolic" {
+                                    "adwaita/drive-harddisk-symbolic.svg"
+                                } else {
+                                    "adwaita/dialog-warning-symbolic.svg"
+                                }))
+                                .child(column().child(item.title.clone()).children(item.subtitle.clone().map(|s| {
+                                    div().text_sm().text_color(theme.muted_foreground).child(s)
+                                }))),
+                        );
+                    }
                 }
+                if let Some(memory) = list.memory.clone() {
+                    entries = entries.child(div().px(px(8.)).text_sm().text_color(theme.muted_foreground).child(memory));
+                }
+                entries = entries.child(heading(list.recent_title.clone()));
+                if list.recent.is_empty() {
+                    entries = entries.child(div().p(px(8.)).text_color(theme.muted_foreground).child(list.nothing.clone()));
+                }
+                for (notice, when) in &list.recent {
+                    entries = entries.child(
+                        column()
+                            .p(px(8.))
+                            .child(notice.words.clone())
+                            .child(div().text_sm().text_color(theme.muted_foreground).child(when.clone())),
+                    );
+                }
+            }
+            Menu::Provider => {
+                let choices = self.frame.providers.clone();
+                for (n, (host, keys)) in choices.hosts.iter().enumerate() {
+                    if n > 0 {
+                        entries = entries.child(div().h(px(1.)).my(px(4.)).bg(theme.border));
+                    }
+                    entries = entries.child(
+                        div().px(px(8.)).pt(px(4.)).text_sm().font_weight(FontWeight::BOLD).text_color(theme.muted_foreground).child(host.clone()),
+                    );
+                    for (key, name) in keys {
+                        let target = choices.pick(key).map(str::to_owned);
+                        entries = entries.child(
+                            menu_button(SharedString::from(format!("provider-{key}")), name.clone(), choices.picked.as_deref() == Some(key.as_str()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.menu = None;
+                                    if let Some(target) = target.clone() {
+                                        this.setting(ChatSetting::Model(target), cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                }
+            }
+            Menu::HostMenu => {
+                let picked = self.host_for_new();
+                let sections = self.network.read(|app| app.hosts.host_menu(picked.as_deref()));
+                for (n, section) in sections.into_iter().enumerate() {
+                    if n > 0 {
+                        entries = entries.child(div().h(px(1.)).my(px(4.)).bg(theme.border));
+                    }
+                    for (k, (action, label)) in section.into_iter().enumerate() {
+                        entries = entries.child(menu_button(("host-menu", n * 10 + k), label, false).on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                match &action {
+                                    HostAction::Deactivate(key, off) => {
+                                        this.network.deactivate(key, *off);
+                                        let name = this.frame.hosts.iter().find(|h| &h.key == key).map_or(key.clone(), |h| h.label.clone());
+                                        this.toast(deactivated_note(&name, *off), cx);
+                                        this.menu = None;
+                                    }
+                                    HostAction::AddHost => {
+                                        this.menu = Some(Menu::AddHost);
+                                        this.add_host.update(cx, |input, cx| {
+                                            input.set_value("", window, cx);
+                                            input.focus(window, cx);
+                                        });
+                                    }
+                                }
+                                this.refresh(cx);
+                            },
+                        )));
+                    }
+                }
+            }
+            Menu::AddHost => {
+                let text = self.add_host.read(cx).value().to_string();
+                let ok = AddHost::destination(&text).is_some();
+                entries = entries
+                    .child(div().p(px(8.)).font_weight(FontWeight::BOLD).child(AddHost::heading()))
+                    .child(div().px(px(8.)).child(Input::new(&self.add_host).small()))
+                    .child(
+                        row()
+                            .justify_end()
+                            .gap(px(8.))
+                            .p(px(8.))
+                            .child(flat("add-host-cancel").label(say("common.cancel", &[])).on_click(cx.listener(|this, _, _, cx| {
+                                this.menu = None;
+                                cx.notify();
+                            })))
+                            .child(Button::new("add-host-go").primary().small().label(AddHost::verb()).disabled(!ok).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let text = this.add_host.read(cx).value().to_string();
+                                    if let Some(place) = AddHost::destination(&text) {
+                                        this.network.add(place, true);
+                                        this.toast(AddHost::looking(&text), cx);
+                                    }
+                                    this.menu = None;
+                                    cx.notify();
+                                },
+                            ))),
+                    );
             }
             Menu::Main => {
                 for entry in self.main_entries.borrow_mut().take().unwrap_or_default() {
@@ -1204,7 +1351,10 @@ impl Shell {
             }
         }
         let width = match menu {
-            Menu::Health => 320.,
+            Menu::Health => 380.,
+            Menu::Provider => 240.,
+            Menu::HostMenu => 194.,
+            Menu::AddHost => 300.,
             Menu::Main => Shell::main_menu_width(),
             Menu::Model => 290.,
             Menu::Effort => 200.,

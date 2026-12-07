@@ -15,16 +15,19 @@ pub mod codex_relay;
 pub mod composer;
 pub mod connection;
 pub mod copy;
+pub mod databases;
 pub mod deps_page;
 pub mod desktop;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod disk;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dock;
+pub mod docker;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod feedback;
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
+pub mod health;
 pub mod history;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host_ask;
@@ -32,6 +35,8 @@ pub mod host_filter;
 pub mod hosts;
 pub mod inbox;
 pub mod inboxask;
+pub mod kube;
+pub mod kubehome;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod main_menu;
 #[cfg(not(target_arch = "wasm32"))]
@@ -40,14 +45,17 @@ pub mod mesh_versions;
 pub mod meta_settings;
 pub mod models;
 pub mod network;
+pub mod providers;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod prefs;
 pub mod reach;
+pub mod resources;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod record_launch;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod restart;
 pub mod rt;
+pub mod shots;
 pub mod state;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod subscriptions;

@@ -8,7 +8,8 @@ use std::{
 
 use crate::{
     copy::say,
-    state::{AppState, HostItem, ViewState},
+    state::{AppState, HostItem, SidebarGroupBy, ViewState},
+    when,
     wire::types::Session,
 };
 
@@ -39,6 +40,10 @@ pub struct SidebarRow {
     pub dot: Dot,
     /// Its host isn't connected: its row says so.
     pub dead: bool,
+    /// Top-level Bot row (true even when sorted by date, P306).
+    pub is_bot: bool,
+    /// Archived chat kept visible where it belongs because it (or a child) is currently open (P698, P422).
+    pub archived_open: bool,
 }
 
 impl SidebarRow {
@@ -96,9 +101,55 @@ fn unseen(chat: &Session) -> bool {
     ended.is_some() && ended != value(&chat.seen)
 }
 
+/// Where what was typed is in text (any case), as lookup.find_spans: [(start, end)] in characters, in order and merged.
+pub fn find_spans(text: &str, words: &[String]) -> Vec<(usize, usize)> {
+    let low: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+    if low.len() != text.chars().count() {
+        return Vec::new(); // (a letter whose lower case is longer: no marks rather than wrong ones)
+    }
+    let mut spans = Vec::new();
+    for word in words {
+        let w: Vec<char> = word.chars().flat_map(char::to_lowercase).collect();
+        if w.is_empty() || w.len() > low.len() {
+            continue;
+        }
+        let mut i = 0;
+        while i + w.len() <= low.len() {
+            if low[i..i + w.len()] == w[..] {
+                spans.push((i, i + w.len()));
+                i += w.len();
+            } else {
+                i += 1;
+            }
+        }
+    }
+    spans.sort();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in spans {
+        match merged.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    merged
+}
+
+/// The sidebar search's words (what find_spans marks).
+pub fn query_words(query: &str) -> Vec<String> {
+    query.split_whitespace().map(str::to_lowercase).collect()
+}
+
 /// When a chat was last used: the last thing said in it, else its transcript's time.
 pub fn last_used(chat: &Session) -> f64 {
     [&chat.said, &chat.updated, &chat.created]
+        .into_iter()
+        .find_map(|time| time.as_ref()?.as_ref()?.as_f64())
+        .unwrap_or(0.0)
+}
+
+/// When a chat was made (sessionlist.made_at).
+pub fn made_at(chat: &Session) -> f64 {
+    [&chat.created, &chat.updated, &chat.said]
         .into_iter()
         .find_map(|time| time.as_ref()?.as_ref()?.as_f64())
         .unwrap_or(0.0)
@@ -164,24 +215,113 @@ pub fn chat_title(chat: &Session) -> String {
         .map_or_else(|| say("sidebar.new_session", &[]), str::to_owned)
 }
 
+/// Of every host's chats, those an agent on another host started (spawned_by: a chat of another host, none of their
+/// own host's), and those such a chat started in turn there (sessionlist.started_elsewhere): each is listed only under
+/// the agent that started it. One whose agent is nowhere is its own host's.
+fn started_elsewhere(every: &[(&str, &Session, bool)]) -> BTreeSet<(String, String)> {
+    let by_host: BTreeMap<(&str, &str), &Session> = every
+        .iter()
+        .map(|(h, c, _)| ((*h, c.id.as_str()), *c))
+        .collect();
+    let mut hosts_of: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (h, c, _) in every {
+        hosts_of.entry(c.id.as_str()).or_default().insert(h);
+    }
+    let far = |host: &str, chat: &Session| -> bool {
+        let (host_now, mut at, mut seen) = (host, chat, BTreeSet::new());
+        loop {
+            let Some(by) = at.spawned_by.as_ref().and_then(Option::as_deref) else {
+                return false;
+            };
+            match by_host.get(&(host_now, by)) {
+                None => {
+                    return hosts_of
+                        .get(by)
+                        .is_some_and(|hosts| hosts.iter().any(|h| *h != host_now));
+                }
+                Some(up) if !seen.insert(up.id.as_str()) || up.id == at.id => return false, // (a loop: its host's own)
+                Some(up) => at = up, // (a parent on its own host: far if that one is)
+            }
+        }
+    };
+    every
+        .iter()
+        .filter(|(h, c, _)| far(h, c))
+        .map(|(h, c, _)| (h.to_string(), c.id.clone()))
+        .collect()
+}
+
 /// The sidebar's groups for every host listed. here: the window's folder (its host, the folder as its id), first
 /// among folders and its heading in the accent. disk: this machine's chats on disk (disk::list), listed under the
 /// local host where it doesn't list them itself.
+/// The open chat (if archived) and any archived ancestors up its spawned_by chain (sessionsidebar.open_archived, P698).
+fn open_archived(every: &[(&str, &Session, bool)], selected: Option<&HostItem>) -> BTreeSet<String> {
+    let Some(selected) = selected else {
+        return BTreeSet::new();
+    };
+    let by_id: BTreeMap<&str, &Session> = every.iter().map(|(_, c, _)| (c.id.as_str(), *c)).collect();
+    let mut out = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut at = Some(selected.id.as_str());
+    while let Some(id) = at {
+        if !seen.insert(id) {
+            break;
+        }
+        let Some(chat) = by_id.get(id) else {
+            break;
+        };
+        if chat.archived == Some(true) {
+            out.insert(id.to_owned());
+        }
+        at = chat.spawned_by.as_ref().and_then(Option::as_deref);
+    }
+    if out.contains(&selected.id) {
+        out
+    } else {
+        BTreeSet::new()
+    }
+}
+
 pub fn sidebar_groups(
     app: &AppState,
     view: &ViewState,
     here: Option<&HostItem>,
     disk: &[Session],
 ) -> Vec<SidebarGroup> {
-    let words: Vec<String> = view
-        .sidebar_query
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .collect();
+    sidebar_groups_at(app, view, here, disk, when::now())
+}
+
+/// `sidebar_groups` at a given timestamp `now` (deterministic for date-group tests).
+pub fn sidebar_groups_at(
+    app: &AppState,
+    view: &ViewState,
+    here: Option<&HostItem>,
+    disk: &[Session],
+    now: f64,
+) -> Vec<SidebarGroup> {
+    let words = query_words(&view.sidebar_query);
     let mut groups: Vec<SidebarGroup> = Vec::new();
     let mut archived: Vec<SidebarRow> = Vec::new();
     let mut bots: Vec<Vec<SidebarRow>> = Vec::new();
     let mut latest: BTreeMap<String, f64> = BTreeMap::new();
+    // every host's chats (this machine's on disk too), for chats an agent on another host started (started_elsewhere)
+    let every: Vec<(&str, &Session, bool)> = app
+        .hosts
+        .remotes
+        .iter()
+        .flat_map(|(key, remote)| {
+            let on_disk = remote.is_local().then_some(disk).unwrap_or_default().iter();
+            let listed = remote.chats.iter();
+            let dead = !remote.alive();
+            listed
+                .chain(on_disk.filter(move |c| !remote.chats.iter().any(|l| l.id == c.id)))
+                .filter(|c| c.draft != Some(true))
+                .map(move |c| (key.as_str(), c, dead))
+        })
+        .collect();
+    let elsewhere = started_elsewhere(&every);
+    let kept_archived = open_archived(&every, view.selected_chat.as_ref());
+    let by_date = view.sidebar_group_by != SidebarGroupBy::Folder;
     for (key, remote) in &app.hosts.remotes {
         if !view.sidebar_hosts.is_empty() && !view.sidebar_hosts.contains(key) {
             continue;
@@ -218,8 +358,13 @@ pub fn sidebar_groups(
             depth,
             dot: Dot::of(chat, dead),
             dead,
+            is_bot: depth == 0 && chat.bot.as_ref().is_some_and(Option::is_some),
+            archived_open: kept_archived.contains(&chat.id),
         };
-        for chat in chats.iter().copied().filter(|chat| parent(chat).is_none()) {
+        // (one an agent on another host started is listed under that agent, never among its host's own)
+        for chat in chats.iter().copied().filter(|chat| {
+            parent(chat).is_none() && !elsewhere.contains(&(key.clone(), chat.id.clone()))
+        }) {
             let group = chat
                 .group
                 .as_ref()
@@ -248,47 +393,91 @@ pub fn sidebar_groups(
                 continue;
             }
             let mut tree = vec![row(chat, 0)];
-            let mut stack = vec![(chat.id.clone(), 1)];
-            while let Some((id, depth)) = stack.pop() {
-                for child in chats
-                    .iter()
-                    .copied()
-                    .filter(|child| parent(child).as_deref() == Some(id.as_str()))
-                    .rev()
-                {
+            let mut stack = vec![(key.clone(), chat.id.clone(), 1)];
+            while let Some((host, id, depth)) = stack.pop() {
+                // (what it started: on its own host, and on others where an agent of its started them)
+                let kids: Vec<SidebarRow> = if host == *key {
+                    chats
+                        .iter()
+                        .copied()
+                        .filter(|child| parent(child).as_deref() == Some(id.as_str()))
+                        .map(|child| row(child, depth))
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+                .into_iter()
+                .chain(
+                    every
+                        .iter()
+                        .filter(|(h, c, _)| {
+                            let started = c.spawned_by.as_ref().and_then(Option::as_deref)
+                                == Some(id.as_str());
+                            started
+                                && if *h == host {
+                                    host != *key // (on the far host: its own children there)
+                                } else {
+                                    elsewhere.contains(&(h.to_string(), c.id.clone()))
+                                }
+                        })
+                        .map(|(h, c, dead)| SidebarRow {
+                            host: h.to_string(),
+                            chat: (*c).clone(),
+                            depth,
+                            dot: Dot::of(c, *dead),
+                            dead: *dead,
+                            is_bot: false,
+                            archived_open: kept_archived.contains(&c.id),
+                        }),
+                )
+                .collect();
+                for kid in kids.into_iter().rev() {
                     let at = tree
                         .iter()
-                        .position(|row| row.chat.id == id)
+                        .position(|row| row.chat.id == id && row.host == host)
                         .map_or(tree.len(), |index| index + 1);
-                    tree.insert(at, row(child, depth));
-                    stack.push((child.id.clone(), depth + 1));
+                    stack.push((kid.host.clone(), kid.chat.id.clone(), depth + 1));
+                    tree.insert(at, kid);
                 }
             }
-            if chat.archived == Some(true) {
+            if chat.archived == Some(true) && !kept_archived.contains(&chat.id) {
                 archived.extend(tree);
                 continue;
             }
-            if is_bot {
+            if is_bot && !by_date {
                 bots.push(tree);
                 continue;
             }
             let (group_key, title, tooltip) = if chat.desktop == Some(true) {
                 let name = say("sidebar.desktop_group", &[]);
                 ("desktop".to_owned(), name.clone(), name)
+            } else if by_date {
+                let ts = match view.sidebar_group_by {
+                    SidebarGroupBy::Created => made_at(chat),
+                    _ => tree.iter().map(|r| last_used(&r.chat)).fold(0.0_f64, f64::max),
+                };
+                let (k, l) = when::date_group(ts, now);
+                (k, l.clone(), l)
             } else if own {
                 (folder_key.clone(), title, tooltip)
             } else {
                 (format!("remote:{key}:{folder_key}"), title, tooltip)
             };
-            let start_in = (chat.desktop != Some(true)
+            let start_in = (!by_date
+                && chat.desktop != Some(true)
                 && folder_key != "scratch"
                 && folder_key != "?"
                 && (own || remote.alive()))
             .then(|| (key.clone(), folder_key.clone()));
-            let current = here.is_some_and(|here| {
-                here.host == *key && here.id == folder_key && chat.desktop != Some(true)
-            });
-            let used = last_used(chat);
+            let current = !by_date
+                && here.is_some_and(|here| {
+                    here.host == *key && here.id == folder_key && chat.desktop != Some(true)
+                });
+            let used = match view.sidebar_group_by {
+                SidebarGroupBy::Created => made_at(chat),
+                SidebarGroupBy::Updated => tree.iter().map(|r| last_used(&r.chat)).fold(0.0_f64, f64::max),
+                SidebarGroupBy::Folder => last_used(chat),
+            };
             let seen = latest.entry(group_key.clone()).or_insert(used);
             *seen = seen.max(used);
             match groups.iter_mut().find(|group| group.key == group_key) {
@@ -317,7 +506,14 @@ pub fn sidebar_groups(
             }
             trees.last_mut().unwrap().push(row);
         }
-        trees.sort_by(|a, b| last_used(&b[0].chat).total_cmp(&last_used(&a[0].chat)));
+        let tree_ts = |tree: &[SidebarRow]| -> f64 {
+            match view.sidebar_group_by {
+                SidebarGroupBy::Created => made_at(&tree[0].chat),
+                SidebarGroupBy::Updated => tree.iter().map(|r| last_used(&r.chat)).fold(0.0_f64, f64::max),
+                SidebarGroupBy::Folder => last_used(&tree[0].chat),
+            }
+        };
+        trees.sort_by(|a, b| tree_ts(b).total_cmp(&tree_ts(a)));
         group.rows = trees.into_iter().flatten().collect();
     }
     groups.sort_by(|a, b| {
@@ -386,6 +582,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn spans_merge_any_case() {
+        assert_eq!(
+            find_spans("Fix the Login login", &query_words("log in")),
+            vec![(8, 13), (14, 19)]
+        );
+        assert_eq!(find_spans("abcabc", &query_words("bca abc")), vec![(0, 6)]);
+        assert!(find_spans("x", &[]).is_empty());
+    }
+
+    #[test]
     fn folders_are_named_as_the_python_sidebar_names_them() {
         let home = Some("/home/me");
         let (key, name, tip) = folder_group(Some("/home/me/code/app"), home);
@@ -413,6 +619,93 @@ mod tests {
         assert_eq!(picks.iter().collect::<Vec<_>>(), ["b"]);
         pick_filter(&mut picks, "b", false);
         assert!(picks.is_empty());
+    }
+
+    #[test]
+    fn a_chat_an_agent_elsewhere_started_is_listed_under_it() {
+        let chat = |id: &str, by: Option<&str>| -> Session {
+            serde_json::from_value(serde_json::json!({"id": id, "spawned_by": by})).unwrap()
+        };
+        let (bot, far, farkid, local, orphan) = (
+            chat("bot", None),
+            chat("far", Some("bot")),
+            chat("farkid", Some("far")),
+            chat("local", Some("bot")),
+            chat("o", Some("gone")),
+        );
+        let every = vec![
+            ("a", &bot, false),
+            ("b", &far, false),
+            ("b", &farkid, false),
+            ("a", &local, false),
+            ("b", &orphan, false),
+        ];
+        let elsewhere = started_elsewhere(&every);
+        let ids: Vec<(&str, &str)> = elsewhere
+            .iter()
+            .map(|(h, i)| (h.as_str(), i.as_str()))
+            .collect();
+        assert_eq!(ids, [("b", "far"), ("b", "farkid")]);
+    }
+
+    #[test]
+    fn date_grouping_places_bots_by_time_and_keeps_open_archived_once() {
+        let mut app = AppState::default();
+        let now = 1_765_000_000.0;
+        let chats: Vec<Session> = serde_json::from_value(serde_json::json!([
+            {"id": "bot1", "cwd": "/repo", "bot": {"name": "Juniper"}, "updated": now - 100.0, "created": now - 200.0},
+            {"id": "c1", "cwd": "/repo", "title": "Recent chat", "updated": now - 50.0, "created": now - 100.0},
+            {"id": "arch1", "cwd": "/repo", "title": "Old archived", "archived": true, "updated": now - 10.0, "created": now - 10.0},
+            {"id": "arch2", "cwd": "/repo", "title": "Other archived", "archived": true, "updated": now - 300.0, "created": now - 300.0},
+        ]))
+        .unwrap();
+        let mut remote = crate::hosts::Remote::new(
+            1,
+            "local".into(),
+            crate::hosts::Where::Local,
+            crate::hosts::FoundBy::Local,
+        );
+        remote.state.chats = chats;
+        remote.state.link = crate::state::LinkState::Connected;
+        app.hosts.remotes.insert("local".into(), remote);
+
+        // Folder mode: Bots first (bots=true), arch1 open stays in folder once, arch2 in Archived.
+        let mut view = ViewState::default();
+        view.selected_chat = Some(HostItem {
+            host: "local".into(),
+            id: "arch1".into(),
+        });
+        let groups = sidebar_groups_at(&app, &view, None, &[], now);
+        assert!(groups[0].bots);
+        assert_eq!(groups[0].rows[0].chat.id, "bot1");
+        let all_ids: Vec<&str> = groups
+            .iter()
+            .flat_map(|g| g.rows.iter().map(|r| r.chat.id.as_str()))
+            .collect();
+        assert_eq!(all_ids.iter().filter(|id| **id == "arch1").count(), 1);
+        let arch1_row = groups
+            .iter()
+            .flat_map(|g| g.rows.iter())
+            .find(|r| r.chat.id == "arch1")
+            .unwrap();
+        assert!(arch1_row.archived_open);
+
+        // Updated mode: Bots sit among chats by time (no separate bots group), arch1 listed once.
+        view.sidebar_group_by = SidebarGroupBy::Updated;
+        let groups = sidebar_groups_at(&app, &view, None, &[], now);
+        assert!(groups.iter().all(|g| !g.bots));
+        let today = groups.iter().find(|g| g.key == "date:0").unwrap();
+        let today_ids: Vec<&str> = today.rows.iter().map(|r| r.chat.id.as_str()).collect();
+        assert_eq!(today_ids, ["arch1", "c1", "bot1"]);
+        assert!(today.rows[2].is_bot);
+        assert_eq!(
+            groups
+                .iter()
+                .flat_map(|g| g.rows.iter())
+                .filter(|r| r.chat.id == "arch1")
+                .count(),
+            1
+        );
     }
 }
 

@@ -533,6 +533,17 @@ impl Client {
         .map_err(|_| Error::Timeout)?
     }
 
+    /// A view's request (kube, docker, databases, health_seen), whose answers aren't one generated type: its first
+    /// reply, whatever its op, within wait (a cluster's kubectl can take its time).
+    pub async fn ask(&self, message: Value, wait: Duration) -> Result<Value, Error> {
+        rt::timeout(wait, async {
+            let mut replies = self.request(message).await?;
+            replies.recv().await
+        })
+        .await
+        .map_err(|_| Error::Timeout)?
+    }
+
     /// Begin the desktop listing and request its Inbox snapshot on the same connection.
     pub async fn subscribe_desktop(&self) -> Result<Replies, Error> {
         self.notify(json!({"op": "subscribe", "archived": true}))

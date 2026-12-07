@@ -46,6 +46,8 @@ pub struct Palette {
     pub colors: BTreeMap<String, Color>,
     /// Differences from the default desktop colors, including derived colors.
     pub overrides: BTreeMap<String, Color>,
+    /// Every color token, a feature's own too (kube.ok, found.match, schema.card): what the renderers draw with.
+    pub every: BTreeMap<String, Color>,
 }
 
 pub(crate) fn resolve(
@@ -113,10 +115,21 @@ pub(crate) fn resolve(
         .filter(|(path, color)| base_colors.get(*path) != Some(*color))
         .map(|(path, &color)| (path.clone(), color))
         .collect();
+    let every = {
+        let flat = flatten(&tree);
+        flat.iter()
+            .filter(|(_, token)| token.kind == Some("color"))
+            .filter_map(|(path, _)| {
+                let rgba = resolve_alias(&flat, path).ok()?;
+                Some((path.clone(), Color(rgba.map(|channel| (channel * 255.0).round_ties_even() as u8))))
+            })
+            .collect()
+    };
     Ok(Palette {
         tokens: tree,
         colors,
         overrides,
+        every,
     })
 }
 

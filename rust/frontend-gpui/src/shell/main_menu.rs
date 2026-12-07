@@ -236,7 +236,16 @@ impl Shell {
             );
             return;
         }
-        self.toast(action.label(), cx);
+        let which = match action {
+            Action::Kubernetes => Some(super::views::Which::Kube),
+            Action::Docker => Some(super::views::Which::Docker),
+            Action::Databases => Some(super::views::Which::Databases),
+            _ => None,
+        };
+        match which {
+            Some(which) => self.open_view_on(which, host, cx),
+            None => self.toast(action.label(), cx),
+        }
     }
 
     /// A view's split row: its name (opens on the active host), and a caret listing the hosts.

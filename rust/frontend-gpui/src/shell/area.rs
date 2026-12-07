@@ -438,7 +438,10 @@ impl Shell {
         .detach();
     }
 
+    /// A notice shown a moment over the window, and kept for the health light's Recent.
     pub(super) fn toast(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        let text = text.into();
+        self.notices.push(text.clone(), None);
         self.toast_with(text, None, 3, cx);
     }
 

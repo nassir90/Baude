@@ -18,7 +18,7 @@ use client_core::{
     history::ChatHistory,
     models::ModelChoices,
     network::{Network, NetworkOptions},
-    state::{HostItem, LinkState, ViewState},
+    state::{HostItem, ViewState},
     wire::{constants, types::Session},
 };
 use gpui::{
@@ -45,6 +45,8 @@ mod scene;
 mod settings_view;
 mod skin;
 mod view;
+mod fade;
+mod views;
 
 /// The side panel's pages, in the Python app's order.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,6 +70,9 @@ enum Menu {
     Groups,
     Health,
     Main,
+    Provider,
+    HostMenu,
+    AddHost,
 }
 
 #[derive(Default)]
@@ -173,8 +178,6 @@ fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Erro
 struct HostRow {
     key: String,
     label: String,
-    /// How the link to it is, when that's worth saying (not while it's connected).
-    link: Option<String>,
     alive: bool,
     local: bool,
 }
@@ -188,8 +191,11 @@ struct Frame {
     local: Option<String>,
     current: Option<Session>,
     models: ModelChoices,
-    /// What's wrong: a host lost, a host's health items.
-    problems: Vec<String>,
+    /// This machine's host's health (its info's), and its name: the health light's (healthlight.HealthLight).
+    health: serde_json::Value,
+    health_host: String,
+    /// Where the chat's model runs: the provider picker's choices (P163, P172, P180, P206).
+    providers: client_core::providers::Choices,
 }
 
 struct Shell {
@@ -221,6 +227,8 @@ struct Shell {
     composer: Entity<InputState>,
     search: Entity<InputState>,
     model_search: Entity<InputState>,
+    /// Add Host…'s field: where ssh goes.
+    add_host: Entity<InputState>,
     package: Theme,
     skin: Rc<skin::Skin>,
     /// The theme's 3D scene, drawn on its own thread (scene.rs), and its last frame.
@@ -236,6 +244,10 @@ struct Shell {
     /// Start a new chat once this machine's host is reached (no chat was asked for).
     start_draft: bool,
     ready_file: Option<PathBuf>,
+    /// The notices shown lately (the health light's Recent).
+    notices: client_core::health::Notices,
+    /// ☰ → Kubernetes, Docker, Databases: the views over the window.
+    views: views::Views,
     /// Settings, ☰ and the app's dialogs (area.rs).
     area: area::Area,
     applied_accent: Option<String>,
@@ -267,6 +279,8 @@ impl Shell {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(client_core::copy::say("sidebar.search", &[]))
         });
+        let add_host = cx.new(|cx| InputState::new(window, cx).placeholder(client_core::hosts::AddHost::placeholder()));
+        cx.subscribe_in(&add_host, window, |_, _, _: &InputEvent, _, cx| cx.notify()).detach();
         let model_search =
             cx.new(|cx| InputState::new(window, cx).placeholder(say("model_picker.search", &[])));
         // Enter is a new line; Ctrl+Enter (⌘Enter) sends, as composer.send says
@@ -327,6 +341,8 @@ impl Shell {
         };
         let start_draft = launch.chat.is_none();
         let skin = Rc::new(skin::Skin::new(&package, &view::panel_icons()));
+        let area = area::Area::default();
+        let views = views::Views::new(&area.settings.0, &package, window, cx);
         let mut shell = Self {
             network,
             runtime,
@@ -356,6 +372,7 @@ impl Shell {
             composer,
             search,
             model_search,
+            add_host,
             package,
             skin,
             backdrop: None,
@@ -365,7 +382,7 @@ impl Shell {
             scene_down: false,
             start_draft,
             ready_file: std::env::var_os("BAUDE_READY_FILE").map(PathBuf::from),
-            area: area::Area::default(),
+            area,
             applied_accent: None,
             applied_theme: None,
             theme_primary: None,
@@ -376,6 +393,8 @@ impl Shell {
             expanded: BTreeSet::new(),
             overlay_focus: cx.focus_handle(),
             view: ViewState::default(),
+            views,
+            notices: Default::default(),
         };
         if let Some(id) = launch.chat {
             // the host is known by its id once reached: picked then (refresh)
@@ -400,6 +419,7 @@ impl Shell {
     /// Reads what the window shows out of the network, attaches the open chat, and redraws.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let here = self.cwd.clone();
+        let model_now = self.model_value();
         let (frame, taken, before) = self.network.read(|state| {
             let local = state
                 .hosts
@@ -465,48 +485,22 @@ impl Shell {
                     .unwrap_or_default(),
                 id: folder,
             });
-            let mut problems = Vec::new();
+            let mut health = (serde_json::Value::Null, String::new());
             let hosts = state
                 .hosts
                 .remotes
                 .values()
                 .map(|remote| {
                     let label = remote.label().unwrap_or(&remote.key).to_owned();
-                    let link = match &remote.link {
-                        LinkState::Connecting => {
-                            Some(say("hosts.looking", &[("host", label.as_str().into())]))
-                        }
-                        LinkState::Connected => None,
-                        LinkState::Disconnected(reason) => {
-                            let line = say(
-                                "hosts.down_because",
-                                &[
-                                    ("host", label.as_str().into()),
-                                    ("why", reason.to_string().into()),
-                                ],
-                            );
-                            if !remote.mine() || remote.chats.is_empty() {
-                                problems.push(line.clone());
-                            }
-                            Some(line)
-                        }
-                        LinkState::Deactivated => {
-                            Some(say("hosts.deactivated", &[("host", label.as_str().into())]))
-                        }
-                    };
-                    if let Some(health) = remote.info.as_ref().and_then(|info| info.health.as_ref())
-                        && let Ok(health) = serde_json::to_value(health)
+                    if remote.mine()
+                        && let Some(h) = remote.info.as_ref().and_then(|info| info.health.as_ref())
+                        && let Ok(h) = serde_json::to_value(h)
                     {
-                        for item in health["items"].as_array().into_iter().flatten() {
-                            if let Some(text) = item["text"].as_str().or(item["title"].as_str()) {
-                                problems.push(format!("{label}: {text}"));
-                            }
-                        }
+                        health = (h, label.clone());
                     }
                     HostRow {
                         key: remote.key.clone(),
                         label,
-                        link,
                         alive: remote.alive(),
                         local: remote.is_local(),
                     }
@@ -522,9 +516,13 @@ impl Shell {
                 hosts,
                 all_groups: state.hosts.groups(),
                 models: ModelChoices::offered(state, preferred),
+                providers: preferred
+                    .map(|host| client_core::providers::choices(state, host, model_now.as_deref()))
+                    .unwrap_or_default(),
                 local,
                 current,
-                problems,
+                health: health.0,
+                health_host: health.1,
             };
             // the open chat's transcript: only what came of it since taken in (ChatHistory::update)
             let before = self.history.blocks.len();
@@ -747,7 +745,7 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|chat| chat.draft == Some(true));
         let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
-        if (shown || empty_ready) && !self.frame.groups.is_empty() && scene_in {
+        if (shown || empty_ready) && !self.frame.groups.is_empty() && scene_in && self.shot_tick(cx) {
             self.ready_file = None;
             cx.spawn(async move |weak, cx| {
                 cx.background_executor()

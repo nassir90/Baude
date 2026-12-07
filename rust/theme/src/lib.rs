@@ -102,8 +102,10 @@ impl Theme {
     }
 
     /// A resolved colour by its token path (`libadwaita.window_bg_color`, `baude.rule`).
+    /// A color token in mode: the desktop's own (libadwaita.*, baude.*) or a feature's (kube.ok, found.match).
     pub fn color(&self, mode: Mode, path: &str) -> Option<Color> {
-        self.palette(mode).colors.get(path).copied()
+        let palette = self.palette(mode);
+        palette.colors.get(path).or_else(|| palette.every.get(path)).copied()
     }
 
     pub fn artwork(&self) -> Option<&Artwork> {

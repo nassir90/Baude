@@ -29,7 +29,12 @@ fn baude(path: &str) -> Option<&'static [u8]> {
         adwaita/"window-close-symbolic", adwaita/"window-maximize-symbolic",
         baude/"baude-meta-symbolic", baude/"baude-fast-symbolic", baude/"baude-claude-symbolic", baude/"baude-dot-symbolic",
         baude/"baude-no-connection-symbolic", baude/"baude-return-symbolic", baude/"baude-waiting-symbolic",
-        baude/"baude-filter-symbolic",
+        baude/"baude-filter-symbolic", baude/"baude-logs-symbolic",
+        adwaita/"view-refresh-symbolic", adwaita/"zoom-in-symbolic", adwaita/"zoom-out-symbolic",
+        adwaita/"zoom-fit-best-symbolic", adwaita/"view-more-symbolic", adwaita/"pan-end-symbolic",
+        adwaita/"drive-harddisk-symbolic", adwaita/"object-select-symbolic", adwaita/"package-x-generic-symbolic",
+        adwaita/"view-grid-symbolic",
+        kube/"baude-kube-certificates-symbolic", kube/"baude-kube-config-symbolic", kube/"baude-kube-crds-symbolic", kube/"baude-kube-events-symbolic", kube/"baude-kube-helm-symbolic", kube/"baude-kube-home-symbolic", kube/"baude-kube-monitoring-symbolic", kube/"baude-kube-namespaces-symbolic", kube/"baude-kube-network-symbolic", kube/"baude-kube-nodes-symbolic", kube/"baude-kube-scaling-symbolic", kube/"baude-kube-storage-symbolic", kube/"baude-kube-users-symbolic", kube/"baude-kube-workloads-symbolic",
     )
 }
 

@@ -5,9 +5,15 @@ mod app;
 #[cfg(feature = "gtk")]
 mod chat;
 #[cfg(feature = "gtk")]
+mod databases;
+#[cfg(feature = "gtk")]
 mod dialogs;
 #[cfg(feature = "gtk")]
+mod fade;
+#[cfg(feature = "gtk")]
 mod main_menu;
+#[cfg(feature = "gtk")]
+mod resources;
 #[cfg(feature = "gtk")]
 mod settings;
 #[cfg(feature = "gtk")]

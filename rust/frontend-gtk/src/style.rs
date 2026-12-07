@@ -57,6 +57,17 @@ impl Style {
         adw::StyleManager::default().set_color_scheme(scheme);
     }
 
+    /// A colour token of the theme drawn (kube.ok, schema.pk…), light or dark as the window is.
+    pub fn color(&self, path: &str) -> Option<gdk::RGBA> {
+        let mode = if self.manager.is_dark() { Mode::Dark } else { Mode::Light };
+        let [r, g, b, a] = self.theme.borrow().color(mode, path)?.0;
+        Some(gdk::RGBA::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., a as f32 / 255.))
+    }
+
+    pub fn dark(&self) -> bool {
+        self.manager.is_dark()
+    }
+
     /// A theme package (or an installed theme's folder) drawn; None: Default.
     pub fn load(&self, path: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
         let theme = match path {

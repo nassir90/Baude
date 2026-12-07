@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     connection::{Client, valid_destination, valid_id},
+    copy::say,
     state::{HostState, LinkState},
 };
 
@@ -857,5 +858,98 @@ impl HostBook {
         let mut groups: Vec<_> = groups.into_iter().collect();
         groups.sort_by_key(|group| group.to_lowercase());
         groups
+    }
+}
+
+/// What New session's host picker's right-click offers (sessionsidebar.host_menu, BaudeInternal#166, #203, #246).
+#[derive(Clone, Debug, PartialEq)]
+pub enum HostAction {
+    /// Deactivate (true) or Activate (false) another machine's host, by its key.
+    Deactivate(String, bool),
+    /// Add Host…: another machine's host, by where ssh goes.
+    AddHost,
+}
+
+impl HostBook {
+    /// A host as the views' bars name it (kubehost.Host's name): this machine's "local", another by its name.
+    pub fn view_label(&self, key: &str) -> String {
+        match self.remotes.get(key) {
+            Some(remote) if remote.is_local() => say("senders.local", &[]),
+            Some(remote) => remote.label().unwrap_or(&remote.key).to_owned(),
+            None => key.to_owned(),
+        }
+    }
+
+    /// The host picker's right-click menu for the host picked (its key): Deactivate, or Activate for one that's
+    /// deactivated, on another machine's; then Add Host…, always. Each with its label.
+    pub fn host_menu(&self, picked: Option<&str>) -> Vec<Vec<(HostAction, String)>> {
+        let mut out = vec![];
+        if let Some(remote) = picked
+            .and_then(|k| self.remotes.get(k))
+            .filter(|r| !r.mine())
+        {
+            let label = say(
+                if remote.deactivated {
+                    "hosts.activate"
+                } else {
+                    "hosts.deactivate"
+                },
+                &[],
+            );
+            out.push(vec![(
+                HostAction::Deactivate(remote.key.clone(), !remote.deactivated),
+                label,
+            )]);
+        }
+        out.push(vec![(HostAction::AddHost, say("sidebar.add_host", &[]))]);
+        out
+    }
+}
+
+/// What Deactivate or Activate toasts: "<host> deactivated", "<host> activated".
+pub fn deactivated_note(host: &str, off: bool) -> String {
+    say(
+        if off {
+            "hosts.now_deactivated"
+        } else {
+            "hosts.now_activated"
+        },
+        &[("host", host.into())],
+    )
+}
+
+/// Add Host…'s form (windowremote.host_form): its heading, the field's placeholder, its verb; check(text) says why
+/// it can't be added yet (None: it can).
+pub struct AddHost;
+
+impl AddHost {
+    pub fn heading() -> String {
+        say("new_session.add_host", &[])
+    }
+
+    pub fn placeholder() -> String {
+        say("new_session.host_placeholder", &[])
+    }
+
+    pub fn verb() -> String {
+        say("common.add", &[])
+    }
+
+    /// Where ssh goes, if the text is somewhere it can.
+    pub fn destination(text: &str) -> Option<Where> {
+        let dest = text.trim();
+        valid_destination(dest).then(|| Where {
+            via: WhereVia::Ssh,
+            dest: Some(dest.to_owned()),
+            host: None,
+            path: None,
+            strict: None,
+            url: None,
+        })
+    }
+
+    /// What's toasted once it's added: Looking for Baude on <dest>.
+    pub fn looking(text: &str) -> String {
+        say("hosts.looking_for_baude", &[("dest", text.trim().into())])
     }
 }

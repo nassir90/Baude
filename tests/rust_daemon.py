@@ -7,11 +7,19 @@ started in the test's own process (BAUDE_HOST_IN_PROCESS=1, test_baude's) and on
 
 tests/rust_daemon_scenes.py is this for tests/screenshots.py, with what its scenes need besides. Each daemon's
 started in a process group of its own, stopped as the script ends (or is stopped). The few tests that reach into the
-Python host process's own objects (hosts._HERE, serverstate.Session's methods) have nothing to reach here."""
+Python host process's own objects (hosts._HERE, serverstate.Session's methods) have nothing to reach here.
+
+It's for sandboxes only: HOME is made a folder of the run's own if it's the real one, and a daemon's never started
+(nor a socket used) unless its socket folder is a temp folder of the run's own (not /tmp itself, nor this machine's
+host's) and its state folder isn't under the real HOME. A socket that already answers, from a daemon this script
+didn't start, is refused: it could be a real host's."""
 import atexit
 import os
+import pwd
+import tempfile
 import runpy
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -24,6 +32,32 @@ from baudelib import hosts, serverstate, wire  # noqa: E402
 
 EXE = os.path.abspath(os.environ["BAUDE_RUST_DAEMON"])
 STARTED = []
+# Sockets of daemons started here (what may be used again)
+OURS = set()
+REAL_HOME = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def _inside(path, folder):
+    path = os.path.realpath(path)
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def unsandboxed(path):
+    """Why a daemon mustn't be started (or reached) on socket path with this environment; "" if it's a sandbox's."""
+    home = os.path.realpath(os.path.expanduser("~"))
+    folder = os.path.realpath(os.path.dirname(path))
+    temps = {os.path.realpath(d) for d in ("/tmp", tempfile.gettempdir())}
+    if _inside(home, REAL_HOME):
+        return f"HOME is the real one ({home})"
+    if folder in temps:
+        return f"the socket folder is {folder} itself, not a folder of the run's own"
+    if not any(_inside(folder, t) for t in temps):
+        return f"the socket folder {folder} isn't a temp folder"
+    if folder == os.path.realpath(f"/tmp/baude-{os.getuid()}"):
+        return f"the socket folder {folder} is this machine's host's"
+    if _inside(serverstate.state_home(), REAL_HOME):
+        return f"the state folder {serverstate.state_home()} is under the real HOME"
+    return ""
 
 
 def stop():
@@ -39,9 +73,33 @@ def stop():
                 pass
 
 
+def listening(path):
+    """Does anything take a connection on socket path (a host of any kind, answering or not)?"""
+    with socket.socket(socket.AF_UNIX) as s:
+        try:
+            s.connect(path)
+            return True
+        except OSError:
+            return False
+
+
+def refuse(why):
+    """The run stopped (from any thread): it isn't a sandbox's."""
+    print(f"tests/rust_daemon.py: {why}", file=sys.stderr, flush=True)
+    stop()
+    os._exit(2)
+
+
 def start(path, wait):
     """hosts._in_process's stand-in: the Rust daemon started on path (once), with this process's environment."""
+    why = unsandboxed(path)
+    if why:
+        refuse(f"refused to start the Rust daemon on {path}: {why}")
+    if path not in OURS and listening(path):
+        refuse(f"refused {path}: something already answers there, not a daemon this script started (a real "
+               "host's?)")
     if not wire.wait_for_socket(path, 0.1):
+        OURS.add(path)
         os.makedirs(serverstate.state_home(), exist_ok=True)
         log = open(os.path.join(serverstate.state_home(), "rust-daemon.log"), "ab")
         STARTED.append(subprocess.Popen(
@@ -109,7 +167,10 @@ def _reach_after_restart(*args, **kwargs):
 
 
 def install():
-    """The Rust daemon in place of the Python host process, for what this process runs from now on."""
+    """The Rust daemon in place of the Python host process, for what this process runs from now on (HOME a folder of
+    the run's own, if it's the real one)."""
+    if _inside(os.path.expanduser("~"), REAL_HOME):
+        os.environ["HOME"] = tempfile.mkdtemp(prefix="rd-home-")
     _Environ.__setitem__, _Environ.__delitem__ = _setitem, _delitem
     wire.reach = _reach_after_restart
     hosts._in_process = start

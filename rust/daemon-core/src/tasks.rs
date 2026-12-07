@@ -32,6 +32,9 @@ use tokio::{
 
 use baude_wire::py;
 
+use crate::forms::{answered, clean_field, coerce, field_said};
+use crate::imagehead;
+
 use crate::{
     server::{Host, Server, error, refused, reply},
     sessions,
@@ -44,7 +47,7 @@ use crate::{
 };
 
 const TASKS_MAX: usize = 50;
-const FIELDS_MAX: usize = 30;
+use crate::forms::FIELDS_MAX;
 const TRIGGERS_MAX: usize = 10;
 const SCRIPT_MAX: usize = 256 * 1024;
 const RUNS_KEPT: usize = 100;
@@ -79,12 +82,10 @@ const SECRET_MIN: usize = 3;
 const MASK: &str = "[secret]";
 const MASKED: [&str; 5] = ["name", "inputs", "payload", "error", "stopped_on"];
 const RUNTIMES: [&str; 3] = ["python", "shell", "bot"];
-const FIELD_TYPES: [&str; 4] = ["text", "number", "bool", "choice"];
 const PICTURE_MAX: usize = baude_wire::constants::IMAGE_BYTES_MAX as usize;
 const VIDEO_MAX: usize = 20_000_000;
 const TICK: Duration = Duration::from_millis(250);
 
-const NOT_A_FIELD: &str = "a form field needs a name (letters, digits, _)";
 
 /// What Baude's copy (schema/copy) says for key, with no arguments.
 fn copy(key: &str) -> String {
@@ -303,142 +304,8 @@ fn at_offset(t: f64, offset: i64) -> String {
 
 // ------------------------------------------------------------------------------------------------- cleaning
 
-fn number_of(text: &str) -> Result<Option<Value>, ()> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    let b = text.as_bytes();
-    let mut i = 0;
-    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
-        i += 1;
-    }
-    let digits = |i: &mut usize| {
-        let start = *i;
-        while *i < b.len() && b[*i].is_ascii_digit() {
-            *i += 1;
-        }
-        *i - start
-    };
-    let whole = digits(&mut i);
-    let mut frac = 0;
-    if i < b.len() && b[i] == b'.' {
-        i += 1;
-        frac = digits(&mut i);
-    }
-    if whole == 0 && frac == 0 {
-        return Err(());
-    }
-    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
-        i += 1;
-        if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
-            i += 1;
-        }
-        if digits(&mut i) == 0 {
-            return Err(());
-        }
-    }
-    if i != b.len() {
-        return Err(());
-    }
-    let n: f64 = text.parse().map_err(|_| ())?;
-    if !n.is_finite() {
-        return Err(());
-    }
-    Ok(Some(if n.fract() == 0.0 && n.abs() < 9.2e18 {
-        json!(n as i64)
-    } else {
-        json!(n)
-    }))
-}
 
-/// value as field takes it, or its error.
-fn coerce(field: &Value, value: &Value) -> Result<Value, String> {
-    let name = field["name"].as_str().unwrap_or_default();
-    match field["type"].as_str() {
-        Some("number") => {
-            if value.is_boolean() {
-                return Err(format!("{name} is a number"));
-            }
-            let n = match value {
-                Value::String(s) => number_of(s),
-                other => number_of(&py_repr(other)),
-            };
-            match n {
-                Ok(Some(n)) => Ok(n),
-                _ => Err(format!("{name} is a number")),
-            }
-        }
-        Some("bool") => {
-            if let Some(b) = value.as_bool() {
-                return Ok(json!(b));
-            }
-            let said = py_str(value).to_lowercase();
-            if ["true", "yes", "1", "on"].contains(&said.as_str()) {
-                Ok(json!(true))
-            } else if ["false", "no", "0", "off", ""].contains(&said.as_str()) {
-                Ok(json!(false))
-            } else {
-                Err(format!("{name} is true or false"))
-            }
-        }
-        kind => {
-            let value = match value {
-                Value::Null => String::new(),
-                Value::String(s) => s.clone(),
-                Value::Object(_) | Value::Array(_) => dumps(value),
-                other => py_str(other),
-            };
-            if kind == Some("choice") {
-                let choices: Vec<&str> = field["choices"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect();
-                if !choices.contains(&value.as_str()) {
-                    return Err(format!("{name} is one of {}", choices.join(", ")));
-                }
-            }
-            Ok(json!(cut(&value, 20000)))
-        }
-    }
-}
 
-fn clean_field(f: &Value) -> Result<Value, String> {
-    let Some(name) = f["name"].as_str().filter(|n| is_field_name(n)) else {
-        return Err(NOT_A_FIELD.to_owned());
-    };
-    let kind = f["type"]
-        .as_str()
-        .filter(|t| FIELD_TYPES.contains(t))
-        .unwrap_or("text");
-    let mut out = json!({"name": name, "type": kind});
-    if let Some(label) = f["label"].as_str().filter(|l| !l.trim().is_empty()) {
-        out["label"] = json!(cut(&words(label), 80));
-    }
-    if kind == "choice" {
-        let choices: Vec<Value> = f["choices"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|c| c.is_string() || c.is_number() || c.is_boolean())
-            .map(|c| json!(cut(&py_str(c), 80)))
-            .take(50)
-            .collect();
-        if choices.is_empty() {
-            return Err(format!("{name}: a choice needs its choices"));
-        }
-        out["choices"] = json!(choices);
-    }
-    if !f["default"].is_null() {
-        out["default"] = coerce(&out, &f["default"])?;
-    }
-    if truthy(&f["required"]) {
-        out["required"] = json!(true);
-    }
-    Ok(out)
-}
 
 fn valid_branch(branch: &str) -> bool {
     (1..=200).contains(&branch.len())
@@ -856,50 +723,6 @@ fn fill(
     Ok((Value::Object(out), missing))
 }
 
-/// (values, None) from an answer to an ask with a form, or (None, what's wrong).
-fn answered(got: &Value, form: &[Value]) -> (Option<Value>, Option<String>) {
-    let got = match got {
-        Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| got.clone()),
-        other => other.clone(),
-    };
-    let Some(map) = got.as_object() else {
-        return (
-            None,
-            Some("the answer isn't an object of the form's fields".to_owned()),
-        );
-    };
-    let mut values = Map::new();
-    let mut wrong = Vec::new();
-    for f in form {
-        let name = f["name"].as_str().unwrap_or_default();
-        let Some(v) = map.get(name) else {
-            if truthy(&f["required"]) {
-                wrong.push(format!("{name} is missing"));
-            }
-            continue;
-        };
-        match coerce(f, v) {
-            Ok(v) => {
-                let empty = v == "";
-                values.insert(name.to_owned(), v);
-                if truthy(&f["required"]) && empty {
-                    wrong.push(format!("{name} is required: it can't be empty"));
-                }
-            }
-            Err(e) => wrong.push(e),
-        }
-    }
-    for k in map.keys() {
-        if !form.iter().any(|f| f["name"] == *k) {
-            wrong.push(format!("{k} isn't one of the form's fields"));
-        }
-    }
-    if wrong.is_empty() {
-        (Some(Value::Object(values)), None)
-    } else {
-        (None, Some(wrong.join("; ")))
-    }
-}
 
 /// answered for a Bot with no answer_task tool: the JSON object in what it said.
 fn in_reply(text: &str, form: &[Value]) -> (Option<Value>, Option<String>) {
@@ -909,36 +732,14 @@ fn in_reply(text: &str, form: &[Value]) -> (Option<Value>, Option<String>) {
         _ => None,
     };
     match got {
-        Some(got) if got.is_object() => answered(&got, form),
+        Some(got) if got.is_object() => match answered(&got, form) {
+            Ok(values) => (Some(Value::Object(values)), None),
+            Err(wrong) => (None, Some(wrong)),
+        },
         _ => (None, Some("the answer has no JSON object".to_owned())),
     }
 }
 
-fn field_said(f: &Value) -> String {
-    let kind = match f["type"].as_str() {
-        Some("choice") => format!(
-            "one of {}",
-            f["choices"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(dumps)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Some("number") => "a number".to_owned(),
-        Some("bool") => "true or false".to_owned(),
-        _ => "text".to_owned(),
-    };
-    let mut out = format!("- {}: {kind}", f["name"].as_str().unwrap_or_default());
-    if let Some(label) = text(&f["label"]) {
-        out.push_str(&format!(" ({label})"));
-    }
-    if truthy(&f["required"]) {
-        out.push_str(" (required)");
-    }
-    out
-}
 
 /// How an ask's to be answered, said to its Bot.
 fn form_said(form: &[Value], tool: bool) -> String {
@@ -1196,21 +997,6 @@ fn reap(run: &Value, folder: &Path) {
 
 // ------------------------------------------------------------------------------------------------------ pictures
 
-fn mime_of(data: &[u8]) -> Option<&'static str> {
-    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if data.starts_with(b"\xff\xd8\xff") {
-        Some("image/jpeg")
-    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else if data.len() >= 12 && &data[4..8] == b"ftyp" {
-        Some("video/mp4")
-    } else {
-        None
-    }
-}
 
 fn picture_name_ok(name: &str) -> bool {
     let b = name.as_bytes();
@@ -1237,7 +1023,7 @@ fn picture(p: &Value) -> Result<(Value, Vec<u8>), String> {
         _ => return Err(bad()),
     };
     let data = STANDARD.decode(given.as_bytes()).map_err(|_| bad())?;
-    let mime = mime_of(&data).ok_or_else(bad)?;
+    let mime = imagehead::mime_of(&data).ok_or_else(bad)?;
     let limit = if mime == "video/mp4" {
         VIDEO_MAX
     } else {
@@ -1249,10 +1035,10 @@ fn picture(p: &Value) -> Result<(Value, Vec<u8>), String> {
             &[("name", json!(name)), ("max", json!(limit))],
         ));
     }
-    let size = imagesize::blob_size(&data).ok();
+    let size = imagehead::size_of(&data, mime);
     Ok((
-        json!({"name": name, "mime": mime, "size": data.len(), "width": size.map(|s| s.width),
-            "height": size.map(|s| s.height)}),
+        json!({"name": name, "mime": mime, "size": data.len(), "width": size.map(|s| s.0),
+            "height": size.map(|s| s.1)}),
         data,
     ))
 }
@@ -3359,8 +3145,8 @@ async fn send(
             server.sessions.insert(sid.to_owned(), s);
         } else {
             let value = json!({"type": "user", "uuid": said_id, "message": {"role": "user", "content": said}});
-            let sent = sessions::take_input(&mut server, &mut s, value, sender);
             server.sessions.insert(sid.to_owned(), s);
+            let sent = sessions::take_input(&mut server, sid, value, sender);
             if let Err(e) = sent {
                 if let Some(list) = server.tasks.waiting.get_mut(sid) {
                     list.retain(|k| *k != key);
@@ -3451,8 +3237,9 @@ fn answer(server: &mut Server, s: &Session, msg: &Value) -> Result<(&'static str
     let w = server.tasks.waits.get_mut(&key).unwrap();
     let (mut values, mut said) = (Value::Null, String::new());
     if !w.form.is_empty() {
-        let (got, wrong) = answered(&msg["answer"], &w.form);
-        if let Some(wrong) = wrong {
+        let got = answered(&msg["answer"], &w.form);
+        if let Err(wrong) = &got {
+            let wrong = wrong.clone();
             w.refused = Some(wrong.clone());
             return Err(format!(
                 "{}\n\n{}",
@@ -3460,7 +3247,7 @@ fn answer(server: &mut Server, s: &Session, msg: &Value) -> Result<(&'static str
                 form_said(&w.form, true)
             ));
         }
-        values = got.unwrap_or(Value::Null);
+        values = got.map(Value::Object).unwrap_or(Value::Null);
     } else {
         said = msg["text"].as_str().unwrap_or_default().to_owned();
         if said.trim().is_empty() {
@@ -3717,9 +3504,7 @@ async fn tell(host: &Host, cid: &str) {
                         "task": text(&came["task"]).unwrap_or_default(), "task_name": text(&came["name"]).unwrap_or_default(),
                         "run": text(&came["run"]).unwrap_or_default(), "over": text(&report["over"]).unwrap_or("finished")});
                     let value = json!({"type": "user", "uuid": report["id"], "message": {"role": "user", "content": report["text"]}});
-                    let mut b = server.sessions.remove(&bot).unwrap();
-                    let sent = sessions::take_input(&mut server, &mut b, value, sender.clone());
-                    server.sessions.insert(bot.clone(), b);
+                    let sent = sessions::take_input(&mut server, &bot, value, sender.clone());
                     match sent {
                         Err(e) => {
                             eprintln!("baude-server: telling {bot} what {cid} said: {e}");

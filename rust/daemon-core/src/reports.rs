@@ -75,10 +75,12 @@ fn give(server: &mut Server, sid: &str) {
     {
         return;
     }
-    let mut s = server.sessions.remove(sid).unwrap();
     let value =
         json!({"type": "user", "uuid": r["id"], "message": {"role": "user", "content": r["text"]}});
-    let sent = sessions::take_input(server, &mut s, value, r["sender"].clone());
+    let sent = sessions::take_input(server, sid, value, r["sender"].clone());
+    let Some(mut s) = server.sessions.remove(sid) else {
+        return;
+    };
     match sent {
         Err(e) => {
             if r["retry"].is_null() {

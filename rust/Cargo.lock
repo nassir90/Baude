@@ -1496,7 +1496,6 @@ dependencies = [
  "base64 0.22.1",
  "baude-wire",
  "hex",
- "imagesize",
  "jiff 0.2.46",
  "libc",
  "portable-pty",

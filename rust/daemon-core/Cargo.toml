@@ -13,7 +13,6 @@ baude-wire.workspace = true
 tokio.workspace = true
 jiff.workspace = true
 portable-pty.workspace = true
-imagesize = "0.13"
 serde.workspace = true
 serde_json.workspace = true
 backon.workspace = true

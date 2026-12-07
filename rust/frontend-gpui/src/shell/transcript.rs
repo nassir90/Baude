@@ -47,6 +47,7 @@ pub struct Look {
     pub accent_bg: Hsla,
     pub link: Hsla,
     pub error: Hsla,
+    pub success: Hsla,
     pub warning: Hsla,
     pub del: Hsla,
     pub add: Hsla,
@@ -89,6 +90,7 @@ impl Look {
             accent_bg: theme.primary,
             link: theme.link,
             error: color("libadwaita.error_color", theme.danger),
+            success: color("libadwaita.success_color", theme.success),
             warning: theme.warning,
             del: color("diff.removed-line", theme.danger.opacity(0.16)),
             add: color("diff.added-line", theme.success.opacity(0.18)),
@@ -125,6 +127,10 @@ pub enum Act {
     Subagent(String),
     /// Show more on another's message, its key.
     More(String, usize),
+    /// A chat opened as the sidebar opens one (a mesh card's line).
+    OpenChat(client_core::state::HostItem),
+    /// A passing word at the window's foot (a mesh card whose chat isn't listed here).
+    Toast(String),
 }
 
 /// How the transcript draws: where its paths are, the chat's repository, what's open, what it asks.
@@ -1321,6 +1327,9 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> AnyElement {
             move || Act::Background(tid.clone()),
         ));
     }
+    if call.is_mesh() {
+        return mesh_card(call, ctx, toggles, input_open, output_open);
+    }
     line = line.child(toggles);
     let summary = call.summary();
     let tail: Vec<String> = call.tail();
@@ -1378,20 +1387,8 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> AnyElement {
         card = card.child(col);
     }
     if output_open && output_word.is_some() {
-        let read = (call.base() == "Read")
-            .then(|| call.input["file_path"].as_str().unwrap_or("").to_owned());
-        let mut col = column().gap(px(6.)).mt(px(6.)).mb(px(2.));
-        for (n, out) in call.outputs.iter().enumerate() {
-            let key = format!("{id}/out/{n}");
-            col = col.child(if out.markdown {
-                markdown(&key, &out.text, ctx).into_any_element()
-            } else if let Some(path) = &read {
-                code_block(&key, &out.text, "", "", path, true, ctx).into_any_element()
-            } else {
-                code_block(&key, &out.text, &out.lang, "", "", false, ctx).into_any_element()
-            });
-        }
-        card = card.child(col);
+        // (under the empty box a subagent's messages go in: toolcards.output_boxes' spacing)
+        card = card.child(output_col(call, ctx).mt(px(12.)).mb(px(2.)));
     }
     if call.has_media() {
         let mut media = column().gap(px(6.)).mt(px(6.)).mb(px(2.));
@@ -1422,6 +1419,248 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> AnyElement {
     }
     if call.asking.is_some() {
         card = card.child(ask_buttons(call, ctx));
+    }
+    card.into_any_element()
+}
+
+/// A card's output opened: each of its outputs, as markdown, a Read's numbered code, or code.
+fn output_col(call: &ToolCall, ctx: &Ctx) -> Div {
+    let id = &call.id;
+    let read =
+        (call.base() == "Read").then(|| call.input["file_path"].as_str().unwrap_or("").to_owned());
+    let mut col = column().gap(px(6.));
+    for (n, out) in call.outputs.iter().enumerate() {
+        let key = format!("{id}/out/{n}");
+        col = col.child(if out.markdown {
+            markdown(&key, &out.text, ctx).into_any_element()
+        } else if let Some(path) = &read {
+            code_block(&key, &out.text, "", "", path, true, ctx).into_any_element()
+        } else {
+            code_block(&key, &out.text, &out.lang, "", "", false, ctx).into_any_element()
+        });
+    }
+    col
+}
+
+/// The 16px status mark tool cards and groups share (widgets._status_icon): a spinner while it runs, ✓, ✗, or a
+/// dim stop for one its turn ended before.
+fn status_icon(state: ToolState, look: &Look) -> AnyElement {
+    let slot = div()
+        .size(px(16.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center();
+    match state {
+        ToolState::Running | ToolState::Background => slot.child(spinner(look)).into_any_element(),
+        ToolState::Interrupted => slot
+            .child(icon("adwaita/process-stop-symbolic.svg").text_color(look.fg.opacity(0.55)))
+            .into_any_element(),
+        ToolState::Error => slot
+            .child(icon("adwaita/window-close-symbolic.svg").text_color(look.error))
+            .into_any_element(),
+        ToolState::Done => slot
+            .child(icon("adwaita/object-select-symbolic.svg").text_color(look.success))
+            .into_any_element(),
+    }
+}
+
+/// A mesh chat call's card (windowremote.MeshCard): [mark] its chat's title over its host, model and how the call
+/// went, its toggle (Prompt / Message), ›; the whole line opening that chat. A message is the bubble it went in
+/// instead ("to" its chat at its top, at the left), its line and frame back only while it's asked about; under it all,
+/// what the chat said back.
+fn mesh_card(
+    call: &ToolCall,
+    ctx: &Ctx,
+    toggles: Div,
+    input_open: bool,
+    output_open: bool,
+) -> AnyElement {
+    let look = &ctx.look;
+    let id = call.id.clone();
+    let found = call.listed.clone();
+    let head = call.mesh_head(found.as_ref().map(|(_, l)| l));
+    let message = call.base() == "message_chat";
+    let plain = message && call.asking.is_none();
+    let border = if call.state.red() && call.failure.is_none() {
+        look.error
+    } else if call.asking.is_some() {
+        look.warning
+    } else {
+        look.rule
+    };
+    let open_act = {
+        let (found, title, host) = (found.clone(), head.title.clone(), head.host.clone());
+        let running = call.state == ToolState::Running;
+        move || match &found {
+            Some((item, _)) => Act::OpenChat(item.clone()),
+            None => Act::Toast(match &host {
+                Some(h) if !running => say(
+                    "mesh_cards.not_listed_toast_on",
+                    &[
+                        ("title", title.as_str().into()),
+                        ("host", h.as_str().into()),
+                    ],
+                ),
+                _ => say(
+                    "mesh_cards.not_listed_toast",
+                    &[("title", title.as_str().into())],
+                ),
+            }),
+        }
+    };
+    let mut frame = column();
+    if !plain {
+        frame = frame
+            .border_1()
+            .border_color(border)
+            .rounded(px(look.card_radius));
+    }
+    if message {
+        let mut how = head.how.clone();
+        if call.failure.is_some() {
+            how.push(say("senders.not_sent", &[]));
+        }
+        if call.state == ToolState::Running {
+            how.push(say(
+                if call.input["wait"] != serde_json::Value::Bool(false) {
+                    "senders.waiting_answer"
+                } else {
+                    "senders.sending"
+                },
+                &[],
+            ));
+        }
+        let to = say("senders.to_who", &[("who", head.title.as_str().into())]);
+        let mut who = match &head.host {
+            Some(host) => say(
+                "senders.on",
+                &[("who", to.into()), ("where", host.as_str().into())],
+            ),
+            None => to,
+        };
+        for bit in how {
+            who.push_str(&format!(" · {bit}"));
+        }
+        let turn = Turn {
+            text: call.mesh_said(),
+            outgoing: true,
+            ..Default::default()
+        };
+        let face = found
+            .as_ref()
+            .and_then(|(_, l)| l.bot.as_ref())
+            .map(|_| head.title.clone());
+        // (an AgentBubble, outgoing: grey as another's message is, at the left, who it went to at its top)
+        let bubble = column()
+            .max_w(relative(0.86))
+            .self_start()
+            .rounded(px(look.bubble_radius))
+            .px(px(12.))
+            .py(px(8.))
+            .bg(look.fg.opacity(0.07))
+            .gap(px(6.))
+            .child(
+                row_box()
+                    .id(SharedString::from(format!("{id}/to")))
+                    .gap(px(6.))
+                    .when_some(face, |el, name| {
+                        el.child(
+                            gpui_component::avatar::Avatar::new()
+                                .name(SharedString::from(name))
+                                .with_size(px(18.)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(px(look.body * 0.85))
+                            .text_color(look.fg.opacity(0.6))
+                            .cursor(CursorStyle::PointingHand)
+                            .child(who),
+                    )
+                    .on_click(ctx.on(open_act.clone())),
+            )
+            .child(sender_bubble(&format!("{id}/said"), &turn, ctx));
+        frame = frame.child(bubble);
+        if let Some(failure) = &call.failure {
+            frame = frame.child(
+                div()
+                    .ml(px(4.))
+                    .text_size(px(look.body * 0.85))
+                    .text_color(look.error)
+                    .child(failure.clone()),
+            );
+        }
+    }
+    if !plain {
+        let mut texts = column().flex_1().min_w_0().child(
+            div()
+                .font_weight(FontWeight::BOLD)
+                .truncate()
+                .child(head.title.clone()),
+        );
+        texts = texts.child(
+            div()
+                .text_size(px(look.body * 0.85))
+                .text_color(look.fg.opacity(0.55))
+                .truncate()
+                .child(head.sub.clone()),
+        );
+        let mut line = row_box()
+            .id(SharedString::from(format!("{id}/head")))
+            .gap(px(10.))
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(px(7.))
+            .child(
+                div()
+                    .when(call.asking.is_some(), |el| el.opacity(0.))
+                    .child(status_icon(head.mark, look)),
+            )
+            .child(texts)
+            .child(if message { div() } else { toggles });
+        if head.opens {
+            line = line
+                .cursor(CursorStyle::PointingHand)
+                .hover(|el| el.bg(look.fg.opacity(0.05)))
+                .child(icon("adwaita/go-next-symbolic.svg").text_color(look.fg.opacity(0.55)))
+                .on_click(ctx.on(open_act));
+        }
+        if let Some(tip) = head.tip.clone() {
+            line = line.tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            });
+        }
+        frame = frame.child(line);
+        let mut under = column().px(px(10.));
+        if input_open && call.has_input() && !message {
+            let mut col = column().gap(px(6.)).mb(px(8.));
+            for (n, part) in tool::input_view(&call.name, &call.input).iter().enumerate() {
+                col = col.child(input_part(&format!("{id}/in/{n}"), part, ctx));
+            }
+            under = under.child(col);
+        }
+        if output_open && call.output_word().is_some() {
+            under = under.child(output_col(call, ctx).mb(px(8.)));
+        }
+        if call.asking.is_some() {
+            under = under.child(div().mb(px(8.)).child(ask_buttons(call, ctx)));
+        }
+        frame = frame.child(under);
+    }
+    let mut card = column().child(frame);
+    if let Some((said, whole)) = call.mesh_answer() {
+        let mut answer = column()
+            .gap(px(4.))
+            .mt(px(6.))
+            .bg(look.raised)
+            .rounded(px(look.bubble_radius))
+            .px(px(12.))
+            .py(px(8.));
+        if !whole {
+            answer = answer.child(div().opacity(0.6).child(say("mesh_cards.said_so_far", &[])));
+        }
+        card = card.child(answer.child(markdown(&format!("{id}/answer"), &said, ctx)));
     }
     card.into_any_element()
 }
@@ -2433,6 +2672,11 @@ impl super::Shell {
                 Link::Git { .. } => {}
             },
             Act::Copy(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
+            Act::OpenChat(item) => self.open_chat(item, window, cx),
+            Act::Toast(text) => {
+                self.chrome.toast(text, None, 4);
+                cx.notify();
+            }
             Act::Toggle(key, row) | Act::More(key, row) => {
                 if !key.is_empty() {
                     let mut open = self.opened.borrow_mut();

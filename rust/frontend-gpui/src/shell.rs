@@ -570,8 +570,12 @@ impl Shell {
                 (a.request_id, a.tool.flatten(), input)
             })
             .collect();
+        let me = self.view.selected_chat.as_ref().map(|c| c.id.clone());
         let history = Rc::make_mut(&mut self.history);
         history.set_asks(&asks);
+        // (each mesh call's chat as the hosts here list it: its card's title, state, ›)
+        self.network
+            .read(|app| history.set_meshes(app, me.as_deref()));
         if chat
             .as_ref()
             .is_none_or(|c| c.state != Some(client_core::wire::types::SessionState::Working))

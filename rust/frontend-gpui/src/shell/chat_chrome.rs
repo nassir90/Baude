@@ -197,7 +197,7 @@ impl Chrome {
             .map(|e| e.to_string())
     }
 
-    fn toast(&mut self, text: String, button: Option<(String, ToastDoes)>, seconds: u64) -> u64 {
+    pub(super) fn toast(&mut self, text: String, button: Option<(String, ToastDoes)>, seconds: u64) -> u64 {
         self.next_toast += 1;
         self.toasts.push(Toast {
             id: self.next_toast,

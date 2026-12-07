@@ -31,7 +31,7 @@ fn baude(path: &str) -> Option<&'static [u8]> {
         baude/"baude-no-connection-symbolic", baude/"baude-return-symbolic", baude/"baude-waiting-symbolic",
         baude/"baude-filter-symbolic",
         adwaita/"pan-end-symbolic", adwaita/"view-refresh-symbolic", adwaita/"go-previous-symbolic",
-        adwaita/"go-next-symbolic", links/"merge",
+        adwaita/"go-next-symbolic", links/"merge", adwaita/"object-select-symbolic", adwaita/"process-stop-symbolic",
     )
 }
 

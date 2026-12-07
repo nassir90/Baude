@@ -1660,7 +1660,7 @@ struct Catalogs {
 }
 
 static CATALOGS: LazyLock<Mutex<Catalogs>> = LazyLock::new(|| Mutex::new(Catalogs::default()));
-static HOST: Mutex<Option<Weak<Mutex<Server>>>> = Mutex::new(None);
+static HOST: Mutex<Option<Weak<crate::ownwatch::ServerLock>>> = Mutex::new(None);
 
 pub(crate) fn start(host: &crate::server::Host) {
     *HOST.lock().unwrap() = Some(std::sync::Arc::downgrade(host));

@@ -241,7 +241,7 @@ impl Mesh {
     /// This machine's network changed (its address), or it's woken from sleep (the wall clock jumped past the
     /// monotonic one), looked at every NET_S: every link that's down for the network tried again now (Mesh._network,
     /// network_changed).
-    async fn network(host: std::sync::Weak<std::sync::Mutex<Server>>) {
+    async fn network(host: std::sync::Weak<crate::ownwatch::ServerLock>) {
         const NET_S: u64 = 5;
         let gap = || {
             std::time::SystemTime::now()

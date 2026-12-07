@@ -14,7 +14,6 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     agent::{Io, Wire},
-    server::Server,
     wording::say,
 };
 
@@ -681,7 +680,7 @@ static CATALOGS: LazyLock<Mutex<Catalogs>> = LazyLock::new(|| {
         refreshing: HashSet::new(),
     })
 });
-static HOST: Mutex<Option<Weak<Mutex<Server>>>> = Mutex::new(None);
+static HOST: Mutex<Option<Weak<crate::ownwatch::ServerLock>>> = Mutex::new(None);
 
 /// The host the catalog tells of what it finds (info's models, its chats' agents).
 pub(crate) fn start(host: &crate::server::Host) {

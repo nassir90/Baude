@@ -194,7 +194,7 @@ fn reveal(state: &mut State, path: &str) {
 }
 
 /// A file clicked: a picture large with its folder's others; anything else in its app (no Code page here yet).
-fn open_file(shell: &mut Shell, path: &str) {
+pub(super) fn open_file(shell: &mut Shell, path: &str) {
     if core::is_picture(path) {
         shell.side.files.lightbox = Some(core::pictures_beside(path));
     } else {

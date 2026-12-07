@@ -161,6 +161,7 @@ impl Render for Shell {
             )
             .children(dismiss)
             .children(super::side_panel::files::lightbox(self, window, cx))
+            .children(super::side_panel::signal::overlay(self, window, cx))
     }
 }
 
@@ -462,6 +463,7 @@ impl Shell {
                 menu_for(Menu::Mode),
                 true,
             ))
+            .child(super::side_panel::signal::header_button(self, cx))
             .child(
                 flat("panel-toggle")
                     .tooltip(format!(
@@ -1329,7 +1331,15 @@ pub(super) fn transcript_item(
                 .py(px(8.))
                 .child(markdown("user", text, window, cx)),
         ),
-        ChatBlock::Reply(text) => column().child(markdown("reply", text, window, cx)),
+        ChatBlock::Reply(text) => {
+            let draw = |id: &'static str, md: &str, window: &mut Window, cx: &mut App| {
+                markdown(id, md, window, cx).into_any_element()
+            };
+            match super::side_panel::signal::reply(text, index, shell, metrics, &draw, window, cx) {
+                Some(linked) => column().child(linked),
+                None => column().child(markdown("reply", text, window, cx)),
+            }
+        }
         ChatBlock::Thinking(text) => column()
             .opacity(0.62)
             .child(markdown("thinking", text, window, cx)),

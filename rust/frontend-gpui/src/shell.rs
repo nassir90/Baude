@@ -546,6 +546,8 @@ impl Shell {
         self.maybe_ready(cx);
         // (the open chat's subagents and processes read as they come, the panel shown or not: the status bar's count)
         side_panel::lists::with(self, cx, |_, _, _| ());
+        // (the open chat's Signal: its two switches, and the replies it links)
+        side_panel::signal::window(self, cx);
         cx.notify();
     }
 

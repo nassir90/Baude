@@ -343,6 +343,57 @@ def mesh_two_hosts(d):
     d.step({"op": "unlink", "where": {"via": "unix", "path": beta_sock}}, quiet=2)
 
 
+MESH_SCRIPT = """import baudetask as task
+hosts = task.hosts()
+beta = next(h for h in hosts if h.name == "beta")
+task.say("[hosts]", sorted(h.name for h in hosts), beta.reachable)
+task.say("[models on beta]", len(task.models(host=beta)) > 0)
+"""
+
+
+@case("mesh_mixed", setup=["proj"], daemons=("alpha", "beta"))
+def mesh_mixed(d):
+    """Two daemons linked (run.py --beta-daemon: either the other kind, BaudeInternal#612): a Bot on alpha runs a task
+    that asks beta through the mesh (the task SDK's host=); a chat on beta started through alpha's relay, its turn's
+    permission answered there; and beta's relay to alpha, the other way."""
+    hello(d)
+    hello(d, daemon="beta")
+    beta_sock = d.daemon("beta")[1]
+    d.step({"op": "link", "where": {"via": "unix", "path": beta_sock}}, quiet=3)
+    import time
+    time.sleep(2)
+    got, _ = d.step({"op": "hello", "client": "tool"})
+    members = (got[0]["server"].get("mesh") or {}).get("members") or [] if got else []
+    beta = next((m.get("id") for m in members if m.get("name") == "beta"), None)
+    got, _ = d.step({"op": "hello", "client": "tool"}, daemon="beta")
+    members = (got[0]["server"].get("mesh") or {}).get("members") or [] if got else []
+    alpha = next((m.get("id") for m in members if m.get("name") == "alpha"), None)
+    bot = make_bot(d, "Mesh Bot")
+    got, _ = d.step({"op": "run_task", "session": bot, "script": MESH_SCRIPT, "name": "Across", "timeout_s": 60})
+    run = (got[0].get("run") or {}).get("id") if got else None
+    if run:
+        time.sleep(8)
+        d.step({"op": "task_run", "session": bot, "run": run})
+    if beta:
+        d.step({"op": "relay", "to": beta}, conn="relay", answers=0, quiet=1)
+        d.step({"op": "hello", "client": "tool"}, conn="relay")
+        got, _ = d.step({"op": "start", "cwd": os.path.join(d.sb.home, "proj")}, conn="relay")
+        sid = got[0]["session"]["id"] if got and got[0].get("session") else None
+        if sid:
+            d.step({"op": "attach", "session": sid, "live": True}, conn="relay")
+            d.step({"op": "input", "session": sid, "msg": user("list the files")}, conn="relay",
+                   until="claude:control_request")
+            d.step({"op": "input", "session": sid, "msg": allow("perm1")}, conn="relay", answers=0,
+                   until="turn_ended")
+        d.drop(conn="relay")
+    if alpha:
+        d.step({"op": "relay", "to": alpha}, daemon="beta", conn="back", answers=0, quiet=1)
+        d.step({"op": "hello", "client": "tool"}, daemon="beta", conn="back")
+        d.step({"op": "inbox"}, daemon="beta", conn="back")
+        d.drop(daemon="beta", conn="back")
+    d.step({"op": "unlink", "where": {"via": "unix", "path": beta_sock}}, quiet=2)
+
+
 @case("quit_restart", setup=["proj"])
 def quit_restart(d):
     hello(d)

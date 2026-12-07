@@ -21,9 +21,16 @@ python3 rust/contract/run.py                                  # against the Pyth
 python3 rust/contract/run.py --daemon "target/debug/baude-daemon serve"
 python3 rust/contract/run.py --only core_chat,mesh_two_hosts  # some cases
 python3 rust/contract/run.py --daemon "python3 /other/checkout/baude_headless.py serve" --checkout /other/checkout
+python3 rust/contract/run.py --daemon "target/debug/baude-daemon serve" --beta-daemon python \
+    --only mesh_mixed,mesh_two_hosts                          # a mesh of mixed daemons (and the other way round)
 python3 rust/contract/inventory.py --check                    # the inventories match the code
 python3 rust/contract/record.py [--only NAME]                 # record again (after a change to the daemon)
 ```
+
+`--beta-daemon` starts the second daemon of a two-daemon case (beta) with its own command (`python`: the Python
+daemon), so the mesh cases run with a Rust host and a Python one linked; their answers are still the Python pair's.
+A Rust daemon built in another checkout says that checkout as its own: give it this one's (`env BAUDE_CHECKOUT=...`)
+for the hellos to match.
 
 The daemon command gets `--state DIR --socket PATH --name NAME --group NAME` appended (or put where `{serve}` is in
 it). It must listen on that Unix socket and keep its state in that folder, as `baude_headless.py serve` does.

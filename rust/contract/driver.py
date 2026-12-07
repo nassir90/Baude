@@ -14,8 +14,9 @@ TIMEOUT = 20
 
 
 class Driver:
-    def __init__(self, command, label="c", sandboxed=None, checkout=None):
+    def __init__(self, command, label="c", sandboxed=None, checkout=None, commands=None):
         self.command = command
+        self.commands = commands or {}  # (a daemon's own, by its name: run.py --beta-daemon's)
         self.sb = sandboxed or sandbox.Sandbox(label)
         self.daemons, self.conns, self.reqs = {}, {}, 0
         self.names = cases.Names({"$SB": self.sb.root, "$RUN": self.sb.run})
@@ -52,7 +53,7 @@ class Driver:
 
     def daemon(self, name="alpha"):
         if name not in self.daemons:
-            self.daemons[name] = self.sb.start(self.command, name)
+            self.daemons[name] = self.sb.start(self.commands.get(name, self.command), name)
         return self.daemons[name]
 
     def conn(self, daemon="alpha", conn="main"):

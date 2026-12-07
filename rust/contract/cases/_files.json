@@ -54,6 +54,7 @@
    "bot_tasks",
    "inbox_chat_asks",
    "interrupt_and_held",
+   "mesh_mixed",
    "question_ask",
    "resume_after_restart"
   ],
@@ -109,6 +110,7 @@
    "interrupt_and_held",
    "join_as_host",
    "login_flow",
+   "mesh_mixed",
    "mesh_two_hosts",
    "notes_shared",
    "question_ask",
@@ -129,6 +131,7 @@
    "inbox_chat_asks",
    "interrupt_and_held",
    "join_as_host",
+   "mesh_mixed",
    "mesh_two_hosts",
    "question_ask",
    "resume_after_restart"
@@ -239,6 +242,74 @@
    "tasks"
   ]
  },
+ "$STATE/bots/Mesh Bot/.git": {
+  "format": "git repository",
+  "by": [
+   "mesh_mixed"
+  ]
+ },
+ "$STATE/bots/Mesh Bot/docs.seen.json": {
+  "format": "json",
+  "by": [
+   "mesh_mixed"
+  ],
+  "keys": []
+ },
+ "$STATE/bots/Mesh Bot/docs/Home.md": {
+  "format": "empty",
+  "by": [
+   "mesh_mixed"
+  ]
+ },
+ "$STATE/bots/Mesh Bot/memory.seen.md": {
+  "format": "empty",
+  "by": [
+   "mesh_mixed"
+  ]
+ },
+ "$STATE/bots/Mesh Bot/tasks/runs/<id>.json": {
+  "format": "json",
+  "by": [
+   "mesh_mixed"
+  ],
+  "keys": [
+   "asks",
+   "command",
+   "ended",
+   "exit",
+   "id",
+   "inputs",
+   "kind",
+   "name",
+   "offset",
+   "payload",
+   "pgid",
+   "pid",
+   "seconds",
+   "started",
+   "status",
+   "task",
+   "trigger",
+   "version"
+  ]
+ },
+ "$STATE/bots/Mesh Bot/tasks/runs/<id>.log": {
+  "format": "jsonl",
+  "by": [
+   "mesh_mixed"
+  ],
+  "keys": [
+   "at",
+   "kind",
+   "text"
+  ]
+ },
+ "$STATE/bots/Mesh Bot/tasks/scripts/<version>.py": {
+  "format": "python script",
+  "by": [
+   "mesh_mixed"
+  ]
+ },
  "$STATE/heartbeat.json": {
   "format": "json",
   "by": [
@@ -254,6 +325,7 @@
    "interrupt_and_held",
    "join_as_host",
    "login_flow",
+   "mesh_mixed",
    "mesh_two_hosts",
    "notes_shared",
    "question_ask",
@@ -284,6 +356,7 @@
    "interrupt_and_held",
    "join_as_host",
    "login_flow",
+   "mesh_mixed",
    "mesh_two_hosts",
    "notes_shared",
    "question_ask",
@@ -311,6 +384,7 @@
  "$STATE/links.json": {
   "format": "json",
   "by": [
+   "mesh_mixed",
    "mesh_two_hosts"
   ],
   "keys": [
@@ -335,6 +409,7 @@
    "interrupt_and_held",
    "join_as_host",
    "login_flow",
+   "mesh_mixed",
    "mesh_two_hosts",
    "notes_shared",
    "question_ask",
@@ -350,6 +425,7 @@
  "$STATE/mesh-pins.json": {
   "format": "json",
   "by": [
+   "mesh_mixed",
    "mesh_two_hosts"
   ],
   "keys": [
@@ -360,7 +436,8 @@
   "format": "json",
   "by": [
    "bot_tasks",
-   "inbox_chat_asks"
+   "inbox_chat_asks",
+   "mesh_mixed"
   ],
   "keys": [
    "<uuid>"
@@ -381,6 +458,7 @@
    "interrupt_and_held",
    "join_as_host",
    "login_flow",
+   "mesh_mixed",
    "mesh_two_hosts",
    "notes_shared",
    "question_ask",
@@ -409,6 +487,7 @@
    "host_reads",
    "inbox_chat_asks",
    "interrupt_and_held",
+   "mesh_mixed",
    "mesh_two_hosts",
    "question_ask",
    "resume_after_restart"
@@ -469,6 +548,7 @@
    "interrupt_and_held",
    "join_as_host",
    "login_flow",
+   "mesh_mixed",
    "mesh_two_hosts",
    "notes_shared",
    "question_ask",
@@ -544,6 +624,7 @@
    "core_chat",
    "inbox_chat_asks",
    "interrupt_and_held",
+   "mesh_mixed",
    "question_ask",
    "resume_after_restart"
   ],
@@ -570,6 +651,7 @@
    "host_reads",
    "infer_ollama",
    "login_flow",
+   "mesh_mixed",
    "refusals",
    "themes_files"
   ],
@@ -593,6 +675,7 @@
    "host_reads",
    "infer_ollama",
    "login_flow",
+   "mesh_mixed",
    "refusals",
    "themes_files"
   ],
@@ -643,6 +726,7 @@
    "core_chat",
    "inbox_chat_asks",
    "interrupt_and_held",
+   "mesh_mixed",
    "question_ask",
    "resume_after_restart"
   ],

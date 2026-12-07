@@ -21,9 +21,10 @@ import driver  # noqa: E402
 import sandbox  # noqa: E402
 
 
-def replay(case, command, keep=False, checkout=None):
-    """[(step index, op, [(path, want, got)])] for case run against command. Step None: the case's files."""
-    d = driver.Driver(command, label="p", checkout=checkout)
+def replay(case, command, keep=False, checkout=None, beta=None):
+    """[(step index, op, [(path, want, got)])] for case run against command (beta: the daemon beta's, if it's
+    another). Step None: the case's files."""
+    d = driver.Driver(command, label="p", checkout=checkout, commands={"beta": beta} if beta else None)
     problems, unmatched = [], []  # (unmatched: per step, its events missing and extra)
     try:
         d.setup(case["setup"])
@@ -148,12 +149,17 @@ def coverage(selected):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--daemon", help="the daemon's command (a shell-quoted string)")
+    ap.add_argument("--beta-daemon", help="the second daemon's command, in cases with two (a mesh of mixed daemons: "
+                                          "--daemon RUST --beta-daemon PYTHON, and the other way round); "
+                                          "'python' for the Python daemon")
     ap.add_argument("--only", help="cases by name, with commas")
     ap.add_argument("--keep", action="store_true", help="leave each case's sandbox")
     ap.add_argument("--json", help="write the report here as JSON too")
     ap.add_argument("--checkout", help="the daemon's checkout, if it isn't this one (said as $CHECKOUT)")
     args = ap.parse_args()
     command = shlex.split(args.daemon) if args.daemon else sandbox.PYTHON_DAEMON
+    beta = None if not args.beta_daemon else sandbox.PYTHON_DAEMON if args.beta_daemon == "python" else \
+        shlex.split(args.beta_daemon)
     paths = sorted(os.path.join(HERE, "cases", f) for f in os.listdir(os.path.join(HERE, "cases"))
                    if f.endswith(".json") and not f.startswith("_"))
     selected = [cases.load(p) for p in paths]
@@ -161,7 +167,7 @@ def main():
         selected = [c for c in selected if c["name"] in args.only.split(",")]
     report, failed = [], 0
     for case in selected:
-        problems = replay(case, command, args.keep, args.checkout)
+        problems = replay(case, command, args.keep, args.checkout, beta)
         steps = len(case["steps"])
         print(f"{'ok  ' if not problems else 'DIFF'} {case['name']}: {steps} steps"
               + (f", {len(problems)} differ" if problems else ""), flush=True)

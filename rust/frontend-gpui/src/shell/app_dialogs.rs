@@ -1282,7 +1282,18 @@ impl Shell {
         cx.notify();
         cx.spawn(async move |weak, cx| {
             cx.background_executor().timer(Duration::from_millis(120)).await;
-            let shot = cx.background_executor().spawn(async { super::capture::window_png("Baude") }).await;
+            let bounds = weak
+                .update(cx, |this, cx| {
+                    this.window
+                        .update(cx, |_, window, _| {
+                            let b = window.bounds();
+                            let s = window.scale_factor();
+                            ((f32::from(b.origin.x) * s) as i32, (f32::from(b.origin.y) * s) as i32, (f32::from(b.size.width) * s) as i32, (f32::from(b.size.height) * s) as i32)
+                        })
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+            let shot = cx.background_executor().spawn(async move { super::capture::window_png(bounds) }).await;
             let _ = weak.update(cx, |this, cx| match shot {
                 Some((png, w, h)) => {
                     let at = DRAFT.with(|d| {

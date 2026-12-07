@@ -135,6 +135,10 @@ pub enum Act {
     Background(String),
     Continue,
     SignIn,
+    /// The code the sign-in page showed, as it's in the card's box: passed on.
+    LoginCode,
+    /// The sign-in going on stopped (Cancel).
+    LoginCancel,
     View(Vec<Picture>, usize),
     #[allow(dead_code)]
     Subagent(String),
@@ -233,6 +237,9 @@ struct SelState {
 }
 
 thread_local! {
+    /// The sign-in going on from the chat's card (letting go of it stops it on the chat's host), and its code box.
+    static SIGNING: RefCell<Option<model::login::Signing>> = const { RefCell::new(None) };
+    static LOGIN_INPUT: RefCell<Option<gpui::Entity<gpui_component::input::InputState>>> = const { RefCell::new(None) };
     /// Everything that opens drawn open (a scene's: every toggle, group and summary, as GTK's --open).
     static OPEN_ALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The selection there is (one paragraph's at a time, as GTK's labels have it), to copy.
@@ -2330,21 +2337,35 @@ fn login_card(id: &str, login: &model::Login, ctx: &Ctx) -> AnyElement {
         .when(!line.is_empty(), |el| {
             el.child(div().text_color(look.dim).child(line))
         })
-        .when_some(
-            login.url.clone().filter(|_| login.state == "signing_in"),
-            |el, url| {
-                el.child(paragraph(
-                    SharedString::from(format!("{id}/url")),
-                    &[Span {
-                        text: say("sign_in.open_page", &[]),
-                        style: Default::default(),
-                        link: Some(Link::Web(url)),
-                    }],
-                    ctx,
-                    false,
-                ))
-            },
-        )
+        .when_some(login.page_line(), |el, (words, link, url)| {
+            // (the sign-in page: opened in the browser here, its link to open it again; another machine's, its link)
+            let mut spans = Vec::new();
+            for (n, part) in words.split('\0').enumerate() {
+                if n > 0 {
+                    spans.push(Span { text: link.clone(), style: Default::default(), link: Some(Link::Web(url.clone())) });
+                }
+                if !part.is_empty() {
+                    spans.push(Span { text: part.to_owned(), style: Default::default(), link: None });
+                }
+            }
+            el.child(paragraph(SharedString::from(format!("{id}/url")), &spans, ctx, false))
+        })
+        .when_some(LOGIN_INPUT.with_borrow(Clone::clone).filter(|_| login.code_box()), |el, input| {
+            el.child(
+                row_box()
+                    .gap(px(6.))
+                    .child(div().flex_1().child(gpui_component::input::Input::new(&input)))
+                    .child(
+                        button(format!("{id}/code"), say("common.continue", &[]), Some("suggested"))
+                            .on_click(ctx.on(|| Act::LoginCode)),
+                    ),
+            )
+        })
+        .when(login.can_cancel(), |el| {
+            el.child(div().child(
+                button(format!("{id}/cancel"), say("common.cancel", &[]), None).on_click(ctx.on(|| Act::LoginCancel)),
+            ))
+        })
         .when_some(login.button(), |el, word| {
             el.child(
                 button(format!("{id}/sign-in"), word, Some("suggested"))
@@ -2833,9 +2854,87 @@ impl super::Shell {
                 cx.notify();
             }
             // (sign-in is the chat chrome's, the Subagents page the side panel's: not drawn here yet)
-            Act::SignIn | Act::Subagent(_) => {}
+            Act::SignIn => self.sign_in(cx),
+            Act::LoginCode => {
+                let Some(input) = LOGIN_INPUT.with_borrow(Clone::clone) else { return };
+                let code = input.read(cx).value().trim().to_owned();
+                if !code.is_empty() && SIGNING.with_borrow(|s| s.as_ref().is_some_and(|s| s.paste(&code))) {
+                    input.update(cx, |s, cx| s.set_value("", window, cx));
+                    Rc::make_mut(&mut self.history).login_checking();
+                    self.retake_rows();
+                }
+            }
+            Act::LoginCancel => {
+                if SIGNING.take().is_some() {
+                    Rc::make_mut(&mut self.history).login_ended(None, Some(-15), None);
+                    self.retake_rows();
+                }
+            }
+            // (the Subagents page is the side panel's: not drawn here yet)
+            Act::Subagent(_) => {}
         }
         cx.notify();
+    }
+
+    /// The sign-in card's button: Send again (what the failed turn sent, unless a turn's going), else claude auth
+    /// login started on the chat's host on a connection of its own (chatinput._HostLogin), its lines taken in as they
+    /// come; signed in, the chat's claude started again on it.
+    fn sign_in(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(item) = self.view.selected_chat.clone() else { return };
+        if self.history.login().is_some_and(|l| l.state == "signed_in") {
+            let working = self.current().is_some_and(|c| c.state == Some(client_core::wire::types::SessionState::Working));
+            if let Some(text) = self.history.retry_text().filter(|_| !working) {
+                Rc::make_mut(&mut self.history).login_resent();
+                self.retake_rows();
+                self.to_chat(cx, move |client, session| async move { client.send_chat(&session, &text).await });
+            }
+            return;
+        }
+        let started = {
+            let _in = self.runtime.enter();
+            model::login::Signing::start(&self.network, &item.host, Some(&item.id), Vec::new())
+        };
+        let Some((signing, mut events)) = started else { return };
+        SIGNING.replace(Some(signing));
+        Rc::make_mut(&mut self.history).login_started();
+        self.retake_rows();
+        cx.spawn(async move |weak, cx| {
+            while let Some(event) = events.recv().await {
+                let done = matches!(event, model::login::Event::End { .. });
+                let alive = weak
+                    .update(cx, |this, cx| {
+                        if this.history_key.as_ref() != Some(&item) {
+                            return;
+                        }
+                        match event {
+                            model::login::Event::Said(line) => {
+                                if let Some(url) = Rc::make_mut(&mut this.history).login_heard(&line) {
+                                    // (a host on this machine opens no browser: the page opened from here)
+                                    cx.open_url(&url);
+                                }
+                            }
+                            model::login::Event::End { why, code, who } => {
+                                SIGNING.take();
+                                Rc::make_mut(&mut this.history).login_ended(why, code, who);
+                                if code == Some(0)
+                                    && let Some(client) = this.network.client(&item.host)
+                                {
+                                    let session = item.id.clone();
+                                    this.runtime
+                                        .spawn(async move { model::login::restart(&client, &session).await });
+                                }
+                            }
+                        }
+                        this.retake_rows();
+                        cx.notify();
+                    })
+                    .is_ok();
+                if done || !alive {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Something done to an Inbox ask on its host; its host's refusal said, as the Inbox says it (a toast).
@@ -2869,6 +2968,12 @@ impl super::Shell {
         for s in &shown {
             ask_card::prepare(s, window, cx);
             ask_card::fill(s, window, cx);
+        }
+        if self.history.login().is_some() && LOGIN_INPUT.with_borrow(Option::is_none) {
+            let input = gpui::AppContext::new(cx, |cx| {
+                gpui_component::input::InputState::new(window, cx).placeholder(say("sign_in.code_hint", &[]))
+            });
+            LOGIN_INPUT.replace(Some(input));
         }
         let bots = if shown.is_empty() { Vec::new() } else { self.network.read(client_core::ask_card::bots) };
         ask_card::prepare_all(bots, cx);

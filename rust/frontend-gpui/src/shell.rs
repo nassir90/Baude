@@ -569,8 +569,15 @@ impl Shell {
             .read(|app| history.set_meshes(app, me.as_deref()));
         // (each ask the chat's calls made, as its host's Inbox has it: in its call's place, or its form's)
         if let Some(item) = self.view.selected_chat.clone() {
-            self.network
-                .read(|app| history.set_inbox(app, &item.host, &item.id));
+            self.network.read(|app| {
+                history.set_inbox(app, &item.host, &item.id);
+                // (the chat's sign-in as its host has it: the card says it, unless this window's own goes on)
+                let remote = app.hosts.remotes.get(&item.host);
+                let login = remote.and_then(|r| r.attached.get(&item.id)).and_then(|a| a.login.clone().flatten());
+                let mine = remote.is_none_or(|r| r.mine());
+                let host = remote.filter(|_| !mine).and_then(|r| r.label().map(str::to_owned));
+                history.set_chat_login(login.as_ref(), host.as_deref(), mine);
+            });
         }
         // (the ask replied to answered elsewhere meanwhile: the box the chat's again)
         if let Some(to) = transcript::replying()

@@ -10,7 +10,7 @@ use std::{
 
 use client_core::{
     copy::say,
-    desktop_gpui::{ChatBlock, ChatHistory},
+    history::{ChatBlock, ChatHistory},
     side_panel::{
         Page,
         rows::{Clock, Mark, Row, tree_lines},
@@ -602,30 +602,4 @@ pub fn moving(
                 .child(header),
         );
     layer.into_any_element()
-}
-
-/// The open chat's subagents and processes running, said as the status bar says them, and the tooltip.
-pub fn running_said(shell: &mut Shell, cx: &mut Context<Shell>) -> Option<(String, String)> {
-    with(shell, cx, |chat, listing, _| {
-        let (agents, procs) = chat.work.running(listing);
-        if agents + procs == 0 {
-            return None;
-        }
-        let mut parts = Vec::new();
-        if procs > 0 {
-            parts.push(say("status_bar.processes", &[("n", (procs as u64).into())]));
-        }
-        if agents > 0 {
-            parts.push(say(
-                "status_bar.subagents",
-                &[("n", (agents as u64).into())],
-            ));
-        }
-        let said = say("status_bar.running", &[("tasks", parts.join(" · ").into())]);
-        let mut tip = vec![said.clone()];
-        tip.extend(chat.work.running_names(listing));
-        tip.push(say("status_bar.open_panel", &[]));
-        Some((said, tip.join("\n")))
-    })
-    .flatten()
 }

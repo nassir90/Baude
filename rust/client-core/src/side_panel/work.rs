@@ -17,9 +17,9 @@ use super::{
     rows::{Mark, Row, tree_order},
 };
 use crate::{
+    chat::fmt_tokens,
     connection::{Client, Error},
     copy::say,
-    desktop::fmt_tokens,
     state::{Transcript, TranscriptChunk},
 };
 
@@ -575,6 +575,19 @@ impl Work {
         })
     }
 
+    /// The tasks running, for the status bar's button (the side panel's running_tasks hook): each one's description
+    /// and whether it's a subagent.
+    pub fn running_tasks(&self, listing: Option<&Session>) -> Vec<super::RunningTask> {
+        self.tasks
+            .iter()
+            .filter(|t| self.status(t, listing) == "running")
+            .map(|t| super::RunningTask {
+                description: t.description.clone().unwrap_or_default(),
+                subagent: t.is_agent(),
+            })
+            .collect()
+    }
+
     /// The tasks running, for the status bar's tooltip: their descriptions.
     pub fn running_names(&self, listing: Option<&Session>) -> Vec<String> {
         self.tasks
@@ -851,14 +864,9 @@ pub async fn fetch_subagents(
     let mut replies = Vec::new();
     let mut have = have;
     for _ in 0..32 {
-        let reply: SubagentsReply = serde_json::from_value(
-            client
-                .exchange(
-                    json!({"op": "subagents", "session": session, "have": have}),
-                    "subagents",
-                )
-                .await?,
-        )?;
+        let ask: baude_wire::types::Subagents =
+            serde_json::from_value(json!({"op": "subagents", "session": session, "have": have}))?;
+        let reply: SubagentsReply = client.call(&ask).await?;
         let more = reply.more == Some(true);
         if let Value::Object(map) = &mut have {
             for file in reply.files.iter().flatten() {
@@ -882,11 +890,12 @@ pub async fn fetch_subagents(
 pub async fn output_tail(client: Option<&Client>, session: &str, path: &str) -> String {
     const LIMIT: u64 = 4000;
     if let Some(client) = client {
-        let read = |offset: u64, limit: u64| {
-            client.exchange(
+        let read = async |offset: u64, limit: u64| -> Result<Value, Error> {
+            let ask: baude_wire::types::ReadFile = serde_json::from_value(
                 json!({"op": "read_file", "path": path, "session": session, "offset": offset, "limit": limit}),
-                "file",
-            )
+            )?;
+            let reply: baude_wire::types::File = client.call(&ask).await?;
+            Ok(serde_json::to_value(reply)?)
         };
         if let Ok(first) = read(0, 1).await
             && first["error"].is_null()
@@ -929,13 +938,10 @@ fn local_tail(path: &str, limit: u64) -> String {
 
 /// A task stopped (stop_task): its agent asked to, through the chat's input.
 pub async fn stop_task(client: &Client, session: &str, task_id: &str) -> Result<(), Error> {
-    crate::desktop::control(
-        client,
-        session,
-        json!({"subtype": "stop_task", "task_id": task_id}),
-    )
-    .await
-    .map(|_| ())
+    client
+        .control(session, json!({"subtype": "stop_task", "task_id": task_id}))
+        .await
+        .map(|_| ())
 }
 
 #[cfg(test)]
@@ -1024,8 +1030,17 @@ mod tests {
         files.take(&reply);
         work.take_subagents(&files);
         let rows = work.agent_rows(None);
-        let ids: Vec<_> = rows.iter().map(|r| (r.id.as_str(), r.depth, r.mark)).collect();
-        assert_eq!(ids, [("toolu_out", 0, Mark::Interrupted), ("toolu_in", 1, Mark::Done)]);
+        let ids: Vec<_> = rows
+            .iter()
+            .map(|r| (r.id.as_str(), r.depth, r.mark))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                ("toolu_out", 0, Mark::Interrupted),
+                ("toolu_in", 1, Mark::Done)
+            ]
+        );
         assert!(!files.transcript("toolu_out", None).chunks.is_empty());
     }
 

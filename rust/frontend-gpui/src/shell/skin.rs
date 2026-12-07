@@ -51,7 +51,7 @@ impl Skin {
                         let k = page % shelf.presents.len();
                         let face = shelf.faces.get(k).and_then(Option::as_ref);
                         let icon = crate::assets::icon(icon);
-                        super::presents::dress(&shelf.presents[k], face, icon, shelf.tag_ink)
+                        baude_theme::presents::dress(&shelf.presents[k], face, icon, shelf.tag_ink)
                             .map(render_image)
                     })
                     .collect()
@@ -502,7 +502,7 @@ pub fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     decode_rgba(bytes).map(render_image)
 }
 
-fn render_image(mut rgba: RgbaImage) -> Arc<RenderImage> {
+pub fn render_image(mut rgba: RgbaImage) -> Arc<RenderImage> {
     for pixel in rgba.pixels_mut() {
         pixel.0.swap(0, 2);
     }

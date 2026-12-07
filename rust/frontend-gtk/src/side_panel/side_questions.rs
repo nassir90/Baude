@@ -13,7 +13,7 @@ use std::{
 use adw::prelude::*;
 use client_core::{
     copy::say,
-    desktop::{ChatPart, ChatTranscript},
+    history::{ChatBlock, ChatHistory},
     side_panel::{
         rows::Mark,
         side_questions::{self as core, SideQuestion},
@@ -141,7 +141,7 @@ struct QuestionRow {
     dots: gtk::Label,
     meter: gtk::LevelBar,
     count: gtk::Label,
-    drawn: RefCell<Vec<ChatPart>>,
+    drawn: RefCell<Vec<ChatBlock>>,
     syncing: Cell<bool>,
 }
 
@@ -192,29 +192,26 @@ impl View {
         page.append(&scroll);
         // a question's page: its row as its header (its status, its question, back where its ⤢ is)
         let detail = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let top = gtk::Box::builder()
-            .spacing(12)
-            .margin_start(13)
-            .margin_end(7 + px("gap.inside"))
-            .margin_top(8)
-            .margin_bottom(8)
-            .build();
-        let status = lists::status_box(Mark::Running);
+        // (the frame's detail header, as a side question's row has it: its status only while it has one, its
+        // question not bold, no line under it, each part where the row has it across)
+        let header = super::widgets::detail_header(client_core::side_panel::BackTo::SideQuestions);
+        let (status, title, back) = (
+            header.status.clone(),
+            header.title.clone(),
+            header.back.clone(),
+        );
         status.set_visible(false);
-        let title = gtk::Label::builder()
-            .xalign(0.)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .hexpand(true)
-            .build();
-        let back = gtk::Button::builder()
-            .icon_name("go-previous-symbolic")
-            .tooltip_text(say("side_questions.all", &[]))
-            .valign(gtk::Align::Center)
-            .css_classes(["flat", "side-question-full"])
-            .build();
-        top.append(&status);
-        top.append(&title);
-        top.append(&back);
+        title.remove_css_class("heading");
+        back.add_css_class("side-question-full");
+        header.root.set_spacing(12);
+        header.root.set_margin_start(13);
+        header.root.set_margin_end(7 + px("gap.inside"));
+        header.root.set_margin_top(8);
+        header.root.set_margin_bottom(8);
+        if let Some(titles) = title.parent() {
+            titles.set_margin_start(0);
+        }
+        let top = header.root;
         detail.append(&top);
         let holder = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -472,7 +469,7 @@ impl View {
             "Show this side question"
         }));
         row.reveal.set_reveal_child(q.expanded);
-        let parts = ChatTranscript::read(&said.thread).parts;
+        let parts = ChatHistory::read(&said.thread).blocks;
         {
             let mut drawn = row.drawn.borrow_mut();
             let keep = drawn.iter().zip(&parts).take_while(|(a, b)| a == b).count();

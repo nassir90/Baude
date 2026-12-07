@@ -7,7 +7,7 @@ use std::{cell::RefCell, rc::Rc};
 use adw::prelude::*;
 use client_core::{
     copy::say,
-    desktop::{ChatPart, ChatTranscript},
+    history::{ChatBlock, ChatHistory},
     side_panel::{
         rows::{Mark, Row, fold},
         work::describe,
@@ -31,7 +31,7 @@ pub struct View {
     back: gtk::Button,
     inside: gtk::Widget,
     transcript: gtk::Box,
-    drawn: RefCell<(Option<(HostItem, String)>, Vec<ChatPart>)>,
+    drawn: RefCell<(Option<(HostItem, String)>, Vec<ChatBlock>)>,
     timer: Rc<RefCell<Option<glib::SourceId>>>,
 }
 
@@ -42,43 +42,15 @@ impl View {
         // its page: its row as its header (status, title, what it's done, back where the row's › is), its chat set
         // into the panel as the main chat is into the window
         let detail = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let top = gtk::Box::builder()
-            .spacing(6)
-            .margin_start(15)
-            .margin_end(12)
-            .margin_top(6)
-            .margin_bottom(6)
-            .build();
-        let status = lists::status_box(Mark::Running);
-        let titles = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
-            .hexpand(true)
-            .valign(gtk::Align::Center)
-            .margin_start(6)
-            .build();
-        let title = gtk::Label::builder()
-            .xalign(0.)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .css_classes(["heading"])
-            .build();
-        let info = gtk::Label::builder()
-            .xalign(0.)
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .css_classes(["dim-label", "caption"])
-            .build();
-        titles.append(&title);
-        titles.append(&info);
-        let back = gtk::Button::builder()
-            .icon_name("go-previous-symbolic")
-            .tooltip_text(say("side_panel.all_subagents", &[]))
-            .valign(gtk::Align::Center)
-            .css_classes(["flat"])
-            .build();
-        top.append(&status);
-        top.append(&titles);
-        top.append(&back);
+        let header = super::widgets::detail_header(client_core::side_panel::BackTo::Subagents);
+        let (status, title, info, back) = (
+            header.status.clone(),
+            header.title.clone(),
+            header.info.clone(),
+            header.back.clone(),
+        );
+        lists::set_status(&status, Mark::Running);
+        let top = header.root;
         detail.append(&top);
         let transcript = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -229,7 +201,7 @@ impl PanelPage for View {
                         .unwrap_or_else(|| say("side_panel.subagent", &[])),
                     describe(&task, &status),
                     Mark::of(&status),
-                    ChatTranscript::read(&transcript).parts,
+                    ChatHistory::read(&transcript).blocks,
                 )
             });
             (folded, chat.agents_finished, detail)

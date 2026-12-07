@@ -389,13 +389,13 @@ impl Sidebar {
 
     /// The chats, grouped: folder headings (the window's folder's in the accent), each chat a row with its dot.
     pub fn fill(&self, shell: &Rc<Shell>) {
-        let cwd = shell.cwd.borrow().to_string_lossy().into_owned();
+        let here = shell.here_folder();
         let view = shell.view.borrow();
         let folded = self.folded.borrow().clone();
         let searching = !view.sidebar_query.trim().is_empty();
         let rows: Vec<Built> = shell.network.read(|app| {
             let mut built = Vec::new();
-            for group in desktop::sidebar_groups(app, &view, &cwd) {
+            for group in desktop::sidebar_groups(app, &view, here.as_ref(), &[]) {
                 let shut = folded.contains(&group.key) && !searching;
                 if !group.bots {
                     built.push(Built::Header {
@@ -412,11 +412,8 @@ impl Sidebar {
                 }
                 for row in group.rows {
                     built.push(Built::Chat {
-                        item: HostItem {
-                            host: row.host.clone(),
-                            id: row.chat.id.clone(),
-                        },
-                        title: desktop::session_title(row.chat).to_owned(),
+                        item: row.item(),
+                        title: desktop::chat_title(&row.chat),
                         bot: group.bots && row.depth == 0,
                         depth: row.depth,
                         dot: row.dot,

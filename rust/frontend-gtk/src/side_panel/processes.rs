@@ -73,53 +73,29 @@ impl View {
         // its page: its row as its header (status, what it is, how it stands, stop while it runs, back where the row's
         // square is), its command and output under it on the panel's own background
         let detail = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let top = gtk::Box::builder()
-            .spacing(6)
-            .margin_start(15)
-            .margin_end(15 + px("gap.inside"))
-            .margin_top(6)
-            .margin_bottom(6)
-            .build();
-        let status = lists::status_box(Mark::Running);
-        let titles = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
-            .hexpand(true)
-            .valign(gtk::Align::Center)
-            .margin_start(6)
-            .build();
-        let title = gtk::Label::builder()
-            .xalign(0.)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .build();
-        let info = gtk::Label::builder()
-            .xalign(0.)
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .css_classes(["dim-label", "caption"])
-            .build();
-        titles.append(&title);
-        titles.append(&info);
+        // (the frame's detail header, as a process's row has it: its title not bold, stop before back, its right
+        // edge the list's)
+        let header = super::widgets::detail_header(client_core::side_panel::BackTo::Processes);
+        let (status, title, info, back) = (
+            header.status.clone(),
+            header.title.clone(),
+            header.info.clone(),
+            header.back.clone(),
+        );
+        lists::set_status(&status, Mark::Running);
+        title.remove_css_class("heading");
+        back.add_css_class("side-question-full");
+        header.root.set_margin_end(15 + px("gap.inside"));
         let stop = gtk::Button::builder()
             .icon_name("media-playback-stop-symbolic")
             .tooltip_text(say("side_panel.stop_process", &[]))
             .valign(gtk::Align::Center)
             .css_classes(["flat"])
             .build();
-        let back = gtk::Button::builder()
-            .icon_name("go-previous-symbolic")
-            .tooltip_text(say("side_panel.all_processes", &[]))
-            .valign(gtk::Align::Center)
-            .css_classes(["flat", "side-question-full"])
-            .build();
-        for w in [
-            status.upcast_ref::<gtk::Widget>(),
-            titles.upcast_ref(),
-            stop.upcast_ref(),
-            back.upcast_ref(),
-        ] {
-            top.append(w);
-        }
+        header
+            .root
+            .insert_child_after(&stop, back.prev_sibling().as_ref());
+        let top = header.root;
         detail.append(&top);
         let page_body = body_box();
         let page_scroll = gtk::ScrolledWindow::builder()
@@ -478,6 +454,11 @@ fn read_outputs(shell: &Rc<Shell>, all: bool) {
 impl PanelPage for View {
     fn root(&self) -> gtk::Widget {
         self.expand.root()
+    }
+
+    fn repaint(&self, shell: &Rc<Shell>) {
+        // (the commands' colours light or dark as the theme is now: repaint_commands)
+        self.refresh(shell);
     }
 
     fn connect(&self, shell: &Rc<Shell>) {

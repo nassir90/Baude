@@ -14,7 +14,7 @@ use client_core::{
 };
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::ActiveTheme;
 
@@ -22,7 +22,7 @@ use super::{
     super::{
         Shell,
         skin::Skin,
-        view::{Metrics, column, icon, row},
+        view::{Metrics, column, icon},
     },
     lists, widgets,
 };
@@ -198,49 +198,21 @@ pub fn render(
             .into_any_element();
     };
     // its page: its row as its header, its chat in the inset
-    let header = row()
-        .h(px(52.))
-        .gap(px(6.))
-        .pl(px(15.))
-        .pr(px(12.))
-        .child(lists::mark(mark, &theme))
-        .child(
-            column()
-                .flex_1()
-                .ml(px(6.))
-                .gap(px(2.))
-                .child(
-                    row().w_full().child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child(title),
-                    ),
-                )
-                .when(!info.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_size(px(metrics.caption))
-                            .text_color(theme.muted_foreground)
-                            .child(info),
-                    )
-                }),
-        )
-        .child(
-            lists::icon_button(
-                "agent-back",
-                "adwaita/go-previous-symbolic.svg",
-                say("side_panel.all_subagents", &[]),
-                &theme,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.side.lists.start_move(Page::Subagents, index, false);
-                lists::with(this, cx, |chat, _, _| chat.agent_shown = None);
-                cx.notify();
-            })),
-        );
+    let header = widgets::detail_header(
+        "agent-back",
+        client_core::side_panel::BackTo::Subagents,
+        Some(lists::mark(mark, &theme)),
+        title,
+        (!info.is_empty()).then_some(info),
+        metrics,
+        &theme,
+        cx.listener(move |this, _, _, cx| {
+            this.side.lists.start_move(Page::Subagents, index, false);
+            lists::with(this, cx, |chat, _, _| chat.agent_shown = None);
+            cx.notify();
+        }),
+    )
+    .min_h(px(52.));
     if let Some((m, t)) = moving
         && m.opening
     {

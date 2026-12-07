@@ -13,7 +13,6 @@ use super::rows::Mark;
 use crate::{
     connection::{Client, Error},
     copy::say,
-    desktop,
     state::{HostItem, Transcript},
 };
 
@@ -120,7 +119,7 @@ impl SideQuestion {
                     .usage_asks
                     .iter()
                     .any(|id| response["request_id"].as_str() == Some(id)))
-            .then(|| desktop::context_count(&response["response"]))
+            .then(|| crate::chat::context_count(&response["response"]))
             .flatten()
         });
         Said {
@@ -197,7 +196,8 @@ pub async fn start(
         Some(chat) => fields.insert("fork_from".into(), json!(chat)),
         None => fields.insert("cwd".into(), json!(cwd.unwrap_or("~"))),
     };
-    let reply: Started = serde_json::from_value(client.exchange(request, "started").await?)?;
+    let ask: baude_wire::types::Start = serde_json::from_value(request)?;
+    let reply: Started = client.call(&ask).await?;
     reply
         .session
         .map(|s| s.id)
@@ -211,19 +211,22 @@ pub async fn ask(client: &Client, session: &str, text: &str, first: bool) -> Res
     } else {
         text.to_owned()
     };
-    desktop::say(client, session, &text).await
+    client.send_chat(session, &text).await
 }
 
 /// Its answer stopped.
 pub async fn stop(client: &Client, session: &str) -> Result<(), Error> {
-    desktop::control(client, session, json!({"subtype": "interrupt"}))
+    client
+        .control(session, json!({"subtype": "interrupt"}))
         .await
         .map(|_| ())
 }
 
 /// Its meter asked again (get_context_usage): the request's id.
 pub async fn ask_usage(client: &Client, session: &str) -> Result<String, Error> {
-    desktop::control(client, session, json!({"subtype": "get_context_usage"})).await
+    client
+        .control(session, json!({"subtype": "get_context_usage"}))
+        .await
 }
 
 /// Let go of: its session goes once nobody's attached.

@@ -2197,6 +2197,30 @@ def _(app):
     return win
 
 
+@scene("72e-panel-closed", "The side panel shut over a chat with a command running: the chat the whole width, the "
+                            "status bar's ⚙ button a click from the panel", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    T.type_and_send(win, "BACKGROUND HOLD")
+    T.wait_for(lambda: "bg1" in win.panel.proc_rows, "row")
+    T.pump(0.5)
+    return win
+
+
+@scene("72f-panel-narrow", "The side panel dragged as narrow as it goes: its page switcher scrolled sideways, the page "
+                            "shown (Signal, the last) kept in view (PR #748)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    T.type_and_send(win, "BACKGROUND HOLD")
+    T.wait_for(lambda: "bg1" in win.panel.proc_rows, "row")
+    win.show_panel(True, "refs")
+    for _ in range(4):
+        T.pump(0.4)
+        win.split.set_position(win.split.get_width())
+    T.pump(0.5)
+    return win
+
+
 @scene("72d-panel-browser-not-started", "A Bot's Browser page while its browser isn't running and has no pages to open "
                                         "again: not started for a blank page, said quietly, its address there to start "
                                         "it (BaudeInternal#484)", size=(1200 + SIDEBAR, H))

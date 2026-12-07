@@ -159,26 +159,211 @@ pub fn default_page(subagents_running: bool) -> Page {
     }
 }
 
-/// The panel's width rules (windowdrafts.place_split, split_dragged).
+/// The panel's width rules (baudewindow: its least, windowdrafts.place_split, split_dragged; panels.PaneSlide).
 pub mod width {
-    /// The least a shown panel is.
-    pub const LEAST: i32 = 320;
-    /// Dragged under this, it slides shut.
+    /// The least a shown panel is (baudewindow's set_size_request: narrower than its pages' switcher, which scrolls;
+    /// PR #748). A page that needs more holds it wider.
+    pub const LEAST: i32 = 260;
+    /// The least it opens at, and the most a first opening takes (place_split).
+    pub const OPEN_LEAST: i32 = 320;
+    pub const OPEN_MOST: i32 = 460;
+    /// Dragged on until it'd be this wide or less, it slides shut (PaneSlide.CLOSE_WITHIN).
     pub const SHUT: i32 = 24;
     /// The settings key a dragged width is kept under.
     pub const KEY: &str = "panel_width";
+    /// A drag's width is saved this long after the rule stops moving (split_dragged).
+    pub const SAVE_AFTER_MS: u64 = 400;
 
-    /// The width it opens at in a split width wide: the remembered one, else 36% of it (320 to 460); never squeezing
-    /// the chat under chat_least, never under LEAST.
+    /// The width it opens at in a split width wide (place_split): the remembered one, else 36% of it (320 to 460);
+    /// not squeezing the chat under chat_least, unless that'd make it narrower than OPEN_LEAST.
     pub fn open(split: i32, remembered: Option<i32>, chat_least: i32) -> i32 {
-        let want = remembered.unwrap_or_else(|| ((split as f64 * 0.36) as i32).clamp(LEAST, 460));
-        want.min(split - chat_least).max(LEAST)
+        let want = remembered
+            .unwrap_or_else(|| ((split as f64 * 0.36) as i32).clamp(OPEN_LEAST, OPEN_MOST));
+        want.min(split - chat_least).max(OPEN_LEAST)
     }
 
-    /// A drag to want: Some(width) shown, None slid shut (under SHUT).
-    pub fn dragged(want: i32, split: i32, chat_least: i32) -> Option<i32> {
-        (want >= SHUT).then(|| want.clamp(LEAST, (split - chat_least).max(LEAST)))
+    /// The most it can be in a split width wide: what leaves the chat its least (P115: the side bars stop there, they
+    /// never go over the chat), never under least.
+    pub fn most(split: i32, chat_least: i32, least: i32) -> i32 {
+        (split - chat_least).max(least)
     }
+
+    /// The rule dragged to leave the panel want wide (PaneSlide._drag_update): Some(width) shown, stopped at least
+    /// (its own, or its page's) and at the chat's least; None: dragged so far it's to slide shut.
+    pub fn dragged(want: i32, split: i32, chat_least: i32, least: i32) -> Option<i32> {
+        (want > SHUT).then(|| want.clamp(least, most(split, chat_least, least)))
+    }
+}
+
+/// The panel sliding open and shut (panels.SideSlide: SLIDE_MS, ease-out cubic).
+pub mod slide {
+    use std::time::{Duration, Instant};
+
+    pub const MS: u64 = 180;
+
+    /// Adw.Easing.EASE_OUT_CUBIC.
+    pub fn ease_out_cubic(t: f64) -> f64 {
+        let t = t.clamp(0., 1.);
+        1. - (1. - t).powi(3)
+    }
+
+    /// A slide from one width to another (0: shut), for a frontend that draws its own frames.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Slide {
+        pub from: f64,
+        pub to: f64,
+        pub start: Instant,
+    }
+
+    impl Slide {
+        pub fn new(from: f64, to: f64) -> Self {
+            Self {
+                from,
+                to,
+                start: Instant::now(),
+            }
+        }
+
+        /// Where it is at now.
+        pub fn at(&self, now: Instant) -> f64 {
+            let t = now.saturating_duration_since(self.start).as_secs_f64()
+                / Duration::from_millis(MS).as_secs_f64();
+            self.from + (self.to - self.from) * ease_out_cubic(t)
+        }
+
+        pub fn done(&self, now: Instant) -> bool {
+            now.saturating_duration_since(self.start) >= Duration::from_millis(MS)
+        }
+    }
+}
+
+/// Where the switcher's row is scrolled to bring the shown page's button into view (SidePanel.page_in_view): only as
+/// far as that takes, not at all if it's in view already (BaudeInternal#535). at: the scroll now; page: the width
+/// seen; end: the furthest it scrolls; start, stop: the button's edges in the row. None: no scroll.
+pub fn page_in_view(at: f64, page: f64, end: f64, start: f64, stop: f64) -> Option<f64> {
+    const MARGIN: f64 = 6.;
+    if end <= 0. {
+        return None;
+    }
+    let (start, stop) = (start - MARGIN, stop + MARGIN);
+    if start < at {
+        Some(start.max(0.))
+    } else if stop > at + page {
+        Some(end.min(stop - page))
+    } else {
+        None
+    }
+}
+
+/// What a scene asks of the panel itself (--scene panel:shut, panel:narrow, panel:widest, panel:<width>).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneWidth {
+    Shut,
+    Narrowest,
+    Widest,
+    Width(i32),
+}
+
+pub fn scene_width(ask: &str) -> Option<SceneWidth> {
+    match ask.strip_prefix("panel:")? {
+        "shut" => Some(SceneWidth::Shut),
+        "narrow" => Some(SceneWidth::Narrowest),
+        "widest" => Some(SceneWidth::Widest),
+        n => n.parse().ok().map(SceneWidth::Width),
+    }
+}
+
+/// Where a page's detail goes back to (schema/ui/SidePanel.region: list to detail): its back button's tooltip, and its
+/// place: a list row's detail has it at the header's end, where the row's › was; Git's commit and Signal's name cards at
+/// the start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackTo {
+    Subagents,
+    Processes,
+    SideQuestions,
+    /// Git's log.
+    Log,
+    /// Signal's names.
+    Names,
+}
+
+impl BackTo {
+    pub fn tip(self) -> String {
+        say(
+            match self {
+                BackTo::Subagents => "side_panel.all_subagents",
+                BackTo::Processes => "side_panel.all_processes",
+                BackTo::SideQuestions => "side_questions.all",
+                BackTo::Log => "git.the_log",
+                BackTo::Names => "signal.all_names",
+            },
+            &[],
+        )
+    }
+
+    /// The back button at the header's start (a card's) rather than its end (a row's).
+    pub fn at_start(self) -> bool {
+        matches!(self, BackTo::Log | BackTo::Names)
+    }
+}
+
+/// A background task or subagent the open chat's agent is running, for the status bar's button.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RunningTask {
+    pub description: String,
+    pub subagent: bool,
+}
+
+/// The status bar's button while anything runs (update_tasks_indicator): its words ("⚙ 2 background processes · 1
+/// subagent running") and its tooltip (that, each task's description, and that a click opens the panel). None: hidden.
+pub fn running_line(tasks: &[RunningTask]) -> Option<(String, String)> {
+    if tasks.is_empty() {
+        return None;
+    }
+    let agents = tasks.iter().filter(|task| task.subagent).count();
+    let procs = tasks.len() - agents;
+    let mut parts = vec![];
+    if procs > 0 {
+        parts.push(say("status_bar.processes", &[("n", procs.into())]));
+    }
+    if agents > 0 {
+        parts.push(say("status_bar.subagents", &[("n", agents.into())]));
+    }
+    let said = say("status_bar.running", &[("tasks", parts.join(" · ").into())]);
+    let mut tip = vec![said.clone()];
+    tip.extend(tasks.iter().map(|task| {
+        if task.description.is_empty() {
+            say("task_notes.unnamed", &[])
+        } else {
+            task.description.clone()
+        }
+    }));
+    tip.push(say("status_bar.open_panel", &[]));
+    Some((said, tip.join("\n")))
+}
+
+/// What chat's agent is running in the background, as its listing has it (Session.commands' background ones, and
+/// running_tasks' others: its subagents). The Subagents page knows its subagents' descriptions from their transcripts,
+/// and may say them instead (the frontends' SidePanel::running_tasks hook).
+pub fn running_tasks(chat: &Session) -> Vec<RunningTask> {
+    let commands = chat.commands.clone().unwrap_or_default();
+    let mut tasks: Vec<RunningTask> = commands
+        .iter()
+        .filter(|command| command.background == Some(true))
+        .map(|command| RunningTask {
+            description: command.what.clone().unwrap_or_default(),
+            subagent: false,
+        })
+        .collect();
+    for id in chat.running_tasks.clone().unwrap_or_default() {
+        if !commands.iter().any(|command| command.id == id) {
+            tasks.push(RunningTask {
+                description: String::new(),
+                subagent: true,
+            });
+        }
+    }
+    tasks
 }
 
 /// What the side panel keeps for one chat while another is shown (sidepanel "state kept per page"): its page, and each
@@ -219,8 +404,38 @@ mod tests {
         assert_eq!(width::open(700, None, 360), 320);
         assert_eq!(width::open(1000, Some(500), 600), 400);
         assert_eq!(width::open(500, Some(400), 360), 320);
-        assert_eq!(width::dragged(10, 1000, 360), None);
-        assert_eq!(width::dragged(100, 1000, 360), Some(320));
+        assert_eq!(width::open(1000, Some(270), 360), 320);
+        assert_eq!(width::dragged(10, 1000, 360, 260), None);
+        assert_eq!(width::dragged(24, 1000, 360, 260), None);
+        assert_eq!(width::dragged(100, 1000, 360, 260), Some(260));
+        assert_eq!(width::dragged(100, 1000, 360, 300), Some(300));
+        assert_eq!(width::dragged(900, 1000, 360, 260), Some(640));
+    }
+
+    #[test]
+    fn slides() {
+        assert_eq!(slide::ease_out_cubic(0.), 0.);
+        assert_eq!(slide::ease_out_cubic(1.), 1.);
+        assert!(slide::ease_out_cubic(0.5) > 0.5);
+        let s = slide::Slide::new(0., 300.);
+        assert_eq!(s.at(s.start), 0.);
+        let end = s.start + std::time::Duration::from_millis(slide::MS + 1);
+        assert_eq!(s.at(end), 300.);
+        assert!(s.done(end));
+    }
+
+    #[test]
+    fn switcher_scrolls_only_as_far_as_needed() {
+        // in view already: still
+        assert_eq!(page_in_view(0., 200., 300., 20., 80.), None);
+        // off the end: just far enough
+        assert_eq!(page_in_view(0., 200., 300., 250., 300.), Some(106.));
+        // off the start
+        assert_eq!(page_in_view(150., 200., 300., 100., 140.), Some(94.));
+        // nothing to scroll
+        assert_eq!(page_in_view(0., 200., 0., 250., 300.), None);
+        // never past the end
+        assert_eq!(page_in_view(0., 200., 100., 250., 300.), Some(100.));
     }
 
     #[test]

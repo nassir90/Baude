@@ -224,19 +224,19 @@ fn measurer(cx: &App, family: SharedString, size: f32) -> impl Fn(&str, bool) ->
 
 impl Shell {
     /// ☰ → Kubernetes, Docker, Databases: the view over the window, read from the host picked in the left pane (P433)
-    /// the first time, or afresh when another's been picked since.
-    pub(super) fn open_view(&mut self, which: Which, cx: &mut Context<Self>) {
+    /// the first time, or afresh when another's been picked since. ☰'s caret names the host (None: that one).
+    pub(super) fn open_view_on(&mut self, which: Which, host: Option<String>, cx: &mut Context<Self>) {
         self.menu = None;
         self.views.open = Some(which);
         self.views.popup = None;
-        let host = self.host_for_new();
+        let host = host.or_else(|| self.host_for_new());
         let i = which.index();
         if self.views.started[i] && self.views.hosts[i] == host {
             cx.notify();
             return;
         }
         if self.views.started[i] {
-            let settings = self.settings.current().0;
+            let settings = self.area.file.as_ref().map(|f| f.current().0).unwrap_or_default();
             match which {
                 Which::Kube => self.views.kube = Kube::new(&settings),
                 Which::Docker => self.views.docker = Docker::new(&settings),
@@ -268,7 +268,7 @@ impl Shell {
         } else {
             self.views.shot_opened = true;
             if let Some(which) = shot.view.as_deref().and_then(Which::from_action) {
-                self.open_view(which, cx);
+                self.open_view_on(which, None, cx);
                 if which == Which::Databases {
                     let family = cx.theme().font_family.clone();
                     let measure = measurer(cx, family, 14.);
@@ -362,7 +362,7 @@ impl Shell {
     }
 
     fn view_save(&self, change: Map<String, Value>) {
-        if let Err(error) = self.settings.update(change) {
+        if let Some(Err(error)) = self.area.file.as_ref().map(|f| f.update(change)) {
             eprintln!("baude: settings: {error}");
         }
     }
@@ -400,7 +400,7 @@ impl Shell {
                 self.views.dbs.answer(ask, reply, &measure)
             }
             _ => {
-                let settings = self.settings.current().0;
+                let settings = self.area.file.as_ref().map(|f| f.current().0).unwrap_or_default();
                 self.views.view_mut(which).answer(ask, reply, &settings)
             }
         };
@@ -1047,7 +1047,7 @@ impl Shell {
                                 .when(ch.dim, |b| b.opacity(0.55))
                                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                                     let m = event.modifiers();
-                                    let settings = this.settings.current().0;
+                                    let settings = this.area.settings.0.clone();
                                     let setting = this.views.view(which).hidden_setting();
                                     let change = this.views.view_mut(which).table_mut().pick_one(i, &value, m.shift || m.control || m.platform, &settings, setting);
                                     this.view_save(change);
@@ -1238,13 +1238,13 @@ impl Shell {
             .overflow_y_scroll()
             .px(px(22.))
             .py(px(18.))
-            .child(div().flex().flex_row().flex_wrap().gap(px(18.)).child(self.card_view(&home.cpu, cx)).child(self.card_view(&home.memory, cx)))
+            .child(div().flex().flex_row().flex_wrap().gap(px(18.)).child(self.home_card(&home.cpu, cx)).child(self.home_card(&home.memory, cx)))
             .child(self.shares_view(&home.namespaces, true, 0, cx))
             .children(home.nodes.as_ref().map(|n| self.shares_view(n, false, 1, cx)))
             .into_any_element()
     }
 
-    fn card_view(&self, card: &Card, cx: &mut Context<Self>) -> AnyElement {
+    fn home_card(&self, card: &Card, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tone = |t: &str| match t {
             "kube-requested" => theme.primary,

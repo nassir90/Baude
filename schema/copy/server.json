@@ -1,0 +1,19 @@
+{
+  "description": "A Baude server: hosts dial out to it, and an account signed in to it reaches them, from Baude for the Web or a desktop app that added the server. Its sign-in page, pairing a host, and why the server couldn't reach a host (shown after hosts.down_because).",
+  "messages": {
+    "signing_in": "Signing in…",
+    "wrong": "That name and password don't match an account on this server",
+    "unreachable": "Can't reach the server at the moment: {$why}",
+    "sign_out": "Sign out",
+    "add_host": "Add a Host…",
+    "pair_heading": "Add a Host",
+    "pair_run": "On the host, run",
+    "pair_expires": "The code works once, for 10 minutes.",
+    "unpair": "Remove From Server",
+    "host_offline": "it isn't connected to the server",
+    "host_unknown": "this account has no such host on the server",
+    "host_slow": "it didn't answer the server in time",
+    "signed_out": "the sign-in to the server ran out: sign in again",
+    "replaced": "the host connected to the server again"
+  }
+}

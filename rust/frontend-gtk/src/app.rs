@@ -47,6 +47,8 @@ struct Launch {
     scroll: Option<f64>,
     /// Built, connected and listed, never shown: what it found said on stdout, then it quits.
     check: bool,
+    /// A dialog, page or menu opened once the window's up (scenes): settings[:page], changelog, mesh, feedback, menu…
+    open: Option<String>,
 }
 
 impl Launch {
@@ -82,6 +84,7 @@ impl Launch {
                 Some("--panel") => launch.panel = true,
                 Some("--dark") => launch.dark = true,
                 Some("--check") => launch.check = true,
+                Some("--open") => launch.open = Some(value()?.to_string_lossy().into_owned()),
                 _ => return Err(format!("Unknown option {}", arg.to_string_lossy())),
             }
         }
@@ -131,6 +134,9 @@ pub fn run() -> ExitCode {
                     return;
                 }
                 shell.window.present();
+                if let Some(open) = launch.open.clone() {
+                    crate::dialogs::open_scene(&shell, &open);
+                }
                 if let Some(path) = launch.snapshot.clone() {
                     shell.capture(app, Capture::Png(path), launch.scroll, Rc::clone(&result));
                 } else if let Some(path) = std::env::var_os("BAUDE_READY_FILE").filter(|p| !p.is_empty()) {
@@ -197,7 +203,7 @@ pub struct Shell {
     pub window: adw::ApplicationWindow,
     pub network: Network,
     pub view: RefCell<ViewState>,
-    style: Style,
+    pub style: Style,
     pub cwd: RefCell<PathBuf>,
     options: RefCell<ChatOptions>,
     /// settings.json, watched: what another app (or this) changes in it is taken as it's written.
@@ -207,7 +213,7 @@ pub struct Shell {
     initial_session: RefCell<Option<String>>,
     pending: Cell<bool>,
     was_busy: Cell<bool>,
-    drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
+    pub drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
     /// The open chat's transcript as it's been taken in (ChatHistory::update), and the chat it's of.
     history: RefCell<(Option<HostItem>, ChatHistory)>,
     /// The blocks drawn.
@@ -287,21 +293,8 @@ impl Shell {
             ))
             .active(launch.panel)
             .build();
-        let menu = gio::Menu::new();
-        let look = gio::Menu::new();
-        look.append(Some("Open theme package…"), Some("win.theme"));
-        look.append(Some("Default theme"), Some("win.default-theme"));
-        menu.append_section(None, &look);
-        let scheme = gio::Menu::new();
-        scheme.append(Some("Light"), Some("win.scheme::light"));
-        scheme.append(Some("Dark"), Some("win.scheme::dark"));
-        scheme.append(Some("Follow system"), Some("win.scheme::system"));
-        menu.append_section(None, &scheme);
-        let tools = gio::Menu::new();
-        tools.append(Some(&say("window.kubernetes", &[])), Some("win.kube"));
-        tools.append(Some(&say("window.docker", &[])), Some("win.docker"));
-        tools.append(Some(&say("window.database_schemas", &[])), Some("win.dbschema"));
-        menu.append_section(None, &tools);
+        // (☰, in sections as the Python app's: main_menu)
+        let menu = crate::main_menu::model();
         let menu_btn = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .menu_model(&menu)
@@ -553,6 +546,7 @@ impl Shell {
             glib::Propagation::Stop
         });
         shell.window.add_controller(keys);
+        crate::dialogs::install(&shell);
         shell.refresh();
         Ok(shell)
     }
@@ -582,18 +576,15 @@ impl Shell {
                 _ => adw::ColorScheme::Default,
             });
         });
-        let mut views = vec![];
-        for name in ["kube", "docker", "dbschema"] {
-            let action = gio::SimpleAction::new(name, None);
-            let weak = Rc::downgrade(self);
-            action.connect_activate(move |_, _| {
-                if let Some(shell) = weak.upgrade() {
-                    shell.open_view(name);
-                }
-            });
-            views.push(action);
+        // (☰'s Kubernetes, Docker and Databases rows: main_menu opens them through these)
+        for (action, name) in [
+            (client_core::main_menu::Action::Kubernetes, "kube"),
+            (client_core::main_menu::Action::Docker, "docker"),
+            (client_core::main_menu::Action::Databases, "dbschema"),
+        ] {
+            crate::main_menu::register_view(action, Rc::new(move |shell: &Rc<Shell>, _host| shell.open_view(name)));
         }
-        for action in [theme, default_theme, scheme].into_iter().chain(views) {
+        for action in [theme, default_theme, scheme] {
             self.window.add_action(&action);
         }
     }
@@ -1615,6 +1606,7 @@ impl Shell {
             return;
         }
         let source = self.view.borrow().selected_chat.clone();
+        crate::dialogs::telemetry_turn_sent(self);
         let Some(host) = self.selection_host() else {
             return;
         };
@@ -1833,7 +1825,11 @@ impl Shell {
             }
             let settled = quiet_since.is_some_and(|at| at.elapsed() > Duration::from_millis(1500));
             if start.elapsed() < Duration::from_secs(30)
-                && (!shell.window.is_mapped() || waiting_for_chat || !settled || revision == 0)
+                && (!shell.window.is_mapped()
+                    || waiting_for_chat
+                    || !settled
+                    || revision == 0
+                    || crate::dialogs::scene_settling())
             {
                 return glib::ControlFlow::Continue;
             }
@@ -1866,6 +1862,22 @@ impl Shell {
                 }
             };
             let window = &shell.window;
+            if std::env::var_os("BAUDE_GRAB_SCREEN").is_some() {
+                // (a menu's popover is a surface of its own, not in the window's snapshot: the screen grabbed)
+                let size = format!("{}x{}", window.width(), window.height());
+                let grabbed = std::process::Command::new("python3")
+                    .args(["-c", "import sys; from PIL import ImageGrab; w, h = map(int, sys.argv[2].split('x')); ImageGrab.grab(bbox=(0, 0, w, h)).save(sys.argv[1])"])
+                    .arg(&path)
+                    .arg(size)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !grabbed {
+                    result.set(ExitCode::FAILURE);
+                }
+                window.close();
+                app.quit();
+                return glib::ControlFlow::Break;
+            }
             let shot = gtk::Snapshot::new();
             gtk::WidgetPaintable::new(Some(window)).snapshot(
                 &shot,

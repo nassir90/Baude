@@ -159,7 +159,10 @@ impl Client {
                     "op": "transcript", "session": session, "offset": offset, "limit": 1024 * 1024
                 }))?)
                 .await?;
-            match (frame.next, frame.size) {
+            match (
+                frame.next.as_ref().and_then(baude_wire::Integer::as_i64),
+                frame.size.as_ref().and_then(baude_wire::Integer::as_i64),
+            ) {
                 (Some(next), Some(size)) if next < size && next > offset => offset = next,
                 _ => return Ok(()),
             }

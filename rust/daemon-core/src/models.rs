@@ -426,9 +426,9 @@ pub(crate) fn pi_exe() -> PathBuf {
     if let Some(p) = env::var_os("BAUDE_PI_CLAUDE").filter(|s| !s.is_empty()) {
         return PathBuf::from(p);
     }
-    let beside = env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.join("pi-claude")))
+    let beside = crate::state::own_exe()
+        .parent()
+        .map(|d| d.join("pi-claude"))
         .filter(|p| executable(p));
     beside.unwrap_or_else(|| repo().join("pi-claude/pi-claude"))
 }

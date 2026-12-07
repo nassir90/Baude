@@ -379,7 +379,7 @@ fn running_here(key: &Value) -> bool {
         return false;
     };
     crate::state::output("ps", &["-p", &pid.to_string(), "-o", "command="])
-        .is_some_and(|out| out.contains("fixes.py"))
+        .is_some_and(|out| out.contains("fixes.py") || out.contains(" fix "))
 }
 
 fn epoch(iso: &Value) -> f64 {
@@ -1530,6 +1530,39 @@ Leave out how you worked: tools, fix-shots.json and cleanup are handled for you 
 
 struct Failed(String);
 
+/// Stop pressed (SIGTERM) or the round's time up: what's running for it (a claude, or a scene's process group as
+/// its negative pid) killed at once, and the round ends saying so.
+static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TIMED_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static RUNNING: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+const ROUND_TIMEOUT: Duration = Duration::from_secs(45 * 60);
+
+fn kill_running() {
+    let pid = RUNNING.load(std::sync::atomic::Ordering::SeqCst);
+    if pid != 0 {
+        // SAFETY: kill is async-signal-safe; pid is what this round started (a group if negative).
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
+extern "C" fn on_term(_: libc::c_int) {
+    STOPPED.store(true, std::sync::atomic::Ordering::SeqCst);
+    kill_running();
+}
+
+fn ended() -> Result<(), Failed> {
+    if STOPPED.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(Failed("stopped".into()));
+    }
+    if TIMED_OUT.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(Failed(format!(
+            "the fix took longer than {} minutes",
+            ROUND_TIMEOUT.as_secs() / 60
+        )));
+    }
+    Ok(())
+}
+
 fn git_ok(root: &Path, args: &[&str]) -> Result<String, Failed> {
     git(root, args)
         .map(|o| String::from_utf8_lossy(&o).trim().to_owned())
@@ -1701,8 +1734,10 @@ fn run_claude(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    ended()?;
     let mut child = cmd.spawn().map_err(|e| Failed(format!("claude: {e}")))?;
     let pid = child.id();
+    RUNNING.store(pid as i32, std::sync::atomic::Ordering::SeqCst);
     let started = Instant::now();
     let _ = std::thread::spawn(move || {
         std::thread::sleep(CLAUDE_TIMEOUT);
@@ -1747,6 +1782,8 @@ fn run_claude(
         }
     }
     let status = child.wait().map_err(|e| Failed(format!("claude: {e}")))?;
+    RUNNING.store(0, std::sync::atomic::Ordering::SeqCst);
+    ended()?;
     if started.elapsed() >= CLAUDE_TIMEOUT {
         return Err(Failed(format!(
             "claude took longer than {} minutes",
@@ -1923,8 +1960,14 @@ fn shoot(checkout: &Path, target: &Path, scene: &str, out: &Path) -> Result<Path
     std::os::unix::process::CommandExt::process_group(&mut child, 0);
     let mut child = child.spawn().map_err(|e| format!("scenes.sh: {e}"))?;
     let pid = child.id() as i32;
+    RUNNING.store(-pid, std::sync::atomic::Ordering::SeqCst);
     let started = Instant::now();
     loop {
+        if ended().is_err() {
+            let _ = child.wait();
+            RUNNING.store(0, std::sync::atomic::Ordering::SeqCst);
+            return Err("the round ended".into());
+        }
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) if started.elapsed() > SHOOT_TIMEOUT => {
@@ -1940,6 +1983,7 @@ fn shoot(checkout: &Path, target: &Path, scene: &str, out: &Path) -> Result<Path
             Err(e) => return Err(e.to_string()),
         }
     }
+    RUNNING.store(0, std::sync::atomic::Ordering::SeqCst);
     let said = child
         .wait_with_output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
@@ -2258,10 +2302,28 @@ pub fn round(checkout: &Path, key_text: &str, reply_text: Option<&str>) -> i32 {
     else {
         return refuse(format!("#{number} isn't open any more"));
     };
+    // (an open PR made by hand, not from fix/<key> here: merged or discarded, no more; a round pushes to fix/<key>)
+    if item["pr"]["state"] == "OPEN"
+        && (item["pr"]["head"].as_str() != Some(&format!("fix/{}", crate::text::str_of(&key)))
+            || item["pr"]["cross"] == true)
+    {
+        return refuse(format!(
+            "PR #{} wasn't made here: merge or discard it",
+            item["pr"]["number"]
+        ));
+    }
     let me = machine();
     if let Some(m) = item["working"]["machine"].as_str().filter(|m| *m != me) {
         return refuse(format!("{m} started on it first"));
     }
+    // (Stop: SIGTERM ends what's running and the round says so; and a round's time, all told)
+    // SAFETY: on_term only stores to atomics and calls kill, both async-signal-safe.
+    unsafe { libc::signal(libc::SIGTERM, on_term as libc::sighandler_t) };
+    std::thread::spawn(|| {
+        std::thread::sleep(ROUND_TIMEOUT);
+        TIMED_OUT.store(true, std::sync::atomic::Ordering::SeqCst);
+        kill_running();
+    });
     let location = location_of(&item, &repo);
     let round = item["rounds"].as_i64().unwrap_or(0) + 1;
     let _ = write_state(&key, json!({"pid": std::process::id(), "error": null}));
@@ -2284,11 +2346,22 @@ pub fn round(checkout: &Path, key_text: &str, reply_text: Option<&str>) -> i32 {
         60,
     ) {
         Err(e) => ("failed", format!("```\n{e}\n```"), vec![]),
-        Ok(_) => match one_round(&w, &code, &item, &location, round, reply_text) {
-            Ok(done) => done,
-            Err(Failed(e)) => ("failed", format!("```\n{e}\n```"), vec![]),
+        Ok(_) => match first_on(&w, &repo, &key, round) {
+            // (two pressed at once: the one whose comment came first goes on)
+            Some(first) if first != me => {
+                ("stopped", format!("{first} started on it first."), vec![])
+            }
+            _ => match one_round(&w, &code, &item, &location, round, reply_text) {
+                Ok(done) => done,
+                Err(_) if STOPPED.load(std::sync::atomic::Ordering::SeqCst) => {
+                    ("stopped", String::new(), vec![])
+                }
+                Err(Failed(e)) => ("failed", format!("```\n{e}\n```"), vec![]),
+            },
         },
     };
+    // SAFETY: ignoring SIGTERM from here: what it says about ending isn't cut short.
+    unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
     let mark = json!({"state": state, "round": round, "machine": me, "shots": shots});
     let _ = must_gh(
         &[
@@ -2353,4 +2426,19 @@ mod round_tests {
         let fence = p.lines().nth(2).unwrap();
         assert_eq!(p.matches(fence).count(), 3); // (named once, then around the feedback)
     }
+}
+
+/// The machine whose "working" comment for this round came first: comments have one order, whoever reads them.
+fn first_on(w: &Where, repo: &str, key: &Value, round: i64) -> Option<String> {
+    let listed = load(w, repo).ok()?;
+    let item = listed["items"]
+        .as_array()?
+        .iter()
+        .find(|i| fix_key(i) == *key)?
+        .clone();
+    item["thread"].as_array()?.iter().find_map(|e| {
+        (e["mark"]["state"] == "working" && e["mark"]["round"] == round)
+            .then(|| e["mark"]["machine"].as_str().map(str::to_owned))
+            .flatten()
+    })
 }

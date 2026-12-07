@@ -2322,7 +2322,14 @@ async fn run_script(
             .unwrap_or(st_folder);
         let bot = bot_of(&server, &json!({"run": rid, "token": token}));
         let bot_json = dumps(&bot);
-        let script_dir = server.checkout.join("sdk").join("python");
+        // (the SDK's place since the Python sunset; an older checkout's, baudelib/script, else)
+        let script_dir = [
+            server.checkout.join("sdk/python"),
+            server.checkout.join("baudelib/script"),
+        ]
+        .into_iter()
+        .find(|d| d.is_dir())
+        .unwrap_or_else(|| server.checkout.join("sdk/python"));
         let python_path = match std::env::var("PYTHONPATH").ok().filter(|p| !p.is_empty()) {
             Some(p) => format!("{}:{p}", script_dir.display()),
             None => script_dir.display().to_string(),

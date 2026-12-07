@@ -197,7 +197,7 @@ pub(crate) fn start(
         return error(msg, crate::wording::say("agent_proxy.pi_not_written", &[]));
     }
     // (this binary's own mcp-relay: no Python)
-    let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("baude-daemon"));
+    let me = crate::state::own_exe();
     let servers: serde_json::Map<String, Value> = names
         .iter()
         .map(|n| {

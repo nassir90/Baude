@@ -112,13 +112,16 @@ pub fn main() -> ExitCode {
     } else {
         runtime.block_on(chat::run(args))
     };
-    match done {
-        Ok(()) => ExitCode::SUCCESS,
+    // (exited outright: dropping the runtime would wait on stdin's blocking read, which only ends as the caller closes it)
+    let code = match done {
+        Ok(()) => 0,
         Err(e) => {
             eprintln!("pi-claude: {e}");
-            ExitCode::FAILURE
+            1
         }
-    }
+    };
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    std::process::exit(code)
 }
 
 #[cfg(test)]

@@ -505,6 +505,7 @@ async fn pump(
         }
     });
     let mut clears = Clears::new(rows, columns);
+    let mut sizing = true;
     loop {
         if clears.has_held() {
             tokio::select! {
@@ -521,10 +522,13 @@ async fn pump(
                         break;
                     }
                 },
-                res = resized.changed() => {
+                res = resized.changed(), if sizing => {
+                    // (the terminal gone, its sender with it: not waited on again, or this would spin)
                     if res.is_ok() {
                         let (r, c) = *resized.borrow();
                         clears.size(r, c);
+                    } else {
+                        sizing = false;
                     }
                 }
                 () = tokio::time::sleep(HOLD_DURATION) => {
@@ -545,10 +549,13 @@ async fn pump(
                     }
                     None => break,
                 },
-                res = resized.changed() => {
+                res = resized.changed(), if sizing => {
+                    // (the terminal gone, its sender with it: not waited on again, or this would spin)
                     if res.is_ok() {
                         let (r, c) = *resized.borrow();
                         clears.size(r, c);
+                    } else {
+                        sizing = false;
                     }
                 }
             }

@@ -71,6 +71,7 @@ struct List {
     /// Running's rows whose tools have pictures to peek at: (host, chat, where they go).
     peeks: RefCell<Vec<(String, String, gtk::Box)>>,
     peeking: Cell<bool>,
+    select: RefCell<Option<Rc<crate::chatselect::ChatSelection>>>,
 }
 
 fn hash(what: impl Hash) -> u64 {
@@ -252,6 +253,7 @@ impl InboxPage {
             open_when: RefCell::default(),
             asks: RefCell::default(),
             list: List {
+                select: RefCell::default(),
                 scroll,
                 search,
                 bots_menu,
@@ -289,7 +291,12 @@ impl InboxPage {
             clamp.set_maximum_size(100_000);
             clamp.set_tightening_threshold(100_000);
         }
-        let page = self.tabs.append(&self.list.scroll);
+        // (a selection across its cards' and rows' text, as the chat's: a drag on, Shift-click, select all, Copy)
+        let over = gtk::Overlay::builder().child(&self.list.scroll).vexpand(true).build();
+        if let Some(col) = self.list.scroll.child() {
+            self.list.select.replace(Some(crate::chatselect::ChatSelection::install(&col, &self.list.scroll, &over)));
+        }
+        let page = self.tabs.append(&over);
         self.tabs.set_page_pinned(&page, true);
         page.set_title(&say("inbox.title", &[]));
         page.set_tooltip(&say("inbox.tip", &[]));

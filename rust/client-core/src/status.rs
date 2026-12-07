@@ -99,14 +99,21 @@ pub fn read(app: &AppState, facts: Facts) -> (Status, bool) {
                 .as_u64()
         })
         .or_else(|| facts.windows.get(&model).copied());
+    let mine = remote.is_some_and(|r| r.mine());
+    // (kept by its value for a chat here, with its host for another's: window_key)
+    let key = match facts.host {
+        Some(host) if !mine => format!("{model}@{host}"),
+        _ => model.clone(),
+    };
+    let window = window.or_else(|| said_window(&key));
     if let Some(max) = usage
         .as_ref()
         .and_then(|u| u["maxTokens"].as_u64())
         .filter(|m| *m > 0)
     {
         facts.windows.insert(model.clone(), max);
+        remember_window(&key, max);
     }
-    let mine = remote.is_some_and(|r| r.mine());
     let name = remote.map(|r| r.label().unwrap_or(&r.key).to_owned());
     let home = remote.and_then(|r| r.info.as_ref()?.home.clone());
     let address = remote.and_then(|r| r.through().map(str::to_owned));
@@ -172,4 +179,46 @@ fn running(chat: &Session, history: &History) -> Vec<(bool, String)> {
         out.push((false, what.to_owned()));
     }
     out
+}
+
+/// Where the windows sessions have said their models have are kept, for Baude and Record alike
+/// (models.said_windows_path: the cache folder's baude/windows.json).
+fn said_windows_path() -> Option<std::path::PathBuf> {
+    let configured = |key: &str| {
+        std::env::var_os(key)
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from)
+    };
+    let cache = configured("XDG_CACHE_HOME").or_else(|| configured("HOME").map(|h| h.join(".cache")))?;
+    Some(cache.join("baude").join("windows.json"))
+}
+
+fn said_windows() -> serde_json::Map<String, Value> {
+    said_windows_path()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+/// The window a session of a model (its window_key) last said it had (models.said_window).
+pub fn said_window(key: &str) -> Option<u64> {
+    said_windows().get(key)?.as_u64().filter(|n| *n > 0)
+}
+
+/// A session of a model's said its window: kept for its next one's, before it says (models.remember_window).
+pub fn remember_window(key: &str, tokens: u64) {
+    if key.is_empty() || tokens == 0 || said_window(key) == Some(tokens) {
+        return;
+    }
+    let Some(path) = said_windows_path() else { return };
+    let mut all = said_windows();
+    all.insert(key.to_owned(), tokens.into());
+    let Some(folder) = path.parent() else { return };
+    // (whole, then in its place)
+    let _ = std::fs::create_dir_all(folder).and_then(|()| {
+        let mut file = tempfile::NamedTempFile::new_in(folder)?;
+        std::io::Write::write_all(&mut file, &serde_json::to_vec(&Value::Object(all))?)?;
+        file.persist(&path).map(|_| ()).map_err(|e| e.error)
+    });
 }

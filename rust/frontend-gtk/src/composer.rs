@@ -160,7 +160,9 @@ pub struct Composer {
     pub buffer: gtk::TextBuffer,
     pub scroll: gtk::ScrolledWindow,
     pub head: gtk::Box,
-    pub strip: gtk::FlowBox,
+    /// What's attached, in a row over the box (AttachTray's strip), scrolled sideways past its width.
+    pub strip: gtk::Box,
+    pub strip_scroll: gtk::ScrolledWindow,
     pub actions: gtk::Box,
     pub attach: gtk::Button,
     pub send: gtk::Button,
@@ -208,16 +210,14 @@ impl Composer {
             .build();
         let head = gtk::Box::new(gtk::Orientation::Vertical, 0);
         head.add_css_class("composer-head");
-        let strip = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .column_spacing(6)
-            .row_spacing(6)
-            .margin_start(PAD)
-            .margin_end(PAD)
-            .margin_top(8)
+        let strip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let strip_scroll = gtk::ScrolledWindow::builder()
+            .child(&strip)
             .visible(false)
+            .vexpand(false)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
             .build();
-        head.append(&strip);
         let click = gtk::GestureClick::new();
         let focus = view.downgrade();
         click.connect_released(move |_, _, _, _| {
@@ -269,6 +269,7 @@ impl Composer {
             .margin_bottom(6)
             .build();
         root.append(&exhausted);
+        root.append(&strip_scroll);
         root.append(&card);
         let queue_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -288,6 +289,7 @@ impl Composer {
             scroll,
             head,
             strip,
+            strip_scroll,
             actions,
             attach,
             send,
@@ -632,19 +634,19 @@ impl Composer {
             self.strip.remove(&child);
         }
         let atts = self.state.borrow().atts.clone();
-        self.strip.set_visible(!atts.is_empty());
+        self.strip_scroll.set_visible(!atts.is_empty());
         for (i, att) in atts.iter().enumerate() {
             let chip = gtk::Box::builder()
                 .spacing(4)
+                .valign(gtk::Align::Center)
                 .css_classes(["attach-chip"])
                 .tooltip_text(att.tip())
                 .build();
             match (
                 &att.kind,
-                att.data.as_deref().and_then(|d| attach::thumbnail(d, 56)),
+                att.data.as_deref().and_then(|d| attach::thumbnail(d, 48)),
             ) {
                 (Kind::Image, Some(thumb)) => {
-                    chip.add_css_class("image");
                     let (w, h) = thumb.dimensions();
                     let bytes = glib::Bytes::from_owned(thumb.into_raw());
                     let texture = gdk::MemoryTexture::new(
@@ -654,29 +656,32 @@ impl Composer {
                         &bytes,
                         w as usize * 4,
                     );
+                    // (its size at once, 48px square, as attachment_widget's FixedPicture)
                     let picture = gtk::Picture::builder()
                         .paintable(&texture)
                         .can_shrink(true)
-                        .width_request(w as i32)
-                        .height_request(h as i32)
+                        .width_request(48)
+                        .height_request(48)
                         .css_classes(["attach-thumb"])
                         .build();
-                    let overlay = gtk::Overlay::builder().child(&picture).build();
-                    let close = self.drop_button(i);
-                    close.set_halign(gtk::Align::End);
-                    close.set_valign(gtk::Align::Start);
-                    overlay.add_overlay(&close);
-                    chip.append(&overlay);
+                    chip.append(&picture);
                 }
                 _ => {
                     chip.append(&gtk::Image::from_icon_name(match att.kind {
                         Kind::Pdf => "x-office-document-symbolic",
                         _ => "text-x-generic-symbolic",
                     }));
-                    chip.append(&gtk::Label::new(Some(&att.short_name())));
-                    chip.append(&self.drop_button(i));
+                    chip.append(
+                        &gtk::Label::builder()
+                            .label(att.short_name())
+                            .ellipsize(pango::EllipsizeMode::Middle)
+                            .max_width_chars(22)
+                            .build(),
+                    );
                 }
             }
+            // (its ✕ beside it, an image's too: attachment_widget)
+            chip.append(&self.drop_button(i));
             self.strip.append(&chip);
         }
     }
@@ -685,7 +690,8 @@ impl Composer {
         let close = gtk::Button::builder()
             .icon_name("window-close-symbolic")
             .tooltip_text(say("common.remove", &[]))
-            .css_classes(["flat", "circular", "attach-remove"])
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "circular"])
             .build();
         let weak = Rc::downgrade(self);
         close.connect_clicked(move |_| {

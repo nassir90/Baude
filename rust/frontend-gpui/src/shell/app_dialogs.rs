@@ -560,9 +560,9 @@ impl Shell {
         let typed = bot_settings::name_of(&name.read(cx).value());
         let face: AnyElement = match shown.clone() {
             Some(png) => img(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png))).size(px(64.)).rounded_full().into_any_element(),
-            None => kit::avatar(if typed.is_empty() { "Bot" } else { &typed }, 64., look).into_any_element(),
+            None => kit::avatar(&if typed.is_empty() { say("sidebar.bot", &[]) } else { typed.clone() }, 64., look).into_any_element(),
         };
-        let choose = kit::text_button("bot-choose", say("bot_settings.choose_picture", &[])).on_click(cx.listener(move |this, _, _, cx| {
+        let choose = kit::text_button("bot-choose", say("bot_settings.choose_picture", &[])).on_click(cx.listener(move |_, _, _, cx| {
             let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
             cx.spawn(async move |weak, cx| {
                 if let Ok(Ok(Some(paths))) = paths.await

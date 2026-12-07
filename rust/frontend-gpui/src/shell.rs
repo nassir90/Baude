@@ -879,6 +879,8 @@ impl Shell {
         cx.notify();
     }
 
+    /// A theme package picked from disk (☰ no longer offers it: Settings → Theme picks the host's).
+    #[allow(dead_code)]
     fn load_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         let paths = cx.prompt_for_paths(PathPromptOptions {

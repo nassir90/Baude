@@ -18,7 +18,7 @@ use gpui::{
     svg,
 };
 use gpui_component::{
-    ActiveTheme, IconName, Selectable, Sizable, ThemeMode, TitleBar,
+    ActiveTheme, IconName, Selectable, Sizable, TitleBar,
     button::{Button, ButtonVariants},
     input::Input,
     text::{TextView, TextViewStyle},

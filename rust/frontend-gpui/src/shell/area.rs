@@ -18,7 +18,7 @@ use client_core::{
     subscriptions::{HostSubs, SignInCard},
     telemetry_page::Telemetry,
 };
-use gpui::{AppContext, Context, Entity, SharedString, Window};
+use gpui::{AppContext, Context, Entity, Window};
 use gpui_component::input::InputState;
 use serde_json::Value;
 
@@ -180,7 +180,6 @@ pub struct Area {
     pub maximised: Option<(bool, bool)>,
     pub ticking: bool,
     pub recorder: client_core::telemetry_events::Recorder,
-    pub expanded: std::collections::BTreeSet<String>,
 }
 
 impl Default for Area {
@@ -213,7 +212,6 @@ impl Default for Area {
             maximised: None,
             ticking: false,
             recorder: client_core::telemetry_events::Recorder::new("baude"),
-            expanded: Default::default(),
         }
     }
 }

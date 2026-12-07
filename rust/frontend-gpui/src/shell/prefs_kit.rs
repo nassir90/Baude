@@ -4,11 +4,11 @@
 //! theme's (gpui-component's, as baude-theme maps a package's palette).
 
 use gpui::{
-    AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, ParentElement, SharedString,
     Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, Sizable,
+    ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
 };
 
@@ -28,7 +28,6 @@ pub struct Look {
     pub accent_fg: Hsla,
     pub shade: Hsla,
     pub warning: Hsla,
-    pub destructive: Hsla,
     pub dark: bool,
 }
 
@@ -46,7 +45,6 @@ impl Look {
             accent_fg: t.primary_foreground,
             shade: if dark { gpui::black().opacity(0.45) } else { gpui::black().opacity(0.3) },
             warning: t.warning,
-            destructive: t.danger,
             dark,
         }
     }
@@ -78,10 +76,6 @@ pub fn icon_path(name: &str) -> SharedString {
 
 pub fn dim(text: impl Into<SharedString>, look: Look) -> Div {
     div().text_color(look.dim).child(text.into())
-}
-
-pub fn caption(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(12.)).child(text.into())
 }
 
 pub fn heading(text: impl Into<SharedString>) -> Div {
@@ -239,10 +233,6 @@ pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> 
 
 pub fn suggested(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id).label(label.into()).small().primary()
-}
-
-pub fn destructive(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    Button::new(id).label(label.into()).small().danger()
 }
 
 /// A page switcher across a dialog's header (Adw.ViewSwitcher, wide): each page its icon and name side by side,

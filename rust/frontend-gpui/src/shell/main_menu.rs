@@ -14,7 +14,7 @@ use gpui::{
 use serde_json::json;
 
 use super::{
-    Menu, Shell,
+    Shell,
     prefs_kit::{self as kit, Look},
 };
 
@@ -303,9 +303,5 @@ impl Shell {
     /// The width ☰ opens at.
     pub(super) fn main_menu_width() -> f32 {
         (main_menu::min_width() as f32 + 16.).max(260.)
-    }
-
-    pub(super) fn is_main_menu(menu: Menu) -> bool {
-        menu == Menu::Main
     }
 }

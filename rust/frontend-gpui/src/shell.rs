@@ -34,8 +34,15 @@ use gpui_component::{
 use crate::assets::Assets;
 use client_core::copy::say;
 
+mod app_dialogs;
+mod area;
+mod capture;
+mod host_pages;
+mod main_menu;
+mod prefs_kit;
 mod presents;
 mod scene;
+mod settings_view;
 mod skin;
 mod view;
 
@@ -71,6 +78,8 @@ struct Launch {
     cwd: Option<String>,
     panel: bool,
     size: Option<(f32, f32)>,
+    /// A dialog, page or menu opened once the window's ready (scenes): settings[:page], changelog, mesh, menu…
+    open: Option<String>,
 }
 
 impl Launch {
@@ -86,6 +95,7 @@ impl Launch {
                 "--chat" => result.chat = Some(value("--chat")?),
                 "--cwd" => result.cwd = Some(value("--cwd")?),
                 "--panel" => result.panel = true,
+                "--open" => result.open = Some(value("--open")?),
                 "--size" => {
                     let text = value("--size")?;
                     let (w, h) = text.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
@@ -117,6 +127,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
+            main_menu::bind_keys(cx);
             let mode = launch.mode.unwrap_or_else(|| cx.theme().mode);
             if let Err(error) = frontend_gpui::theme::apply(&package, mode, None, cx) {
                 eprintln!("baude: the theme {}: {error}", package.name);
@@ -225,6 +236,22 @@ struct Shell {
     /// Start a new chat once this machine's host is reached (no chat was asked for).
     start_draft: bool,
     ready_file: Option<PathBuf>,
+    /// Settings, ☰ and the app's dialogs (area.rs).
+    area: area::Area,
+    applied_accent: Option<String>,
+    applied_theme: Option<String>,
+    /// The theme's own primary colour (System's accent), before an accent's drawn over it.
+    theme_primary: Option<gpui::Hsla>,
+    pending_theme: Option<Theme>,
+    capture_pending: bool,
+    /// ☰'s rows, made by render for the menu to draw.
+    main_entries: std::cell::RefCell<Option<Vec<gpui::AnyElement>>>,
+    /// The ready file, written once a scene's --open has settled (render takes it: it has the window).
+    scene_path: Option<PathBuf>,
+    /// Expanders opened (or closed) against how they start, by key.
+    expanded: BTreeSet<String>,
+    /// The dialog on top's: Tab and Shift+Tab stay among what's inside it.
+    overlay_focus: gpui::FocusHandle,
 }
 
 impl Shell {
@@ -338,6 +365,16 @@ impl Shell {
             scene_down: false,
             start_draft,
             ready_file: std::env::var_os("BAUDE_READY_FILE").map(PathBuf::from),
+            area: area::Area::default(),
+            applied_accent: None,
+            applied_theme: None,
+            theme_primary: None,
+            pending_theme: None,
+            capture_pending: false,
+            main_entries: Default::default(),
+            scene_path: None,
+            expanded: BTreeSet::new(),
+            overlay_focus: cx.focus_handle(),
             view: ViewState::default(),
         };
         if let Some(id) = launch.chat {
@@ -348,6 +385,11 @@ impl Shell {
             });
         }
         shell.view = view;
+        shell.area.scene = launch.open.clone().map(|o| (o, std::time::Instant::now()));
+        shell.applied_theme = launch.theme.as_ref().map(|_| String::from("\u{0}launch"));
+        shell.follow_settings(cx);
+        shell.restored_drafts();
+        shell.settings_changed(cx);
         if let Some(path) = launch.theme.clone() {
             shell.start_scene(path, window, cx);
         }
@@ -707,11 +749,17 @@ impl Shell {
         let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
         if (shown || empty_ready) && !self.frame.groups.is_empty() && scene_in {
             self.ready_file = None;
-            cx.spawn(async move |_, cx| {
+            cx.spawn(async move |weak, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(600))
                     .await;
-                let _ = std::fs::write(path, b"ready\n");
+                let _ = weak.update(cx, |this, cx| {
+                    let _ = this.window.update(cx, |_, window, cx| {
+                        let _ = (window, cx);
+                    });
+                    this.scene_path = Some(path);
+                    cx.notify();
+                });
             })
             .detach();
         }
@@ -823,6 +871,7 @@ impl Shell {
         if text.trim().is_empty() {
             return;
         }
+        self.telemetry_turn_sent(cx);
         match self
             .view
             .selected_chat
@@ -905,6 +954,8 @@ impl Shell {
         cx.notify();
     }
 
+    /// A theme package picked from disk (☰ no longer offers it: Settings → Theme picks the host's).
+    #[allow(dead_code)]
     fn load_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -1033,6 +1084,19 @@ impl Shell {
             Err(error) => self.failure = Some(error.to_string()),
         }
     }
+}
+
+/// The code font this process draws with: Settings' as it started (a change since is the next start's).
+fn dialogs_running_font() -> String {
+    use client_core::prefs::GeneralSettings;
+    static RUNNING: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RUNNING
+        .get_or_init(|| {
+            client_core::state::Settings::load_default()
+                .map(|s| s.code_font())
+                .unwrap_or_else(|_| client_core::prefs::DEFAULT_CODE_FONT.to_owned())
+        })
+        .clone()
 }
 
 /// What a claude Baude starts inherits of this process's environment (baudelib.claude.claude_env): all but what

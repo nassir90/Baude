@@ -50,7 +50,7 @@ display=:$((90 + RANDOM % 400))
 setsid Xvfb "$display" -screen 0 1600x1000x24 -nolisten tcp >/dev/null 2>&1 &
 pids+=($!)
 export DISPLAY=$display
-setsid python3 "$root/baude_headless.py" serve --no-menu-bar --socket "$BAUDE_RUNTIME_DIR/host.sock" \
+setsid python3 "$root/baude_headless.py" serve --no-menu-bar --name studio --socket "$BAUDE_RUNTIME_DIR/host.sock" \
     --exit-after-hours 0 >"$sandbox/host.log" 2>&1 </dev/null &
 pids+=($!)
 for _ in $(seq 100); do [ -S "$BAUDE_RUNTIME_DIR/host.sock" ] && break; sleep 0.2; done
@@ -64,6 +64,8 @@ shot() {  # scene theme mode [args for both apps]
     shift 3
     base="$out/$scene-$theme-$mode"
     local both=(--size "$size" --cwd "$proj" "$@")
+    # (a menu's popover is a surface of its own, not in a window's snapshot: the screen grabbed for it)
+    case "$scene" in menu*) export BAUDE_GRAB_SCREEN=1 ;; *) unset BAUDE_GRAB_SCREEN ;; esac
     [ "$mode" = dark ] && both+=(--dark)
     local rust=() python=()
     if [ "$theme" != default ]; then
@@ -75,10 +77,80 @@ shot() {  # scene theme mode [args for both apps]
         "${python[@]}" >"$base-python.log" 2>&1 || { echo "python $scene $theme $mode failed:"; tail -5 "$base-python.log"; }
     timeout 90 dbus-run-session -- "$bin" --snapshot "$base-rust.png" "${both[@]}" "${rust[@]}" \
         >"$base-rust.log" 2>&1 || { echo "rust $scene $theme $mode failed:"; grep -m3 -A3 panicked "$base-rust.log"; }
-    [ -f "$base-python.png" ] && [ -f "$base-rust.png" ] && python3 "$here/pair.py" "$base-python.png" "$base-rust.png" "$base.png" "$scene · $theme · $mode"
+    if [ -n "${BAUDE_GPUI_BIN:-}" ]; then  # (the GPUI app too: its own flags, a ready file, the screen grabbed)
+        local gpui=(--size "$size" --cwd "$proj")
+        [ "$mode" = dark ] && gpui+=(--dark) || gpui+=(--light)
+        [ "$theme" != default ] && gpui+=(--theme "$package")
+        local args=("$@") i
+        for ((i = 0; i < ${#args[@]}; i++)); do
+            case "${args[i]}" in
+                --session) gpui+=(--chat "${args[i+1]}"); i=$((i+1)) ;;
+                --dark) ;;
+                *) gpui+=("${args[i]}") ;;
+            esac
+        done
+        rm -f "$base-gpui.ready"
+        BAUDE_READY_FILE="$base-gpui.ready" VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/nvidia_icd.json} \
+            setsid env -u WAYLAND_DISPLAY "$BAUDE_GPUI_BIN" "${gpui[@]}" >"$base-gpui.log" 2>&1 </dev/null &
+        local gp=$!
+        # (GPUI reads X events only as its socket wakes it: the display's pointer moved now and then: nudge.py)
+        python3 "$here/nudge.py" ${size%x*} ${size#*x} 75 &
+        local nudger=$!
+        for _ in $(seq 120); do [ -f "$base-gpui.ready" ] && break; sleep 0.5; done
+        sleep 1.5
+        # (GPUI_KEYS: keys pressed in the GPUI window before it's grabbed, as "Tab Tab": keys.py)
+        # (the nudger stopped first: with no window manager the keys go where the pointer is, and it moves it off)
+        if [ -n "${GPUI_KEYS:-}" ]; then
+            kill "$nudger" 2>/dev/null || true
+            python3 "$here/keys.py" $GPUI_KEYS
+            sleep 1.5
+        fi
+        python3 -c "import sys; from PIL import ImageGrab; w, h = map(int, sys.argv[2].split('x')); ImageGrab.grab(bbox=(0, 0, w, h)).save(sys.argv[1])" \
+            "$base-gpui.png" "$size" || echo "gpui $scene $theme $mode: no grab"
+        kill "$nudger" 2>/dev/null || true
+        kill -TERM -- "-$gp" 2>/dev/null || kill "$gp" 2>/dev/null || true
+        sleep 0.5
+    fi
+    [ -f "$base-python.png" ] && [ -f "$base-rust.png" ] && python3 "$here/pair.py" "$base-python.png" "$base-rust.png" "$base.png" "$scene · $theme · $mode" ${BAUDE_GPUI_BIN:+"$base-gpui.png"}
     echo "drew $scene $theme $mode"
 }
 
+package=
+if [ "${SCENES:-}" = settings ]; then
+    # (a fixture subscription beside the CLI default: a token account, which says its usage comes after a message)
+    python3 - "$root" "$BAUDE_RUNTIME_DIR/host.sock" <<'PY' || echo "no fixture account"
+import json, socket, sys
+sock = socket.socket(socket.AF_UNIX)
+sock.connect(sys.argv[2])
+f = sock.makefile("rw")
+f.write(json.dumps({"op": "hello", "client": "scenes", "req": 0}) + "\n")
+f.write(json.dumps({"op": "accounts", "what": "add", "provider": "claude", "name": "Work",
+                    "token": "sk-ant-oat01-fixture-token", "req": 1}) + "\n")
+f.flush()
+for line in f:
+    m = json.loads(line)
+    if m.get("req") == 1:
+        print("fixture account:", m.get("error") or "added")
+        break
+PY
+    # (Settings, its pages, the dialogs ☰ opens and ☰ itself: BaudeInternal#594)
+    settings_scenes=(settings settings:subscriptions settings:dependencies settings:telemetry settings:access
+                     changelog mesh feedback capture menu "bot-settings:$(id login)" "chat-access:$(id login)"
+                     waiting-for)
+    # (ONLY: some of them; "{login}" there the seeded chat's id, as in "bot-settings:{login}")
+    [ -n "${ONLY:-}" ] && read -r -a settings_scenes <<<"${ONLY//\{login\}/$(id login)}"
+    for package in "" "${packages[@]}"; do
+        name=default
+        if [ -n "$package" ]; then name=$(basename "$package" .baudetheme); name=${name%%-*}; fi
+        for mode in ${MODES:-light dark}; do
+            for scene in "${settings_scenes[@]}"; do
+                shot "$(echo "$scene" | sed 's/:/-/' | cut -c1-30)" "$name" "$mode" \
+                    --session "$(id login)" --open "$scene"
+            done
+        done
+    done
+    exit 0
+fi
 package=
 for mode in light dark; do
     shot chat default "$mode" --session "$(id login)" --panel

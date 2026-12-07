@@ -18,7 +18,7 @@ use gpui::{
     svg,
 };
 use gpui_component::{
-    ActiveTheme, IconName, Selectable, Sizable, ThemeMode, TitleBar,
+    ActiveTheme, IconName, Selectable, Sizable, TitleBar,
     button::{Button, ButtonVariants},
     input::Input,
     text::{TextView, TextViewStyle},
@@ -154,6 +154,18 @@ fn flat(id: impl Into<gpui::ElementId>) -> Button {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(path) = self.scene_path.take() {
+            self.area_ready(path, window, cx);
+        }
+        let overlays = self.area_overlays(window, cx);
+        let capture = self.capture_pending.then(|| {
+            let look = super::prefs_kit::Look::of(cx);
+            self.capture_bar(look, cx)
+        });
+        if self.menu == Some(Menu::Main) {
+            let entries = self.main_menu_entries(window, cx);
+            *self.main_entries.borrow_mut() = Some(entries);
+        }
         let theme = cx.theme().clone();
         let skin = self.skin.clone();
         skin.set_dark(theme.mode.is_dark());
@@ -219,26 +231,52 @@ impl Render for Shell {
                 None => skin.backdrop().map(|el| el.id("scene")),
             })
             .child(
-                column().absolute().inset_0().child(header).child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .children(sidebar)
-                        .child(
-                            column()
-                                .flex_1()
-                                .min_w_0()
-                                .pb(px(8.))
-                                .pr(px(if panel.is_some() { 0. } else { 8. }))
-                                .child(body),
-                        )
-                        .children(panel),
-                ),
+                column()
+                    .absolute()
+                    .inset_0()
+                    .child(header)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .children(sidebar)
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .pb(px(8.))
+                                    .pr(px(if panel.is_some() { 0. } else { 8. }))
+                                    .child(body),
+                            )
+                            .children(panel),
+                    )
+                    .children(capture),
             )
             .children(dismiss)
+            .children(overlays)
+            .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_send_feedback))
+            .on_action(cx.listener(Self::on_maximise))
+            .key_context("BaudeShell")
+            .on_action(
+                cx.listener(|this, _: &super::main_menu::DialogTab, window, cx| {
+                    this.dialog_tab(true, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &super::main_menu::DialogTabBack, window, cx| {
+                    this.dialog_tab(false, window, cx)
+                }),
+            )
+            // (Esc leaves what's open over the window, as a libadwaita dialog's close does)
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" && !this.area.overlays.is_empty() {
+                    this.close_overlay(cx);
+                }
+            }))
     }
 }
 
@@ -1021,7 +1059,7 @@ impl Shell {
         let mut entries = column()
             .id("menu-entries")
             .gap_px()
-            .max_h(px(420.))
+            .max_h(px(if menu == Menu::Main { 1200. } else { 420. }))
             .overflow_y_scroll();
         match menu {
             Menu::Health => {
@@ -1042,38 +1080,9 @@ impl Shell {
                 }
             }
             Menu::Main => {
-                for (mode, key) in [
-                    (ThemeMode::Light, "phone_settings.light"),
-                    (ThemeMode::Dark, "phone_settings.dark"),
-                ] {
-                    entries = entries.child(
-                        menu_button(key, say(key, &[]), mode == theme.mode).on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                gpui_component::Theme::change(mode, Some(window), cx);
-                                this.menu = None;
-                                cx.notify();
-                            },
-                        )),
-                    );
+                for entry in self.main_entries.borrow_mut().take().unwrap_or_default() {
+                    entries = entries.child(entry);
                 }
-                entries = entries.child(
-                    menu_button("load-theme", say("theme_packages.install", &[]), false)
-                        .on_click(cx.listener(|this, _, window, cx| this.load_theme(window, cx))),
-                );
-                entries = entries.child(
-                    menu_button(
-                        "default-theme",
-                        say("meta_settings.effort_default", &[]),
-                        false,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Ok(theme) = baude_theme::Theme::from_files("Default", None, None) {
-                            this.set_theme(theme, window, cx);
-                        }
-                        this.menu = None;
-                        cx.notify();
-                    })),
-                );
             }
             Menu::Host | Menu::Hosts | Menu::Groups => {
                 let choices: Vec<(String, String)> = if menu == Menu::Groups {
@@ -1196,7 +1205,7 @@ impl Shell {
         }
         let width = match menu {
             Menu::Health => 320.,
-            Menu::Main => 220.,
+            Menu::Main => Shell::main_menu_width(),
             Menu::Model => 290.,
             Menu::Effort => 200.,
             Menu::Mode => 215.,
@@ -1462,7 +1471,8 @@ impl Shell {
                     .w_full()
                     .px(px(10.))
                     .pt(px(4.))
-                    .child(composer)
+                    // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
+                    .when(!self.read_only().0, |c| c.child(composer))
                     .child(status),
             );
         div().flex().flex_1().min_h_0().child(inside)

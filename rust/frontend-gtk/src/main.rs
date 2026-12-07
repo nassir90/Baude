@@ -3,6 +3,18 @@
 #[cfg(feature = "gtk")]
 mod app;
 #[cfg(feature = "gtk")]
+mod pictures;
+#[cfg(feature = "gtk")]
+mod media;
+#[cfg(feature = "gtk")]
+mod lightbox;
+#[cfg(feature = "gtk")]
+mod layout;
+#[cfg(feature = "gtk")]
+mod filters;
+#[cfg(feature = "gtk")]
+mod ask;
+#[cfg(feature = "gtk")]
 mod chat;
 #[cfg(feature = "gtk")]
 mod feedback;
@@ -65,6 +77,10 @@ mod tests {
             include_str!("shared.rs"),
             include_str!("feedback.rs"),
             include_str!("notify.rs"),
+            include_str!("ask.rs"),
+            include_str!("lightbox.rs"),
+            include_str!("media.rs"),
+            include_str!("pictures.rs"),
         ];
         let mut seen = 0;
         for source in sources {

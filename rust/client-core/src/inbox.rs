@@ -17,7 +17,7 @@ use std::{
 };
 
 use baude_wire::types::{
-    InboxAsk, InboxAskStatus, InboxProposalStatus, InboxVersion, Session, SessionState, TaskField,
+    InboxAsk, InboxPicture, InboxAskStatus, InboxProposalStatus, InboxVersion, Session, SessionState, TaskField,
     UsageAlert,
 };
 use jiff::{Timestamp, tz::TimeZone};
@@ -932,6 +932,8 @@ pub struct Tile {
     pub version: usize,
     pub name: String,
     pub mime: String,
+    /// The picture as its host lists it (its size, its type).
+    pub meta: InboxPicture,
     pub alt: String,
     pub title: String,
     pub line: String,
@@ -943,21 +945,28 @@ pub fn gallery(asks: &[AskItem], now: f64, tz: &TimeZone) -> Vec<(String, String
     let mut out: Vec<(String, String, Vec<Tile>)> = vec![];
     for a in asks {
         let v = a.latest();
-        let alts: BTreeMap<String, String> = previewed(v).into_iter().collect();
+        let shown = previewed(v);
+        let alts: BTreeMap<String, String> = shown.iter().cloned().collect();
         let at = a.ask.at.as_f64().unwrap_or(0.);
-        let line = format!(
-            "{} · {}",
-            a.asker(),
-            clock_when(v.at.as_f64().unwrap_or(at), now, tz)
-        );
-        let tiles: Vec<Tile> = v
-            .pictures
+        let line = format!("{} · {}", a.asker(), clock_when(at, now, tz));
+        // (the ones its body and picture buttons show, in their order, then the rest it lists: gallery_pictures)
+        let mut ordered: Vec<&InboxPicture> = shown
             .iter()
+            .filter_map(|(name, _)| v.pictures.iter().find(|p| &p.name == name))
+            .collect();
+        for p in &v.pictures {
+            if !ordered.iter().any(|o| o.name == p.name) {
+                ordered.push(p);
+            }
+        }
+        let tiles: Vec<Tile> = ordered
+            .into_iter()
             .map(|p| Tile {
                 ask: a.key(),
                 version: a.ask.versions.len(),
                 name: p.name.clone(),
                 mime: p.mime.clone(),
+                meta: p.clone(),
                 alt: alts.get(&p.name).cloned().unwrap_or_else(|| p.name.clone()),
                 title: title_of(v),
                 line: line.clone(),

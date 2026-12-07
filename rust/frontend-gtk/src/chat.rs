@@ -56,6 +56,15 @@ enum Block {
 /// Markdown drawn as markdownview.MarkdownView draws it: a widget a block (a paragraph, a heading, a list item with
 /// its marker, a quote, a rule, a code block, a table), 6px apart.
 pub fn markdown(source: &str) -> gtk::Box {
+    markdown_with(source, None)
+}
+
+/// What draws a Markdown picture (alt, src, in a table's cell): its widget, or None for its words.
+pub type PictureHook<'a> = &'a dyn Fn(&str, &str, bool) -> Option<gtk::Widget>;
+
+/// Markdown as markdown() draws it, its pictures drawn by pictures (inboxview.AskMarkdown's): one on a line of its own
+/// as a block of its own, one alone in a table's cell in that cell.
+pub fn markdown_with(source: &str, pictures: Option<PictureHook>) -> gtk::Box {
     let container = column(6);
     let mut markup = String::new();
     let mut code = None::<String>;
@@ -64,6 +73,10 @@ pub fn markdown(source: &str) -> gtk::Box {
     let mut blocks: Vec<Block> = Vec::new();
     let mut quotes = 0usize;
     let mut table: Option<Vec<Vec<String>>> = None;
+    // (a table's cells that are a picture alone: (row, column, alt, src))
+    let mut cell_pictures: Vec<(usize, usize, String, String)> = Vec::new();
+    // (a picture being read: where its words start in markup, its src, and its words)
+    let mut picture: Option<(usize, String, String)> = None;
     let escape = gtk::glib::markup_escape_text;
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
@@ -112,16 +125,39 @@ pub fn markdown(source: &str) -> gtk::Box {
         if let Some(rows) = table.as_mut() {
             match event {
                 Event::End(TagEnd::Table) => {
-                    container.append(&markdown_table(&table.take().unwrap_or_default()));
+                    let rows = table.take().unwrap_or_default();
+                    let cells: Vec<_> = std::mem::take(&mut cell_pictures);
+                    let cell = |r: usize, c: usize| {
+                        let (_, _, alt, src) = cells.iter().find(|(cr, cc, _, _)| *cr == r && *cc == c)?;
+                        pictures.and_then(|hook| hook(alt, src, true))
+                    };
+                    container.append(&markdown_table_with(&rows, &cell));
                 }
                 Event::Start(Tag::TableHead | Tag::TableRow) => rows.push(Vec::new()),
                 Event::Start(Tag::TableCell) => markup.clear(),
+                Event::Start(Tag::Image { dest_url, .. }) => {
+                    picture = Some((markup.len(), dest_url.into_string(), String::new()));
+                }
+                Event::End(TagEnd::Image) => {
+                    if let Some((start, src, alt)) = picture.take()
+                        && markup[..start].trim().is_empty()
+                    {
+                        let r = rows.len().saturating_sub(1);
+                        let c = rows.last().map_or(0, Vec::len);
+                        cell_pictures.push((r, c, alt, src));
+                    }
+                }
                 Event::End(TagEnd::TableCell) => {
                     if let Some(row) = rows.last_mut() {
                         row.push(std::mem::take(&mut markup));
                     }
                 }
-                Event::Text(text) => markup.push_str(&escape(&text)),
+                Event::Text(text) => {
+                    if let Some((_, _, alt)) = picture.as_mut() {
+                        alt.push_str(&text);
+                    }
+                    markup.push_str(&escape(&text));
+                }
                 Event::Code(text) => markup.push_str(&inline_code(&text)),
                 Event::Start(Tag::Strong) => markup.push_str("<b>"),
                 Event::End(TagEnd::Strong) => markup.push_str("</b>"),
@@ -153,7 +189,21 @@ pub fn markdown(source: &str) -> gtk::Box {
                 }
             }
             Event::Text(text) if code.is_some() => code.as_mut().unwrap().push_str(&text),
+            Event::Start(Tag::Image { dest_url, .. }) if pictures.is_some() => {
+                picture = Some((markup.len(), dest_url.into_string(), String::new()));
+            }
+            Event::End(TagEnd::Image) if picture.is_some() => {
+                let (start, src, alt) = picture.take().unwrap_or_default();
+                if let Some(widget) = pictures.and_then(|hook| hook(&alt, &src, false)) {
+                    markup.truncate(start);
+                    flush(&container, &mut markup, blocks.last(), quotes > 0);
+                    container.append(&widget);
+                }
+            }
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
+                if let Some((_, _, alt)) = picture.as_mut() {
+                    alt.push_str(&text);
+                }
                 markup.push_str(&escape(&text));
             }
             Event::Code(text) => markup.push_str(&inline_code(&text)),
@@ -249,7 +299,10 @@ fn inline_code(text: &str) -> String {
 }
 
 /// A table (markdownview.markdown_table): a grid, its header shaded, its rows ruled; wider than the chat, it scrolls.
-fn markdown_table(rows: &[Vec<String>]) -> gtk::ScrolledWindow {
+fn markdown_table_with(
+    rows: &[Vec<String>],
+    cell_widget: &dyn Fn(usize, usize) -> Option<gtk::Widget>,
+) -> gtk::ScrolledWindow {
     let grid = gtk::Grid::builder()
         .halign(gtk::Align::Start)
         .css_classes(["md-table"])
@@ -257,6 +310,15 @@ fn markdown_table(rows: &[Vec<String>]) -> gtk::ScrolledWindow {
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);
     for (r, cells) in rows.iter().enumerate() {
         for c in 0..width {
+            if let Some(widget) = cell_widget(r, c) {
+                let holder = gtk::Box::builder()
+                    .css_classes([if r == 0 { "md-head" } else { "md-cell" }])
+                    .valign(gtk::Align::Fill)
+                    .build();
+                holder.append(&widget);
+                grid.attach(&holder, c as i32, r as i32, 1, 1);
+                continue;
+            }
             let cell = cells.get(c).map(String::as_str).unwrap_or("");
             let label = sel_label(&if r == 0 {
                 format!("<b>{cell}</b>")

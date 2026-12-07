@@ -11,9 +11,9 @@ use std::{
 use client_core::{
     copy::say,
     desktop::{self, Dot, pick_filter},
-    state::HostItem,
+    state::{HostItem, MainPage},
 };
-use gtk::{gdk, glib};
+use gtk::glib;
 use gtk4 as gtk;
 use libadwaita::{self as adw, prelude::*};
 
@@ -31,6 +31,7 @@ pub struct Sidebar {
     folder_btn: gtk::Button,
     inbox_row: gtk::Button,
     inbox_count: gtk::Label,
+    inbox_dot: gtk::Image,
     meta_row: gtk::Button,
     shared_row: gtk::Button,
     search: gtk::SearchEntry,
@@ -118,6 +119,10 @@ impl Sidebar {
             .visible(false)
             .build();
         inbox_line.append(&inbox_count);
+        let inbox_dot = status_dot(Dot::Waiting);
+        inbox_dot.set_margin_end(4);
+        inbox_dot.set_visible(false);
+        inbox_line.append(&inbox_dot);
         let inbox_row = gtk::Button::builder()
             .child(&inbox_line)
             .tooltip_text(say("inbox.tip", &[]))
@@ -171,6 +176,7 @@ impl Sidebar {
             folder_btn,
             inbox_row,
             inbox_count,
+            inbox_dot,
             meta_row,
             shared_row,
             search,
@@ -189,9 +195,9 @@ impl Sidebar {
             shell.new_chat(shell.cwd.borrow().clone())
         });
         clicked(&self.folder_btn, shell, |shell| shell.choose_folder());
-        clicked(&self.inbox_row, shell, |shell| shell.show_main("inbox"));
-        clicked(&self.meta_row, shell, |shell| shell.show_main("meta"));
-        clicked(&self.shared_row, shell, |shell| shell.show_main("shared"));
+        clicked(&self.inbox_row, shell, |shell| shell.show_page(MainPage::Inbox));
+        clicked(&self.meta_row, shell, |shell| shell.show_page(MainPage::Meta));
+        clicked(&self.shared_row, shell, |shell| shell.show_page(MainPage::Shared));
         let weak = Rc::downgrade(shell);
         self.search.connect_search_changed(move |search| {
             if let Some(shell) = weak.upgrade() {
@@ -572,6 +578,7 @@ impl Sidebar {
         let asks = shell.network.read(client_core::inbox::waiting);
         self.inbox_count.set_visible(asks > 0);
         self.inbox_count.set_text(&asks.to_string());
+        self.inbox_dot.set_visible(asks > 0);
     }
 }
 
@@ -604,7 +611,7 @@ fn shell_changed(shell: &Shell, part: &'static str, what: impl Hash) -> bool {
 
 /// A group's heading: its name small and faint (the window's folder's in the accent), an arrow beside it that folds
 /// it, shown while the pointer's near or while it's folded (markdownview.group_header).
-fn group_header(
+pub(crate) fn group_header(
     title: &str,
     tooltip: &str,
     current: bool,
@@ -667,7 +674,7 @@ fn group_header(
 }
 
 /// A chat's dot: working, waiting, done; none while it's inactive (sessionsidebar.StatusDot).
-fn status_dot(dot: Dot) -> gtk::Image {
+pub(crate) fn status_dot(dot: Dot) -> gtk::Image {
     let image = gtk::Image::builder()
         .icon_name("baude-dot-symbolic")
         .valign(gtk::Align::Center)
@@ -684,7 +691,7 @@ fn status_dot(dot: Dot) -> gtk::Image {
 }
 
 /// Title ··· [dot], one line; a chat another started, nested under it (SessionSidebar.session_row).
-fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool) -> gtk::ListBoxRow {
+pub(crate) fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool) -> gtk::ListBoxRow {
     let line = gtk::Box::builder()
         .spacing(px("rows.gap"))
         .margin_start(px("rows.start") + depth as i32 * 18)
@@ -718,7 +725,7 @@ fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool) -> gtk::ListBoxRow 
 }
 
 /// A Bot: twice a chat's height, its picture (its initials till it has one) and its name (SessionSidebar.bot_row).
-fn bot_row(name: &str, dot: Dot) -> gtk::ListBoxRow {
+pub(crate) fn bot_row(name: &str, dot: Dot) -> gtk::ListBoxRow {
     let line = gtk::Box::builder()
         .spacing(px("gap.avatar-gap"))
         .margin_start(px("rows.bot-start"))
@@ -757,32 +764,13 @@ fn bot_row(name: &str, dot: Dot) -> gtk::ListBoxRow {
         .build()
 }
 
-/// A filter's list: a search over it, each item its icon and name, lit while it's picked. A click picks it alone;
-/// Shift, Ctrl or ⌘ adds it (hostfilter.HostsFilter).
+/// A filter's list (filters::popover): each item its icon and name; a click picks it alone, Shift, Ctrl or ⌘ adds it.
 fn filter_popover(
     shell: &Rc<Shell>,
     items: Vec<(String, String, &str)>,
     search_text: &str,
     hosts: bool,
 ) -> gtk::Popover {
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(2)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .build();
-    let search = gtk::SearchEntry::builder()
-        .placeholder_text(search_text)
-        .margin_bottom(4)
-        .build();
-    content.append(&search);
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::Multiple)
-        .activate_on_single_click(false)
-        .css_classes(["model-list"])
-        .build();
     let picked = {
         let view = shell.view.borrow();
         if hosts {
@@ -791,79 +779,22 @@ fn filter_popover(
             view.sidebar_groups.clone()
         }
     };
-    for (key, name, icon) in items {
-        let line = gtk::Box::builder()
-            .spacing(8)
-            .margin_top(4)
-            .margin_bottom(4)
-            .margin_start(4)
-            .margin_end(8)
-            .build();
-        line.append(&gtk::Image::from_icon_name(icon));
-        line.append(
-            &gtk::Label::builder()
-                .label(&name)
-                .xalign(0.0)
-                .hexpand(true)
-                .build(),
-        );
-        let row = gtk::ListBoxRow::builder().child(&line).build();
-        list.append(&row);
-        if picked.contains(&key) {
-            list.select_row(Some(&row));
-        }
-        let press = gtk::GestureClick::builder()
-            .button(gdk::BUTTON_PRIMARY)
-            .propagation_phase(gtk::PropagationPhase::Capture)
-            .build();
-        let weak = Rc::downgrade(shell);
-        press.connect_pressed(move |gesture, _, _, _| {
-            gesture.set_state(gtk::EventSequenceState::Claimed);
-            let Some(shell) = weak.upgrade() else { return };
-            let additive = gesture.current_event_state().intersects(
-                gdk::ModifierType::SHIFT_MASK
-                    | gdk::ModifierType::CONTROL_MASK
-                    | gdk::ModifierType::META_MASK,
-            );
-            {
-                let mut view = shell.view.borrow_mut();
-                let picks = if hosts {
-                    &mut view.sidebar_hosts
-                } else {
-                    &mut view.sidebar_groups
-                };
-                pick_filter(picks, &key, additive);
-            }
-            let menu = if hosts {
-                &shell.sidebar.hosts_menu
+    let items = items
+        .into_iter()
+        .map(|(key, name, icon)| (key, name, gtk::Image::from_icon_name(icon).upcast()))
+        .collect();
+    let weak = Rc::downgrade(shell);
+    crate::filters::popover(items, search_text, &picked, move |key, additive| {
+        let Some(shell) = weak.upgrade() else { return };
+        {
+            let mut view = shell.view.borrow_mut();
+            let picks = if hosts {
+                &mut view.sidebar_hosts
             } else {
-                &shell.sidebar.groups_menu
+                &mut view.sidebar_groups
             };
-            if !additive {
-                menu.popdown();
-            }
-            shell.sidebar.refresh(&shell);
-        });
-        row.add_controller(press);
-    }
-    let filter_list = list.clone();
-    search.connect_search_changed(move |search| {
-        let query = search.text().to_lowercase();
-        let mut child = filter_list.first_child();
-        while let Some(row) = child {
-            let text = row
-                .first_child()
-                .and_then(|line| line.last_child())
-                .and_downcast::<gtk::Label>()
-                .map(|label| label.text().to_lowercase())
-                .unwrap_or_default();
-            row.set_visible(query.is_empty() || text.contains(&query));
-            child = row.next_sibling();
+            pick_filter(picks, key, additive);
         }
-    });
-    content.append(&list);
-    gtk::Popover::builder()
-        .child(&content)
-        .css_classes(["model-palette"])
-        .build()
+        shell.sidebar.refresh(&shell);
+    })
 }

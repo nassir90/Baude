@@ -19,6 +19,7 @@ use client_core::{
     history::{ChatBlock, ChatHistory},
     models::{ModelChoice, ModelChoices},
     network::{Network, NetworkOptions},
+    pictures::{PictureKey, Pictures},
     state::{HostItem, LinkState, MainPage, SettingsFile, ViewState},
     wire::types::{Session, SessionState},
 };
@@ -197,6 +198,12 @@ pub struct Shell {
     options: RefCell<ChatOptions>,
     /// settings.json, watched: what another app (or this) changes in it is taken as it's written.
     settings: SettingsFile,
+    /// Bots' and asks' pictures, fetched from their hosts once (client_core::pictures).
+    pub pictures: Pictures,
+    /// What's said for a moment over the window (widgets.toast's).
+    toasts: adw::ToastOverlay,
+    header_controls: gtk::Box,
+    signal_btn: gtk::MenuButton,
     /// What each chat's agent was asked as it was opened (its models, effort, context), by chat.
     asked: RefCell<std::collections::HashMap<HostItem, ChatAsked>>,
     initial_session: RefCell<Option<String>>,
@@ -226,7 +233,6 @@ pub struct Shell {
     pub notifier: Notifier,
     pub panel: SidePanel,
     panel_btn: gtk::ToggleButton,
-    toasts: adw::ToastOverlay,
     /// A scene's --do's still to be done (its snapshot waits).
     scene_busy: Cell<bool>,
 }
@@ -342,6 +348,8 @@ impl Shell {
             control_box.append(widget);
         }
         header.pack_end(&control_box);
+        let header_controls = control_box.clone();
+        let signal_btn_kept = signal_btn.clone();
 
         // the chat and the main area
         let chat = chat_pane();
@@ -396,10 +404,13 @@ impl Shell {
         let toolbar = adw::ToolbarView::new();
         toolbar.add_css_class("baude-frame");
         toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(&outer));
+        // (a picture opened large over all of it: lightbox)
+        let over = gtk::Overlay::builder().child(&toolbar).build();
+        crate::lightbox::install(&over);
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&outer));
-        toolbar.set_content(Some(&toasts));
-        window.set_content(Some(&toolbar));
+        toasts.set_child(Some(&over));
+        window.set_content(Some(&toasts));
         // (the panel the width it was dragged to, else about a third of the window: windowdrafts.place_split)
         let place_split = {
             let split = split.clone();
@@ -432,6 +443,10 @@ impl Shell {
             cwd: RefCell::new(cwd),
             options: RefCell::new(ChatOptions::new_chat()),
             settings,
+            pictures: Pictures::default(),
+            toasts,
+            header_controls,
+            signal_btn: signal_btn_kept,
             asked: RefCell::default(),
             initial_session: RefCell::new(launch.session.clone()),
             pending: Cell::new(false),
@@ -456,7 +471,6 @@ impl Shell {
             notifier: Notifier::default(),
             panel,
             panel_btn: panel_btn.clone(),
-            toasts,
             scene_busy: Cell::new(false),
         });
         let owner = RefCell::new(Some(Rc::clone(&shell)));
@@ -619,6 +633,15 @@ impl Shell {
                 glib::timeout_future(Duration::from_millis(16)).await;
             }
         });
+        let mut pictures = self.pictures.changes();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while pictures.changed().await.is_ok() {
+                let Some(shell) = weak.upgrade() else { break };
+                shell.inbox.pictures_came(&shell);
+                glib::timeout_future(Duration::from_millis(16)).await;
+            }
+        });
         let mut settings = self.settings.subscribe();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -667,6 +690,69 @@ impl Shell {
 
     fn redraw(&self, part: &'static str) {
         self.drawn.borrow_mut().remove(part);
+    }
+
+    /// Said for a moment over the window (widgets.toast).
+    pub fn toast(&self, text: &str) {
+        if !text.is_empty() {
+            self.toasts.add_toast(adw::Toast::new(text));
+        }
+    }
+
+    /// A setting as settings.json has it now (Python's and Rust's apps share the file).
+    pub fn setting(&self, key: &str) -> Value {
+        self.settings.current().0.get(key).cloned().unwrap_or(Value::Null)
+    }
+
+    /// Settings kept over what's in settings.json (save_settings).
+    pub fn save_setting(&self, key: &str, value: Value) {
+        let mut changes = serde_json::Map::new();
+        changes.insert(key.to_owned(), value);
+        if let Err(error) = self.settings.update(changes) {
+            self.toast(&error.to_string());
+        }
+    }
+
+    /// A request of a host, its first reply given to done on the window's thread (an error reply too: done sees
+    /// op "error"). No host by that key, or no reply in time: done's given an error reply.
+    pub fn request(self: &Rc<Self>, host: &str, message: Value, done: impl FnOnce(&Rc<Self>, Value) + 'static) {
+        let client = self.network.client(host);
+        let task = tokio::spawn(async move {
+            let Some(client) = client else {
+                return json!({"op": "error", "error": say("sidebar.no_connection", &[])});
+            };
+            let reply = async {
+                let mut replies = client.request(message).await.map_err(|e| e.to_string())?;
+                tokio::time::timeout(Duration::from_secs(60), replies.recv())
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())
+            }
+            .await;
+            reply.unwrap_or_else(|error| json!({"op": "error", "error": error}))
+        });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let reply = task
+                .await
+                .unwrap_or_else(|error| json!({"op": "error", "error": error.to_string()}));
+            if let Some(shell) = weak.upgrade() {
+                done(&shell, reply);
+            }
+        });
+    }
+
+    /// A picture's bytes if they're here, else fetched (pictures_came draws them).
+    pub fn picture(&self, key: &PictureKey) -> Option<std::sync::Arc<Vec<u8>>> {
+        self.pictures
+            .get(key, &self.network, &tokio::runtime::Handle::current())
+    }
+
+    /// An ask in a tab of the Inbox's own, shown (windowsignal.open_ask).
+    pub fn open_ask(self: &Rc<Self>, ask: HostItem) {
+        self.view.borrow_mut().open_ask(ask.clone());
+        self.show_main(MainPage::Inbox.name());
+        self.inbox.open_ask(self, &ask);
     }
 
     pub fn refresh(self: &Rc<Self>) {
@@ -823,6 +909,16 @@ impl Shell {
     }
 
     fn refresh_header(self: &Rc<Self>) {
+        let main = self.view.borrow().main;
+        self.header_controls.set_visible(main == MainPage::Chat);
+        self.signal_btn.set_visible(main == MainPage::Chat);
+        if main == MainPage::Inbox {
+            self.redraw("header");
+            let title = say("inbox.title", &[]);
+            self.title.set_text(&title);
+            self.window.set_title(Some(&title));
+            return;
+        }
         let item = self.view.borrow().selected_chat.clone();
         let host = self.selection_host();
         let options = self.options.borrow().clone();
@@ -1282,11 +1378,6 @@ impl Shell {
         self.chat.input.grab_focus();
     }
 
-    /// A toast over the window (a refusal, what's in Baude's trash).
-    pub fn toast(&self, said: &str) {
-        self.toasts.add_toast(adw::Toast::new(said));
-    }
-
     /// Meta's reply or question while it's out of sight: a desktop notification, clicked to bring Meta up.
     pub fn notify_meta(&self, said: &str) {
         let Some(app) = self.window.application() else { return };
@@ -1314,6 +1405,12 @@ impl Shell {
         }
         self.main_stack.set_visible_child_name(page);
         self.sidebar.main_shown(page);
+    }
+
+    /// The main area's page shown, drawn as it is now (its header too).
+    pub fn show_page(self: &Rc<Self>, page: MainPage) {
+        self.show_main(page.name());
+        self.refresh();
     }
 
     /// A launch's --page: a page of the main area by name, or an ask's tab (ask:<id>, opened once its host lists it).
@@ -1688,9 +1785,75 @@ pub fn send_button(send: &gtk::Button, busy: bool) {
 }
 
 /// The chat's column: its conversation in a clamp, its box, its status line (ChatView.build).
-fn chat_pane() -> ChatPane {
+/// A box to write in (composerview.Composer): its text, its + and its send at its foot's end, on a card.
+pub struct Composer {
+    pub root: gtk::Overlay,
+    pub input: gtk::TextView,
+    pub attach: gtk::Button,
+    pub send: gtk::Button,
+}
+
+pub fn composer() -> Composer {
     #[allow(non_snake_case)]
     let (COMPOSER_BUTTON, COMPOSER_INSET) = (px("composer.button"), px("composer.inset"));
+    let input = gtk::TextView::builder()
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .top_margin(COMPOSER_PAD)
+        .bottom_margin(COMPOSER_PAD)
+        .left_margin(COMPOSER_PAD)
+        .right_margin(COMPOSER_INSET + COMPOSER_BUTTON + COMPOSER_PAD)
+        .accepts_tab(false)
+        .css_classes(["zoomable"])
+        .build();
+    let input_scroll = gtk::ScrolledWindow::builder()
+        .min_content_height(COMPOSER_BUTTON + 2 * COMPOSER_INSET)
+        .max_content_height(220)
+        .propagate_natural_height(true)
+        .hexpand(true)
+        .child(&input)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::External)
+        .build();
+    let head = column(0);
+    head.add_css_class("composer-head");
+    let body = column(0);
+    body.append(&head);
+    body.append(&input_scroll);
+    let composer = gtk::Overlay::builder()
+        .child(&body)
+        .hexpand(true)
+        .overflow(gtk::Overflow::Hidden)
+        .css_classes(["card", "composer-box"])
+        .build();
+    let actions = gtk::Box::builder()
+        .spacing(4)
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::End)
+        .margin_end(COMPOSER_INSET)
+        .margin_bottom(COMPOSER_INSET)
+        .css_classes(["composer-actions"])
+        .build();
+    let attach = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text(say("attachments.attach_tip", &[]))
+        .css_classes(["flat"])
+        .build();
+    let send = gtk::Button::builder()
+        .css_classes(["composer-send"])
+        .build();
+    send_button(&send, false);
+    actions.append(&attach);
+    actions.append(&send);
+    composer.add_overlay(&actions);
+    Composer {
+        root: composer,
+        input,
+        attach,
+        send,
+    }
+}
+
+fn chat_pane() -> ChatPane {
     let transcript = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(10)
@@ -1748,55 +1911,12 @@ fn chat_pane() -> ChatPane {
     root.append(&scroller);
 
     // the box (composerview.Composer)
-    let input = gtk::TextView::builder()
-        .wrap_mode(gtk::WrapMode::WordChar)
-        .top_margin(COMPOSER_PAD)
-        .bottom_margin(COMPOSER_PAD)
-        .left_margin(COMPOSER_PAD)
-        .right_margin(COMPOSER_INSET + COMPOSER_BUTTON + COMPOSER_PAD)
-        .accepts_tab(false)
-        .css_classes(["zoomable"])
-        .build();
-    let input_scroll = gtk::ScrolledWindow::builder()
-        .min_content_height(COMPOSER_BUTTON + 2 * COMPOSER_INSET)
-        .max_content_height(220)
-        .propagate_natural_height(true)
-        .hexpand(true)
-        .child(&input)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vscrollbar_policy(gtk::PolicyType::External)
-        .build();
-    let head = column(0);
-    head.add_css_class("composer-head");
-    let body = column(0);
-    body.append(&head);
-    body.append(&input_scroll);
-    let composer = gtk::Overlay::builder()
-        .child(&body)
-        .hexpand(true)
-        .overflow(gtk::Overflow::Hidden)
-        .css_classes(["card", "composer-box"])
-        .build();
-    let actions = gtk::Box::builder()
-        .spacing(4)
-        .halign(gtk::Align::End)
-        .valign(gtk::Align::End)
-        .margin_end(COMPOSER_INSET)
-        .margin_bottom(COMPOSER_INSET)
-        .css_classes(["composer-actions"])
-        .build();
-    let attach = gtk::Button::builder()
-        .icon_name("list-add-symbolic")
-        .tooltip_text(say("attachments.attach_tip", &[]))
-        .css_classes(["flat"])
-        .build();
-    let send = gtk::Button::builder()
-        .css_classes(["composer-send"])
-        .build();
-    send_button(&send, false);
-    actions.append(&attach);
-    actions.append(&send);
-    composer.add_overlay(&actions);
+    let Composer {
+        root: composer,
+        input,
+        attach: _,
+        send,
+    } = composer();
     let composer_column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)

@@ -2484,11 +2484,13 @@ dependencies = [
 name = "frontend-gtk"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "baude-mcp",
  "baude-theme",
  "client-core",
  "dioxus-devtools",
  "gtk4",
+ "jiff 0.2.46",
  "libadwaita",
  "pulldown-cmark",
  "serde_json",

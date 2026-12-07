@@ -15,16 +15,7 @@ use gtk::{glib, pango};
 use gtk4 as gtk;
 use libadwaita::prelude::*;
 
-/// What a picker picked.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pick {
-    Model(String),
-    /// A provider's copy of the chat's model (its value).
-    Provider(String),
-    Effort(String),
-    Mode(String),
-    Fast(bool),
-}
+pub use client_core::header::Pick;
 
 /// The palette's most height and least width (Palette: 420, 280).
 const MOST_HEIGHT: i32 = 420;

@@ -783,113 +783,56 @@ impl Shell {
     }
 
     fn refresh_header(self: &Rc<Self>) {
-        use client_core::model_menus::{EffortMenu, HostModels, ModeMenu, ModelMenu};
         let item = self.view.borrow().selected_chat.clone();
         let host = self.selection_host();
         let options = self.options.borrow().clone();
         let asked = item
             .as_ref()
             .and_then(|item| self.asked.borrow().get(item).cloned());
-        let (title, said, models) = self.network.read(|app| {
-            let title = item
-                .as_ref()
-                .and_then(|item| app.session(item))
-                .map(desktop::chat_title);
+        let pending = self.pending_model.borrow().clone();
+        let header = self.network.read(|app| {
             let said = asked
                 .zip(item.as_ref())
                 .map(|(asked, item)| asked.read(app, item))
                 .unwrap_or_default();
-            let models = host
-                .as_deref()
-                .map(|host| HostModels::read(app, host))
-                .unwrap_or_default();
-            (title, said, models)
+            client_core::header::read(
+                app,
+                item.as_ref(),
+                host.as_deref(),
+                &said,
+                &options,
+                pending.as_deref(),
+            )
         });
-        let pending = self.pending_model.borrow().clone();
-        let menu = ModelMenu::build(&models.input(
-            &said.models,
-            options.model.as_deref(),
-            pending.as_deref(),
-        ));
-        let value = menu
-            .pick
-            .clone()
-            .or_else(|| options.model.clone())
-            .unwrap_or_else(|| "default".into());
-        let name = menu
-            .picked()
-            .map(|row| row.name.clone())
-            .unwrap_or_default();
-        let info = menu.picked_info().cloned();
-        let effort = options.effort.clone().or_else(|| said.effort.clone());
-        let efforts = EffortMenu::new(info.as_ref(), effort.as_deref(), &name, &value);
-        let mode = options
-            .mode
-            .clone()
-            .or_else(|| said.mode.clone())
-            .unwrap_or_else(|| "default".into());
-        let modes = ModeMenu::new(&value, Some(&mode), models.takes_modes);
-        let fast = ModelChoices::new(&said.models)
-            .shown(Some(&value))
-            .is_some_and(|s| s.fast)
-            .then_some(options.fast);
-        if !self.changed(
-            "header",
-            (&title, format!("{menu:?}{efforts:?}{modes:?}"), fast),
-        ) {
+        if !self.changed("header", format!("{header:?}")) {
             return;
         }
-        let title = title.unwrap_or_else(|| say("sidebar.new_session", &[]));
+        let title = header
+            .title
+            .unwrap_or_else(|| say("sidebar.new_session", &[]));
         self.title.set_text(&title);
         self.window.set_title(Some(&title));
-        self.controls.update(menu, efforts, modes, fast);
+        self.controls
+            .update(header.menu, header.efforts, header.modes, header.fast);
     }
 
-    /// What the header's pickers pick, done (on_model_changed, on_effort_changed, the mode and Fast): the chat told,
-    /// a quiet note where the Python app leaves one; a model of another program mid-turn waits for the turn's end.
+    /// What the header's pickers pick, done (client_core::header::pick): the chat told, a quiet note where the Python
+    /// app leaves one; a model of another program mid-turn waits for the turn's end.
     fn connect_controls(self: &Rc<Self>) {
-        use crate::composer::Pick;
-        use client_core::model_menus::{
-            ModelChange, effort_note, mode_note, model_change, model_name,
-        };
         let weak = Rc::downgrade(self);
         self.controls.on_pick(move |pick| {
             let Some(shell) = weak.upgrade() else { return };
-            match pick {
-                Pick::Model(value) | Pick::Provider(value) => {
-                    let was = shell.options.borrow().model.clone();
-                    let busy = shell.is_busy();
-                    let listed = shell.listed_models();
-                    match model_change(was.as_deref(), &value, busy, false) {
-                        ModelChange::Same => {}
-                        ModelChange::AfterTurn => {
-                            *shell.pending_model.borrow_mut() = Some(value);
-                        }
-                        change => {
-                            let note = client_core::model_menus::model_note(
-                                &model_name(&value, &listed),
-                                change == ModelChange::NewConversation,
-                            );
-                            shell.control(ChatSetting::Model(value));
-                            shell.app_note(&note);
-                        }
-                    }
-                }
-                Pick::Effort(level) => {
-                    shell.control(ChatSetting::Effort(level.clone()));
-                    shell.app_note(&effort_note(&level));
-                }
-                Pick::Mode(mode) => {
-                    let label = client_core::chat::permission_modes(
-                        shell.options.borrow().model.as_deref(),
-                    )
-                    .into_iter()
-                    .find(|(v, _)| *v == mode)
-                    .map_or_else(|| mode.clone(), |(_, l)| l);
-                    shell.control(ChatSetting::Mode(mode));
-                    shell.app_note(&mode_note(&label));
-                }
-                Pick::Fast(on) => shell.control(ChatSetting::Fast(on)),
+            let was = shell.options.borrow().model.clone();
+            let picked =
+                client_core::header::pick(pick, was.as_deref(), shell.is_busy(), &shell.listed_models());
+            if let Some(value) = picked.after_turn {
+                *shell.pending_model.borrow_mut() = Some(value);
+            }
+            if let Some(setting) = picked.setting {
+                shell.control(setting);
+            }
+            if let Some(note) = picked.note {
+                shell.app_note(&note);
             }
             shell.refresh_header();
         });

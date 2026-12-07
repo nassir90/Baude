@@ -160,6 +160,7 @@ impl Render for Shell {
                 ),
             )
             .children(dismiss)
+            .children(super::side_panel::files::lightbox(self, window, cx))
     }
 }
 

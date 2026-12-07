@@ -263,7 +263,7 @@ impl Channel {
                 return !self.closed.load(Ordering::SeqCst);
             }
         }
-        let line = py::encode(&msg) + "\n";
+        let line = crate::text::json_str(&msg) + "\n";
         let out = self.out.lock().unwrap();
         if self.closed.load(Ordering::SeqCst) {
             return false;

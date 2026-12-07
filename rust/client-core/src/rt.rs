@@ -107,6 +107,7 @@ pub fn now() -> f64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Local {
     pub day: i64,
+    pub year: i32,
     pub month: u8,
     pub date: u8,
     pub hour: u8,
@@ -126,6 +127,7 @@ pub fn local(at: f64) -> Option<Local> {
         let day = (at.as_second() + i64::from(offset.seconds())).div_euclid(86_400);
         Some(Local {
             day,
+            year: i32::from(time.year()),
             month: time.month() as u8,
             date: time.day() as u8,
             hour: time.hour() as u8,
@@ -143,6 +145,7 @@ pub fn local(at: f64) -> Option<Local> {
         let offset = -(date.get_timezone_offset() * 60.0) as i64;
         Some(Local {
             day: (at as i64 + offset).div_euclid(86_400),
+            year: date.get_full_year() as i32,
             month: date.get_month() as u8 + 1,
             date: date.get_date() as u8,
             hour: date.get_hours() as u8,

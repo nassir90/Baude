@@ -44,6 +44,8 @@ struct Launch {
     scroll: Option<f64>,
     /// Built, connected and listed, never shown: what it found said on stdout, then it quits.
     check: bool,
+    /// A dialog, page or menu opened once the window's up (scenes): settings[:page], changelog, mesh, feedback, menu…
+    open: Option<String>,
 }
 
 impl Launch {
@@ -79,6 +81,7 @@ impl Launch {
                 Some("--panel") => launch.panel = true,
                 Some("--dark") => launch.dark = true,
                 Some("--check") => launch.check = true,
+                Some("--open") => launch.open = Some(value()?.to_string_lossy().into_owned()),
                 _ => return Err(format!("Unknown option {}", arg.to_string_lossy())),
             }
         }
@@ -122,6 +125,9 @@ pub fn run() -> ExitCode {
                     return;
                 }
                 shell.window.present();
+                if let Some(open) = launch.open.clone() {
+                    crate::dialogs::open_scene(&shell, &open);
+                }
                 if let Some(path) = launch.snapshot.clone() {
                     shell.capture(app, path, launch.scroll, Rc::clone(&result));
                 }
@@ -183,17 +189,17 @@ pub struct Shell {
     pub window: adw::ApplicationWindow,
     pub network: Network,
     pub view: RefCell<ViewState>,
-    style: Style,
+    pub style: Style,
     pub cwd: RefCell<PathBuf>,
     options: RefCell<ChatOptions>,
     /// settings.json, watched: what another app (or this) changes in it is taken as it's written.
-    settings: SettingsFile,
+    pub settings: SettingsFile,
     /// What each chat's agent was asked as it was opened (its models, effort, context), by chat.
     asked: RefCell<std::collections::HashMap<HostItem, ChatAsked>>,
     initial_session: RefCell<Option<String>>,
     pending: Cell<bool>,
     was_busy: Cell<bool>,
-    drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
+    pub drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
     /// The open chat's transcript as it's been taken in (ChatHistory::update), and the chat it's of.
     history: RefCell<(Option<HostItem>, ChatHistory)>,
     /// The blocks drawn.
@@ -264,16 +270,8 @@ impl Shell {
             ))
             .active(launch.panel)
             .build();
-        let menu = gio::Menu::new();
-        let look = gio::Menu::new();
-        look.append(Some("Open theme package…"), Some("win.theme"));
-        look.append(Some("Default theme"), Some("win.default-theme"));
-        menu.append_section(None, &look);
-        let scheme = gio::Menu::new();
-        scheme.append(Some("Light"), Some("win.scheme::light"));
-        scheme.append(Some("Dark"), Some("win.scheme::dark"));
-        scheme.append(Some("Follow system"), Some("win.scheme::system"));
-        menu.append_section(None, &scheme);
+        // (☰, in sections as the Python app's: main_menu)
+        let menu = crate::main_menu::model();
         let menu_btn = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .menu_model(&menu)
@@ -496,6 +494,7 @@ impl Shell {
             glib::Propagation::Stop
         });
         shell.window.add_controller(keys);
+        crate::dialogs::install(&shell);
         shell.refresh();
         Ok(shell)
     }
@@ -1305,6 +1304,7 @@ impl Shell {
             return;
         }
         let source = self.view.borrow().selected_chat.clone();
+        crate::dialogs::telemetry_turn_sent(self);
         let Some(host) = self.selection_host() else {
             return;
         };
@@ -1492,7 +1492,11 @@ impl Shell {
             }
             let settled = quiet_since.is_some_and(|at| at.elapsed() > Duration::from_millis(1500));
             if start.elapsed() < Duration::from_secs(30)
-                && (!shell.window.is_mapped() || waiting_for_chat || !settled || revision == 0)
+                && (!shell.window.is_mapped()
+                    || waiting_for_chat
+                    || !settled
+                    || revision == 0
+                    || crate::dialogs::scene_settling())
             {
                 return glib::ControlFlow::Continue;
             }
@@ -1504,6 +1508,22 @@ impl Shell {
                 return glib::ControlFlow::Continue;
             }
             let window = &shell.window;
+            if std::env::var_os("BAUDE_GRAB_SCREEN").is_some() {
+                // (a menu's popover is a surface of its own, not in the window's snapshot: the screen grabbed)
+                let size = format!("{}x{}", window.width(), window.height());
+                let grabbed = std::process::Command::new("python3")
+                    .args(["-c", "import sys; from PIL import ImageGrab; w, h = map(int, sys.argv[2].split('x')); ImageGrab.grab(bbox=(0, 0, w, h)).save(sys.argv[1])"])
+                    .arg(&path)
+                    .arg(size)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if !grabbed {
+                    result.set(ExitCode::FAILURE);
+                }
+                window.close();
+                app.quit();
+                return glib::ControlFlow::Break;
+            }
             let shot = gtk::Snapshot::new();
             gtk::WidgetPaintable::new(Some(window)).snapshot(
                 &shot,

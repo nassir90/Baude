@@ -10,6 +10,7 @@ use baude_wire::types::{
     InboxAsk, InboxAskStatus, InboxVersion, Session, SessionState, UsageAlert,
 };
 
+pub use crate::when::{clock_when, date_group};
 use crate::{
     copy::say,
     desktop::{self, Dot},
@@ -360,24 +361,6 @@ impl Filters<'_> {
     }
 }
 
-/// The day an ask came, as the sidebar's days are: Today, Yesterday, each of the five days before ("Oct 20"), else
-/// Older (sessionlist.date_group). Keys say how many days ago.
-pub fn date_group(at: f64, now: f64) -> (String, String) {
-    let (Some(then), Some(today)) = (crate::rt::local(at), crate::rt::local(now)) else {
-        return ("date:older".into(), say("sidebar.older", &[]));
-    };
-    let ago = today.day - then.day;
-    match ago {
-        ..=0 => ("date:0".into(), say("sidebar.today", &[])),
-        1 => ("date:1".into(), say("sidebar.yesterday", &[])),
-        2..=6 => (
-            format!("date:{ago}"),
-            format!("{} {}", month(then.month), then.date),
-        ),
-        _ => ("date:older".into(), say("sidebar.older", &[])),
-    }
-}
-
 /// The Inbox as every host says it now, narrowed by the filters.
 pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
     let mut all: Vec<AskRef> = app
@@ -664,30 +647,4 @@ impl crate::connection::Client {
         .await
         .map(drop)
     }
-}
-
-/// When something was, by the clock: 09:12 today, Mon 09:12 in the week before, else 3 Nov (widgets.clock_when).
-pub fn clock_when(at: f64, now: f64) -> String {
-    let (Some(then), Some(today)) = (crate::rt::local(at), crate::rt::local(now)) else {
-        return String::new();
-    };
-    let days = today.day - then.day;
-    let clock = format!("{:02}:{:02}", then.hour, then.minute);
-    if days <= 0 {
-        clock
-    } else if days < 7 {
-        let weekday =
-            ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][usize::from(then.weekday.min(6))];
-        format!("{weekday} {clock}")
-    } else {
-        format!("{} {}", then.date, month(then.month))
-    }
-}
-
-/// A month's short name, as the desktop's clock says it (%b in English).
-fn month(n: u8) -> &'static str {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    MONTHS[(n.clamp(1, 12) - 1) as usize]
 }

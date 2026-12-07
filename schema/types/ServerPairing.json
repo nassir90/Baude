@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A code a signed-in account had its Baude server make (POST /api/pairings), for pairing one host with the account: used once, within PAIR_S.",
+  "properties": {
+    "code": {
+      "type": "string",
+      "description": "XXXX-XXXX; case, dashes and spaces don't matter when it's typed."
+    }
+  },
+  "required": ["code"],
+  "additionalProperties": false
+}

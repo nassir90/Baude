@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A host paired with a Baude server, as the server lists it to a signed-in account: the host dials out to the server, and the account's apps reach it through the server.",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "The host's id, as its hello's server info has it."
+    },
+    "name": {
+      "type": "string",
+      "description": "The name the host was paired under."
+    },
+    "online": {
+      "type": "boolean",
+      "description": "The host is dialled in to the server now."
+    },
+    "seen": {
+      "type": "number",
+      "description": "When the host was last dialled in, in seconds since the epoch."
+    }
+  },
+  "required": ["id", "name", "online"],
+  "additionalProperties": false
+}

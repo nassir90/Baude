@@ -153,6 +153,10 @@ fn builds(root: &Path) -> bool {
             if release {
                 cmd.arg("--release");
             }
+            if cfg!(feature = "runtime") {
+                // (built as this one was: baude-daemon's integrations, which turn daemon-core's runtime on)
+                cmd.args(["--features", "integrations"]);
+            }
             cmd
         }
     };

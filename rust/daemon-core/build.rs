@@ -3,7 +3,10 @@ use std::{env, fs, path::Path};
 
 fn main() {
     // (what a release binary says of itself: install.rs's RELEASE, COMMIT and TARGET)
-    println!("cargo:rustc-env=BAUDE_TARGET={}", env::var("TARGET").unwrap());
+    println!(
+        "cargo:rustc-env=BAUDE_TARGET={}",
+        env::var("TARGET").unwrap()
+    );
     println!("cargo:rerun-if-env-changed=BAUDE_RELEASE");
     println!("cargo:rerun-if-env-changed=BAUDE_COMMIT");
     let out = embed("copy", "COPY") + &embed("deps", "DEPS");

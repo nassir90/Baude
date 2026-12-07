@@ -30,8 +30,19 @@ const MARK: &str = "#!/bin/sh\n# baude-daemon:";
 const NAME: &str = "baude-headless";
 /// What only Python's baude-headless does: passed on to a checkout's baude_headless.py.
 const PYTHON_ONLY: &[&str] = &[
-    "list", "models", "stop", "archive", "unarchive", "delete", "link", "unlink", "deactivate", "activate", "mesh",
-    "tools", "mcp-relay",
+    "list",
+    "models",
+    "stop",
+    "archive",
+    "unarchive",
+    "delete",
+    "link",
+    "unlink",
+    "deactivate",
+    "activate",
+    "mesh",
+    "tools",
+    "mcp-relay",
 ];
 
 /// The release this binary is (the release workflow's BAUDE_RELEASE, 0.1.N), if it's one.
@@ -43,7 +54,9 @@ pub const TARGET: &str = env!("BAUDE_TARGET");
 
 /// Where the commands go: BAUDE_BINS, else ~/.local/bin.
 pub fn bins() -> PathBuf {
-    env::var_os("BAUDE_BINS").filter(|b| !b.is_empty()).map_or_else(|| home().join(".local/bin"), PathBuf::from)
+    env::var_os("BAUDE_BINS")
+        .filter(|b| !b.is_empty())
+        .map_or_else(|| home().join(".local/bin"), PathBuf::from)
 }
 
 /// The daemon's own folder: a released binary, install.json, Python's launcher kept while this one's installed.
@@ -81,7 +94,10 @@ pub fn follows_release() -> bool {
 
 /// The checkout a binary was built in: <checkout>/rust/target/<profile>/baude-daemon (or a target dir inside it).
 fn checkout_of(exe: &Path) -> Option<PathBuf> {
-    exe.ancestors().skip(1).find(|d| is_checkout(d)).map(Path::to_path_buf)
+    exe.ancestors()
+        .skip(1)
+        .find(|d| is_checkout(d))
+        .map(Path::to_path_buf)
 }
 
 fn quote(path: &Path) -> String {
@@ -115,7 +131,11 @@ fn launcher(exe: &Path, checkout: Option<&Path>, python: &str) -> String {
 fn write_atomic(path: &Path, text: &[u8], mode: u32) -> io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".{}.{}", path.file_name().unwrap().to_string_lossy(), std::process::id()));
+    let tmp = dir.join(format!(
+        ".{}.{}",
+        path.file_name().unwrap().to_string_lossy(),
+        std::process::id()
+    ));
     {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(text)?;
@@ -143,21 +163,40 @@ pub fn install(args: &[String]) -> io::Result<String> {
             "--follow" => follow = rest.next().cloned(),
             "--checkout" => given = rest.next().map(PathBuf::from),
             "--force" => force = true,
-            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unrecognized argument: {a}"))),
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("unrecognized argument: {a}"),
+                ));
+            }
         }
     }
     let exe = env::current_exe()?.canonicalize()?;
     let built_in = checkout_of(&exe);
     let follow = match follow.as_deref() {
         Some("checkout") | Some("release") => follow.unwrap(),
-        None => if built_in.is_some() { "checkout".into() } else { "release".into() },
-        Some(other) => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("--follow {other}: checkout or release"))),
+        None => {
+            if built_in.is_some() {
+                "checkout".into()
+            } else {
+                "release".into()
+            }
+        }
+        Some(other) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("--follow {other}: checkout or release"),
+            ));
+        }
     };
     let checkout = match given {
         Some(c) => {
             let c = c.canonicalize()?;
             if !is_checkout(&c) {
-                return Err(io::Error::other(format!("{} isn't a Baude checkout", c.display())));
+                return Err(io::Error::other(format!(
+                    "{} isn't a Baude checkout",
+                    c.display()
+                )));
             }
             Some(c)
         }
@@ -185,11 +224,17 @@ pub fn install(args: &[String]) -> io::Result<String> {
     let path = bins().join(NAME);
     let before = fs::read_to_string(&path).ok();
     let python = match before.as_deref() {
-        Some(t) if t.starts_with(MARK) => installed().and_then(|i| i["python"].as_str().map(str::to_owned)),
+        Some(t) if t.starts_with(MARK) => {
+            installed().and_then(|i| i["python"].as_str().map(str::to_owned))
+        }
         Some(t) if t.starts_with("#!/bin/sh\nroot=") => {
             // (Python's: kept, for uninstall to put back)
             write_atomic(&dir.join("baude-headless.python"), t.as_bytes(), 0o755)?;
-            said.push(format!("kept Python's {} as {}", path.display(), dir.join("baude-headless.python").display()));
+            said.push(format!(
+                "kept Python's {} as {}",
+                path.display(),
+                dir.join("baude-headless.python").display()
+            ));
             named_python(t)
         }
         Some(_) if !force => {
@@ -201,18 +246,34 @@ pub fn install(args: &[String]) -> io::Result<String> {
         _ => None,
     }
     .unwrap_or_else(|| "python3".into());
-    write_atomic(&path, launcher(&exe, checkout.as_deref(), &python).as_bytes(), 0o755)?;
-    said.push(format!("installed {}: the Rust daemon, {}", path.display(), exe.display()));
+    write_atomic(
+        &path,
+        launcher(&exe, checkout.as_deref(), &python).as_bytes(),
+        0o755,
+    )?;
+    said.push(format!(
+        "installed {}: the Rust daemon, {}",
+        path.display(),
+        exe.display()
+    ));
     let info = json!({
         "follows": follow, "exe": exe, "checkout": checkout, "python": python,
         "release": installed().and_then(|i| i["release"].as_str().map(str::to_owned)).or(RELEASE.map(str::to_owned)),
         "target": TARGET,
     });
-    write_atomic(&dir.join("install.json"), serde_json::to_string_pretty(&info).unwrap().as_bytes(), 0o644)?;
+    write_atomic(
+        &dir.join("install.json"),
+        serde_json::to_string_pretty(&info).unwrap().as_bytes(),
+        0o644,
+    )?;
     said.push(format!(
         "updates follow the {}{}",
         follow,
-        if follow == "checkout" { format!(" ({})", checkout.as_ref().unwrap().display()) } else { String::new() }
+        if follow == "checkout" {
+            format!(" ({})", checkout.as_ref().unwrap().display())
+        } else {
+            String::new()
+        }
     ));
     said.push("a host process running now goes on till it's quit: `baude-headless quit`, and the next start is this one's".into());
     Ok(said.join("\n"))
@@ -225,7 +286,10 @@ pub fn uninstall() -> io::Result<String> {
     let mut said = vec![];
     match fs::read_to_string(&path) {
         Ok(t) if !t.starts_with(MARK) => {
-            return Err(io::Error::other(format!("left {}: it isn't the Rust daemon's launcher", path.display())));
+            return Err(io::Error::other(format!(
+                "left {}: it isn't the Rust daemon's launcher",
+                path.display()
+            )));
         }
         Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -240,12 +304,25 @@ pub fn uninstall() -> io::Result<String> {
         said.push(format!("put Python's {} back", path.display()));
     } else if let Some(c) = &checkout {
         let _ = fs::remove_file(&path);
-        let python = installed().and_then(|i| i["python"].as_str().map(str::to_owned)).unwrap_or_else(|| "python3".into());
-        let ok = std::process::Command::new(&python).arg(c.join("baude_headless.py")).arg("install").status()?.success();
-        said.push(format!("{} {}: {python} baude_headless.py install", if ok { "wrote" } else { "couldn't write" }, path.display()));
+        let python = installed()
+            .and_then(|i| i["python"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| "python3".into());
+        let ok = std::process::Command::new(&python)
+            .arg(c.join("baude_headless.py"))
+            .arg("install")
+            .status()?
+            .success();
+        said.push(format!(
+            "{} {}: {python} baude_headless.py install",
+            if ok { "wrote" } else { "couldn't write" },
+            path.display()
+        ));
     } else {
         let _ = fs::remove_file(&path);
-        said.push(format!("removed {} (no Python launcher to put back: run baude_headless.py install)", path.display()));
+        said.push(format!(
+            "removed {} (no Python launcher to put back: run baude_headless.py install)",
+            path.display()
+        ));
     }
     let _ = fs::remove_file(dir.join("install.json"));
     said.push("a host process running now goes on till it's quit: `baude-headless quit`".into());

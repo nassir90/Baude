@@ -24,7 +24,7 @@ pub(crate) enum Event {
     Exit(String, u32, Option<i32>),
 }
 
-enum Input {
+pub(crate) enum Input {
     Message(Value),
     Stop(bool),
 }
@@ -85,7 +85,10 @@ impl Wire for Claude {
 }
 
 /// A line to the agent as Python's ClaudeProc writes it (json.dumps: its spacing, non-ASCII escaped).
-async fn write_py_line<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, value: &Value) -> io::Result<()> {
+async fn write_py_line<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    value: &Value,
+) -> io::Result<()> {
     use tokio::io::AsyncWriteExt;
     let mut line = baude_wire::py::dumps(value).into_bytes();
     line.push(b'\n');
@@ -94,7 +97,10 @@ async fn write_py_line<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, value: 
 }
 
 pub(crate) struct Agent {
+    /// What its events are known by: its process's id, or a proxied run's own number (proxied.rs).
     pid: u32,
+    /// Whether it's a process here (a proxied run's isn't).
+    local: bool,
     input: mpsc::UnboundedSender<Input>,
     pub stopping: bool,
     pub restarting: bool,
@@ -110,6 +116,10 @@ impl Agent {
         events: mpsc::UnboundedSender<Event>,
         tools: Option<crate::agenttools::Tools>,
     ) -> io::Result<Self> {
+        let program = crate::models::model_program(&session.meta["model"]);
+        if matches!(program, "apple" | "pi") {
+            return Self::spawn_program(program, session, told, events, tools);
+        }
         let exe = claude().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "Claude Code isn't installed")
         })?;
@@ -265,50 +275,77 @@ impl Agent {
         Ok(agent)
     }
 
-    /// A chat on a local model, run by pi-claude (pi's: MLX's, Ollama's, an endpoint's) or apple-claude (Apple's
-    /// on-device model), each speaking claude's stream-json (Python's ClaudeProc with models.launch's exe): Manual
-    /// only; its conversation named from the first by --resume; effort, what the host tells a chat and the host's tool
-    /// servers for pi's only.
-    pub fn spawn_local(
-        session: &Session,
+    /// apple-claude's or pi-claude's run of a chat (models.launch's, then ClaudeProc's argv): claude's stream-json
+    /// flags, Manual (neither has claude's modes), --model, the chat's id to --resume (each takes the id it reports
+    /// from it), pi's effort; pi told what a chat's told (a Bot's memory, the Shared docs) and given the host's tools.
+    fn spawn_program(
         program: &str,
-        exe: &std::path::Path,
+        session: &Session,
         told: Option<String>,
         events: mpsc::UnboundedSender<Event>,
         tools: Option<crate::agenttools::Tools>,
     ) -> io::Result<Self> {
-        let pi = program == "pi";
-        let mut command = Command::new(exe);
+        let exe = if program == "apple" {
+            crate::models::apple_exe().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "apple-claude isn't built")
+            })?
+        } else {
+            crate::models::pi_exe()
+        };
+        let mut command = Command::new(&exe);
         command.args([
-            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-            "--include-partial-messages", "--permission-prompt-tool", "stdio", "--forward-subagent-text",
-            "--permission-mode", "manual",
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--permission-prompt-tool",
+            "stdio",
+            "--forward-subagent-text",
+            "--permission-mode",
+            "manual",
         ]);
         if let Some(model) = text(&session.meta["model"]) {
             command.args(["--model", model]);
         }
-        command.args(["--resume", text(&session.meta["cli_id"]).unwrap_or_else(|| session.session_id())]);
-        if pi && let Some(effort) = text(&session.meta["effort"]) {
-            command.args(["--effort", effort]);
-        }
-        if pi && let Some(told) = told {
-            command.args(["--append-system-prompt", &told]);
-        }
-        if pi && let Some(tools) = &tools {
-            command.args(["--mcp-config", &baude_wire::py::dumps(&tools.config)]);
+        let sid = text(&session.meta["cli_id"]).unwrap_or_else(|| session.session_id());
+        command.args(["--resume", sid]);
+        if program == "pi" {
+            if let Some(effort) = text(&session.meta["effort"]) {
+                command.args(["--effort", effort]);
+            }
+            if let Some(told) = &told {
+                command.args(["--append-system-prompt", told]);
+            }
+            if let Some(tools) = &tools {
+                command.args(["--mcp-config", &baude_wire::py::dumps(&tools.config)]);
+            }
         }
         for (key, _) in env::vars_os() {
             if key.to_string_lossy().starts_with("CLAUDE_CODE_")
-                || ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT"].iter().any(|name| key == *name)
+                || ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT"]
+                    .iter()
+                    .any(|name| key == *name)
             {
                 command.env_remove(key);
             }
         }
-        command.current_dir(session.meta["cwd"].as_str().unwrap_or(".")).envs(&session.environment);
-        let agent = Self::run(command, Box::new(Claude), session.session_id().to_owned(), events)?;
-        agent.send(json!({"type":"control_request","request_id":"baude_1","request":{
-            "subtype":"initialize","hooks":null,"perTaskStopAffordance":true
-        }}));
+        command
+            .current_dir(session.meta["cwd"].as_str().unwrap_or("."))
+            .envs(&session.environment);
+        let agent = Self::run(
+            command,
+            Box::new(Claude),
+            session.session_id().to_owned(),
+            events,
+        )?;
+        agent.send(
+            json!({"type":"control_request","request_id":"baude_1","request":{
+                "subtype":"initialize","hooks":null,"perTaskStopAffordance":true
+            }}),
+        );
         Ok(agent)
     }
 
@@ -453,6 +490,7 @@ impl Agent {
         });
         Ok(Self {
             pid,
+            local: true,
             input,
             stopping: false,
             restarting: false,
@@ -462,6 +500,23 @@ impl Agent {
 
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// Its process here, if it has one (a proxied run's runs on another host).
+    pub fn os_pid(&self) -> Option<u32> {
+        self.local.then_some(self.pid)
+    }
+
+    /// A proxied run's agent (proxied.rs): known by key, spoken to through input.
+    pub(crate) fn proxied(key: u32, input: mpsc::UnboundedSender<Input>) -> Self {
+        Self {
+            pid: key,
+            local: false,
+            input,
+            stopping: false,
+            restarting: false,
+            initializing: true,
+        }
     }
 
     pub fn send(&self, value: Value) {

@@ -110,7 +110,11 @@ fn clean(root: &Path) -> bool {
 
 /// One look (it fetches): (the commit to restart onto, None), or (None, why): "dirty", "diverged" or "broken";
 /// (None, None) if there's nothing newer.
-pub(crate) fn check(started: Option<&str>, root: &Path, follow: bool) -> (Option<String>, Option<&'static str>) {
+pub(crate) fn check(
+    started: Option<&str>,
+    root: &Path,
+    follow: bool,
+) -> (Option<String>, Option<&'static str>) {
     if crate::install::follows_release() {
         // (installed from a release: the newest release's, not a checkout's; install.rs)
         return crate::release::check();
@@ -168,7 +172,9 @@ pub(crate) fn check(started: Option<&str>, root: &Path, follow: bool) -> (Option
 /// built kept as what a restart starts. Whether it built.
 fn builds(root: &Path) -> bool {
     let rust = root.join("rust");
-    let release = std::env::current_exe().ok().is_some_and(|e| e.components().any(|c| c.as_os_str() == "release"));
+    let release = std::env::current_exe()
+        .ok()
+        .is_some_and(|e| e.components().any(|c| c.as_os_str() == "release"));
     // (the target dir the installed binary's in, install.json's (a checkout's install); else CARGO_TARGET_DIR's, else rust/target)
     let installed = crate::install::installed()
         .and_then(|i| i["exe"].as_str().map(PathBuf::from))
@@ -184,8 +190,11 @@ fn builds(root: &Path) -> bool {
         }
         None => {
             let mut cmd = Command::new("cargo");
-            cmd.args(["build", "--quiet", "-p", "baude-daemon"]).current_dir(&rust)
-                .env("CARGO_TARGET_DIR", &target).env("CARGO_BUILD_JOBS", "3").env("CARGO_INCREMENTAL", "0");
+            cmd.args(["build", "--quiet", "-p", "baude-daemon"])
+                .current_dir(&rust)
+                .env("CARGO_TARGET_DIR", &target)
+                .env("CARGO_BUILD_JOBS", "3")
+                .env("CARGO_INCREMENTAL", "0");
             if release {
                 cmd.arg("--release");
             }
@@ -200,7 +209,9 @@ fn builds(root: &Path) -> bool {
         log("update: not restarting onto a version that won't build");
         return false;
     }
-    let built = target.join(if release { "release" } else { "debug" }).join("baude-daemon");
+    let built = target
+        .join(if release { "release" } else { "debug" })
+        .join("baude-daemon");
     if built.is_file() {
         *RESTART_EXE.lock().unwrap() = Some(built);
     }
@@ -349,8 +360,16 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
                 Option<Instant>,
             ) = (None, None, None);
             loop {
-                let every = if crate::install::follows_release() { crate::release::CHECK_S } else { CHECK_S };
-                std::thread::sleep(Duration::from_secs(if ready.is_some() { READY_S } else { every }));
+                let every = if crate::install::follows_release() {
+                    crate::release::CHECK_S
+                } else {
+                    CHECK_S
+                };
+                std::thread::sleep(Duration::from_secs(if ready.is_some() {
+                    READY_S
+                } else {
+                    every
+                }));
                 let Some(host) = weak.upgrade() else { return };
                 let (started, root) = {
                     let server = host.lock().unwrap();

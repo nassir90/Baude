@@ -66,7 +66,7 @@ pub(crate) fn split(model: &Value) -> Option<(String, String)> {
 }
 
 /// Can this machine run a model of Apple's or pi's (server.py's can_run, for what's run as an agent).
-fn can_run(model: &str) -> bool {
+pub(crate) fn can_run_here(model: &str) -> bool {
     if models::SERVED.iter().any(|p| model.starts_with(p)) {
         return models::pi_installed();
     }
@@ -162,7 +162,7 @@ pub(crate) fn start(
             format!("ValueError: not a model run as an agent here: {model}"),
         );
     }
-    if !model_v.is_string() || !can_run(&model) {
+    if !model_v.is_string() || !can_run_here(&model) {
         let said = crate::wording::say(
             "host_errors.cant_run",
             &[("host", json!(server.name())), ("model", model_v.clone())],

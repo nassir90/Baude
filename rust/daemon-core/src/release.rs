@@ -45,7 +45,10 @@ fn agent() -> ureq::Agent {
 
 /// The newest release with a daemon for this target: (its version, its tarball's address).
 fn newest() -> Option<(String, String)> {
-    let url = std::env::var("BAUDE_RELEASES").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| RELEASES.into());
+    let url = std::env::var("BAUDE_RELEASES")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| RELEASES.into());
     let list: Value = agent().get(&url).call().ok()?.body_mut().read_json().ok()?;
     list.as_array()?
         .iter()
@@ -53,8 +56,15 @@ fn newest() -> Option<(String, String)> {
         .filter_map(|r| {
             let v = r["tag_name"].as_str()?.strip_prefix("rust-v")?.to_owned();
             let name = format!("baude-daemon-{v}-{}.tar.gz", install::TARGET);
-            let asset = r["assets"].as_array()?.iter().find(|a| a["name"] == name.as_str())?;
-            Some((version(&v)?, v, asset["browser_download_url"].as_str()?.to_owned()))
+            let asset = r["assets"]
+                .as_array()?
+                .iter()
+                .find(|a| a["name"] == name.as_str())?;
+            Some((
+                version(&v)?,
+                v,
+                asset["browser_download_url"].as_str()?.to_owned(),
+            ))
         })
         .max_by_key(|(n, _, _)| *n)
         .map(|(_, v, u)| (v, u))
@@ -69,9 +79,20 @@ fn fetch(version: &str, url: &str, folder: &Path) -> Option<PathBuf> {
     let mut body = agent().get(url).call().ok()?.into_body();
     let mut file = std::fs::File::create(&tarball).ok()?;
     std::io::copy(&mut body.as_reader(), &mut file).ok()?;
-    let unpacked = Command::new("tar").arg("-xzf").arg(&tarball).arg("-C").arg(&dir)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().ok()?.success();
-    let exe = dir.join(format!("baude-daemon-{version}-{}", install::TARGET)).join("baude-daemon");
+    let unpacked = Command::new("tar")
+        .arg("-xzf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()?
+        .success();
+    let exe = dir
+        .join(format!("baude-daemon-{version}-{}", install::TARGET))
+        .join("baude-daemon");
     if !unpacked || !exe.is_file() {
         return None;
     }
@@ -80,8 +101,15 @@ fn fetch(version: &str, url: &str, folder: &Path) -> Option<PathBuf> {
 
 /// Does it run (`--version`, in 10 s)?
 fn runs(exe: &Path) -> bool {
-    let Ok(mut child) = Command::new(exe).arg("--version").stdin(Stdio::null()).stdout(Stdio::null())
-        .stderr(Stdio::null()).spawn() else { return false };
+    let Ok(mut child) = Command::new(exe)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
     for _ in 0..100 {
         match child.try_wait() {
             Ok(Some(s)) => return s.success(),
@@ -97,7 +125,9 @@ fn runs(exe: &Path) -> bool {
 /// One look: (the release to restart onto, its binary put in place), or (None, why) as selfupdate::check says it:
 /// "broken" if the newest won't run, (None, None) if there's nothing newer (or releases can't be read now).
 pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
-    let Some((newest, url)) = newest() else { return (None, None) };
+    let Some((newest, url)) = newest() else {
+        return (None, None);
+    };
     let have = installed();
     if have.as_deref().and_then(version) >= version(&newest) {
         return (None, None);
@@ -117,7 +147,10 @@ pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
     let _ = std::fs::remove_dir_all(folder.join(format!("new-{newest}")));
     if let Some(mut info) = install::installed() {
         info["release"] = Value::String(newest.clone());
-        let _ = std::fs::write(folder.join("install.json"), serde_json::to_string_pretty(&info).unwrap());
+        let _ = std::fs::write(
+            folder.join("install.json"),
+            serde_json::to_string_pretty(&info).unwrap(),
+        );
     }
     crate::selfupdate::set_restart_exe(to);
     (Some(format!("rust-v{newest}")), None)

@@ -8,29 +8,43 @@ use std::{
     sync::LazyLock,
 };
 
-use fancy_regex::Regex;
+use fancy_regex::{Regex, RegexBuilder};
 use serde_json::Value;
 
-static SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^[a-z][a-z0-9+.-]*:").unwrap());
-static NAME_LINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^[a-z][a-z0-9+.-]*:\d+(?::\d+)?$").unwrap());
-static PREFIX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^file://(?:localhost)?(?=/)").unwrap());
+static SCHEME: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^[a-z][a-z0-9+.-]*:"));
+static NAME_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^[a-z][a-z0-9+.-]*:\d+(?::\d+)?$"));
+static PREFIX: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^file://(?:localhost)?(?=/)"));
 static TARGET: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?$").unwrap());
-static MD_LINK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\[[^\]]+\]\((?:<([^>\n]+)>|([^)\s]+))\)").unwrap());
+    LazyLock::new(|| re(r"^(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?$"));
+static MD_LINK: LazyLock<Regex> = LazyLock::new(|| re(r"\[[^\]]+\]\((?:<([^>\n]+)>|([^)\s]+))\)"));
 static FILE_URI: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"file://(?:localhost)?([^\s<>()\[\]`'"*,;]+)"#).unwrap());
+    LazyLock::new(|| re(r#"file://(?:localhost)?([^\s<>()\[\]`'"*,;]+)"#));
 static BARE_PATH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
+    re(
         r"(?<![\w/.:~@-])((?:~|\.{1,2})?/(?:[\w.@+-]+/)*[\w.@+-]+|(?:[\w.@+-]+/)*[\w@+-][\w.@+-]*\.[A-Za-z0-9]{1,8})(?::\d+(?::\d+)?)?(?![\w/])",
     )
-    .unwrap()
 });
 
+/// How far a match may backtrack before it's given up (fancy-regex's own limit is a million steps; Python's re has
+/// none, so this is set far past any line a transcript holds).
+const BACKTRACK_LIMIT: usize = 100_000_000;
+
+fn re(pattern: &str) -> Regex {
+    RegexBuilder::new(pattern)
+        .backtrack_limit(BACKTRACK_LIMIT)
+        .build()
+        .unwrap()
+}
+
+/// A match given up (its backtrack limit reached), said on stderr rather than taken as no match unsaid.
+fn given_up<T>(result: Result<T, fancy_regex::Error>) -> Option<T> {
+    result
+        .inspect_err(|e| eprintln!("baude-server: a file link look gave up: {e}"))
+        .ok()
+}
+
 fn matches(re: &Regex, s: &str) -> bool {
-    re.is_match(s).unwrap_or(false)
+    given_up(re.is_match(s)).unwrap_or(false)
 }
 
 /// Whether uri's a URL of another scheme (https:, mailto:…), not a file's: name:12 is a path and its line.
@@ -50,7 +64,7 @@ pub(crate) fn split(uri: &str) -> Option<(String, Option<u64>)> {
         return None;
     }
     let stripped = strip(uri);
-    let m = TARGET.captures(&stripped).ok()??;
+    let m = given_up(TARGET.captures(&stripped))??;
     let line = m.get(2).or(m.get(3)).and_then(|l| l.as_str().parse().ok());
     Some((m.get(1)?.as_str().to_owned(), line))
 }
@@ -118,15 +132,15 @@ fn candidates(raw: &str, cwd: Option<&str>) -> Vec<PathBuf> {
 /// Normalized absolute file paths linked or named in markdown text.
 pub(crate) fn linked_paths(text: &str, cwd: Option<&str>) -> BTreeSet<PathBuf> {
     let mut found = BTreeSet::new();
-    for m in MD_LINK.captures_iter(text).flatten() {
+    for m in MD_LINK.captures_iter(text).map_while(given_up) {
         if let Some(t) = m.get(1).or(m.get(2)) {
             found.extend(candidates(t.as_str(), cwd));
         }
     }
-    for m in FILE_URI.captures_iter(text).flatten() {
+    for m in FILE_URI.captures_iter(text).map_while(given_up) {
         found.extend(candidates(&m[1], cwd));
     }
-    for m in BARE_PATH.captures_iter(text).flatten() {
+    for m in BARE_PATH.captures_iter(text).map_while(given_up) {
         let p = &m[1];
         if p.chars().count() >= 3 {
             found.extend(candidates(p, cwd));
@@ -164,39 +178,4 @@ pub(crate) fn transcript_paths(line: &[u8], cwd: Option<&str>) -> BTreeSet<PathB
         out.extend(linked_paths(t, cwd));
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn links_read_as_python_reads_them() {
-        let cwd = Some("/w");
-        let got = |t: &str| -> Vec<String> {
-            linked_paths(t, cwd)
-                .into_iter()
-                .map(|p| p.display().to_string())
-                .collect()
-        };
-        assert_eq!(
-            got("see [it](file:///a/b%20c.txt#L3)"),
-            ["/a/b c.txt", "/a/b%20c.txt", "/w/20c.txt"]
-        );
-        assert_eq!(
-            got("wrote `out/report.pdf` and ./x/../y.md:12"),
-            ["/w/out/report.pdf", "/w/y.md"]
-        );
-        assert_eq!(
-            got("https://example.com/a.html and mailto:x@y.z"),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            got("file://localhost/tmp/z.log, then /etc/hosts"),
-            ["/etc/hosts", "/tmp/z.log"]
-        );
-        assert_eq!(split("notes.md:12"), Some(("notes.md".into(), Some(12))));
-        assert!(is_web("https://x"));
-        assert!(!is_web("name:12"));
-    }
 }

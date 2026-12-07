@@ -290,6 +290,8 @@ pub struct Pane {
     size_due: bool,
     /// A scene's state or frame shown: not watched (what it'd say would put them out).
     still: bool,
+    /// A scene's state set: what the watch says of it let be.
+    scene_state: bool,
     scroll_due: bool,
     press: Option<Press>,
     clicks: Clicks,
@@ -356,6 +358,7 @@ impl Pane {
             sized_to: None,
             size_due: false,
             still: false,
+            scene_state: false,
             scroll_due: false,
             press: None,
             clicks: Clicks::default(),
@@ -392,6 +395,7 @@ impl Pane {
         self.woken = false;
         self.phoned = false;
         self.still = false;
+        self.scene_state = false;
         self.pointer = pointer::BotPointer::default();
         self.pointer_seen = None;
         self.generation += 1;
@@ -717,7 +721,8 @@ impl Pane {
                 }
                 match said {
                     Said::Frame(frame) => self.got_frame(frame),
-                    Said::State(state) => self.set_state(state),
+                    Said::State(state) if !self.scene_state => self.set_state(state),
+                    Said::State(_) => {}
                     Said::Ended(why) => self.ended(why),
                 }
                 true
@@ -1280,8 +1285,7 @@ impl Pane {
     pub fn scene(&mut self, ask: &str) -> bool {
         if let Some(state) = ask.strip_prefix("browser-state:") {
             if let Ok(state) = serde_json::from_str::<Value>(state) {
-                self.still = true;
-                self.watch = None;
+                self.scene_state = true;
                 self.set_state(state);
             }
             return true;

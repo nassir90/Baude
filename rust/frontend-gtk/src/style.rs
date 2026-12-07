@@ -89,19 +89,14 @@ fn apply(theme: &Theme, provider: &gtk::CssProvider, dark: bool) {
 /// An ask's buttons in the accent palette's colours (schema/tokens accent.*, inboxview.css): yellow's words dark, the
 /// rest's white.
 fn ask_colours() -> Result<String, Box<dyn std::error::Error>> {
-    let theme = Theme::from_files("Default", None, None)?;
     let mut rules = String::new();
     for c in client_core::inbox::COLOURS {
-        let Some(colour) = theme.color(Mode::Light, &format!("accent.{c}")) else {
-            continue;
-        };
         let words = if c == "yellow" { "rgba(0, 0, 0, 0.8)" } else { "white" };
         rules.push_str(&format!(
-            "button.ask-{c} {{ background-color: {}; color: {words}; }}\n\
+            "button.ask-{c} {{ background-color: {{accent.{c}}}; color: {words}; }}\n\
              button.ask-{c}:hover {{ background-image: image(alpha(currentColor, 0.1)); }}\n\
-             button.ask-{c}:active {{ background-image: image(alpha(black, 0.12)); }}\n",
-            colour.css()
+             button.ask-{c}:active {{ background-image: image(alpha(black, 0.12)); }}\n"
         ));
     }
-    Ok(rules)
+    Ok(css_template(&rules)?)
 }

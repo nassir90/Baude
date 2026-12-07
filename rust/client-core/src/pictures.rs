@@ -124,6 +124,17 @@ impl Pictures {
         self.tick.send_modify(|n| *n += 1);
     }
 
+    /// How many are being fetched now (a screenshot waits for them).
+    pub fn fetching(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap()
+            .0
+            .values()
+            .filter(|slot| matches!(slot, Slot::Fetching))
+            .count()
+    }
+
     /// Forget the missing ones (a host back: asked again).
     pub fn retry_missing(&self) {
         self.inner

@@ -367,6 +367,23 @@ impl AppState {
 
 /// A plain click selects one row, clicking the sole selection clears it, and
 /// an additive click toggles just that row.
+/// A filter's button label: all, or the names picked (hostfilter.HostsFilter's).
+pub fn filter_label(picked: &BTreeSet<String>, names: &[(String, String)], all: &str) -> String {
+    if picked.is_empty() {
+        return all.to_owned();
+    }
+    picked
+        .iter()
+        .map(|k| {
+            names
+                .iter()
+                .find(|(key, _)| key == k)
+                .map_or_else(|| k.clone(), |(_, n)| n.clone())
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub fn pick_filter(picks: &mut BTreeSet<String>, key: &str, additive: bool) {
     if additive {
         if !picks.remove(key) {

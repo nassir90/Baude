@@ -2462,6 +2462,7 @@ dependencies = [
 name = "frontend-gpui"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "baude-scene",
  "baude-theme",
  "client-core",

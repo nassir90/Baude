@@ -1722,45 +1722,21 @@ impl AskPage {
 /// taken out struck and red, lines put in green.
 fn changes(before: &str, after: &str) -> gtk::Box {
     let b = column(2);
-    let old: Vec<&str> = before.lines().collect();
-    let new: Vec<&str> = after.lines().collect();
-    // (a longest common subsequence of lines)
-    let (n, m) = (old.len(), new.len());
-    let mut lcs = vec![vec![0usize; m + 1]; n + 1];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            lcs[i][j] = if old[i] == new[j] {
-                lcs[i + 1][j + 1] + 1
-            } else {
-                lcs[i + 1][j].max(lcs[i][j + 1])
-            };
-        }
-    }
-    let (mut i, mut j) = (0, 0);
-    let line = |text: &str, class: Option<&str>| {
+    for (how, text) in inbox::line_changes(before, after) {
         let label = paragraph("");
-        let escaped = glib::markup_escape_text(text);
-        label.set_markup(&match class {
-            Some("removed") => format!("<s>{escaped}</s>"),
-            _ => escaped.to_string(),
-        });
-        if let Some(c) = class {
-            label.add_css_class(if c == "removed" { "diff-del" } else { "diff-add" });
+        let escaped = glib::markup_escape_text(&text);
+        match how {
+            inbox::LineChange::Same => label.set_markup(&escaped),
+            inbox::LineChange::Removed => {
+                label.set_markup(&format!("<s>{escaped}</s>"));
+                label.add_css_class("diff-del");
+            }
+            inbox::LineChange::Added => {
+                label.set_markup(&escaped);
+                label.add_css_class("diff-add");
+            }
         }
-        label
-    };
-    while i < n || j < m {
-        if i < n && j < m && old[i] == new[j] {
-            b.append(&line(old[i], None));
-            i += 1;
-            j += 1;
-        } else if j < m && (i == n || lcs[i][j + 1] >= lcs[i + 1][j]) {
-            b.append(&line(new[j], Some("added")));
-            j += 1;
-        } else {
-            b.append(&line(old[i], Some("removed")));
-            i += 1;
-        }
+        b.append(&label);
     }
     b
 }

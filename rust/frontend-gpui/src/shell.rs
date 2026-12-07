@@ -34,6 +34,7 @@ use gpui_component::{
 use crate::assets::Assets;
 use client_core::copy::say;
 
+mod ask;
 mod feedback;
 mod inbox;
 mod meta;
@@ -79,6 +80,8 @@ struct Launch {
     size: Option<(f32, f32)>,
     /// The main area's page at launch (--page inbox|meta|shared|feedback; an ask's tab: --page ask:<id>).
     page: Option<String>,
+    /// What a scene does once the window's drawn (--do ACTION, repeatable): Shell::act.
+    dos: Vec<String>,
 }
 
 impl Launch {
@@ -95,6 +98,7 @@ impl Launch {
                 "--cwd" => result.cwd = Some(value("--cwd")?),
                 "--panel" => result.panel = true,
                 "--page" => result.page = Some(value("--page")?),
+                "--do" => result.dos.push(value("--do")?),
                 "--size" => {
                     let text = value("--size")?;
                     let (w, h) = text.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
@@ -233,6 +237,14 @@ struct Shell {
     shared: shared::SharedState,
     feedback: feedback::FeedbackState,
     notify: notify::NotifyState,
+    /// settings.json, shared with the Python app and gtk-rs (the Inbox's view, filters, folds), followed as it changes.
+    settings: Option<client_core::state::SettingsFile>,
+    /// Bots' and asks' pictures, fetched from their hosts once.
+    pictures: client_core::pictures::Pictures,
+    /// What's said for a moment at the window's foot (widgets.toast), and which one it is (each hides its own).
+    toast: Option<(String, u64)>,
+    /// A scene's --do actions, done once its page is drawn.
+    dos: Vec<String>,
 }
 
 impl Shell {
@@ -307,6 +319,34 @@ impl Shell {
             ..Default::default()
         };
         let start_draft = launch.chat.is_none() && launch.page.is_none();
+        let settings = match client_core::state::SettingsFile::open_default() {
+            Ok(file) => Some(file),
+            Err(error) => {
+                eprintln!("baude: settings.json: {error}");
+                None
+            }
+        };
+        if let Some(file) = &settings {
+            let mut changed = file.subscribe();
+            cx.spawn(async move |weak, cx| {
+                while changed.changed().await.is_ok() {
+                    if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        let pictures = client_core::pictures::Pictures::default();
+        let mut came = pictures.changes();
+        cx.spawn(async move |weak, cx| {
+            while came.changed().await.is_ok() {
+                if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let skin = Rc::new(skin::Skin::new(&package, &view::panel_icons()));
         let mut shell = Self {
             network,
@@ -350,6 +390,10 @@ impl Shell {
             shared: shared::SharedState::new(window, cx),
             feedback: feedback::FeedbackState::new(window, cx),
             notify: notify::NotifyState::default(),
+            settings,
+            pictures,
+            toast: None,
+            dos: launch.dos,
         };
         if let Some(id) = launch.chat {
             // the host is known by its id once reached: picked then (refresh)
@@ -671,16 +715,121 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|chat| chat.draft == Some(true));
         let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
-        if (shown || empty_ready) && !self.frame.groups.is_empty() && scene_in {
+        // (a page of its own, or an ask's tab: once its host's listed what it shows)
+        let page_ready = self.view.main != MainPage::Chat && self.page_ready();
+        if (shown || empty_ready || page_ready) && !self.frame.groups.is_empty() && scene_in {
             self.ready_file = None;
-            cx.spawn(async move |_, cx| {
+            let dos = std::mem::take(&mut self.dos);
+            let handle = self.window;
+            cx.spawn(async move |weak, cx| {
                 cx.background_executor()
-                    .timer(Duration::from_millis(600))
+                    .timer(Duration::from_millis(800))
+                    .await;
+                for what in dos {
+                    let _ = cx.update_window(handle, |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.act(&what, window, cx));
+                    });
+                    cx.background_executor()
+                        .timer(Duration::from_millis(400))
+                        .await;
+                }
+                // (pictures asked for as it drew come in this while)
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
                     .await;
                 let _ = std::fs::write(path, b"ready\n");
             })
             .detach();
         }
+    }
+
+    /// One of a scene's --do actions (tests' scenes do the same in the Python app and gtk-rs).
+    fn act(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(what) = what.strip_prefix("feedback:") {
+            self.feedback_act(what, window, cx);
+        } else {
+            self.inbox_act(what, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// A setting as settings.json has it now.
+    fn setting_value(&self, key: &str) -> serde_json::Value {
+        self.settings
+            .as_ref()
+            .and_then(|f| f.current().0.get(key).cloned())
+            .unwrap_or(serde_json::Value::Null)
+    }
+
+    /// A setting kept over what's in settings.json.
+    fn save_setting(&mut self, key: &str, value: serde_json::Value, cx: &mut Context<Self>) {
+        let mut changes = serde_json::Map::new();
+        changes.insert(key.to_owned(), value);
+        if let Some(Err(error)) = self.settings.as_ref().map(|f| f.update(changes)) {
+            self.toast(&error.to_string(), cx);
+        }
+        cx.notify();
+    }
+
+    /// Said for a moment at the window's foot.
+    fn toast(&mut self, text: &str, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        let n = self.toast.as_ref().map_or(1, |(_, n)| n + 1);
+        self.toast = Some((text.to_owned(), n));
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.toast.as_ref().is_some_and(|(_, m)| *m == n) {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// A request of a host, its first reply given to done (an error reply too: op "error"). No host by that key, or
+    /// no reply in time: done's given an error reply.
+    fn request(
+        &mut self,
+        host: &str,
+        message: serde_json::Value,
+        done: impl FnOnce(&mut Shell, serde_json::Value, &mut Context<Shell>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let client = self.network.client(host);
+        let task = self.runtime.spawn(async move {
+            let Some(client) = client else {
+                return serde_json::json!({"op": "error", "error": say("sidebar.no_connection", &[])});
+            };
+            let reply = async {
+                let mut replies = client.request(message).await.map_err(|e| e.to_string())?;
+                tokio::time::timeout(Duration::from_secs(60), replies.recv())
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())
+            }
+            .await;
+            reply.unwrap_or_else(|error| serde_json::json!({"op": "error", "error": error}))
+        });
+        cx.spawn(async move |weak, cx| {
+            let reply = task
+                .await
+                .unwrap_or_else(|error| serde_json::json!({"op": "error", "error": error.to_string()}));
+            let _ = weak.update(cx, |this, cx| {
+                done(this, reply, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A picture's bytes if they're here, else fetched (the window's drawn again as it comes).
+    fn picture(&self, key: &client_core::pictures::PictureKey) -> Option<Arc<Vec<u8>>> {
+        self.pictures.get(key, &self.network, self.runtime.handle())
     }
 
     fn host_for_new(&self) -> Option<String> {

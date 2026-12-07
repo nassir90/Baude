@@ -647,6 +647,32 @@ impl Shell {
             crate::lightbox::step(1);
             return;
         }
+        if let Some(what) = what.strip_prefix("feedback:") {
+            crate::feedback::FeedbackPage::act(self, what);
+            return;
+        }
+        if what == "dump" {
+            // (the widget tree, each with whether it's shown and its size: why a scene's drawn as it is)
+            fn walk(w: &gtk::Widget, depth: usize) {
+                eprintln!(
+                    "{:depth$}{} {}{} {}x{} {:?}",
+                    "",
+                    w.type_().name(),
+                    if w.is_visible() { "" } else { "hidden " },
+                    if w.is_mapped() { "mapped" } else { "unmapped" },
+                    w.width(),
+                    w.height(),
+                    w.css_classes().iter().map(|c| c.to_string()).collect::<Vec<_>>(),
+                );
+                let mut c = w.first_child();
+                while let Some(child) = c {
+                    walk(&child, depth + 1);
+                    c = child.next_sibling();
+                }
+            }
+            walk(self.inbox.root.upcast_ref(), 0);
+            return;
+        }
         self.inbox.act(self, what);
     }
 
@@ -870,9 +896,14 @@ impl Shell {
         let main = self.view.borrow().main;
         self.header_controls.set_visible(main == MainPage::Chat);
         self.signal_btn.set_visible(main == MainPage::Chat);
-        if main == MainPage::Inbox {
+        if main != MainPage::Chat {
             self.redraw("header");
-            let title = say("inbox.title", &[]);
+            let title = match main {
+                MainPage::Feedback => self.feedback.title(),
+                MainPage::Meta => say("meta_settings.title", &[]),
+                MainPage::Shared => say("shared_docs.title", &[]),
+                _ => say("inbox.title", &[]),
+            };
             self.title.set_text(&title);
             self.window.set_title(Some(&title));
             return;
@@ -1647,6 +1678,10 @@ impl Shell {
             if revision != last {
                 last = revision;
                 quiet_since = Some(std::time::Instant::now());
+            }
+            if shell.pictures.fetching() > 0 {
+                // (pictures still on their way: drawn half a second after the last comes)
+                quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
             }
             let settled = quiet_since.is_some_and(|at| at.elapsed() > Duration::from_millis(1500));
             if start.elapsed() < Duration::from_secs(30)

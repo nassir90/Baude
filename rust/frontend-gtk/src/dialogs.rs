@@ -1847,3 +1847,15 @@ pub fn chat_name(shell: &Rc<Shell>, host: &str, id: &str) -> String {
         })
         .unwrap_or_default()
 }
+
+/// A turn sent in the chat open (telemetryview.Recorder.turn_sent): told with the rest of Telemetry's events.
+pub fn telemetry_turn_sent(shell: &Rc<Shell>) {
+    let chat = shell.view.borrow().selected_chat.clone().and_then(|item| {
+        let id = shell.network.read(|app| app.hosts.remotes.get(&item.host).and_then(|r| r.info.as_ref()).map(|i| i.id.clone()))?;
+        Some((id, item.id))
+    });
+    if let Some(chat) = chat {
+        RECORDER.with(|r| r.borrow_mut().turn_sent(&chat));
+        telemetry_look(shell);
+    }
+}

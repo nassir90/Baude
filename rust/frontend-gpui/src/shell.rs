@@ -800,6 +800,7 @@ impl Shell {
         if text.trim().is_empty() {
             return;
         }
+        self.telemetry_turn_sent(cx);
         match self
             .view
             .selected_chat

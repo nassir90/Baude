@@ -1304,6 +1304,7 @@ impl Shell {
             return;
         }
         let source = self.view.borrow().selected_chat.clone();
+        crate::dialogs::telemetry_turn_sent(self);
         let Some(host) = self.selection_host() else {
             return;
         };

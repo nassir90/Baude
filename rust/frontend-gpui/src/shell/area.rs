@@ -248,6 +248,18 @@ impl Shell {
         self.tick_area(cx);
     }
 
+    /// A turn sent in the chat open (telemetryview.Recorder.turn_sent).
+    pub(super) fn telemetry_turn_sent(&mut self, cx: &mut Context<Self>) {
+        let chat = self.view.selected_chat.clone().and_then(|item| {
+            let id = self.network.read(|app| app.hosts.remotes.get(&item.host).and_then(|r| r.info.as_ref()).map(|i| i.id.clone()))?;
+            Some((id, item.id))
+        });
+        if let Some(chat) = chat {
+            self.area.recorder.turn_sent(&chat);
+            self.telemetry_look(true, cx);
+        }
+    }
+
     /// Telemetry's chat events as the window changes (telemetryview.Recorder.look), told to this machine's host
     /// while it collects.
     pub(super) fn telemetry_look(&mut self, window_active: bool, cx: &mut Context<Self>) {

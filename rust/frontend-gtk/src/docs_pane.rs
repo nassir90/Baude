@@ -52,6 +52,8 @@ pub struct DocsPane {
     rows: RefCell<Vec<(gtk::ListBoxRow, gtk::Label, usize, String)>>,
     drawn_tree: RefCell<Option<u64>>,
     pages_open: Cell<bool>,
+    /// What the scenes ask of it (--scene: pages, pick:PAGE, crumb-menu:N), each done once its data's in.
+    scene: RefCell<Vec<String>>,
 }
 
 fn mark_attrs(kind: &str) -> pango::AttrList {
@@ -194,6 +196,7 @@ impl DocsPane {
             rows: RefCell::default(),
             drawn_tree: RefCell::default(),
             pages_open: Cell::new(false),
+            scene: RefCell::default(),
         });
         let weak = Rc::downgrade(&pane);
         let weak2 = weak.clone();
@@ -260,8 +263,7 @@ impl DocsPane {
                     .filter(|(_, _, d, p)| *d == depth + 1 && p.starts_with(page.as_str()))
                     .last();
                 let Some((_, child, ..)) = last else { continue };
-                let (Some(pb), Some(cb)) =
-                    (label.compute_bounds(area), child.compute_bounds(area))
+                let (Some(pb), Some(cb)) = (label.compute_bounds(area), child.compute_bounds(area))
                 else {
                     continue;
                 };
@@ -343,7 +345,55 @@ impl DocsPane {
         self.send(asks);
     }
 
-    fn pick(self: &Rc<Self>, page: &str) {
+    /// What the scenes ask of it, done as its data comes in.
+    pub fn set_scene(self: &Rc<Self>, asks: &[String]) {
+        *self.scene.borrow_mut() = asks
+            .iter()
+            .filter(|a| *a == "pages" || a.starts_with("pick:") || a.starts_with("crumb-menu:"))
+            .cloned()
+            .collect();
+    }
+
+    fn act_scene(self: &Rc<Self>) {
+        let (listed, sensitive) = {
+            let core = self.core.borrow();
+            (core.listed(), core.sensitive)
+        };
+        if !listed || !sensitive || self.scene.borrow().is_empty() {
+            return;
+        }
+        let ask = self.scene.borrow_mut().remove(0);
+        if ask == "pages" {
+            self.show_pages(true);
+            let weak = Rc::downgrade(self);
+            glib::idle_add_local_once(move || {
+                if let Some(pane) = weak.upgrade() {
+                    pane.act_scene();
+                }
+            });
+        } else if let Some(page) = ask.strip_prefix("pick:") {
+            self.pick(page);
+        } else if let Some(n) = ask.strip_prefix("crumb-menu:") {
+            let n: usize = n.parse().unwrap_or(0);
+            let mut child = self.crumbs.first_child();
+            let mut i = 0;
+            while let Some(c) = child {
+                if let Some(button) = c.downcast_ref::<gtk::MenuButton>() {
+                    if i == n {
+                        let button = button.clone();
+                        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+                            button.popup()
+                        });
+                        break;
+                    }
+                    i += 1;
+                }
+                child = c.next_sibling();
+            }
+        }
+    }
+
+    pub fn pick(self: &Rc<Self>, page: &str) {
         let asks = self.core.borrow_mut().pick(page);
         self.send(asks);
         self.draw(true);
@@ -369,7 +419,8 @@ impl DocsPane {
                 launcher.launch(window.as_ref(), gtk::gio::Cancellable::NONE, |_| {});
             }
             LinkTo::Uri(name) | LinkTo::Ref(name) | LinkTo::Page(name) => {
-                self.root.add_toast(adw::Toast::new(&format!("@{name}: not found")));
+                self.root
+                    .add_toast(adw::Toast::new(&format!("@{name}: not found")));
             }
         }
     }
@@ -383,7 +434,12 @@ impl DocsPane {
         let record = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../record.py");
         let _ = std::process::Command::new("python3")
             .arg(record)
-            .args(["--host", &target.host, "--notebook", &format!("bot:{}", target.session)])
+            .args([
+                "--host",
+                &target.host,
+                "--notebook",
+                &format!("bot:{}", target.session),
+            ])
             .spawn();
     }
 
@@ -443,7 +499,9 @@ impl DocsPane {
         if let Some(review) = self.review.borrow().as_ref() {
             review.update(bar);
         }
-        self.editor.view.set_editable(core.editable && core.sensitive);
+        self.editor
+            .view
+            .set_editable(core.editable && core.sensitive);
         self.editor.root.set_sensitive(core.sensitive);
         match &core.offline {
             Some((line, tip)) => {
@@ -466,10 +524,17 @@ impl DocsPane {
                 self.editor.root.set_visible(core.target().is_some());
             }
         }
-        self.bar.set_visible(core.listed() && core.target().is_some());
+        self.bar
+            .set_visible(core.listed() && core.target().is_some());
         drop(core);
         self.draw_crumbs();
         self.draw_tree();
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(pane) = weak.upgrade() {
+                pane.act_scene();
+            }
+        });
     }
 
     /// docs / a page / … / the page shown: each a menu of the pages under it (the page shown's, if it has any).

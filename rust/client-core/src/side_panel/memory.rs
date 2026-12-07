@@ -52,10 +52,7 @@ pub fn alive(app: &AppState, host: &str) -> bool {
 
 /// Whether a chat's agent is at work: its docs are read again as its turn ends (the Memory and Tasks pages).
 pub fn working(chat: &Session) -> bool {
-    matches!(
-        chat.state,
-        Some(crate::wire::types::SessionState::Working)
-    )
+    matches!(chat.state, Some(crate::wire::types::SessionState::Working))
 }
 
 /// Full-width text, as the Memory page has it (botmemory.fit_width: on unless it's been turned off).

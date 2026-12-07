@@ -69,7 +69,10 @@ fn hunks(a: &[&str], b: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
                 old_len,
                 new_index,
                 new_len,
-            } => (old_index..old_index + old_len, new_index..new_index + new_len),
+            } => (
+                old_index..old_index + old_len,
+                new_index..new_index + new_len,
+            ),
         };
         match out.last_mut() {
             Some(last) if last.0.end == old.start && last.1.end == new.start => {
@@ -319,12 +322,17 @@ pub enum LineKind {
     /// # to ######.
     Heading(u8),
     /// A list item: its level, and whether its marker is a bullet (drawn: • or ◦) or a number.
-    Item { level: u8, bullet: bool },
+    Item {
+        level: u8,
+        bullet: bool,
+    },
     /// A list item's text going on, on a line of its own.
     ItemMore,
     Quote,
     /// A code block's line; a fence its top or bottom.
-    Code { fence: bool },
+    Code {
+        fence: bool,
+    },
     /// ---, ***, ___: a rule (drawn as one off the caret's line).
     Rule,
 }
@@ -355,7 +363,11 @@ fn patterns() -> &'static Patterns {
             inline: vec![
                 (r(r"`([^`\n]+)`"), Look::Code, 1),
                 (r(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), Look::Bold, 2),
-                (r(r"(?<![\w_])__(?=\S)(.+?)(?<=\S)__(?![\w_])"), Look::Bold, 2),
+                (
+                    r(r"(?<![\w_])__(?=\S)(.+?)(?<=\S)__(?![\w_])"),
+                    Look::Bold,
+                    2,
+                ),
                 (
                     r(r"(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![\w*])"),
                     Look::Italic,
@@ -545,7 +557,8 @@ pub fn links(line: &str) -> Vec<(Range<usize>, LinkTo)> {
         out.push((m.get(0).unwrap().range(), to));
     }
     let free = |out: &[(Range<usize>, LinkTo)], r: &Range<usize>| {
-        out.iter().all(|(t, _)| r.end <= t.start || r.start >= t.end)
+        out.iter()
+            .all(|(t, _)| r.end <= t.start || r.start >= t.end)
     };
     for m in p.md_link.captures_iter(line).flatten() {
         let r = m.get(0).unwrap().range();
@@ -579,7 +592,10 @@ pub fn page_path(page: &str) -> String {
 
 /// A page's own name, past its parents': Ideas, of Home:Ideas (recordstore.short_page).
 pub fn short_page(name: &str) -> &str {
-    name.rsplit(':').next().filter(|s| !s.is_empty()).unwrap_or(name)
+    name.rsplit(':')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(name)
 }
 
 /// The parent of a page ("" for one at the top).
@@ -672,12 +688,19 @@ pub fn page_target(page: &str, target: &str, pages: &[String], aliases: &[(&str,
 /// The page a [name](Other.md) link names, relative to here (recordstore.md_link_page): None for a web URL, one
 /// leaving docs/, or one that isn't a .md file. (An absolute path is taken from its docs/ folder on, as the Python
 /// does for a path that isn't on this machine.)
-pub fn md_link_page(here: &str, uri: &str, pages: &[String], aliases: &[(&str, &str)]) -> Option<String> {
+pub fn md_link_page(
+    here: &str,
+    uri: &str,
+    pages: &[String],
+    aliases: &[(&str, &str)],
+) -> Option<String> {
     let lower = uri.to_lowercase();
     let is_file = lower.starts_with("file:");
-    let scheme = uri
-        .split_once(':')
-        .is_some_and(|(s, _)| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)));
+    let scheme = uri.split_once(':').is_some_and(|(s, _)| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    });
     if scheme && !is_file {
         return None;
     }
@@ -687,14 +710,18 @@ pub fn md_link_page(here: &str, uri: &str, pages: &[String], aliases: &[(&str, &
     }
     let path = raw.replace("%20", " ");
     let joined: Vec<String> = if path.starts_with('/') {
-        let rest = path.rsplit_once("/docs/").map_or(path.trim_start_matches('/'), |(_, r)| r);
+        let rest = path
+            .rsplit_once("/docs/")
+            .map_or(path.trim_start_matches('/'), |(_, r)| r);
         normalize(rest)?
     } else {
         let folder = parent(if here.is_empty() { HOME } else { here }).replace(':', "/");
         normalize(&format!("{folder}/{path}"))?
     };
     let stem = joined.join(":");
-    let stem = stem.strip_suffix(".md").or_else(|| stem.strip_suffix(".MD"))?;
+    let stem = stem
+        .strip_suffix(".md")
+        .or_else(|| stem.strip_suffix(".MD"))?;
     (!stem.is_empty()).then(|| resolve_page(stem, pages, aliases))
 }
 
@@ -777,7 +804,14 @@ mod tests {
         let (pages, files) = doc_pages(&entries);
         assert_eq!(
             pages,
-            ["Home", "Ideas", "Ideas:Later", "Ideas:Later:Soon", "Work", "Work:Plans"]
+            [
+                "Home",
+                "Ideas",
+                "Ideas:Later",
+                "Ideas:Later:Soon",
+                "Work",
+                "Work:Plans"
+            ]
         );
         assert!(!files.contains("Ideas"));
         assert_eq!(under(&pages, "Work"), [&"Work:Plans".to_owned()]);
@@ -789,17 +823,25 @@ mod tests {
         let alias = [("Memory", HOME)];
         assert_eq!(page_target("Work", "+plans", &pages, &alias), "Work:Plans");
         assert_eq!(page_target("Work", "memory", &pages, &alias), "Home");
-        assert_eq!(page_target("Home", "work/plans", &pages, &alias), "Work:Plans");
+        assert_eq!(
+            page_target("Home", "work/plans", &pages, &alias),
+            "Work:Plans"
+        );
         assert_eq!(
             md_link_page("Work:Plans", "../Home.md", &pages, &alias).as_deref(),
             Some("Home")
         );
-        assert_eq!(md_link_page("Home", "https://x.org/a.md", &pages, &alias), None);
+        assert_eq!(
+            md_link_page("Home", "https://x.org/a.md", &pages, &alias),
+            None
+        );
     }
 
     #[test]
     fn looks() {
-        let got = line_looks("# Title\n- **b** and [[Work]]\n```\ncode\n```", &|p| p == "Work");
+        let got = line_looks("# Title\n- **b** and [[Work]]\n```\ncode\n```", &|p| {
+            p == "Work"
+        });
         assert_eq!(got[0].kind, LineKind::Heading(1));
         assert!(matches!(got[1].kind, LineKind::Item { bullet: true, .. }));
         assert!(got[1].spans.iter().any(|(_, l)| *l == Look::Bold));

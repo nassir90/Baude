@@ -45,6 +45,9 @@ impl PanelPage for View {
             .set_full_width(full_width(&shell.settings.current()));
         let (was, was_busy) = self.shown.borrow().clone();
         if was != target {
+            if was.is_none() {
+                self.pane.set_scene(&shell.scene);
+            }
             self.pane.show(&shell.network, target.clone());
         } else if was_busy && !busy {
             self.pane.refresh();

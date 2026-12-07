@@ -80,7 +80,9 @@ mod imp {
                 let (_, logical) = layout.pixel_extents();
                 let mut ink = color;
                 ink.set_alpha(color.alpha() * 0.7);
-                let x = here.x() as f32 + MARKER_COL as f32 - logical.width() as f32 - logical.x() as f32;
+                let x = here.x() as f32 + MARKER_COL as f32
+                    - logical.width() as f32
+                    - logical.x() as f32;
                 let y = here.y() as f32 + (here.height() - logical.height()) as f32 / 2.;
                 snapshot.save();
                 snapshot.translate(&graphene::Point::new(x, y));
@@ -319,10 +321,11 @@ impl PageEditor {
                 return;
             }
             let _ = gesture;
-            let (bx, by) =
-                editor
-                    .view
-                    .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+            let (bx, by) = editor.view.window_to_buffer_coords(
+                gtk::TextWindowType::Widget,
+                x as i32,
+                y as i32,
+            );
             let Some(it) = editor.view.iter_at_location(bx, by) else {
                 return;
             };
@@ -337,10 +340,11 @@ impl PageEditor {
         let weak = Rc::downgrade(&editor);
         motion.connect_motion(move |_, x, y| {
             let Some(editor) = weak.upgrade() else { return };
-            let (bx, by) =
-                editor
-                    .view
-                    .window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+            let (bx, by) = editor.view.window_to_buffer_coords(
+                gtk::TextWindowType::Widget,
+                x as i32,
+                y as i32,
+            );
             let over = editor
                 .view
                 .iter_at_location(bx, by)
@@ -441,8 +445,11 @@ impl PageEditor {
         shown.sort_by_key(|(i, _)| *i);
         *self.shown.borrow_mut() = shown.into_iter().map(|(_, s)| s).collect();
         self.current.set(current);
-        self.buffer
-            .place_cursor(&self.buffer.iter_at_offset(caret.min(self.buffer.char_count())));
+        self.buffer.place_cursor(
+            &self
+                .buffer
+                .iter_at_offset(caret.min(self.buffer.char_count())),
+        );
         self.loading.set(false);
         self.highlight();
     }
@@ -454,8 +461,7 @@ impl PageEditor {
         if scroll
             && let Some(s) = current.and_then(|i| self.shown.borrow().get(i).map(|s| s.a.clone()))
         {
-            self.view
-                .scroll_to_mark(&s, 0.1, true, 0., 0.3);
+            self.view.scroll_to_mark(&s, 0.1, true, 0., 0.3);
         }
     }
 

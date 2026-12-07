@@ -41,10 +41,17 @@ pub struct Bar {
 impl Bar {
     /// The bar for a page with n changes (or a structural one: whole, from the path it moved from), the one at
     /// index highlighted (kept in range).
-    pub fn new(n: usize, index: usize, whole: Option<(Whole, Option<&str>)>, enabled: bool) -> Self {
+    pub fn new(
+        n: usize,
+        index: usize,
+        whole: Option<(Whole, Option<&str>)>,
+        enabled: bool,
+    ) -> Self {
         let n = if whole.is_some() { 1 } else { n };
         let status = whole.map(|(kind, from)| match (kind, from) {
-            (Whole::Moved, Some(from)) => say("bot_memory.doc_moved_from", &[("path", from.into())]),
+            (Whole::Moved, Some(from)) => {
+                say("bot_memory.doc_moved_from", &[("path", from.into())])
+            }
             (Whole::Added, _) => say("bot_memory.doc_added", &[]),
             (Whole::Removed, _) => say("bot_memory.doc_removed", &[]),
             (Whole::Moved, None) => say("bot_memory.doc_moved", &[]),

@@ -568,7 +568,11 @@ impl DocsView {
                     )];
                 }
                 self.listed_reply(&r);
-                if refresh_open && self.doc.is_some() && self.doc_save_due.is_none() && !self.doc_sending {
+                if refresh_open
+                    && self.doc.is_some()
+                    && self.doc_save_due.is_none()
+                    && !self.doc_sending
+                {
                     let page = self.doc.clone().unwrap();
                     return vec![self.load_doc(&page)];
                 }
@@ -648,7 +652,9 @@ impl DocsView {
         self.reached(true, None);
         self.status = None;
         let text = r["text"].as_str().unwrap_or("").to_owned();
-        let seen = r["seen"].as_str().map_or_else(|| text.clone(), str::to_owned);
+        let seen = r["seen"]
+            .as_str()
+            .map_or_else(|| text.clone(), str::to_owned);
         self.mark_page(HOME, (seen != text).then_some("edited"));
         self.base = Some(Base {
             text: text.clone(),
@@ -659,7 +665,9 @@ impl DocsView {
         if self.doc.is_some() {
             return;
         }
-        if !(self.sensitive && self.tracked.kept == seen && self.tracked.written() == text) || self.reload {
+        if !(self.sensitive && self.tracked.kept == seen && self.tracked.written() == text)
+            || self.reload
+        {
             self.tracked = Tracked::new(&seen, &text);
             self.reload = true;
         }
@@ -744,7 +752,9 @@ impl DocsView {
         if self.doc.is_none() {
             if let Some(base) = self.base.clone() {
                 self.reload = true;
-                self.take_memory(&json!({"text": base.text, "seen": base.seen, "mtime": base.mtime}));
+                self.take_memory(
+                    &json!({"text": base.text, "seen": base.seen, "mtime": base.mtime}),
+                );
             }
             asks.push(self.read_memory());
             return asks;
@@ -756,7 +766,8 @@ impl DocsView {
     fn load_doc(&mut self, page: &str) -> Ask {
         self.doc_round += 1;
         let review = self.review_docs || !self.listed;
-        let mut request = json!({"op": "bot_docs", "action": "read", "path": page::page_path(page)});
+        let mut request =
+            json!({"op": "bot_docs", "action": "read", "path": page::page_path(page)});
         if review {
             request["review"] = json!(true);
         }
@@ -775,7 +786,9 @@ impl DocsView {
             return;
         }
         let text = r["text"].as_str().unwrap_or("").to_owned();
-        let seen = r["seen"].as_str().map_or_else(|| text.clone(), str::to_owned);
+        let seen = r["seen"]
+            .as_str()
+            .map_or_else(|| text.clone(), str::to_owned);
         let kind = r["change"].as_str().map(str::to_owned);
         let before = self.doc_base.is_none();
         if before || self.tracked.kept != seen || self.tracked.written() != text {
@@ -842,13 +855,19 @@ impl DocsView {
         if self.whole().is_some() {
             return self.flush_doc(Some(accept));
         }
-        let at = self.index.min(self.tracked.proposals.len().saturating_sub(1));
+        let at = self
+            .index
+            .min(self.tracked.proposals.len().saturating_sub(1));
         if all {
             self.tracked.decide_all(accept);
         } else {
             self.tracked.decide(at, accept);
         }
-        self.index = if at < self.tracked.proposals.len() { at } else { 0 };
+        self.index = if at < self.tracked.proposals.len() {
+            at
+        } else {
+            0
+        };
         self.reload = true;
         let kind = self
             .doc_base
@@ -857,10 +876,7 @@ impl DocsView {
             .and_then(|b| b["change"].as_str().map(str::to_owned));
         let shown = self.shown_page().to_owned();
         let left = !self.tracked.proposals.is_empty();
-        self.mark_page(
-            &shown,
-            left.then(|| kind.as_deref().unwrap_or("edited")),
-        );
+        self.mark_page(&shown, left.then(|| kind.as_deref().unwrap_or("edited")));
         self.save_soon(now);
         Vec::new()
     }

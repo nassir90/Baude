@@ -2,17 +2,17 @@
 
 pub mod chat;
 pub mod connection;
-pub mod markdown_page;
-pub mod review;
 pub mod copy;
 pub mod desktop;
-pub mod docs;
 pub mod disk;
+pub mod docs;
 mod files;
 pub mod history;
 pub mod hosts;
+pub mod markdown_page;
 pub mod models;
 pub mod network;
+pub mod review;
 pub mod side_panel;
 pub mod state;
 

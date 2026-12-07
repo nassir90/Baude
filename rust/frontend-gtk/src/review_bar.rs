@@ -5,7 +5,10 @@
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use client_core::{copy::say, review::{Bar, Hold}};
+use client_core::{
+    copy::say,
+    review::{Bar, Hold},
+};
 use gtk::{gdk, glib, graphene, prelude::*};
 use gtk4 as gtk;
 
@@ -45,7 +48,13 @@ struct HoldAction {
 }
 
 impl HoldAction {
-    fn new(text: &str, tip: &str, accept: bool, act: Act, holding: Rc<dyn Fn(bool, f32)>) -> Rc<Self> {
+    fn new(
+        text: &str,
+        tip: &str,
+        accept: bool,
+        act: Act,
+        holding: Rc<dyn Fn(bool, f32)>,
+    ) -> Rc<Self> {
         let button = gtk::Button::builder()
             .label(text)
             .tooltip_text(tip)
@@ -190,7 +199,11 @@ impl ReviewBar {
             b
         };
         let arrows = [
-            arrow("go-up-symbolic", &say("bot_memory.previous_change", &[]), -1),
+            arrow(
+                "go-up-symbolic",
+                &say("bot_memory.previous_change", &[]),
+                -1,
+            ),
             arrow("go-down-symbolic", &say("bot_memory.next_change", &[]), 1),
         ];
         let actions = gtk::Box::builder().spacing(4).build();

@@ -10,7 +10,12 @@ use serde_json::Value;
 /// How long a reply's waited for.
 const WAIT: Duration = Duration::from_secs(60);
 
-pub fn ask(network: &Network, host: &str, request: Value, done: impl FnOnce(Result<Value, String>) + 'static) {
+pub fn ask(
+    network: &Network,
+    host: &str,
+    request: Value,
+    done: impl FnOnce(Result<Value, String>) + 'static,
+) {
     let Some(client) = network.client(host) else {
         glib::idle_add_local_once(move || done(Err("the server isn't there".into())));
         return;

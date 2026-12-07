@@ -650,6 +650,98 @@ def _(app):
     return win
 
 
+MEMORY_SEEN = ("# Juniper\n\nWrites the release notes for each version.\n\n## Keep in mind\n"
+               "- Notes go in docs/releases, one file a version\n- Ask before naming people\n")
+MEMORY_NOW = ("# Juniper\n\nWrites the release notes for each version, and the changelog.\n\n## Keep in mind\n"
+              "- Notes go in docs/releases, one file a version\n- Ask before naming people\n"
+              "- Check [[Work:Plans]] before each release\n")
+DOC_PAGES = {"Work.md": "# Work\n\nWhat's on now.\n", "Work/Plans.md": "# Plans\n\n- 2.4 notes by Friday\n- 2.5 in March\n",
+             "Ideas/Later.md": "# Later\n\nA release checklist.\n"}
+
+
+def bot_memory_docs(win, bot, seen=MEMORY_SEEN, now=MEMORY_NOW, pages=True):
+    """lab-mac's Bot (bot) given its memory (what's accepted of it seen, the Bot's changes since: now) and docs pages
+    (Work, Work:Plans, Ideas:Later, Ideas a folder with no page of its own), accepted; gone again as the window goes.
+    The memtasks side panel shots (tests/side_panel_scenes/memtasks.py) make the same through the wire."""
+    import shutil
+    from baudelib import docsreview, serverrun
+    server = NET["lab"][0]
+    with server.lock:
+        s = server.sessions[bot]
+        folder = serverrun.bot_dir(server.state_dir, s.meta)
+        win.connect("unrealize", lambda *_: shutil.rmtree(folder, ignore_errors=True))
+        if pages:
+            for path, text in DOC_PAGES.items():
+                server.bot_docs(s, {"action": "write", "path": path, "text": text})
+            review = docsreview.Review(os.path.join(folder, "docs"))
+            review.seen = {**review.seen, **review.current}
+            review.save()
+        if now is not None:
+            server.bot_memory(s, now, seen)
+
+
+def bot_memory_open(win, bot, pages=False, pick=None):
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot and win.panel.memory_page.get_visible(), "the Bot open, its Memory")
+    win.show_panel(True, "memory")
+    mem = win.panel.memory_page
+    T.wait_for(lambda: mem.editor is not None and mem.editor.get_sensitive(), "its memory read")
+    if pages:
+        T.wait_for(lambda: mem.bar.get_visible(), "its docs listed")
+        mem.show_pages(True)
+    if pick:
+        mem.pick(pick)
+        T.wait_for(lambda: mem.doc == pick and mem.editor.get_sensitive(), "the page read")
+    T.pump(1.5)
+    return mem
+
+
+@scene("55v4-network-bot-memory-changes", "Side panel, Memory: what Juniper wrote in its memory since you last decided, "
+                                          "red and green in the page, the grey review bar under it (P297, P729)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    bot_memory_docs(win, bot, pages=False)
+    bot_memory_open(win, bot)
+    return win
+
+
+@scene("55v5-network-bot-docs", "Side panel, Memory: Juniper's docs, its list of pages open beside the page (Record's "
+                                "compact rows, Ideas a folder with no page: grey italic), Work:Plans shown under the "
+                                "breadcrumb docs / Work / Plans (P646, P652, P653)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    bot_memory_docs(win, bot, now=MEMORY_SEEN)
+    bot_memory_open(win, bot, pages=True, pick="Work:Plans")
+    return win
+
+
+@scene("55v6-network-bot-docs-menu", "Side panel, Memory: the breadcrumb's docs clicked, its menu of the pages at the "
+                                     "top (P646, P649)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    bot_memory_docs(win, bot, now=MEMORY_SEEN)
+    mem = bot_memory_open(win, bot)
+    mem.crumbs.get_first_child().popup()
+    T.pump(0.8)
+    return win
+
+
+@scene("55v7-network-bot-memory-empty", "Side panel, Memory: Fern's, nothing written in it yet: the page empty to write "
+                                        "in, no line about it (P363)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot_memory_open(win, NET["ids"]["Plan the Q1 roadmap"])
+    return win
+
+
 @scene("55x-network-chat-refs", "@ in a chat's box: its list of chats, a Bot's with its picture and \"Bot\", and the "
                                 "one picked lit where the left bar lists it (BaudeInternal#476)")
 def _(app):

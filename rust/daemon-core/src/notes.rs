@@ -204,7 +204,7 @@ pub(crate) fn look(host: &crate::server::Host) {
         server.notes.file = Some(written);
         if seen != server.notes.seen {
             server.notes.seen = seen;
-            server.info_dirty = true;
+            server.tell_info();
         }
     });
 }

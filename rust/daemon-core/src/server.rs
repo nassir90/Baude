@@ -386,6 +386,23 @@ impl Server {
         self.dirty |= count != self.sessions.len();
     }
 
+    /// Each head told the host's info, where it's changed since they were last told (the look off the lock's, once
+    /// it's seen something: as the tick tells it, without waiting for the next).
+    pub(crate) fn tell_info(&mut self) {
+        if self.connections.is_empty() {
+            return;
+        }
+        let info = self.info();
+        if info != self.last_info {
+            for (&id, conn) in &self.connections {
+                if conn.subscribed {
+                    self.send(id, json!({"op":"sessions","server":info}));
+                }
+            }
+            self.last_info = info;
+        }
+    }
+
     fn tick(&mut self) {
         if self.stopped {
             return;

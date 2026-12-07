@@ -676,6 +676,7 @@ impl MetaPage {
                         .activatable(true)
                         .build();
                     row.add_prefix(&gtk::Image::from_icon_name(&r.icon));
+                    row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
                     let item = r.open.clone();
                     let weak = Rc::downgrade(shell);
                     row.connect_activated(move |_| {

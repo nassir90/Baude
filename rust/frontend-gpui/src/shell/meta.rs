@@ -119,11 +119,21 @@ impl MetaState {
 }
 
 /// A theme's diff colour (schema/tokens diff.*), at alpha.
-pub(super) fn diff(package: &baude_theme::Theme, dark: bool, name: &str, alpha: f32) -> Hsla {
-    let mode = if dark { baude_theme::Mode::Dark } else { baude_theme::Mode::Light };
+pub(super) fn diff(package: &baude_theme::Theme, _dark: bool, name: &str, alpha: f32) -> Hsla {
+    // (metalook.MARK_COLORS: the light colours in both schemes; resolved, else the token's own hex)
+    let path = format!("diff.{name}");
     package
-        .color(mode, &format!("diff.{name}"))
+        .color(baude_theme::Mode::Light, &path)
         .map(hsla)
+        .or_else(|| {
+            let mut node = &package.palette(baude_theme::Mode::Light).tokens;
+            for part in path.split('.') {
+                node = node.get(part)?;
+            }
+            let hex = node.get("$value")?.get("hex")?.as_str()?.trim_start_matches('#');
+            let n = u32::from_str_radix(hex, 16).ok()?;
+            Some(gpui::Rgba::from(gpui::rgb(n)).into())
+        })
         .unwrap_or(gpui::hsla(0.4, 0.5, 0.5, 1.))
         .opacity(alpha)
 }
@@ -801,6 +811,8 @@ impl Shell {
                         let item = r.open.clone();
                         let weak = weak.clone();
                         list_row(&theme, metrics, ("meta-row", key * 50 + i), Some(&r.icon), &r.title, &r.subtitle)
+                            .child(div().flex_1())
+                            .child(svg().path("adwaita/go-next-symbolic.svg").size(px(16.)).text_color(theme.foreground))
                             .cursor_pointer()
                             .on_click(move |_, w, cx| {
                                 let _ = weak.update(cx, |this, cx| this.meta_open(item.clone(), w, cx));
@@ -1119,8 +1131,8 @@ impl Shell {
                 let (less, more) = (set.clone(), set.clone());
                 row()
                     .gap(px(4.))
+                    .child(div().min_w(px(44.)).flex().justify_end().child(format!("{value:.2}")))
                     .child(flat(("meta-less", key)).label("−").on_click(move |_, w, cx| less(json!(((value - 0.05).max(lo) * 100.).round() / 100.), w, cx)))
-                    .child(div().min_w(px(44.)).flex().justify_center().child(format!("{value:.2}")))
                     .child(flat(("meta-more", key)).label("+").on_click(move |_, w, cx| more(json!(((value + 0.05).min(hi) * 100.).round() / 100.), w, cx)))
                     .into_any_element()
             }
@@ -1132,8 +1144,8 @@ impl Shell {
         let subtitle = s.subtitle.clone().or_else(|| (!s.note.is_empty()).then(|| s.note.clone()));
         let control = row()
             .gap(px(8.))
-            .when(!s.batch.is_empty(), |el| el.child(self.meta_batch(key, &s.batch, cx)))
             .child(control)
+            .when(!s.batch.is_empty(), |el| el.child(self.meta_batch(key, &s.batch, cx)))
             .into_any_element();
         boxed(&theme, metrics)
             .id(("meta-setting", key))

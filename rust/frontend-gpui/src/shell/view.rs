@@ -454,10 +454,14 @@ impl Shell {
         } else {
             theme.foreground
         };
-        let title = self
-            .current()
-            .map(desktop::chat_title)
-            .unwrap_or_else(|| say("sidebar.new_session", &[]));
+        let meta = self.view.main == MainPage::Meta;
+        let title = if meta {
+            client_core::meta::NAME.to_owned()
+        } else {
+            self.current()
+                .map(desktop::chat_title)
+                .unwrap_or_else(|| say("sidebar.new_session", &[]))
+        };
         let title: String = if title.chars().count() > 48 {
             title.chars().take(47).chain(['…']).collect()
         } else {
@@ -553,69 +557,72 @@ impl Shell {
         let right = row()
             .gap(px(4.))
             .pr(px(4.))
-            .when(selected.is_some_and(|m| m.fast) || fast, |el| {
-                el.child(
-                    flat("fast")
-                        .tooltip(say("chat_header.fast_tip", &[]))
-                        .child(tinted(
-                            "baude/baude-fast-symbolic.svg",
-                            if fast { theme.warning } else { ink },
-                        ))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.setting(ChatSetting::Fast(!fast), cx)
-                        })),
-                )
-            })
-            .child(hang(
-                flat("model")
-                    .tooltip(say("common.model", &[]))
-                    .child(
-                        row()
-                            .gap(px(6.))
-                            .text_color(ink)
-                            .when(!model_name.is_empty(), |el| {
-                                el.child(tinted("baude/baude-claude-symbolic.svg", ink))
-                            })
-                            .child(model_name)
-                            .child(tinted("adwaita/pan-down-symbolic.svg", ink)),
+            // (Meta's page: no chat's model, effort or mode)
+            .when(!meta, |el| {
+                el.when(selected.is_some_and(|m| m.fast) || fast, |el| {
+                    el.child(
+                        flat("fast")
+                            .tooltip(say("chat_header.fast_tip", &[]))
+                            .child(tinted(
+                                "baude/baude-fast-symbolic.svg",
+                                if fast { theme.warning } else { ink },
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.setting(ChatSetting::Fast(!fast), cx)
+                            })),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_menu(Menu::Model, cx);
-                        if this.menu == Some(Menu::Model) {
-                            this.model_search.update(cx, |input, cx| {
-                                input.set_value("", window, cx);
-                                input.focus(window, cx);
-                            });
+                })
+                .child(hang(
+                    flat("model")
+                        .tooltip(say("common.model", &[]))
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .text_color(ink)
+                                .when(!model_name.is_empty(), |el| {
+                                    el.child(tinted("baude/baude-claude-symbolic.svg", ink))
+                                })
+                                .child(model_name)
+                                .child(tinted("adwaita/pan-down-symbolic.svg", ink)),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_menu(Menu::Model, cx);
+                            if this.menu == Some(Menu::Model) {
+                                this.model_search.update(cx, |input, cx| {
+                                    input.set_value("", window, cx);
+                                    input.focus(window, cx);
+                                });
+                            }
+                        })),
+                    menu_for(Menu::Model),
+                    true,
+                ))
+                .child(hang(
+                    dropdown(
+                        "effort",
+                        effort
+                            .as_deref()
+                            .map(chat::effort_label)
+                            .unwrap_or_else(|| say("meta_settings.effort", &[])),
+                        has_efforts,
+                    )
+                    .tooltip(say("chat_header.effort_tip", &[]))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if has_efforts {
+                            this.toggle_menu(Menu::Effort, cx)
                         }
                     })),
-                menu_for(Menu::Model),
-                true,
-            ))
-            .child(hang(
-                dropdown(
-                    "effort",
-                    effort
-                        .as_deref()
-                        .map(chat::effort_label)
-                        .unwrap_or_else(|| say("meta_settings.effort", &[])),
-                    has_efforts,
-                )
-                .tooltip(say("chat_header.effort_tip", &[]))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if has_efforts {
-                        this.toggle_menu(Menu::Effort, cx)
-                    }
-                })),
-                menu_for(Menu::Effort),
-                true,
-            ))
-            .child(hang(
-                dropdown("mode", mode_label, true)
-                    .tooltip(say("chat_header.mode_tip", &[]))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Mode, cx))),
-                menu_for(Menu::Mode),
-                true,
-            ))
+                    menu_for(Menu::Effort),
+                    true,
+                ))
+                .child(hang(
+                    dropdown("mode", mode_label, true)
+                        .tooltip(say("chat_header.mode_tip", &[]))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Mode, cx))),
+                    menu_for(Menu::Mode),
+                    true,
+                ))
+            })
             .child(
                 flat("panel-toggle")
                     .tooltip(say("side_panel.toggle_tip", &[]))
@@ -867,14 +874,16 @@ impl Shell {
                 let indent = px(14. * chat_row.depth as f32);
                 // (Meta's changes not yet kept, marked as it marks them; lit under the card the pointer's over)
                 let note = self.meta.notes.get(&chat.id).filter(|n| !n.is_empty()).cloned();
+                // (metalook.mark_rgba: its colour, brighter while lit)
+                let lit = self.meta.lit.contains(&chat.id);
                 let mark = self.meta.marks.get(&chat.id).map(|how| {
-                    let alpha = super::meta::number(&self.package, "diff.mark-alpha", 0.28);
+                    let key = if lit { ("diff.lit-alpha", 0.6) } else { ("diff.mark-alpha", 0.28) };
+                    let alpha = super::meta::number(&self.package, key.0, key.1);
                     match how.as_str() {
                         "highlight" => theme.primary.opacity(alpha),
                         how => super::meta::diff(&self.package, theme.mode.is_dark(), how, alpha),
                     }
                 });
-                let lit = self.meta.lit.contains(&chat.id);
                 let item = chat.clone();
                 let content = row()
                     .id(SharedString::from(format!("{}:{}", chat.host, chat.id)))
@@ -883,13 +892,12 @@ impl Shell {
                     .map(|el| match mark {
                         // (metalook.mark_row: the name highlighted behind its text only, its note after it)
                         Some(color) => {
-                            let lit_color = theme.primary.opacity(super::meta::number(&self.package, "diff.lit-alpha", 0.35));
                             el.child(
                                 div()
                                     .min_w_0()
                                     .truncate()
                                     .px(px(1.))
-                                    .bg(if lit { lit_color } else { color })
+                                    .bg(color)
                                     .child(title.clone()),
                             )
                         }

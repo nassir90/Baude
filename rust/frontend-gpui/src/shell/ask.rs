@@ -1113,8 +1113,7 @@ impl Shell {
         let theme = cx.theme().clone();
         let image = key.as_ref().and_then(|k| self.picture_image(k));
         let initial = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-        // (Adw.Avatar's colours, picked by the name as it picks them)
-        let hue = (name.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) % 14) as f32 / 14.;
+        let (top, bottom) = avatar_colours(name);
         div()
             .size(px(size))
             .flex_shrink_0()
@@ -1123,7 +1122,11 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::hsla(hue, 0.45, 0.45, 1.))
+            .bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(gpui::rgb(top), 0.),
+                gpui::linear_color_stop(gpui::rgb(bottom), 1.),
+            ))
             .text_color(gpui::white())
             .text_size(px(size * 0.5))
             .font_weight(FontWeight::BOLD)
@@ -1669,6 +1672,28 @@ impl Shell {
         }
         Some(col.into_any_element())
     }
+}
+
+/// Adw.Avatar's colours for a name, as it picks them: its 14 gradients (_avatar.scss), by g_str_hash's.
+fn avatar_colours(name: &str) -> (u32, u32) {
+    const COLOURS: [(u32, u32); 14] = [
+        (0x83b6ec, 0x337fdc),
+        (0x7ad9f1, 0x0f9ac8),
+        (0x8de6b1, 0x29ae74),
+        (0xb5e98a, 0x6ab85b),
+        (0xf8e359, 0xd29d09),
+        (0xffcb62, 0xd68400),
+        (0xffa95a, 0xed5b00),
+        (0xf78773, 0xe62d42),
+        (0xe973ab, 0xe33b6a),
+        (0xcb78d4, 0x9945b5),
+        (0x9e91e8, 0x7a59ca),
+        (0xe3cf9c, 0xb08952),
+        (0xbe916d, 0x785336),
+        (0xc0bfbc, 0x6e6d71),
+    ];
+    let hash = name.bytes().fold(5381u32, |h, b| h.wrapping_mul(33).wrapping_add(b as i8 as u32));
+    COLOURS[(hash % 14) as usize]
 }
 
 fn face_key(item: &AskItem) -> Option<PictureKey> {

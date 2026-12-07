@@ -16,11 +16,10 @@ use client_core::{
     connection::Error,
     copy::say,
     desktop,
-    models::ModelChoices,
     network::{Network, NetworkOptions},
     state::{HostItem, LinkState, SettingsFile, ViewState},
     transcript::{self as model, History, Link, Picture, act},
-    wire::types::{Session, SessionState},
+    wire::types::Session,
 };
 use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
@@ -1580,25 +1579,8 @@ impl Shell {
             }
             Route::Queue => {
                 let atts = std::mem::take(&mut composer.state.borrow_mut().atts);
-                let hosted = source.is_some();
-                let op = composer.state.borrow_mut().queue.add(&text, atts, hosted);
                 empty_box(self);
-                if let (Some(item), Some(op)) = (source.clone(), op) {
-                    let id = op["add"]["id"].as_str().unwrap_or_default().to_owned();
-                    let weak = Rc::downgrade(self);
-                    composer.queue_op(&item.id, op, move |reply| {
-                        let Some(shell) = weak.upgrade() else { return };
-                        let mut st = shell.chat.composer.state.borrow_mut();
-                        if reply["op"] == "queue" {
-                            st.queue.added(&id, &reply["queue"]);
-                        } else {
-                            st.queue.add_refused(&id);
-                        }
-                        drop(st);
-                        shell.draw_queue();
-                    });
-                }
-                self.draw_queue();
+                self.queue_typed(&text, atts, source);
             }
             Route::Send(message) => {
                 let atts = std::mem::take(&mut composer.state.borrow_mut().atts);
@@ -1626,6 +1608,78 @@ impl Shell {
             }
         }
         self.refresh_status();
+    }
+
+    /// What's written queued under the conversation (queue_message): its host asked to keep it, for every head.
+    fn queue_typed(
+        self: &Rc<Self>,
+        text: &str,
+        atts: Vec<client_core::composer::attach::Attachment>,
+        source: Option<HostItem>,
+    ) {
+        let composer = Rc::clone(&self.chat.composer);
+        let op = composer
+            .state
+            .borrow_mut()
+            .queue
+            .add(text, atts, source.is_some());
+        if let (Some(item), Some(op)) = (source, op) {
+            let id = op["add"]["id"].as_str().unwrap_or_default().to_owned();
+            let weak = Rc::downgrade(self);
+            composer.queue_op(&item.id, op, move |reply| {
+                let Some(shell) = weak.upgrade() else { return };
+                let mut st = shell.chat.composer.state.borrow_mut();
+                if reply["op"] == "queue" {
+                    st.queue.added(&id, &reply["queue"]);
+                } else {
+                    st.queue.add_refused(&id);
+                }
+                drop(st);
+                shell.draw_queue();
+            });
+        }
+        self.draw_queue();
+    }
+
+    /// The composer's scenes for the shots (tests/rust_shots_composer.py: the same text and files).
+    pub fn composer_scene(self: &Rc<Self>, name: &str) {
+        use client_core::composer::scenes;
+        let composer = Rc::clone(&self.chat.composer);
+        composer.view.grab_focus();
+        match name {
+            "typed" => composer.put(scenes::TYPED, None),
+            "slash" | "mention" => {
+                composer.put("", None);
+                composer
+                    .buffer
+                    .insert_at_cursor(if name == "slash" { "/" } else { "@" });
+            }
+            "attached" => {
+                let cwd = self.cwd.borrow().clone();
+                self.attach_paths(scenes::FILES.iter().map(|f| cwd.join(f)).collect());
+            }
+            "queued" => {
+                let source = self.view.borrow().selected_chat.clone();
+                self.queue_typed(scenes::QUEUED, Vec::new(), source);
+            }
+            "model" => self.controls.model.popup(),
+            "effort" | "mode" => {
+                let dropdown = if name == "effort" { &self.controls.effort } else { &self.controls.mode };
+                let mut stack: Vec<gtk::Widget> = vec![dropdown.clone().upcast()];
+                while let Some(widget) = stack.pop() {
+                    if let Ok(pop) = widget.clone().downcast::<gtk::Popover>() {
+                        pop.popup();
+                        break;
+                    }
+                    let mut child = widget.first_child();
+                    while let Some(c) = child {
+                        child = c.next_sibling();
+                        stack.push(c);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// A message sent to a chat (its attachments as content blocks, said: its uuid); put back in the box if its host

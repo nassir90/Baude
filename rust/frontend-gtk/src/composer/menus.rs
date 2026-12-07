@@ -423,5 +423,3 @@ fn model_row(row: &ModelRow, picked: bool) -> gtk::ListBoxRow {
     item.set_widget_name(&row.value);
     item
 }
-
-/// Text cut with … in the middle past n characters.

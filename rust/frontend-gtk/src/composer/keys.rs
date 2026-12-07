@@ -13,7 +13,7 @@ use gtk::{gdk, glib};
 use gtk4 as gtk;
 use libadwaita::prelude::*;
 
-use super::{Composer, pick::Row};
+use super::Composer;
 
 impl Composer {
     /// The keys and the lists wired to the box.

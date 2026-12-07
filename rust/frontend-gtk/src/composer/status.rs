@@ -6,7 +6,7 @@ use std::{cell::Cell, rc::Rc};
 
 use client_core::{
     copy::say,
-    model_menus::{DOTS_MS, Dots, Meter},
+    model_menus::{DOTS_MS, Dots},
 };
 use gtk::{glib, graphene, pango, subclass::prelude::*};
 use gtk4 as gtk;

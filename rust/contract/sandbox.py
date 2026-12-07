@@ -277,7 +277,12 @@ def setup_checkout(sb):
     env = {**GIT_ENV, "HOME": sb.home}
     run = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True, env=env)  # noqa: E731
     run("clone", "-q", "--bare", "--no-local", "--single-branch", ROOT, origin)
-    run("clone", "-q", origin, sb.checkout)
+    # (its branch main, at this checkout's HEAD, whether that's a branch or detached)
+    head = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], check=True, capture_output=True, text=True,
+                          env=env).stdout.strip()
+    run("-C", origin, "update-ref", "refs/heads/main", head)
+    run("-C", origin, "symbolic-ref", "HEAD", "refs/heads/main")
+    run("clone", "-q", "-b", "main", origin, sb.checkout)
 
 
 def _checkout_git(sb, *args):
@@ -290,7 +295,7 @@ def fixture_checkout_ahead(sb):
     _checkout_git(sb, "clone", "-q", os.path.join(sb.root, "origin.git"), other)
     with open(os.path.join(other, "README.md"), "a") as f:
         f.write("\nA newer commit.\n")
-    for a in (("commit", "-qam", "Newer"), ("push", "-q", "origin", "HEAD")):
+    for a in (("commit", "-qam", "Newer"), ("push", "-q", "origin", "HEAD:main")):
         subprocess.run(["git", "-C", other, *a], check=True, capture_output=True, env={**GIT_ENV, "HOME": sb.home})
     with open(os.path.join(sb.checkout, "README.md"), "a") as f:
         f.write("\nChanged here.\n")

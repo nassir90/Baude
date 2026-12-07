@@ -19,8 +19,8 @@ class Driver:
         self.sb = sandboxed or sandbox.Sandbox(label)
         self.daemons, self.conns, self.reqs = {}, {}, 0
         self.names = cases.Names({"$SB": self.sb.root, "$RUN": self.sb.run})
-        for real in (self.sb.root, self.sb.run):  # (macOS's /private/var/... and /private/tmp/... for the same)
-            self.names.paths.insert(0, ("/private" + real, "$SB" if real == self.sb.root else "$RUN"))
+        for real in (self.sb.root, self.sb.run) if sys.platform == "darwin" else ():  # (macOS's /private/var/...
+            self.names.paths.insert(0, ("/private" + real, "$SB" if real == self.sb.root else "$RUN"))  # for the same)
         for real in (self.sb.root, "/private" + self.sb.root):  # (claude's projects/ folder name for a path in it)
             self.names.paths.append((re.sub(r"[^A-Za-z0-9]", "-", real), "$SB_DASHED"))
         self.names.paths.append((checkout or sandbox.ROOT, "$CHECKOUT"))

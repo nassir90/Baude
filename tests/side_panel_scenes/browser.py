@@ -168,9 +168,10 @@ def py_wake(app):
     T.wait_for(lambda: win.session_id == sid, "the Bot open")
     win.show_panel(True, "browser")
     pane = win.panel.browser
-    T.wait_for(lambda: pane.idle, "not started", 30)
-    pane.address.set_text(TEST_URL)
-    pane.submit_address(pane.address)
+    T.wait_for(lambda: pane.idle or pane.picture.get_paintable() is not None, "not started or frame", 30)
+    if pane.idle:
+        pane.address.set_text(TEST_URL)
+        pane.submit_address(pane.address)
     T.wait_for(lambda: pane.picture.get_paintable() is not None, "its first frame", 60)
     T.pump(1.5)
     return win

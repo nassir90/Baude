@@ -725,10 +725,10 @@ impl Shell {
                 .px(px(6.))
                 .py(px(2.))
                 .rounded_full()
-                .bg(if everybody { look.accent } else { look.fg.opacity(0.08) })
-                .text_color(if everybody { look.accent_fg } else { look.fg });
+                .bg(if everybody || key == ar::SAME { look.accent.opacity(0.22) } else { look.fg.opacity(0.1) })
+                .text_color(if everybody || key == ar::SAME { look.accent } else { look.fg });
             pill = if everybody || key == ar::SAME {
-                pill.child(kit::icon(if everybody { "adwaita/system-users-symbolic.svg" } else { "adwaita/network-server-symbolic.svg" }, 14.).text_color(if everybody { look.accent_fg } else { look.fg }))
+                pill.child(kit::icon(if everybody { "adwaita/system-users-symbolic.svg" } else { "adwaita/network-server-symbolic.svg" }, 14.).text_color(look.accent))
             } else {
                 pill.child(kit::avatar(&name, 18., look))
             };

@@ -218,7 +218,7 @@ impl Field {
     fn pill(self: &Rc<Self>, key: &str, name: &str) -> gtk::Box {
         let pill = gtk::Box::builder().spacing(4).css_classes(["access-pill"]).valign(gtk::Align::Center).build();
         if key == ar::EVERYBODY || key == ar::SAME {
-            pill.add_css_class(if key == ar::EVERYBODY { "everybody" } else { "same" });
+            pill.add_css_class("access-all");
             pill.append(&gtk::Image::from_icon_name(if key == ar::EVERYBODY {
                 "system-users-symbolic"
             } else {
@@ -227,12 +227,16 @@ impl Field {
         } else {
             pill.append(&adw::Avatar::builder().size(18).text(name).show_initials(true).build());
         }
-        pill.append(&gtk::Label::new(Some(name)));
+        pill.append(&gtk::Label::builder().label(name).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(24).build());
+        if !self.editable.get() {
+            pill.add_css_class("fixed");
+        }
         if self.editable.get() {
             let x = gtk::Button::builder()
                 .icon_name("window-close-symbolic")
                 .css_classes(["flat", "circular"])
                 .can_focus(false)
+                .valign(gtk::Align::Center)
                 .tooltip_text(say("common.remove", &[]))
                 .build();
             let (weak, key) = (Rc::downgrade(self), key.to_owned());

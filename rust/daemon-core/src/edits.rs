@@ -240,11 +240,7 @@ fn who(by: &Value) -> Option<String> {
         Value::String(t) => t.clone(),
         other => crate::text::str_of(other),
     };
-    let by: String = crate::text::words(&by)
-        .join(" ")
-        .chars()
-        .take(80)
-        .collect();
+    let by: String = crate::text::words(&by).join(" ").chars().take(80).collect();
     (!by.is_empty()).then_some(by)
 }
 

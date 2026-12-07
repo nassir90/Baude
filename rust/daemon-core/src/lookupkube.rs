@@ -110,9 +110,7 @@ pub(crate) fn args(words: &[String]) -> (Vec<(String, String)>, Vec<String>) {
 
 /// A YAML value as written, without a trailing comment or the quotes around it.
 pub(crate) fn scalar(value: &str) -> String {
-    let value = re(r"\s+#.*$")
-        .replace(str::trim(value), "")
-        .into_owned();
+    let value = re(r"\s+#.*$").replace(str::trim(value), "").into_owned();
     let chars: Vec<char> = value.chars().collect();
     if chars.len() >= 2
         && chars[0] == chars[chars.len() - 1]
@@ -343,10 +341,7 @@ fn yaml_path(lines: &[&str], i: usize) -> Vec<String> {
         let s = lines[j];
         let ind = indent(s);
         let st = lstrip(s);
-        if !str::trim(s).is_empty()
-            && !st.starts_with('#')
-            && !st.starts_with("{{")
-            && ind < ind_at
+        if !str::trim(s).is_empty() && !st.starts_with('#') && !st.starts_with("{{") && ind < ind_at
         {
             if let Some(k) = re(r"^\s*-?\s*([\w.-]+)\s*:").captures(s) {
                 path.insert(0, k[1].to_owned());

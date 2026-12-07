@@ -264,7 +264,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<String
     };
     match op {
         "terminal_in" => {
-            let Ok(data) = STANDARD.decode(msg["data"].as_str().unwrap_or_default()) else {
+            let Ok(data) = crate::text::b64_decode(msg["data"].as_str().unwrap_or_default()) else {
                 return Some("terminal_in's data is base64".to_owned());
             };
             if term.status.is_none()

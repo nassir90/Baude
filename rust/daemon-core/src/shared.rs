@@ -59,8 +59,7 @@ pub(crate) fn folder(dir: &Path) -> PathBuf {
 }
 
 fn has_pages(entries: &[String], home: &str) -> bool {
-    entries.iter().any(|e| e != "Home.md" && e.ends_with(".md"))
-        || !str::trim(home).is_empty()
+    entries.iter().any(|e| e != "Home.md" && e.ends_with(".md")) || !str::trim(home).is_empty()
 }
 
 /// Is an error answer to bot_docs on SESSION a host's that has no Shared notebook at all?
@@ -89,9 +88,7 @@ fn header(text: &str) -> (BTreeMap<String, String>, &str) {
         if let Some((key, value)) = line.split_once(':') {
             let key = str::trim(key);
             if !key.is_empty() {
-                let value = str::trim(value)
-                    .trim_matches('"')
-                    .trim_matches('\'');
+                let value = str::trim(value).trim_matches('"').trim_matches('\'');
                 fields.insert(key.to_lowercase(), value.to_owned());
             }
         }

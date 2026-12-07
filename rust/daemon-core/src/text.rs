@@ -137,3 +137,70 @@ impl Decoder {
         out
     }
 }
+
+/// Base64 as senders write it: the standard alphabet, padded or not, line breaks and spaces allowed.
+pub(crate) fn b64_decode(text: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    use base64::Engine as _;
+    const LENIENT: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    let clean: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    LENIENT.decode(clean)
+}
+
+/// JSON text with ", " and ": " between items, keys sorted: what Python's Record hashes for a notebook's digest
+/// (json.dumps(book, sort_keys=True, ensure_ascii=False)), so both sides agree on it.
+pub(crate) fn json_spaced_sorted(value: &Value) -> String {
+    struct Spaced;
+    impl serde_json::ser::Formatter for Spaced {
+        fn begin_array_value<W: ?Sized + std::io::Write>(
+            &mut self,
+            w: &mut W,
+            first: bool,
+        ) -> std::io::Result<()> {
+            if first { Ok(()) } else { w.write_all(b", ") }
+        }
+        fn begin_object_key<W: ?Sized + std::io::Write>(
+            &mut self,
+            w: &mut W,
+            first: bool,
+        ) -> std::io::Result<()> {
+            if first { Ok(()) } else { w.write_all(b", ") }
+        }
+        fn begin_object_value<W: ?Sized + std::io::Write>(
+            &mut self,
+            w: &mut W,
+        ) -> std::io::Result<()> {
+            w.write_all(b": ")
+        }
+    }
+    let mut out = Vec::new();
+    let mut ser = serde_json::Serializer::with_formatter(&mut out, Spaced);
+    serde::Serialize::serialize(&sort_keys(value), &mut ser).expect("JSON values serialize");
+    String::from_utf8(out).expect("serde_json writes UTF-8")
+}
+
+#[cfg(test)]
+mod spaced_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn spaced_sorted_json_is_pythons() {
+        let v = json!({"b": [1, "é", {"z": null, "a": true}], "a": 1.5});
+        assert_eq!(
+            json_spaced_sorted(&v),
+            r#"{"a": 1.5, "b": [1, "é", {"a": true, "z": null}]}"#
+        );
+    }
+
+    #[test]
+    fn base64_is_read_as_python_reads_it() {
+        assert_eq!(b64_decode("aGVs\nbG8=").unwrap(), b"hello");
+        assert_eq!(b64_decode("aGVsbG8").unwrap(), b"hello");
+        assert_eq!(b64_decode("aGVsbG8=").unwrap(), b"hello");
+    }
+}

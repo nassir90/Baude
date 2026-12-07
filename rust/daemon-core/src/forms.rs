@@ -20,11 +20,7 @@ fn field_name(name: &str) -> bool {
 
 /// Python's `" ".join(s.split())[:n]`.
 fn tidy(text: &str, n: usize) -> String {
-    crate::text::words(text)
-        .join(" ")
-        .chars()
-        .take(n)
-        .collect()
+    crate::text::words(text).join(" ").chars().take(n).collect()
 }
 
 /// A form field as an ask takes it, or what's wrong.
@@ -37,10 +33,7 @@ pub(crate) fn clean_field(f: &Value) -> Result<Value, String> {
         .filter(|t| TYPES.contains(t))
         .unwrap_or("text");
     let mut out = json!({"name": name, "type": kind});
-    if let Some(label) = f["label"]
-        .as_str()
-        .filter(|l| !str::trim(l).is_empty())
-    {
+    if let Some(label) = f["label"].as_str().filter(|l| !str::trim(l).is_empty()) {
         out["label"] = json!(tidy(label, 80));
     }
     if kind == "choice" {

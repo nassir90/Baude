@@ -30,7 +30,6 @@ use tokio::{
     time::sleep,
 };
 
-
 use crate::forms::{answered, clean_field, coerce, field_said};
 use crate::imagehead;
 
@@ -897,7 +896,10 @@ fn asked_head(name: &str, tid: &str, run: &Value, error: &str) -> String {
             seconds.map_or(Value::Null, |s| {
                 json!(say(
                     "tasks.asked_seconds",
-                    &[("seconds", serde_json::Value::from((s * 10.0).round() / 10.0))]
+                    &[(
+                        "seconds",
+                        serde_json::Value::from((s * 10.0).round() / 10.0)
+                    )]
                 ))
             }),
         ),

@@ -179,7 +179,12 @@ fn matches_glob(name: &str, pattern: &str) -> bool {
         require_literal_separator: false,
         require_literal_leading_dot: false,
     };
-    glob::Pattern::new(pattern).map_or(name == pattern, |p| p.matches_with(name, options))
+    // (fnmatch's: `*` matches anything, `/` too, so `**` is `*`; glob's crate only takes `**` as a whole part)
+    let mut pattern = pattern.to_owned();
+    while pattern.contains("**") {
+        pattern = pattern.replace("**", "*");
+    }
+    glob::Pattern::new(&pattern).map_or(name == pattern, |p| p.matches_with(name, options))
 }
 
 /// Files under where (where itself if it's a file), as os.walk finds them: hidden folders, node_modules and
@@ -518,4 +523,15 @@ pub(crate) fn serve(cwd: &str, only: Option<Vec<String>>) {
                 .map(|text| Some(json!({"content": [{"type": "text", "text": text}]})))
         }),
     );
+}
+
+#[cfg(test)]
+mod glob_tests {
+    #[test]
+    fn globs_match_as_fnmatch_does() {
+        assert!(super::matches_glob("src/main.rs", "**.rs"));
+        assert!(super::matches_glob("a/x/b", "a**b"));
+        assert!(super::matches_glob("src/lib.rs", "*.rs"));
+        assert!(!super::matches_glob("src/lib.py", "*.rs"));
+    }
 }

@@ -353,11 +353,8 @@ impl Ref {
                 } else {
                     String::new()
                 };
-                return format!(
-                    "#{} {title} ({state})",
-                    crate::text::str_of(&d["number"])
-                )
-                .replace("  ", " ");
+                return format!("#{} {title} ({state})", crate::text::str_of(&d["number"]))
+                    .replace("  ", " ");
             }
             "env" => {
                 return say(

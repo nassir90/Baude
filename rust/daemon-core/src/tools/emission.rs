@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex, atomic::Ordering},
 };
 
-use baude_wire::{constants};
+use baude_wire::constants;
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -346,7 +346,10 @@ impl Browser {
                     .collect();
                 let shown = match a.get("name") {
                     Some(Value::String(s)) => {
-                        format!("{:?}", s.strip_prefix(&format!("mcp__{NAME}__")).unwrap_or(s))
+                        format!(
+                            "{:?}",
+                            s.strip_prefix(&format!("mcp__{NAME}__")).unwrap_or(s)
+                        )
                     }
                     Some(other) if a.is_object() => crate::text::json_str(other),
                     _ => "null".into(),

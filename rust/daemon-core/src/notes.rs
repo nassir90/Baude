@@ -106,7 +106,7 @@ fn shared(notebook: &Value) -> Value {
 
 /// A notebook as shared, in a few characters.
 pub(crate) fn digest(book: &Value) -> String {
-    let text = serde_json::to_string(&crate::text::sort_keys(book)).unwrap_or_default();
+    let text = crate::text::json_spaced_sorted(book); // (as Python Record hashes it: digests are compared)
     let mut sha = sha1_smol::Sha1::new();
     sha.update(text.as_bytes());
     sha.digest().to_string()[..16].to_owned()
@@ -505,7 +505,7 @@ fn hand_over(changes: &Value) -> Option<bool> {
         )
         .as_bytes(),
     )
-        .ok()?;
+    .ok()?;
     let mut said = [0u8; 64];
     let n = c.read(&mut said).ok()?;
     Some(str::trim(&String::from_utf8_lossy(&said[..n])) == "notes")

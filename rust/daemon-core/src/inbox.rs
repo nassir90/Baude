@@ -321,10 +321,7 @@ fn questions(inp: &Value) -> Vec<&Value> {
 }
 
 fn option_line(o: &Value) -> String {
-    let label = o
-        .get("label")
-        .map(crate::text::str_of)
-        .unwrap_or_default();
+    let label = o.get("label").map(crate::text::str_of).unwrap_or_default();
     match o.get("description").filter(|d| truthy(d)) {
         Some(d) => format!("- **{label}**: {}", crate::text::str_of(d)),
         None => format!("- **{label}**"),
@@ -337,11 +334,7 @@ fn question_version(inp: &Value) -> Option<Value> {
     if qs.is_empty() {
         return None;
     }
-    let label_of = |o: &Value| {
-        o.get("label")
-            .map(crate::text::str_of)
-            .unwrap_or_default()
-    };
+    let label_of = |o: &Value| o.get("label").map(crate::text::str_of).unwrap_or_default();
     if qs.len() == 1 && !truthy(&qs[0]["multiSelect"]) {
         let opts: Vec<Value> = options(qs[0])
             .into_iter()
@@ -437,11 +430,7 @@ fn question_answers(
                 .iter()
                 .enumerate()
                 .filter(|(j, _)| values.get(&format!("q{i}_{j}")).is_some_and(truthy))
-                .map(|(_, o)| {
-                    o.get("label")
-                        .map(crate::text::str_of)
-                        .unwrap_or_default()
-                })
+                .map(|(_, o)| o.get("label").map(crate::text::str_of).unwrap_or_default())
                 .collect();
             if !other.is_empty() {
                 picked.push(other);
@@ -623,10 +612,7 @@ impl Inbox {
         } else {
             &msg["body"]
         };
-        let Some(body) = body
-            .as_str()
-            .filter(|b| !str::trim(b).is_empty())
-        else {
+        let Some(body) = body.as_str().filter(|b| !str::trim(b).is_empty()) else {
             return Err("an ask needs a body".into());
         };
         let title = if msg.get("title").is_some_and(|t| !t.is_null()) {
@@ -668,10 +654,7 @@ impl Inbox {
             } else {
                 b.clone()
             };
-            let Some(label) = b["label"]
-                .as_str()
-                .filter(|l| !str::trim(l).is_empty())
-            else {
+            let Some(label) = b["label"].as_str().filter(|l| !str::trim(l).is_empty()) else {
                 return Err("a button needs a label".into());
             };
             let label: String = crate::text::words(label)
@@ -1625,11 +1608,7 @@ fn sent_text(server: &Server, ask: &Value, note: &Value, host: bool) -> String {
         );
     }
     let mut parts = Vec::new();
-    if let Some(note) = note
-        .as_str()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
+    if let Some(note) = note.as_str().map(str::trim).filter(|n| !n.is_empty()) {
         parts.push(say("inbox.forward_note", &[("note", json!(note))]));
     }
     parts.push(head);
@@ -1785,10 +1764,7 @@ fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Opt
         .filter(|b| (0..buttons.len() as i64).contains(b))
     {
         None => {
-            let fallback = str::trim(said_text)
-                .chars()
-                .take(500)
-                .collect::<String>();
+            let fallback = str::trim(said_text).chars().take(500).collect::<String>();
             let why = failed.unwrap_or(if fallback.is_empty() {
                 "no answer".into()
             } else {
@@ -1817,10 +1793,7 @@ fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Opt
                     fit
                 })
             };
-            let why = got["why"]
-                .as_str()
-                .map(str::trim)
-                .unwrap_or_default();
+            let why = got["why"].as_str().map(str::trim).unwrap_or_default();
             let why: String = why.chars().take(1000).collect();
             set(
                 p,
@@ -2224,10 +2197,7 @@ fn picture_op(server: &Server, conn: u64, msg: &Value) -> Result<Value> {
         .flatten()
         .find(|p| p["name"] == msg["name"])
     else {
-        return Err(format!(
-            "no picture {}",
-            crate::text::str_of(&msg["name"])
-        ));
+        return Err(format!("no picture {}", crate::text::str_of(&msg["name"])));
     };
     let data = fs::read(server.inbox.folder.join("pictures").join(s(&p["sha"])))
         .map_err(|e| e.to_string())?;

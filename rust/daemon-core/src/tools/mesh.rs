@@ -14,7 +14,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use baude_wire::{constants};
+use baude_wire::constants;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
@@ -187,9 +187,9 @@ fn int_or(v: &Value, default: f64) -> R<f64> {
     if !truthy(v) {
         return Ok(default);
     }
-    int_arg(v).map(|n| n as f64).ok_or_else(|| {
-        Error::value(format!("invalid integer: {v}"))
-    })
+    int_arg(v)
+        .map(|n| n as f64)
+        .ok_or_else(|| Error::value(format!("invalid integer: {v}")))
 }
 
 impl Mesh {
@@ -914,7 +914,11 @@ impl Mesh {
         let title = if truthy(&a["title"]) {
             crate::text::str_of(&a["title"])
         } else {
-            crate::text::words(&prompt).join(" ").chars().take(60).collect()
+            crate::text::words(&prompt)
+                .join(" ")
+                .chars()
+                .take(60)
+                .collect()
         };
         let mut params = json!({"op": "start", "prompt": prompt, "title": title,
             "mode": if truthy(&a["mode"]) { a["mode"].clone() } else { json!("auto") },

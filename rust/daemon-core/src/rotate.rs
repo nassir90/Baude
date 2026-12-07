@@ -407,10 +407,7 @@ fn rotate_to(
     model: &Value,
     effort: &Value,
 ) -> Result<Option<String>, Refused> {
-    let Some(name) = model
-        .as_str()
-        .filter(|m| !str::trim(m).is_empty())
-    else {
+    let Some(name) = model.as_str().filter(|m| !str::trim(m).is_empty()) else {
         return Err("model is a model's name".to_owned().into());
     };
     if !crate::sessions::can_run(server, model) {

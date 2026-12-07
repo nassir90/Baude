@@ -841,9 +841,7 @@ fn exec(msg: &Value, context: &str) -> Result<Map<String, Value>, KErr> {
         .filter(|a| !a.is_empty())
         .and_then(|a| a.iter().map(|c| c.as_str().map(str::to_owned)).collect());
     let Some(command) = command else {
-        return Err(KErr::expected(
-            "kube's exec needs a command: its argv",
-        ));
+        return Err(KErr::expected("kube's exec needs a command: its argv"));
     };
     let mut argv = vec![lk::kube_tool("kubectl")];
     argv.extend(lk::kube_target(context, server_of(msg)));

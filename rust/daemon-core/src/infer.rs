@@ -71,9 +71,7 @@ fn run(tx: &Sender, me: &str, msg: &Value) {
         headers.push(("Authorization".into(), format!("Bearer {key}")));
     }
     let body = if method == "POST" {
-        match base64::engine::general_purpose::STANDARD
-            .decode(msg["body"].as_str().unwrap_or(""))
-        {
+        match crate::text::b64_decode(msg["body"].as_str().unwrap_or("")) {
             Ok(b) => Some(b),
             Err(_) => return send(error(msg, "its body isn't base64")),
         }

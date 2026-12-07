@@ -197,7 +197,9 @@ fn colima_sockets() -> Vec<(String, String)> {
     objects(&listed)
         .unwrap_or_default()
         .iter()
-        .filter(|p| crate::text::str_of(&p["status"]).to_lowercase() == "running" && !p["status"].is_null())
+        .filter(|p| {
+            crate::text::str_of(&p["status"]).to_lowercase() == "running" && !p["status"].is_null()
+        })
         .map(|p| {
             let name = if truthy(&p["name"]) {
                 crate::text::str_of(&p["name"])
@@ -1089,7 +1091,10 @@ pub(crate) fn answer(_host: &Host, msg: &Value) -> Answer {
         });
     }
     let Some(oid) = text(&msg["id"]).filter(|i| !i.is_empty()) else {
-        return fail(format!("docker's {} needs an id", crate::text::str_of(&what)));
+        return fail(format!(
+            "docker's {} needs an id",
+            crate::text::str_of(&what)
+        ));
     };
     let result = match what.as_str().unwrap_or_default() {
         "inspect" => {

@@ -169,10 +169,7 @@ fn gh(args: &[&str], body: Option<&str>, timeout: u64, feature: &str) -> (bool, 
     } else {
         &out.stderr
     };
-    (
-        ok,
-        str::trim(&String::from_utf8_lossy(said)).to_owned(),
-    )
+    (ok, str::trim(&String::from_utf8_lossy(said)).to_owned())
 }
 
 /// The child's output, or the error Python's subprocess.run gives once its timeout's past (the child killed).

@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use baude_wire::{constants};
+use baude_wire::constants;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
@@ -478,7 +478,10 @@ fn servers_answer() -> Value {
         let mut dbs = Map::new();
         for s in &servers {
             let key = format!("databases\0{}", crate::text::str_of(&s["container"]));
-            dbs.insert(crate::text::str_of(&s["container"]), kept(&key, || databases(s))?);
+            dbs.insert(
+                crate::text::str_of(&s["container"]),
+                kept(&key, || databases(s))?,
+            );
         }
         Ok(json!({"servers": listed, "databases": dbs}))
     };
@@ -516,7 +519,10 @@ fn pg_normalize(raw: &Value) -> Schema {
         }
     }
     for c in raw["columns"].as_array().into_iter().flatten() {
-        if let Some(i) = position(&tables, &(crate::text::str_of(&c["s"]), crate::text::str_of(&c["t"]))) {
+        if let Some(i) = position(
+            &tables,
+            &(crate::text::str_of(&c["s"]), crate::text::str_of(&c["t"])),
+        ) {
             let ty = if truthy(&c["type"]) {
                 c["type"].clone()
             } else {
@@ -671,7 +677,10 @@ fn arango_normalize(raw: &Value) -> Schema {
             continue;
         };
         let ends = if truthy(&l["from"]) && truthy(&l["to"]) {
-            (Some(crate::text::str_of(&l["from"])), Some(crate::text::str_of(&l["to"])))
+            (
+                Some(crate::text::str_of(&l["from"])),
+                Some(crate::text::str_of(&l["to"])),
+            )
         } else {
             guess_ends(&rel, &names)
         };
@@ -714,7 +723,10 @@ fn schema(server: &Value, database: &str) -> R<Arc<Schema>> {
     static KEPT: OnceLock<Mutex<HashMap<(String, String), (Instant, Arc<Schema>)>>> =
         OnceLock::new();
     let kept = KEPT.get_or_init(Default::default);
-    let key = (crate::text::str_of(&server["container"]), database.to_owned());
+    let key = (
+        crate::text::str_of(&server["container"]),
+        database.to_owned(),
+    );
     if let Some((at, schema)) = kept.lock().unwrap().get(&key)
         && at.elapsed().as_secs_f64() < SCHEMA_S
     {

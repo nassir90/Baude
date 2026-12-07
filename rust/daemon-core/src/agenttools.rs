@@ -112,7 +112,11 @@ fn browser_as(server: &Server, session: &Session) -> Value {
         .as_str()
         .filter(|n| !n.trim().is_empty())
     {
-        let named: String = crate::text::words(named).join(" ").chars().take(60).collect();
+        let named: String = crate::text::words(named)
+            .join(" ")
+            .chars()
+            .take(60)
+            .collect();
         return json!({"id": format!("profile:{named}"), "name": named});
     }
     match bot_of(server, session) {

@@ -15,6 +15,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -105,6 +106,18 @@ def _window_after_restart(self, *args, **kwargs):
 
 
 screenshots.T.App.window = _window_after_restart
+_reach = wire.reach
+
+
+def _reach_after_restart(*args, **kwargs):
+    """A scene's own request to the host (scenes_telemetry's ask: chats started after it set their answers) made once
+    the daemon's restarted onto it too."""
+    if threading.current_thread() is threading.main_thread():
+        _restart()
+    return _reach(*args, **kwargs)
+
+
+wire.reach = _reach_after_restart
 hosts._in_process = _rust_daemon
 atexit.register(_stop)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # (stopped: its daemon stopped with it, by atexit)

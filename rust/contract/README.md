@@ -31,7 +31,7 @@ it). It must listen on that Unix socket and keep its state in that folder, as `b
 ## The sandbox
 
 Each case gets a fresh one (`sandbox.py`): a temp `HOME` and XDG folders, `BAUDE_RUNTIME_DIR` short under `/tmp`,
-`BAUDE_SSH=false`, no menu bar, and `PATH` holding only the system's folders (less any with a real `claude`) and the
+`BAUDE_SSH=false`, no menu bar, and `PATH` holding only the system's folders (one holding a real agent CLI, `claude`, `codex`, `agy`, `gemini`, `ollama`…, swapped for a folder of symlinks to all its other files) and the
 repo's fakes from `tests/` as `claude`, `kubectl`, `helm`, `docker` and `gh`. `CLAUDE_CONFIG_DIR` is the sandbox's,
 so the fake claude's transcripts go there. A daemon is started in its own process group and only that group is
 stopped. Setups (`proj`: a git repository with fixed dates, so the same hashes each run; `kube`: the fake cluster's

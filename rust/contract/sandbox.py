@@ -47,10 +47,24 @@ def machine_names():
 REAL_CLIS = ("claude", "codex", "agy", "antigravity", "gemini", "ollama")
 
 
-def _system_path():
-    """The system's folders, less any holding a real agent CLI (never run here)."""
-    return [d for d in SYSTEM_PATH if os.path.isdir(d)
-            and not any(os.path.exists(os.path.join(d, c)) for c in REAL_CLIS)]
+def _system_path(root):
+    """The system's folders, each holding a real agent CLI (never run here) swapped for a folder of root/ of
+    symlinks to all its other files, so the rest of it (/usr/bin's git, python3, sh…) is still found."""
+    path = []
+    for i, d in enumerate(SYSTEM_PATH):
+        if not os.path.isdir(d):
+            continue
+        if not any(os.path.lexists(os.path.join(d, c)) for c in REAL_CLIS):
+            path.append(d)
+            continue
+        kept = os.path.join(root, "sys", str(i))
+        if not os.path.isdir(kept):
+            os.makedirs(kept)
+            for name in os.listdir(d):
+                if name not in REAL_CLIS:
+                    os.symlink(os.path.join(d, name), os.path.join(kept, name))
+        path.append(kept)
+    return path
 
 
 class Sandbox:
@@ -90,7 +104,7 @@ class Sandbox:
                  FAKE_GH_STATE=os.path.join(self.root, "gh.json"),
                  GIT_CONFIG_GLOBAL=os.path.join(self.home, ".gitconfig"), GIT_CONFIG_NOSYSTEM="1",
                  CLAUDE_CONFIG_DIR=os.path.join(self.home, ".claude"), FAKE_CLAUDE_TRANSCRIPTS="1",
-                 PYTHONDONTWRITEBYTECODE="1", OLLAMA_HOST="127.0.0.1:9", PATH=":".join([self.bin, *_system_path()]))
+                 PYTHONDONTWRITEBYTECODE="1", OLLAMA_HOST="127.0.0.1:9", PATH=":".join([self.bin, *_system_path(self.root)]))
         e.update(extra)
         return e
 

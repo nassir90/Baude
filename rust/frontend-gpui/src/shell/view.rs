@@ -88,18 +88,18 @@ const PANEL_WIDTH: f32 = 362.;
 /// Sizes from schema/tokens, read once per frame from the theme.
 #[derive(Clone, Copy)]
 pub(super) struct Metrics {
-    body: f32,
-    caption: f32,
-    mono: f32,
-    bar: f32,
-    chat_max: f32,
-    chat_tighten: f32,
-    chat_h: f32,
-    message: f32,
-    bubble: f32,
-    card: f32,
-    code: f32,
-    composer: f32,
+    pub(super) body: f32,
+    pub(super) caption: f32,
+    pub(super) mono: f32,
+    pub(super) bar: f32,
+    pub(super) chat_max: f32,
+    pub(super) chat_tighten: f32,
+    pub(super) chat_h: f32,
+    pub(super) message: f32,
+    pub(super) bubble: f32,
+    pub(super) card: f32,
+    pub(super) code: f32,
+    pub(super) composer: f32,
 }
 
 impl Metrics {
@@ -126,24 +126,24 @@ impl Metrics {
     }
 }
 
-fn column() -> Div {
+pub(super) fn column() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
 }
 
-fn row() -> Div {
+pub(super) fn row() -> Div {
     div().flex().flex_row().items_center().min_w_0()
 }
 
-fn icon(path: &'static str) -> gpui::Svg {
+pub(super) fn icon(path: &'static str) -> gpui::Svg {
     svg().path(path).size(px(16.)).flex_shrink_0()
 }
 
-fn tinted(path: &'static str, color: Hsla) -> impl IntoElement {
+pub(super) fn tinted(path: &'static str, color: Hsla) -> impl IntoElement {
     icon(path).text_color(color)
 }
 
 /// A flat header or sidebar button: an icon, a label, or both (pressed: the toggle's shade).
-fn flat(id: impl Into<gpui::ElementId>) -> Button {
+pub(super) fn flat(id: impl Into<gpui::ElementId>) -> Button {
     Button::new(id).ghost().small()
 }
 
@@ -220,6 +220,33 @@ impl Render for Shell {
                 ),
             )
             .children(dismiss)
+            // (a toast over the window: Meta's refusals, what's in Baude's trash)
+            .children(self.meta.toast.as_ref().map(|(said, _)| {
+                div().absolute().bottom(px(48.)).left_0().right_0().flex().justify_center().child(
+                    div()
+                        .px(px(14.))
+                        .py(px(8.))
+                        .rounded(px(18.))
+                        .bg(theme.popover)
+                        .border_1()
+                        .border_color(theme.border)
+                        .shadow_lg()
+                        .child(said.clone()),
+                )
+            }))
+            // Ctrl+M: Meta shown, or the page it came from; Ctrl+/: Meta shell (Control on macOS too)
+            .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                let m = &e.keystroke.modifiers;
+                if !m.control || m.alt || m.shift {
+                    return;
+                }
+                match e.keystroke.key.as_str() {
+                    "m" => this.meta_toggle(window, cx),
+                    "/" => this.meta_shell_toggle(window, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
     }
 }
 
@@ -836,6 +863,15 @@ impl Shell {
                     Dot::Done | Dot::Inactive => None,
                 };
                 let indent = px(14. * chat_row.depth as f32);
+                // (Meta's changes not yet kept, marked as it marks them; lit under the card the pointer's over)
+                let mark = self.meta.marks.get(&chat.id).map(|how| {
+                    let alpha = super::meta::number(&self.package, "diff.mark-alpha", 0.28);
+                    match how.as_str() {
+                        "highlight" => theme.primary.opacity(alpha),
+                        how => super::meta::diff(&self.package, theme.mode.is_dark(), how, alpha),
+                    }
+                });
+                let lit = self.meta.lit.contains(&chat.id);
                 let item = chat.clone();
                 let content = row()
                     .id(SharedString::from(format!("{}:{}", chat.host, chat.id)))
@@ -860,6 +896,8 @@ impl Shell {
                         .items_center()
                         .rounded(px(6.))
                         .when(active, |el| el.bg(theme.foreground.opacity(0.1)))
+                        .when_some(mark, |el, c| el.bg(c))
+                        .when(lit, |el| el.bg(theme.primary.opacity(super::meta::number(&self.package, "diff.lit-alpha", 0.35))))
                         .hover(|s| s.bg(theme.foreground.opacity(0.05)))
                         .child(content.w_full().px(px(1.)))
                 });
@@ -1706,7 +1744,7 @@ fn transcript_item(
         .into_any_element()
 }
 
-fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::Theme) -> impl IntoElement {
+pub(super) fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::Theme) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("code:{:x}", fxhash(text))))
         .max_h(px(320.))
@@ -1720,7 +1758,7 @@ fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::Theme) -> impl
 }
 
 /// A short id for a piece of text (element ids for code boxes and their copy buttons).
-fn fxhash(text: &str) -> u64 {
+pub(super) fn fxhash(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);

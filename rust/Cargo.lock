@@ -2464,6 +2464,7 @@ dependencies = [
 name = "frontend-gpui"
 version = "0.1.0"
 dependencies = [
+ "baude-mcp",
  "baude-scene",
  "baude-theme",
  "client-core",

@@ -79,6 +79,8 @@ struct Launch {
     size: Option<(f32, f32)>,
     /// The main area's page at launch (--page inbox|meta|shared|feedback; an ask's tab: --page ask:<id>).
     page: Option<String>,
+    /// A scene's steps, done once the window's up (--do ACTION, again for more): Meta's (meta.rs meta_scene_do).
+    dos: Vec<String>,
 }
 
 impl Launch {
@@ -95,6 +97,7 @@ impl Launch {
                 "--cwd" => result.cwd = Some(value("--cwd")?),
                 "--panel" => result.panel = true,
                 "--page" => result.page = Some(value("--page")?),
+                "--do" => result.dos.push(value("--do")?),
                 "--size" => {
                     let text = value("--size")?;
                     let (w, h) = text.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
@@ -370,6 +373,7 @@ impl Shell {
             }
         }
         shell.view = view;
+        shell.meta_connect(launch.dos, window, cx);
         if let Some(path) = launch.theme.clone() {
             shell.start_scene(path, window, cx);
         }
@@ -671,7 +675,9 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|chat| chat.draft == Some(true));
         let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
-        if (shown || empty_ready) && !self.frame.groups.is_empty() && scene_in {
+        // (a page of its own in the main area: once the sidebar's in and a scene's steps are done)
+        let page_ready = self.view.main != MainPage::Chat && self.meta.scene.is_empty();
+        if (shown || empty_ready || page_ready) && !self.frame.groups.is_empty() && scene_in {
             self.ready_file = None;
             cx.spawn(async move |_, cx| {
                 cx.background_executor()

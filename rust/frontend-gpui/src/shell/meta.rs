@@ -598,7 +598,6 @@ impl Shell {
             // (as Adwaita's destructive-action: filled red, the square in its foreground)
             flat("meta-stop")
                 .bg(theme.danger)
-                .hover(|s| s.bg(theme.danger_hover))
                 .tooltip(say("composer.stop", &[]))
                 .child(tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger_foreground))
                 .on_click(cx.listener(|this, _, w, cx| {

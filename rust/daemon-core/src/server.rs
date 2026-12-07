@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     env, fs,
     io::{self, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -369,6 +369,9 @@ impl Server {
             return;
         }
         self.expire_drafts();
+        if counted_since() {
+            self.info_dirty = true;
+        }
         let mut closed = Vec::new();
         self.dirty |= sessions::resolve_asks(&mut self.sessions, &mut closed);
         for (sid, rid) in closed {
@@ -951,18 +954,96 @@ fn multiplex(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
     None
 }
 
+/// A commit git here hasn't, to count how far behind something is: origin fetched at most this often (FETCH_S).
+const FETCH_S: Duration = Duration::from_secs(300);
+
+/// What behind has counted ((commit, newest) → its count, None till it's counted), when one git couldn't count is
+/// asked for again, the counter's queue, and whether a count's come in since the heads were last told (Python's
+/// Mesh.counted, retry, counting).
+#[derive(Default)]
+struct Counts {
+    counted: HashMap<(String, String), Option<u64>>,
+    retry: HashMap<(String, String), Instant>,
+    queue: Option<mpsc::UnboundedSender<(PathBuf, String, String)>>,
+}
+
+static COUNTS: std::sync::LazyLock<Mutex<Counts>> = std::sync::LazyLock::new(Default::default);
+static COUNTED_NEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How many commits commit lacks of newest, if git here has counted them; None if it can't (or hasn't yet: asked for,
+/// counted off the lock by count_behind, and heads told once it has: counted_since).
 pub(crate) fn behind(checkout: &Path, commit: Option<&str>, newest: Option<&str>) -> Option<u64> {
     let (commit, newest) = commit.zip(newest)?;
     if commit == newest {
         return Some(0);
     }
-    let range = format!("{commit}..{newest}");
-    output(
-        "git",
-        &["-C", checkout.to_str()?, "rev-list", "--count", &range],
-    )?
-    .parse()
-    .ok()
+    let key = (commit.to_owned(), newest.to_owned());
+    let mut counts = COUNTS.lock().unwrap();
+    let due = counts.retry.get(&key).is_some_and(|at| Instant::now() >= *at);
+    if !counts.counted.contains_key(&key) || due {
+        counts.retry.remove(&key);
+        counts.counted.insert(key.clone(), None);
+        if counts.queue.is_none()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            let (tx, rx) = mpsc::unbounded_channel();
+            rt.spawn(count_behind(rx));
+            counts.queue = Some(tx);
+        }
+        if let Some(queue) = &counts.queue {
+            let _ = queue.send((checkout.to_owned(), key.0.clone(), key.1.clone()));
+        }
+    }
+    counts.counted[&key]
+}
+
+/// Whether a count's come in since this was last asked (the heads to be told: info again).
+pub(crate) fn counted_since() -> bool {
+    COUNTED_NEW.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// git's answer in a checkout, stripped, or None if it failed or took longer than limit.
+async fn git_in(checkout: &Path, args: &[&str], limit: Duration) -> Option<String> {
+    let out = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(checkout)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = timeout(limit, out).await.ok()?.ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// What behind asks for, counted by git here, one at a time. One git here can't count (it hasn't one of the
+/// commits: this checkout's never fetched them) is counted again once origin's fetched, at most every FETCH_S; the
+/// checkout itself isn't moved (Python's Mesh._count).
+async fn count_behind(mut asked: mpsc::UnboundedReceiver<(PathBuf, String, String)>) {
+    let mut fetched: Option<Instant> = None;
+    while let Some((checkout, commit, newest)) = asked.recv().await {
+        let range = format!("{commit}..{newest}");
+        let count = ["rev-list", "--count", range.as_str()];
+        let mut n = git_in(&checkout, &count, Duration::from_secs(10)).await;
+        if n.is_none() && fetched.is_none_or(|at| at.elapsed() >= FETCH_S) {
+            fetched = Some(Instant::now());
+            git_in(&checkout, &["fetch", "-q", "origin"], Duration::from_secs(120)).await;
+            n = git_in(&checkout, &count, Duration::from_secs(10)).await;
+        }
+        let key = (commit, newest);
+        let mut counts = COUNTS.lock().unwrap();
+        match n.and_then(|n| n.parse::<u64>().ok()) {
+            Some(n) => {
+                counts.counted.insert(key, Some(n));
+                COUNTED_NEW.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            None => {
+                counts.retry.insert(key, Instant::now() + FETCH_S); // (asked for again once origin can be fetched again)
+            }
+        }
+    }
 }
 
 pub(crate) fn mesh_commit(value: &Value) -> Option<&str> {

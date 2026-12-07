@@ -146,16 +146,20 @@ pub fn install(shell: &Rc<Shell>) {
     window.add_action(&readonly);
     let keys = gtk::ShortcutController::new();
     keys.set_scope(gtk::ShortcutScope::Global);
-    for (trigger, action) in [
-        ("<Primary>comma", "win.settings"),
-        ("<Primary>period", "win.feedback"),
-        ("<Control><Shift>Return", "win.maximise"),
-    ] {
+    for (trigger, action) in [("<Primary>comma", "win.settings"), ("<Primary>period", "win.feedback")] {
         keys.add_shortcut(gtk::Shortcut::new(
             gtk::ShortcutTrigger::parse_string(trigger),
             Some(gtk::NamedAction::new(action)),
         ));
     }
+    // (Maximise's key by a callback: ☰ shows no key beside it, as the Python menu doesn't)
+    keys.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("<Control><Shift>Return"),
+        Some(gtk::CallbackAction::new(|widget, _| {
+            let _ = widget.activate_action("win.maximise", None);
+            glib::Propagation::Stop
+        })),
+    ));
     window.add_controller(keys);
     let weak = Rc::downgrade(shell);
     window.connect_is_active_notify(move |_| {

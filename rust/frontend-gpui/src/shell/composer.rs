@@ -42,6 +42,8 @@ pub(super) struct Composer {
     pub asked: HashMap<HostItem, ChatAsked>,
     /// A model picked mid-turn, asked for as the turn ends.
     pub pending_model: Option<String>,
+    /// The mode last picked, till its agent answers (mode_answered).
+    pub mode_ask: Option<client_core::model_menus::ModeAsk>,
     pub windows: HashMap<String, u64>,
     /// The transcript's length when last heard from, and when.
     heard: (usize, std::time::Instant),
@@ -73,6 +75,7 @@ impl Composer {
             list: None,
             asked: HashMap::new(),
             pending_model: None,
+            mode_ask: None,
             windows: HashMap::new(),
             heard: (0, std::time::Instant::now()),
             status: Status::empty(),
@@ -878,6 +881,9 @@ impl Shell {
         self.composer.state.gate("pending", self.pending || host.is_none());
         self.composer.status = status;
         self.composer.header = header;
+        if self.composer.mode_ask.is_some() && self.mode_answered(cx) {
+            return self.refresh_composer(cx);
+        }
         if ended {
             self.ask_usage(cx);
             if let Some(value) = self.composer.pending_model.take() {
@@ -897,6 +903,27 @@ impl Shell {
             })
             .detach();
         }
+    }
+
+    /// The agent's answer to the mode last picked, once given (true): its note, and on a refusal the picker back on the
+    /// mode it's still in, unless another's been picked since (windowdrafts.mode_taken / mode_refused).
+    fn mode_answered(&mut self, cx: &mut Context<Self>) -> bool {
+        use client_core::model_menus::ModeAnswer;
+        let Some(ask) = self.composer.mode_ask.clone() else { return false };
+        let modes = &self.composer.header.modes;
+        let Some(answer) = self.network.read(|app| ask.answer(app, modes)) else { return false };
+        self.composer.mode_ask = None;
+        let note = match answer {
+            ModeAnswer::Taken(note) => note,
+            ModeAnswer::Refused { note, back } => {
+                if let Some(back) = back.filter(|_| self.draft_options.mode.as_deref() == Some(&ask.value)) {
+                    self.draft_options.apply(ChatSetting::Mode(back));
+                }
+                note
+            }
+        };
+        self.app_note(note, cx);
+        true
     }
 
     /// What the chat's context holds now, asked of its agent after a turn (windowproc.refresh_context).

@@ -8,7 +8,7 @@ use crate::{
     chat::{ChatOptions, ChatSetting, ChatSettings},
     desktop,
     model_menus::{
-        EffortMenu, HostModels, ModeMenu, ModelChange, ModelMenu, effort_note, mode_note,
+        EffortMenu, HostModels, ModeMenu, ModelChange, ModelMenu, effort_note,
         model_change, model_name, model_note,
     },
     models::ModelChoices,
@@ -120,17 +120,11 @@ pub fn pick(pick: Pick, was: Option<&str>, busy: bool, listed: &[Value]) -> Pick
             setting: Some(ChatSetting::Effort(level)),
             after_turn: None,
         },
-        Pick::Mode(mode) => {
-            let label = crate::chat::permission_modes(was)
-                .into_iter()
-                .find(|(v, _)| *v == mode)
-                .map_or_else(|| mode.clone(), |(_, l)| l);
-            Picked {
-                note: Some(mode_note(&label)),
-                setting: Some(ChatSetting::Mode(mode)),
-                after_turn: None,
-            }
-        }
+        // (its note once the agent's taken it, or why it refused: model_menus::ModeAsk)
+        Pick::Mode(mode) => Picked {
+            setting: Some(ChatSetting::Mode(mode)),
+            ..Default::default()
+        },
         Pick::Fast(on) => Picked {
             setting: Some(ChatSetting::Fast(on)),
             ..Default::default()

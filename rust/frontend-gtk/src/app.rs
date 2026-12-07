@@ -187,6 +187,8 @@ pub struct Shell {
     settings: SettingsFile,
     /// What each chat's agent was asked as it was opened (its models, effort, context), by chat.
     asked: RefCell<std::collections::HashMap<HostItem, ChatAsked>>,
+    /// The mode last picked, till its agent answers (mode_answered).
+    mode_ask: RefCell<Option<client_core::model_menus::ModeAsk>>,
     initial_session: RefCell<Option<String>>,
     pending: Cell<bool>,
     was_busy: Cell<bool>,
@@ -402,6 +404,7 @@ impl Shell {
             options: RefCell::new(ChatOptions::new_chat()),
             settings,
             asked: RefCell::default(),
+            mode_ask: RefCell::default(),
             initial_session: RefCell::new(launch.session.clone()),
             pending: Cell::new(false),
             was_busy: Cell::new(false),
@@ -891,6 +894,12 @@ impl Shell {
             let mut st = self.chat.composer.state.borrow_mut();
             if st.commands != commands {
                 st.commands = commands;
+            }
+        }
+        if self.mode_ask.borrow().is_some() {
+            self.mode_answered(&header.modes);
+            if self.mode_ask.borrow().is_none() {
+                return self.refresh_header();
             }
         }
         if !self.changed("header", format!("{header:?}")) {
@@ -1963,6 +1972,7 @@ impl Shell {
 
     /// A setting picked: the draft's options take it, and the open chat's agent is asked for it.
     fn control(self: &Rc<Self>, setting: ChatSetting) {
+        let was = self.options.borrow().mode.clone();
         self.options.borrow_mut().apply(setting.clone());
         let Some(item) = self.view.borrow().selected_chat.clone() else {
             return;
@@ -1970,8 +1980,45 @@ impl Shell {
         let Some(client) = self.network.client(&item.host) else {
             return;
         };
+        let mode = match &setting {
+            ChatSetting::Mode(value) => Some(value.clone()),
+            _ => None,
+        };
+        let chat = item.clone();
         let task = tokio::spawn(async move { client.control_chat(&item.id, &setting).await });
-        self.finish(task, |_, _| {});
+        // (a mode: its note once it's taken, or the picker back with why it was refused: refresh_header)
+        self.finish(task, move |shell, request| {
+            if let Some(value) = mode {
+                *shell.mode_ask.borrow_mut() = Some(client_core::model_menus::ModeAsk {
+                    chat,
+                    request,
+                    value,
+                    was,
+                });
+            }
+        });
+    }
+
+    /// The agent's answer to the mode last picked, once given: its note, and on a refusal the picker back on the mode
+    /// it's still in, unless another's been picked since (windowdrafts.mode_taken / mode_refused).
+    fn mode_answered(self: &Rc<Self>, modes: &client_core::model_menus::ModeMenu) {
+        use client_core::model_menus::ModeAnswer;
+        let Some(ask) = self.mode_ask.borrow().clone() else {
+            return;
+        };
+        let Some(answer) = self.network.read(|app| ask.answer(app, modes)) else {
+            return;
+        };
+        *self.mode_ask.borrow_mut() = None;
+        match answer {
+            ModeAnswer::Taken(note) => self.app_note(&note),
+            ModeAnswer::Refused { note, back } => {
+                if let Some(back) = back.filter(|_| self.options.borrow().mode.as_deref() == Some(&ask.value)) {
+                    self.options.borrow_mut().apply(ChatSetting::Mode(back));
+                }
+                self.app_note(&note);
+            }
+        }
     }
 
     fn finish<T: Send + 'static>(

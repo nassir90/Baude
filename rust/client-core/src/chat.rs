@@ -273,6 +273,16 @@ pub fn control_reply<'a>(
     chat: &HostItem,
     request_id: &str,
 ) -> Option<&'a Value> {
+    control_answer(app, chat, request_id)?.ok()
+}
+
+/// A control request's answer either way, once given: Ok its response, Err why the agent refused it (its error, maybe
+/// empty).
+pub fn control_answer<'a>(
+    app: &'a AppState,
+    chat: &HostItem,
+    request_id: &str,
+) -> Option<Result<&'a Value, String>> {
     app.hosts
         .remotes
         .get(&chat.host)?
@@ -283,10 +293,13 @@ pub fn control_reply<'a>(
         .rev()
         .find_map(|frame| {
             let response = &frame["response"];
-            (frame["type"] == "control_response"
-                && response["request_id"] == request_id
-                && response["subtype"] == "success")
-                .then(|| &response["response"])
+            (frame["type"] == "control_response" && response["request_id"] == request_id).then(|| {
+                if response["subtype"] == "success" {
+                    Ok(&response["response"])
+                } else {
+                    Err(response["error"].as_str().unwrap_or_default().to_owned())
+                }
+            })
         })
 }
 

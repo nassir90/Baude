@@ -1221,6 +1221,37 @@ pub fn mode_refused(
     }
 }
 
+/// A mode picked, sent to the chat's agent (windowdrafts.set_mode's request): the chat, the request's id, the mode,
+/// and the one it was in (where a refusal puts the picker back).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModeAsk {
+    pub chat: crate::state::HostItem,
+    pub request: String,
+    pub value: String,
+    pub was: Option<String>,
+}
+
+/// What the agent said to a ModeAsk: taken (mode_taken's note), or refused (mode_refused's note, and the mode the
+/// picker goes back to).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModeAnswer {
+    Taken(String),
+    Refused { note: String, back: Option<String> },
+}
+
+impl ModeAsk {
+    /// Its answer, once the agent's given one.
+    pub fn answer(&self, app: &crate::state::AppState, menu: &ModeMenu) -> Option<ModeAnswer> {
+        Some(match crate::chat::control_answer(app, &self.chat, &self.request)? {
+            Ok(_) => ModeAnswer::Taken(mode_note(&menu.label(&self.value))),
+            Err(error) => {
+                let (note, back) = mode_refused(menu, &self.value, Some(&error), self.was.as_deref());
+                ModeAnswer::Refused { note, back }
+            }
+        })
+    }
+}
+
 /// The context meter (chatparts.ContextUsage): the count in the bar ("24k / 200k", "— / 200k" before the session says,
 /// "—" with no window known), its fill, its tooltip; a model with no window: no bar, "context: 24k".
 #[derive(Clone, Debug, Default, PartialEq)]

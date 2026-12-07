@@ -892,16 +892,36 @@ impl Shell {
                 let Some(client) = self.network.client(&chat.host) else {
                     return;
                 };
+                // (the picker on it at once, as the Python app's is; a mode's put back if it's refused: mode_answered)
+                let was = self.draft_options.mode.clone();
+                self.draft_options.apply(setting.clone());
+                let mode = match &setting {
+                    ChatSetting::Mode(value) => Some(value.clone()),
+                    _ => None,
+                };
+                let id = chat.id.clone();
                 let task = self
                     .runtime
-                    .spawn(async move { client.control_chat(&chat.id, &setting).await });
+                    .spawn(async move { client.control_chat(&id, &setting).await });
                 cx.spawn(async move |weak, cx| {
-                    if let Ok(Err(error)) = task.await {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.failure = Some(error.to_string());
-                            cx.notify();
-                        });
-                    }
+                    let result = task.await;
+                    let _ = weak.update(cx, |this, cx| {
+                        match result {
+                            Ok(Ok(request)) => {
+                                if let Some(value) = mode {
+                                    this.composer.mode_ask = Some(client_core::model_menus::ModeAsk {
+                                        chat,
+                                        request,
+                                        value,
+                                        was,
+                                    });
+                                }
+                            }
+                            Ok(Err(error)) => this.failure = Some(error.to_string()),
+                            Err(_) => {}
+                        }
+                        cx.notify();
+                    });
                 })
                 .detach();
             }

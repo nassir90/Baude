@@ -29,6 +29,7 @@ case $target in
     if [ -z "$product" ]; then
       cp "target/release/$crate" "$stage/"
       for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$stage/"; done
+      cp target/release/pi-claude "$stage/"  # (local models' chats, beside the daemon: models::pi_exe)
       tar -C "$(dirname "$stage")" -czf "$dist/$stem.tar.gz" "$stem"
     else
       cargo packager -p "$crate" --release --formats app --out-dir "$stage"
@@ -40,6 +41,7 @@ case $target in
   *-linux-*)
     cp "target/release/$crate" "$stage/"
     for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$stage/"; done
+    [ "$app" = daemon ] && cp target/release/pi-claude "$stage/"
     tar -C "$(dirname "$stage")" -czf "$dist/$stem.tar.gz" "$stem" ;;
   *-windows-*)
     mkdir -p "$stage/bin"

@@ -1,22 +1,24 @@
 #!/usr/bin/env bash
-# The GTK frontend's scenes beside the Python app's, drawn offscreen from the same host process: a throwaway HOME and
-# XDG folders, no ssh (BAUDE_SSH=false), the fake claude (tests/fake_claude.py), the Python host process
-# (baude_headless.py serve) on a socket of its own, seeded with fixture.json's chats (seed.py); each scene drawn by the
-# Rust app (--snapshot) and by the Python app (python_shot.py), in light and dark, under Default and each theme package
-# given. Writes OUT/<scene>-<theme>-<mode>-{python,rust}.png and a side-by-side OUT/<scene>-<theme>-<mode>.png.
-# Only the processes it starts are stopped.
+# The GTK frontend's scenes, drawn offscreen: a throwaway HOME and XDG folders, no ssh (BAUDE_SSH=false), the fake
+# claude (rust/testkit's fake-claude), the Rust daemon on a socket of its own, seeded with fixture.json's chats
+# (seed-scenes); each scene drawn by the app (--snapshot), in light and dark, under Default and each theme package
+# given. Writes OUT/<scene>-<theme>-<mode>-rust.png (and -gpui.png with BAUDE_GPUI_BIN). Only the processes it starts
+# are stopped. No Python.
 #
 #   rust/frontend-gtk/scenes/scenes.sh OUT [PACKAGE.baudetheme ...]
 #
-# Needs Xvfb, dbus-run-session, Python's GTK 4 and libadwaita, Pillow, and the Rust app built
-# (cargo build -p frontend-gtk --features gtk).
+# Needs Xvfb, dbus-run-session, and the Rust suite built (cargo build -p frontend-gtk --features gtk -p baude-daemon
+# -p baude-testkit); for GPUI, xdotool and ImageMagick's import.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 out=$(realpath -m "$1")
 shift
 packages=("$@")
-bin=${BAUDE_GTK_BIN:-$root/rust/target/debug/frontend-gtk}
+target=${CARGO_TARGET_DIR:-$root/rust/target}/debug
+bin=${BAUDE_GTK_BIN:-$target/frontend-gtk}
+daemon=${BAUDE_DAEMON_BIN:-$target/baude-daemon}
+seed=$target/seed-scenes
 mkdir -p "$out"
 
 sandbox=$(mktemp -d /tmp/baude-scenes.XXXXXX)
@@ -34,7 +36,7 @@ export XDG_STATE_HOME=$sandbox/state XDG_CACHE_HOME=$sandbox/cache XDG_RUNTIME_D
 export BAUDE_RUNTIME_DIR=$sandbox/r CLAUDE_CONFIG_DIR=$sandbox/claude
 export BAUDE_LAUNCHERS=$sandbox/Applications BAUDE_BINS=$sandbox/bin
 export KUBECONFIG=$sandbox/no-kubeconfig DOCKER_HOST=unix://$sandbox/no-docker.sock
-export BAUDE_SSH=false BAUDE_CLAUDE=$root/tests/fake_claude.py FAKE_CLAUDE_LOG=$sandbox/fake.log
+export BAUDE_SSH=false BAUDE_CLAUDE=$target/fake-claude FAKE_CLAUDE_LOG=$sandbox/fake.log
 export FAKE_CLAUDE_SESSION_IDS=1 FAKE_CLAUDE_TRANSCRIPTS=1
 export BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_GH= BAUDE_KEEP_FILING=0
 export GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1 GTK_A11Y=none
@@ -42,20 +44,19 @@ export GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1 GTK_A11Y=none
 export GSK_RENDERER=ngl LIBGL_ALWAYS_SOFTWARE=1
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR"
 mkdir -m 700 -p "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR"
-FAKE_ANSWERS=$(python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["answers"]))' \
-    "$here/fixture.json")
+FAKE_ANSWERS=$("$seed" --answers "$here/fixture.json")
 export FAKE_ANSWERS
 
 display=:$((90 + RANDOM % 400))
 setsid Xvfb "$display" -screen 0 1600x1000x24 -nolisten tcp >/dev/null 2>&1 &
 pids+=($!)
 export DISPLAY=$display
-setsid python3 "$root/baude_headless.py" serve --no-menu-bar --name studio --socket "$BAUDE_RUNTIME_DIR/host.sock" \
+setsid "$daemon" serve --no-menu-bar --name studio --state "$sandbox/server" --socket "$BAUDE_RUNTIME_DIR/host.sock" \
     --exit-after-hours 0 >"$sandbox/host.log" 2>&1 </dev/null &
 pids+=($!)
 for _ in $(seq 100); do [ -S "$BAUDE_RUNTIME_DIR/host.sock" ] && break; sleep 0.2; done
-ids=$(python3 "$here/seed.py" "$root" "$BAUDE_RUNTIME_DIR/host.sock" "$here/fixture.json")
-id() { python3 -c 'import json, sys; print(json.loads(sys.argv[1])[sys.argv[2]])' "$ids" "$1"; }
+ids=$("$seed" "$BAUDE_RUNTIME_DIR/host.sock" "$here/fixture.json")
+id() { sed -E 's/.*"'"$1"'":"([^"]+)".*/\1/' <<<"$ids"; }
 proj=$HOME/projects/sessions-proj
 size=1250x760
 
@@ -67,14 +68,8 @@ shot() {  # scene theme mode [args for both apps]
     # (a menu's popover is a surface of its own, not in a window's snapshot: the screen grabbed for it)
     case "$scene" in menu*) export BAUDE_GRAB_SCREEN=1 ;; *) unset BAUDE_GRAB_SCREEN ;; esac
     [ "$mode" = dark ] && both+=(--dark)
-    local rust=() python=()
-    if [ "$theme" != default ]; then
-        rust+=(--theme "$package")
-        python+=(--theme "$package")
-    fi
-    # (the Python app first: the settings file it writes, Baude's first save, is the one both read)
-    timeout 90 dbus-run-session -- python3 "$here/python_shot.py" "$root" "$base-python.png" "${both[@]}" \
-        "${python[@]}" >"$base-python.log" 2>&1 || { echo "python $scene $theme $mode failed:"; tail -5 "$base-python.log"; }
+    local rust=()
+    [ "$theme" != default ] && rust+=(--theme "$package")
     timeout 90 dbus-run-session -- "$bin" --snapshot "$base-rust.png" "${both[@]}" "${rust[@]}" \
         >"$base-rust.log" 2>&1 || { echo "rust $scene $theme $mode failed:"; grep -m3 -A3 panicked "$base-rust.log"; }
     if [ -n "${BAUDE_GPUI_BIN:-}" ]; then  # (the GPUI app too: its own flags, a ready file, the screen grabbed)
@@ -93,46 +88,42 @@ shot() {  # scene theme mode [args for both apps]
         BAUDE_READY_FILE="$base-gpui.ready" VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/nvidia_icd.json} \
             setsid env -u WAYLAND_DISPLAY "$BAUDE_GPUI_BIN" "${gpui[@]}" >"$base-gpui.log" 2>&1 </dev/null &
         local gp=$!
-        # (GPUI reads X events only as its socket wakes it: the display's pointer moved now and then: nudge.py)
-        python3 "$here/nudge.py" ${size%x*} ${size#*x} 75 &
+        # (GPUI reads X events only as its socket wakes it: the display's pointer moved now and then)
+        (while :; do xdotool mousemove $((RANDOM % ${size%x*})) $((RANDOM % ${size#*x})); sleep 0.075; done) &
         local nudger=$!
         for _ in $(seq 120); do [ -f "$base-gpui.ready" ] && break; sleep 0.5; done
         sleep 1.5
-        # (GPUI_KEYS: keys pressed in the GPUI window before it's grabbed, as "Tab Tab": keys.py)
+        # (GPUI_KEYS: keys pressed in the GPUI window before it's grabbed, as "Tab Tab")
         # (the nudger stopped first: with no window manager the keys go where the pointer is, and it moves it off)
         if [ -n "${GPUI_KEYS:-}" ]; then
             kill "$nudger" 2>/dev/null || true
-            python3 "$here/keys.py" $GPUI_KEYS
+            xdotool key --delay 150 $GPUI_KEYS
             sleep 1.5
         fi
-        python3 -c "import sys; from PIL import ImageGrab; w, h = map(int, sys.argv[2].split('x')); ImageGrab.grab(bbox=(0, 0, w, h)).save(sys.argv[1])" \
-            "$base-gpui.png" "$size" || echo "gpui $scene $theme $mode: no grab"
+        import -window root -crop "${size}+0+0" "$base-gpui.png" || echo "gpui $scene $theme $mode: no grab"
         kill "$nudger" 2>/dev/null || true
         kill -TERM -- "-$gp" 2>/dev/null || kill "$gp" 2>/dev/null || true
         sleep 0.5
     fi
-    [ -f "$base-python.png" ] && [ -f "$base-rust.png" ] && python3 "$here/pair.py" "$base-python.png" "$base-rust.png" "$base.png" "$scene · $theme · $mode" ${BAUDE_GPUI_BIN:+"$base-gpui.png"}
     echo "drew $scene $theme $mode"
 }
 
 package=
+if [ -n "${SHOT:-}" ]; then
+    # (one scene, light, for a fix round's before and after: chat, empty, long, or what --open takes; "{login}" the
+    # seeded chat's id)
+    case "$SHOT" in
+        chat) shot chat default light --session "$(id login)" --panel ;;
+        empty) shot empty default light ;;
+        long) shot long default light --session "$(id long)" ;;
+        *) target=${SHOT//\{login\}/$(id login)}
+           shot "$(echo "$SHOT" | tr -c 'A-Za-z0-9_.\n-' '-' | cut -c1-40)" default light --session "$(id login)" --open "$target" ;;
+    esac
+    exit 0
+fi
 if [ "${SCENES:-}" = settings ]; then
     # (a fixture subscription beside the CLI default: a token account, which says its usage comes after a message)
-    python3 - "$root" "$BAUDE_RUNTIME_DIR/host.sock" <<'PY' || echo "no fixture account"
-import json, socket, sys
-sock = socket.socket(socket.AF_UNIX)
-sock.connect(sys.argv[2])
-f = sock.makefile("rw")
-f.write(json.dumps({"op": "hello", "client": "scenes", "req": 0}) + "\n")
-f.write(json.dumps({"op": "accounts", "what": "add", "provider": "claude", "name": "Work",
-                    "token": "sk-ant-oat01-fixture-token", "req": 1}) + "\n")
-f.flush()
-for line in f:
-    m = json.loads(line)
-    if m.get("req") == 1:
-        print("fixture account:", m.get("error") or "added")
-        break
-PY
+    "$seed" --account "$BAUDE_RUNTIME_DIR/host.sock" || echo "no fixture account"
     # (Settings, its pages, the dialogs ☰ opens and ☰ itself: BaudeInternal#594)
     settings_scenes=(settings settings:subscriptions settings:dependencies settings:telemetry settings:access
                      changelog mesh feedback capture menu "bot-settings:$(id login)" "chat-access:$(id login)"

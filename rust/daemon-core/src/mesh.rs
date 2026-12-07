@@ -2076,7 +2076,7 @@ fn wrong_key(peer: &Value) -> String {
     )
 }
 
-fn valid_dest(dest: &str) -> bool {
+pub(crate) fn valid_dest(dest: &str) -> bool {
     !dest.is_empty()
         && !dest.starts_with('-')
         && dest
@@ -2122,7 +2122,7 @@ static SSH_SAID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
 use crate::backoff::unresolved;
 
 /// Where a host process is, as people say it: user@host, through the mesh, or local (Python's wire.said_where).
-fn said_where(place: &Value) -> String {
+pub(crate) fn said_where(place: &Value) -> String {
     match place["via"].as_str() {
         Some("mesh") => say("senders.through_mesh", &[]),
         Some("ssh") => place["dest"].as_str().unwrap_or_default().to_owned(),
@@ -2190,14 +2190,14 @@ impl Ssh {
     }
 }
 
-struct Transport {
-    read: Box<dyn AsyncRead + Unpin + Send>,
-    write: Box<dyn AsyncWrite + Unpin + Send>,
+pub(crate) struct Transport {
+    pub(crate) read: Box<dyn AsyncRead + Unpin + Send>,
+    pub(crate) write: Box<dyn AsyncWrite + Unpin + Send>,
     ssh: Option<Ssh>,
 }
 
 impl Transport {
-    async fn open(place: &Value) -> Result<Self, String> {
+    pub(crate) async fn open(place: &Value) -> Result<Self, String> {
         if let Some(path) = place["path"].as_str().filter(|_| place["via"] == "unix") {
             own_socket(Path::new(path)).map_err(|e| e.to_string())?;
             let stream = crate::platform::connect_local(Path::new(path))

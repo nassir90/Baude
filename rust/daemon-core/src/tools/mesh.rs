@@ -403,7 +403,7 @@ impl Mesh {
     }
 
     /// The host where is, as a reply names it: {host, host_name}.
-    fn named(&self, place: &Where) -> Value {
+    pub(crate) fn named(&self, place: &Where) -> Value {
         let Ok(here) = self.here() else {
             return json!({"host": place.host(), "host_name": null});
         };
@@ -1869,4 +1869,37 @@ pub(crate) fn serve(
         mcp::listed(TOOLS, only.as_deref()),
         move |name, args| mesh.call(name, args),
     );
+}
+
+/// What a mesh tool says about waiting to be told, which an agent outside the apps (no chat of its own) can't be.
+const NOTIFIED: &str = " With wait false, its answer comes to you as a message from it once its turn ends (or what \
+                        stopped it, or the permission it waits on).";
+
+/// The mesh's tools and Record's notebooks for an agent outside the apps (`baude-daemon mcp`, baude-mcp): by is who
+/// it is, to the chats it messages and on the edits it proposes.
+pub(crate) fn serve_outside(socket: Option<PathBuf>, by: String) {
+    let mut tools: Vec<Value> = serde_json::from_str(TOOLS).expect("mesh tools list");
+    for t in &mut tools {
+        if let Some(d) = t["description"].as_str() {
+            t["description"] = json!(d.replace(NOTIFIED, ""));
+        }
+        if let Some(props) = t["inputSchema"]["properties"].as_object_mut() {
+            props.remove("notify");
+        }
+    }
+    let notebooks: Vec<Value> =
+        serde_json::from_str(super::lists::NOTEBOOKS).expect("notebook tools list");
+    let notebook_names: Vec<String> = notebooks
+        .iter()
+        .filter_map(|t| t["name"].as_str().map(str::to_owned))
+        .collect();
+    tools.extend(notebooks);
+    let mesh = Mesh::new(None, socket, false, Some(by.clone()));
+    serve_tools("baude", Value::Array(tools), move |name, args| {
+        if notebook_names.iter().any(|n| n == name) {
+            super::notebooks::call(&mesh, &by, name, args)
+        } else {
+            mesh.call(name, args)
+        }
+    });
 }

@@ -42,7 +42,7 @@ pub(crate) fn repo() -> PathBuf {
     )
 }
 
-fn executable(path: &Path) -> bool {
+pub(crate) fn executable(path: &Path) -> bool {
     crate::platform::is_executable(path)
 }
 
@@ -419,11 +419,17 @@ pub(crate) fn is_downloaded(repo: &str) -> bool {
         .is_dir()
 }
 
-/// pi-claude: BAUDE_PI_CLAUDE, else pi-claude/pi-claude in the checkout (models.pi_exe).
+/// pi-claude: BAUDE_PI_CLAUDE, else the `pi-claude` built beside this executable, else the checkout's old script
+/// (pi-claude/pi-claude) while it's there.
 pub(crate) fn pi_exe() -> PathBuf {
-    env::var_os("BAUDE_PI_CLAUDE")
-        .filter(|s| !s.is_empty())
-        .map_or_else(|| repo().join("pi-claude/pi-claude"), PathBuf::from)
+    if let Some(p) = env::var_os("BAUDE_PI_CLAUDE").filter(|s| !s.is_empty()) {
+        return PathBuf::from(p);
+    }
+    let beside = crate::state::own_exe()
+        .parent()
+        .map(|d| d.join("pi-claude"))
+        .filter(|p| executable(p));
+    beside.unwrap_or_else(|| repo().join("pi-claude/pi-claude"))
 }
 
 /// Where pi is installed and pi-claude keeps its logs, MLX server's keeper and sessions.

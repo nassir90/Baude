@@ -195,16 +195,15 @@ pub(crate) fn start(
         let _ = std::fs::remove_dir_all(&folder);
         return error(msg, crate::wording::say("agent_proxy.pi_not_written", &[]));
     }
-    let python =
-        crate::agent::executable(Path::new("python3")).unwrap_or_else(|| PathBuf::from("python3"));
-    let headless = models::repo().join("baude_headless.py");
+    // (this binary's own mcp-relay: no Python)
+    let me = crate::state::own_exe();
     let servers: serde_json::Map<String, Value> = names
         .iter()
         .map(|n| {
             (
                 n.clone(),
-                json!({"command": python,
-        "args": [headless, "mcp-relay", "--socket", socket, id, n, token]}),
+                json!({"command": me,
+        "args": ["mcp-relay", "--socket", socket, id, n, token]}),
             )
         })
         .collect();

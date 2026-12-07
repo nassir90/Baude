@@ -5,6 +5,19 @@ use std::{env, io, path::PathBuf, process::ExitCode, time::Duration};
 use daemon_core::{Options, connect, default_socket, exec_replace, quit_local, serve};
 
 fn main() -> ExitCode {
+    // (started as pi-claude, a link to this binary: local models' chats; one binary, so an update updates both)
+    #[cfg(unix)]
+    if env::args_os()
+        .next()
+        .and_then(|a| {
+            std::path::Path::new(&a)
+                .file_name()
+                .map(|n| n == "pi-claude")
+        })
+        .unwrap_or(false)
+    {
+        return daemon_core::piclaude::main();
+    }
     // (a chat's tool servers: chat-tools, mesh-tools, emission-tools, multiplex-tools; no runtime, no daemon)
     let args: Vec<String> = env::args().skip(1).collect();
     if let Some(code) = daemon_core::tools::run(&args) {
@@ -59,6 +72,50 @@ async fn run() -> io::Result<()> {
             let rest: Vec<String> = args.skip(1).collect();
             println!("{}", daemon_core::install::install(&rest)?);
             return Ok(());
+        }
+        Some("fix") => {
+            // (one round of a feedback's fix: Feedback's Fix, started by the host as a process of its own)
+            let rest: Vec<String> = args.skip(1).collect();
+            let reply = rest
+                .iter()
+                .find_map(|a| a.strip_prefix("--reply="))
+                .map(str::to_owned);
+            let Some(key) = rest.iter().find(|a| !a.starts_with("--")) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "usage: baude-daemon fix KEY [--reply=TEXT]",
+                ));
+            };
+            let checkout = env::current_dir()?;
+            std::process::exit(daemon_core::fixes::round(&checkout, key, reply.as_deref()));
+        }
+        Some("oneshot") => {
+            // (one chat, started or carried on, its claude's lines streamed: the baude-oneshot command)
+            let rest: Vec<String> = args.skip(1).collect();
+            std::process::exit(daemon_core::oneshot::run(&rest).await);
+        }
+        Some(command) if daemon_core::cli::COMMANDS.contains(&command) => {
+            // (a host's chats and the mesh, from a terminal: daemon_core::cli)
+            let command = command.to_owned();
+            let rest: Vec<String> = args.skip(1).collect();
+            return daemon_core::cli::run(&command, &rest).await;
+        }
+        Some("mcp-relay") => {
+            // (an agent run here's MCP server, relayed to its caller: agentproxy's --mcp-config names this)
+            let rest: Vec<String> = args.skip(1).collect();
+            let [flag, socket, run, name, token] = rest.as_slice() else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "usage: baude-daemon mcp-relay --socket PATH RUN NAME TOKEN",
+                ));
+            };
+            if flag != "--socket" {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "mcp-relay: --socket PATH first",
+                ));
+            }
+            return daemon_core::mcp_relay(std::path::Path::new(socket), run, name, token).await;
         }
         Some("uninstall") => {
             println!("{}", daemon_core::install::uninstall()?);

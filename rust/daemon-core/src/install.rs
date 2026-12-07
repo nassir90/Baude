@@ -31,22 +31,6 @@ use crate::state::{home, xdg};
 /// The launcher's first lines: what marks it as this one's (Python's start "#!/bin/sh\nroot=").
 const MARK: &str = "#!/bin/sh\n# baude-daemon:";
 const NAME: &str = "baude-headless";
-/// What only Python's baude-headless does: passed on to a checkout's baude_headless.py.
-const PYTHON_ONLY: &[&str] = &[
-    "list",
-    "models",
-    "stop",
-    "archive",
-    "unarchive",
-    "delete",
-    "link",
-    "unlink",
-    "deactivate",
-    "activate",
-    "mesh",
-    "tools",
-    "mcp-relay",
-];
 
 /// The release this binary is (the release workflow's BAUDE_RELEASE, 0.1.N), if it's one.
 pub const RELEASE: Option<&str> = option_env!("BAUDE_RELEASE");
@@ -81,8 +65,9 @@ pub fn installed() -> Option<Value> {
     crate::state::read_json(&folder().join("install.json")).filter(Value::is_object)
 }
 
+/// A Baude checkout: the Rust suite and the schema it speaks (no Python file: those go).
 fn is_checkout(dir: &Path) -> bool {
-    dir.join("baude_headless.py").is_file() && dir.join("rust/Cargo.toml").is_file()
+    dir.join("rust/Cargo.toml").is_file() && dir.join("schema").is_dir()
 }
 
 /// The Baude checkout this daemon's from, if there's one here: BAUDE_CHECKOUT, else install.json's, else the one it
@@ -145,13 +130,10 @@ fn launcher(exe: &Path, checkout: Option<&Path>, python: &str) -> String {
            echo \"baude-headless: no Python baude-headless here either: build the Rust daemon again, or run baude_headless.py install\" >&2\n  \
            exit 127\n\
          fi\n\
-         case \"${{1:-}}\" in\n  {only})\n    if [ -n \"$checkout\" ]; then exec {python} \"$checkout/baude_headless.py\" \"$@\"; fi\n    \
-         echo \"baude-headless: $1 needs a Baude checkout (baude-daemon install --checkout DIR)\" >&2\n    exit 2 ;;\nesac\n\
          exec \"$exe\" \"$@\"\n",
         exe = quote(exe),
         checkout = checkout.map_or_else(|| "''".to_owned(), quote),
         kept = quote(&kept_python()),
-        only = PYTHON_ONLY.join("|"),
     )
 }
 
@@ -249,10 +231,10 @@ fn install_unix(args: &[String]) -> io::Result<String> {
     let checkout = match given {
         Some(c) => {
             let c = c.canonicalize()?;
-            // Following the site, the checkout only serves the Python side (baude_headless.py's subcommands, the
-            // Python parts of tasks and agent runs), so one without rust/ (a host on main) does.
+            // (following the site, the checkout only gives Bot tasks' Python SDK, sdk/python: one without rust/
+            // does; following the checkout, it's built from, so it needs rust/)
             let usable = if follow == "site" {
-                c.join("baude_headless.py").is_file()
+                c.join("sdk/python").is_dir() || c.join("baude_headless.py").is_file()
             } else {
                 is_checkout(&c)
             };
@@ -285,6 +267,13 @@ fn install_unix(args: &[String]) -> io::Result<String> {
         if exe != to {
             put(&exe, &to)?;
             said.push(format!("copied {} to {}", exe.display(), to.display()));
+            // (local models' chats run in pi-claude, found beside the daemon (models::pi_exe): a link to the daemon,
+            // which runs as pi-claude when started by that name, so updating the daemon updates it too)
+            let pi = dir.join("pi-claude");
+            let _ = fs::remove_file(&pi);
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("baude-daemon", &pi)?;
+            said.push(format!("linked {} to baude-daemon", pi.display()));
         } else if let Some(i) = installed().filter(|_| code.is_none()) {
             version_code = Some(i["version_code"].clone());
             version_name = Some(i["version_name"].clone());

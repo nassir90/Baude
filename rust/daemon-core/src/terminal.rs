@@ -8,7 +8,6 @@ use std::{
     env,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -16,8 +15,10 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use baude_wire::constants;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde_json::{Value, json};
+use tokio::sync::{mpsc, watch};
 
 use crate::{
+    clear_relay::{Clears, HOLD_DURATION},
     server::{Host, Server},
     state::{expand, home, text},
 };
@@ -40,11 +41,12 @@ struct Terminal {
     left: Instant,
     pid: i32,
     master: Box<dyn MasterPty + Send>,
-    /// What's typed, carried to the program by the terminal's own writer thread (never under the host's lock: a
-    /// program that isn't reading would hold it).
-    input: Option<mpsc::Sender<Vec<u8>>>,
-    #[cfg(unix)]
+    /// What's typed, carried to the program asynchronously (never under the host's lock).
+    input: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    /// Notifies the clear-screen filter when the terminal is resized.
+    resized: Option<watch::Sender<(usize, usize)>>,
     _child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+    /// (Windows: no process group to hang up, so its killer)
     #[cfg(not(unix))]
     killer: Option<std::sync::Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>>,
 }
@@ -60,6 +62,9 @@ impl Terminal {
         self.rows = rows;
         if self.status.is_none() {
             let _ = self.master.resize(size(columns, rows));
+            if let Some(tx) = &self.resized {
+                let _ = tx.send((rows.max(1) as usize, columns.max(1) as usize));
+            }
         }
     }
 
@@ -73,12 +78,10 @@ impl Terminal {
                 }
             }
             #[cfg(not(unix))]
+            if let Some(killer) = self.killer.as_ref()
+                && let Ok(mut k) = killer.lock()
             {
-                if let Some(killer) = self.killer.as_ref()
-                    && let Ok(mut k) = killer.lock()
-                {
-                    let _ = k.kill();
-                }
+                let _ = k.kill();
             }
         }
     }
@@ -344,23 +347,6 @@ fn open(
     });
     let columns = columns.as_i64().filter(|c| *c != 0).unwrap_or(80);
     let rows = rows.as_i64().filter(|r| *r != 0).unwrap_or(24);
-    // Its clears done without blank rows (baudelib/clearrelay.py, run as Python runs it), if its program's found.
-    let relay = server.checkout.join("baudelib").join("clearrelay.py");
-    let run: Vec<String> = if which(&argv[0]).is_some() && relay.exists() {
-        let python = crate::tasks::python_of(server);
-        [
-            python,
-            "-I".into(),
-            "-S".into(),
-            relay.display().to_string(),
-            "--".into(),
-        ]
-        .into_iter()
-        .chain(argv.iter().cloned())
-        .collect()
-    } else {
-        argv.clone()
-    };
     let pair = native_pty_system()
         .openpty(size(columns, rows))
         .map_err(|e| e.to_string())?;
@@ -377,7 +363,7 @@ fn open(
             "printf '%s\\r\\n' \"$0\"; exit 127".into(),
             format!("{}: {why}", argv[0]),
         ],
-        None => run,
+        None => argv.clone(),
     };
     let mut command = CommandBuilder::new(&run[0]);
     command.args(&run[1..]);
@@ -399,26 +385,29 @@ fn open(
     };
     drop(pair.slave);
     let pid = child.process_id().unwrap_or(0) as i32;
-    let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-    let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-    let (input, typed) = mpsc::channel::<Vec<u8>>();
-    std::thread::Builder::new()
-        .name("terminal-in".into())
-        .spawn(move || {
-            for data in typed {
-                if writer
-                    .write_all(&data)
-                    .and_then(|()| writer.flush())
-                    .is_err()
-                {
-                    return;
-                }
-            }
-        })
-        .map_err(|e| e.to_string())?;
-    let tid = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
     #[cfg(not(unix))]
     let killer = Some(std::sync::Mutex::new(child.clone_killer()));
+    // (Unix keeps the child and waits on its pid; Windows hands the child to the pump to wait on)
+    #[cfg(unix)]
+    let (kept_child, waited) = (Some(child), None);
+    #[cfg(not(unix))]
+    let (kept_child, waited) = (None, Some(child));
+    let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    let (input, mut typed) = mpsc::unbounded_channel::<Vec<u8>>();
+    tokio::task::spawn_blocking(move || {
+        while let Some(data) = typed.blocking_recv() {
+            if writer
+                .write_all(&data)
+                .and_then(|()| writer.flush())
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
+    let (resized_tx, resized_rx) = watch::channel((rows.max(1) as usize, columns.max(1) as usize));
+    let tid = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
     server.terminals.terms.push(Terminal {
         id: tid.clone(),
         argv,
@@ -433,23 +422,23 @@ fn open(
         pid,
         master: pair.master,
         input: Some(input),
-        #[cfg(unix)]
-        _child: Some(child),
+        resized: Some(resized_tx),
+        _child: kept_child,
         #[cfg(not(unix))]
         killer,
     });
     if let Some(host) = crate::tasks::host_of(server) {
         let tid = tid.clone();
-        #[cfg(unix)]
-        std::thread::Builder::new()
-            .name("terminal".into())
-            .spawn(move || pump(host, tid, reader, pid))
-            .map_err(|e| e.to_string())?;
-        #[cfg(not(unix))]
-        std::thread::Builder::new()
-            .name("terminal".into())
-            .spawn(move || pump(host, tid, reader, child))
-            .map_err(|e| e.to_string())?;
+        tokio::spawn(pump(
+            host,
+            tid,
+            reader,
+            resized_rx,
+            rows.max(1) as usize,
+            columns.max(1) as usize,
+            pid,
+            waited,
+        ));
     }
     Ok(tid)
 }
@@ -482,7 +471,7 @@ fn open_failed(
         pid: 0,
         master: pair.master,
         input: None,
-        #[cfg(unix)]
+        resized: None,
         _child: None,
         #[cfg(not(unix))]
         killer: None,
@@ -490,67 +479,141 @@ fn open_failed(
     Ok(tid)
 }
 
-/// What a terminal's program writes, carried to its viewers till it ends; then its status, and its end said.
-#[cfg(unix)]
-fn pump(host: Host, tid: String, mut reader: Box<dyn Read + Send>, pid: i32) {
-    pump_body(&host, &tid, &mut reader);
-    let mut status = 0;
-    let code = if pid > 0 && unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
-        if libc::WIFEXITED(status) {
-            libc::WEXITSTATUS(status)
-        } else if libc::WIFSIGNALED(status) {
-            -libc::WTERMSIG(status)
-        } else {
-            -1
-        }
-    } else {
-        -1
+fn deliver(host: &Host, tid: &str, data: &[u8]) -> bool {
+    if data.is_empty() {
+        return true;
+    }
+    let mut server = host.lock().unwrap();
+    let Some(term) = server.terminals.get(tid) else {
+        return false;
     };
-    pump_end(host, tid, code);
+    term.kept.extend_from_slice(data);
+    if term.kept.len() > KEPT {
+        let over = term.kept.len() - KEPT;
+        term.kept.drain(..over);
+    }
+    let viewers: Vec<(u64, Value)> = term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
+    let said = STANDARD.encode(data);
+    for (conn, req) in viewers {
+        server.send(
+            conn,
+            json!({"op": "terminal_out", "req": req, "data": said}),
+        );
+    }
+    true
 }
 
-#[cfg(not(unix))]
-fn pump(
+/// What a terminal's program writes, its clears rewritten cleanly and carried to its viewers till it ends;
+/// then its status, and its end said.
+async fn pump(
     host: Host,
     tid: String,
     mut reader: Box<dyn Read + Send>,
-    mut child: Box<dyn portable_pty::Child + Send + Sync>,
+    mut resized: watch::Receiver<(usize, usize)>,
+    rows: usize,
+    columns: usize,
+    pid: i32,
+    // (Windows: the child itself, waited on as it ends; Unix waits on pid)
+    waited: Option<Box<dyn portable_pty::Child + Send + Sync>>,
 ) {
-    pump_body(&host, &tid, &mut reader);
-    let code = child.wait().ok().map_or(-1, |s| s.exit_code() as i32);
-    pump_end(host, tid, code);
-}
-
-fn pump_body(host: &Host, tid: &str, reader: &mut Box<dyn Read + Send>) {
-    let mut buf = vec![0u8; 65536];
-    loop {
-        let n = match reader.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
-        let data = &buf[..n];
-        let mut server = host.lock().unwrap();
-        let Some(term) = server.terminals.get(tid) else {
-            break;
-        };
-        term.kept.extend_from_slice(data);
-        if term.kept.len() > KEPT {
-            let over = term.kept.len() - KEPT;
-            term.kept.drain(..over);
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(32);
+    tokio::task::spawn_blocking(move || {
+        let mut buf = vec![0u8; 65536];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx.blocking_send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
         }
-        let viewers: Vec<(u64, Value)> =
-            term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
-        let said = STANDARD.encode(data);
-        for (conn, req) in viewers {
-            server.send(
-                conn,
-                json!({"op": "terminal_out", "req": req, "data": said}),
-            );
+    });
+    let mut clears = Clears::new(rows, columns);
+    let mut sizing = true;
+    loop {
+        if clears.has_held() {
+            tokio::select! {
+                chunk = rx.recv() => match chunk {
+                    Some(data) => {
+                        let out = clears.take(&data, true);
+                        if !deliver(&host, &tid, &out) {
+                            break;
+                        }
+                    }
+                    None => {
+                        let out = clears.flush();
+                        deliver(&host, &tid, &out);
+                        break;
+                    }
+                },
+                res = resized.changed(), if sizing => {
+                    // (the terminal gone, its sender with it: not waited on again, or this would spin)
+                    if res.is_ok() {
+                        let (r, c) = *resized.borrow();
+                        clears.size(r, c);
+                    } else {
+                        sizing = false;
+                    }
+                }
+                () = tokio::time::sleep(HOLD_DURATION) => {
+                    let out = clears.flush();
+                    if !deliver(&host, &tid, &out) {
+                        break;
+                    }
+                }
+            }
+        } else {
+            tokio::select! {
+                chunk = rx.recv() => match chunk {
+                    Some(data) => {
+                        let out = clears.take(&data, true);
+                        if !deliver(&host, &tid, &out) {
+                            break;
+                        }
+                    }
+                    None => break,
+                },
+                res = resized.changed(), if sizing => {
+                    // (the terminal gone, its sender with it: not waited on again, or this would spin)
+                    if res.is_ok() {
+                        let (r, c) = *resized.borrow();
+                        clears.size(r, c);
+                    } else {
+                        sizing = false;
+                    }
+                }
+            }
         }
     }
-}
-
-fn pump_end(host: Host, tid: String, code: i32) {
+    let code = tokio::task::spawn_blocking(move || {
+        #[cfg(not(unix))]
+        {
+            let _ = pid;
+            return waited
+                .and_then(|mut c| c.wait().ok())
+                .map_or(-1, |s| s.exit_code() as i32);
+        }
+        #[cfg(unix)]
+        let _ = waited;
+        #[cfg(unix)]
+        let mut status = 0;
+        #[cfg(unix)]
+        if pid > 0 && unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
+            if libc::WIFEXITED(status) {
+                libc::WEXITSTATUS(status)
+            } else if libc::WIFSIGNALED(status) {
+                -libc::WTERMSIG(status)
+            } else {
+                -1
+            }
+        } else {
+            -1
+        }
+    })
+    .await
+    .unwrap_or(-1);
     let mut server = host.lock().unwrap();
     let Some(term) = server.terminals.get(&tid) else {
         return;

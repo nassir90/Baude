@@ -2,6 +2,7 @@
 members = [
     "accounts",
     "notesync",
+    "testkit",
     "pipe",
     "baude-daemon",
     "baude-server",

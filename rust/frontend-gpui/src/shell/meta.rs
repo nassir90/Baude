@@ -611,7 +611,7 @@ impl Shell {
                 .bg(theme.popover)
                 .shadow_lg()
                 .children(self.meta.refs.iter().enumerate().map(|(i, it)| {
-                    let icon = format!("adwaita/{}.svg", it.icon.as_deref().unwrap_or("mail-attachment-symbolic"));
+                    let icon = icon_path(it.icon.as_deref().unwrap_or("mail-attachment-symbolic"));
                     row()
                         .id(("meta-ref", i))
                         .gap(px(8.))
@@ -1403,7 +1403,7 @@ fn list_row(
         .px(px(12.))
         .py(px(7.))
         .hover(|s| s.bg(theme.foreground.opacity(0.04)))
-        .children(icon.map(|i| svg().path(SharedString::from(format!("adwaita/{i}.svg"))).size(px(16.)).text_color(theme.foreground)))
+        .children(icon.map(|i| svg().path(SharedString::from(icon_path(&i))).size(px(16.)).text_color(theme.foreground)))
         .child(
             column()
                 .min_w_0()
@@ -1479,4 +1479,9 @@ fn hunks(list: &[Hunk], dim: bool, package: &baude_theme::Theme, dark: bool, met
             b
         }))
         .into_any_element()
+}
+
+/// An icon's asset: Baude's own (baude-…) in baude/, the rest Adwaita's.
+fn icon_path(name: &str) -> String {
+    if name.starts_with("baude-") { format!("baude/{name}.svg") } else { format!("adwaita/{name}.svg") }
 }

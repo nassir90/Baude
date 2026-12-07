@@ -336,7 +336,7 @@ impl Shell {
 
     /// What's written, done by client-core's route (on_send): sent, queued, a new chat, a side question, sign in or
     /// out, or the turn stopped.
-    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.pending {
             return;
         }
@@ -362,7 +362,7 @@ impl Shell {
             subscription_out: out,
             attached,
         };
-        self.route_send(route(&typed, situation), typed, source, window, cx);
+        self.route_send_now(route(&typed, situation), typed, source, cx);
     }
 
     /// The send a revert waited on, once the chat's rewound.
@@ -376,12 +376,11 @@ impl Shell {
         }
     }
 
-    fn route_send(
+    fn route_send_now(
         &mut self,
         route: Route,
         typed: String,
         source: Option<HostItem>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match route {
@@ -483,7 +482,6 @@ impl Shell {
                 }
             }
         }
-        let _ = window;
         cx.notify();
     }
 
@@ -954,6 +952,38 @@ impl Shell {
         let Some(item) = self.view.selected_chat.clone() else { return Vec::new() };
         let Some(asked) = self.composer.asked.get(&item).cloned() else { return Vec::new() };
         self.network.read(|app| asked.read(app, &item).models)
+    }
+
+    /// The composer's scenes for the shots (tests/rust_shots_composer.py: the same text and files).
+    pub(super) fn composer_scene(&mut self, name: &str, cx: &mut Context<Self>) {
+        use client_core::composer::scenes;
+        let window = self.window;
+        let focus = self.composer.editor.read(cx).focus_handle(cx);
+        let _ = window.update(cx, |_, window, _| window.focus(&focus));
+        match name {
+            "typed" => self.put_box(scenes::TYPED, None, cx),
+            "slash" | "mention" => {
+                let typed = if name == "slash" { "/" } else { "@" };
+                self.composer.state.inserted(typed, 0, "");
+                self.put_box(typed, None, cx);
+                self.complete(cx);
+            }
+            "attached" => {
+                let cwd = PathBuf::from(self.cwd.clone().unwrap_or_default());
+                self.attach_paths(scenes::FILES.iter().map(|f| cwd.join(f)).collect(), cx);
+            }
+            "queued" => {
+                let source = self.view.selected_chat.clone().filter(|c| !c.host.is_empty());
+                self.put_box(scenes::QUEUED, None, cx);
+                let typed = self.box_markdown(cx);
+                self.route_send_now(Route::Queue, typed, source, cx);
+            }
+            "model" => self.menu = Some(super::Menu::Model),
+            "effort" => self.menu = Some(super::Menu::Effort),
+            "mode" => self.menu = Some(super::Menu::Mode),
+            _ => {}
+        }
+        cx.notify();
     }
 }
 

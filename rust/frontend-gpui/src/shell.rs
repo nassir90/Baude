@@ -9,7 +9,6 @@ use client_core::{
     connection::Identity,
     desktop::{self, SidebarGroup},
     disk,
-    models::ModelChoices,
     network::{Network, NetworkOptions},
     state::{HostItem, LinkState, ViewState},
     transcript::{History, Item, Row},
@@ -177,7 +176,6 @@ struct Frame {
     all_groups: Vec<(String, String)>,
     local: Option<String>,
     current: Option<Session>,
-    models: ModelChoices,
     /// What's wrong: a host lost, a host's health items.
     problems: Vec<String>,
 }
@@ -466,11 +464,6 @@ impl Shell {
                     }
                 })
                 .collect();
-            let preferred = selected
-                .as_ref()
-                .map(|chat| chat.host.as_str())
-                .or(self.new_host.as_deref())
-                .or(local.as_deref());
             let settings = self.chrome.settings();
             let chats = state.hosts.remotes.values().flat_map(|r| {
                 let g = r.info.as_ref().and_then(|i| i.group.as_deref());
@@ -487,7 +480,6 @@ impl Shell {
                 ),
                 hosts,
                 all_groups: client_core::groups::known_groups(&settings, chats),
-                models: ModelChoices::offered(state, preferred),
                 local,
                 current,
                 problems,

@@ -5,9 +5,7 @@
 use std::{collections::BTreeSet, sync::OnceLock};
 
 use regex::Regex;
-use serde_json::{Value, json};
-
-use crate::state::AppState;
+use serde_json::Value;
 
 /// A model a chat can run on, as claude's initialize lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -97,40 +95,6 @@ impl ModelChoices {
         choices
     }
 
-    /// Every model the hosts offer, preferred's first: each one's claude (its initialize, else the catalog it last
-    /// heard) and its other providers'.
-    pub fn offered(app: &AppState, preferred: Option<&str>) -> Self {
-        let remotes = &app.hosts.remotes;
-        let hosts = preferred.and_then(|id| remotes.get(id)).into_iter().chain(
-            remotes
-                .iter()
-                .filter(|(id, _)| Some(id.as_str()) != preferred)
-                .map(|(_, host)| host),
-        );
-        let mut listed = Vec::new();
-        for info in hosts.filter_map(|host| host.info.as_ref()) {
-            listed.extend(
-                info.init
-                    .as_ref()
-                    .and_then(Option::as_ref)
-                    .and_then(|init| init.get("models"))
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .cloned(),
-            );
-            listed.extend(info.models.iter().flatten().map(|model| json!(model)));
-            listed.extend(
-                info.providers
-                    .iter()
-                    .flatten()
-                    .flat_map(|p| p.models.iter().flatten())
-                    .map(|model| json!(model)),
-            );
-        }
-        Self::new(&listed)
-    }
-
     /// The choice a chat's model is: by value first, then by what it resolves to.
     pub fn find(&self, model: Option<&str>) -> Option<&ModelChoice> {
         let model = model?;
@@ -189,16 +153,8 @@ fn families() -> &'static Families {
     })
 }
 
-/// The program a model runs on as its value says (models.model_program, without the scan for MLX's downloads).
-pub fn program(value: &str) -> &'static str {
-    if value.starts_with("codex/") {
-        "codex"
-    } else if value.starts_with("antigravity/") {
-        "antigravity"
-    } else {
-        "claude"
-    }
-}
+/// The program a model runs on (model_menus.program: one reading for the header and the transcript).
+pub use crate::model_menus::program;
 
 /// The family icon key of value (named label) (pickers.model_family): its program's, else the first family whose
 /// pattern finds a word of its name, else its value's last part; None: "Other", no icon.

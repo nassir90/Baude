@@ -11,7 +11,6 @@ mod wire;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeSet,
     rc::Rc,
 };
 
@@ -20,9 +19,8 @@ use client_core::{
         PAD,
         attach::{self, Attachment, Kind},
         draft::{BoxDraft, DraftBox},
-        mentions::{self, Space},
-        queue::{Queue, Queued},
-        slash::{self, Command},
+        mentions,
+        queue::Queued,
         text::{self, Change, LineKind, Tag},
     },
     copy::say,
@@ -31,9 +29,9 @@ use gtk::{gdk, glib, graphene, gsk, pango, subclass::prelude::*};
 use gtk4 as gtk;
 use libadwaita::prelude::*;
 
-pub use menus::{Menus, Pick};
+pub use menus::Menus;
 pub use pick::PickList;
-pub use status::{StatusBar, StatusInput};
+pub use status::StatusBar;
 
 use crate::widgets::px;
 

@@ -358,14 +358,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// The chat's model as the header shows it: its own, the draft's choice, else its host's default.
-    fn model_value(&self) -> Option<String> {
-        self.current()
-            .and_then(|chat| chat.model.clone().flatten())
-            .or_else(|| self.draft_options.model.clone())
-            .or_else(|| self.frame.models.default.clone())
-    }
-
     fn header(
         &self,
         skin: &Skin,

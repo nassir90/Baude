@@ -484,3 +484,11 @@ pub async fn sign_out() -> String {
         Err(_) => say("chat_notes.sign_out_failed", &[("why", "timed out".into())]),
     }
 }
+
+/// The composer's scenes for the shots, the same in every frontend and the Python app's (tests/rust_shots_composer.py).
+pub mod scenes {
+    pub const TYPED: &str = "# Plan\n**Bold** and *italic* with `code`\n- first\n- second\n> a quote\n```\nfn main() {}\n```\nlast line";
+    pub const QUEUED: &str = "Then run the tests and tell me what failed.";
+    /// Attached from the chat's folder.
+    pub const FILES: [&str; 2] = ["notes.txt", "shot.png"];
+}

@@ -2078,7 +2078,7 @@ fn scene(shell: &Rc<Shell>, name: String) {
                     eprintln!("scene tiles: {error}");
                 }
             }
-            _ => {}
+            other => shell.composer_scene(other),
         }
         done_at = Some(std::time::Instant::now());
         glib::ControlFlow::Continue

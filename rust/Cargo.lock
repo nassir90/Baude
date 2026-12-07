@@ -1584,6 +1584,8 @@ dependencies = [
  "hex",
  "jiff 0.2.46",
  "libc",
+ "memchr",
+ "memmap2",
  "portable-pty",
  "regex",
  "ring",

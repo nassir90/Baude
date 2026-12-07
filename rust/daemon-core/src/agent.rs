@@ -103,7 +103,7 @@ impl Agent {
         let exe = claude().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "Claude Code isn't installed")
         })?;
-        let mut command = Command::new(exe);
+        let mut command = Command::new(&exe);
         let mode = text(&session.meta["mode"]).unwrap_or("default");
         command.args([
             "-p",
@@ -140,6 +140,11 @@ impl Agent {
         if session.meta["ephemeral"] == true {
             command.arg("--no-session-persistence");
         }
+        // (Claude in Chrome, as claude --chrome: browser use, in the browser you're signed in to; off with
+        // BAUDE_CHROME=0, and for a claude too old to know it)
+        if env::var("BAUDE_CHROME").map_or(true, |v| v != "0") && has_flag(&exe, "--chrome") {
+            command.arg("--chrome");
+        }
         for (field, flag) in [
             ("system", "--append-system-prompt"),
             ("add_dirs", "--add-dir"),
@@ -160,6 +165,10 @@ impl Agent {
                     .arg(flag)
                     .args(list.iter().filter_map(Value::as_str));
             }
+        }
+        // (Claude's fast mode, as it was left, where its model and its claude have it: #440)
+        if session.meta["fast"] == true && crate::models::fast_capable(&session.meta["model"]) && has_flag(&exe, "--fast-mode") {
+            command.args(["--fast-mode", "on"]);
         }
         for (key, _) in env::vars_os() {
             if key.to_string_lossy().starts_with("CLAUDE_CODE_")
@@ -360,10 +369,41 @@ pub(crate) fn executable(name: &Path) -> Option<PathBuf> {
         .find(|p| executable(p))
 }
 
+/// Does this claude know flag (an option of a newer one: --chrome)? Its file is searched for it, never run, once per
+/// version (its path, size and time): a claude too old for it would refuse to start with it.
+pub(crate) fn has_flag(exe: &Path, flag: &str) -> bool {
+    static FLAGS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(String, PathBuf, u64, i64), bool>>> =
+        std::sync::LazyLock::new(Default::default);
+    let path = executable(exe).unwrap_or_else(|| exe.to_owned());
+    let Ok(path) = fs::canonicalize(&path) else { return false };
+    let Ok(st) = fs::metadata(&path) else { return false };
+    use std::os::unix::fs::MetadataExt;
+    let key = (flag.to_owned(), path.clone(), st.size(), st.mtime() * 1_000_000_000 + st.mtime_nsec());
+    if let Some(&known) = FLAGS.lock().unwrap().get(&key) {
+        return known;
+    }
+    let Ok(file) = fs::File::open(&path) else { return false };
+    // (an empty file can't be mapped: Python's mmap says ValueError, so no)
+    let Ok(map) = (unsafe { memmap2::Mmap::map(&file) }) else { return false };
+    let known = memchr::memmem::find(&map, flag.as_bytes()).is_some();
+    FLAGS.lock().unwrap().insert(key, known);
+    known
+}
+
 pub(crate) fn claude() -> Option<PathBuf> {
-    env::var_os("BAUDE_CLAUDE")
-        .and_then(|p| executable(Path::new(&p)))
-        .or_else(|| executable(Path::new("claude")))
+    static PASSED_OVER: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<std::ffi::OsString>>> =
+        std::sync::LazyLock::new(Default::default);
+    let named = env::var_os("BAUDE_CLAUDE").filter(|p| !p.is_empty());
+    if let Some(found) = named.as_ref().and_then(|p| executable(Path::new(p))) {
+        return Some(found);
+    }
+    if let Some(named) = named
+        && PASSED_OVER.lock().unwrap().insert(named.clone())
+    {
+        // (said once, on stderr: the host process's, in its host.log)
+        eprintln!("BAUDE_CLAUDE={} isn't there to run: using the claude found without it", named.to_string_lossy());
+    }
+    executable(Path::new("claude"))
         .or_else(|| {
             if !cfg!(target_os = "macos") {
                 return None;

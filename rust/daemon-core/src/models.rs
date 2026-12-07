@@ -450,3 +450,15 @@ mod tests {
         assert_eq!(proxied(&json!("agent/m/x/y")), Some(("m".into(), "x/y".into())));
     }
 }
+
+/// Might Claude's fast mode be on for model (an Opus, or the CLI's default, which is one), so its claude is started
+/// with it: the CLI's own supportsFastMode says for sure, as the window's toggle shows it (BaudeInternal#440).
+pub(crate) fn fast_capable(model: &serde_json::Value) -> bool {
+    let m = match model {
+        serde_json::Value::String(s) if !s.is_empty() => s.to_lowercase(),
+        serde_json::Value::Null | serde_json::Value::Bool(false) => "default".to_owned(),
+        serde_json::Value::String(_) => "default".to_owned(),
+        other => other.to_string().to_lowercase(),
+    };
+    crate::sessions::program(model) == "claude" && (m == "default" || m.contains("opus"))
+}

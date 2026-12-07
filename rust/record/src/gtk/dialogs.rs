@@ -265,24 +265,6 @@ pub fn ask_export(win: &Rc<Win>, notebooks: Vec<Notebook>, name: &str) {
     d.present(Some(&win.window));
 }
 
-/// "Version {commit}" and when it was made, from the checkout Record runs from.
-fn version() -> (String, String) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&root)
-        .args(["log", "-1", "--format=%h%x09%cd", "--date=format:%-d %b %Y"])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
-            let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            let (commit, date) = text.split_once('\t').unwrap_or((&text, ""));
-            (format!("Version {commit}"), date.to_string())
-        }
-        _ => ("Version unknown".into(), "Not a git checkout".into()),
-    }
-}
-
 /// ☰ → Settings… (Ctrl/⌘+,): Record's own rows (what its window does), each taken at once and kept.
 pub fn settings(win: &Rc<Win>) {
     let d = adw::PreferencesDialog::builder()
@@ -329,7 +311,7 @@ pub fn settings(win: &Rc<Win>) {
         }
     });
     group.add(&markup);
-    let (said, when) = version();
+    let (said, when) = crate::version::version();
     group.add(&adw::ActionRow::builder().title(said).subtitle(when).build());
     let backup = adw::SwitchRow::builder()
         .title("Include glossary and chats in backup")

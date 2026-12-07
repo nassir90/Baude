@@ -6,6 +6,8 @@
 
 use std::{path::PathBuf, process::ExitCode};
 
+mod version;
+
 #[cfg(feature = "gpui")]
 mod gpui;
 #[cfg(feature = "gtk")]

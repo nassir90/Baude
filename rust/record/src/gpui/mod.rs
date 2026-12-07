@@ -1135,79 +1135,87 @@ impl Record {
         });
     }
 
+    /// ☰ → Settings… (Ctrl/⌘+,): Record's own rows, each taken at once and kept, as the gtk-rs window's.
     fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity().downgrade();
-        let sizes: Entity<Option<String>> = cx.new(|_| None);
-        let notebooks = self.store.notebooks.clone();
-        let s = sizes.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { zip_sizes(&notebooks) });
-        cx.spawn(async move |_, cx| {
-            let (alone, whole) = task.await;
-            let said = match whole {
-                Some(whole) => format!(
-                    "{}, or {} with glossary and chats",
-                    size_text(alone),
-                    size_text(whole)
-                ),
-                None => format!("{}; with glossary and chats, not known", size_text(alone)),
-            };
-            let _ = s.update(cx, |x, cx| {
-                *x = Some(said);
-                cx.notify();
-            });
-        })
-        .detach();
+        // (the export rows: this notebook, if one's open, and all of them; their sizes worked out off the main thread)
+        let mut wanted: Vec<(bool, String, Vec<Notebook>)> = Vec::new();
+        if let Some(n) = self.notebook() {
+            wanted.push((false, format!("Export {}…", book(false)), vec![n.clone()]));
+        }
+        wanted.push((true, format!("Export All {}…", book(true)), self.store.notebooks.clone()));
+        let sizes: Entity<Vec<Option<String>>> = cx.new(|_| vec![None; wanted.len()]);
+        for (at, (_, _, notebooks)) in wanted.iter().enumerate() {
+            let (s, notebooks) = (sizes.clone(), notebooks.clone());
+            let task = cx.background_executor().spawn(async move { zip_sizes(&notebooks) });
+            cx.spawn(async move |_, cx| {
+                let (alone, whole) = task.await;
+                let said = match whole {
+                    Some(whole) => format!("{}, or {} with glossary and chats", size_text(alone), size_text(whole)),
+                    None => format!("{}; with glossary and chats, not known", size_text(alone)),
+                };
+                let _ = s.update(cx, |x, cx| {
+                    x[at] = Some(said);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let exports: Vec<(bool, String)> = wanted.into_iter().map(|(all, title, _)| (all, title)).collect();
+        let (said, when) = crate::version::version();
         window.open_dialog(cx, move |dialog, _, cx| {
             let Some(this) = me.upgrade() else {
                 return dialog;
             };
             let (full, backup_all, markup) = {
                 let r = this.read(cx);
-                (
-                    r.store.full_width,
-                    r.store.backup_all,
-                    r.store.markup.clone(),
-                )
+                (r.store.full_width, r.store.backup_all, r.store.markup.clone())
             };
+            let muted = cx.theme().muted_foreground;
             let row = |title: SharedString, sub: Option<String>, end: gpui::AnyElement| {
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
                     .py_2()
-                    .child(div().flex_1().child(title).children(sub.map(|s| {
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(s)
-                    })))
+                    .child(div().flex_1().child(title).children(sub.map(|s| div().text_sm().text_color(muted).child(s))))
                     .child(end)
             };
             let t1 = this.clone();
             let t2 = this.clone();
-            let marks = client_core::record::store::MARKUP_MODES
-                .iter()
-                .map(|(key, said)| {
-                    let t = this.clone();
-                    let key = key.to_string();
-                    Button::new(SharedString::from(format!("markup-{key}")))
-                        .label(*said)
-                        .small()
-                        .when(markup == key, |b| b.primary())
-                        .on_click(move |_, _, cx| {
-                            t.update(cx, |this, cx| {
-                                this.store.markup = key.clone();
-                                this.save_now();
-                                cx.notify();
-                            })
+            let marks = client_core::record::store::MARKUP_MODES.iter().map(|(key, said)| {
+                let t = this.clone();
+                let key = key.to_string();
+                Button::new(SharedString::from(format!("markup-{key}")))
+                    .label(*said)
+                    .small()
+                    .when(markup == key, |b| b.primary())
+                    .on_click(move |_, _, cx| {
+                        t.update(cx, |this, cx| {
+                            this.store.markup = key.clone();
+                            this.save_now();
+                            cx.notify();
                         })
-                });
-            let sizes_said = sizes
-                .read(cx)
-                .clone()
-                .unwrap_or_else(|| "Working out size…".into());
+                    })
+            });
+            let sized = sizes.read(cx).clone();
+            let export_rows = exports.iter().enumerate().map(|(at, (all, title))| {
+                let (t, all) = (this.clone(), *all);
+                div()
+                    .id(("export", at))
+                    .rounded(px(6.))
+                    .hover(|el| el.bg(cx.theme().list_hover))
+                    .cursor_pointer()
+                    .child(row(
+                        title.clone().into(),
+                        Some(sized.get(at).cloned().flatten().unwrap_or_else(|| "Working out size…".into())),
+                        gpui_component::Icon::new(IconName::ChevronRight).size(px(16.)).into_any_element(),
+                    ))
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        t.update(cx, |this, cx| this.ask_export(all, window, cx));
+                    })
+            });
             dialog
                 .title(say("window.settings_title", &[]))
                 .w(px(820.))
@@ -1225,11 +1233,8 @@ impl Record {
                         })
                         .into_any_element(),
                 ))
-                .child(row(
-                    "Markup visibility".into(),
-                    None,
-                    div().flex().gap_1().children(marks).into_any_element(),
-                ))
+                .child(row("Markup visibility".into(), None, div().flex().gap_1().children(marks).into_any_element()))
+                .child(row(said.clone().into(), Some(when.clone()), div().into_any_element()))
                 .child(row(
                     "Include glossary and chats in backup".into(),
                     Some(short_dir(&backup_zip().to_string_lossy())),
@@ -1244,11 +1249,7 @@ impl Record {
                         })
                         .into_any_element(),
                 ))
-                .child(row(
-                    format!("Export All {}…", book(true)).into(),
-                    Some(sizes_said),
-                    div().into_any_element(),
-                ))
+                .child(div().border_t_1().border_color(cx.theme().border).mt_2().pt_2().children(export_rows))
         });
     }
 
@@ -1804,6 +1805,29 @@ impl Render for Record {
         div()
             .size_full()
             .relative()
+            // (the window's keys, as the gtk-rs window's: Ctrl/⌘+N a notebook, +Shift+L the shown tab's link, +, Settings,
+            // +W the tab closed)
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                let m = ev.keystroke.modifiers;
+                let mine = if cfg!(target_os = "macos") { m.platform && !m.control } else { m.control && !m.platform };
+                if !mine || m.alt {
+                    return;
+                }
+                match (ev.keystroke.key.as_str(), m.shift) {
+                    ("n", false) => this.new_notebook(window, cx),
+                    ("l", true) => {
+                        let at = this.selected;
+                        this.copy_link(at, window, cx);
+                    }
+                    (",", false) => this.settings(window, cx),
+                    ("w", false) if !this.tabs.is_empty() => {
+                        let at = this.selected;
+                        this.close_tab(at, cx);
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
             .flex()
             .flex_col()
             .when(self.frame.is_none(), |el| el.bg(theme.background))

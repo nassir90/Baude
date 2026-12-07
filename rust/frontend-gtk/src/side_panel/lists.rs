@@ -238,32 +238,68 @@ pub fn list(placeholder: Option<&str>) -> gtk::ListBox {
     list
 }
 
-/// Finished's header: its caret and word, folded or open (markdownview.group_header, as the Inbox's Dismissed).
-pub fn finished_header(open: bool) -> gtk::Button {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    row.append(&gtk::Image::from_icon_name(if open {
-        "pan-down-symbolic"
-    } else {
-        "pan-end-symbolic"
-    }));
-    let label = gtk::Label::builder()
-        .label(say("meta.finished", &[]))
-        .xalign(0.)
-        .css_classes(["heading", "dim-label"])
-        .build();
-    row.append(&label);
-    gtk::Button::builder()
-        .child(&row)
-        .css_classes(["flat", "group-header"])
-        .halign(gtk::Align::Start)
-        .build()
+/// Finished's header (markdownview.group_header, as the sidebar's groups and the Inbox's Dismissed): its name, and an
+/// arrow just right of it that folds it, shown while the pointer's near or while it's folded.
+pub struct FinishedHeader {
+    pub root: gtk::Box,
+    pub arrow: gtk::Button,
+}
+
+impl FinishedHeader {
+    fn new() -> Self {
+        let root = gtk::Box::builder()
+            .spacing(2)
+            .css_classes(["sidebar-header"])
+            .build();
+        let name = gtk::Label::builder()
+            .label(say("meta.finished", &[]))
+            .xalign(0.)
+            .css_classes(["sidebar-folder"])
+            .build();
+        let arrow = gtk::Button::builder()
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "folder-arrow"])
+            .build();
+        root.append(&name);
+        root.append(&arrow);
+        root.append(&gtk::Box::builder().hexpand(true).build());
+        let near = gtk::EventControllerMotion::new();
+        let (a, b) = (root.clone(), root.clone());
+        near.connect_enter(move |_, _, _| a.add_css_class("hover"));
+        near.connect_leave(move |_| b.remove_css_class("hover"));
+        root.add_controller(near);
+        let header = Self { root, arrow };
+        header.set_collapsed(true);
+        header
+    }
+
+    fn set_collapsed(&self, on: bool) {
+        self.arrow.set_icon_name(if on {
+            "pan-end-symbolic"
+        } else {
+            "pan-down-symbolic"
+        });
+        self.arrow.set_tooltip_text(Some(&say(
+            if on {
+                "common.expand"
+            } else {
+                "common.collapse"
+            },
+            &[],
+        )));
+        if on {
+            self.arrow.add_css_class("collapsed");
+        } else {
+            self.arrow.remove_css_class("collapsed");
+        }
+    }
 }
 
 /// The page's lists: live, then Finished's header and its list (shown once it has rows; its list while it's open).
 pub struct Folding {
     pub root: gtk::Box,
     pub live: gtk::ListBox,
-    pub header: gtk::Button,
+    pub header: FinishedHeader,
     pub done: gtk::ListBox,
 }
 
@@ -271,13 +307,13 @@ impl Folding {
     pub fn new(placeholder: &str) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let live = list(Some(placeholder));
-        let header = finished_header(false);
+        let header = FinishedHeader::new();
         let done = list(None);
         for list in [&live, &done] {
             list.set_margin_end(px("gap.inside"));
         }
         root.append(&live);
-        root.append(&header);
+        root.append(&header.root);
         root.append(&done);
         Self {
             root,
@@ -289,16 +325,8 @@ impl Folding {
 
     /// Shown as it is: n_live and n_done rows, Finished open or not.
     pub fn show(&self, n_live: usize, n_done: usize, open: bool) {
-        self.header.set_visible(n_done > 0);
-        if let Some(row) = self.header.child().and_downcast::<gtk::Box>()
-            && let Some(caret) = row.first_child().and_downcast::<gtk::Image>()
-        {
-            caret.set_icon_name(Some(if open {
-                "pan-down-symbolic"
-            } else {
-                "pan-end-symbolic"
-            }));
-        }
+        self.header.root.set_visible(n_done > 0);
+        self.header.set_collapsed(!open);
         self.done.set_visible(n_done > 0 && open);
         self.live.set_visible(n_live > 0 || n_done == 0);
     }

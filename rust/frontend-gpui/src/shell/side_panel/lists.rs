@@ -383,6 +383,7 @@ pub const ROW_H: f32 = 58.;
 /// A row's body: [prefix] title over its line [suffix], at an action row's padding; greyed once finished.
 pub fn list_row(
     title: AnyElement,
+    title_font: Option<gpui::SharedString>,
     line: &str,
     prefix: Vec<AnyElement>,
     suffix: Vec<AnyElement>,
@@ -405,37 +406,62 @@ pub fn list_row(
                 .py(px(8.))
                 .gap(px(2.))
                 .justify_center()
-                .child(div().min_w_0().truncate().child(title))
-                .when(!line.is_empty(), |el| {
-                    el.child(
+                // (each line a row's flex child: a text cut short measured in a column comes out as nothing but "…")
+                .child(
+                    row().w_full().child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(metrics.caption))
-                            .text_color(theme.muted_foreground)
-                            .child(line.to_owned()),
+                            .when_some(title_font, |el, font| el.font_family(font))
+                            .child(title),
+                    ),
+                )
+                .when(!line.is_empty(), |el| {
+                    el.child(
+                        row().w_full().child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(metrics.caption))
+                                .text_color(theme.muted_foreground)
+                                .child(line.to_owned()),
+                        ),
                     )
                 }),
         )
         .children(suffix)
 }
 
-/// Finished's header: its caret and word (the Inbox's Dismissed).
+/// Finished's header (markdownview.group_header, as the sidebar's groups and the Inbox's Dismissed): its name, and an
+/// arrow just right of it that folds it, shown while the pointer's on it or while it's folded.
 pub fn finished_header(id: &'static str, open: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    let group: gpui::SharedString = format!("{id}-group").into();
     row()
         .id(id)
-        .gap(px(6.))
-        .px(px(6.))
-        .py(px(4.))
+        .group(group.clone())
+        .gap(px(2.))
+        .px(px(2.))
         .cursor_pointer()
-        .text_color(theme.muted_foreground)
-        .font_weight(gpui::FontWeight::BOLD)
-        .child(icon(if open {
-            "adwaita/pan-down-symbolic.svg"
-        } else {
-            "adwaita/pan-end-symbolic.svg"
-        }))
         .child(say("meta.finished", &[]))
+        .child(
+            div()
+                .size(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(if open { 0. } else { 0.75 })
+                .group_hover(group, |el| el.opacity(0.75))
+                .child(
+                    icon(if open {
+                        "adwaita/pan-down-symbolic.svg"
+                    } else {
+                        "adwaita/pan-end-symbolic.svg"
+                    })
+                    .text_color(theme.foreground),
+                ),
+        )
 }
 
 /// A page's blank line, inside its list (sidepanel._empty).

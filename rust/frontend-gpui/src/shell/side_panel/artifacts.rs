@@ -82,7 +82,8 @@ pub fn render(
                 cx.notify();
             }));
         let row = lists::list_row(
-            div().child(artifact.title()).into_any_element(),
+            artifact.title().into_any_element(),
+            None,
             &artifact.line(),
             vec![icon(path).text_color(theme.primary).into_any_element()],
             vec![open.into_any_element(), copy.into_any_element()],

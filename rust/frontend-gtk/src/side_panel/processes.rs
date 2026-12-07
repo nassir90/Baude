@@ -498,7 +498,7 @@ impl PanelPage for View {
             }
         });
         let weak = Rc::downgrade(shell);
-        self.folding.header.connect_clicked(move |_| {
+        self.folding.header.arrow.connect_clicked(move |_| {
             if let Some(shell) = weak.upgrade() {
                 lists::with(&shell, |chat, _, _| {
                     chat.procs_finished = !chat.procs_finished

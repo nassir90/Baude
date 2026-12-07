@@ -49,7 +49,8 @@ fn rows_of(rows: &[Row], live: bool, metrics: Metrics, cx: &mut Context<Shell>) 
                 prefix.swap(0, 1);
             }
             let body = lists::list_row(
-                div().child(r.title.clone()).into_any_element(),
+                r.title.clone().into_any_element(),
+                None,
                 &r.line,
                 prefix,
                 vec![
@@ -209,10 +210,14 @@ pub fn render(
                 .ml(px(6.))
                 .gap(px(2.))
                 .child(
-                    div()
-                        .truncate()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .child(title),
+                    row().w_full().child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(title),
+                    ),
                 )
                 .when(!info.is_empty(), |el| {
                     el.child(

@@ -40,10 +40,10 @@ struct Shown {
     output: String,
 }
 
-/// A title as its row has it: Claude's words, or the command as code in the shell's colours.
-fn title(text: &str, is_code: bool, theme: &Theme) -> AnyElement {
+/// A title's text alone (its row cuts it short), coloured as the shell's code if it's a command.
+fn title_text(text: &str, is_code: bool, theme: &Theme) -> AnyElement {
     if !is_code {
-        return div().truncate().child(text.to_owned()).into_any_element();
+        return text.to_owned().into_any_element();
     }
     let highlights = code::spans(text, "bash", theme.mode.is_dark())
         .into_iter()
@@ -58,10 +58,8 @@ fn title(text: &str, is_code: bool, theme: &Theme) -> AnyElement {
             )
         })
         .collect::<Vec<_>>();
-    div()
-        .truncate()
-        .font_family(theme.mono_font_family.clone())
-        .child(StyledText::new(text.to_owned()).with_highlights(highlights))
+    StyledText::new(text.to_owned())
+        .with_highlights(highlights)
         .into_any_element()
 }
 
@@ -83,7 +81,14 @@ fn code_box(text: &str, lang: &str, metrics: Metrics, theme: &Theme) -> AnyEleme
                 .text_color(theme.muted_foreground)
                 .child(lang.to_owned()),
         )
-        .child(text.trim_end().to_owned())
+        .child(
+            div()
+                .id(SharedString::from(format!("code:{lang}:{}", text.len())))
+                .overflow_x_scroll()
+                .whitespace_nowrap()
+                .pr(px(40.))
+                .child(text.trim_end().to_owned()),
+        )
         .into_any_element()
 }
 
@@ -185,7 +190,8 @@ fn rows_of(
                 .into_any_element(),
             );
             let line = lists::list_row(
-                title(&s.row.title, s.row.code, &theme),
+                title_text(&s.row.title, s.row.code, &theme),
+                s.row.code.then(|| theme.mono_font_family.clone()),
                 &s.row.line,
                 vec![lists::mark(s.row.mark, &theme)],
                 if live { suffix } else { Vec::new() },
@@ -366,7 +372,18 @@ pub fn render(
                 .flex_1()
                 .ml(px(6.))
                 .gap(px(2.))
-                .child(title(&s.row.title, s.row.code, &theme))
+                .child(
+                    row().w_full().child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(s.row.code, |el| {
+                                el.font_family(theme.mono_font_family.clone())
+                            })
+                            .child(title_text(&s.row.title, s.row.code, &theme)),
+                    ),
+                )
                 .when(!s.row.line.is_empty(), |el| {
                     el.child(
                         div()

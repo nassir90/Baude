@@ -314,11 +314,10 @@ fn accent_row(shell: &Rc<Shell>) -> adw::ComboRow {
         label.set_text(&prefs::accent_label(&name));
         let name = name.to_string();
         dot.set_draw_func(move |area, cr, w, h| {
-            let rgb = prefs::accent_rgb(&name).unwrap_or_else(|| {
-                let c = area.color();
-                let _ = c;
-                system_accent()
-            });
+            // (System's dot: the theme's accent while a theme sets one, else the desktop's: theming.settings_accent)
+            #[allow(deprecated)]
+            let themed = area.style_context().lookup_color("accent_bg_color").map(|c| [c.red(), c.green(), c.blue()]);
+            let rgb = prefs::accent_rgb(&name).or(themed).unwrap_or_else(system_accent);
             cr.set_source_rgb(rgb[0].into(), rgb[1].into(), rgb[2].into());
             let r = f64::from(w.min(h)) / 2.0;
             cr.arc(f64::from(w) / 2.0, f64::from(h) / 2.0, r, 0.0, std::f64::consts::TAU);

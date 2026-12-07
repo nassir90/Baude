@@ -37,7 +37,8 @@ impl Look {
         let dark = t.mode.is_dark();
         Self {
             dialog: t.background,
-            card: if dark { t.background.blend(gpui::white().opacity(0.06)) } else { gpui::white() },
+            // (the theme's card colour: a package's own, or white and dark grey in the Default theme)
+            card: t.popover,
             border: t.border,
             fg: t.foreground,
             dim: t.muted_foreground,

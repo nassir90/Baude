@@ -1096,3 +1096,20 @@ pub(crate) fn read_subagents(path: Option<&Path>, have: &Value, limit: &Value) -
     }
     json!({"files": files, "more": more})
 }
+
+/// A companion app's Rust binary (emission, multiplex, record): BAUDE_<NAME>_BIN, else the one beside this program
+/// (a release's, or a build's target folder), else the one on PATH that isn't a Python launcher. None: none here.
+pub(crate) fn companion(name: &str) -> Option<PathBuf> {
+    let var = format!("BAUDE_{}_BIN", name.to_uppercase());
+    if let Some(p) = std::env::var_os(&var).filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(name)));
+    if let Some(p) = beside.filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    let on_path = which::which(name).ok()?;
+    // (a launcher of Python's ~/.local/bin commands runs a .py: not the Rust app)
+    let text = std::fs::read(&on_path).ok()?;
+    (!text.starts_with(b"#!") || !String::from_utf8_lossy(&text[..text.len().min(400)]).contains(".py")).then_some(on_path)
+}

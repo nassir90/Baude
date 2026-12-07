@@ -75,7 +75,7 @@ impl Body {
         self.wake();
     }
 
-    fn wake(&mut self) {
+    pub fn wake(&mut self) {
         self.asleep = false;
         self.still = 0.0;
     }
@@ -103,7 +103,24 @@ pub struct Physics {
     pub face: Option<Vec3>,
     clock: f32,
     pub bodies: Vec<Body>,
+    /// The body held and pulled about on a string (scenephysics.Pull).
+    pub pull: Option<Pull>,
 }
+
+/// A body pulled on a string from a point on it (`local`, in its own frame) towards `target`; it snaps when
+/// stretched too far.
+#[derive(Clone, Copy, Debug)]
+pub struct Pull {
+    pub body: usize,
+    pub local: Vec3,
+    pub target: Vec3,
+}
+
+/// The string's slack length, its pull at full stretch (per kg), its damping, and how many lengths it snaps at.
+const STRETCH: f32 = 1.4;
+const FORCE: f32 = 42.0;
+const DAMPING: f32 = 3.2;
+const SNAP: f32 = 2.4;
 
 fn integrate(q: Quat, w: Vec3, h: f32) -> Quat {
     let (x, y, z, s) = (q.x, q.y, q.z, q.w);
@@ -129,6 +146,7 @@ impl Physics {
             face: None,
             clock: 0.0,
             bodies: Vec::new(),
+            pull: None,
         }
     }
 
@@ -139,7 +157,29 @@ impl Physics {
         }
     }
 
+    /// Whether something's moving that the next frames must show: one held, or one falling (not one floating at
+    /// its home: that's the scene's own motion).
+    pub fn moving(&self) -> bool {
+        self.pull.is_some() || self.bodies.iter().any(|b| !b.asleep && b.home.is_none())
+    }
+
     fn sub(&mut self, h: f32) {
+        if let Some(pull) = self.pull
+            && let Some(b) = self.bodies.get_mut(pull.body)
+        {
+            let anchor = b.world(pull.local);
+            let d = pull.target - anchor;
+            let length = d.length();
+            if length > STRETCH * SNAP {
+                self.pull = None;
+            } else if length > 1e-5 {
+                let tension = (length / STRETCH).min(1.0);
+                let va = b.velocity_at(anchor);
+                let j = (d * (FORCE * tension / length) - va * DAMPING) * h * b.mass;
+                b.impulse(j, anchor);
+                b.w *= (-1.2 * h).exp();
+            }
+        }
         self.clock += h;
         let (lin, ang) = ((-0.08 * h).exp(), (-0.5 * h).exp());
         for i in 0..self.bodies.len() {
@@ -161,8 +201,9 @@ impl Physics {
             self.contacts();
         }
         let hovering = self.hover.is_some();
-        for b in &mut self.bodies {
-            if b.asleep || (hovering && b.home.is_some()) {
+        let held = self.pull.map(|pull| pull.body);
+        for (i, b) in self.bodies.iter_mut().enumerate() {
+            if b.asleep || held == Some(i) || (hovering && b.home.is_some()) {
                 continue;
             }
             if b.v.length_squared() < 0.004 && b.w.length_squared() < 0.012 {
@@ -194,6 +235,9 @@ impl Physics {
             );
         let damp = (-hv.damping * h).exp();
         b.v = (b.v + (goal - b.p) * hv.spring * h) * damp;
+        if self.pull.is_some_and(|pull| pull.body == i) {
+            return;
+        }
         let turn = face.map_or(0.0, |f| (f.x - b.p.x).atan2(f.z - b.p.z));
         let want = Quat::from_rotation_y(turn + 0.12 * (t * 0.5 + k).sin());
         let sgn = if want.dot(b.q) < 0.0 { -1.0 } else { 1.0 };

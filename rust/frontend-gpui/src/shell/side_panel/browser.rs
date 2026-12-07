@@ -479,8 +479,9 @@ impl Render for BrowserPane {
         .on_click(cx.listener(|this, _, _, cx| this.act(Pane::reload, cx)));
         let address = div()
             .flex_1()
+            .flex_grow()
             .min_w(px(core::ADDRESS_PX as f32))
-            .child(Input::new(&self.address).small().disabled(!drives));
+            .child(Input::new(&self.address).small().w_full().disabled(!drives));
         let new = flat_icon("b-new", "adwaita/tab-new-symbolic.svg", say("browser.new_tab", &[]))
             .disabled(!drives)
             .on_click(cx.listener(|this, _, _, cx| this.act(Pane::new_tab, cx)));
@@ -844,15 +845,15 @@ impl Render for BrowserPane {
                 page.child(presence).into_any_element()
             }
         };
-        let inside = div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_hidden()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .child(body);
+        // (set into the panel as its other pages are: the inside's colour, frosted over a theme's scene)
+        let inside = match &self.skin {
+            Some(skin) => super::lists::inside(skin, &theme),
+            None => column().border_1().border_color(theme.border).bg(theme.list),
+        }
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(body);
         let said = self.pane.said.clone().filter(|_| !out).map(|said| {
             div()
                 .id("b-said")

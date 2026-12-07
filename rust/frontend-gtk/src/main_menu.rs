@@ -236,11 +236,12 @@ fn maximise(shell: &Rc<Shell>) {
 
 /// A view's split row: its name (opens on the active host), and a caret listing the hosts (another one).
 fn family_row(shell: &Rc<Shell>, popover: &gtk::PopoverMenu, action: Action) -> gtk::Box {
-    let row = gtk::Box::builder().hexpand(true).css_classes(["family-row"]).build();
+    // (menufamily.FamilyRow's classes: theming.py's CSS lays them out as the Python menu's)
+    let row = gtk::Box::builder().hexpand(true).css_classes(["baude-family-row"]).build();
     let name = gtk::Button::builder()
         .child(&gtk::Label::builder().label(action.label()).xalign(0.0).build())
         .hexpand(true)
-        .css_classes(["flat", "model-row"])
+        .css_classes(["flat", "baude-family-main"])
         .build();
     let (weak, pop) = (Rc::downgrade(shell), popover.downgrade());
     name.connect_clicked(move |_| {
@@ -261,7 +262,7 @@ fn family_row(shell: &Rc<Shell>, popover: &gtk::PopoverMenu, action: Action) -> 
     let caret = gtk::MenuButton::builder()
         .icon_name("pan-down-symbolic")
         .popover(&caret_pop)
-        .css_classes(["flat", "family-caret"])
+        .css_classes(["flat", "baude-family-hosts"])
         .valign(gtk::Align::Center)
         .halign(gtk::Align::Center)
         .build();

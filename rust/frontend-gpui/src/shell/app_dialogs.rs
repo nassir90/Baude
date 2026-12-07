@@ -304,7 +304,7 @@ impl Shell {
         };
         let rows = restart::blockers(&state, &own, &hostkey, chat);
         let list: AnyElement = if rows.is_empty() {
-            div().py(px(12.)).flex().justify_center().text_color(look.dim).child(say("hosts.restart_nothing", &[])).into_any_element()
+            kit::boxed(vec![div().py(px(12.)).flex().justify_center().text_color(look.dim).child(say("hosts.restart_nothing", &[])).into_any_element()], look).into_any_element()
         } else {
             let els: Vec<AnyElement> = rows
                 .into_iter()
@@ -345,8 +345,7 @@ impl Shell {
             kit::response("wait-force", say("hosts.force_restart", &[]), Response::Destructive).on_click(cx.listener(respond(Some(true)))).into_any_element(),
             kit::response("wait-restart", say("shared_settings.restart", &[]), Response::Suggested).on_click(cx.listener(respond(Some(false)))).into_any_element(),
         ];
-        let close = kit::round_button("wait-close", "✕").on_click(cx.listener(respond(None)));
-        let extra = kit::column().gap(px(8.)).child(div().id("wait-list").max_h(px(320.)).overflow_y_scroll().child(list)).child(kit::row().justify_end().child(close));
+        let extra = kit::column().gap(px(8.)).child(div().id("wait-list").max_h(px(320.)).overflow_y_scroll().child(list));
         kit::alert("waiting-for", say("hosts.restart_blockers", &[]), None, Some(extra.into_any_element()), responses, 600., look).into_any_element()
     }
 
@@ -1409,7 +1408,15 @@ impl Shell {
             "bot-settings" => self.open_bot_settings(&host, arg.as_deref().unwrap_or_default(), window, cx),
             "chat-access" => {
                 let id = arg.unwrap_or_default();
-                self.open_chat_access(&host, &id, &id, window, cx);
+                let title = self
+                    .network
+                    .read(|app| {
+                        let s = app.hosts.remotes.get(&host)?.chats.iter().find(|c| c.id == id)?;
+                        let v = serde_json::to_value(s).ok()?;
+                        v["bot"]["name"].as_str().or(v["title"].as_str()).map(str::to_owned)
+                    })
+                    .unwrap_or_default();
+                self.open_chat_access(&host, &id, &title, window, cx);
             }
             "waiting-for" => {
                 self.area.overlays.push(Overlay::WaitingFor { host: Some(host), initial: None, own: vec![] });

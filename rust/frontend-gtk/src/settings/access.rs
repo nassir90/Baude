@@ -50,7 +50,7 @@ impl Field {
             .sensitive(false)
             .build();
         let pills = adw::WrapBox::builder().child_spacing(4).line_spacing(4).hexpand(true).build();
-        let text = gtk::Text::builder().hexpand(true).valign(gtk::Align::Center).build();
+        let text = gtk::Text::builder().hexpand(true).width_chars(4).valign(gtk::Align::Center).build();
         root.append(&pills);
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::Single)

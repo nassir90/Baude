@@ -329,7 +329,7 @@ pub fn alert(
         .gap(px(12.))
         .items_center()
         .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).child(heading.into()))
-        .children(body.map(|b| div().text_color(look.fg).child(b)))
+        .children(body.map(|b| div().w_full().text_center().text_color(look.fg).child(b)))
         .children(extra.map(|e| column().w_full().child(e)));
     let foot = row().w_full().gap(px(12.)).px(px(24.)).pb(px(24.)).children(responses);
     let card = column()
@@ -360,9 +360,11 @@ pub fn alert(
 pub fn response(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: Response) -> Button {
     let b = Button::new(id).label(label.into());
     let b = match kind {
-        Response::Plain => b,
+        // (libadwaita's plain response: a grey pill, not a white one)
+        Response::Plain => b.bg(gpui::hsla(0., 0., 0.5, 0.16)),
         Response::Suggested => b.primary(),
-        Response::Destructive => b.danger(),
+        // (libadwaita's destructive response: red words on a pale red pill)
+        Response::Destructive => b.bg(gpui::hsla(0.99, 0.75, 0.55, 0.18)).text_color(gpui::hsla(0.99, 0.75, 0.45, 1.)),
     };
     b.flex_1()
 }
@@ -438,8 +440,8 @@ pub fn avatar(name: &str, size: f32, look: Look) -> Div {
         .size(px(size))
         .flex_shrink_0()
         .rounded_full()
-        .bg(look.accent.opacity(0.35))
-        .text_color(look.fg)
+        .bg(look.accent)
+        .text_color(look.accent_fg)
         .text_size(px(size * 0.4))
         .flex()
         .items_center()

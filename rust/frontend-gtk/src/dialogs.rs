@@ -35,11 +35,15 @@ pub fn install(shell: &Rc<Shell>) {
         shell.window.set_content(None::<&gtk::Widget>);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&content));
-        let top = gtk::Overlay::builder().child(&toasts).build();
+        content.set_vexpand(true);
+        // (the Capture bar under the window's content, pushing it up while a capture's pending: a bottom bar)
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        column.append(&toasts);
+        let bar = capture_bar(shell);
+        column.append(&bar);
+        let top = gtk::Overlay::builder().child(&column).build();
         shell.window.set_content(Some(&top));
         FRAME.with(|f| *f.borrow_mut() = Some((toasts, top.clone())));
-        let bar = capture_bar(shell);
-        top.add_overlay(&bar);
         CAPTURE_BAR.with(|b| *b.borrow_mut() = Some(bar));
     }
     let _ = prefs_running_font();
@@ -1334,17 +1338,18 @@ fn filed_toast(shell: &Rc<Shell>, repo: &str, result: &Result<String, String>, t
 
 /// The Capture bar: while a capture's pending, a bar at the window's foot (a camera, what to do, Cancel, Capture).
 fn capture_bar(shell: &Rc<Shell>) -> gtk::Revealer {
-    let bar = gtk::Box::builder().spacing(10).css_classes(["toolbar", "capture-bar"]).build();
-    bar.append(&gtk::Image::from_icon_name("camera-photo-symbolic"));
-    bar.append(&gtk::Label::builder().label(say("feedback.capture_bar", &[])).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build());
+    // (a Gtk.ActionBar, as the Python app's: the camera and the line at its start, Capture and Cancel at its end)
+    let bar = gtk::ActionBar::new();
+    bar.add_css_class("capture-bar");
+    bar.pack_start(&gtk::Image::from_icon_name("camera-photo-symbolic"));
+    bar.pack_start(&gtk::Label::builder().label(say("feedback.capture_bar", &[])).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build());
     let cancel = gtk::Button::builder().label(say("common.cancel", &[])).build();
     let capture = gtk::Button::builder().label(say("feedback.capture", &[])).css_classes(["suggested-action"]).build();
-    bar.append(&cancel);
-    bar.append(&capture);
+    bar.pack_end(&capture);
+    bar.pack_end(&cancel);
     let revealer = gtk::Revealer::builder()
         .child(&bar)
         .transition_type(gtk::RevealerTransitionType::SlideUp)
-        .valign(gtk::Align::End)
         .reveal_child(false)
         .build();
     {
@@ -1673,7 +1678,8 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
             "bot-settings" => bot_settings_dialog(&shell, &host, arg.as_deref().unwrap_or_default()),
             "chat-access" => {
                 let id = arg.unwrap_or_default();
-                crate::settings::chat_access(&shell, &host, &id, &id);
+                let title = chat_name(&shell, &host, &id);
+                crate::settings::chat_access(&shell, &host, &id, &title);
             }
             "waiting-for" => waiting_for(&shell, Some(host), None, vec![], Box::new(|| {})),
             "quit" => quit(&shell, false),
@@ -1828,4 +1834,16 @@ pub fn tab_order(dialog: &impl IsA<gtk::Widget>, order: Vec<gtk::Widget>) {
         glib::Propagation::Stop
     });
     dialog.add_controller(keys);
+}
+
+/// A chat's name as its row menu's dialogs say it: its Bot's name, else its title.
+pub fn chat_name(shell: &Rc<Shell>, host: &str, id: &str) -> String {
+    shell
+        .network
+        .read(|app| {
+            let s = app.hosts.remotes.get(host)?.chats.iter().find(|c| c.id == id)?;
+            let v = serde_json::to_value(s).ok()?;
+            v["bot"]["name"].as_str().or(v["title"].as_str()).map(str::to_owned)
+        })
+        .unwrap_or_default()
 }

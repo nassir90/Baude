@@ -223,6 +223,12 @@ impl Render for Shell {
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_send_feedback))
             .on_action(cx.listener(Self::on_maximise))
+            // (Esc leaves what's open over the window, as a libadwaita dialog's close does)
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" && !this.area.overlays.is_empty() {
+                    this.close_overlay(cx);
+                }
+            }))
     }
 }
 

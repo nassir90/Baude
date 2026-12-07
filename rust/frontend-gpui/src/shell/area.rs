@@ -11,8 +11,7 @@ use std::{
 use client_core::{
     access_rules,
     connection::Client,
-    feedback,
-    host_ask,
+    feedback, host_ask,
     host_filter::{self, HostChoice},
     state::{Settings, SettingsFile},
     subscriptions::{HostSubs, SignInCard},
@@ -35,7 +34,13 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 5] = [Page::General, Page::Subscriptions, Page::Dependencies, Page::Telemetry, Page::Access];
+    pub const ALL: [Page; 5] = [
+        Page::General,
+        Page::Subscriptions,
+        Page::Dependencies,
+        Page::Telemetry,
+        Page::Access,
+    ];
 
     pub fn of(name: &str) -> Page {
         match name {
@@ -83,23 +88,62 @@ pub struct Choice {
 /// What's open over the window.
 pub enum Overlay {
     Settings,
-    Changelog { commit: Option<String>, all: bool },
+    Changelog {
+        commit: Option<String>,
+        all: bool,
+    },
     Mesh,
     Feedback,
-    MarkRegions { at: usize, then_feedback: bool, drag: Option<(f32, f32, f32, f32)> },
-    WaitingFor { host: Option<String>, initial: Option<Value>, own: Vec<String> },
-    BotSettings { host: String, session: String, name: Entity<InputState>, picture: Option<Vec<u8>>, picked: Option<Vec<u8>>, is_bot: bool },
-    ChatAccess { host: String, session: String, title: String, state: Option<access_rules::State> },
+    MarkRegions {
+        at: usize,
+        then_feedback: bool,
+        drag: Option<(f32, f32, f32, f32)>,
+    },
+    WaitingFor {
+        host: Option<String>,
+        initial: Option<Value>,
+        own: Vec<String>,
+    },
+    BotSettings {
+        host: String,
+        session: String,
+        name: Entity<InputState>,
+        picture: Option<Vec<u8>>,
+        picked: Option<Vec<u8>>,
+        is_bot: bool,
+    },
+    ChatAccess {
+        host: String,
+        session: String,
+        title: String,
+        state: Option<access_rules::State>,
+    },
     /// Add Subscription's kind chooser: the host picked (index into hosts_here).
-    AddKind { host: usize },
+    AddKind {
+        host: usize,
+    },
     /// An Add account, Rename, Replace Token or Sign In Again form.
     AccountForm(AccountForm),
     /// A plain alert: heading, body, responses; what each does is its id's (alert_answered).
-    Alert { id: &'static str, heading: String, body: Option<String>, choices: Vec<Choice>, data: Value },
+    Alert {
+        id: &'static str,
+        heading: String,
+        body: Option<String>,
+        choices: Vec<Choice>,
+        data: Value,
+    },
     /// A host group's editor (Access).
-    GroupEditor { host: HostChoice, old: Option<String>, name: Entity<InputState>, picked: Vec<String> },
+    GroupEditor {
+        host: HostChoice,
+        old: Option<String>,
+        name: Entity<InputState>,
+        picked: Vec<String>,
+    },
     /// ☰ → Mesh's Rename: the host's key, its entry.
-    MeshRename { key: String, entry: Entity<InputState> },
+    MeshRename {
+        key: String,
+        entry: Entity<InputState>,
+    },
 }
 
 pub struct AccountForm {
@@ -176,7 +220,11 @@ pub struct Area {
     pub feedback_note: Option<Entity<InputState>>,
     pub themes: Value,
     pub scene: Option<(String, Instant)>,
-    pub menu_usage: Option<(client_core::main_menu::UsageTarget, client_core::main_menu::UsageRow, Instant)>,
+    pub menu_usage: Option<(
+        client_core::main_menu::UsageTarget,
+        client_core::main_menu::UsageRow,
+        Instant,
+    )>,
     pub maximised: Option<(bool, bool)>,
     pub ticking: bool,
     pub recorder: client_core::telemetry_events::Recorder,
@@ -223,7 +271,9 @@ thread_local! {
 impl Shell {
     /// settings.json followed: what another app (or this) writes is taken, and the window drawn again.
     pub(super) fn follow_settings(&mut self, cx: &mut Context<Self>) {
-        let Some(file) = self.area.file.as_ref() else { return };
+        let Some(file) = self.area.file.as_ref() else {
+            return;
+        };
         let mut changes = file.subscribe();
         cx.spawn(async move |weak, cx| {
             while changes.changed().await.is_ok() {
@@ -251,7 +301,13 @@ impl Shell {
     /// A turn sent in the chat open (telemetryview.Recorder.turn_sent).
     pub(super) fn telemetry_turn_sent(&mut self, cx: &mut Context<Self>) {
         let chat = self.view.selected_chat.clone().and_then(|item| {
-            let id = self.network.read(|app| app.hosts.remotes.get(&item.host).and_then(|r| r.info.as_ref()).map(|i| i.id.clone()))?;
+            let id = self.network.read(|app| {
+                app.hosts
+                    .remotes
+                    .get(&item.host)
+                    .and_then(|r| r.info.as_ref())
+                    .map(|i| i.id.clone())
+            })?;
             Some((id, item.id))
         });
         if let Some(chat) = chat {
@@ -263,22 +319,49 @@ impl Shell {
     /// Telemetry's chat events as the window changes (telemetryview.Recorder.look), told to this machine's host
     /// while it collects.
     pub(super) fn telemetry_look(&mut self, window_active: bool, cx: &mut Context<Self>) {
-        let Some(here) = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone())) else { return };
+        let Some(here) = self.network.read(|app| {
+            app.hosts
+                .remotes
+                .values()
+                .find(|r| r.mine())
+                .map(|r| r.key.clone())
+        }) else {
+            return;
+        };
         let (on, pid) = self.network.read(|app| {
-            let info = app.hosts.remotes.get(&here).and_then(|r| r.info.as_ref()).and_then(|i| serde_json::to_value(i).ok()).unwrap_or(Value::Null);
-            (info["telemetry"]["on"].as_bool() == Some(true), info["pid"].as_i64())
+            let info = app
+                .hosts
+                .remotes
+                .get(&here)
+                .and_then(|r| r.info.as_ref())
+                .and_then(|i| serde_json::to_value(i).ok())
+                .unwrap_or(Value::Null);
+            (
+                info["telemetry"]["on"].as_bool() == Some(true),
+                info["pid"].as_i64(),
+            )
         });
         let chat = self.view.selected_chat.clone().and_then(|item| {
-            let id = self.network.read(|app| app.hosts.remotes.get(&item.host).and_then(|r| r.info.as_ref()).map(|i| i.id.clone()))?;
+            let id = self.network.read(|app| {
+                app.hosts
+                    .remotes
+                    .get(&item.host)
+                    .and_then(|r| r.info.as_ref())
+                    .map(|i| i.id.clone())
+            })?;
             Some((id, item.id))
         });
         let front = chat.clone().filter(|_| window_active);
         let hello = self.area.recorder.heard(on, pid);
-        self.area.recorder.look(&chat.into_iter().collect::<Vec<_>>(), front.as_ref());
+        self.area
+            .recorder
+            .look(&chat.into_iter().collect::<Vec<_>>(), front.as_ref());
         if !self.area.recorder.on {
             return;
         }
-        let Some(msg) = self.area.recorder.message(hello) else { return };
+        let Some(msg) = self.area.recorder.message(hello) else {
+            return;
+        };
         let m = msg.clone();
         self.ask_host(&here, msg, cx, move |this, reply, _| {
             if reply["op"] != "telemetry_kept" {
@@ -304,7 +387,13 @@ impl Shell {
 
     /// The host picked beside New session, as the filter's key.
     pub(super) fn picked_host_key(&self) -> String {
-        let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
+        let here = self.network.read(|app| {
+            app.hosts
+                .remotes
+                .values()
+                .find(|r| r.mine())
+                .map(|r| r.key.clone())
+        });
         match self.new_host.clone() {
             Some(k) if Some(&k) != here.as_ref() => k,
             _ => "local".into(),
@@ -319,7 +408,11 @@ impl Shell {
             .find(|h| h.key == key)
             .or(hosts.first())
             .cloned()
-            .unwrap_or(HostChoice { key: "local".into(), remote: String::new(), name: host_filter::this_machine() })
+            .unwrap_or(HostChoice {
+                key: "local".into(),
+                remote: String::new(),
+                name: host_filter::this_machine(),
+            })
     }
 
     pub(super) fn client_for(&self, remote: &str) -> Option<Client> {
@@ -337,7 +430,9 @@ impl Shell {
         let client = self.client_for(remote);
         let task = self.runtime.spawn(host_ask::ask(client, msg));
         cx.spawn(async move |weak, cx| {
-            let reply = task.await.unwrap_or_else(|e| host_ask::error(e.to_string()));
+            let reply = task
+                .await
+                .unwrap_or_else(|e| host_ask::error(e.to_string()));
             let _ = weak.update(cx, |this, cx| {
                 then(this, reply, cx);
                 cx.notify();
@@ -350,12 +445,27 @@ impl Shell {
         self.toast_with(text, None, 3, cx);
     }
 
-    pub(super) fn toast_with(&mut self, text: impl Into<String>, button: Option<(String, ToastAction)>, secs: u64, cx: &mut Context<Self>) {
-        self.area.toasts.push(Toast { text: text.into(), at: Instant::now(), secs, button });
+    pub(super) fn toast_with(
+        &mut self,
+        text: impl Into<String>,
+        button: Option<(String, ToastAction)>,
+        secs: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.area.toasts.push(Toast {
+            text: text.into(),
+            at: Instant::now(),
+            secs,
+            button,
+        });
         cx.spawn(async move |weak, cx| {
-            cx.background_executor().timer(Duration::from_secs(secs)).await;
+            cx.background_executor()
+                .timer(Duration::from_secs(secs))
+                .await;
             let _ = weak.update(cx, |this, cx| {
-                this.area.toasts.retain(|t| t.at.elapsed() < Duration::from_secs(t.secs));
+                this.area
+                    .toasts
+                    .retain(|t| t.at.elapsed() < Duration::from_secs(t.secs));
                 cx.notify();
             });
         })
@@ -370,7 +480,13 @@ impl Shell {
     }
 
     /// An input made for a dialog, with its placeholder and first text.
-    pub(super) fn input(&self, placeholder: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    pub(super) fn input(
+        &self,
+        placeholder: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
         let (placeholder, text) = (placeholder.to_owned(), text.to_owned());
         cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder(placeholder);
@@ -380,7 +496,12 @@ impl Shell {
     }
 
     /// A scene's --open, once the window's ready: what it names opened, the ready file written once it's settled.
-    pub(super) fn area_ready(&mut self, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn area_ready(
+        &mut self,
+        path: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((what, _)) = self.area.scene.clone() else {
             let _ = std::fs::write(path, b"ready\n");
             return;
@@ -407,18 +528,28 @@ impl Shell {
                 n += 1;
                 let alive = weak
                     .update(cx, |this, cx| {
-                        let settings_open = matches!(this.area.overlays.first(), Some(Overlay::Settings));
-                        if settings_open && this.area.page == Page::Telemetry && n % client_core::telemetry_page::REFRESH_S == 0 {
+                        let settings_open =
+                            matches!(this.area.overlays.first(), Some(Overlay::Settings));
+                        if settings_open
+                            && this.area.page == Page::Telemetry
+                            && n % client_core::telemetry_page::REFRESH_S == 0
+                        {
                             this.telemetry_tick(cx);
                         }
-                        if settings_open && this.area.page == Page::Subscriptions && n % client_core::subscriptions::USAGE_S == 0 {
+                        if settings_open
+                            && this.area.page == Page::Subscriptions
+                            && n % client_core::subscriptions::USAGE_S == 0
+                        {
                             this.read_all_usage(cx);
                         }
                         if !this.area.overlays.is_empty() {
                             cx.notify();
                         }
                         if n % 2 == 0 {
-                            let active = this.window.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false);
+                            let active = this
+                                .window
+                                .update(cx, |_, window, _| window.is_window_active())
+                                .unwrap_or(false);
                             this.telemetry_look(active, cx);
                         }
                     })

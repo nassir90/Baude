@@ -31,7 +31,12 @@ pub fn register_view(action: Action, open: ViewOpener) {
 }
 
 fn open_view(shell: &Rc<Shell>, action: Action, host: Option<String>) {
-    let found = VIEWS.with(|v| v.borrow().iter().find(|(a, _)| *a == action).map(|(_, f)| Rc::clone(f)));
+    let found = VIEWS.with(|v| {
+        v.borrow()
+            .iter()
+            .find(|(a, _)| *a == action)
+            .map(|(_, f)| Rc::clone(f))
+    });
     match found {
         Some(open) => open(shell, host),
         // (☰ → Browser on this machine: Emission's window brought to the front, else started: menufamily.open_browser)
@@ -40,7 +45,9 @@ fn open_view(shell: &Rc<Shell>, action: Action, host: Option<String>) {
             let weak = Rc::downgrade(shell);
             glib::spawn_future_local(async move {
                 let reply = tokio_ask(client, serde_json::json!({"op": "browser_open"})).await;
-                if let (Some(e), Some(shell)) = (client_core::host_ask::failed(&reply), weak.upgrade()) {
+                if let (Some(e), Some(shell)) =
+                    (client_core::host_ask::failed(&reply), weak.upgrade())
+                {
                     crate::dialogs::toast(&shell.window, e);
                 }
             });
@@ -62,7 +69,10 @@ pub fn model() -> gio::Menu {
                         item.set_attribute_value("custom", Some(&action.name().to_variant()));
                         item
                     } else {
-                        gio::MenuItem::new(Some(&action.label()), Some(&format!("win.{}", action.name())))
+                        gio::MenuItem::new(
+                            Some(&action.label()),
+                            Some(&format!("win.{}", action.name())),
+                        )
                     };
                     if let Some(accel) = action.accel() {
                         item.set_attribute_value("accel", Some(&accel.to_variant()));
@@ -94,19 +104,28 @@ pub fn install(shell: &Rc<Shell>) {
         });
         window.add_action(&action);
     };
-    simple("settings", Box::new(|s| {
-        crate::settings::open(s, None);
-    }));
-    simple("changelog", Box::new(|s| crate::dialogs::changelog(s, None)));
+    simple(
+        "settings",
+        Box::new(|s| {
+            crate::settings::open(s, None);
+        }),
+    );
+    simple(
+        "changelog",
+        Box::new(|s| crate::dialogs::changelog(s, None)),
+    );
     simple("mesh", Box::new(crate::dialogs::mesh));
-    simple("feedback", Box::new(|s| {
-        let pending = s.window.visible_dialog().is_none() && capture_pending();
-        if pending {
-            crate::dialogs::take_capture(s);
-        } else {
-            crate::dialogs::open_feedback(s);
-        }
-    }));
+    simple(
+        "feedback",
+        Box::new(|s| {
+            let pending = s.window.visible_dialog().is_none() && capture_pending();
+            if pending {
+                crate::dialogs::take_capture(s);
+            } else {
+                crate::dialogs::open_feedback(s);
+            }
+        }),
+    );
     simple("fixes", Box::new(|s| s.show_main("fixes")));
     simple("restart", Box::new(crate::dialogs::restart_app));
     simple("restartdaemon", Box::new(crate::dialogs::restart_daemon));
@@ -114,7 +133,13 @@ pub fn install(shell: &Rc<Shell>) {
     simple("copyreport", Box::new(crate::dialogs::copy_transcript));
     simple("record", Box::new(crate::dialogs::open_record));
     simple("maximise", Box::new(maximise));
-    for action in [Action::Kubernetes, Action::Docker, Action::Databases, Action::Terminal, Action::Browser] {
+    for action in [
+        Action::Kubernetes,
+        Action::Docker,
+        Action::Databases,
+        Action::Terminal,
+        Action::Browser,
+    ] {
         simple(action.name(), Box::new(move |s| open_view(s, action, None)));
     }
     // (the check items: settings.json's, so Settings' rows and other apps agree)
@@ -146,7 +171,10 @@ pub fn install(shell: &Rc<Shell>) {
     window.add_action(&readonly);
     let keys = gtk::ShortcutController::new();
     keys.set_scope(gtk::ShortcutScope::Global);
-    for (trigger, action) in [("<Primary>comma", "win.settings"), ("<Primary>period", "win.feedback")] {
+    for (trigger, action) in [
+        ("<Primary>comma", "win.settings"),
+        ("<Primary>period", "win.feedback"),
+    ] {
         keys.add_shortcut(gtk::Shortcut::new(
             gtk::ShortcutTrigger::parse_string(trigger),
             Some(gtk::NamedAction::new(action)),
@@ -171,7 +199,13 @@ pub fn install(shell: &Rc<Shell>) {
     if let Some(button) = find_menu_button(window.upcast_ref())
         && let Some(popover) = button.popover().and_downcast::<gtk::PopoverMenu>()
     {
-        for action in [Action::Kubernetes, Action::Docker, Action::Databases, Action::Terminal, Action::Browser] {
+        for action in [
+            Action::Kubernetes,
+            Action::Docker,
+            Action::Databases,
+            Action::Terminal,
+            Action::Browser,
+        ] {
             popover.add_child(&family_row(shell, &popover, action), action.name());
         }
         let usage = UsageView::new(shell, &popover);
@@ -241,9 +275,17 @@ fn maximise(shell: &Rc<Shell>) {
 /// A view's split row: its name (opens on the active host), and a caret listing the hosts (another one).
 fn family_row(shell: &Rc<Shell>, popover: &gtk::PopoverMenu, action: Action) -> gtk::Box {
     // (menufamily.FamilyRow's classes: theming.py's CSS lays them out as the Python menu's)
-    let row = gtk::Box::builder().hexpand(true).css_classes(["baude-family-row"]).build();
+    let row = gtk::Box::builder()
+        .hexpand(true)
+        .css_classes(["baude-family-row"])
+        .build();
     let name = gtk::Button::builder()
-        .child(&gtk::Label::builder().label(action.label()).xalign(0.0).build())
+        .child(
+            &gtk::Label::builder()
+                .label(action.label())
+                .xalign(0.0)
+                .build(),
+        )
         .hexpand(true)
         .css_classes(["flat", "baude-family-main"])
         .build();
@@ -282,7 +324,12 @@ fn family_row(shell: &Rc<Shell>, popover: &gtk::PopoverMenu, action: Action) -> 
             line.append(&gtk::Image::from_icon_name(host.icon()));
             line.append(&gtk::Label::builder().label(&host.name).xalign(0.0).build());
             b.set_child(Some(&line));
-            let (weak, pop, cp, key) = (Rc::downgrade(&shell), pop.clone(), cp.downgrade(), host.remote.clone());
+            let (weak, pop, cp, key) = (
+                Rc::downgrade(&shell),
+                pop.clone(),
+                cp.downgrade(),
+                host.remote.clone(),
+            );
             b.connect_clicked(move |_| {
                 if let Some(cp) = cp.upgrade() {
                     cp.popdown();
@@ -368,7 +415,13 @@ impl UsageView {
         let item = shell.view.borrow().selected_chat.clone();
         if let Some(item) = item {
             let found = shell.network.read(|app| {
-                let s = app.hosts.remotes.get(&item.host)?.chats.iter().find(|c| c.id == item.id)?;
+                let s = app
+                    .hosts
+                    .remotes
+                    .get(&item.host)?
+                    .chats
+                    .iter()
+                    .find(|c| c.id == item.id)?;
                 let v = serde_json::to_value(s).ok()?;
                 let model = v["model"].as_str().unwrap_or_default().to_owned();
                 let provider = match client_core::models::program(&model) {
@@ -386,7 +439,11 @@ impl UsageView {
                 return found;
             }
         }
-        Some(UsageTarget { host: shell.here()?, provider: "claude".into(), account: None })
+        Some(UsageTarget {
+            host: shell.here()?,
+            provider: "claude".into(),
+            account: None,
+        })
     }
 
     fn refresh(self: &Rc<Self>) {
@@ -410,7 +467,9 @@ impl UsageView {
         *self.read_at.borrow_mut() = Some(std::time::Instant::now());
         self.ticket.set(self.ticket.get() + 1);
         let ticket = self.ticket.get();
-        let Some(shell) = self.shell.upgrade() else { return };
+        let Some(shell) = self.shell.upgrade() else {
+            return;
+        };
         let client = shell.network.client(&target.host);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -421,7 +480,10 @@ impl UsageView {
             }
             let row = main_menu::listed(&target, &reply);
             view.show(&row);
-            if let UsageRow::Shown { read: Some(read), .. } = row {
+            if let UsageRow::Shown {
+                read: Some(read), ..
+            } = row
+            {
                 let reply = tokio_ask(client, read).await;
                 if let Some(view) = weak.upgrade()
                     && view.ticket.get() == ticket
@@ -439,10 +501,18 @@ impl UsageView {
             UsageRow::Placeholder => {
                 self.name.set_label(&say("subscriptions.checking", &[]));
                 self.name.set_visible(true);
-                self.bars_from(&client_core::subscriptions::Lines::Bars { groups: vec![], notes: vec![] }, true);
+                self.bars_from(
+                    &client_core::subscriptions::Lines::Bars {
+                        groups: vec![],
+                        notes: vec![],
+                    },
+                    true,
+                );
                 self.button.set_visible(true);
             }
-            UsageRow::Shown { name, lines, stale, .. } => {
+            UsageRow::Shown {
+                name, lines, stale, ..
+            } => {
                 self.name.set_label(name);
                 self.name.set_visible(!name.is_empty());
                 self.bars_from(lines, *stale);
@@ -457,7 +527,11 @@ impl UsageView {
         }
         let chars = (main_menu::min_width() / 8.0) as i32;
         let grid = crate::settings::limit_grid(lines, 1, Some(chars));
-        grid.set_opacity(if stale { client_core::subscriptions::stale_opacity() } else { 1.0 });
+        grid.set_opacity(if stale {
+            client_core::subscriptions::stale_opacity()
+        } else {
+            1.0
+        });
         self.bars.append(&grid);
     }
 }

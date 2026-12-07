@@ -43,8 +43,15 @@ impl AssetSource for Assets {
         match baude(path) {
             Some(bytes) => Ok(Some(Cow::Borrowed(bytes))),
             // (the rest of Baude's icons, from the checkout's schema/icons as the Python app reads them)
-            None if ["adwaita/", "baude/", "models/", "apps/", "kube/", "links/"].iter().any(|g| path.starts_with(g)) => {
-                match std::fs::read(client_core::prefs::checkout().join("schema/icons").join(path)) {
+            None if ["adwaita/", "baude/", "models/", "apps/", "kube/", "links/"]
+                .iter()
+                .any(|g| path.starts_with(g)) =>
+            {
+                match std::fs::read(
+                    client_core::prefs::checkout()
+                        .join("schema/icons")
+                        .join(path),
+                ) {
                     Ok(bytes) => Ok(Some(Cow::Owned(bytes))),
                     Err(_) => gpui_component_assets::Assets.load(path),
                 }

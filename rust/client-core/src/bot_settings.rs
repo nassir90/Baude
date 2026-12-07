@@ -11,7 +11,15 @@ use crate::copy::say;
 pub fn first_name(bot: Option<&Value>, title: &str) -> String {
     bot.and_then(|b| b["name"].as_str())
         .map(str::to_owned)
-        .unwrap_or_else(|| title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect())
+        .unwrap_or_else(|| {
+            title
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(80)
+                .collect()
+        })
 }
 
 /// The name as typed, spaces folded (Save is off while it's empty).
@@ -22,7 +30,11 @@ pub fn name_of(typed: &str) -> String {
 /// (heading, body, the save button's label): Bot Settings for a Bot, Promote for a chat.
 pub fn words(is_bot: bool) -> (String, Option<String>, String) {
     if is_bot {
-        (say("bot_settings.settings", &[]), None, say("common.save", &[]))
+        (
+            say("bot_settings.settings", &[]),
+            None,
+            say("common.save", &[]),
+        )
     } else {
         (
             say("bot_settings.promote", &[]),
@@ -58,7 +70,8 @@ pub fn picture_of(reply: &Value) -> Option<Vec<u8>> {
 
 /// A picture file chosen, as the PNG a Bot keeps (fitted in 256 px), or why not.
 pub fn picture_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
-    let image = image::open(path).map_err(|e| say("bot_settings.unreadable", &[("why", e.to_string().into())]))?;
+    let image = image::open(path)
+        .map_err(|e| say("bot_settings.unreadable", &[("why", e.to_string().into())]))?;
     let fitted = image.thumbnail(256, 256);
     let mut out = std::io::Cursor::new(Vec::new());
     fitted
@@ -69,7 +82,12 @@ pub fn picture_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
 
 /// What a refused bot request says.
 pub fn failed(reply: &Value) -> Option<String> {
-    (reply["op"] == "error").then(|| say("bot_settings.failed", &[("why", crate::host_ask::said(reply).into())]))
+    (reply["op"] == "error").then(|| {
+        say(
+            "bot_settings.failed",
+            &[("why", crate::host_ask::said(reply).into())],
+        )
+    })
 }
 
 /// A name's initials, as an avatar draws them.

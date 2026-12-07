@@ -42,11 +42,21 @@ fn accel_said(accel: &str) -> String {
 }
 
 impl Shell {
-    pub(super) fn on_open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_open_settings(
+        &mut self,
+        _: &OpenSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_settings(None, window, cx);
     }
 
-    pub(super) fn on_send_feedback(&mut self, _: &SendFeedback, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_send_feedback(
+        &mut self,
+        _: &SendFeedback,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.capture_pending {
             self.take_capture(cx);
         } else {
@@ -75,7 +85,11 @@ impl Shell {
     }
 
     /// ☰'s rows.
-    pub(super) fn main_menu_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn main_menu_entries(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let look = Look::of(cx);
         let mut out: Vec<AnyElement> = vec![];
         let (read_only, archived) = self.read_only();
@@ -103,10 +117,18 @@ impl Shell {
                             .px(px(8.))
                             .py(px(6.))
                             .rounded(px(6.))
-                            .when(enabled, |r| r.cursor_pointer().hover(|s| s.bg(look.fg.opacity(0.08))))
+                            .when(enabled, |r| {
+                                r.cursor_pointer().hover(|s| s.bg(look.fg.opacity(0.08)))
+                            })
                             .when(!enabled, |r| r.opacity(0.5))
                             // (a check item's tick in the gutter at its start, as GTK's menus have it)
-                            .child(div().w(px(16.)).when_some(checked, |d, on| d.child(kit::icon("adwaita/object-select-symbolic.svg", 16.).text_color(look.fg).when(!on, |i| i.opacity(0.)))))
+                            .child(div().w(px(16.)).when_some(checked, |d, on| {
+                                d.child(
+                                    kit::icon("adwaita/object-select-symbolic.svg", 16.)
+                                        .text_color(look.fg)
+                                        .when(!on, |i| i.opacity(0.)),
+                                )
+                            }))
                             .child(div().flex_1().child(action.label()))
                             .children(accel.map(|a| kit::dim(a, look)))
                             .when(enabled, |r| {
@@ -128,7 +150,13 @@ impl Shell {
                 continue;
             }
             if si > 0 && !out.is_empty() {
-                out.push(div().h(px(1.)).my(px(4.)).bg(look.border).into_any_element());
+                out.push(
+                    div()
+                        .h(px(1.))
+                        .my(px(4.))
+                        .bg(look.border)
+                        .into_any_element(),
+                );
             }
             out.extend(part);
         }
@@ -142,7 +170,11 @@ impl Shell {
             Action::ReadOnly => self.toggle_read_only(cx),
             Action::Maximise => self.maximise(cx),
             Action::FullWidth | Action::CodeWrap => {
-                let key = if action == Action::FullWidth { "full_width" } else { "code_wrap" };
+                let key = if action == Action::FullWidth {
+                    "full_width"
+                } else {
+                    "code_wrap"
+                };
                 let on = self.area.settings.flag(key);
                 self.save_setting(key, json!(!on));
             }
@@ -160,20 +192,38 @@ impl Shell {
     }
 
     /// A view over the window opened on a host (None: the active one). The pages that own them hook in here.
-    pub(super) fn open_view(&mut self, action: Action, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_view(
+        &mut self,
+        action: Action,
+        host: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let _ = window;
-        let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
+        let here = self.network.read(|app| {
+            app.hosts
+                .remotes
+                .values()
+                .find(|r| r.mine())
+                .map(|r| r.key.clone())
+        });
         let local = host.is_none() || host == here;
         // (☰ → Browser on this machine: Emission's window brought to the front, else started: menufamily.open_browser)
-        if action == Action::Browser && local
+        if action == Action::Browser
+            && local
             && let Some(here) = here
         {
-            self.ask_host(&here, json!({"op": "browser_open"}), cx, |this, reply, cx| {
-                if let Some(e) = client_core::host_ask::failed(&reply) {
-                    let e = e.to_owned();
-                    this.toast(e, cx);
-                }
-            });
+            self.ask_host(
+                &here,
+                json!({"op": "browser_open"}),
+                cx,
+                |this, reply, cx| {
+                    if let Some(e) = client_core::host_ask::failed(&reply) {
+                        let e = e.to_owned();
+                        this.toast(e, cx);
+                    }
+                },
+            );
             return;
         }
         self.toast(action.label(), cx);
@@ -207,7 +257,11 @@ impl Shell {
             .hover(|s| s.bg(look.fg.opacity(0.08)))
             .child(kit::icon("adwaita/pan-down-symbolic.svg", 14.).text_color(look.fg))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.area.drop = if this.area.drop.as_ref() == Some(&open_id) { None } else { Some(open_id.clone()) };
+                this.area.drop = if this.area.drop.as_ref() == Some(&open_id) {
+                    None
+                } else {
+                    Some(open_id.clone())
+                };
                 cx.notify();
             }));
         let list = open.then(|| {
@@ -216,25 +270,46 @@ impl Shell {
                 .into_iter()
                 .map(|h| {
                     let key = h.remote.clone();
-                    kit::option_row(SharedString::from(format!("{id}-{}", h.key)), h.name.clone(), Some(kit::icon(kit::icon_path(h.icon()), 16.).text_color(look.fg).into_any_element()), false, look)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.menu = None;
-                            this.area.drop = None;
-                            this.open_view(action, Some(key.clone()), window, cx);
-                        }))
-                        .into_any_element()
+                    kit::option_row(
+                        SharedString::from(format!("{id}-{}", h.key)),
+                        h.name.clone(),
+                        Some(
+                            kit::icon(kit::icon_path(h.icon()), 16.)
+                                .text_color(look.fg)
+                                .into_any_element(),
+                        ),
+                        false,
+                        look,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.menu = None;
+                        this.area.drop = None;
+                        this.open_view(action, Some(key.clone()), window, cx);
+                    }))
+                    .into_any_element()
                 })
                 .collect();
-            gpui::deferred(gpui::anchored().child(kit::drop_list(rows, look, 200.))).with_priority(3)
+            gpui::deferred(gpui::anchored().child(kit::drop_list(rows, look, 200.)))
+                .with_priority(3)
         });
-        kit::row().w_full().child(name).child(div().relative().child(caret).children(list)).into_any_element()
+        kit::row()
+            .w_full()
+            .child(name)
+            .child(div().relative().child(caret).children(list))
+            .into_any_element()
     }
 
     /// Whose usage ☰'s row shows: the open chat's subscription, else Claude's on this machine's host.
     fn usage_target(&self) -> Option<UsageTarget> {
         if let Some(item) = self.view.selected_chat.clone()
             && let Some(found) = self.network.read(|app| {
-                let s = app.hosts.remotes.get(&item.host)?.chats.iter().find(|c| c.id == item.id)?;
+                let s = app
+                    .hosts
+                    .remotes
+                    .get(&item.host)?
+                    .chats
+                    .iter()
+                    .find(|c| c.id == item.id)?;
                 let v = serde_json::to_value(s).ok()?;
                 let model = v["model"].as_str().unwrap_or_default().to_owned();
                 Some(UsageTarget {
@@ -251,38 +326,80 @@ impl Shell {
         {
             return Some(found);
         }
-        let host = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()))?;
-        Some(UsageTarget { host, provider: "claude".into(), account: None })
+        let host = self.network.read(|app| {
+            app.hosts
+                .remotes
+                .values()
+                .find(|r| r.mine())
+                .map(|r| r.key.clone())
+        })?;
+        Some(UsageTarget {
+            host,
+            provider: "claude".into(),
+            account: None,
+        })
     }
 
-    fn usage_row(&mut self, look: Look, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn usage_row(
+        &mut self,
+        look: Look,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let target = self.usage_target()?;
-        let stale = self.area.menu_usage.as_ref().is_none_or(|(t, _, at)| *t != target || at.elapsed().as_secs() >= client_core::subscriptions::USAGE_S);
+        let stale = self.area.menu_usage.as_ref().is_none_or(|(t, _, at)| {
+            *t != target || at.elapsed().as_secs() >= client_core::subscriptions::USAGE_S
+        });
         if stale {
-            let keep = self.area.menu_usage.as_ref().filter(|(t, ..)| *t == target).map(|(_, r, _)| r.clone()).unwrap_or(UsageRow::Placeholder);
+            let keep = self
+                .area
+                .menu_usage
+                .as_ref()
+                .filter(|(t, ..)| *t == target)
+                .map(|(_, r, _)| r.clone())
+                .unwrap_or(UsageRow::Placeholder);
             self.area.menu_usage = Some((target.clone(), keep, std::time::Instant::now()));
             let t = target.clone();
-            self.ask_host(&target.host, client_core::subscriptions::list_msg(), cx, move |this, reply, cx| {
-                let row = main_menu::listed(&t, &reply);
-                let read = if let UsageRow::Shown { read: Some(r), .. } = &row { Some(r.clone()) } else { None };
-                this.area.menu_usage = Some((t.clone(), row, std::time::Instant::now()));
-                if let Some(read) = read {
-                    let t2 = t.clone();
-                    this.ask_host(&t.host, read, cx, move |this, reply, _| {
-                        if let Some((tt, UsageRow::Shown { lines, stale, .. }, _)) = this.area.menu_usage.as_mut()
-                            && *tt == t2
-                        {
-                            *lines = main_menu::read(&reply);
-                            *stale = false;
-                        }
-                    });
-                }
-            });
+            self.ask_host(
+                &target.host,
+                client_core::subscriptions::list_msg(),
+                cx,
+                move |this, reply, cx| {
+                    let row = main_menu::listed(&t, &reply);
+                    let read = if let UsageRow::Shown { read: Some(r), .. } = &row {
+                        Some(r.clone())
+                    } else {
+                        None
+                    };
+                    this.area.menu_usage = Some((t.clone(), row, std::time::Instant::now()));
+                    if let Some(read) = read {
+                        let t2 = t.clone();
+                        this.ask_host(&t.host, read, cx, move |this, reply, _| {
+                            if let Some((tt, UsageRow::Shown { lines, stale, .. }, _)) =
+                                this.area.menu_usage.as_mut()
+                                && *tt == t2
+                            {
+                                *lines = main_menu::read(&reply);
+                                *stale = false;
+                            }
+                        });
+                    }
+                },
+            );
         }
         let (name, lines, stale) = match self.area.menu_usage.as_ref().map(|(_, r, _)| r.clone()) {
             Some(UsageRow::None) => return None,
-            Some(UsageRow::Shown { name, lines, stale, .. }) => (name, lines, stale),
-            _ => (say("subscriptions.checking", &[]), client_core::subscriptions::Lines::Bars { groups: vec![], notes: vec![] }, true),
+            Some(UsageRow::Shown {
+                name, lines, stale, ..
+            }) => (name, lines, stale),
+            _ => (
+                say("subscriptions.checking", &[]),
+                client_core::subscriptions::Lines::Bars {
+                    groups: vec![],
+                    notes: vec![],
+                },
+                true,
+            ),
         };
         let row = kit::column()
             .id("main-usage")
@@ -295,7 +412,13 @@ impl Shell {
             .cursor_pointer()
             .hover(|s| s.bg(look.fg.opacity(0.08)))
             .when(!name.is_empty(), |c| c.child(kit::heading(name)))
-            .child(div().when(stale, |d| d.opacity(client_core::subscriptions::stale_opacity() as f32)).child(super::host_pages::limit_grid(&lines, 1, look)))
+            .child(
+                div()
+                    .when(stale, |d| {
+                        d.opacity(client_core::subscriptions::stale_opacity() as f32)
+                    })
+                    .child(super::host_pages::limit_grid(&lines, 1, look)),
+            )
             .on_click(cx.listener(|this, _, window, cx| {
                 this.menu = None;
                 this.open_settings(Some("subscriptions"), window, cx);

@@ -1492,7 +1492,11 @@ impl Shell {
             }
             let settled = quiet_since.is_some_and(|at| at.elapsed() > Duration::from_millis(1500));
             if start.elapsed() < Duration::from_secs(30)
-                && (!shell.window.is_mapped() || waiting_for_chat || !settled || revision == 0 || crate::dialogs::scene_settling())
+                && (!shell.window.is_mapped()
+                    || waiting_for_chat
+                    || !settled
+                    || revision == 0
+                    || crate::dialogs::scene_settling())
             {
                 return glib::ControlFlow::Continue;
             }

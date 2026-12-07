@@ -6,7 +6,11 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::{copy::say, host_filter::this_machine, state::{AppState, Settings}};
+use crate::{
+    copy::say,
+    host_filter::this_machine,
+    state::{AppState, Settings},
+};
 
 /// Meta's model unless one's picked (meta.MODEL).
 pub const DEFAULT_MODEL: &str = "haiku";
@@ -43,7 +47,11 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
                     let efforts = if m["supportsEffort"].as_bool() == Some(true) {
                         m["supportedEffortLevels"]
                             .as_array()
-                            .map(|l| l.iter().filter_map(|e| e.as_str().map(str::to_owned)).collect())
+                            .map(|l| {
+                                l.iter()
+                                    .filter_map(|e| e.as_str().map(str::to_owned))
+                                    .collect()
+                            })
                             .unwrap_or_default()
                     } else {
                         vec![]
@@ -69,7 +77,12 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
             })
             .collect();
     }
-    let mut hosts: Vec<_> = app.hosts.remotes.values().filter(|r| r.alive() && !r.phone()).collect();
+    let mut hosts: Vec<_> = app
+        .hosts
+        .remotes
+        .values()
+        .filter(|r| r.alive() && !r.phone())
+        .collect();
     hosts.sort_by_key(|r| !r.mine());
     for host in hosts {
         let name = if host.mine() {
@@ -77,7 +90,9 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
         } else {
             host.label().unwrap_or(&host.key).to_owned()
         };
-        let Some(info) = host.info.as_ref() else { continue };
+        let Some(info) = host.info.as_ref() else {
+            continue;
+        };
         let providers = serde_json::to_value(&info.providers).unwrap_or_default();
         for provider in providers.as_array().into_iter().flatten() {
             let pid = provider["id"].as_str().unwrap_or_default();
@@ -86,7 +101,9 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
                 if model["tools"].as_bool() == Some(false) {
                     continue;
                 }
-                let Some(value) = model["value"].as_str() else { continue };
+                let Some(value) = model["value"].as_str() else {
+                    continue;
+                };
                 out.push(MetaModel {
                     value: value.to_owned(),
                     label: model["displayName"].as_str().unwrap_or(value).to_owned(),
@@ -148,7 +165,10 @@ pub fn entry<'a>(value: &str, offered: &'a [MetaModel]) -> Option<&'a MetaModel>
                 offered.iter().find(|m| {
                     m.provider.is_none()
                         && (m.value.split(['-', '[']).any(|w| w == value)
-                            || m.label.to_lowercase().split_whitespace().any(|w| w == value))
+                            || m.label
+                                .to_lowercase()
+                                .split_whitespace()
+                                .any(|w| w == value))
                 })
             })
             .flatten()
@@ -165,7 +185,9 @@ pub fn efforts(settings: &Settings, offered: &[MetaModel]) -> Vec<String> {
 /// Meta's effort if its model takes it, else None (claude's default).
 pub fn effort(settings: &Settings, offered: &[MetaModel]) -> Option<String> {
     let chosen = settings.0.get("meta_effort")?.as_str()?.to_owned();
-    efforts(settings, offered).contains(&chosen).then_some(chosen)
+    efforts(settings, offered)
+        .contains(&chosen)
+        .then_some(chosen)
 }
 
 /// An effort level's name as the pickers say it.
@@ -220,14 +242,21 @@ pub fn commands_note(settings: &Settings, offered: &[MetaModel]) -> Option<Strin
 
 /// The Provider row: the providers that have Meta's model, by host, this machine's first ((host, [(pid, name)])),
 /// and the one picked; None where claude runs it (the row's hidden).
-pub fn providers(settings: &Settings, offered: &[MetaModel]) -> Option<(Vec<(String, Vec<(String, String)>)>, String)> {
+pub fn providers(
+    settings: &Settings,
+    offered: &[MetaModel],
+) -> Option<(Vec<(String, Vec<(String, String)>)>, String)> {
     let picked = entry(&model(settings), offered)?;
     let (pid, ..) = picked.provider.clone()?;
     let mut by_host: Vec<(String, Vec<(String, String)>)> = vec![];
     for m in offered.iter().filter(|m| m.label == picked.label) {
-        let Some((id, host, name)) = &m.provider else { continue };
+        let Some((id, host, name)) = &m.provider else {
+            continue;
+        };
         match by_host.iter_mut().find(|(h, _)| h == host) {
-            Some((_, list)) if !list.iter().any(|(i, _)| i == id) => list.push((id.clone(), name.clone())),
+            Some((_, list)) if !list.iter().any(|(i, _)| i == id) => {
+                list.push((id.clone(), name.clone()))
+            }
             Some(_) => {}
             None => by_host.push((host.clone(), vec![(id.clone(), name.clone())])),
         }
@@ -257,7 +286,9 @@ pub fn middle(text: &str, n: usize) -> String {
     }
     let head = (n - 1) / 2;
     let tail = n - 1 - head;
-    chars[..head].iter().collect::<String>() + "…" + &chars[chars.len() - tail..].iter().collect::<String>()
+    chars[..head].iter().collect::<String>()
+        + "…"
+        + &chars[chars.len() - tail..].iter().collect::<String>()
 }
 
 /// text cut with … past n characters.

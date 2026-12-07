@@ -63,14 +63,21 @@ impl Action {
 
     /// A check item (its state shown).
     pub fn checked(self) -> bool {
-        matches!(self, Action::ReadOnly | Action::FullWidth | Action::CodeWrap)
+        matches!(
+            self,
+            Action::ReadOnly | Action::FullWidth | Action::CodeWrap
+        )
     }
 
     /// One of the views over the window, which opens on a host.
     pub fn family(self) -> bool {
         matches!(
             self,
-            Action::Kubernetes | Action::Docker | Action::Databases | Action::Terminal | Action::Browser
+            Action::Kubernetes
+                | Action::Docker
+                | Action::Databases
+                | Action::Terminal
+                | Action::Browser
         )
     }
 
@@ -124,7 +131,16 @@ pub fn sections() -> Vec<Section> {
         Section::Items(vec![Maximise, FullWidth, CodeWrap]),
         Section::Items(vec![Kubernetes, Docker, Databases, Terminal, Browser]),
         Section::Usage,
-        Section::Items(vec![Settings, Changelog, Mesh, Feedback, OngoingFeedback, Restart, RestartDaemon, Quit]),
+        Section::Items(vec![
+            Settings,
+            Changelog,
+            Mesh,
+            Feedback,
+            OngoingFeedback,
+            Restart,
+            RestartDaemon,
+            Quit,
+        ]),
     ]
 }
 
@@ -187,11 +203,16 @@ pub fn listed(target: &UsageTarget, reply: &Value) -> UsageRow {
         .flatten()
         .filter(|a| a["provider"] == provider)
         .collect();
-    let mut profile = target
-        .account
-        .clone()
-        .unwrap_or_else(|| reply["defaults"][provider].as_str().unwrap_or_default().to_owned());
-    let account = accounts.iter().find(|a| a["id"] == profile.as_str()).copied();
+    let mut profile = target.account.clone().unwrap_or_else(|| {
+        reply["defaults"][provider]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    });
+    let account = accounts
+        .iter()
+        .find(|a| a["id"] == profile.as_str())
+        .copied();
     if account.is_none() {
         profile = String::new();
     }
@@ -212,13 +233,27 @@ pub fn listed(target: &UsageTarget, reply: &Value) -> UsageRow {
         ("antigravity", true) => subs::ANTIGRAVITY_CLI.to_owned(),
         _ => profile.clone(),
     };
-    let last = reply["last_usage"].get(&key).map(|r| subs::limits_of(&r["usage"])).filter(|l| !l.is_empty());
-    let read = serde_json::json!({"op": "accounts", "what": "usage", "provider": provider, "id": profile});
+    let last = reply["last_usage"]
+        .get(&key)
+        .map(|r| subs::limits_of(&r["usage"]))
+        .filter(|l| !l.is_empty());
+    let read =
+        serde_json::json!({"op": "accounts", "what": "usage", "provider": provider, "id": profile});
     UsageRow::Shown {
         name,
         lines: match last {
-            Some(limits) => subs::limit_lines(Some(&Read::Limits { limits, tracked: None }), None, 1),
-            None => Lines::Bars { groups: vec![], notes: vec![] },
+            Some(limits) => subs::limit_lines(
+                Some(&Read::Limits {
+                    limits,
+                    tracked: None,
+                }),
+                None,
+                1,
+            ),
+            None => Lines::Bars {
+                groups: vec![],
+                notes: vec![],
+            },
         },
         stale: true,
         read: Some(read),
@@ -255,5 +290,9 @@ pub fn read_only_kept(settings: &crate::state::Settings, id: &str, on: bool) -> 
     if on {
         ids.push(Value::String(id.to_owned()));
     }
-    if ids.is_empty() { Value::Null } else { Value::Array(ids) }
+    if ids.is_empty() {
+        Value::Null
+    } else {
+        Value::Array(ids)
+    }
 }

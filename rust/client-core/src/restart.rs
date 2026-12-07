@@ -83,7 +83,9 @@ pub fn blockers(
     let mut out = vec![];
     for b in state["blockers"].as_array().into_iter().flatten() {
         let session = b["session"].as_str().map(str::to_owned);
-        let known = (b["kind"] == "chat").then(|| session.as_deref().and_then(&chat)).flatten();
+        let known = (b["kind"] == "chat")
+            .then(|| session.as_deref().and_then(&chat))
+            .flatten();
         let title = known
             .as_ref()
             .map(|(name, _)| name.clone())
@@ -97,10 +99,7 @@ pub fn blockers(
         {
             tips.push(what.to_owned());
         }
-        let bot = session
-            .as_deref()
-            .and_then(&chat)
-            .and_then(|(_, bot)| bot);
+        let bot = session.as_deref().and_then(&chat).and_then(|(_, bot)| bot);
         let _ = host_key;
         out.push(Blocker {
             title,
@@ -221,12 +220,16 @@ pub fn exec_self(args: &[String]) -> std::io::Error {
 /// ☰ → Quit Baude's last step: every Emission running here asked to quit (Baude's own socket left alone).
 #[cfg(unix)]
 pub fn quit_emissions() {
-    use std::io::Write;
     use sha1::{Digest, Sha1};
-    let Ok(runtime) = crate::connection::runtime_dir() else { return };
+    use std::io::Write;
+    let Ok(runtime) = crate::connection::runtime_dir() else {
+        return;
+    };
     let data = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"))
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
+        })
         .join("baude/emission");
     let home: String = Sha1::digest(format!("{}\0home", data.display()).as_bytes())
         .iter()
@@ -234,7 +237,9 @@ pub fn quit_emissions() {
         .collect::<String>()[..20]
         .to_owned()
         + ".sock";
-    let Ok(entries) = std::fs::read_dir(runtime.join("emission")) else { return };
+    let Ok(entries) = std::fs::read_dir(runtime.join("emission")) else {
+        return;
+    };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !name.ends_with(".sock") || name == home {
@@ -265,7 +270,12 @@ pub fn quit_blockers(reply: &Value, this_machine: &str) -> Vec<String> {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|c| format!("{this_machine}'s host process: {}", c["what"].as_str().unwrap_or("a command")))
+        .map(|c| {
+            format!(
+                "{this_machine}'s host process: {}",
+                c["what"].as_str().unwrap_or("a command")
+            )
+        })
         .collect();
     if said.is_empty() {
         vec![format!("{this_machine}'s host process")]

@@ -203,25 +203,29 @@ impl Render for Shell {
                 None => skin.backdrop(),
             })
             .child(
-                column().absolute().inset_0().child(header).child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .children(sidebar)
-                        .child(
-                            column()
-                                .flex_1()
-                                .min_w_0()
-                                .pb(px(8.))
-                                .pr(px(if panel.is_some() { 0. } else { 8. }))
-                                .child(body),
-                        )
-                        .children(panel),
-                )
-                .children(capture),
+                column()
+                    .absolute()
+                    .inset_0()
+                    .child(header)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .children(sidebar)
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .pb(px(8.))
+                                    .pr(px(if panel.is_some() { 0. } else { 8. }))
+                                    .child(body),
+                            )
+                            .children(panel),
+                    )
+                    .children(capture),
             )
             .children(dismiss)
             .children(overlays)

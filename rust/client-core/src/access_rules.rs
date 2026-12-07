@@ -9,9 +9,23 @@ use crate::copy::say;
 
 /// Every rule, as the wire's AccessRules has them.
 pub const RULES: [&str; 17] = [
-    "shell", "browser_read", "browser_write", "providers", "model_files", "spawn", "manage_read", "manage_write",
-    "kube_read", "kube_write", "docker_read", "docker_write", "databases", "subscriptions_read",
-    "subscriptions_write", "access_read", "access_write",
+    "shell",
+    "browser_read",
+    "browser_write",
+    "providers",
+    "model_files",
+    "spawn",
+    "manage_read",
+    "manage_write",
+    "kube_read",
+    "kube_write",
+    "docker_read",
+    "docker_write",
+    "databases",
+    "subscriptions_read",
+    "subscriptions_write",
+    "access_read",
+    "access_write",
 ];
 
 /// A field's pills' keys beside the members' ids: Everybody, a chat's Same as Host.
@@ -80,7 +94,11 @@ pub fn side(rule: &str) -> String {
 /// Same as Host (None): [SAME].
 pub fn keys_of(rule: Option<&Value>, chat: bool) -> Vec<String> {
     let Some(rule) = rule.filter(|r| !r.is_null()) else {
-        return if chat { vec![SAME.into()] } else { vec![EVERYBODY.into()] };
+        return if chat {
+            vec![SAME.into()]
+        } else {
+            vec![EVERYBODY.into()]
+        };
     };
     match rule["who"].as_str().unwrap_or("everybody") {
         "everybody" => vec![EVERYBODY.into()],
@@ -142,7 +160,12 @@ pub fn pill_name(key: &str, members: &[(String, String)]) -> String {
 
 /// Who may be added, in order: Same as Host (a chat's), Everybody, then the members, but those it has; matched as
 /// typed (names starting with it first).
-pub fn offered(keys: &[String], members: &[(String, String)], chat: bool, typed: &str) -> Vec<(String, String)> {
+pub fn offered(
+    keys: &[String],
+    members: &[(String, String)],
+    chat: bool,
+    typed: &str,
+) -> Vec<(String, String)> {
     let mut all: Vec<(String, String)> = vec![];
     if chat {
         all.push((SAME.into(), pill_name(SAME, members)));
@@ -151,7 +174,11 @@ pub fn offered(keys: &[String], members: &[(String, String)], chat: bool, typed:
     all.extend(members.iter().cloned());
     let all: Vec<_> = all.into_iter().filter(|(k, _)| !keys.contains(k)).collect();
     let typed = typed.trim().to_lowercase();
-    let first: Vec<_> = all.iter().filter(|(_, n)| n.to_lowercase().starts_with(&typed)).cloned().collect();
+    let first: Vec<_> = all
+        .iter()
+        .filter(|(_, n)| n.to_lowercase().starts_with(&typed))
+        .cloned()
+        .collect();
     let rest: Vec<_> = all
         .iter()
         .filter(|(k, n)| !first.iter().any(|(f, _)| f == k) && n.to_lowercase().contains(&typed))
@@ -188,7 +215,10 @@ pub fn narrower(a: &Value, b: &Value) -> Value {
     if b["who"] == "everybody" || a["who"] == "nobody" {
         return a.clone();
     }
-    let bm: Vec<&Value> = b["members"].as_array().map(|m| m.iter().collect()).unwrap_or_default();
+    let bm: Vec<&Value> = b["members"]
+        .as_array()
+        .map(|m| m.iter().collect())
+        .unwrap_or_default();
     let both: Vec<Value> = a["members"]
         .as_array()
         .into_iter()
@@ -233,7 +263,8 @@ pub fn state_of(reply: &Value) -> Result<State, String> {
         .flatten()
         .filter_map(|m| {
             let id = m["id"].as_str()?;
-            (!id.starts_with(GROUP)).then(|| (id.to_owned(), m["name"].as_str().unwrap_or(id).to_owned()))
+            (!id.starts_with(GROUP))
+                .then(|| (id.to_owned(), m["name"].as_str().unwrap_or(id).to_owned()))
         })
         .collect();
     let mut members = hosts.clone();
@@ -251,7 +282,9 @@ pub fn state_of(reply: &Value) -> Result<State, String> {
 impl State {
     /// Whether the host has all of a capability's rules (older code: the row's hidden).
     pub fn has(&self, cap: &str) -> bool {
-        rules_of(cap).iter().all(|r| self.rules.get(r).is_some_and(|v| !v.is_null()))
+        rules_of(cap)
+            .iter()
+            .all(|r| self.rules.get(r).is_some_and(|v| !v.is_null()))
     }
 
     /// A rule's field's pills: the host's (or, for a chat, its own, Same as Host where it has none; its write within
@@ -264,8 +297,16 @@ impl State {
         if !own.contains_key(rule) || own[rule].is_null() {
             return keys_of(None, true);
         }
-        let host_read = self.rules.get("manage_read").cloned().unwrap_or(json!({"who": "everybody"}));
-        let read = own.get("manage_read").filter(|v| !v.is_null()).cloned().unwrap_or(host_read);
+        let host_read = self
+            .rules
+            .get("manage_read")
+            .cloned()
+            .unwrap_or(json!({"who": "everybody"}));
+        let read = own
+            .get("manage_read")
+            .filter(|v| !v.is_null())
+            .cloned()
+            .unwrap_or(host_read);
         let checked = if rule == "manage_write" {
             narrower(&own[rule], &read)
         } else {

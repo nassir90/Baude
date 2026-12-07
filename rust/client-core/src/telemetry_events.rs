@@ -21,7 +21,10 @@ pub struct Recorder {
 
 impl Recorder {
     pub fn new(app: &str) -> Self {
-        Self { app: app.to_owned(), ..Default::default() }
+        Self {
+            app: app.to_owned(),
+            ..Default::default()
+        }
     }
 
     /// The host's info heard: whether it collects, its pid. Returns whether to say hello (switched on, or a host
@@ -47,7 +50,8 @@ impl Recorder {
 
     fn event(&mut self, kind: &str, chat: &Chat) {
         let at = (crate::when::now() * 1000.0).round() / 1000.0;
-        self.queue.push(json!({"at": at, "kind": kind, "host": chat.0, "session": chat.1}));
+        self.queue
+            .push(json!({"at": at, "kind": kind, "host": chat.0, "session": chat.1}));
         let n = self.queue.len();
         if n > QUEUE_MAX {
             self.queue.drain(..n - QUEUE_MAX);
@@ -131,7 +135,21 @@ mod tests {
         r.look(&[a.clone()], Some(&a));
         r.look(&[a.clone(), b.clone()], Some(&b));
         let msg = r.message(false).unwrap();
-        let kinds: Vec<&str> = msg["events"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
-        assert_eq!(kinds, ["chat_opened", "chat_front", "chat_opened", "chat_left", "chat_front"]);
+        let kinds: Vec<&str> = msg["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "chat_opened",
+                "chat_front",
+                "chat_opened",
+                "chat_left",
+                "chat_front"
+            ]
+        );
     }
 }

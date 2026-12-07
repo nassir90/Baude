@@ -4,6 +4,7 @@
 
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
+use adw::prelude::*;
 use client_core::{
     copy::say,
     deps_page,
@@ -13,7 +14,6 @@ use client_core::{
 use gtk::{glib, prelude::*};
 use gtk4 as gtk;
 use libadwaita as adw;
-use adw::prelude::*;
 use serde_json::Value;
 
 use super::{tokio_ask, wide_page};
@@ -37,11 +37,21 @@ struct Page {
 }
 
 pub fn page(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
-    let page = wide_page(&say("telemetry.title", &[]), "document-open-recent-symbolic");
+    let page = wide_page(
+        &say("telemetry.title", &[]),
+        "document-open-recent-symbolic",
+    );
     let host = picked_host(shell);
     let top = adw::PreferencesGroup::new();
-    let name = adw::ActionRow::builder().title(say("new_session.host", &[])).build();
-    name.add_suffix(&gtk::Label::builder().label(&host.name).css_classes(["dim-label"]).build());
+    let name = adw::ActionRow::builder()
+        .title(say("new_session.host", &[]))
+        .build();
+    name.add_suffix(
+        &gtk::Label::builder()
+            .label(&host.name)
+            .css_classes(["dim-label"])
+            .build(),
+    );
     top.add(&name);
     page.add(&top);
     let slots = tp::GROUPS
@@ -49,7 +59,14 @@ pub fn page(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Prefere
         .map(|key| {
             let group = adw::PreferencesGroup::builder().visible(false).build();
             page.add(&group);
-            (*key, Slot { group, rows: RefCell::default(), drawn: RefCell::default() })
+            (
+                *key,
+                Slot {
+                    group,
+                    rows: RefCell::default(),
+                    drawn: RefCell::default(),
+                },
+            )
         })
         .collect();
     let this = Rc::new(Page {
@@ -69,7 +86,9 @@ pub fn page(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Prefere
     }
     let weak = Rc::downgrade(&this);
     glib::timeout_add_seconds_local(tp::REFRESH_S as u32, move || {
-        let Some(page) = weak.upgrade() else { return glib::ControlFlow::Break };
+        let Some(page) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
         if page.page.is_mapped() {
             let reads = page.model.borrow_mut().tick_reads();
             for msg in reads {
@@ -88,7 +107,10 @@ pub fn page(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Prefere
 pub fn picked_host(shell: &Rc<Shell>) -> HostChoice {
     let hosts = shell.network.read(client_core::host_filter::hosts_here);
     let here = shell.here();
-    let key = shell.sidebar.new_host().filter(|k| Some(k) != here.as_ref());
+    let key = shell
+        .sidebar
+        .new_host()
+        .filter(|k| Some(k) != here.as_ref());
     key.and_then(|k| hosts.iter().find(|h| h.key == k).cloned())
         .or_else(|| hosts.first().cloned())
         .unwrap_or(HostChoice {
@@ -100,7 +122,9 @@ pub fn picked_host(shell: &Rc<Shell>) -> HostChoice {
 
 impl Page {
     fn host_models(&self) {
-        let Some(shell) = self.shell.upgrade() else { return };
+        let Some(shell) = self.shell.upgrade() else {
+            return;
+        };
         let models = shell.network.read(|app| {
             app.hosts
                 .remotes
@@ -114,7 +138,9 @@ impl Page {
     }
 
     fn read(self: &Rc<Self>, msg: Value) {
-        let Some(shell) = self.shell.upgrade() else { return };
+        let Some(shell) = self.shell.upgrade() else {
+            return;
+        };
         let client = shell.network.client(&self.host.remote);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -138,7 +164,11 @@ impl Page {
             let weak = Rc::downgrade(self);
             glib::timeout_add_seconds_local_once(3, move || {
                 if let Some(page) = weak.upgrade() {
-                    page.read(tp::read_msg(client_core::when::now() - 180.0, &["metrics"], Some(5)));
+                    page.read(tp::read_msg(
+                        client_core::when::now() - 180.0,
+                        &["metrics"],
+                        Some(5),
+                    ));
                 }
             });
         }
@@ -157,7 +187,13 @@ impl Page {
         } else {
             self.taking.set(true);
             for (sw, r) in self.switches.borrow().iter().zip(&switches) {
-                if let Row::Switch { on, sensitive, visible, .. } = r {
+                if let Row::Switch {
+                    on,
+                    sensitive,
+                    visible,
+                    ..
+                } = r
+                {
                     sw.set_active(*on);
                     sw.set_sensitive(*sensitive);
                     sw.set_visible(*visible);
@@ -180,7 +216,12 @@ impl Page {
                 slot.group.set_visible(false);
                 continue;
             };
-            slot.group.set_title(&title.as_deref().map(|t| glib::markup_escape_text(t).to_string()).unwrap_or_default());
+            slot.group.set_title(
+                &title
+                    .as_deref()
+                    .map(|t| glib::markup_escape_text(t).to_string())
+                    .unwrap_or_default(),
+            );
             for row in rows {
                 let w = self.row(row);
                 slot.group.add(&w);
@@ -192,7 +233,16 @@ impl Page {
 
     fn row(self: &Rc<Self>, row: &Row) -> gtk::Widget {
         match row {
-            Row::Plain { title, values, sensitive, mono, logo, tip, fit, subtitle } => {
+            Row::Plain {
+                title,
+                values,
+                sensitive,
+                mono,
+                logo,
+                tip,
+                fit,
+                subtitle,
+            } => {
                 let r = adw::ActionRow::builder()
                     .title(glib::markup_escape_text(title).as_str())
                     .sensitive(*sensitive)
@@ -206,13 +256,21 @@ impl Page {
                     r.set_title_lines(1);
                 }
                 if let Some(logo) = logo {
-                    r.add_prefix(&gtk::Image::builder().icon_name(logo).pixel_size(tp::LOGO_PX).build());
+                    r.add_prefix(
+                        &gtk::Image::builder()
+                            .icon_name(logo)
+                            .pixel_size(tp::LOGO_PX)
+                            .build(),
+                    );
                 }
                 if let Some(tip) = tip {
                     r.set_tooltip_text(Some(tip));
                 }
                 for v in values.iter().filter(|v| !v.is_empty()) {
-                    let label = gtk::Label::builder().label(v.as_str()).css_classes(["dim-label", "numeric"]).build();
+                    let label = gtk::Label::builder()
+                        .label(v.as_str())
+                        .css_classes(["dim-label", "numeric"])
+                        .build();
                     if *fit {
                         label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
                         label.set_max_width_chars(60);
@@ -222,7 +280,16 @@ impl Page {
                 }
                 r.upcast()
             }
-            Row::Expander { title, subtitle, logo, suffix, tip, children, expanded, .. } => {
+            Row::Expander {
+                title,
+                subtitle,
+                logo,
+                suffix,
+                tip,
+                children,
+                expanded,
+                ..
+            } => {
                 let r = adw::ExpanderRow::builder()
                     .title(glib::markup_escape_text(title).as_str())
                     .expanded(*expanded)
@@ -232,20 +299,37 @@ impl Page {
                     r.set_subtitle(&glib::markup_escape_text(s));
                 }
                 if let Some(logo) = logo {
-                    r.add_prefix(&gtk::Image::builder().icon_name(logo).pixel_size(tp::LOGO_PX).build());
+                    r.add_prefix(
+                        &gtk::Image::builder()
+                            .icon_name(logo)
+                            .pixel_size(tp::LOGO_PX)
+                            .build(),
+                    );
                 }
                 if let Some(tip) = tip {
                     r.set_tooltip_text(Some(tip));
                 }
                 for s in suffix {
-                    r.add_suffix(&gtk::Label::builder().label(s.as_str()).css_classes(["dim-label", "numeric"]).build());
+                    r.add_suffix(
+                        &gtk::Label::builder()
+                            .label(s.as_str())
+                            .css_classes(["dim-label", "numeric"])
+                            .build(),
+                    );
                 }
                 for c in children {
                     r.add_row(&self.row(c));
                 }
                 r.upcast()
             }
-            Row::Switch { title, key, on, sensitive, visible, tip } => {
+            Row::Switch {
+                title,
+                key,
+                on,
+                sensitive,
+                visible,
+                tip,
+            } => {
                 let r = adw::SwitchRow::builder()
                     .title(title.as_str())
                     .active(*on)
@@ -295,7 +379,10 @@ impl Page {
             .margin_top(6)
             .margin_bottom(8)
             .build();
-        let frame = gtk::Frame::builder().child(&grid).css_classes(["card", "proc-table"]).build();
+        let frame = gtk::Frame::builder()
+            .child(&grid)
+            .css_classes(["card", "proc-table"])
+            .build();
         grid.attach(
             &gtk::Label::builder()
                 .label(say("telemetry.process", &[]))
@@ -308,11 +395,24 @@ impl Page {
             1,
             1,
         );
-        for (col, key, title) in [(1, "cpu", "telemetry.cpu_history"), (3, "rss", "telemetry.memory_history")] {
+        for (col, key, title) in [
+            (1, "cpu", "telemetry.cpu_history"),
+            (3, "rss", "telemetry.memory_history"),
+        ] {
             let b = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-            b.append(&gtk::Label::builder().label(say(title, &[])).css_classes(["proc-head"]).build());
+            b.append(
+                &gtk::Label::builder()
+                    .label(say(title, &[]))
+                    .css_classes(["proc-head"])
+                    .build(),
+            );
             if key == table.sort {
-                b.append(&gtk::Image::builder().icon_name("pan-down-symbolic").pixel_size(12).build());
+                b.append(
+                    &gtk::Image::builder()
+                        .icon_name("pan-down-symbolic")
+                        .pixel_size(12)
+                        .build(),
+                );
             }
             let button = gtk::Button::builder()
                 .child(&b)
@@ -330,17 +430,61 @@ impl Page {
         }
         let mut y = 1;
         for line in &table.lines {
-            let cell = gtk::Box::builder().spacing(10).margin_top(4).margin_bottom(4).build();
-            cell.append(&gtk::Image::builder().icon_name(&line.logo).pixel_size(tp::LOGO_PX).build());
-            cell.append(&gtk::Label::builder().label(&line.name).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build());
+            let cell = gtk::Box::builder()
+                .spacing(10)
+                .margin_top(4)
+                .margin_bottom(4)
+                .build();
+            cell.append(
+                &gtk::Image::builder()
+                    .icon_name(&line.logo)
+                    .pixel_size(tp::LOGO_PX)
+                    .build(),
+            );
+            cell.append(
+                &gtk::Label::builder()
+                    .label(&line.name)
+                    .xalign(0.0)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .build(),
+            );
             grid.attach(&cell, 0, y, 1, 1);
             grid.attach(&spark(line.cpu_points.clone()), 1, y, 1, 1);
-            grid.attach(&gtk::Label::builder().label(&line.cpu).xalign(1.0).css_classes(["numeric"]).build(), 2, y, 1, 1);
+            grid.attach(
+                &gtk::Label::builder()
+                    .label(&line.cpu)
+                    .xalign(1.0)
+                    .css_classes(["numeric"])
+                    .build(),
+                2,
+                y,
+                1,
+                1,
+            );
             grid.attach(&spark(line.rss_points.clone()), 3, y, 1, 1);
-            grid.attach(&gtk::Label::builder().label(&line.rss).xalign(1.0).css_classes(["numeric"]).build(), 4, y, 1, 1);
+            grid.attach(
+                &gtk::Label::builder()
+                    .label(&line.rss)
+                    .xalign(1.0)
+                    .css_classes(["numeric"])
+                    .build(),
+                4,
+                y,
+                1,
+                1,
+            );
             y += 1;
         }
-        grid.attach(&gtk::Separator::builder().margin_top(4).margin_bottom(4).build(), 0, y, 5, 1);
+        grid.attach(
+            &gtk::Separator::builder()
+                .margin_top(4)
+                .margin_bottom(4)
+                .build(),
+            0,
+            y,
+            5,
+            1,
+        );
         grid.attach(
             &gtk::Label::builder()
                 .label(say("telemetry.total", &[]))
@@ -356,7 +500,11 @@ impl Page {
         );
         for (col, text) in [(2, &table.total_cpu), (4, &table.total_rss)] {
             grid.attach(
-                &gtk::Label::builder().label(text.as_str()).xalign(1.0).css_classes(["heading", "numeric"]).build(),
+                &gtk::Label::builder()
+                    .label(text.as_str())
+                    .xalign(1.0)
+                    .css_classes(["heading", "numeric"])
+                    .build(),
                 col,
                 y + 1,
                 1,
@@ -399,7 +547,12 @@ fn token_grid(days: Vec<tp::Day>) -> gtk::DrawingArea {
             let i = i as i32;
             let level = tp::level(day.tokens, most);
             if level > 0 {
-                cr.set_source_rgba(accent.red().into(), accent.green().into(), accent.blue().into(), tp::level_alpha(level));
+                cr.set_source_rgba(
+                    accent.red().into(),
+                    accent.green().into(),
+                    accent.blue().into(),
+                    tp::level_alpha(level),
+                );
             } else {
                 cr.set_source_rgba(fg.red().into(), fg.green().into(), fg.blue().into(), 0.08);
             }
@@ -449,7 +602,10 @@ fn spark(points: Vec<Option<(f64, f64)>>) -> gtk::DrawingArea {
         for p in &points {
             match p {
                 Some((x, y)) => {
-                    let (px, py) = (1.0 + f64::from(w - 2) * x, f64::from(h) - 2.0 - f64::from(h - 4) * y);
+                    let (px, py) = (
+                        1.0 + f64::from(w - 2) * x,
+                        f64::from(h) - 2.0 - f64::from(h - 4) * y,
+                    );
                     if pen {
                         cr.line_to(px, py);
                     } else {
@@ -478,7 +634,13 @@ pub fn missing(dep: &Value) -> gtk::Widget {
         .margin_end(24)
         .css_classes(["dep-missing"])
         .build();
-    column.append(&gtk::Image::builder().icon_name("package-x-generic-symbolic").pixel_size(32).css_classes(["dim-label"]).build());
+    column.append(
+        &gtk::Image::builder()
+            .icon_name("package-x-generic-symbolic")
+            .pixel_size(32)
+            .css_classes(["dim-label"])
+            .build(),
+    );
     column.append(
         &gtk::Label::builder()
             .label(deps_page::title(dep, "telemetry.line_profiling"))
@@ -488,13 +650,32 @@ pub fn missing(dep: &Value) -> gtk::Widget {
             .build(),
     );
     if let Some(fix) = dep["fix"].as_str() {
-        let line = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).css_classes(["dep-fix"]).build();
-        line.append(&gtk::Label::builder().label(fix).selectable(true).css_classes(["mono"]).wrap(true).build());
-        let copy = gtk::Button::builder().icon_name("edit-copy-symbolic").css_classes(["flat"]).valign(gtk::Align::Center).build();
+        let line = gtk::Box::builder()
+            .spacing(4)
+            .halign(gtk::Align::Center)
+            .css_classes(["dep-fix"])
+            .build();
+        line.append(
+            &gtk::Label::builder()
+                .label(fix)
+                .selectable(true)
+                .css_classes(["mono"])
+                .wrap(true)
+                .build(),
+        );
+        let copy = gtk::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .css_classes(["flat"])
+            .valign(gtk::Align::Center)
+            .build();
         let fix = fix.to_owned();
         copy.connect_clicked(move |b| b.clipboard().set_text(&fix));
         line.append(&copy);
         column.append(&line);
     }
-    gtk::ListBoxRow::builder().activatable(false).child(&column).build().upcast()
+    gtk::ListBoxRow::builder()
+        .activatable(false)
+        .child(&column)
+        .build()
+        .upcast()
 }

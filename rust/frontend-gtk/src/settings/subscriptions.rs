@@ -8,19 +8,19 @@ use std::{
     time::Duration,
 };
 
+use adw::prelude::*;
 use client_core::{
     copy::say,
     host_ask,
     host_filter::HostChoice,
     subscriptions::{
-        self as subs, AddWords, Card, CardAction, Group, Heading, HostSubs, Lines, SignIn, SignInCard,
-        SignInEvent, Source, View,
+        self as subs, AddWords, Card, CardAction, Group, Heading, HostSubs, Lines, SignIn,
+        SignInCard, SignInEvent, Source, View,
     },
 };
 use gtk::{gdk, glib, prelude::*};
 use gtk4 as gtk;
 use libadwaita as adw;
-use adw::prelude::*;
 use serde_json::Value;
 
 use super::{HostsFilter, save, tokio_ask, wide_page};
@@ -43,7 +43,10 @@ struct Page {
 pub fn page(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
     let page = wide_page(&say("subscriptions.title", &[]), "system-users-symbolic");
     let top = adw::PreferencesGroup::new();
-    let bar = adw::WrapBox::builder().child_spacing(18).line_spacing(8).build();
+    let bar = adw::WrapBox::builder()
+        .child_spacing(18)
+        .line_spacing(8)
+        .build();
     let by_host = gtk::Button::builder()
         .label(say("new_session.host", &[]))
         .valign(gtk::Align::Center)
@@ -52,18 +55,32 @@ pub fn page(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Prefere
         .label(say("meta_settings.provider", &[]))
         .valign(gtk::Align::Center)
         .build();
-    let views = gtk::Box::builder().css_classes(["linked"]).valign(gtk::Align::Center).build();
+    let views = gtk::Box::builder()
+        .css_classes(["linked"])
+        .valign(gtk::Align::Center)
+        .build();
     views.append(&by_host);
     views.append(&by_provider);
-    let sorts_box = gtk::Box::builder().css_classes(["linked"]).valign(gtk::Align::Center).build();
+    let sorts_box = gtk::Box::builder()
+        .css_classes(["linked"])
+        .valign(gtk::Align::Center)
+        .build();
     let sorts: Vec<(&'static str, gtk::Button)> = subs::SORTS
         .iter()
-        .map(|(key, _)| (*key, gtk::Button::builder().valign(gtk::Align::Center).build()))
+        .map(|(key, _)| {
+            (
+                *key,
+                gtk::Button::builder().valign(gtk::Align::Center).build(),
+            )
+        })
         .collect();
     for (_, button) in &sorts {
         sorts_box.append(button);
     }
-    for (said, choice) in [("subscriptions.group_by", &views), ("subscriptions.sort_by", &sorts_box)] {
+    for (said, choice) in [
+        ("subscriptions.group_by", &views),
+        ("subscriptions.sort_by", &sorts_box),
+    ] {
         let part = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         part.append(
             &gtk::Label::builder()
@@ -110,13 +127,20 @@ pub fn page(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Prefere
     });
     ends.append(&filter.button);
     *this.filter.borrow_mut() = Some(filter);
-    for (button, view) in [(&this.by_host, View::Host), (&this.by_provider, View::Provider)] {
+    for (button, view) in [
+        (&this.by_host, View::Host),
+        (&this.by_provider, View::Provider),
+    ] {
         let weak = Rc::downgrade(&this);
         button.connect_clicked(move |_| {
             if let Some(page) = weak.upgrade()
                 && let Some(shell) = page.shell.upgrade()
             {
-                save(&shell, "subscription_view", subs::set_view(&shell.settings.current(), view));
+                save(
+                    &shell,
+                    "subscription_view",
+                    subs::set_view(&shell.settings.current(), view),
+                );
                 page.sync_buttons();
                 page.arrange();
             }
@@ -128,7 +152,11 @@ pub fn page(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Prefere
             if let Some(page) = weak.upgrade()
                 && let Some(shell) = page.shell.upgrade()
             {
-                save(&shell, "subscription_sort", subs::set_sort(&shell.settings.current(), key));
+                save(
+                    &shell,
+                    "subscription_sort",
+                    subs::set_sort(&shell.settings.current(), key),
+                );
                 page.sync_buttons();
                 page.arrange();
             }
@@ -172,7 +200,10 @@ impl Page {
         let Some(shell) = self.shell() else { return };
         let settings = shell.settings.current();
         let now = subs::view(&settings);
-        for (button, view) in [(&self.by_host, View::Host), (&self.by_provider, View::Provider)] {
+        for (button, view) in [
+            (&self.by_host, View::Host),
+            (&self.by_provider, View::Provider),
+        ] {
             if view == now {
                 button.add_css_class("sort-on");
             } else {
@@ -275,8 +306,16 @@ impl Page {
 
     /// The page in front: usage read now and every USAGE_S while the window's active; listed again unless just now.
     fn shown_now(self: &Rc<Self>) {
-        let hosts: Vec<HostChoice> = self.sections.borrow().iter().filter_map(|s| s.host.clone()).collect();
-        let recent = self.listed_at.get().is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+        let hosts: Vec<HostChoice> = self
+            .sections
+            .borrow()
+            .iter()
+            .filter_map(|s| s.host.clone())
+            .collect();
+        let recent = self
+            .listed_at
+            .get()
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
         self.listed_at.set(Some(std::time::Instant::now()));
         for host in &hosts {
             if !recent {
@@ -299,8 +338,12 @@ impl Page {
                 };
                 let active = page.shell().is_some_and(|s| s.window.is_active());
                 if active && page.page.is_mapped() {
-                    let hosts: Vec<HostChoice> =
-                        page.sections.borrow().iter().filter_map(|s| s.host.clone()).collect();
+                    let hosts: Vec<HostChoice> = page
+                        .sections
+                        .borrow()
+                        .iter()
+                        .filter_map(|s| s.host.clone())
+                        .collect();
                     for host in hosts {
                         let ids = page
                             .sections
@@ -350,7 +393,9 @@ impl Page {
                             .css_classes(["title-4"])
                             .build(),
                     ),
-                    Heading::Provider { title, logo, .. } => column.append(&provider_heading(title, logo)),
+                    Heading::Provider { title, logo, .. } => {
+                        column.append(&provider_heading(title, logo))
+                    }
                     Heading::All => {}
                 }
             }
@@ -407,13 +452,21 @@ impl Page {
         row.add_prefix(&who);
         if let Some(lines) = &card.lines {
             let grid = limit_grid(lines, 2, None);
-            grid.set_opacity(if card.stale { subs::stale_opacity() } else { 1.0 });
+            grid.set_opacity(if card.stale {
+                subs::stale_opacity()
+            } else {
+                1.0
+            });
             let holder = gtk::Box::builder()
                 .width_request(subs::LEDGER_W as i32)
                 .valign(gtk::Align::Center)
                 .build();
             let said = matches!(lines, Lines::Said(_));
-            grid.set_valign(if said { gtk::Align::Start } else { gtk::Align::Center });
+            grid.set_valign(if said {
+                gtk::Align::Start
+            } else {
+                gtk::Align::Center
+            });
             grid.set_margin_top(if said { 14 } else { 10 });
             grid.set_margin_bottom(if said { 14 } else { 10 });
             holder.append(&grid);
@@ -468,10 +521,14 @@ impl Page {
     }
 
     fn card_action(self: &Rc<Self>, card: &Card, action: CardAction) {
-        let Some(host) = self.host_of(card) else { return };
+        let Some(host) = self.host_of(card) else {
+            return;
+        };
         match action {
             CardAction::Disable | CardAction::AutoDisable | CardAction::AutoResume => {
-                let Some(msg) = card.switch(action) else { return };
+                let Some(msg) = card.switch(action) else {
+                    return;
+                };
                 let client = self.client(&host);
                 let weak = Rc::downgrade(self);
                 glib::spawn_future_local(async move {
@@ -525,7 +582,9 @@ impl Page {
                 .iter()
                 .map(|(provider, title, logo)| {
                     let row = adw::ActionRow::builder().title(say(title, &[])).build();
-                    row.add_prefix(&gtk::Image::from_icon_name(&format!("baude-model-{logo}-symbolic")));
+                    row.add_prefix(&gtk::Image::from_icon_name(&format!(
+                        "baude-model-{logo}-symbolic"
+                    )));
                     let next = gtk::Image::from_icon_name("go-next-symbolic");
                     row.add_suffix(&next);
                     rows.append(&row);
@@ -550,12 +609,16 @@ impl Page {
         let grey = {
             let kinds = Rc::clone(&kinds);
             move |section: &HostSubs| {
-                for ((_, _, _, missing), (_, row, next)) in subs::kinds(section).iter().zip(kinds.iter()) {
+                for ((_, _, _, missing), (_, row, next)) in
+                    subs::kinds(section).iter().zip(kinds.iter())
+                {
                     let off = missing.is_some();
                     row.set_activatable(!off);
                     row.set_sensitive(!off);
                     next.set_visible(!off);
-                    row.set_subtitle(&glib::markup_escape_text(missing.as_deref().unwrap_or_default()));
+                    row.set_subtitle(&glib::markup_escape_text(
+                        missing.as_deref().unwrap_or_default(),
+                    ));
                 }
             }
         };
@@ -565,13 +628,22 @@ impl Page {
         }
         let section_for = Rc::new(section_for);
         {
-            let (grey, section_for, weak) = (Rc::clone(&grey), Rc::clone(&section_for), Rc::downgrade(self));
+            let (grey, section_for, weak) = (
+                Rc::clone(&grey),
+                Rc::clone(&section_for),
+                Rc::downgrade(self),
+            );
             host_row.connect_selected_notify(move |row| {
-                let Some(section) = section_for(row.selected()) else { return };
+                let Some(section) = section_for(row.selected()) else {
+                    return;
+                };
                 grey(&section);
-                let (Some(page), Some(host)) = (weak.upgrade(), section.host.clone()) else { return };
+                let (Some(page), Some(host)) = (weak.upgrade(), section.host.clone()) else {
+                    return;
+                };
                 let client = page.client(&host);
-                let (grey, section_for, at) = (Rc::clone(&grey), Rc::clone(&section_for), row.selected());
+                let (grey, section_for, at) =
+                    (Rc::clone(&grey), Rc::clone(&section_for), row.selected());
                 glib::spawn_future_local(async move {
                     let reply = tokio_ask(client, subs::list_msg()).await;
                     if let Some(mut section) = section_for(at) {
@@ -582,11 +654,17 @@ impl Page {
             });
         }
         {
-            let (weak, kinds, dialog_ref, section_for) =
-                (Rc::downgrade(self), Rc::clone(&kinds), dialog.downgrade(), Rc::clone(&section_for));
+            let (weak, kinds, dialog_ref, section_for) = (
+                Rc::downgrade(self),
+                Rc::clone(&kinds),
+                dialog.downgrade(),
+                Rc::clone(&section_for),
+            );
             let host_row = host_row.downgrade();
             rows.connect_row_activated(move |_, row| {
-                let Some((provider, ..)) = kinds.iter().find(|(_, r, _)| r.upcast_ref::<gtk::ListBoxRow>() == row)
+                let Some((provider, ..)) = kinds
+                    .iter()
+                    .find(|(_, r, _)| r.upcast_ref::<gtk::ListBoxRow>() == row)
                 else {
                     return;
                 };
@@ -596,7 +674,9 @@ impl Page {
                 if let Some(dialog) = dialog_ref.upgrade() {
                     dialog.close();
                 }
-                let (Some(page), Some(host_row)) = (weak.upgrade(), host_row.upgrade()) else { return };
+                let (Some(page), Some(host_row)) = (weak.upgrade(), host_row.upgrade()) else {
+                    return;
+                };
                 if let Some(section) = section_for(host_row.selected()) {
                     page.add_account(&section, provider);
                 }
@@ -606,7 +686,11 @@ impl Page {
     }
 
     /// A form dialog over the page that stays open till what's sent is done (Close its only response).
-    fn form(&self, heading: &str, submit: &str) -> (adw::AlertDialog, gtk::Box, gtk::Label, gtk::Button) {
+    fn form(
+        &self,
+        heading: &str,
+        submit: &str,
+    ) -> (adw::AlertDialog, gtk::Box, gtk::Label, gtk::Button) {
         let dialog = adw::AlertDialog::builder()
             .heading(heading)
             .close_response("cancel")
@@ -632,12 +716,24 @@ impl Page {
     }
 
     /// msg sent from a dialog: closed once done, else why not said in it.
-    fn send(self: &Rc<Self>, host: &HostChoice, dialog: &adw::AlertDialog, status: &gtk::Label, inputs: Vec<gtk::Widget>, msg: Value) {
+    fn send(
+        self: &Rc<Self>,
+        host: &HostChoice,
+        dialog: &adw::AlertDialog,
+        status: &gtk::Label,
+        inputs: Vec<gtk::Widget>,
+        msg: Value,
+    ) {
         for w in &inputs {
             w.set_sensitive(false);
         }
         let client = self.client(host);
-        let (weak, host, dialog, status) = (Rc::downgrade(self), host.clone(), dialog.downgrade(), status.downgrade());
+        let (weak, host, dialog, status) = (
+            Rc::downgrade(self),
+            host.clone(),
+            dialog.downgrade(),
+            status.downgrade(),
+        );
         glib::spawn_future_local(async move {
             let reply = tokio_ask(client, msg).await;
             let Some(page) = weak.upgrade() else { return };
@@ -662,15 +758,21 @@ impl Page {
     }
 
     fn add_account(self: &Rc<Self>, section: &HostSubs, provider: &str) {
-        let Some(host) = section.host.clone() else { return };
+        let Some(host) = section.host.clone() else {
+            return;
+        };
         let words = Rc::new(subs::add_words(provider, section.claude_cli));
-        let (dialog, form, status, submit) = self.form(&words.heading, words.button(words.sources[0]));
+        let (dialog, form, status, submit) =
+            self.form(&words.heading, words.button(words.sources[0]));
         let name = gtk::Entry::builder()
             .placeholder_text(say("subscriptions.name_hint", &[]))
             .build();
         form.append(&name);
         let source = Rc::new(Cell::new(words.sources[0]));
-        let tabs = gtk::Box::builder().css_classes(["linked"]).homogeneous(true).build();
+        let tabs = gtk::Box::builder()
+            .css_classes(["linked"])
+            .homogeneous(true)
+            .build();
         let token = gtk::PasswordEntry::builder()
             .placeholder_text(&words.token_hint)
             .show_peek_icon(true)
@@ -740,8 +842,16 @@ impl Page {
         }
         let save = {
             let (weak, host, provider) = (Rc::downgrade(self), host.clone(), provider.to_owned());
-            let (name, token, folder, status, dialog, tabs, card, source) =
-                (name.clone(), token.clone(), folder.clone(), status.clone(), dialog.clone(), tabs.clone(), Rc::clone(&card), Rc::clone(&source));
+            let (name, token, folder, status, dialog, tabs, card, source) = (
+                name.clone(),
+                token.clone(),
+                folder.clone(),
+                status.clone(),
+                dialog.clone(),
+                tabs.clone(),
+                Rc::clone(&card),
+                Rc::clone(&source),
+            );
             move || {
                 let Some(page) = weak.upgrade() else { return };
                 let label = name.text().trim().to_owned();
@@ -755,15 +865,27 @@ impl Page {
                     Source::Login => String::new(),
                 };
                 if source.get() != Source::Login && text.is_empty() {
-                    if source.get() == Source::Token { token.grab_focus(); } else { folder.grab_focus(); }
+                    if source.get() == Source::Token {
+                        token.grab_focus();
+                    } else {
+                        folder.grab_focus();
+                    }
                     return;
                 }
                 let msg = subs::add_msg(&provider, source.get(), &label, &text);
                 status.set_visible(false);
-                let inputs: Vec<gtk::Widget> =
-                    vec![name.clone().upcast(), tabs.clone().upcast(), token.clone().upcast(), folder.clone().upcast()];
+                let inputs: Vec<gtk::Widget> = vec![
+                    name.clone().upcast(),
+                    tabs.clone().upcast(),
+                    token.clone().upcast(),
+                    folder.clone().upcast(),
+                ];
                 if source.get() == Source::Login {
-                    let signing = if provider == "antigravity" { "subscriptions.antigravity_signing_in" } else { "sign_in.signing_in" };
+                    let signing = if provider == "antigravity" {
+                        "subscriptions.antigravity_signing_in"
+                    } else {
+                        "sign_in.signing_in"
+                    };
                     card.start(msg, provider == "codex", signing, inputs);
                 } else {
                     card.cancelled();
@@ -780,7 +902,11 @@ impl Page {
             let save = Rc::clone(&save);
             move || save()
         }));
-        for entry in [name.upcast_ref::<gtk::Widget>(), folder.upcast_ref(), token.upcast_ref()] {
+        for entry in [
+            name.upcast_ref::<gtk::Widget>(),
+            folder.upcast_ref(),
+            token.upcast_ref(),
+        ] {
             let save = Rc::clone(&save);
             if let Some(e) = entry.downcast_ref::<gtk::Entry>() {
                 e.connect_activate(move |_| save());
@@ -791,7 +917,16 @@ impl Page {
         let card_stop = Rc::clone(&card);
         dialog.connect_response(None, move |_, _| card_stop.stop());
         // (Tab: the name, the picked box, the button, then the switcher: BaudeInternal#529)
-        crate::dialogs::tab_order(&dialog, vec![name.clone().upcast(), token.clone().upcast(), folder.clone().upcast(), submit.clone().upcast(), tabs.clone().upcast()]);
+        crate::dialogs::tab_order(
+            &dialog,
+            vec![
+                name.clone().upcast(),
+                token.clone().upcast(),
+                folder.clone().upcast(),
+                submit.clone().upcast(),
+                tabs.clone().upcast(),
+            ],
+        );
         if let Some(shell) = self.shell() {
             dialog.present(Some(&shell.window));
         }
@@ -800,7 +935,10 @@ impl Page {
 
     fn rename(self: &Rc<Self>, host: &HostChoice, card: &Card) {
         let (dialog, form, status, submit) = self.form(
-            &say("subscriptions.rename_heading", &[("name", card.name.clone().into())]),
+            &say(
+                "subscriptions.rename_heading",
+                &[("name", card.name.clone().into())],
+            ),
             &say("common.rename", &[]),
         );
         let name = gtk::Entry::builder()
@@ -811,12 +949,24 @@ impl Page {
         form.append(&status);
         form.append(&submit);
         let save = {
-            let (weak, host, id, name, dialog, status) =
-                (Rc::downgrade(self), host.clone(), card.account_id().to_owned(), name.clone(), dialog.clone(), status.clone());
+            let (weak, host, id, name, dialog, status) = (
+                Rc::downgrade(self),
+                host.clone(),
+                card.account_id().to_owned(),
+                name.clone(),
+                dialog.clone(),
+                status.clone(),
+            );
             Rc::new(move || {
                 let text = name.text().trim().to_owned();
                 if let (Some(page), false) = (weak.upgrade(), text.is_empty()) {
-                    page.send(&host, &dialog, &status, vec![name.clone().upcast()], subs::rename_msg(&id, &text));
+                    page.send(
+                        &host,
+                        &dialog,
+                        &status,
+                        vec![name.clone().upcast()],
+                        subs::rename_msg(&id, &text),
+                    );
                 }
             })
         };
@@ -830,10 +980,15 @@ impl Page {
     }
 
     fn sign_in_again(self: &Rc<Self>, host: &HostChoice, card: &Card) {
-        let Some(account) = card.account.clone() else { return };
+        let Some(account) = card.account.clone() else {
+            return;
+        };
         if account["kind"] == "token" {
             let (dialog, form, status, submit) = self.form(
-                &say("subscriptions.replace_heading", &[("name", card.name.clone().into())]),
+                &say(
+                    "subscriptions.replace_heading",
+                    &[("name", card.name.clone().into())],
+                ),
                 &say("common.save", &[]),
             );
             let token = gtk::PasswordEntry::builder()
@@ -844,12 +999,24 @@ impl Page {
             form.append(&status);
             form.append(&submit);
             let save = {
-                let (weak, host, id, token, dialog, status) =
-                    (Rc::downgrade(self), host.clone(), card.account_id().to_owned(), token.clone(), dialog.clone(), status.clone());
+                let (weak, host, id, token, dialog, status) = (
+                    Rc::downgrade(self),
+                    host.clone(),
+                    card.account_id().to_owned(),
+                    token.clone(),
+                    dialog.clone(),
+                    status.clone(),
+                );
                 Rc::new(move || {
                     if let Some(page) = weak.upgrade() {
                         let text = token.text().trim().to_owned();
-                        page.send(&host, &dialog, &status, vec![token.clone().upcast()], subs::token_msg(&id, &text));
+                        page.send(
+                            &host,
+                            &dialog,
+                            &status,
+                            vec![token.clone().upcast()],
+                            subs::token_msg(&id, &text),
+                        );
                     }
                 })
             };
@@ -863,7 +1030,10 @@ impl Page {
             return;
         }
         let (dialog, form, status, submit) = self.form(
-            &say("subscriptions.sign_in_heading", &[("name", card.name.clone().into())]),
+            &say(
+                "subscriptions.sign_in_heading",
+                &[("name", card.name.clone().into())],
+            ),
             &say("sign_in.sign_in", &[]),
         );
         let missing = self
@@ -879,7 +1049,14 @@ impl Page {
                 .selection_mode(gtk::SelectionMode::None)
                 .css_classes(["boxed-list"])
                 .build();
-            rows.append(&super::deps::dep_row(&dep, Some(&client_core::deps_page::title(&dep, &subs::title_of("codex"))), &self.page));
+            rows.append(&super::deps::dep_row(
+                &dep,
+                Some(&client_core::deps_page::title(
+                    &dep,
+                    &subs::title_of("codex"),
+                )),
+                &self.page,
+            ));
             form.set_size_request(480, -1);
             form.append(&rows);
             if let Some(shell) = self.shell() {
@@ -917,14 +1094,21 @@ impl Page {
 
     fn remove(self: &Rc<Self>, host: &HostChoice, card: &Card) {
         let dialog = adw::AlertDialog::builder()
-            .heading(say("subscriptions.remove_heading", &[("name", card.name.clone().into())]))
+            .heading(say(
+                "subscriptions.remove_heading",
+                &[("name", card.name.clone().into())],
+            ))
             .default_response("cancel")
             .close_response("cancel")
             .build();
         dialog.add_response("cancel", &say("common.cancel", &[]));
         dialog.add_response("remove", &say("common.remove", &[]));
         dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
-        let (weak, host, id) = (Rc::downgrade(self), host.clone(), card.account_id().to_owned());
+        let (weak, host, id) = (
+            Rc::downgrade(self),
+            host.clone(),
+            card.account_id().to_owned(),
+        );
         dialog.connect_response(Some("remove"), move |_, _| {
             let Some(page) = weak.upgrade() else { return };
             let client = page.client(&host);
@@ -952,7 +1136,9 @@ fn gio_menu() -> gtk::gio::Menu {
 /// A provider's heading: its logo and name.
 pub fn provider_heading(title: &str, logo: &str) -> gtk::Box {
     let heading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    heading.append(&gtk::Image::from_icon_name(&format!("baude-model-{logo}-symbolic")));
+    heading.append(&gtk::Image::from_icon_name(&format!(
+        "baude-model-{logo}-symbolic"
+    )));
     heading.append(
         &gtk::Label::builder()
             .label(title)
@@ -1041,7 +1227,13 @@ pub fn limit_grid(lines: &Lines, columns: usize, narrow: Option<i32>) -> gtk::Gr
                     column.append(&usage_meter(cell.fraction, &cell.percent));
                     let at = i as i32;
                     let c = columns as i32;
-                    grid.attach(&column, at % c, y + at / c, if cell.lone { c } else { 1 }, 1);
+                    grid.attach(
+                        &column,
+                        at % c,
+                        y + at / c,
+                        if cell.lone { c } else { 1 },
+                        1,
+                    );
                 }
                 y += cells.len().div_ceil(columns) as i32;
             }
@@ -1159,7 +1351,12 @@ pub struct SignInView {
 }
 
 impl SignInView {
-    fn new(page: &Rc<Page>, host: &HostChoice, dialog: &adw::AlertDialog, submit: &gtk::Button) -> Rc<Self> {
+    fn new(
+        page: &Rc<Page>,
+        host: &HostChoice,
+        dialog: &adw::AlertDialog,
+        submit: &gtk::Button,
+    ) -> Rc<Self> {
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
@@ -1215,7 +1412,9 @@ impl SignInView {
         address_row.append(&address);
         address_row.append(&address_go);
         let note = label(false);
-        let cancel = gtk::Button::builder().label(say("common.cancel", &[])).build();
+        let cancel = gtk::Button::builder()
+            .label(say("common.cancel", &[]))
+            .build();
         let again_button = gtk::Button::builder()
             .label(say("common.try_again", &[]))
             .visible(false)
@@ -1225,7 +1424,10 @@ impl SignInView {
             .label(say("subscriptions.device_instead", &[]))
             .visible(false)
             .build();
-        let buttons = gtk::Box::builder().spacing(6).halign(gtk::Align::Start).build();
+        let buttons = gtk::Box::builder()
+            .spacing(6)
+            .halign(gtk::Align::Start)
+            .build();
         buttons.append(&again_button);
         buttons.append(&device);
         buttons.append(&cancel);
@@ -1271,11 +1473,13 @@ impl SignInView {
         });
         {
             let go = view.go.clone();
-            view.code.connect_changed(move |e| go.set_sensitive(!e.text().trim().is_empty()));
+            view.code
+                .connect_changed(move |e| go.set_sensitive(!e.text().trim().is_empty()));
         }
         {
             let go = view.address_go.clone();
-            view.address.connect_changed(move |e| go.set_sensitive(!e.text().trim().is_empty()));
+            view.address
+                .connect_changed(move |e| go.set_sensitive(!e.text().trim().is_empty()));
         }
         let weak = Rc::downgrade(&view);
         let paste = move || {
@@ -1329,7 +1533,13 @@ impl SignInView {
         view
     }
 
-    fn start(self: &Rc<Self>, msg: Value, codex: bool, signing: &'static str, inputs: Vec<gtk::Widget>) {
+    fn start(
+        self: &Rc<Self>,
+        msg: Value,
+        codex: bool,
+        signing: &'static str,
+        inputs: Vec<gtk::Widget>,
+    ) {
         self.stop();
         let device = msg["method"] == "device";
         *self.msg.borrow_mut() = Some((msg.clone(), codex, signing));
@@ -1347,12 +1557,16 @@ impl SignInView {
             SignInCard::code(signing)
         };
         self.draw();
-        let Some(page) = self.page.upgrade() else { return };
+        let Some(page) = self.page.upgrade() else {
+            return;
+        };
         let Some(shell) = page.shell() else { return };
-        let Some(address) = shell
-            .network
-            .read(|app| app.hosts.remotes.get(&self.host.remote).map(|r| r.address.clone()))
-        else {
+        let Some(address) = shell.network.read(|app| {
+            app.hosts
+                .remotes
+                .get(&self.host.remote)
+                .map(|r| r.address.clone())
+        }) else {
             return;
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1361,7 +1575,10 @@ impl SignInView {
             let started = tokio::spawn(SignIn::start(address, msg, tx)).await;
             let Some(view) = weak.upgrade() else { return };
             match started {
-                Ok(Ok(sign_in)) => *view.running.borrow_mut() = Some(std::sync::Arc::new(tokio::sync::Mutex::new(sign_in))),
+                Ok(Ok(sign_in)) => {
+                    *view.running.borrow_mut() =
+                        Some(std::sync::Arc::new(tokio::sync::Mutex::new(sign_in)))
+                }
                 Ok(Err(error)) => {
                     view.ended(&host_ask::error(error));
                     return;
@@ -1417,7 +1634,10 @@ impl SignInView {
 
     fn draw(self: &Rc<Self>) {
         let state = self.state.borrow().clone();
-        self.title.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(&state.title)));
+        self.title.set_markup(&format!(
+            "<b>{}</b>",
+            glib::markup_escape_text(&state.title)
+        ));
         match &state.body {
             Some((before, link, after)) => {
                 let link = link
@@ -1441,7 +1661,11 @@ impl SignInView {
                     text
                 };
                 self.body.set_markup(&text);
-                self.body.set_visible(!before.is_empty() || !after.is_empty() || state.body.as_ref().is_some_and(|b| b.1.is_some()));
+                self.body.set_visible(
+                    !before.is_empty()
+                        || !after.is_empty()
+                        || state.body.as_ref().is_some_and(|b| b.1.is_some()),
+                );
             }
             None => self.body.set_visible(false),
         }
@@ -1450,11 +1674,15 @@ impl SignInView {
             self.code.grab_focus();
         }
         self.device_row.set_visible(state.device_code.is_some());
-        self.device_code.set_text(state.device_code.as_deref().unwrap_or_default());
+        self.device_code
+            .set_text(state.device_code.as_deref().unwrap_or_default());
         self.address_row.set_visible(state.address_box);
         match &state.note {
             Some(note) => {
-                self.note.set_markup(&format!("<span alpha='60%'>{}</span>", glib::markup_escape_text(note)));
+                self.note.set_markup(&format!(
+                    "<span alpha='60%'>{}</span>",
+                    glib::markup_escape_text(note)
+                ));
                 self.note.set_visible(true);
             }
             None => self.note.set_visible(false),
@@ -1463,7 +1691,11 @@ impl SignInView {
         self.again_button.set_visible(state.again);
         self.device.set_visible(state.codex && state.device);
         // (Cancel beside Continue while there's a code to paste, else on its own line: BaudeInternal#390)
-        let home: gtk::Box = if state.code_box { self.code_row.clone() } else { self.buttons.clone() };
+        let home: gtk::Box = if state.code_box {
+            self.code_row.clone()
+        } else {
+            self.buttons.clone()
+        };
         if self.cancel.parent().as_ref() != Some(home.upcast_ref()) {
             if let Some(parent) = self.cancel.parent().and_downcast::<gtk::Box>() {
                 parent.remove(&self.cancel);
@@ -1474,12 +1706,17 @@ impl SignInView {
             && let Some(page) = self.page.upgrade()
             && let Some(shell) = page.shell()
         {
-            gtk::UriLauncher::new(&url).launch(Some(&shell.window), gtk::gio::Cancellable::NONE, |_| {});
+            gtk::UriLauncher::new(&url).launch(
+                Some(&shell.window),
+                gtk::gio::Cancellable::NONE,
+                |_| {},
+            );
         }
         match state.relay_port {
             Some(port) if self.relay.borrow().is_none() => {
                 let weak = Rc::downgrade(self);
-                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<client_core::codex_relay::Asked>();
+                let (tx, mut rx) =
+                    tokio::sync::mpsc::unbounded_channel::<client_core::codex_relay::Asked>();
                 match client_core::codex_relay::Relay::start(port, tx) {
                     Some(relay) => *self.relay.borrow_mut() = Some(relay),
                     None => {
@@ -1489,15 +1726,21 @@ impl SignInView {
                 glib::spawn_future_local(async move {
                     while let Some((path, waiter)) = rx.recv().await {
                         let Some(view) = weak.upgrade() else { return };
-                        let Some(sign_in) = view.sign_in() else { continue };
-                        let cb = tokio::spawn(async move { sign_in.lock().await.callback(&path).await })
-                            .await
-                            .ok()
-                            .flatten();
+                        let Some(sign_in) = view.sign_in() else {
+                            continue;
+                        };
+                        let cb =
+                            tokio::spawn(async move { sign_in.lock().await.callback(&path).await })
+                                .await
+                                .ok()
+                                .flatten();
                         match (cb, view.relay.borrow().as_ref()) {
                             (Some(cb), Some(relay)) => relay.wait(cb, waiter),
                             _ => {
-                                let _ = waiter.send(host_ask::error(say("host_status.connection_dropped", &[])));
+                                let _ = waiter.send(host_ask::error(say(
+                                    "host_status.connection_dropped",
+                                    &[],
+                                )));
                             }
                         }
                     }
@@ -1516,7 +1759,9 @@ impl SignInView {
 
     fn paste_code(self: &Rc<Self>) {
         let code = self.code.text().trim().to_owned();
-        let Some(sign_in) = self.sign_in() else { return };
+        let Some(sign_in) = self.sign_in() else {
+            return;
+        };
         if code.is_empty() {
             return;
         }
@@ -1540,7 +1785,9 @@ impl SignInView {
     }
 
     fn callback(self: &Rc<Self>, url: String) {
-        let Some(sign_in) = self.sign_in() else { return };
+        let Some(sign_in) = self.sign_in() else {
+            return;
+        };
         glib::spawn_future_local(async move {
             let _ = tokio::spawn(async move { sign_in.lock().await.callback(&url).await }).await;
         });

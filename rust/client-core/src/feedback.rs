@@ -96,7 +96,8 @@ impl Capture {
                     let hit: String = words
                         .iter()
                         .filter(|w| {
-                            w[1].as_f64().unwrap_or(0.0) < rx + rw && rx < w[2].as_f64().unwrap_or(0.0)
+                            w[1].as_f64().unwrap_or(0.0) < rx + rw
+                                && rx < w[2].as_f64().unwrap_or(0.0)
                         })
                         .filter_map(|w| w[0].as_str())
                         .collect();
@@ -116,8 +117,12 @@ impl Capture {
             let top = i["top"].as_array();
             (
                 i["area"].as_str().unwrap_or_default().to_owned(),
-                top.and_then(|t| t.first()).and_then(Value::as_f64).unwrap_or(i["y"].as_f64().unwrap_or(0.0)) as i64,
-                top.and_then(|t| t.get(1)).and_then(Value::as_f64).unwrap_or(i["x"].as_f64().unwrap_or(0.0)) as i64,
+                top.and_then(|t| t.first())
+                    .and_then(Value::as_f64)
+                    .unwrap_or(i["y"].as_f64().unwrap_or(0.0)) as i64,
+                top.and_then(|t| t.get(1))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(i["x"].as_f64().unwrap_or(0.0)) as i64,
                 i["y"].as_f64().unwrap_or(0.0) as i64,
                 i["x"].as_f64().unwrap_or(0.0) as i64,
             )
@@ -172,10 +177,15 @@ impl Capture {
         let Ok(tree) = resvg::usvg::Tree::from_str(&svg, &options) else {
             return self.png.clone();
         };
-        let Some(mut pixmap) = resvg::tiny_skia::Pixmap::new(self.width as u32, self.height as u32) else {
+        let Some(mut pixmap) = resvg::tiny_skia::Pixmap::new(self.width as u32, self.height as u32)
+        else {
             return self.png.clone();
         };
-        resvg::render(&tree, resvg::tiny_skia::Transform::identity(), &mut pixmap.as_mut());
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::identity(),
+            &mut pixmap.as_mut(),
+        );
         pixmap.encode_png().unwrap_or_else(|_| self.png.clone())
     }
 
@@ -207,7 +217,12 @@ impl Draft {
 /// Where notes are kept: the app's data folder's feedback/.
 pub fn feedback_dir() -> Option<PathBuf> {
     use etcetera::BaseStrategy;
-    Some(etcetera::choose_base_strategy().ok()?.data_dir().join("baude/feedback"))
+    Some(
+        etcetera::choose_base_strategy()
+            .ok()?
+            .data_dir()
+            .join("baude/feedback"),
+    )
 }
 
 /// A note's files, as saved: feedback.md (the note, its context, the text in each region quoted, each capture),
@@ -219,7 +234,11 @@ pub fn note_files(draft: &Draft, context: &[String], accent: [f32; 3]) -> Vec<(S
     let mut lines = vec![
         format!("# Feedback {stamp}"),
         String::new(),
-        if text.is_empty() { "(no text)".to_owned() } else { text.to_owned() },
+        if text.is_empty() {
+            "(no text)".to_owned()
+        } else {
+            text.to_owned()
+        },
         String::new(),
     ];
     if !context.is_empty() || draft.captures.iter().any(|c| !c.regions.is_empty()) {
@@ -241,7 +260,12 @@ pub fn note_files(draft: &Draft, context: &[String], accent: [f32; 3]) -> Vec<(S
                 lines.push("(no text in it)".into());
             }
             for t in texts {
-                lines.push(t.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n"));
+                lines.push(
+                    t.lines()
+                        .map(|l| format!("> {l}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
             }
             lines.push(String::new());
         }
@@ -251,7 +275,11 @@ pub fn note_files(draft: &Draft, context: &[String], accent: [f32; 3]) -> Vec<(S
         let n = i + 1;
         files.push((format!("capture-{n}.png"), cap.png.clone()));
         files.push((format!("capture-{n}.txt"), cap.page_text().into_bytes()));
-        let marked = if cap.regions.is_empty() { "" } else { "-marked" };
+        let marked = if cap.regions.is_empty() {
+            ""
+        } else {
+            "-marked"
+        };
         lines.extend([
             format!("## Capture {n}"),
             String::new(),
@@ -294,7 +322,8 @@ pub enum Saved {
 }
 
 fn disk_full(error: &std::io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(28) | Some(122)) || error.kind() == std::io::ErrorKind::StorageFull
+    matches!(error.raw_os_error(), Some(28) | Some(122))
+        || error.kind() == std::io::ErrorKind::StorageFull
 }
 
 /// feedback/<time>/ with the note's files; the files kept in memory if the disk's full.
@@ -338,7 +367,9 @@ pub fn gh_path() -> Option<PathBuf> {
         return (!path.is_empty()).then(|| PathBuf::from(path));
     }
     if let Some(paths) = std::env::var_os("PATH")
-        && let Some(found) = std::env::split_paths(&paths).map(|d| d.join("gh")).find(|p| p.is_file())
+        && let Some(found) = std::env::split_paths(&paths)
+            .map(|d| d.join("gh"))
+            .find(|p| p.is_file())
     {
         return Some(found);
     }
@@ -353,14 +384,27 @@ pub fn gh(args: &[&str], body: Option<&str>) -> (bool, String) {
     let Some(path) = gh_path() else {
         return (
             false,
-            say("deps.needs", &[("feature", say("fixes.send_feedback", &[]).trim_end_matches('…').into()), ("dep", "GitHub CLI".into())]),
+            say(
+                "deps.needs",
+                &[
+                    (
+                        "feature",
+                        say("fixes.send_feedback", &[]).trim_end_matches('…').into(),
+                    ),
+                    ("dep", "GitHub CLI".into()),
+                ],
+            ),
         );
     };
     let child = Command::new(path)
         .args(args)
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .stdin(if body.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if body.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn();
@@ -372,7 +416,9 @@ pub fn gh(args: &[&str], body: Option<&str>) -> (bool, String) {
         let _ = stdin.write_all(body.as_bytes());
     }
     match child.wait_with_output() {
-        Ok(out) if out.status.success() => (true, String::from_utf8_lossy(&out.stdout).trim().to_owned()),
+        Ok(out) if out.status.success() => {
+            (true, String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        }
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
             let said = if err.is_empty() {
@@ -520,7 +566,11 @@ fn regions_within(md: &str, most: usize) -> String {
         let quoted = text.starts_with('>');
         let text = if quoted {
             text.lines()
-                .map(|l| l.strip_prefix("> ").or_else(|| l.strip_prefix('>')).unwrap_or(l))
+                .map(|l| {
+                    l.strip_prefix("> ")
+                        .or_else(|| l.strip_prefix('>'))
+                        .unwrap_or(l)
+                })
                 .collect::<Vec<_>>()
                 .join("\n")
         } else {
@@ -535,8 +585,14 @@ fn regions_within(md: &str, most: usize) -> String {
             let fits = words.min(room - fixed).max(0) as usize;
             let (mut kept, mut left) = (text.clone(), String::new());
             if text.len() > fits {
-                let cut = text[..fits.min(text.len())].rfind('\n').filter(|c| *c > 0).unwrap_or(fits);
-                let cut = (0..=cut.min(text.len())).rev().find(|c| text.is_char_boundary(*c)).unwrap_or(0);
+                let cut = text[..fits.min(text.len())]
+                    .rfind('\n')
+                    .filter(|c| *c > 0)
+                    .unwrap_or(fits);
+                let cut = (0..=cut.min(text.len()))
+                    .rev()
+                    .find(|c| text.is_char_boundary(*c))
+                    .unwrap_or(0);
                 kept = text[..cut].to_owned();
                 left = format!(
                     "_(The other {} characters of its text are kept with the note.)_",
@@ -592,7 +648,9 @@ pub fn issue_body(md: &str, mark: &str, pictures: &BTreeMap<usize, String>) -> S
         .replace_all(&md, "")
         .into_owned();
     let end = format!("\n\n{SENT_FROM} `{mark}`\n");
-    let mut md = regions_within(&md, ISSUE_BODY_MOST - end.len()).trim().to_owned();
+    let mut md = regions_within(&md, ISSUE_BODY_MOST - end.len())
+        .trim()
+        .to_owned();
     if md.len() > ISSUE_BODY_MOST - end.len() {
         let cut = "\n\n_(The rest is kept with the note.)_";
         let mut at = ISSUE_BODY_MOST - end.len() - cut.len();
@@ -610,18 +668,30 @@ fn note_pictures_branch(repo: &str) -> bool {
     if gh(&["api", &branch], None).0 {
         return true;
     }
-    let (ok, default) = gh(&["api", &format!("repos/{repo}"), "--jq", ".default_branch"], None);
+    let (ok, default) = gh(
+        &["api", &format!("repos/{repo}"), "--jq", ".default_branch"],
+        None,
+    );
     if !ok || default.is_empty() {
         return false;
     }
     let head = format!("repos/{repo}/git/ref/heads/{default}");
     let (mut ok, mut sha) = gh(&["api", &head, "--jq", ".object.sha"], None);
     if !ok && sha.to_lowercase().contains("empty") {
-        let readme = base64::engine::general_purpose::STANDARD
-            .encode(b"Pictures of notes filed by Baude's Send Feedback, on the feedback-shots branch.\n");
-        let body = json!({"message": "Pictures of Send Feedback's notes", "content": readme}).to_string();
+        let readme = base64::engine::general_purpose::STANDARD.encode(
+            b"Pictures of notes filed by Baude's Send Feedback, on the feedback-shots branch.\n",
+        );
+        let body =
+            json!({"message": "Pictures of Send Feedback's notes", "content": readme}).to_string();
         gh(
-            &["api", "-X", "PUT", &format!("repos/{repo}/contents/README.md"), "--input", "-"],
+            &[
+                "api",
+                "-X",
+                "PUT",
+                &format!("repos/{repo}/contents/README.md"),
+                "--input",
+                "-",
+            ],
             Some(&body),
         );
         (ok, sha) = gh(&["api", &head, "--jq", ".object.sha"], None);
@@ -648,7 +718,11 @@ fn note_pictures_branch(repo: &str) -> bool {
 
 /// A note's captures (each one's marked picture where it has one) put on repo's feedback-shots branch under its
 /// mark: number → address, those that went. Never to the code's own public repo.
-pub fn upload_pictures(files: &[(String, Vec<u8>)], repo: &str, mark: &str) -> BTreeMap<usize, String> {
+pub fn upload_pictures(
+    files: &[(String, Vec<u8>)],
+    repo: &str,
+    mark: &str,
+) -> BTreeMap<usize, String> {
     let mut made = BTreeMap::new();
     if code_repo().as_deref() == Some(repo) {
         return made;
@@ -677,7 +751,14 @@ pub fn upload_pictures(files: &[(String, Vec<u8>)], repo: &str, mark: &str) -> B
         })
         .to_string();
         let (ok, out) = gh(
-            &["api", "-X", "PUT", &format!("repos/{repo}/contents/{path}"), "--input", "-"],
+            &[
+                "api",
+                "-X",
+                "PUT",
+                &format!("repos/{repo}/contents/{path}"),
+                "--input",
+                "-",
+            ],
             Some(&body),
         );
         if ok || out.contains("wasn't supplied") {
@@ -691,14 +772,29 @@ pub fn upload_pictures(files: &[(String, Vec<u8>)], repo: &str, mark: &str) -> B
 }
 
 /// A note's issue made on repo from its feedback.md, its pictures put up first: (url, number), or gh's error.
-fn create_issue(md: &str, repo: &str, mark: &str, files: &[(String, Vec<u8>)]) -> Result<(String, Option<u64>), String> {
+fn create_issue(
+    md: &str,
+    repo: &str,
+    mark: &str,
+    files: &[(String, Vec<u8>)],
+) -> Result<(String, Option<u64>), String> {
     let text = md
         .split_once('\n')
-        .map(|(_, rest)| rest.split("\n## ").next().unwrap_or_default().trim().to_owned())
+        .map(|(_, rest)| {
+            rest.split("\n## ")
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        })
         .unwrap_or_default();
     let captures = files
         .iter()
-        .filter(|(n, _)| regex::Regex::new(r"^capture-\d+\.png$").unwrap().is_match(n))
+        .filter(|(n, _)| {
+            regex::Regex::new(r"^capture-\d+\.png$")
+                .unwrap()
+                .is_match(n)
+        })
         .count();
     let pictures = if captures > 0 {
         upload_pictures(files, repo, mark)
@@ -708,11 +804,24 @@ fn create_issue(md: &str, repo: &str, mark: &str, files: &[(String, Vec<u8>)]) -
     let title = issue_title(if text == "(no text)" { "" } else { &text }, captures);
     let body = issue_body(md, mark, &pictures);
     let (ok, out) = gh(
-        &["issue", "create", "--repo", repo, "--title", &title, "--body-file", "-"],
+        &[
+            "issue",
+            "create",
+            "--repo",
+            repo,
+            "--title",
+            &title,
+            "--body-file",
+            "-",
+        ],
         Some(&body),
     );
     let url = ok
-        .then(|| out.lines().find(|l| l.starts_with("https://")).map(str::to_owned))
+        .then(|| {
+            out.lines()
+                .find(|l| l.starts_with("https://"))
+                .map(str::to_owned)
+        })
         .flatten();
     let Some(url) = url else {
         return Err(if out.is_empty() {
@@ -783,8 +892,18 @@ fn file_claimed(folder: &Path, repo: &str, again: bool) -> Result<String, String
     if again {
         let (ok, out) = gh(
             &[
-                "issue", "list", "--repo", repo, "--state", "all", "--limit", "5", "--search",
-                &format!("\"{mark}\" in:body"), "--json", "number,url,body",
+                "issue",
+                "list",
+                "--repo",
+                repo,
+                "--state",
+                "all",
+                "--limit",
+                "5",
+                "--search",
+                &format!("\"{mark}\" in:body"),
+                "--json",
+                "number,url,body",
             ],
             None,
         );
@@ -803,13 +922,19 @@ fn file_claimed(folder: &Path, repo: &str, again: bool) -> Result<String, String
                 .is_some_and(|l| l.trim() == last)
         }) {
             let url = issue["url"].as_str().unwrap_or_default().to_owned();
-            let _ = std::fs::write(&kept, json!({"url": url, "number": issue["number"], "repo": repo}).to_string());
+            let _ = std::fs::write(
+                &kept,
+                json!({"url": url, "number": issue["number"], "repo": repo}).to_string(),
+            );
             return Ok(url);
         }
     }
     let md = std::fs::read_to_string(folder.join("feedback.md")).map_err(|e| e.to_string())?;
     let (url, number) = create_issue(&md, repo, &mark, &folder_files(folder))?;
-    let _ = std::fs::write(&kept, json!({"url": url, "number": number, "repo": repo}).to_string());
+    let _ = std::fs::write(
+        &kept,
+        json!({"url": url, "number": number, "repo": repo}).to_string(),
+    );
     Ok(url)
 }
 
@@ -829,7 +954,11 @@ pub fn file_next_saved() -> Option<String> {
     static NOT_TAKEN: OnceLock<Mutex<BTreeMap<PathBuf, Instant>>> = OnceLock::new();
     let not_taken = NOT_TAKEN.get_or_init(Mutex::default);
     let root = feedback_dir()?;
-    let mut names: Vec<PathBuf> = std::fs::read_dir(&root).ok()?.flatten().map(|e| e.path()).collect();
+    let mut names: Vec<PathBuf> = std::fs::read_dir(&root)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
     names.sort();
     let waiting: Vec<PathBuf> = names
         .into_iter()
@@ -890,7 +1019,10 @@ pub fn filed_said(repo: &str, result: &Result<String, String>) -> String {
         Err(error) => match error.lines().next() {
             Some(why) => say(
                 "feedback.not_filed_why",
-                &[("repo", repo.into()), ("why", why.chars().take(100).collect::<String>().into())],
+                &[
+                    ("repo", repo.into()),
+                    ("why", why.chars().take(100).collect::<String>().into()),
+                ],
             ),
             None => say("feedback.not_filed", &[("repo", repo.into())]),
         },

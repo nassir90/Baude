@@ -9,14 +9,14 @@ use std::{
     time::Duration,
 };
 
+use adw::prelude::*;
 use client_core::{
-    bot_settings, copy::say, feedback, host_ask, host_filter, mesh_versions, prefs, restart, state::HostItem,
-    transcript_report,
+    bot_settings, copy::say, feedback, host_ask, host_filter, mesh_versions, prefs, restart,
+    state::HostItem, transcript_report,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 use gtk4 as gtk;
 use libadwaita as adw;
-use adw::prelude::*;
 use serde_json::Value;
 
 use crate::{app::Shell, settings::tokio_ask};
@@ -72,7 +72,10 @@ pub fn running_code_font() -> String {
 
 /// A toast over what widget is in: its Settings (or other preferences dialog), else the window.
 pub fn toast(widget: &impl IsA<gtk::Widget>, text: &str) {
-    let t = adw::Toast::builder().title(glib::markup_escape_text(text).as_str()).timeout(3).build();
+    let t = adw::Toast::builder()
+        .title(glib::markup_escape_text(text).as_str())
+        .timeout(3)
+        .build();
     if let Some(dialog) = widget
         .ancestor(adw::PreferencesDialog::static_type())
         .and_downcast::<adw::PreferencesDialog>()
@@ -92,23 +95,34 @@ pub fn window_toast(t: adw::Toast) {
 
 /// The window drawn as it is now, faded out over the next duration: an accent change cross-fades the whole window.
 pub fn cross_fade(window: &adw::ApplicationWindow, duration: Duration) {
-    let Some(top) = FRAME.with(|f| f.borrow().as_ref().map(|(_, top)| top.clone())) else { return };
+    let Some(top) = FRAME.with(|f| f.borrow().as_ref().map(|(_, top)| top.clone())) else {
+        return;
+    };
     let (w, h) = (window.width(), window.height());
     if w <= 0 || h <= 0 {
         return;
     }
     let snap = gtk::Snapshot::new();
     gtk::WidgetPaintable::new(Some(&top)).snapshot(&snap, f64::from(w), f64::from(h));
-    let Some(texture) = snap.to_node().zip(window.renderer()).map(|(node, r)| r.render_texture(&node, None)) else {
+    let Some(texture) = snap
+        .to_node()
+        .zip(window.renderer())
+        .map(|(node, r)| r.render_texture(&node, None))
+    else {
         return;
     };
-    let picture = gtk::Picture::builder().paintable(&texture).can_target(false).content_fit(gtk::ContentFit::Fill).build();
+    let picture = gtk::Picture::builder()
+        .paintable(&texture)
+        .can_target(false)
+        .content_fit(gtk::ContentFit::Fill)
+        .build();
     top.add_overlay(&picture);
     let target = adw::CallbackAnimationTarget::new({
         let picture = picture.clone();
         move |v| picture.set_opacity(1.0 - v)
     });
-    let animation = adw::TimedAnimation::new(&picture, 0.0, 1.0, duration.as_millis() as u32, target);
+    let animation =
+        adw::TimedAnimation::new(&picture, 0.0, 1.0, duration.as_millis() as u32, target);
     let (top_ref, pic) = (top.downgrade(), picture.clone());
     animation.connect_done(move |_| {
         if let Some(top) = top_ref.upgrade() {
@@ -132,7 +146,9 @@ pub fn window_logo(window: &adw::ApplicationWindow, accent: Option<&str>) {
         let folder = cache.join("baude/rust-icons");
         let apps = folder.join("hicolor/scalable/apps");
         let name = format!("dev.baude.Baude.{}", accent.unwrap_or("own"));
-        if std::fs::create_dir_all(&apps).is_ok() && std::fs::write(apps.join(format!("{name}.svg")), &svg).is_ok() {
+        if std::fs::create_dir_all(&apps).is_ok()
+            && std::fs::write(apps.join(format!("{name}.svg")), &svg).is_ok()
+        {
             if let Some(display) = gdk::Display::default() {
                 let theme = gtk::IconTheme::for_display(&display);
                 if !theme.search_path().iter().any(|p| p == &folder) {
@@ -167,7 +183,10 @@ pub fn changelog(shell: &Rc<Shell>, commit: Option<String>) {
     }
     if shown < entries.len() {
         let more = adw::ButtonRow::builder()
-            .title(say("meta.show_more", &[("n", (entries.len() - shown).into())]))
+            .title(say(
+                "meta.show_more",
+                &[("n", (entries.len() - shown).into())],
+            ))
             .build();
         let rest: Vec<prefs::Commit> = entries[shown..].to_vec();
         let g = group.downgrade();
@@ -182,10 +201,17 @@ pub fn changelog(shell: &Rc<Shell>, commit: Option<String>) {
         group.add(&more);
     }
     if entries.is_empty() {
-        group.add(&adw::ActionRow::builder().title(say("changelog.empty", &[])).build());
+        group.add(
+            &adw::ActionRow::builder()
+                .title(say("changelog.empty", &[]))
+                .build(),
+        );
     }
     page.add(&group);
-    let title = adw::WindowTitle::new(&say("changelog.title", &[]), &version_subtitle(commit.as_deref()));
+    let title = adw::WindowTitle::new(
+        &say("changelog.title", &[]),
+        &version_subtitle(commit.as_deref()),
+    );
     let head = adw::HeaderBar::builder().title_widget(&title).build();
     let view = adw::ToolbarView::builder().content(&page).build();
     view.add_top_bar(&head);
@@ -201,7 +227,13 @@ pub fn changelog(shell: &Rc<Shell>, commit: Option<String>) {
 fn version_subtitle(commit: Option<&str>) -> String {
     prefs::version(commit)
         .map(|(short, made)| {
-            say("changelog.version_made", &[("commit", short.into()), ("made", prefs::made_when(made).into())])
+            say(
+                "changelog.version_made",
+                &[
+                    ("commit", short.into()),
+                    ("made", prefs::made_when(made).into()),
+                ],
+            )
         })
         .unwrap_or_default()
 }
@@ -232,17 +264,34 @@ pub fn mesh(shell: &Rc<Shell>) {
     let showing = Rc::new(Cell::new(false));
     let fill: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
     let update: Rc<dyn Fn(&mesh_versions::Machine)> = {
-        let (weak, toasts, pending, showing) = (Rc::downgrade(shell), toasts.downgrade(), Rc::clone(&pending), Rc::clone(&showing));
+        let (weak, toasts, pending, showing) = (
+            Rc::downgrade(shell),
+            toasts.downgrade(),
+            Rc::clone(&pending),
+            Rc::clone(&showing),
+        );
         Rc::new(move |m: &mesh_versions::Machine| {
-            let (Some(shell), Some(key)) = (weak.upgrade(), m.ask.clone()) else { return };
+            let (Some(shell), Some(key)) = (weak.upgrade(), m.ask.clone()) else {
+                return;
+            };
             let client = shell.network.client(&key);
-            let (toasts, name, pending, showing, weak) =
-                (toasts.clone(), m.name.clone(), Rc::clone(&pending), Rc::clone(&showing), weak.clone());
+            let (toasts, name, pending, showing, weak) = (
+                toasts.clone(),
+                m.name.clone(),
+                Rc::clone(&pending),
+                Rc::clone(&showing),
+                weak.clone(),
+            );
             glib::spawn_future_local(async move {
                 let reply = tokio_ask(client, mesh_versions::update_msg()).await;
                 let (said, state) = mesh_versions::update_said(&reply, &name);
                 if let Some(t) = toasts.upgrade() {
-                    t.add_toast(adw::Toast::builder().title(glib::markup_escape_text(&said).as_str()).timeout(6).build());
+                    t.add_toast(
+                        adw::Toast::builder()
+                            .title(glib::markup_escape_text(&said).as_str())
+                            .timeout(6)
+                            .build(),
+                    );
                 }
                 if let (Some(state), Some(shell)) = (state, weak.upgrade()) {
                     pending.borrow_mut().push((key, state));
@@ -273,7 +322,9 @@ pub fn mesh(shell: &Rc<Shell>) {
             Rc::clone(&fill),
         );
         Rc::new(move || {
-            let (Some(shell), Some(view)) = (weak.upgrade(), view.upgrade()) else { return };
+            let (Some(shell), Some(view)) = (weak.upgrade(), view.upgrade()) else {
+                return;
+            };
             let got = shell.network.read(mesh_versions::machines);
             let said = format!("{got:?}");
             if shown.borrow().as_deref() == Some(said.as_str()) {
@@ -282,7 +333,11 @@ pub fn mesh(shell: &Rc<Shell>) {
             *shown.borrow_mut() = Some(said);
             let page = crate::settings::wide_page("", "");
             match got {
-                None => page.add(&adw::PreferencesGroup::builder().description(say("mesh_versions.none", &[])).build()),
+                None => page.add(
+                    &adw::PreferencesGroup::builder()
+                        .description(say("mesh_versions.none", &[]))
+                        .build(),
+                ),
                 Some((newest, machines)) => {
                     update_all.set_visible(machines.iter().any(mesh_versions::Machine::can_update));
                     for m in machines {
@@ -300,7 +355,12 @@ pub fn mesh(shell: &Rc<Shell>) {
                             suffix.append(&button);
                         }
                         if let Some(key) = &m.key {
-                            suffix.append(&machine_menu(&shell, key, dialog_ref.clone(), Rc::clone(&fill_ref)));
+                            suffix.append(&machine_menu(
+                                &shell,
+                                key,
+                                dialog_ref.clone(),
+                                Rc::clone(&fill_ref),
+                            ));
                         }
                         if suffix.first_child().is_some() {
                             group.set_header_suffix(Some(&suffix));
@@ -343,14 +403,27 @@ fn machine_menu(
     fill: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
 ) -> gtk::MenuButton {
     let menu = gio::Menu::new();
-    menu.append(Some(&format!("{}…", say("common.rename", &[]))), Some("mesh.rename"));
-    menu.append(Some(&format!("{}…", say("common.remove", &[]))), Some("mesh.remove"));
+    menu.append(
+        Some(&format!("{}…", say("common.rename", &[]))),
+        Some("mesh.rename"),
+    );
+    menu.append(
+        Some(&format!("{}…", say("common.remove", &[]))),
+        Some("mesh.remove"),
+    );
     let actions = gio::SimpleActionGroup::new();
     for name in ["rename", "remove"] {
         let action = gio::SimpleAction::new(name, None);
-        let (weak, key, dialog, fill) = (Rc::downgrade(shell), key.to_owned(), dialog.clone(), Rc::clone(&fill));
+        let (weak, key, dialog, fill) = (
+            Rc::downgrade(shell),
+            key.to_owned(),
+            dialog.clone(),
+            Rc::clone(&fill),
+        );
         action.connect_activate(move |_, _| {
-            let (Some(shell), Some(parent)) = (weak.upgrade(), dialog.upgrade()) else { return };
+            let (Some(shell), Some(parent)) = (weak.upgrade(), dialog.upgrade()) else {
+                return;
+            };
             let refill = fill.borrow().clone();
             if name == "rename" {
                 mesh_rename(&shell, &parent, &key, refill);
@@ -375,14 +448,24 @@ fn mesh_rename(shell: &Rc<Shell>, parent: &adw::Dialog, key: &str, then: Option<
     let (label, own, alias) = shell.network.read(|app| {
         let r = app.hosts.remotes.get(key);
         (
-            r.and_then(|r| r.label().map(str::to_owned)).unwrap_or_else(|| key.to_owned()),
-            r.and_then(|r| r.info.as_ref().and_then(|i| i.name.clone())).unwrap_or_default(),
+            r.and_then(|r| r.label().map(str::to_owned))
+                .unwrap_or_else(|| key.to_owned()),
+            r.and_then(|r| r.info.as_ref().and_then(|i| i.name.clone()))
+                .unwrap_or_default(),
             r.and_then(|r| r.alias.clone()).unwrap_or_default(),
         )
     });
-    let entry = gtk::Entry::builder().text(alias).activates_default(true).width_chars(30).placeholder_text(own.as_str()).build();
+    let entry = gtk::Entry::builder()
+        .text(alias)
+        .activates_default(true)
+        .width_chars(30)
+        .placeholder_text(own.as_str())
+        .build();
     let dialog = adw::AlertDialog::builder()
-        .heading(say("mesh_versions.rename_heading", &[("host", label.into())]))
+        .heading(say(
+            "mesh_versions.rename_heading",
+            &[("host", label.into())],
+        ))
         .body(say("mesh_versions.rename_body", &[("name", own.into())]))
         .extra_child(&entry)
         .default_response("rename")
@@ -405,10 +488,17 @@ fn mesh_rename(shell: &Rc<Shell>, parent: &adw::Dialog, key: &str, then: Option<
 
 fn mesh_remove(shell: &Rc<Shell>, parent: &adw::Dialog, key: &str, then: Option<Rc<dyn Fn()>>) {
     let label = shell.network.read(|app| {
-        app.hosts.remotes.get(key).and_then(|r| r.label().map(str::to_owned)).unwrap_or_else(|| key.to_owned())
+        app.hosts
+            .remotes
+            .get(key)
+            .and_then(|r| r.label().map(str::to_owned))
+            .unwrap_or_else(|| key.to_owned())
     });
     let dialog = adw::AlertDialog::builder()
-        .heading(say("mesh_versions.remove_heading", &[("host", label.into())]))
+        .heading(say(
+            "mesh_versions.remove_heading",
+            &[("host", label.into())],
+        ))
         .body(say("mesh_versions.remove_body", &[]))
         .default_response("cancel")
         .close_response("cancel")
@@ -429,17 +519,41 @@ fn mesh_remove(shell: &Rc<Shell>, parent: &adw::Dialog, key: &str, then: Option<
 }
 
 /// A daemon's or app's line: what it is, its commit (a link to its changelog), where that stands.
-fn version_row(shell: &Rc<Shell>, title: &str, code: &mesh_versions::Code, newest: &mesh_versions::Newest) -> gtk::ListBoxRow {
-    let row = gtk::ListBoxRow::builder().activatable(false).selectable(false).build();
-    let line = gtk::Box::builder().spacing(12).margin_top(5).margin_bottom(5).margin_start(12).margin_end(12).build();
-    line.append(&gtk::Label::builder().label(title).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build());
+fn version_row(
+    shell: &Rc<Shell>,
+    title: &str,
+    code: &mesh_versions::Code,
+    newest: &mesh_versions::Newest,
+) -> gtk::ListBoxRow {
+    let row = gtk::ListBoxRow::builder()
+        .activatable(false)
+        .selectable(false)
+        .build();
+    let line = gtk::Box::builder()
+        .spacing(12)
+        .margin_top(5)
+        .margin_bottom(5)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    line.append(
+        &gtk::Label::builder()
+            .label(title)
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build(),
+    );
     let (kind, said) = mesh_versions::standing(code, newest);
     match &code.commit {
         Some(commit) => {
             let link = gtk::Label::builder()
                 .label(&commit[..commit.len().min(7)])
                 .css_classes(["monospace", "accent"])
-                .cursor(&gdk::Cursor::from_name("pointer", None).unwrap_or_else(|| gdk::Cursor::from_name("default", None).unwrap()))
+                .cursor(
+                    &gdk::Cursor::from_name("pointer", None)
+                        .unwrap_or_else(|| gdk::Cursor::from_name("default", None).unwrap()),
+                )
                 .build();
             let click = gtk::GestureClick::new();
             let (weak, commit) = (Rc::downgrade(shell), commit.clone());
@@ -451,33 +565,62 @@ fn version_row(shell: &Rc<Shell>, title: &str, code: &mesh_versions::Code, newes
             link.add_controller(click);
             line.append(&link);
         }
-        None => line.append(&gtk::Label::builder().label(say("updates.version_unknown", &[])).css_classes(["dim-label"]).build()),
+        None => line.append(
+            &gtk::Label::builder()
+                .label(say("updates.version_unknown", &[]))
+                .css_classes(["dim-label"])
+                .build(),
+        ),
     }
-    let behind = gtk::Label::builder().label(said).xalign(1.0).width_chars(16).build();
-    behind.add_css_class(if kind == "newest" { "dim-label" } else { "warning" });
+    let behind = gtk::Label::builder()
+        .label(said)
+        .xalign(1.0)
+        .width_chars(16)
+        .build();
+    behind.add_css_class(if kind == "newest" {
+        "dim-label"
+    } else {
+        "warning"
+    });
     line.append(&behind);
     row.set_child(Some(&line));
     row
 }
 
-fn show_update_blockers(shell: &Rc<Shell>, pending: &Rc<RefCell<Vec<(String, Value)>>>, showing: &Rc<Cell<bool>>) {
+fn show_update_blockers(
+    shell: &Rc<Shell>,
+    pending: &Rc<RefCell<Vec<(String, Value)>>>,
+    showing: &Rc<Cell<bool>>,
+) {
     if showing.get() || pending.borrow().is_empty() {
         return;
     }
     let (key, state) = pending.borrow_mut().remove(0);
     showing.set(true);
     let (weak, pending, showing2) = (Rc::downgrade(shell), Rc::clone(pending), Rc::clone(showing));
-    waiting_for(shell, Some(key), Some(state), vec![], Box::new(move || {
-        showing2.set(false);
-        if let Some(shell) = weak.upgrade() {
-            show_update_blockers(&shell, &pending, &showing2);
-        }
-    }));
+    waiting_for(
+        shell,
+        Some(key),
+        Some(state),
+        vec![],
+        Box::new(move || {
+            showing2.set(false);
+            if let Some(shell) = weak.upgrade() {
+                show_update_blockers(&shell, &pending, &showing2);
+            }
+        }),
+    );
 }
 
 /// Waiting For (meshui.restart_dialog): what a host's restart waits for, held while open; Restart (once nothing's
 /// running), Force Restart (now); See Thread on a row opens it. own: what the app restarting with it stops besides.
-pub fn waiting_for(shell: &Rc<Shell>, host: Option<String>, initial: Option<Value>, own: Vec<String>, finished: Box<dyn Fn()>) {
+pub fn waiting_for(
+    shell: &Rc<Shell>,
+    host: Option<String>,
+    initial: Option<Value>,
+    own: Vec<String>,
+    finished: Box<dyn Fn()>,
+) {
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
@@ -511,26 +654,55 @@ pub fn waiting_for(shell: &Rc<Shell>, host: Option<String>, initial: Option<Valu
     let open = Rc::new(Cell::new(true));
     let shown: Rc<RefCell<Option<String>>> = Rc::default();
     let draw = {
-        let (weak, host, list, nothing, shown, open, dialog_ref) =
-            (Rc::downgrade(shell), host.clone(), list.clone(), nothing.clone(), Rc::clone(&shown), Rc::clone(&open), dialog.downgrade());
+        let (weak, host, list, nothing, shown, open, dialog_ref) = (
+            Rc::downgrade(shell),
+            host.clone(),
+            list.clone(),
+            nothing.clone(),
+            Rc::clone(&shown),
+            Rc::clone(&open),
+            dialog.downgrade(),
+        );
         move || -> bool {
-            let Some(shell) = weak.upgrade() else { return false };
+            let Some(shell) = weak.upgrade() else {
+                return false;
+            };
             if !open.get() {
                 return false;
             }
             let state = host
                 .as_ref()
-                .and_then(|h| shell.network.read(|app| app.hosts.remotes.get(h).and_then(|r| r.info.as_ref()).and_then(|i| serde_json::to_value(&i.restart).ok())))
+                .and_then(|h| {
+                    shell.network.read(|app| {
+                        app.hosts
+                            .remotes
+                            .get(h)
+                            .and_then(|r| r.info.as_ref())
+                            .and_then(|i| serde_json::to_value(&i.restart).ok())
+                    })
+                })
                 .filter(|v| v.is_object())
                 .or_else(|| initial.clone())
                 .unwrap_or(Value::Null);
             let hostkey = host.clone().unwrap_or_default();
             let chat = |id: &str| {
                 shell.network.read(|app| {
-                    let s = app.hosts.remotes.get(&hostkey)?.chats.iter().find(|c| c.id == id)?.clone();
+                    let s = app
+                        .hosts
+                        .remotes
+                        .get(&hostkey)?
+                        .chats
+                        .iter()
+                        .find(|c| c.id == id)?
+                        .clone();
                     let v = serde_json::to_value(&s).ok()?;
-                    let name = v["bot"]["name"].as_str().map(str::to_owned).unwrap_or_default();
-                    let bot = v["bot"].is_object().then(|| (hostkey.clone(), id.to_owned(), name.clone()));
+                    let name = v["bot"]["name"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_default();
+                    let bot = v["bot"]
+                        .is_object()
+                        .then(|| (hostkey.clone(), id.to_owned(), name.clone()));
                     Some((name, bot))
                 })
             };
@@ -543,7 +715,11 @@ pub fn waiting_for(shell: &Rc<Shell>, host: Option<String>, initial: Option<Valu
             while let Some(row) = list.row_at_index(0) {
                 list.remove(&row);
             }
-            list.set_placeholder(if rows.is_empty() { Some(&nothing) } else { None });
+            list.set_placeholder(if rows.is_empty() {
+                Some(&nothing)
+            } else {
+                None
+            });
             for b in rows {
                 let row = adw::ActionRow::builder()
                     .title(b.title.as_str())
@@ -555,7 +731,14 @@ pub fn waiting_for(shell: &Rc<Shell>, host: Option<String>, initial: Option<Valu
                     row.set_tooltip_text(Some(tip));
                 }
                 match &b.bot {
-                    Some((_, _, name)) => row.add_prefix(&adw::Avatar::builder().size(20).text(name.as_str()).show_initials(true).valign(gtk::Align::Center).build()),
+                    Some((_, _, name)) => row.add_prefix(
+                        &adw::Avatar::builder()
+                            .size(20)
+                            .text(name.as_str())
+                            .show_initials(true)
+                            .valign(gtk::Align::Center)
+                            .build(),
+                    ),
                     None => {
                         let icon = gtk::Image::from_icon_name(b.icon);
                         if b.waiting {
@@ -565,14 +748,21 @@ pub fn waiting_for(shell: &Rc<Shell>, host: Option<String>, initial: Option<Valu
                     }
                 }
                 if let Some(session) = b.session.clone() {
-                    let go = gtk::Button::builder().label(say("hosts.see_thread", &[])).valign(gtk::Align::Center).build();
-                    let (weak, host, dialog_ref) = (Rc::downgrade(&shell), hostkey.clone(), dialog_ref.clone());
+                    let go = gtk::Button::builder()
+                        .label(say("hosts.see_thread", &[]))
+                        .valign(gtk::Align::Center)
+                        .build();
+                    let (weak, host, dialog_ref) =
+                        (Rc::downgrade(&shell), hostkey.clone(), dialog_ref.clone());
                     go.connect_clicked(move |_| {
                         if let Some(d) = dialog_ref.upgrade() {
                             d.force_close();
                         }
                         if let Some(shell) = weak.upgrade() {
-                            shell.open(HostItem { host: host.clone(), id: session.clone() });
+                            shell.open(HostItem {
+                                host: host.clone(),
+                                id: session.clone(),
+                            });
                         }
                     });
                     row.add_suffix(&go);
@@ -583,7 +773,13 @@ pub fn waiting_for(shell: &Rc<Shell>, host: Option<String>, initial: Option<Valu
         }
     };
     draw();
-    glib::timeout_add_local(Duration::from_millis(500), move || if draw() { glib::ControlFlow::Continue } else { glib::ControlFlow::Break });
+    glib::timeout_add_local(Duration::from_millis(500), move || {
+        if draw() {
+            glib::ControlFlow::Continue
+        } else {
+            glib::ControlFlow::Break
+        }
+    });
     let client = host.as_ref().and_then(|h| shell.network.client(h));
     if let Some(client) = client.clone() {
         glib::spawn_future_local(async move {
@@ -632,17 +828,27 @@ pub fn restart_daemon(shell: &Rc<Shell>) {
                     break;
                 }
                 let n = reply["sessions"].as_array().map_or(1, |s| s.len().max(1));
-                window_toast(adw::Toast::new(&say("hosts.restart_waiting", &[("n", n.into())])));
+                window_toast(adw::Toast::new(&say(
+                    "hosts.restart_waiting",
+                    &[("n", n.into())],
+                )));
                 glib::timeout_future_seconds(5).await;
             }
         } else if reply["op"] == "error" || reply.get("error").is_some() {
-            window_toast(adw::Toast::new(&say("hosts.restart_failed", &[("why", host_ask::said(&reply).into())])));
+            window_toast(adw::Toast::new(&say(
+                "hosts.restart_failed",
+                &[("why", host_ask::said(&reply).into())],
+            )));
             return;
         }
         // (its pending restart toasted with Details while it waits; once it's back, said)
         let Some(shell) = weak.upgrade() else { return };
         let state = shell.network.read(|app| {
-            app.hosts.remotes.get(&key).and_then(|r| r.info.as_ref()).and_then(|i| serde_json::to_value(&i.restart).ok())
+            app.hosts
+                .remotes
+                .get(&key)
+                .and_then(|r| r.info.as_ref())
+                .and_then(|i| serde_json::to_value(&i.restart).ok())
         });
         if let Some(said) = state.as_ref().and_then(|s| restart::said(s, None)) {
             let t = adw::Toast::builder()
@@ -663,7 +869,9 @@ pub fn restart_daemon(shell: &Rc<Shell>) {
         let mut gone = false;
         while changes.changed().await.is_ok() {
             let Some(shell) = weak.upgrade() else { return };
-            let alive = shell.network.read(|app| app.hosts.remotes.get(&key).is_some_and(|r| r.alive()));
+            let alive = shell
+                .network
+                .read(|app| app.hosts.remotes.get(&key).is_some_and(|r| r.alive()));
             if !alive {
                 gone = true;
             } else if gone {
@@ -677,7 +885,9 @@ pub fn restart_daemon(shell: &Rc<Shell>) {
 /// What the window keeps across a restart: its folder, chat, size, side panel; every chat's draft.
 fn restart_state(shell: &Rc<Shell>) -> restart::RestartState {
     let buffer = shell.chat.input.buffer();
-    let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
+    let typed = buffer
+        .text(&buffer.start_iter(), &buffer.end_iter(), true)
+        .to_string();
     let selected = shell.view.borrow().selected_chat.clone();
     let mut drafts = shell.drafts.borrow().clone();
     if typed.is_empty() {
@@ -703,7 +913,11 @@ pub fn restart_app(shell: &Rc<Shell>) {
         toast(&shell.window, &error.to_string());
         return;
     }
-    let args = state.windows.first().map(restart::window_args).unwrap_or_default();
+    let args = state
+        .windows
+        .first()
+        .map(restart::window_args)
+        .unwrap_or_default();
     let error = restart::exec_self(&args);
     toast(&shell.window, &error.to_string());
 }
@@ -739,7 +953,10 @@ pub fn quit(shell: &Rc<Shell>, confirmed: bool) {
                 .body(format!(
                     "{}\n{}",
                     say("code_apart.quit_body", &[("app", "Baude".into())]),
-                    why.iter().map(|w| format!("• {w}")).collect::<Vec<_>>().join("\n")
+                    why.iter()
+                        .map(|w| format!("• {w}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
                 ))
                 .default_response("cancel")
                 .close_response("cancel")
@@ -757,7 +974,13 @@ pub fn quit(shell: &Rc<Shell>, confirmed: bool) {
             return;
         }
         if reply["op"] == "error" || reply["op"] == "busy" || reply.get("error").is_some() {
-            toast(&shell.window, &say("code_apart.quit_failed", &[("why", host_ask::said(&reply).into())]));
+            toast(
+                &shell.window,
+                &say(
+                    "code_apart.quit_failed",
+                    &[("why", host_ask::said(&reply).into())],
+                ),
+            );
             return;
         }
         std::thread::spawn(restart::quit_emissions).join().ok();
@@ -769,7 +992,8 @@ pub fn quit(shell: &Rc<Shell>, confirmed: bool) {
 
 /// ☰ → Copy Transcript for an Issue: the open chat as text for an issue on the clipboard, "Transcript copied".
 pub fn copy_transcript(shell: &Rc<Shell>) {
-    let text = report(shell, transcript_report::REPORT_MOST).unwrap_or_else(|| say("report.nothing_said", &[]) + "\n");
+    let text = report(shell, transcript_report::REPORT_MOST)
+        .unwrap_or_else(|| say("report.nothing_said", &[]) + "\n");
     shell.window.clipboard().set_text(&text);
     toast(&shell.window, &say("window.transcript_copied", &[]));
 }
@@ -779,8 +1003,15 @@ pub fn report(shell: &Rc<Shell>, most: usize) -> Option<String> {
     let item = shell.view.borrow().selected_chat.clone()?;
     let (entries, session, host) = shell.network.read(|app| {
         let remote = app.hosts.remotes.get(&item.host)?;
-        let entries = remote.transcripts.get(&item.id).map(transcript_report::entries)?;
-        let session = remote.chats.iter().find(|c| c.id == item.id).and_then(|s| serde_json::to_value(s).ok());
+        let entries = remote
+            .transcripts
+            .get(&item.id)
+            .map(transcript_report::entries)?;
+        let session = remote
+            .chats
+            .iter()
+            .find(|c| c.id == item.id)
+            .and_then(|s| serde_json::to_value(s).ok());
         let host = if remote.mine() {
             host_filter::this_machine()
         } else {
@@ -815,7 +1046,11 @@ pub fn set_read_only(shell: &Rc<Shell>, on: bool) {
         return;
     };
     let settings = shell.settings.current();
-    crate::settings::save(shell, "read_only_sessions", client_core::main_menu::read_only_kept(&settings, &item.id, on));
+    crate::settings::save(
+        shell,
+        "read_only_sessions",
+        client_core::main_menu::read_only_kept(&settings, &item.id, on),
+    );
     apply_read_only(shell);
 }
 
@@ -836,7 +1071,11 @@ pub fn apply_read_only(shell: &Rc<Shell>) {
         .as_ref()
         .is_some_and(|i| client_core::main_menu::read_only(&shell.settings.current(), &i.id));
     let on = chosen || archived;
-    if let Some(action) = shell.window.lookup_action("readonly").and_downcast::<gio::SimpleAction>() {
+    if let Some(action) = shell
+        .window
+        .lookup_action("readonly")
+        .and_downcast::<gio::SimpleAction>()
+    {
         action.set_state(&on.to_variant());
         action.set_enabled(!archived);
     }
@@ -853,7 +1092,9 @@ pub fn open_record(shell: &Rc<Shell>) {
             let r = app.hosts.remotes.get(&item.host)?;
             r.mine().then_some(())?;
             let s = r.chats.iter().find(|c| c.id == item.id)?;
-            serde_json::to_value(s).ok()?["path"].as_str().map(str::to_owned)
+            serde_json::to_value(s).ok()?["path"]
+                .as_str()
+                .map(str::to_owned)
         })
     });
     let chat = chat.filter(|p| std::path::Path::new(p).exists());
@@ -869,7 +1110,10 @@ pub fn open_record(shell: &Rc<Shell>) {
             glib::timeout_add_local(Duration::from_millis(500), move || {
                 let gone = child.borrow_mut().try_wait().ok().flatten().is_some();
                 if gone {
-                    if let (Some(said), Some(shell)) = (client_core::record_launch::died(&mut child.borrow_mut()), weak.upgrade()) {
+                    if let (Some(said), Some(shell)) = (
+                        client_core::record_launch::died(&mut child.borrow_mut()),
+                        weak.upgrade(),
+                    ) {
                         toast(&shell.window, &said);
                     }
                     return glib::ControlFlow::Break;
@@ -887,29 +1131,60 @@ pub fn open_record(shell: &Rc<Shell>) {
 /// Promote… / Bot Settings… for a chat on a host (sidebarmenu.ask_bot).
 pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
     let listed = shell.network.read(|app| {
-        app.hosts.remotes.get(host).and_then(|r| r.chats.iter().find(|c| c.id == session)).and_then(|s| serde_json::to_value(s).ok())
+        app.hosts
+            .remotes
+            .get(host)
+            .and_then(|r| r.chats.iter().find(|c| c.id == session))
+            .and_then(|s| serde_json::to_value(s).ok())
     });
     let listed = listed.unwrap_or(Value::Null);
     let bot = listed.get("bot").filter(|b| b.is_object()).cloned();
-    let named = bot_settings::first_name(bot.as_ref(), listed["title"].as_str().unwrap_or_default());
-    let entry = gtk::Entry::builder().text(named.as_str()).placeholder_text(say("common.name", &[])).activates_default(true).build();
+    let named =
+        bot_settings::first_name(bot.as_ref(), listed["title"].as_str().unwrap_or_default());
+    let entry = gtk::Entry::builder()
+        .text(named.as_str())
+        .placeholder_text(say("common.name", &[]))
+        .activates_default(true)
+        .build();
     let avatar = adw::Avatar::builder()
         .size(64)
-        .text(if named.is_empty() { say("sidebar.bot", &[]) } else { named.clone() })
+        .text(if named.is_empty() {
+            say("sidebar.bot", &[])
+        } else {
+            named.clone()
+        })
         .show_initials(true)
         .halign(gtk::Align::Center)
         .build();
     // (Tab: the name, Cancel, then Save, as the Python dialogs' one helper has it: the picture's buttons by click)
-    let choose = gtk::Button::builder().label(say("bot_settings.choose_picture", &[])).can_focus(false).build();
-    let remove = gtk::Button::builder().label(say("bot_settings.remove_picture", &[])).visible(false).can_focus(false).build();
+    let choose = gtk::Button::builder()
+        .label(say("bot_settings.choose_picture", &[]))
+        .can_focus(false)
+        .build();
+    let remove = gtk::Button::builder()
+        .label(say("bot_settings.remove_picture", &[]))
+        .visible(false)
+        .can_focus(false)
+        .build();
     let pick: Rc<RefCell<Option<Vec<u8>>>> = Rc::default();
-    if bot.as_ref().is_some_and(|b| b["picture"].as_str().is_some_and(|p| !p.is_empty())) {
-        let (client, avatar, remove, pick, session) =
-            (shell.network.client(host), avatar.downgrade(), remove.downgrade(), Rc::clone(&pick), session.to_owned());
+    if bot
+        .as_ref()
+        .is_some_and(|b| b["picture"].as_str().is_some_and(|p| !p.is_empty()))
+    {
+        let (client, avatar, remove, pick, session) = (
+            shell.network.client(host),
+            avatar.downgrade(),
+            remove.downgrade(),
+            Rc::clone(&pick),
+            session.to_owned(),
+        );
         glib::spawn_future_local(async move {
             let reply = tokio_ask(client, bot_settings::picture_msg(&session)).await;
-            if let (Some(png), Some(avatar), Some(remove)) = (bot_settings::picture_of(&reply), avatar.upgrade(), remove.upgrade())
-                && pick.borrow().is_none()
+            if let (Some(png), Some(avatar), Some(remove)) = (
+                bot_settings::picture_of(&reply),
+                avatar.upgrade(),
+                remove.upgrade(),
+            ) && pick.borrow().is_none()
                 && let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from(&png))
             {
                 avatar.set_custom_image(Some(&texture));
@@ -918,7 +1193,12 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
         });
     }
     {
-        let (weak, avatar, remove, pick) = (Rc::downgrade(shell), avatar.clone(), remove.clone(), Rc::clone(&pick));
+        let (weak, avatar, remove, pick) = (
+            Rc::downgrade(shell),
+            avatar.clone(),
+            remove.clone(),
+            Rc::clone(&pick),
+        );
         choose.connect_clicked(move |_| {
             let Some(shell) = weak.upgrade() else { return };
             let filter = gtk::FileFilter::new();
@@ -926,10 +1206,15 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
             filter.add_pixbuf_formats();
             let filters = gio::ListStore::new::<gtk::FileFilter>();
             filters.append(&filter);
-            let picker = gtk::FileDialog::builder().title(say("bot_settings.choose_a_picture", &[])).filters(&filters).build();
+            let picker = gtk::FileDialog::builder()
+                .title(say("bot_settings.choose_a_picture", &[]))
+                .filters(&filters)
+                .build();
             let (avatar, remove, pick) = (avatar.clone(), remove.clone(), Rc::clone(&pick));
             picker.open(Some(&shell.window), gio::Cancellable::NONE, move |result| {
-                let Some(path) = result.ok().and_then(|f| f.path()) else { return };
+                let Some(path) = result.ok().and_then(|f| f.path()) else {
+                    return;
+                };
                 match bot_settings::picture_file(&path) {
                     Ok(png) => {
                         if let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from(&png)) {
@@ -944,14 +1229,22 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
         });
     }
     {
-        let (avatar, pick, had) = (avatar.clone(), Rc::clone(&pick), bot.as_ref().is_some_and(|b| b["picture"].as_str().is_some_and(|p| !p.is_empty())));
+        let (avatar, pick, had) = (
+            avatar.clone(),
+            Rc::clone(&pick),
+            bot.as_ref()
+                .is_some_and(|b| b["picture"].as_str().is_some_and(|p| !p.is_empty())),
+        );
         remove.connect_clicked(move |b| {
             *pick.borrow_mut() = had.then(Vec::new);
             avatar.set_custom_image(None::<&gdk::Paintable>);
             b.set_visible(false);
         });
     }
-    let buttons = gtk::Box::builder().spacing(6).halign(gtk::Align::Center).build();
+    let buttons = gtk::Box::builder()
+        .spacing(6)
+        .halign(gtk::Align::Center)
+        .build();
     buttons.append(&choose);
     buttons.append(&remove);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -975,7 +1268,11 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
         let (dialog_ref, avatar) = (dialog.downgrade(), avatar.clone());
         let typed = move |e: &gtk::Entry| {
             let name = bot_settings::name_of(&e.text());
-            avatar.set_text(Some(&if name.is_empty() { say("sidebar.bot", &[]) } else { name.clone() }));
+            avatar.set_text(Some(&if name.is_empty() {
+                say("sidebar.bot", &[])
+            } else {
+                name.clone()
+            }));
             if let Some(d) = dialog_ref.upgrade() {
                 d.set_response_enabled("save", !name.is_empty());
             }
@@ -983,7 +1280,12 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
         typed(&entry);
         entry.connect_changed(typed);
     }
-    let (client, session, entry2, weak) = (shell.network.client(host), session.to_owned(), entry.clone(), Rc::downgrade(shell));
+    let (client, session, entry2, weak) = (
+        shell.network.client(host),
+        session.to_owned(),
+        entry.clone(),
+        Rc::downgrade(shell),
+    );
     dialog.connect_response(Some("save"), move |_, _| {
         let name = bot_settings::name_of(&entry2.text());
         if name.is_empty() {
@@ -1022,7 +1324,10 @@ pub fn open_feedback(shell: &Rc<Shell>) {
         .max_content_height(280)
         .propagate_natural_height(true)
         .build();
-    let card = gtk::Overlay::builder().child(&scroller).css_classes(["card", "composer-box", "feedback-note"]).build();
+    let card = gtk::Overlay::builder()
+        .child(&scroller)
+        .css_classes(["card", "composer-box", "feedback-note"])
+        .build();
     let add = gtk::Button::builder()
         .icon_name("list-add-symbolic")
         .css_classes(["flat", "circular"])
@@ -1055,9 +1360,17 @@ pub fn open_feedback(shell: &Rc<Shell>) {
     content.append(&strip_scroll);
     content.append(&card);
     content.append(&attach);
-    let head = adw::HeaderBar::builder().show_end_title_buttons(false).show_start_title_buttons(false).build();
-    let cancel = gtk::Button::builder().label(say("common.cancel", &[])).build();
-    let save = gtk::Button::builder().label(say("common.save", &[])).css_classes(["suggested-action"]).build();
+    let head = adw::HeaderBar::builder()
+        .show_end_title_buttons(false)
+        .show_start_title_buttons(false)
+        .build();
+    let cancel = gtk::Button::builder()
+        .label(say("common.cancel", &[]))
+        .build();
+    let save = gtk::Button::builder()
+        .label(say("common.save", &[]))
+        .css_classes(["suggested-action"])
+        .build();
     head.pack_start(&cancel);
     head.pack_end(&save);
     let view = adw::ToolbarView::builder().content(&content).build();
@@ -1082,67 +1395,78 @@ pub fn open_feedback(shell: &Rc<Shell>) {
     };
     sync();
     let fill_strip = {
-        let (strip, strip_scroll, sync, weak, dialog_ref) =
-            (strip.clone(), strip_scroll.clone(), Rc::clone(&sync), Rc::downgrade(shell), dialog.downgrade());
-        Rc::new(RefCell::new(None::<Rc<dyn Fn()>>))
-            .tap(|me| {
-                let me2 = Rc::clone(me);
-                *me.borrow_mut() = Some(Rc::new(move || {
-                    while let Some(c) = strip.first_child() {
-                        strip.remove(&c);
-                    }
-                    let captures = DRAFT.with(|d| d.borrow().captures.clone());
-                    strip_scroll.set_visible(!captures.is_empty());
-                    for (i, cap) in captures.iter().enumerate() {
-                        let thumb = thumb(cap);
-                        let overlay = gtk::Overlay::builder().child(&thumb).build();
-                        let tag = gtk::Label::builder()
-                            .label(cap.tag())
-                            .halign(gtk::Align::Start)
-                            .valign(gtk::Align::End)
-                            .css_classes(["capture-tag", "caption"])
-                            .build();
-                        overlay.add_overlay(&tag);
-                        let x = gtk::Button::builder()
-                            .icon_name("window-close-symbolic")
-                            .css_classes(["circular", "osd"])
-                            .halign(gtk::Align::End)
-                            .valign(gtk::Align::Start)
-                            .tooltip_text(say("feedback.remove_capture", &[]))
-                            .build();
-                        let (sync, me) = (Rc::clone(&sync), Rc::clone(&me2));
-                        x.connect_clicked(move |_| {
-                            DRAFT.with(|d| {
-                                let mut d = d.borrow_mut();
-                                if i < d.captures.len() {
-                                    d.captures.remove(i);
-                                }
-                            });
-                            sync();
-                            if let Some(f) = me.borrow().clone() {
-                                f();
+        let (strip, strip_scroll, sync, weak, dialog_ref) = (
+            strip.clone(),
+            strip_scroll.clone(),
+            Rc::clone(&sync),
+            Rc::downgrade(shell),
+            dialog.downgrade(),
+        );
+        Rc::new(RefCell::new(None::<Rc<dyn Fn()>>)).tap(|me| {
+            let me2 = Rc::clone(me);
+            *me.borrow_mut() = Some(Rc::new(move || {
+                while let Some(c) = strip.first_child() {
+                    strip.remove(&c);
+                }
+                let captures = DRAFT.with(|d| d.borrow().captures.clone());
+                strip_scroll.set_visible(!captures.is_empty());
+                for (i, cap) in captures.iter().enumerate() {
+                    let thumb = thumb(cap);
+                    let overlay = gtk::Overlay::builder().child(&thumb).build();
+                    let tag = gtk::Label::builder()
+                        .label(cap.tag())
+                        .halign(gtk::Align::Start)
+                        .valign(gtk::Align::End)
+                        .css_classes(["capture-tag", "caption"])
+                        .build();
+                    overlay.add_overlay(&tag);
+                    let x = gtk::Button::builder()
+                        .icon_name("window-close-symbolic")
+                        .css_classes(["circular", "osd"])
+                        .halign(gtk::Align::End)
+                        .valign(gtk::Align::Start)
+                        .tooltip_text(say("feedback.remove_capture", &[]))
+                        .build();
+                    let (sync, me) = (Rc::clone(&sync), Rc::clone(&me2));
+                    x.connect_clicked(move |_| {
+                        DRAFT.with(|d| {
+                            let mut d = d.borrow_mut();
+                            if i < d.captures.len() {
+                                d.captures.remove(i);
                             }
                         });
-                        overlay.add_overlay(&x);
-                        let click = gtk::GestureClick::new();
-                        let (weak, dialog_ref, me) = (weak.clone(), dialog_ref.clone(), Rc::clone(&me2));
-                        click.connect_released(move |_, _, _, _| {
-                            if let (Some(shell), Some(parent)) = (weak.upgrade(), dialog_ref.upgrade()) {
-                                let me = Rc::clone(&me);
-                                mark_regions(&shell, Some(parent.upcast_ref()), i, Box::new(move || {
+                        sync();
+                        if let Some(f) = me.borrow().clone() {
+                            f();
+                        }
+                    });
+                    overlay.add_overlay(&x);
+                    let click = gtk::GestureClick::new();
+                    let (weak, dialog_ref, me) =
+                        (weak.clone(), dialog_ref.clone(), Rc::clone(&me2));
+                    click.connect_released(move |_, _, _, _| {
+                        if let (Some(shell), Some(parent)) = (weak.upgrade(), dialog_ref.upgrade())
+                        {
+                            let me = Rc::clone(&me);
+                            mark_regions(
+                                &shell,
+                                Some(parent.upcast_ref()),
+                                i,
+                                Box::new(move || {
                                     if let Some(f) = me.borrow().clone() {
                                         f();
                                     }
-                                }));
-                            }
-                        });
-                        thumb.add_controller(click);
-                        thumb.set_tooltip_text(Some(&say("feedback.mark_capture", &[])));
-                        thumb.set_cursor_from_name(Some("zoom-in"));
-                        strip.append(&overlay);
-                    }
-                }));
-            })
+                                }),
+                            );
+                        }
+                    });
+                    thumb.add_controller(click);
+                    thumb.set_tooltip_text(Some(&say("feedback.mark_capture", &[])));
+                    thumb.set_cursor_from_name(Some("zoom-in"));
+                    strip.append(&overlay);
+                }
+            }));
+        })
     };
     if let Some(f) = fill_strip.borrow().clone() {
         f();
@@ -1184,9 +1508,16 @@ pub fn open_feedback(shell: &Rc<Shell>) {
     }
     let saving = Rc::new(Cell::new(false));
     let do_save = {
-        let (weak, d, save_btn, saving) = (Rc::downgrade(shell), dialog.downgrade(), save.clone(), Rc::clone(&saving));
+        let (weak, d, save_btn, saving) = (
+            Rc::downgrade(shell),
+            dialog.downgrade(),
+            save.clone(),
+            Rc::clone(&saving),
+        );
         Rc::new(move || {
-            let (Some(shell), Some(dialog)) = (weak.upgrade(), d.upgrade()) else { return };
+            let (Some(shell), Some(dialog)) = (weak.upgrade(), d.upgrade()) else {
+                return;
+            };
             if saving.get() || !save_btn.is_sensitive() {
                 return;
             }
@@ -1223,11 +1554,18 @@ trait Tap: Sized {
 impl<T> Tap for T {}
 
 fn thumb(cap: &feedback::Capture) -> gtk::Picture {
-    let texture = gdk::Texture::from_bytes(&glib::Bytes::from(&cap.marked_png(crate::settings::accent_now()))).ok();
+    let texture = gdk::Texture::from_bytes(&glib::Bytes::from(
+        &cap.marked_png(crate::settings::accent_now()),
+    ))
+    .ok();
     let (w, h) = (cap.width.max(1), cap.height.max(1));
     let scale = 160.0 / f64::from(w.max(h));
     gtk::Picture::builder()
-        .paintable(&texture.map(|t| t.upcast::<gdk::Paintable>()).unwrap_or_else(|| gdk::Paintable::new_empty(1, 1)))
+        .paintable(
+            &texture
+                .map(|t| t.upcast::<gdk::Paintable>())
+                .unwrap_or_else(|| gdk::Paintable::new_empty(1, 1)),
+        )
         .width_request((f64::from(w) * scale) as i32)
         .height_request((f64::from(h) * scale) as i32)
         .content_fit(gtk::ContentFit::Contain)
@@ -1235,28 +1573,60 @@ fn thumb(cap: &feedback::Capture) -> gtk::Picture {
         .build()
 }
 
-fn save_feedback(shell: &Rc<Shell>, dialog: &adw::Dialog, save: &gtk::Button, saving: &Rc<Cell<bool>>) {
+fn save_feedback(
+    shell: &Rc<Shell>,
+    dialog: &adw::Dialog,
+    save: &gtk::Button,
+    saving: &Rc<Cell<bool>>,
+) {
     let draft = DRAFT.with(|d| d.borrow().clone());
     let mut context = vec![];
     if let Some(item) = shell.view.borrow().selected_chat.clone() {
         let title = shell.network.read(|app| {
-            app.hosts.remotes.get(&item.host).and_then(|r| r.chats.iter().find(|c| c.id == item.id)).and_then(|s| s.title.clone())
+            app.hosts
+                .remotes
+                .get(&item.host)
+                .and_then(|r| r.chats.iter().find(|c| c.id == item.id))
+                .and_then(|s| s.title.clone())
         });
-        context.push(format!("- session: {} ({})", item.id, title.flatten().unwrap_or_default()));
+        context.push(format!(
+            "- session: {} ({})",
+            item.id,
+            title.flatten().unwrap_or_default()
+        ));
     }
-    context.push(say("report.folder_line", &[("folder", shell.cwd.borrow().display().to_string().into())]));
-    context.push(format!("- app: {}", std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()));
+    context.push(say(
+        "report.folder_line",
+        &[("folder", shell.cwd.borrow().display().to_string().into())],
+    ));
+    context.push(format!(
+        "- app: {}",
+        std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    ));
     if draft.send_transcript
         && let Some(text) = report(shell, feedback::REPORT_MOST)
     {
-        context.extend(feedback::report_lines(&[(say("report.the_chat", &[]), text)]));
+        context.extend(feedback::report_lines(&[(
+            say("report.the_chat", &[]),
+            text,
+        )]));
     }
     let files = feedback::note_files(&draft, &context, crate::settings::accent_now());
     saving.set(true);
     save.set_sensitive(false);
-    let (weak, dialog, save, saving) = (Rc::downgrade(shell), dialog.downgrade(), save.clone(), Rc::clone(saving));
+    let (weak, dialog, save, saving) = (
+        Rc::downgrade(shell),
+        dialog.downgrade(),
+        save.clone(),
+        Rc::clone(saving),
+    );
     glib::spawn_future_local(async move {
-        let repo = gio::spawn_blocking(feedback::issues_repo).await.ok().flatten();
+        let repo = gio::spawn_blocking(feedback::issues_repo)
+            .await
+            .ok()
+            .flatten();
         let saved = gio::spawn_blocking(move || match feedback::save(files) {
             feedback::Saved::Folder(f) => Ok(f),
             feedback::Saved::Unsaved(u) => Err(Some(u)),
@@ -1277,29 +1647,64 @@ fn save_feedback(shell: &Rc<Shell>, dialog: &adw::Dialog, save: &gtk::Button, sa
                     d.close();
                 }
                 let t = adw::Toast::builder()
-                    .title(say(if repo.is_some() { "feedback.saved_filing" } else { "feedback.saved" }, &[]))
+                    .title(say(
+                        if repo.is_some() {
+                            "feedback.saved_filing"
+                        } else {
+                            "feedback.saved"
+                        },
+                        &[],
+                    ))
                     .button_label(say("feedback.open_folder", &[]))
                     .timeout(6)
                     .build();
                 let (f2, w2) = (folder.clone(), shell.window.downgrade());
                 t.connect_button_clicked(move |_| {
-                    gtk::FileLauncher::new(Some(&gio::File::for_path(&f2))).launch(w2.upgrade().as_ref(), gio::Cancellable::NONE, |_| {});
+                    gtk::FileLauncher::new(Some(&gio::File::for_path(&f2))).launch(
+                        w2.upgrade().as_ref(),
+                        gio::Cancellable::NONE,
+                        |_| {},
+                    );
                 });
                 window_toast(t);
                 if let Some(repo) = repo {
                     let r2 = repo.clone();
-                    let result = gio::spawn_blocking(move || feedback::file_issue(&folder, &r2, false)).await.unwrap_or_else(|_| Err(String::new()));
+                    let result =
+                        gio::spawn_blocking(move || feedback::file_issue(&folder, &r2, false))
+                            .await
+                            .unwrap_or_else(|_| Err(String::new()));
                     filed_toast(&shell, &repo, &result, 8);
                 }
             }
             Err(Some(unsaved)) => {
                 let Some(repo) = repo else {
-                    window_toast(adw::Toast::builder().title(glib::markup_escape_text(&say("feedback.disk_full_kept", &[])).as_str()).timeout(10).build());
+                    window_toast(
+                        adw::Toast::builder()
+                            .title(
+                                glib::markup_escape_text(&say("feedback.disk_full_kept", &[]))
+                                    .as_str(),
+                            )
+                            .timeout(10)
+                            .build(),
+                    );
                     return;
                 };
-                window_toast(adw::Toast::builder().title(glib::markup_escape_text(&say("feedback.disk_full_filing", &[("repo", repo.clone().into())])).as_str()).timeout(10).build());
+                window_toast(
+                    adw::Toast::builder()
+                        .title(
+                            glib::markup_escape_text(&say(
+                                "feedback.disk_full_filing",
+                                &[("repo", repo.clone().into())],
+                            ))
+                            .as_str(),
+                        )
+                        .timeout(10)
+                        .build(),
+                );
                 let r2 = repo.clone();
-                let result = gio::spawn_blocking(move || feedback::file_unsaved(&unsaved, &r2)).await.unwrap_or_else(|_| Err(String::new()));
+                let result = gio::spawn_blocking(move || feedback::file_unsaved(&unsaved, &r2))
+                    .await
+                    .unwrap_or_else(|_| Err(String::new()));
                 match &result {
                     Ok(_) => {
                         DRAFT.with(|d| *d.borrow_mut() = feedback::Draft::default());
@@ -1310,7 +1715,22 @@ fn save_feedback(shell: &Rc<Shell>, dialog: &adw::Dialog, save: &gtk::Button, sa
                     }
                     Err(why) => window_toast(
                         adw::Toast::builder()
-                            .title(glib::markup_escape_text(&say("feedback.disk_full_not_filed", &[("why", why.lines().next().unwrap_or_default().chars().take(100).collect::<String>().into())])).as_str())
+                            .title(
+                                glib::markup_escape_text(&say(
+                                    "feedback.disk_full_not_filed",
+                                    &[(
+                                        "why",
+                                        why.lines()
+                                            .next()
+                                            .unwrap_or_default()
+                                            .chars()
+                                            .take(100)
+                                            .collect::<String>()
+                                            .into(),
+                                    )],
+                                ))
+                                .as_str(),
+                            )
                             .timeout(10)
                             .build(),
                     ),
@@ -1330,7 +1750,11 @@ fn filed_toast(shell: &Rc<Shell>, repo: &str, result: &Result<String, String>, t
         t.set_button_label(Some(&say("feedback.open_issue", &[])));
         let (url, w) = (url.clone(), shell.window.downgrade());
         t.connect_button_clicked(move |_| {
-            gtk::UriLauncher::new(&url).launch(w.upgrade().as_ref(), gio::Cancellable::NONE, |_| {});
+            gtk::UriLauncher::new(&url).launch(
+                w.upgrade().as_ref(),
+                gio::Cancellable::NONE,
+                |_| {},
+            );
         });
     }
     window_toast(t);
@@ -1342,9 +1766,20 @@ fn capture_bar(shell: &Rc<Shell>) -> gtk::Revealer {
     let bar = gtk::ActionBar::new();
     bar.add_css_class("capture-bar");
     bar.pack_start(&gtk::Image::from_icon_name("camera-photo-symbolic"));
-    bar.pack_start(&gtk::Label::builder().label(say("feedback.capture_bar", &[])).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build());
-    let cancel = gtk::Button::builder().label(say("common.cancel", &[])).build();
-    let capture = gtk::Button::builder().label(say("feedback.capture", &[])).css_classes(["suggested-action"]).build();
+    bar.pack_start(
+        &gtk::Label::builder()
+            .label(say("feedback.capture_bar", &[]))
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build(),
+    );
+    let cancel = gtk::Button::builder()
+        .label(say("common.cancel", &[]))
+        .build();
+    let capture = gtk::Button::builder()
+        .label(say("feedback.capture", &[]))
+        .css_classes(["suggested-action"])
+        .build();
     bar.pack_end(&capture);
     bar.pack_end(&cancel);
     let revealer = gtk::Revealer::builder()
@@ -1386,18 +1821,25 @@ pub fn take_capture(shell: &Rc<Shell>) {
     let weak = Rc::downgrade(shell);
     glib::timeout_add_local_once(Duration::from_millis(120), move || {
         let Some(shell) = weak.upgrade() else { return };
-        let Some(cap) = capture_window(&shell) else { return };
+        let Some(cap) = capture_window(&shell) else {
+            return;
+        };
         let at = DRAFT.with(|d| {
             let mut d = d.borrow_mut();
             d.captures.push(cap);
             d.captures.len() - 1
         });
         let w2 = Rc::downgrade(&shell);
-        mark_regions(&shell, None, at, Box::new(move || {
-            if let Some(shell) = w2.upgrade() {
-                open_feedback(&shell);
-            }
-        }));
+        mark_regions(
+            &shell,
+            None,
+            at,
+            Box::new(move || {
+                if let Some(shell) = w2.upgrade() {
+                    open_feedback(&shell);
+                }
+            }),
+        );
     });
 }
 
@@ -1425,14 +1867,24 @@ fn capture_window(shell: &Rc<Shell>) -> Option<feedback::Capture> {
             let text = label.text().to_string();
             let mut iter = layout.iter();
             loop {
-                let Some(line) = iter.line_readonly() else { break };
+                let Some(line) = iter.line_readonly() else {
+                    break;
+                };
                 let (_, logical) = iter.line_extents();
                 let start = line.start_index() as usize;
                 let end = start + line.length() as usize;
-                let piece = text.get(start..end.min(text.len())).unwrap_or_default().trim_end_matches('\n').to_owned();
+                let piece = text
+                    .get(start..end.min(text.len()))
+                    .unwrap_or_default()
+                    .trim_end_matches('\n')
+                    .to_owned();
                 if !piece.trim().is_empty() {
-                    let lx = f64::from(bounds.x()) + f64::from(ox) + f64::from(logical.x()) / f64::from(gtk::pango::SCALE);
-                    let ly = f64::from(bounds.y()) + f64::from(oy) + f64::from(logical.y()) / f64::from(gtk::pango::SCALE);
+                    let lx = f64::from(bounds.x())
+                        + f64::from(ox)
+                        + f64::from(logical.x()) / f64::from(gtk::pango::SCALE);
+                    let ly = f64::from(bounds.y())
+                        + f64::from(oy)
+                        + f64::from(logical.y()) / f64::from(gtk::pango::SCALE);
                     let lw = f64::from(logical.width()) / f64::from(gtk::pango::SCALE);
                     let lh = f64::from(logical.height()) / f64::from(gtk::pango::SCALE);
                     let mut words = vec![];
@@ -1440,9 +1892,17 @@ fn capture_window(shell: &Rc<Shell>) -> Option<feedback::Capture> {
                     for word in piece.split_inclusive(' ') {
                         let a = layout.index_to_pos(at as i32);
                         let b = layout.index_to_pos((at + word.len()) as i32);
-                        let x0 = f64::from(bounds.x()) + f64::from(ox) + f64::from(a.x()) / f64::from(gtk::pango::SCALE);
-                        let x1 = f64::from(bounds.x()) + f64::from(ox) + f64::from(b.x()) / f64::from(gtk::pango::SCALE);
-                        words.push(serde_json::json!([word, x0.round(), x1.max(x0 + 1.0).round()]));
+                        let x0 = f64::from(bounds.x())
+                            + f64::from(ox)
+                            + f64::from(a.x()) / f64::from(gtk::pango::SCALE);
+                        let x1 = f64::from(bounds.x())
+                            + f64::from(ox)
+                            + f64::from(b.x()) / f64::from(gtk::pango::SCALE);
+                        words.push(serde_json::json!([
+                            word,
+                            x0.round(),
+                            x1.max(x0 + 1.0).round()
+                        ]));
                         at += word.len();
                     }
                     items.push(serde_json::json!({
@@ -1461,7 +1921,13 @@ fn capture_window(shell: &Rc<Shell>) -> Option<feedback::Capture> {
             stack.push(c);
         }
     }
-    Some(feedback::Capture { png, width: w, height: h, items, regions: vec![] })
+    Some(feedback::Capture {
+        png,
+        width: w,
+        height: h,
+        items,
+        regions: vec![],
+    })
 }
 
 /// Which part of the window a widget's in, as a capture's lines say it.
@@ -1490,7 +1956,9 @@ fn area_of(widget: &gtk::Widget) -> &'static str {
 /// Mark regions (feedback.RegionEditor): the capture fitted whole, drag over what you mean; right-click takes the
 /// newest region there out; Clear, Done (Esc). done(): after it closes.
 fn mark_regions(shell: &Rc<Shell>, over: Option<&gtk::Widget>, at: usize, done: Box<dyn Fn()>) {
-    let Some(cap) = DRAFT.with(|d| d.borrow().captures.get(at).cloned()) else { return };
+    let Some(cap) = DRAFT.with(|d| d.borrow().captures.get(at).cloned()) else {
+        return;
+    };
     let texture = gdk::Texture::from_bytes(&glib::Bytes::from(&cap.png)).ok();
     let picture = gtk::Picture::builder()
         .content_fit(gtk::ContentFit::Contain)
@@ -1500,17 +1968,30 @@ fn mark_regions(shell: &Rc<Shell>, over: Option<&gtk::Widget>, at: usize, done: 
     if let Some(t) = &texture {
         picture.set_paintable(Some(t));
     }
-    let layer = gtk::DrawingArea::builder().hexpand(true).vexpand(true).build();
+    let layer = gtk::DrawingArea::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .build();
     layer.set_cursor_from_name(Some("crosshair"));
     let overlay = gtk::Overlay::builder().child(&picture).build();
     overlay.add_overlay(&layer);
-    let hint = gtk::Label::builder().label(say("feedback_regions.hint", &[])).css_classes(["dim-label"]).margin_top(6).margin_bottom(6).build();
+    let hint = gtk::Label::builder()
+        .label(say("feedback_regions.hint", &[]))
+        .css_classes(["dim-label"])
+        .margin_top(6)
+        .margin_bottom(6)
+        .build();
     let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
     body.append(&hint);
     body.append(&overlay);
     let head = adw::HeaderBar::new();
-    let clear = gtk::Button::builder().label(say("common.clear", &[])).build();
-    let finish = gtk::Button::builder().label(say("common.done", &[])).css_classes(["suggested-action"]).build();
+    let clear = gtk::Button::builder()
+        .label(say("common.clear", &[]))
+        .build();
+    let finish = gtk::Button::builder()
+        .label(say("common.done", &[]))
+        .css_classes(["suggested-action"])
+        .build();
     head.pack_start(&clear);
     head.pack_end(&finish);
     let view = adw::ToolbarView::builder().content(&body).build();
@@ -1534,14 +2015,29 @@ fn mark_regions(shell: &Rc<Shell>, over: Option<&gtk::Widget>, at: usize, done: 
             let accent = crate::settings::accent_now();
             cr.set_source_rgb(accent[0].into(), accent[1].into(), accent[2].into());
             cr.set_line_width(2.0);
-            let regions = DRAFT.with(|d| d.borrow().captures.get(at).map(|c| c.regions.clone()).unwrap_or_default());
+            let regions = DRAFT.with(|d| {
+                d.borrow()
+                    .captures
+                    .get(at)
+                    .map(|c| c.regions.clone())
+                    .unwrap_or_default()
+            });
             for (n, (x, y, rw, rh)) in regions.iter().enumerate() {
-                let (x, y, rw, rh) = (ox + f64::from(*x) * s, oy + f64::from(*y) * s, f64::from(*rw) * s, f64::from(*rh) * s);
+                let (x, y, rw, rh) = (
+                    ox + f64::from(*x) * s,
+                    oy + f64::from(*y) * s,
+                    f64::from(*rw) * s,
+                    f64::from(*rh) * s,
+                );
                 cr.rectangle(x, y, rw, rh);
                 let _ = cr.stroke();
                 let layout = area.create_pango_layout(Some(&(n + 1).to_string()));
                 let (tw, th) = layout.pixel_size();
-                let top = if y >= f64::from(th + 4) { y - f64::from(th + 4) } else { y };
+                let top = if y >= f64::from(th + 4) {
+                    y - f64::from(th + 4)
+                } else {
+                    y
+                };
                 let left = x + rw - f64::from(tw + 10);
                 cr.rectangle(left, top, f64::from(tw + 10), f64::from(th + 4));
                 let _ = cr.fill();
@@ -1580,16 +2076,20 @@ fn mark_regions(shell: &Rc<Shell>, over: Option<&gtk::Widget>, at: usize, done: 
     {
         let (dragging, layer2) = (Rc::clone(&dragging), layer.downgrade());
         drag.connect_drag_end(move |_, _, _| {
-            let Some(layer) = layer2.upgrade() else { return };
+            let Some(layer) = layer2.upgrade() else {
+                return;
+            };
             if let Some((x0, y0, x1, y1)) = dragging.take() {
                 let (s, ox, oy) = fit(f64::from(layer.width()), f64::from(layer.height()));
-                let to = |x: f64, y: f64| (((x - ox) / s).clamp(0.0, iw), ((y - oy) / s).clamp(0.0, ih));
+                let to =
+                    |x: f64, y: f64| (((x - ox) / s).clamp(0.0, iw), ((y - oy) / s).clamp(0.0, ih));
                 let (a, b) = (to(x0.min(x1), y0.min(y1)), to(x0.max(x1), y0.max(y1)));
                 let (w, h) = ((b.0 - a.0).round() as i32, (b.1 - a.1).round() as i32);
                 if w > 4 && h > 4 {
                     DRAFT.with(|d| {
                         if let Some(c) = d.borrow_mut().captures.get_mut(at) {
-                            c.regions.push((a.0.round() as i32, a.1.round() as i32, w, h));
+                            c.regions
+                                .push((a.0.round() as i32, a.1.round() as i32, w, h));
                         }
                     });
                 }
@@ -1602,13 +2102,18 @@ fn mark_regions(shell: &Rc<Shell>, over: Option<&gtk::Widget>, at: usize, done: 
     {
         let layer2 = layer.downgrade();
         right.connect_pressed(move |_, _, x, y| {
-            let Some(layer) = layer2.upgrade() else { return };
+            let Some(layer) = layer2.upgrade() else {
+                return;
+            };
             let (s, ox, oy) = fit(f64::from(layer.width()), f64::from(layer.height()));
             let (ix, iy) = ((x - ox) / s, (y - oy) / s);
             DRAFT.with(|d| {
                 if let Some(c) = d.borrow_mut().captures.get_mut(at)
                     && let Some(i) = c.regions.iter().rposition(|(rx, ry, rw, rh)| {
-                        ix >= f64::from(*rx) && ix <= f64::from(rx + rw) && iy >= f64::from(*ry) && iy <= f64::from(ry + rh)
+                        ix >= f64::from(*rx)
+                            && ix <= f64::from(rx + rw)
+                            && iy >= f64::from(*ry)
+                            && iy <= f64::from(ry + rh)
                     })
                 {
                     c.regions.remove(i);
@@ -1651,7 +2156,9 @@ fn mark_regions(shell: &Rc<Shell>, over: Option<&gtk::Widget>, at: usize, done: 
 /// waiting-for, add-subscription, quit.
 pub fn open_scene(shell: &Rc<Shell>, what: &str) {
     SCENE.with(|s| s.set(Some(std::time::Instant::now())));
-    let (what, arg) = what.split_once(':').map_or((what, None), |(a, b)| (a, Some(b.to_owned())));
+    let (what, arg) = what
+        .split_once(':')
+        .map_or((what, None), |(a, b)| (a, Some(b.to_owned())));
     let (weak, what) = (Rc::downgrade(shell), what.to_owned());
     glib::timeout_add_local_once(Duration::from_millis(2500), move || {
         let Some(shell) = weak.upgrade() else { return };
@@ -1671,11 +2178,17 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                 });
             }
             "menu" => {
-                if let Some(button) = shell.window.content().and_then(|c| crate::main_menu::menu_button(&c)) {
+                if let Some(button) = shell
+                    .window
+                    .content()
+                    .and_then(|c| crate::main_menu::menu_button(&c))
+                {
                     button.popup();
                 }
             }
-            "bot-settings" => bot_settings_dialog(&shell, &host, arg.as_deref().unwrap_or_default()),
+            "bot-settings" => {
+                bot_settings_dialog(&shell, &host, arg.as_deref().unwrap_or_default())
+            }
             "chat-access" => {
                 let id = arg.unwrap_or_default();
                 let title = chat_name(&shell, &host, &id);
@@ -1694,7 +2207,10 @@ thread_local! {
 
 /// A scene's --open still settling (opening, then its hosts' answers drawn): the snapshot waits.
 pub fn scene_settling() -> bool {
-    SCENE.with(|s| s.get().is_some_and(|at| at.elapsed() < Duration::from_secs(9)))
+    SCENE.with(|s| {
+        s.get()
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(9))
+    })
 }
 
 thread_local! {
@@ -1707,13 +2223,25 @@ thread_local! {
 pub fn telemetry_look(shell: &Rc<Shell>) {
     let Some(here) = shell.here() else { return };
     let (on, pid) = shell.network.read(|app| {
-        let info = app.hosts.remotes.get(&here).and_then(|r| r.info.as_ref()).and_then(|i| serde_json::to_value(i).ok());
+        let info = app
+            .hosts
+            .remotes
+            .get(&here)
+            .and_then(|r| r.info.as_ref())
+            .and_then(|i| serde_json::to_value(i).ok());
         let info = info.unwrap_or(Value::Null);
-        (info["telemetry"]["on"].as_bool() == Some(true), info["pid"].as_i64())
+        (
+            info["telemetry"]["on"].as_bool() == Some(true),
+            info["pid"].as_i64(),
+        )
     });
     let chat = shell.view.borrow().selected_chat.clone().and_then(|item| {
         let host_id = shell.network.read(|app| {
-            app.hosts.remotes.get(&item.host).and_then(|r| r.info.as_ref()).map(|i| i.id.clone())
+            app.hosts
+                .remotes
+                .get(&item.host)
+                .and_then(|r| r.info.as_ref())
+                .map(|i| i.id.clone())
         })?;
         Some((host_id, item.id))
     });
@@ -1757,7 +2285,9 @@ fn markdown_tags(buffer: &gtk::TextBuffer) {
         t.set_foreground_rgba(Some(&gdk::RGBA::new(0.5, 0.5, 0.5, 1.0)));
         t.set_left_margin(16);
     });
-    let dim = tag("md-mark", &|t| t.set_foreground_rgba(Some(&gdk::RGBA::new(0.55, 0.55, 0.55, 1.0))));
+    let dim = tag("md-mark", &|t| {
+        t.set_foreground_rgba(Some(&gdk::RGBA::new(0.55, 0.55, 0.55, 1.0)))
+    });
     let (start, end) = buffer.bounds();
     for t in [&heading, &bold, &italic, &code, &quote, &dim] {
         buffer.remove_tag(t, &start, &end);
@@ -1807,17 +2337,21 @@ fn markdown_tags(buffer: &gtk::TextBuffer) {
     }
 }
 
-
 /// Tab and Shift+Tab move through order and round again (widgets.dialog_tabs: a dialog's own order, not its
 /// widgets' place in it); the hidden and greyed skipped.
 pub fn tab_order(dialog: &impl IsA<gtk::Widget>, order: Vec<gtk::Widget>) {
-    let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+    let keys = gtk::EventControllerKey::builder()
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
     keys.connect_key_pressed(move |c, key, _, state| {
         if key != gdk::Key::Tab && key != gdk::Key::ISO_Left_Tab {
             return glib::Propagation::Proceed;
         }
         let back = key == gdk::Key::ISO_Left_Tab || state.contains(gdk::ModifierType::SHIFT_MASK);
-        let live: Vec<&gtk::Widget> = order.iter().filter(|w| w.is_visible() && w.is_sensitive() && w.is_mapped()).collect();
+        let live: Vec<&gtk::Widget> = order
+            .iter()
+            .filter(|w| w.is_visible() && w.is_sensitive() && w.is_mapped())
+            .collect();
         if live.is_empty() {
             return glib::Propagation::Proceed;
         }
@@ -1841,9 +2375,18 @@ pub fn chat_name(shell: &Rc<Shell>, host: &str, id: &str) -> String {
     shell
         .network
         .read(|app| {
-            let s = app.hosts.remotes.get(host)?.chats.iter().find(|c| c.id == id)?;
+            let s = app
+                .hosts
+                .remotes
+                .get(host)?
+                .chats
+                .iter()
+                .find(|c| c.id == id)?;
             let v = serde_json::to_value(s).ok()?;
-            v["bot"]["name"].as_str().or(v["title"].as_str()).map(str::to_owned)
+            v["bot"]["name"]
+                .as_str()
+                .or(v["title"].as_str())
+                .map(str::to_owned)
         })
         .unwrap_or_default()
 }
@@ -1851,7 +2394,13 @@ pub fn chat_name(shell: &Rc<Shell>, host: &str, id: &str) -> String {
 /// A turn sent in the chat open (telemetryview.Recorder.turn_sent): told with the rest of Telemetry's events.
 pub fn telemetry_turn_sent(shell: &Rc<Shell>) {
     let chat = shell.view.borrow().selected_chat.clone().and_then(|item| {
-        let id = shell.network.read(|app| app.hosts.remotes.get(&item.host).and_then(|r| r.info.as_ref()).map(|i| i.id.clone()))?;
+        let id = shell.network.read(|app| {
+            app.hosts
+                .remotes
+                .get(&item.host)
+                .and_then(|r| r.info.as_ref())
+                .map(|i| i.id.clone())
+        })?;
         Some((id, item.id))
     });
     if let Some(chat) = chat {

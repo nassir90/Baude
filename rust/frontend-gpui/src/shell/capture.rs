@@ -9,17 +9,30 @@ pub fn window_png(bounds: (i32, i32, i32, i32)) -> Option<(Vec<u8>, i32, i32)> {
     }
     let image = grab(x, y, w, h)?;
     let mut out = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(image).write_to(&mut out, image::ImageFormat::Png).ok()?;
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .ok()?;
     Some((out.into_inner(), w, h))
 }
 
 #[cfg(target_os = "linux")]
 fn grab(x: i32, y: i32, w: i32, h: i32) -> Option<image::RgbaImage> {
-    use x11rb::{connection::Connection, protocol::xproto::{ConnectionExt, ImageFormat}};
+    use x11rb::{
+        connection::Connection,
+        protocol::xproto::{ConnectionExt, ImageFormat},
+    };
     let (conn, screen) = x11rb::connect(None).ok()?;
     let root = conn.setup().roots[screen].root;
     let reply = conn
-        .get_image(ImageFormat::Z_PIXMAP, root, x as i16, y as i16, w as u16, h as u16, !0)
+        .get_image(
+            ImageFormat::Z_PIXMAP,
+            root,
+            x as i16,
+            y as i16,
+            w as u16,
+            h as u16,
+            !0,
+        )
         .ok()?
         .reply()
         .ok()?;

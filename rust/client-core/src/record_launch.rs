@@ -17,7 +17,9 @@ use crate::{copy::say, prefs};
 pub const RECORD_DIED_S: u64 = 8;
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 fn data_home() -> PathBuf {
@@ -42,10 +44,13 @@ fn record_data() -> PathBuf {
 /// The request handed to the Record running here: its pid (0 if it didn't say) if it took it, None if none runs.
 #[cfg(unix)]
 pub fn hand_over(chat: Option<&str>) -> Option<u32> {
-    let mut stream = std::os::unix::net::UnixStream::connect(record_data().join("record.sock")).ok()?;
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(record_data().join("record.sock")).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let request = match chat {
-        Some(path) => json!({"chat": std::fs::canonicalize(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_owned())}),
+        Some(path) => {
+            json!({"chat": std::fs::canonicalize(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_owned())})
+        }
         None => json!({}),
     };
     stream.write_all(format!("{request}\n").as_bytes()).ok()?;
@@ -69,9 +74,14 @@ pub fn log_path() -> PathBuf {
 /// Record started with the chat (its app's command where that's this checkout's, else record.py).
 pub fn start(chat: Option<&str>) -> Result<Child, String> {
     let root = prefs::checkout();
-    let bins = std::env::var_os("BAUDE_BINS").map(PathBuf::from).unwrap_or_else(|| home().join(".local/bin"));
+    let bins = std::env::var_os("BAUDE_BINS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/bin"));
     let command = bins.join("record");
-    let ours = std::fs::read_to_string(&command).is_ok_and(|t| t.contains(&format!("root={}", root.display())) || t.contains(&format!("root='{}'", root.display())));
+    let ours = std::fs::read_to_string(&command).is_ok_and(|t| {
+        t.contains(&format!("root={}", root.display()))
+            || t.contains(&format!("root='{}'", root.display()))
+    });
     let mut cmd = if ours {
         Command::new(command)
     } else {
@@ -86,14 +96,23 @@ pub fn start(chat: Option<&str>) -> Result<Child, String> {
     if let Some(dir) = log.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let out = std::fs::OpenOptions::new().create(true).append(true).open(&log).map_err(|e| e.to_string())?;
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)
+        .map_err(|e| e.to_string())?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
     cmd.current_dir(&root)
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
         .spawn()
-        .map_err(|e| say("window.record_not_started", &[("why", e.to_string().into())]))
+        .map_err(|e| {
+            say(
+                "window.record_not_started",
+                &[("why", e.to_string().into())],
+            )
+        })
 }
 
 /// What to say of a Record that's gone by RECORD_DIED_S, if it went wrong.
@@ -102,7 +121,14 @@ pub fn died(child: &mut Child) -> Option<String> {
     (!status.success()).then(|| {
         say(
             "window.record_died",
-            &[("log", log_path().display().to_string().replace(&home().display().to_string(), "~").into())],
+            &[(
+                "log",
+                log_path()
+                    .display()
+                    .to_string()
+                    .replace(&home().display().to_string(), "~")
+                    .into(),
+            )],
         )
     })
 }

@@ -4,6 +4,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+use adw::prelude::*;
 use client_core::{
     access_rules::{self as ar, State},
     copy::say,
@@ -13,7 +14,6 @@ use client_core::{
 use gtk::{gdk, glib, prelude::*};
 use gtk4 as gtk;
 use libadwaita as adw;
-use adw::prelude::*;
 use serde_json::Value;
 
 use super::{HostsFilter, tokio_ask, wide_page};
@@ -49,8 +49,16 @@ impl Field {
             .valign(gtk::Align::Center)
             .sensitive(false)
             .build();
-        let pills = adw::WrapBox::builder().child_spacing(4).line_spacing(4).hexpand(true).build();
-        let text = gtk::Text::builder().hexpand(true).width_chars(4).valign(gtk::Align::Center).build();
+        let pills = adw::WrapBox::builder()
+            .child_spacing(4)
+            .line_spacing(4)
+            .hexpand(true)
+            .build();
+        let text = gtk::Text::builder()
+            .hexpand(true)
+            .width_chars(4)
+            .valign(gtk::Align::Center)
+            .build();
         root.append(&pills);
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::Single)
@@ -103,7 +111,9 @@ impl Field {
             .build();
         let weak = Rc::downgrade(&field);
         keys.connect_key_pressed(move |_, key, _, _| {
-            let Some(f) = weak.upgrade() else { return glib::Propagation::Proceed };
+            let Some(f) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
             f.key(key)
         });
         field.text.add_controller(keys);
@@ -204,8 +214,10 @@ impl Field {
             self.pills.append(&more);
         }
         let nobody = say("access.nobody", &[]);
-        self.text.set_placeholder_text(if keys.is_empty() { Some(&nobody) } else { None });
-        self.text.set_visible(self.editable.get() || keys.is_empty());
+        self.text
+            .set_placeholder_text(if keys.is_empty() { Some(&nobody) } else { None });
+        self.text
+            .set_visible(self.editable.get() || keys.is_empty());
         if self.text.parent().is_some() {
             self.text.unparent();
         }
@@ -216,7 +228,11 @@ impl Field {
     }
 
     fn pill(self: &Rc<Self>, key: &str, name: &str) -> gtk::Box {
-        let pill = gtk::Box::builder().spacing(4).css_classes(["access-pill"]).valign(gtk::Align::Center).build();
+        let pill = gtk::Box::builder()
+            .spacing(4)
+            .css_classes(["access-pill"])
+            .valign(gtk::Align::Center)
+            .build();
         if key == ar::EVERYBODY || key == ar::SAME {
             pill.add_css_class("access-all");
             pill.append(&gtk::Image::from_icon_name(if key == ar::EVERYBODY {
@@ -225,9 +241,21 @@ impl Field {
                 "network-server-symbolic"
             }));
         } else {
-            pill.append(&adw::Avatar::builder().size(18).text(name).show_initials(true).build());
+            pill.append(
+                &adw::Avatar::builder()
+                    .size(18)
+                    .text(name)
+                    .show_initials(true)
+                    .build(),
+            );
         }
-        pill.append(&gtk::Label::builder().label(name).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(24).build());
+        pill.append(
+            &gtk::Label::builder()
+                .label(name)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .max_width_chars(24)
+                .build(),
+        );
         if !self.editable.get() {
             pill.add_css_class("fixed");
         }
@@ -262,21 +290,48 @@ impl Field {
         let typed = self.text.text().to_string();
         let found = ar::offered(&self.keys.borrow(), &members, self.chat, &typed);
         for (key, name) in &found {
-            let line = gtk::Box::builder().spacing(8).margin_start(4).margin_end(8).margin_top(3).margin_bottom(3).build();
+            let line = gtk::Box::builder()
+                .spacing(8)
+                .margin_start(4)
+                .margin_end(8)
+                .margin_top(3)
+                .margin_bottom(3)
+                .build();
             if key == ar::EVERYBODY || key == ar::SAME {
                 line.append(
                     &gtk::Image::builder()
-                        .icon_name(if key == ar::EVERYBODY { "system-users-symbolic" } else { "network-server-symbolic" })
+                        .icon_name(if key == ar::EVERYBODY {
+                            "system-users-symbolic"
+                        } else {
+                            "network-server-symbolic"
+                        })
                         .pixel_size(16)
                         .width_request(24)
                         .height_request(24)
                         .build(),
                 );
             } else {
-                line.append(&adw::Avatar::builder().size(24).text(name.as_str()).show_initials(true).build());
+                line.append(
+                    &adw::Avatar::builder()
+                        .size(24)
+                        .text(name.as_str())
+                        .show_initials(true)
+                        .build(),
+                );
             }
-            line.append(&gtk::Label::builder().label(name.as_str()).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build());
-            let row = gtk::ListBoxRow::builder().child(&line).can_focus(false).name(key.as_str()).build();
+            line.append(
+                &gtk::Label::builder()
+                    .label(name.as_str())
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .build(),
+            );
+            let row = gtk::ListBoxRow::builder()
+                .child(&line)
+                .can_focus(false)
+                .name(key.as_str())
+                .build();
             self.list.append(&row);
         }
         if found.is_empty() && members.is_empty() && typed.is_empty() {
@@ -297,7 +352,9 @@ impl Field {
                 .build();
             self.list.append(&none);
         }
-        let first = (!found.is_empty() && !typed.trim().is_empty()).then(|| self.list.row_at_index(0)).flatten();
+        let first = (!found.is_empty() && !typed.trim().is_empty())
+            .then(|| self.list.row_at_index(0))
+            .flatten();
         self.list.select_row(first.as_ref());
         if let Some(child) = self.pop.child() {
             child.set_size_request(self.root.width().clamp(240, 360), -1);
@@ -320,14 +377,20 @@ impl Field {
             }
             return glib::Propagation::Stop;
         }
-        if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab) && self.pop.is_visible() {
+        if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab)
+            && self.pop.is_visible()
+        {
             if let Some(row) = self.list.selected_row()
                 && !row.widget_name().is_empty()
             {
                 self.add(&row.widget_name());
                 return glib::Propagation::Stop;
             }
-            return if key == gdk::Key::Tab { glib::Propagation::Proceed } else { glib::Propagation::Stop };
+            return if key == gdk::Key::Tab {
+                glib::Propagation::Proceed
+            } else {
+                glib::Propagation::Stop
+            };
         }
         if key == gdk::Key::Escape && self.pop.is_visible() {
             self.pop.popdown();
@@ -379,16 +442,28 @@ pub struct RuleRow {
 }
 
 impl RuleRow {
-    fn new(cap: &str, send: Send, chat: bool, columns: Option<&(gtk::SizeGroup, gtk::SizeGroup)>) -> Rc<Self> {
+    fn new(
+        cap: &str,
+        send: Send,
+        chat: bool,
+        columns: Option<&(gtk::SizeGroup, gtk::SizeGroup)>,
+    ) -> Rc<Self> {
         let named = ar::named(cap);
-        let row = adw::PreferencesRow::builder().title(named.as_str()).activatable(false).build();
+        let row = adw::PreferencesRow::builder()
+            .title(named.as_str())
+            .activatable(false)
+            .build();
         let body = gtk::Box::builder()
             .spacing(12)
             .margin_top(6)
             .margin_bottom(6)
             .margin_start(12)
             .margin_end(8)
-            .orientation(if chat { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal })
+            .orientation(if chat {
+                gtk::Orientation::Vertical
+            } else {
+                gtk::Orientation::Horizontal
+            })
             .build();
         let heading = gtk::Label::builder()
             .label(glib::markup_escape_text(&named).as_str())
@@ -400,12 +475,20 @@ impl RuleRow {
             .width_chars(named.chars().count().min(24) as i32)
             .build();
         body.append(&heading);
-        let lines = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).hexpand(true).build();
+        let lines = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .hexpand(true)
+            .build();
         let split = ar::split(cap);
         let mut fields = vec![];
         for rule in ar::rules_of(cap) {
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let side = gtk::Label::builder().label(ar::side(&rule)).xalign(0.0).css_classes(["dim-label"]).build();
+            let side = gtk::Label::builder()
+                .label(ar::side(&rule))
+                .xalign(0.0)
+                .css_classes(["dim-label"])
+                .build();
             if split || columns.is_some() {
                 line.append(&side);
             }
@@ -422,7 +505,11 @@ impl RuleRow {
             names.add_widget(&heading);
         }
         row.set_child(Some(&body));
-        let this = Rc::new(Self { row, fields, cap: cap.to_owned() });
+        let this = Rc::new(Self {
+            row,
+            fields,
+            cap: cap.to_owned(),
+        });
         for f in &this.fields {
             let weak = Rc::downgrade(&this);
             *f.done.borrow_mut() = Some(Rc::new(move |reply| {
@@ -501,8 +588,15 @@ impl Page {
                 self.page.remove(g);
             }
         }
-        let shown = self.filter.borrow().as_ref().map(|f| f.shown()).unwrap_or_default();
-        let Some(shell) = self.shell.upgrade() else { return };
+        let shown = self
+            .filter
+            .borrow()
+            .as_ref()
+            .map(|f| f.shown())
+            .unwrap_or_default();
+        let Some(shell) = self.shell.upgrade() else {
+            return;
+        };
         let many = shown.len() > 1;
         for host in shown {
             let section = HostAccess::new(&shell, &self.page, host, many);
@@ -525,7 +619,12 @@ struct HostAccess {
 }
 
 impl HostAccess {
-    fn new(shell: &Rc<Shell>, page: &adw::PreferencesPage, host: HostChoice, named: bool) -> Rc<Self> {
+    fn new(
+        shell: &Rc<Shell>,
+        page: &adw::PreferencesPage,
+        host: HostChoice,
+        named: bool,
+    ) -> Rc<Self> {
         let head = adw::PreferencesGroup::builder()
             .title(glib::markup_escape_text(&host.name).as_str())
             .visible(named)
@@ -551,7 +650,9 @@ impl HostAccess {
             group.add(&r.row);
         }
         page.add(&group);
-        let groups_group = adw::PreferencesGroup::builder().title(say("access.groups", &[])).build();
+        let groups_group = adw::PreferencesGroup::builder()
+            .title(say("access.groups", &[]))
+            .build();
         page.add(&groups_group);
         let this = Rc::new(Self {
             shell: Rc::downgrade(shell),
@@ -569,7 +670,9 @@ impl HostAccess {
     }
 
     fn ask(self: &Rc<Self>, msg: Value) {
-        let Some(shell) = self.shell.upgrade() else { return };
+        let Some(shell) = self.shell.upgrade() else {
+            return;
+        };
         let client = shell.network.client(&self.host.remote);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -650,7 +753,9 @@ impl HostAccess {
     }
 
     fn edit_group(self: &Rc<Self>, name: Option<&str>) {
-        let Some(state) = self.state.borrow().clone() else { return };
+        let Some(state) = self.state.borrow().clone() else {
+            return;
+        };
         let entry = adw::EntryRow::builder()
             .title(say("access.group_name", &[]))
             .text(name.unwrap_or_default())
@@ -663,11 +768,18 @@ impl HostAccess {
         let current: Vec<String> = name
             .and_then(|n| state.groups.get(n))
             .and_then(Value::as_array)
-            .map(|m| m.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .map(|m| {
+                m.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default();
         let mut checks = vec![];
         for (id, host) in &state.hosts {
-            let check = gtk::CheckButton::builder().active(current.contains(id)).valign(gtk::Align::Center).build();
+            let check = gtk::CheckButton::builder()
+                .active(current.contains(id))
+                .valign(gtk::Align::Center)
+                .build();
             let r = adw::ActionRow::builder()
                 .title(glib::markup_escape_text(host).as_str())
                 .activatable_widget(&check)
@@ -695,7 +807,11 @@ impl HostAccess {
                 return;
             }
             let Some(s) = weak.upgrade() else { return };
-            let picked: Vec<String> = checks.iter().filter(|(_, c)| c.is_active()).map(|(id, _)| id.clone()).collect();
+            let picked: Vec<String> = checks
+                .iter()
+                .filter(|(_, c)| c.is_active())
+                .map(|(id, _)| id.clone())
+                .collect();
             let text = entry.text().trim().to_owned();
             let save = (response == "save").then(|| (text.as_str(), picked));
             let groups = ar::edited_groups(&state.groups, old.as_deref(), save);

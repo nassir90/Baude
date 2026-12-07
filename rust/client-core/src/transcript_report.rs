@@ -19,7 +19,11 @@ pub fn trimmed(text: &str, limit: usize) -> String {
         return text.to_owned();
     }
     let more = chars.len() - limit;
-    chars[..limit].iter().collect::<String>().trim_end().to_owned()
+    chars[..limit]
+        .iter()
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
         + "\n"
         + &say("report.more_characters", &[("n", more.into())])
 }
@@ -27,7 +31,11 @@ pub fn trimmed(text: &str, limit: usize) -> String {
 /// head as lines, the values in a column (those with none left out).
 pub fn head_text(head: &[(String, String)]) -> String {
     let head: Vec<_> = head.iter().filter(|(_, v)| !v.is_empty()).collect();
-    let width = head.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0);
+    let width = head
+        .iter()
+        .map(|(k, _)| k.chars().count())
+        .max()
+        .unwrap_or(0);
     head.iter()
         .map(|(k, v)| format!("{:<w$} {v}", format!("{k}:"), w = width + 1))
         .collect::<Vec<_>>()
@@ -44,7 +52,9 @@ pub fn capped(head: &[(String, String)], parts: &[String], most: usize) -> Strin
             if kept.is_empty() {
                 let room = most.saturating_sub(200 + size);
                 let start = part.len().saturating_sub(room);
-                let start = (start..part.len()).find(|i| part.is_char_boundary(*i)).unwrap_or(part.len());
+                let start = (start..part.len())
+                    .find(|i| part.is_char_boundary(*i))
+                    .unwrap_or(part.len());
                 kept.push(format!("[…]{}", &part[start..]));
             }
             break;
@@ -68,8 +78,14 @@ fn compact_text(meta: &Value) -> String {
         Some("manual") => say("compaction.compacted_manual", &[]),
         _ => say("compaction.compacted", &[]),
     };
-    let pre = meta["pre_tokens"].as_u64().or(meta["preTokens"].as_u64()).unwrap_or(0);
-    let post = meta["post_tokens"].as_u64().or(meta["postTokens"].as_u64()).unwrap_or(0);
+    let pre = meta["pre_tokens"]
+        .as_u64()
+        .or(meta["preTokens"].as_u64())
+        .unwrap_or(0);
+    let post = meta["post_tokens"]
+        .as_u64()
+        .or(meta["postTokens"].as_u64())
+        .unwrap_or(0);
     let mut parts = vec![first];
     if pre > 0 {
         parts.push(if post > 0 {
@@ -108,12 +124,17 @@ pub fn parts(entries: impl IntoIterator<Item = Value>, limit: usize) -> Vec<Stri
             parts.push(format!(
                 "## {}{}",
                 compact_text(&e["compactMetadata"]),
-                if at.is_empty() { String::new() } else { format!(" · {at}") }
+                if at.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {at}")
+                }
             ));
             continue;
         }
         let kind = e["type"].as_str().unwrap_or_default();
-        if !matches!(kind, "user" | "assistant") || sidechain || e["isMeta"].as_bool() == Some(true) {
+        if !matches!(kind, "user" | "assistant") || sidechain || e["isMeta"].as_bool() == Some(true)
+        {
             continue;
         }
         let msg = &e["message"];
@@ -128,9 +149,15 @@ pub fn parts(entries: impl IntoIterator<Item = Value>, limit: usize) -> Vec<Stri
                     .join("\n"),
                 _ => String::new(),
             };
-            let said = format!("{}\n{}", say("report.summary", &[]), trimmed(text.trim(), limit));
+            let said = format!(
+                "{}\n{}",
+                say("report.summary", &[]),
+                trimmed(text.trim(), limit)
+            );
             match parts.last_mut() {
-                Some(last) if last.starts_with("## Conversation compacted") && !last.contains('\n') => {
+                Some(last)
+                    if last.starts_with("## Conversation compacted") && !last.contains('\n') =>
+                {
                     last.push('\n');
                     last.push_str(&said);
                 }
@@ -152,7 +179,10 @@ pub fn parts(entries: impl IntoIterator<Item = Value>, limit: usize) -> Vec<Stri
                 }
                 Some("tool_use") => {
                     let name = c["name"].as_str().unwrap_or_default().to_owned();
-                    calls.insert(c["id"].as_str().unwrap_or_default().to_owned(), name.clone());
+                    calls.insert(
+                        c["id"].as_str().unwrap_or_default().to_owned(),
+                        name.clone(),
+                    );
                     let input = serde_json::to_string_pretty(&c["input"]).unwrap_or_default();
                     out.push(format!(
                         "{}\n{}",
@@ -166,10 +196,9 @@ pub fn parts(entries: impl IntoIterator<Item = Value>, limit: usize) -> Vec<Stri
                         Value::Array(a) => a
                             .iter()
                             .map(|b| {
-                                b["text"]
-                                    .as_str()
-                                    .map(str::to_owned)
-                                    .unwrap_or_else(|| format!("[{}]", b["type"].as_str().unwrap_or_default()))
+                                b["text"].as_str().map(str::to_owned).unwrap_or_else(|| {
+                                    format!("[{}]", b["type"].as_str().unwrap_or_default())
+                                })
                             })
                             .collect::<Vec<_>>()
                             .join("\n"),
@@ -184,7 +213,11 @@ pub fn parts(entries: impl IntoIterator<Item = Value>, limit: usize) -> Vec<Stri
                     } else {
                         "report.tool_result"
                     };
-                    out.push(format!("{}\n{}", say(key, &[("name", name.into())]), trimmed(&res, limit)));
+                    out.push(format!(
+                        "{}\n{}",
+                        say(key, &[("name", name.into())]),
+                        trimmed(&res, limit)
+                    ));
                 }
                 _ => {}
             }
@@ -214,7 +247,11 @@ pub fn parts(entries: impl IntoIterator<Item = Value>, limit: usize) -> Vec<Stri
         let at = when(&e);
         parts.push(format!(
             "## {who}{}\n{}",
-            if at.is_empty() { String::new() } else { format!(" · {at}") },
+            if at.is_empty() {
+                String::new()
+            } else {
+                format!(" · {at}")
+            },
             out.join("\n")
         ));
     }
@@ -266,7 +303,10 @@ pub fn head(
             say("report.picked", &[]),
             picked.filter(|p| *p != model).unwrap_or_default().into(),
         ),
-        (say("meta_settings.effort", &[]), effort.unwrap_or("default").into()),
+        (
+            say("meta_settings.effort", &[]),
+            effort.unwrap_or("default").into(),
+        ),
         (say("report.mode", &[]), mode.into()),
         (say("new_session.host", &[]), host.into()),
         (
@@ -282,7 +322,9 @@ pub fn head(
         (say("lookup.tools", &[]), tools.join(", ")),
         (
             say("report.copied", &[]),
-            jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S %z").to_string(),
+            jiff::Zoned::now()
+                .strftime("%Y-%m-%d %H:%M:%S %z")
+                .to_string(),
         ),
     ]
 }

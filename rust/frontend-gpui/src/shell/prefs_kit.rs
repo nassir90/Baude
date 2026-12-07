@@ -4,8 +4,9 @@
 //! theme's (gpui-component's, as baude-theme maps a package's palette).
 
 use gpui::{
-    AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, ParentElement, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, svg,
+    AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, ParentElement,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    svg,
 };
 use gpui_component::{
     ActiveTheme, Sizable,
@@ -44,7 +45,11 @@ impl Look {
             dim: t.muted_foreground,
             accent: t.primary,
             accent_fg: t.primary_foreground,
-            shade: if dark { gpui::black().opacity(0.45) } else { gpui::black().opacity(0.3) },
+            shade: if dark {
+                gpui::black().opacity(0.45)
+            } else {
+                gpui::black().opacity(0.3)
+            },
             warning: t.warning,
             dark,
         }
@@ -84,14 +89,25 @@ pub fn heading(text: impl Into<SharedString>) -> Div {
 }
 
 /// A group's title over its boxed rows, a rule between each (Adw.PreferencesGroup + boxed-list).
-pub fn group(title: Option<SharedString>, suffix: Option<AnyElement>, rows: Vec<AnyElement>, look: Look) -> Div {
+pub fn group(
+    title: Option<SharedString>,
+    suffix: Option<AnyElement>,
+    rows: Vec<AnyElement>,
+    look: Look,
+) -> Div {
     let mut out = column().gap(px(12.)).w_full();
     if title.is_some() || suffix.is_some() {
         out = out.child(
             row()
                 .w_full()
                 .gap(px(8.))
-                .child(div().flex_1().min_w_0().font_weight(FontWeight::BOLD).children(title))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_weight(FontWeight::BOLD)
+                        .children(title),
+                )
                 .children(suffix),
         );
     }
@@ -142,7 +158,9 @@ pub fn action_row(
                 .min_w_0()
                 .gap(px(2.))
                 // (a long title wraps, as a libadwaita row's does)
-                .when(!title.is_empty(), |c| c.child(div().whitespace_normal().child(title)))
+                .when(!title.is_empty(), |c| {
+                    c.child(div().whitespace_normal().child(title))
+                })
                 .children(subtitle.map(|s| div().text_size(px(13.)).text_color(look.dim).child(s))),
         )
         .children(suffix)
@@ -155,7 +173,11 @@ pub fn greyed(el: Div, on: bool) -> Div {
 
 /// A switch, as libadwaita draws one.
 pub fn switch(id: impl Into<ElementId>, on: bool, look: Look) -> Stateful<Div> {
-    let knob = div().size(px(20.)).rounded_full().bg(gpui::white()).shadow_sm();
+    let knob = div()
+        .size(px(20.))
+        .rounded_full()
+        .bg(gpui::white())
+        .shadow_sm();
     div()
         .id(id)
         .flex_shrink_0()
@@ -163,7 +185,11 @@ pub fn switch(id: impl Into<ElementId>, on: bool, look: Look) -> Stateful<Div> {
         .h(px(26.))
         .rounded_full()
         .p(px(3.))
-        .bg(if on { look.accent } else { look.fg.opacity(0.15) })
+        .bg(if on {
+            look.accent
+        } else {
+            look.fg.opacity(0.15)
+        })
         .flex()
         .flex_row()
         .when(on, |d| d.justify_end())
@@ -172,12 +198,23 @@ pub fn switch(id: impl Into<ElementId>, on: bool, look: Look) -> Stateful<Div> {
 }
 
 /// A drop-down's face: its value, an arrow (a ComboRow's suffix).
-pub fn drop_face(id: impl Into<ElementId>, value: impl Into<SharedString>, prefix: Option<AnyElement>, look: Look) -> Stateful<Div> {
+pub fn drop_face(
+    id: impl Into<ElementId>,
+    value: impl Into<SharedString>,
+    prefix: Option<AnyElement>,
+    look: Look,
+) -> Stateful<Div> {
     drop_face_arrow(id, value, prefix, true, look)
 }
 
 /// A drop-down's face, its arrow only where there's a choice to make (one entry, or greyed: none, as libadwaita).
-pub fn drop_face_arrow(id: impl Into<ElementId>, value: impl Into<SharedString>, prefix: Option<AnyElement>, arrow: bool, look: Look) -> Stateful<Div> {
+pub fn drop_face_arrow(
+    id: impl Into<ElementId>,
+    value: impl Into<SharedString>,
+    prefix: Option<AnyElement>,
+    arrow: bool,
+    look: Look,
+) -> Stateful<Div> {
     row()
         .id(id)
         .gap(px(6.))
@@ -188,7 +225,9 @@ pub fn drop_face_arrow(id: impl Into<ElementId>, value: impl Into<SharedString>,
         .hover(|s| s.bg(look.fg.opacity(0.06)))
         .children(prefix)
         .child(value.into())
-        .when(arrow, |r| r.child(icon("adwaita/pan-down-symbolic.svg", 14.).text_color(look.fg)))
+        .when(arrow, |r| {
+            r.child(icon("adwaita/pan-down-symbolic.svg", 14.).text_color(look.fg))
+        })
 }
 
 /// A drop-down's list (open under its face): each option, the picked one ticked.
@@ -206,7 +245,13 @@ pub fn drop_list(options: Vec<AnyElement>, look: Look, width: f32) -> Div {
 }
 
 /// One option of a drop-down or menu: its prefix, label, and a tick where picked.
-pub fn option_row(id: impl Into<ElementId>, label: impl Into<SharedString>, prefix: Option<AnyElement>, picked: bool, look: Look) -> Stateful<Div> {
+pub fn option_row(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    prefix: Option<AnyElement>,
+    picked: bool,
+    look: Look,
+) -> Stateful<Div> {
     row()
         .id(id)
         .gap(px(8.))
@@ -217,16 +262,23 @@ pub fn option_row(id: impl Into<ElementId>, label: impl Into<SharedString>, pref
         .hover(|s| s.bg(look.fg.opacity(0.08)))
         .children(prefix)
         .child(div().flex_1().child(label.into()))
-        .child(icon("adwaita/object-select-symbolic.svg", 16.).text_color(look.fg).when(!picked, |i| i.opacity(0.)))
+        .child(
+            icon("adwaita/object-select-symbolic.svg", 16.)
+                .text_color(look.fg)
+                .when(!picked, |i| i.opacity(0.)),
+        )
 }
 
 /// A spin row's buttons around its value (Adw.SpinRow): − value +.
 pub fn spin(id: &str, value: f64, look: Look) -> (Div, ElementId, ElementId) {
     let down: ElementId = SharedString::from(format!("{id}-down")).into();
     let up: ElementId = SharedString::from(format!("{id}-up")).into();
-    let face = row()
-        .gap(px(6.))
-        .child(div().min_w(px(36.)).text_color(look.fg).child(format!("{value:.1}")));
+    let face = row().gap(px(6.)).child(
+        div()
+            .min_w(px(36.))
+            .text_color(look.fg)
+            .child(format!("{value:.1}")),
+    );
     (face, down, up)
 }
 
@@ -244,7 +296,13 @@ pub fn suggested(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Bu
 
 /// A page switcher across a dialog's header (Adw.ViewSwitcher, wide): each page its icon and name side by side,
 /// the shown one shaded.
-pub fn switcher_button(id: impl Into<ElementId>, icon_path: SharedString, label: impl Into<SharedString>, on: bool, look: Look) -> Stateful<Div> {
+pub fn switcher_button(
+    id: impl Into<ElementId>,
+    icon_path: SharedString,
+    label: impl Into<SharedString>,
+    on: bool,
+    look: Look,
+) -> Stateful<Div> {
     row()
         .id(id)
         .gap(px(6.))
@@ -308,11 +366,19 @@ pub fn header(start: Vec<AnyElement>, title: AnyElement, end: Vec<AnyElement>) -
 }
 
 /// A title, and a subtitle under it (Adw.WindowTitle).
-pub fn window_title(title: impl Into<SharedString>, subtitle: Option<SharedString>, look: Look) -> Div {
+pub fn window_title(
+    title: impl Into<SharedString>,
+    subtitle: Option<SharedString>,
+    look: Look,
+) -> Div {
     column()
         .items_center()
         .child(div().font_weight(FontWeight::BOLD).child(title.into()))
-        .children(subtitle.filter(|s| !s.is_empty()).map(|s| div().text_size(px(12.)).text_color(look.dim).child(s)))
+        .children(
+            subtitle
+                .filter(|s| !s.is_empty())
+                .map(|s| div().text_size(px(12.)).text_color(look.dim).child(s)),
+        )
 }
 
 /// An alert dialog (Adw.AlertDialog): heading, body, what's under them, its responses side by side at the foot.
@@ -329,10 +395,20 @@ pub fn alert(
         .p(px(24.))
         .gap(px(12.))
         .items_center()
-        .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).child(heading.into()))
+        .child(
+            div()
+                .text_size(px(20.))
+                .font_weight(FontWeight::BOLD)
+                .child(heading.into()),
+        )
         .children(body.map(|b| div().w_full().text_center().text_color(look.fg).child(b)))
         .children(extra.map(|e| column().w_full().child(e)));
-    let foot = row().w_full().gap(px(12.)).px(px(24.)).pb(px(24.)).children(responses);
+    let foot = row()
+        .w_full()
+        .gap(px(12.))
+        .px(px(24.))
+        .pb(px(24.))
+        .children(responses);
     let card = column()
         .id(id)
         .w(px(width))
@@ -344,7 +420,14 @@ pub fn alert(
         .border_color(look.border)
         .shadow_lg()
         .on_click(|_, _, cx| cx.stop_propagation())
-        .child(column().id("alert-scroll").overflow_y_scroll().flex_1().min_h_0().child(content))
+        .child(
+            column()
+                .id("alert-scroll")
+                .overflow_y_scroll()
+                .flex_1()
+                .min_h_0()
+                .child(content),
+        )
         .child(foot);
     div()
         .absolute()
@@ -358,14 +441,20 @@ pub fn alert(
 }
 
 /// A response button stretched to share the alert's foot.
-pub fn response(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: Response) -> Button {
+pub fn response(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    kind: Response,
+) -> Button {
     let b = Button::new(id).label(label.into());
     let b = match kind {
         // (libadwaita's plain response: a grey pill, not a white one)
         Response::Plain => b.bg(gpui::hsla(0., 0., 0.5, 0.16)),
         Response::Suggested => b.primary(),
         // (libadwaita's destructive response: red words on a pale red pill)
-        Response::Destructive => b.bg(gpui::hsla(0.99, 0.75, 0.55, 0.18)).text_color(gpui::hsla(0.99, 0.75, 0.45, 1.)),
+        Response::Destructive => b
+            .bg(gpui::hsla(0.99, 0.75, 0.55, 0.18))
+            .text_color(gpui::hsla(0.99, 0.75, 0.45, 1.)),
     };
     b.flex_1()
 }
@@ -415,7 +504,16 @@ pub fn meter(fraction: f64, text: impl Into<SharedString>, look: Look) -> Div {
         .rounded(px(5.))
         .bg(look.fg.opacity(0.1))
         .overflow_hidden()
-        .child(div().absolute().top_0().left_0().h_full().w(gpui::relative(frac)).bg(look.accent).rounded(px(5.)))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(gpui::relative(frac))
+                .bg(look.accent)
+                .rounded(px(5.)),
+        )
         .child(
             div()
                 .absolute()

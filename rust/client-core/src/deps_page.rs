@@ -76,7 +76,10 @@ pub fn title(dep: &Value, feature: &str) -> String {
     if dep_name.to_lowercase().contains(&name.to_lowercase()) {
         say("deps.not_installed", &[("dep", dep_name.into())])
     } else {
-        say("deps.needs", &[("feature", name.into()), ("dep", dep_name.into())])
+        say(
+            "deps.needs",
+            &[("feature", name.into()), ("dep", dep_name.into())],
+        )
     }
 }
 

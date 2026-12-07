@@ -11,6 +11,7 @@ mod telemetry;
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
+use adw::prelude::*;
 use client_core::{
     app_list,
     copy::say,
@@ -22,13 +23,12 @@ use client_core::{
 use gtk::{gdk, glib, prelude::*};
 use gtk4 as gtk;
 use libadwaita as adw;
-use adw::prelude::*;
 use serde_json::{Value, json};
 
 use crate::app::Shell;
 
-pub use hosts_filter::HostsFilter;
 pub use access::chat_dialog as chat_access;
+pub use hosts_filter::HostsFilter;
 pub use subscriptions::limit_grid;
 
 /// The accent drawn now: the one picked, else the system's.
@@ -77,7 +77,10 @@ pub fn open(shell: &Rc<Shell>, page: Option<&str>) -> adw::PreferencesDialog {
 
 /// A page of Settings, its rows as wide as the dialog has room for (widgets.settings_page).
 pub fn wide_page(title: &str, icon: &str) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::builder().title(title).icon_name(icon).build();
+    let page = adw::PreferencesPage::builder()
+        .title(title)
+        .icon_name(icon)
+        .build();
     widen(&page);
     page
 }
@@ -133,7 +136,12 @@ pub fn save(shell: &Shell, key: &str, value: Value) {
 }
 
 /// A switch row for a settings.json flag (on_default: what it is unset), following other apps' changes.
-fn switch_row(shell: &Rc<Shell>, title: &str, key: &'static str, read: fn(&Settings) -> bool) -> adw::SwitchRow {
+fn switch_row(
+    shell: &Rc<Shell>,
+    title: &str,
+    key: &'static str,
+    read: fn(&Settings) -> bool,
+) -> adw::SwitchRow {
     let row = adw::SwitchRow::builder().title(title).build();
     let syncing = Rc::new(Cell::new(false));
     let weak = Rc::downgrade(shell);
@@ -188,21 +196,55 @@ fn general_page(shell: &Rc<Shell>, dialog: &adw::PreferencesDialog) -> adw::Pref
     let page = wide_page(&say("subscriptions.general", &[]), "emblem-system-symbolic");
     page.add(&meta_group(shell));
     let group = adw::PreferencesGroup::new();
-    group.add(&switch_row(shell, &say("meta_settings.full_width", &[]), "full_width", |s| s.flag("full_width")));
-    group.add(&switch_row(shell, &say("code_view.wrap", &[]), "code_wrap", |s| s.flag("code_wrap")));
+    group.add(&switch_row(
+        shell,
+        &say("meta_settings.full_width", &[]),
+        "full_width",
+        |s| s.flag("full_width"),
+    ));
+    group.add(&switch_row(
+        shell,
+        &say("code_view.wrap", &[]),
+        "code_wrap",
+        |s| s.flag("code_wrap"),
+    ));
     group.add(&code_font_row(shell, dialog));
     group.add(&accent_row(shell));
     group.add(&theme_row(shell));
     group.add(&launcher_row());
     group.add(&auto_restart_row(shell));
-    group.add(&switch_row(shell, &say("shared_settings.notifications", &[]), "notify", |s| s.notify()));
+    group.add(&switch_row(
+        shell,
+        &say("shared_settings.notifications", &[]),
+        "notify",
+        |s| s.notify(),
+    ));
     let (title, subtitle) = prefs::version_row();
-    group.add(&adw::ActionRow::builder().title(title).subtitle(subtitle).build());
+    group.add(
+        &adw::ActionRow::builder()
+            .title(title)
+            .subtitle(subtitle)
+            .build(),
+    );
     page.add(&group);
-    let sizes = adw::PreferencesGroup::builder().title(say("window.size", &[])).build();
+    let sizes = adw::PreferencesGroup::builder()
+        .title(say("window.size", &[]))
+        .build();
     let scale = (prefs::SCALE_MIN, prefs::SCALE_MAX);
-    sizes.add(&size_row(shell, &say("meta_settings.text_scale", &[]), "text_scale", scale, |s| s.scale("text_scale")));
-    sizes.add(&size_row(shell, &say("meta_settings.icon_scale", &[]), "icon_scale", scale, |s| s.scale("icon_scale")));
+    sizes.add(&size_row(
+        shell,
+        &say("meta_settings.text_scale", &[]),
+        "text_scale",
+        scale,
+        |s| s.scale("text_scale"),
+    ));
+    sizes.add(&size_row(
+        shell,
+        &say("meta_settings.icon_scale", &[]),
+        "icon_scale",
+        scale,
+        |s| s.scale("icon_scale"),
+    ));
     sizes.add(&size_row(
         shell,
         &say("meta_settings.global_scale", &[]),
@@ -219,7 +261,10 @@ fn general_page(shell: &Rc<Shell>, dialog: &adw::PreferencesDialog) -> adw::Pref
     let weak = Rc::downgrade(shell);
     feedback.connect_activated(move |row| {
         // (closed first: the captures are of the window, not of this over it)
-        if let Some(dialog) = row.ancestor(adw::Dialog::static_type()).and_downcast::<adw::Dialog>() {
+        if let Some(dialog) = row
+            .ancestor(adw::Dialog::static_type())
+            .and_downcast::<adw::Dialog>()
+        {
             dialog.close();
         }
         if let Some(shell) = weak.upgrade() {
@@ -248,7 +293,10 @@ fn code_font_row(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Co
         .build();
     let weak = Rc::downgrade(shell);
     restart.connect_clicked(move |button| {
-        if let Some(dialog) = button.ancestor(adw::Dialog::static_type()).and_downcast::<adw::Dialog>() {
+        if let Some(dialog) = button
+            .ancestor(adw::Dialog::static_type())
+            .and_downcast::<adw::Dialog>()
+        {
             dialog.close();
         }
         if let Some(shell) = weak.upgrade() {
@@ -305,22 +353,40 @@ fn accent_row(shell: &Rc<Shell>) -> adw::ComboRow {
     });
     factory.connect_bind(|_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-        let Some(name) = item.item().and_downcast::<gtk::StringObject>().map(|s| s.string()) else {
+        let Some(name) = item
+            .item()
+            .and_downcast::<gtk::StringObject>()
+            .map(|s| s.string())
+        else {
             return;
         };
         let Some(line) = item.child() else { return };
-        let dot = line.first_child().and_downcast::<gtk::DrawingArea>().unwrap();
+        let dot = line
+            .first_child()
+            .and_downcast::<gtk::DrawingArea>()
+            .unwrap();
         let label = line.last_child().and_downcast::<gtk::Label>().unwrap();
         label.set_text(&prefs::accent_label(&name));
         let name = name.to_string();
         dot.set_draw_func(move |area, cr, w, h| {
             // (System's dot: the theme's accent while a theme sets one, else the desktop's: theming.settings_accent)
             #[allow(deprecated)]
-            let themed = area.style_context().lookup_color("accent_bg_color").map(|c| [c.red(), c.green(), c.blue()]);
-            let rgb = prefs::accent_rgb(&name).or(themed).unwrap_or_else(system_accent);
+            let themed = area
+                .style_context()
+                .lookup_color("accent_bg_color")
+                .map(|c| [c.red(), c.green(), c.blue()]);
+            let rgb = prefs::accent_rgb(&name)
+                .or(themed)
+                .unwrap_or_else(system_accent);
             cr.set_source_rgb(rgb[0].into(), rgb[1].into(), rgb[2].into());
             let r = f64::from(w.min(h)) / 2.0;
-            cr.arc(f64::from(w) / 2.0, f64::from(h) / 2.0, r, 0.0, std::f64::consts::TAU);
+            cr.arc(
+                f64::from(w) / 2.0,
+                f64::from(h) / 2.0,
+                r,
+                0.0,
+                std::f64::consts::TAU,
+            );
             let _ = cr.fill();
         });
     });
@@ -370,7 +436,9 @@ fn theme_row(shell: &Rc<Shell>) -> adw::ComboRow {
             let labels: Vec<String> = listed.iter().map(|n| prefs::theme_label(n)).collect();
             let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
             row.set_model(Some(&gtk::StringList::new(&labels)));
-            let at = picked.and_then(|p| listed.iter().position(|n| n == p)).unwrap_or(0);
+            let at = picked
+                .and_then(|p| listed.iter().position(|n| n == p))
+                .unwrap_or(0);
             row.set_selected(at as u32);
             *names.borrow_mut() = listed;
             syncing.set(false);
@@ -378,14 +446,20 @@ fn theme_row(shell: &Rc<Shell>) -> adw::ComboRow {
     };
     let fill = Rc::new(fill);
     let picked = shell.settings.current().theme().map(str::to_owned);
-    fill(prefs::theme_names(&Value::Null, picked.as_deref()), picked.as_deref());
+    fill(
+        prefs::theme_names(&Value::Null, picked.as_deref()),
+        picked.as_deref(),
+    );
     let client = shell.here().and_then(|key| shell.network.client(&key));
     let (weak, fill2) = (Rc::downgrade(shell), Rc::clone(&fill));
     glib::spawn_future_local(async move {
         let reply = tokio_ask(client, json!({"op": "themes"})).await;
         if let Some(shell) = weak.upgrade() {
             let settings = shell.settings.current();
-            fill2(prefs::theme_names(&reply, settings.theme()), settings.theme());
+            fill2(
+                prefs::theme_names(&reply, settings.theme()),
+                settings.theme(),
+            );
         }
     });
     let (weak, quiet) = (Rc::downgrade(shell), Rc::clone(&syncing));
@@ -395,8 +469,18 @@ fn theme_row(shell: &Rc<Shell>) -> adw::ComboRow {
             return;
         }
         let Some(shell) = weak.upgrade() else { return };
-        let Some(name) = list.borrow().get(row.selected() as usize).cloned() else { return };
-        save(&shell, "theme", if name.is_empty() { Value::Null } else { json!(name) });
+        let Some(name) = list.borrow().get(row.selected() as usize).cloned() else {
+            return;
+        };
+        save(
+            &shell,
+            "theme",
+            if name.is_empty() {
+                Value::Null
+            } else {
+                json!(name)
+            },
+        );
     });
     let shown = row.downgrade();
     follow(shell, &row, Rc::clone(&syncing), move |settings| {
@@ -412,7 +496,10 @@ fn theme_row(shell: &Rc<Shell>) -> adw::ComboRow {
 /// Show in Applications: Baude, Record, Emission and Multiplex in the list together.
 fn launcher_row() -> adw::SwitchRow {
     let row = adw::SwitchRow::builder()
-        .title(say("window.show_in", &[("where", app_list::place().into())]))
+        .title(say(
+            "window.show_in",
+            &[("where", app_list::place().into())],
+        ))
         .active(app_list::installed())
         .build();
     row.connect_active_notify(|row| {
@@ -426,7 +513,10 @@ fn launcher_row() -> adw::SwitchRow {
                 Ok(paths) => format!(
                     "added to {}: {}",
                     app_list::place(),
-                    paths.first().map(|p| p.display().to_string()).unwrap_or_default()
+                    paths
+                        .first()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
                 ),
                 Err(error) => format!("launcher: {error}"),
             }
@@ -473,7 +563,8 @@ fn auto_restart_row(shell: &Rc<Shell>) -> adw::SwitchRow {
 /// The one-reply ask, on the runtime (the host's connection is there), awaited on the GTK thread.
 pub async fn tokio_ask(client: Option<client_core::connection::Client>, msg: Value) -> Value {
     let task = tokio::spawn(host_ask::ask(client, msg));
-    task.await.unwrap_or_else(|e| host_ask::error(e.to_string()))
+    task.await
+        .unwrap_or_else(|e| host_ask::error(e.to_string()))
 }
 
 /// Meta's group: Model, Provider, Effort, Run commands, Code mode (meta.settings_group).
@@ -482,7 +573,9 @@ fn meta_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
         .title(say("meta_settings.title", &[]))
         .build();
     // Model: a picker button with the family icon and name, its popover a searchable palette.
-    let model_row = adw::ActionRow::builder().title(say("common.model", &[])).build();
+    let model_row = adw::ActionRow::builder()
+        .title(say("common.model", &[]))
+        .build();
     let face_icon = gtk::Image::builder().pixel_size(16).build();
     let face_label = gtk::Label::new(None);
     let face = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -527,17 +620,31 @@ fn meta_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
     let syncing = Rc::new(Cell::new(false));
     let levels = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
     {
-        let (quiet, weak, levels) = (Rc::clone(&syncing), Rc::downgrade(shell), Rc::clone(&levels));
+        let (quiet, weak, levels) = (
+            Rc::clone(&syncing),
+            Rc::downgrade(shell),
+            Rc::clone(&levels),
+        );
         effort_row.connect_selected_notify(move |row| {
             if quiet.get() {
                 return;
             }
             let Some(shell) = weak.upgrade() else { return };
-            let level = levels.borrow().get((row.selected() as usize).wrapping_sub(1)).cloned();
-            save(&shell, "meta_effort", level.map_or(Value::Null, Value::String));
+            let level = levels
+                .borrow()
+                .get((row.selected() as usize).wrapping_sub(1))
+                .cloned();
+            save(
+                &shell,
+                "meta_effort",
+                level.map_or(Value::Null, Value::String),
+            );
         });
     }
-    for (row, key) in [(&commands_row, "meta_commands"), (&code_row, "meta_code_mode")] {
+    for (row, key) in [
+        (&commands_row, "meta_commands"),
+        (&code_row, "meta_code_mode"),
+    ] {
         let (quiet, weak) = (Rc::clone(&syncing), Rc::downgrade(shell));
         row.connect_active_notify(move |row| {
             if !quiet.get()
@@ -550,14 +657,21 @@ fn meta_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
     let shown = group.downgrade();
     let weak = Rc::downgrade(shell);
     let show = move |settings: &Settings| {
-        let (Some(_), Some(shell)) = (shown.upgrade(), weak.upgrade()) else { return };
-        let offered = shell.network.read(|app| meta_settings::models(settings, app));
+        let (Some(_), Some(shell)) = (shown.upgrade(), weak.upgrade()) else {
+            return;
+        };
+        let offered = shell
+            .network
+            .read(|app| meta_settings::models(settings, app));
         let listed = meta_settings::listed(settings, &offered);
         let value = meta_settings::model(settings);
         let picked = meta_settings::entry(&value, &offered).cloned();
         let name = picked.as_ref().map_or(value.clone(), |m| m.label.clone());
         face_label.set_text(&meta_settings::ellipsize(&name, 30));
-        match picked.as_ref().and_then(|m| client_core::models::icon(&m.value, &m.label)) {
+        match picked
+            .as_ref()
+            .and_then(|m| client_core::models::icon(&m.value, &m.label))
+        {
             Some(icon) => {
                 face_icon.set_icon_name(Some(&icon));
                 face_icon.set_visible(true);
@@ -576,7 +690,11 @@ fn meta_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
                 provider_row.set_sensitive(count > 1);
                 let (host, pname) = hosts
                     .iter()
-                    .find_map(|(h, l)| l.iter().find(|(i, _)| *i == pid).map(|(_, n)| (h.clone(), n.clone())))
+                    .find_map(|(h, l)| {
+                        l.iter()
+                            .find(|(i, _)| *i == pid)
+                            .map(|(_, n)| (h.clone(), n.clone()))
+                    })
                     .unwrap_or_default();
                 provider.set_label(&meta_settings::provider_face(&host, &pname));
                 provider.set_popover(Some(&provider_menu(&shell, &hosts, &pid)));
@@ -593,12 +711,14 @@ fn meta_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
             .map_or(0, |i| i + 1);
         effort_row.set_selected(at as u32);
         effort_row.set_sensitive(!efforts.is_empty());
-        effort_row.set_subtitle(&meta_settings::effort_note(settings, &offered).unwrap_or_default());
+        effort_row
+            .set_subtitle(&meta_settings::effort_note(settings, &offered).unwrap_or_default());
         *levels.borrow_mut() = efforts;
         let takes = meta_settings::takes_commands(settings, &offered);
         commands_row.set_active(takes && meta_settings::commands_on(settings));
         commands_row.set_sensitive(takes);
-        commands_row.set_subtitle(&meta_settings::commands_note(settings, &offered).unwrap_or_default());
+        commands_row
+            .set_subtitle(&meta_settings::commands_note(settings, &offered).unwrap_or_default());
         code_row.set_active(meta_settings::code_mode(settings));
     };
     follow(shell, &group, syncing, show);
@@ -676,7 +796,9 @@ fn model_palette(shell: &Rc<Shell>, models: &[MetaModel], picked: Option<&str>) 
         for m in members {
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             match client_core::models::icon(&m.value, &m.label) {
-                Some(icon) => line.append(&gtk::Image::builder().icon_name(icon).pixel_size(16).build()),
+                Some(icon) => {
+                    line.append(&gtk::Image::builder().icon_name(icon).pixel_size(16).build())
+                }
                 None => line.append(&gtk::Box::builder().width_request(16).build()),
             }
             let label = gtk::Label::builder()
@@ -689,9 +811,16 @@ fn model_palette(shell: &Rc<Shell>, models: &[MetaModel], picked: Option<&str>) 
             }
             line.append(&label);
             let tick = gtk::Image::from_icon_name("object-select-symbolic");
-            tick.set_opacity(if Some(m.value.as_str()) == picked { 1.0 } else { 0.0 });
+            tick.set_opacity(if Some(m.value.as_str()) == picked {
+                1.0
+            } else {
+                0.0
+            });
             line.append(&tick);
-            let row = gtk::ListBoxRow::builder().child(&line).css_classes(["model-row"]).build();
+            let row = gtk::ListBoxRow::builder()
+                .child(&line)
+                .css_classes(["model-row"])
+                .build();
             list.append(&row);
             rows.push((
                 row.clone(),
@@ -731,7 +860,11 @@ fn model_palette(shell: &Rc<Shell>, models: &[MetaModel], picked: Option<&str>) 
 }
 
 /// Provider's menu: each host's providers that have Meta's model, this machine's first; a pick moves Meta there.
-fn provider_menu(shell: &Rc<Shell>, hosts: &[(String, Vec<(String, String)>)], picked: &str) -> gtk::Popover {
+fn provider_menu(
+    shell: &Rc<Shell>,
+    hosts: &[(String, Vec<(String, String)>)],
+    picked: &str,
+) -> gtk::Popover {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
     content.set_margin_top(6);
     content.set_margin_bottom(6);
@@ -760,7 +893,9 @@ fn provider_menu(shell: &Rc<Shell>, hosts: &[(String, Vec<(String, String)>)], p
                 }
                 let Some(shell) = weak.upgrade() else { return };
                 let settings = shell.settings.current();
-                let offered = shell.network.read(|app| meta_settings::models(&settings, app));
+                let offered = shell
+                    .network
+                    .read(|app| meta_settings::models(&settings, app));
                 if let Some(value) = meta_settings::provider_model(&settings, &offered, &pid) {
                     save(&shell, "meta_model", json!(value));
                 }
@@ -781,7 +916,11 @@ pub fn follow_app(shell: &Rc<Shell>) {
             ".mono, .monospace, .code-block textview, .tool-card textview {{ font-family: \"{}\"; }}",
             crate::dialogs::running_code_font()
         ));
-        gtk::style_context_add_provider_for_display(&display, &font, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &font,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+        );
     }
     let accent_css = gtk::CssProvider::new();
     if let Some(display) = gdk::Display::default() {

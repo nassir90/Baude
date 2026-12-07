@@ -31,7 +31,9 @@ impl HostsFilter {
             shell: Rc::downgrade(shell),
         });
         let changed: Rc<dyn Fn()> = Rc::new(changed);
-        let popover = gtk::Popover::builder().css_classes(["model-palette"]).build();
+        let popover = gtk::Popover::builder()
+            .css_classes(["model-palette"])
+            .build();
         filter.button.set_popover(Some(&popover));
         let weak = Rc::downgrade(&filter);
         popover.connect_show(move |popover| {
@@ -66,7 +68,12 @@ impl HostsFilter {
         let Some(shell) = self.shell.upgrade() else {
             return Picked::All;
         };
-        host_filter::picked(&shell.settings.current(), self.setting, &self.default_key(), false)
+        host_filter::picked(
+            &shell.settings.current(),
+            self.setting,
+            &self.default_key(),
+            false,
+        )
     }
 
     /// The hosts shown under the pick.
@@ -75,7 +82,8 @@ impl HostsFilter {
     }
 
     pub fn sync_label(&self) {
-        self.button.set_label(&host_filter::label(&self.hosts(), &self.picked()));
+        self.button
+            .set_label(&host_filter::label(&self.hosts(), &self.picked()));
     }
 
     fn fill(self: &Rc<Self>, popover: &gtk::Popover, changed: Rc<dyn Fn()>) {
@@ -110,10 +118,21 @@ impl HostsFilter {
                 .margin_end(8)
                 .build();
             line.append(&gtk::Image::from_icon_name(host.icon()));
-            line.append(&gtk::Label::builder().label(&host.name).xalign(0.0).hexpand(true).build());
+            line.append(
+                &gtk::Label::builder()
+                    .label(&host.name)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .build(),
+            );
             let row = gtk::ListBoxRow::builder().child(&line).build();
             if rule == Some(i) {
-                row.set_header(Some(&gtk::Separator::builder().margin_top(4).margin_bottom(4).build()));
+                row.set_header(Some(
+                    &gtk::Separator::builder()
+                        .margin_top(4)
+                        .margin_bottom(4)
+                        .build(),
+                ));
             }
             list.append(&row);
             if matches!(picked, Picked::Keys(_)) && picked.has(&host.key) {

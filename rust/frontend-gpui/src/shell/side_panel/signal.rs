@@ -25,7 +25,7 @@ use client_core::{
     state::HostItem,
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FontStyle, FontWeight, HighlightStyle, InteractiveElement, InteractiveText,
+    AnyElement, App, AppContext, Context, Entity, FontStyle, FontWeight, InteractiveElement, InteractiveText,
     IntoElement, ParentElement, Point, Pixels, SharedString, StatefulInteractiveElement, Styled, StyledText, Window,
     deferred, anchored, div, prelude::FluentBuilder, px, svg,
 };
@@ -202,7 +202,10 @@ pub fn set_signal(shell: &mut Shell, on: Option<bool>, links: Option<bool>, save
             stopped = s.stop();
         }
     }
-    let old = with(|w| std::mem::replace(&mut w.signal, signal.clone()));
+    let old = with(|w| {
+        w.queued.clear(); // (the replies queued again, as they're drawn: set_signal)
+        std::mem::replace(&mut w.signal, signal.clone())
+    });
     if let Some(old) = old
         && signal.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &old))
         && !old.halted()
@@ -390,6 +393,9 @@ pub fn reply(
         return None;
     }
     let theme = cx.theme().clone();
+    let mut base = window.text_style();
+    base.color = theme.foreground;
+    base.font_size = px(metrics.body).into();
     let mut out = column().gap(px(6.));
     let mut block: Option<(String, Vec<(Range<usize>, Style)>, Vec<(Range<usize>, usize)>, u8, usize)> = None;
     let mut styles: Vec<Style> = Vec::new();
@@ -405,7 +411,7 @@ pub fn reply(
                 return;
             }
             *n += 1;
-            out.extend([paragraph(index, *n, plain, runs, linked, level, depth, &found, shell, metrics, &theme)]);
+            out.extend([paragraph(index, *n, plain, runs, linked, level, depth, &found, shell, metrics, &theme, &base)]);
         }
     };
     for (event, range) in parser {
@@ -517,8 +523,9 @@ enum Style {
     Code,
 }
 
-/// One block of a reply as interactive text: its styles, its Signal links (styled by how far each lookup got), a
-/// click on one doing what open_ref does, hovering one lighting its Git row.
+/// One block of a reply as interactive text: its styles (code in the code's letters), its Signal links styled by how
+/// far each lookup got with their logos before the found ones (LinkLabel), a click on one doing what open_ref does,
+/// hovering one lighting its Git row, its summary its tooltip.
 #[allow(clippy::too_many_arguments)]
 fn paragraph(
     index: usize,
@@ -532,138 +539,164 @@ fn paragraph(
     shell: &gpui::WeakEntity<Shell>,
     metrics: Metrics,
     theme: &Theme,
+    base: &gpui::TextStyle,
 ) -> AnyElement {
-    let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-    for (r, s) in &runs {
-        let h = match s {
-            Style::Bold => HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() },
-            Style::Italic => HighlightStyle { font_style: Some(FontStyle::Italic), ..Default::default() },
-            Style::Strike => HighlightStyle {
-                strikethrough: Some(gpui::StrikethroughStyle { thickness: px(1.), color: None }),
-                ..Default::default()
-            },
-            Style::Code => HighlightStyle { background_color: Some(theme.foreground.opacity(0.08)), ..Default::default() },
-        };
-        highlights.push((r.clone(), h));
-    }
+    // (what goes in: a count after a name with several matches, a place for a found one's logo before it)
+    let mut plain = plain;
+    let mut runs = runs;
+    let mut linked = linked;
+    let mut logos: Vec<(usize, &'static str)> = Vec::new();
+    let mut inserts: Vec<(usize, String, Option<&'static str>)> = Vec::new();
     for (r, i) in &linked {
         let link = &found[*i];
-        let (color, underline, fade) = match link.look {
-            Look::Found | Look::Several(_) => (theme.link, Some(theme.link), None),
-            Look::Pending => (theme.link, None, Some(0.45)),
-            Look::NotFound => (gpui::rgb(0x8a8a8a).into(), Some(gpui::rgb(0xc0c0c0).into()), None),
-            Look::Stale => (gpui::rgb(0xc27b00).into(), Some(gpui::rgb(0xc27b00).into()), None),
-        };
-        highlights.push((
-            r.clone(),
-            HighlightStyle {
-                color: Some(color),
-                underline: underline.map(|c| gpui::UnderlineStyle { thickness: px(1.), color: Some(c), wavy: link.look == Look::Stale }),
-                fade_out: fade,
-                ..Default::default()
-            },
-        ));
+        if let Look::Several(c) = link.look {
+            inserts.push((r.end, c.to_string(), None));
+        }
+        if let Some(icon) = link.icon {
+            inserts.push((r.start, "\u{2003}".into(), Some(icon)));
+        }
     }
-    highlights.sort_by_key(|(r, _)| (r.start, r.end));
-    let highlights = merge(highlights);
-    let mut plain = plain;
-    // (several matches: their count after the name, small)
-    let mut counts: Vec<(usize, String)> = linked
-        .iter()
-        .filter_map(|(r, i)| match found[*i].look {
-            Look::Several(c) => Some((r.end, c.to_string())),
-            _ => None,
-        })
-        .collect();
-    counts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    let mut highlights = highlights;
-    let mut linked = linked;
-    for (at, c) in counts {
-        plain.insert_str(at, &c);
-        let shift = |x: usize| if x >= at { x + c.len() } else { x };
-        for (r, _) in highlights.iter_mut() {
-            *r = shift(r.start)..shift(r.end);
+    inserts.sort_by_key(|(at, _, _)| std::cmp::Reverse(*at));
+    let mut counts: Vec<Range<usize>> = Vec::new();
+    for (at, text, logo) in inserts {
+        plain.insert_str(at, &text);
+        let len = text.len();
+        let shift = |x: usize, start: bool| if x > at || (x == at && start) { x + len } else { x };
+        for (r, _) in runs.iter_mut() {
+            *r = shift(r.start, true)..shift(r.end, false);
         }
         for (r, _) in linked.iter_mut() {
-            *r = shift(r.start)..shift(r.end);
+            *r = shift(r.start, true)..shift(r.end, false);
         }
-        highlights.push((at..at + c.len(), HighlightStyle { fade_out: Some(0.3), ..Default::default() }));
+        for r in counts.iter_mut() {
+            *r = shift(r.start, true)..shift(r.end, false);
+        }
+        for (x, _) in logos.iter_mut() {
+            if *x >= at {
+                *x += len;
+            }
+        }
+        match logo {
+            Some(icon) => logos.push((at, icon)),
+            None => counts.push(at..at + len),
+        }
     }
-    highlights.sort_by_key(|(r, _)| (r.start, r.end));
-    let highlights = merge(highlights);
+    // (the text cut where any style starts or ends; each piece a run of its own)
+    let mut cuts: Vec<usize> = vec![0, plain.len()];
+    cuts.extend(runs.iter().flat_map(|(r, _)| [r.start, r.end]));
+    cuts.extend(linked.iter().flat_map(|(r, _)| [r.start, r.end]));
+    cuts.extend(counts.iter().flat_map(|r| [r.start, r.end]));
+    cuts.retain(|c| *c <= plain.len() && plain.is_char_boundary(*c));
+    cuts.sort();
+    cuts.dedup();
+    let mono: SharedString = theme.mono_font_family.clone();
+    let mut text_runs = Vec::new();
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if a == b {
+            continue;
+        }
+        let has = |s: Style| runs.iter().any(|(r, st)| *st == s && r.start <= a && r.end >= b);
+        let mut font = base.font();
+        if has(Style::Code) {
+            font.family = mono.clone();
+        }
+        if has(Style::Bold) || level > 0 {
+            font.weight = FontWeight::BOLD;
+        }
+        if has(Style::Italic) {
+            font.style = FontStyle::Italic;
+        }
+        let mut run = gpui::TextRun {
+            len: b - a,
+            font,
+            color: base.color,
+            background_color: has(Style::Code).then(|| theme.foreground.opacity(0.08)),
+            underline: None,
+            strikethrough: has(Style::Strike).then_some(gpui::StrikethroughStyle { thickness: px(1.), color: None }),
+        };
+        if let Some((_, i)) = linked.iter().find(|(r, _)| r.start <= a && r.end >= b) {
+            let link = &found[*i];
+            let (color, line): (gpui::Hsla, Option<gpui::Hsla>) = match link.look {
+                Look::Found | Look::Several(_) => (theme.link, Some(theme.link)),
+                Look::Pending => (theme.link.opacity(0.55), None),
+                Look::NotFound => (gpui::rgb(0x8a8a8a).into(), Some(gpui::rgb(0xc0c0c0).into())),
+                Look::Stale => (gpui::rgb(0xc27b00).into(), Some(gpui::rgb(0xc27b00).into())),
+            };
+            run.color = color;
+            run.underline = line.map(|c| gpui::UnderlineStyle { thickness: px(1.), color: Some(c), wavy: link.look == Look::Stale });
+        }
+        if counts.iter().any(|r| r.start <= a && r.end >= b) {
+            run.color = base.color.opacity(0.6);
+            run.underline = None;
+        }
+        text_runs.push(run);
+    }
     let ranges: Vec<Range<usize>> = linked.iter().map(|(r, _)| r.clone()).collect();
     let surfaces: Vec<(String, String)> = linked.iter().map(|(_, i)| (found[*i].surface.clone(), found[*i].title.clone())).collect();
     let (s1, s2, s3) = (surfaces.clone(), surfaces.clone(), surfaces);
     let (r2, r3) = (ranges.clone(), ranges.clone());
     let weak = shell.clone();
-    let text = InteractiveText::new(
-        SharedString::from(format!("reply:{index}:{n}")),
-        StyledText::new(plain).with_highlights(highlights),
-    )
-    .on_click(ranges, move |i, window, cx| {
-        let surface = s1[i].0.clone();
-        let at = window.mouse_position();
-        let _ = weak.update(cx, |this, cx| {
-            with(|w| w.pointer = at);
-            open_ref(this, &surface, at, cx);
-        });
-    })
-    .on_hover({
-        let weak = shell.clone();
-        move |ix, _e, _window, cx| {
-            let uri = ix.and_then(|ix| r2.iter().position(|r| r.contains(&ix))).map(|i| s2[i].0.clone());
-            if with(|w| w.hovered == uri) {
-                return;
-            }
-            with(|w| w.hovered = uri.clone());
-            let lit = uri.and_then(|s| current().and_then(|sig| page::hover(&sig, &s)));
-            let _ = weak.update(cx, |this, _| match lit {
-                Some((rev, sha)) => super::git::hover(this, rev.as_deref(), sha.as_deref()),
-                None => super::git::hover(this, None, None),
+    let styled = StyledText::new(plain).with_runs(text_runs);
+    let layout = styled.layout().clone();
+    let text = InteractiveText::new(SharedString::from(format!("reply:{index}:{n}")), styled)
+        .on_click(ranges, move |i, window, cx| {
+            let surface = s1[i].0.clone();
+            let at = window.mouse_position();
+            let _ = weak.update(cx, |this, cx| {
+                with(|w| w.pointer = at);
+                open_ref(this, &surface, at, cx);
             });
-        }
-    })
-    .tooltip(move |ix, window, cx| {
-        let i = r3.iter().position(|r| r.contains(&ix))?;
-        let tip = s3[i].1.clone();
-        Some(Tooltip::new(tip).build(window, cx))
-    });
+        })
+        .on_hover({
+            let weak = shell.clone();
+            move |ix, _e, _window, cx| {
+                let uri = ix.and_then(|ix| r2.iter().position(|r| r.contains(&ix))).map(|i| s2[i].0.clone());
+                if with(|w| w.hovered == uri) {
+                    return;
+                }
+                with(|w| w.hovered = uri.clone());
+                let lit = uri.and_then(|s| current().and_then(|sig| page::hover(&sig, &s)));
+                let _ = weak.update(cx, |this, _| match lit {
+                    Some((rev, sha)) => super::git::hover(this, rev.as_deref(), sha.as_deref()),
+                    None => super::git::hover(this, None, None),
+                });
+            }
+        })
+        .tooltip(move |ix, window, cx| {
+            let i = r3.iter().position(|r| r.contains(&ix))?;
+            let tip = s3[i].1.clone();
+            Some(Tooltip::new(tip).build(window, cx))
+        });
     let size = match level {
         1 => 22.,
         2 => 18.,
         3 => 16.,
         _ => metrics.body,
     };
-    div()
-        .text_size(px(size))
-        .when(level > 0, |el| el.font_weight(FontWeight::BOLD))
-        .when(depth > 0, |el| el.pl(px(6. + 18. * (depth - 1) as f32)))
-        .child(text)
-        .into_any_element()
-}
-
-/// Highlights that overlap, as GPUI wants them: in order, never overlapping (the later's style over the earlier's).
-fn merge(spans: Vec<(Range<usize>, HighlightStyle)>) -> Vec<(Range<usize>, HighlightStyle)> {
-    let mut cuts: Vec<usize> = spans.iter().flat_map(|(r, _)| [r.start, r.end]).collect();
-    cuts.sort();
-    cuts.dedup();
-    let mut out: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-    for w in cuts.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let mut style: Option<HighlightStyle> = None;
-        for (r, s) in &spans {
-            if r.start <= a && r.end >= b {
-                style = Some(match style {
-                    Some(st) => st.highlight(*s),
-                    None => *s,
-                });
+    let ink = base.color;
+    let logo_px = (size * 0.9).round();
+    let logos_layer = gpui::canvas(|_, _, _| (), move |_bounds, _, window, cx| {
+        let line = layout.line_height();
+        for (at, icon) in &logos {
+            if let Some(p) = layout.position_for_index(*at) {
+                let top = p.y + (line - px(logo_px)) / 2.;
+                let bounds = gpui::Bounds::new(gpui::point(p.x + px(1.), top), gpui::size(px(logo_px), px(logo_px)));
+                let _ = window.paint_svg(bounds, link_icon(icon).into(), gpui::TransformationMatrix::unit(), ink, cx);
             }
         }
-        if let Some(s) = style {
-            out.push((a..b, s));
-        }
-    }
-    out
+    })
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    div()
+        .relative()
+        .text_size(px(size))
+        .when(depth > 0, |el| el.pl(px(6. + 18. * (depth - 1) as f32)))
+        .child(text)
+        .child(logos_layer)
+        .into_any_element()
 }
 
 /// A Signal link clicked (open_ref).
@@ -1042,7 +1075,7 @@ pub fn render(
             row()
                 .gap(px(8.))
                 .when(on && signal.busy(), |el| el.child(gpui_component::spinner::Spinner::new().small()))
-                .child(div().flex_1().child(signal.status_text())),
+                .child(div().flex_1().text_size(px(metrics.body * 0.9)).child(signal.status_text())),
         );
     if !listing.any {
         top = top.child(div().py(px(24.)).text_center().text_color(theme.muted_foreground).child(say("signal.empty", &[])));
@@ -1074,8 +1107,8 @@ pub fn render(
                         column()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().font_family(mono.clone()).child(r.surface.clone()))
-                            .child(div().truncate().text_size(px(metrics.caption)).text_color(theme.muted_foreground).child(r.line.clone())),
+                            .child(div().truncate().font_family(mono.clone()).text_size(px(metrics.mono)).child(r.surface.clone()))
+                            .child(div().truncate().text_size(px(metrics.caption)).line_height(px(metrics.caption * 1.3)).text_color(theme.muted_foreground).child(r.line.clone())),
                     )
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {

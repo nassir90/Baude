@@ -293,7 +293,17 @@ pub fn facts(r: &Ref) -> Vec<String> {
             if let Some(asks) = d.get("permission").and_then(Value::as_bool) {
                 out.push(say(if asks { "signal_card.asks_yes" } else { "signal_card.asks_no" }, &[]));
             }
-            if s("source") == "mcp" {
+            if s("source") == "anthropic" {
+                let mut where_ = say("signal_card.claude_code", &[("version", s("cli").into())]).trim().to_owned();
+                if !s("sdk").is_empty() && d.contains_key("input") {
+                    where_ += &say("signal_card.sdk_types", &[("version", s("sdk").into())]);
+                }
+                let docs = format!(
+                    "https://code.claude.com/docs/en/tools-reference{}",
+                    if s("anchor").is_empty() { String::new() } else { format!("#{}", s("anchor")) }
+                );
+                out.push(format!("{} · </span>{}", dim(&where_).trim_end_matches("</span>"), link(&docs, &say("signal_card.docs", &[]))));
+            } else if s("source") == "mcp" {
                 out.push(dim(&say("signal_card.from_mcp", &[("server", s("server").into())])));
             } else {
                 out.push(dim(&say("signal_card.no_schema", &[])));

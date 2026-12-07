@@ -229,7 +229,9 @@ impl Signal {
         if cands.is_empty() {
             return Vec::new();
         }
-        let surfaces: Vec<String> = cands.keys().cloned().collect();
+        // (in the order the reply names them: the page lists a chat's names so)
+        let mut surfaces: Vec<String> = cands.keys().cloned().collect();
+        surfaces.sort_by_key(|s| text.find(s.as_str()).unwrap_or(usize::MAX));
         let halted = self.halted();
         let mut todo = Vec::new();
         self.update(|st| {
@@ -620,6 +622,9 @@ pub fn set_option(which: &str, on: bool) {
         _ => "signal_tool_schemas",
     };
     files::set_setting(key, Value::Bool(on));
+    if which == "tools" && on && resolve::tool_catalog().is_none() {
+        std::thread::spawn(resolve::tool_fetch); // (the first time on: fetched once per Claude Code version)
+    }
 }
 
 /// Whether a language server is here already (lsp_commands): pyright's or typescript-language-server, on PATH.

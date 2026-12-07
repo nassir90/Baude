@@ -83,7 +83,7 @@ pub fn markdown(source: &str) -> gtk::Box {
             Some(Block::Heading(level)) => {
                 let label = sel_label(&format!("<b>{text}</b>"));
                 label.add_css_class(&format!("md-h{}", (*level).min(3)));
-                label.upcast()
+                crate::side_panel::signal::with_logos(&label)
             }
             Some(Block::Item { depth, marker }) => {
                 let row = gtk::Box::builder()
@@ -100,7 +100,7 @@ pub fn markdown(source: &str) -> gtk::Box {
                 let body = sel_label(&text);
                 body.set_hexpand(true);
                 row.append(&mark);
-                row.append(&body);
+                row.append(&crate::side_panel::signal::with_logos(&body));
                 row.upcast()
             }
             _ => {
@@ -108,7 +108,7 @@ pub fn markdown(source: &str) -> gtk::Box {
                 if quoted {
                     label.add_css_class("md-quote");
                 }
-                label.upcast()
+                crate::side_panel::signal::with_logos(&label)
             }
         };
         container.append(&widget);

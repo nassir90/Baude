@@ -1057,7 +1057,8 @@ fn walk(root: &str, most: usize) -> Vec<String> {
 pub fn tool(surface: &str) -> Ref {
     let name = surface.trim_end_matches(" tool").to_owned();
     let name = if name == "Task" { "Agent".to_owned() } else { name };
-    if !names::TOOL_NAMES.contains(&name.as_str()) && !name.starts_with("mcp__") {
+    let known = tool_catalog().is_some_and(|(t, _, _)| t.contains_key(&name));
+    if !known && !names::TOOL_NAMES.contains(&name.as_str()) && !name.starts_with("mcp__") {
         let mut r = Ref::new(surface, "tool", "not_found");
         r.reason = "no tool by this name in Claude Code".into();
         return r;
@@ -1065,6 +1066,16 @@ pub fn tool(surface: &str) -> Ref {
     let mut r = Ref::new(surface, "tool", "resolved");
     r.canonical = name.clone();
     r.data.insert("tool".into(), json!(name));
+    if let Some((tools, cli, sdk)) = tool_catalog()
+        && let Some(entry) = tools.get(&name)
+    {
+        r.data.extend(entry.clone());
+        r.data.insert("cli".into(), json!(cli));
+        if let Some(sdk) = sdk {
+            r.data.insert("sdk".into(), json!(sdk));
+        }
+        return r;
+    }
     let (desc, asks) = match name.as_str() {
         "Agent" => ("Launches a subagent to handle a task on its own, in its own context; only its final message comes back", false),
         "Bash" => ("Runs a shell command", true),
@@ -1198,4 +1209,219 @@ mod tests {
         let text = "runner:\n  timeout: 30\n  other: 1\n";
         assert_eq!(yaml_path_at(text, 2), "runner.timeout");
     }
+}
+
+// ------------------------------------------------------------------------------ tool schemas (ToolCatalog) --
+
+/// Where tool schemas are kept, a folder per Claude Code version (signalrefs.tool_dir).
+pub fn tool_dir() -> std::path::PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share"))
+        .join("baude/tool-schemas")
+}
+
+/// The installed Claude Code's version (claude --version), or None.
+pub fn claude_version() -> Option<String> {
+    static VERSION: LazyLock<Option<String>> = LazyLock::new(|| {
+        let exe = std::env::var("BAUDE_CLAUDE").unwrap_or_else(|_| "claude".into());
+        let out = std::process::Command::new(exe)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        rx(r"\b\d+\.\d+\.\d+\b").find(&String::from_utf8_lossy(&out.stdout)).map(|m| m.as_str().to_owned())
+    });
+    VERSION.clone()
+}
+
+/// The top-level fields of a generated TypeScript interface body (_ts_fields).
+fn ts_fields(body: &str) -> Vec<Value> {
+    let lines: Vec<&str> = body.split('\n').collect();
+    let field = rx(r#"^  ("?[\w$-]+"?)(\??): (.*)$"#);
+    let (mut out, mut doc, mut i) = (Vec::new(), String::new(), 0);
+    while i < lines.len() {
+        let line = lines[i];
+        if line.starts_with("  /**") {
+            let mut chunk = vec![line];
+            while !lines[i].contains("*/") && i + 1 < lines.len() {
+                i += 1;
+                chunk.push(lines[i]);
+            }
+            let strip = rx(r"^\s*(/\*\*|\*/|\*)\s?");
+            doc = chunk
+                .iter()
+                .map(|c| strip.replace(c, "").replace("*/", "").trim().to_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .trim()
+                .to_owned();
+        } else if let Some(c) = field.captures(line) {
+            let mut text = c[3].to_owned();
+            let mut depth = text.matches('{').count() as i64 - text.matches('}').count() as i64;
+            while (depth > 0 || !text.trim_end().ends_with(';')) && i + 1 < lines.len() {
+                i += 1;
+                text.push('\n');
+                text.push_str(lines[i]);
+                depth += lines[i].matches('{').count() as i64 - lines[i].matches('}').count() as i64;
+            }
+            let typ = rx(r"\s+")
+                .replace_all(&rx(r"(?s)/\*\*.*?\*/").replace_all(&text, ""), " ")
+                .trim()
+                .trim_end_matches(';')
+                .trim()
+                .to_owned();
+            out.push(json!({"name": c[1].trim_matches('"'), "type": typ, "required": c[2].is_empty(), "doc": doc}));
+            doc.clear();
+        } else if !line.trim().is_empty() && !line.starts_with("  ") {
+            doc.clear();
+        }
+        i += 1;
+    }
+    out
+}
+
+/// {tool: {input, input_text, output_text}} from the SDK's sdk-tools.d.ts (tool_parse_sdk).
+fn parse_sdk(text: &str) -> BTreeMap<String, Map<String, Value>> {
+    let head = rx(r"(?m)^export (?:interface (\w+) \{|type (\w+) =)");
+    let starts: Vec<(usize, String, bool)> = head
+        .captures_iter(text)
+        .map(|c| {
+            let m = c.get(0).unwrap();
+            let iface = c.get(1).is_some();
+            (m.start(), c.get(1).or(c.get(2)).unwrap().as_str().to_owned(), iface)
+        })
+        .collect();
+    let mut tools: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    let next_doc = rx(r"(?s)\n/\*\*(?:[^*]|\*[^/])*\*/\s*$");
+    for (k, (at, name, iface)) in starts.iter().enumerate() {
+        let end = starts.get(k + 1).map_or(text.len(), |s| s.0);
+        let chunk = next_doc.replace(&text[*at..end], "").trim_end().to_owned();
+        for (suffix, key) in [("Input", "input"), ("Output", "output")] {
+            if !name.ends_with(suffix) || name == "ToolInputSchemas" || name == "ToolOutputSchemas" {
+                continue;
+            }
+            let base = &name[..name.len() - suffix.len()];
+            let tool = match base {
+                "FileRead" => "Read",
+                "FileEdit" => "Edit",
+                "FileWrite" => "Write",
+                "Mcp" => continue,
+                "ListMcpResources" => "ListMcpResourcesTool",
+                "ReadMcpResource" => "ReadMcpResourceTool",
+                other => other,
+            };
+            let entry = tools.entry(tool.to_owned()).or_default();
+            if key == "input" && *iface
+                && let (Some(a), Some(b)) = (chunk.find('{'), chunk.rfind('}'))
+            {
+                entry.insert("input".into(), Value::Array(ts_fields(&chunk[a + 1..b])));
+            }
+            entry.insert(format!("{key}_text"), json!(chunk.trim()));
+        }
+    }
+    tools
+}
+
+/// {tool: {description, permission, anchor}} from the docs' tools reference table (tool_parse_docs).
+fn parse_docs(text: &str) -> BTreeMap<String, Map<String, Value>> {
+    let row = rx(r"(?m)^\| `([\w-]+)` \| (.*?) \| (Yes|No)[^|]*\|\s*$");
+    let mut out = BTreeMap::new();
+    for c in row.captures_iter(text) {
+        let desc = c[2].to_owned();
+        let anchor = rx(r"\(#([\w-]+)\)").captures(&desc).map(|a| a[1].to_owned());
+        let desc = rx(r"\[([^\]]+)\]\([^)]*\)").replace_all(&desc, "$1").into_owned();
+        let desc = rx(r"\s*See [^.|]*(behavior|tool)[^.|]*(\.|$)").replace_all(&desc, "").trim().to_owned();
+        let mut m = Map::new();
+        m.insert("description".into(), json!(desc));
+        m.insert("permission".into(), json!(&c[3] == "Yes"));
+        if let Some(a) = anchor {
+            m.insert("anchor".into(), json!(a));
+        }
+        out.insert(c[1].to_owned(), m);
+    }
+    out
+}
+
+/// The tools of the installed Claude Code from the cached SDK types and docs (ToolCatalog.load): their data, and the
+/// CLI and SDK versions they're of.
+pub fn tool_catalog() -> Option<(BTreeMap<String, Map<String, Value>>, String, Option<String>)> {
+    let root = tool_dir();
+    let mut folder = claude_version().map(|v| root.join(v)).filter(|f| f.is_dir());
+    if folder.is_none() {
+        let mut older: Vec<String> = std::fs::read_dir(&root)
+            .ok()?
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        older.sort_by_key(|v| v.split('.').map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>());
+        folder = older.last().map(|v| root.join(v));
+    }
+    let folder = folder?;
+    let sdk = std::fs::read_to_string(folder.join("sdk-tools.d.ts")).map(|t| parse_sdk(&t)).unwrap_or_default();
+    let docs = std::fs::read_to_string(folder.join("tools-reference.md")).map(|t| parse_docs(&t)).unwrap_or_default();
+    let mut tools: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    for name in sdk.keys().chain(docs.keys()) {
+        let mut entry = docs.get(name).cloned().unwrap_or_default();
+        entry.extend(sdk.get(name).cloned().unwrap_or_default());
+        entry.insert("source".into(), json!("anthropic"));
+        tools.insert(name.clone(), entry);
+    }
+    let sdk_version = std::fs::read_to_string(folder.join("sdk-version")).ok().map(|s| s.trim().to_owned());
+    let cli = folder.file_name()?.to_string_lossy().into_owned();
+    (!tools.is_empty()).then_some((tools, cli, sdk_version))
+}
+
+/// The Agent SDK's types and the docs' tools reference fetched for this CLI into tool_dir() (tool_fetch: curl and
+/// tar, from npm's registry): Ok(what happened) or Err(why).
+pub fn tool_fetch() -> Result<String, String> {
+    let cli = claude_version().unwrap_or_else(|| "unknown".into());
+    let parts: Vec<&str> = cli.split('.').collect();
+    let version = (parts.len() == 3 && parts[0] == "2" && parts[1] == "1").then(|| format!("0.3.{}", parts[2]));
+    let folder = tool_dir().join(&cli);
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let base = "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk";
+    let get = |url: &str, to: &std::path::Path| {
+        std::process::Command::new("curl")
+            .args(["-fsSL", "--max-time", "60", "-A", "baude", "-o"])
+            .arg(to)
+            .arg(url)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let tgz = folder.join("sdk.tgz");
+    let mut sdk = version.clone();
+    if !sdk.as_ref().is_some_and(|v| get(&format!("{base}/-/claude-agent-sdk-{v}.tgz"), &tgz)) {
+        let latest = folder.join("latest.json");
+        if !get(&format!("{base}/latest"), &latest) {
+            return Err("couldn't fetch the tool schemas: npm's registry didn't answer".into());
+        }
+        let v = std::fs::read_to_string(&latest)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|j| j.get("version").and_then(Value::as_str).map(str::to_owned))
+            .ok_or("couldn't fetch the tool schemas: no version")?;
+        let _ = std::fs::remove_file(&latest);
+        if !get(&format!("{base}/-/claude-agent-sdk-{v}.tgz"), &tgz) {
+            return Err("couldn't fetch the tool schemas".into());
+        }
+        sdk = Some(v);
+    }
+    let ok = std::process::Command::new("tar")
+        .args(["-xzf"])
+        .arg(&tgz)
+        .args(["-C"])
+        .arg(&folder)
+        .args(["--strip-components=1", "package/sdk-tools.d.ts", "package/manifest.json"])
+        .status()
+        .is_ok_and(|s| s.success());
+    let _ = std::fs::remove_file(&tgz);
+    if !ok {
+        return Err("couldn't fetch the tool schemas: the package wasn't readable".into());
+    }
+    let _ = std::fs::write(folder.join("sdk-version"), sdk.clone().unwrap_or_default());
+    get("https://code.claude.com/docs/en/tools-reference.md", &folder.join("tools-reference.md"));
+    Ok(format!("Agent SDK {} and the tools reference", sdk.unwrap_or_default()))
 }

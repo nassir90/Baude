@@ -189,7 +189,10 @@ pub fn set_signal(shell: &Rc<Shell>, on: Option<bool>, links: Option<bool>, save
             stopped = s.stop();
         }
     }
-    let old = with(|w| std::mem::replace(&mut w.signal, signal.clone()));
+    let old = with(|w| {
+        w.queued.retain(|q| q.starts_with('\u{1}')); // (the replies queued again, as they're drawn: set_signal)
+        std::mem::replace(&mut w.signal, signal.clone())
+    });
     if let Some(old) = old
         && signal.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &old))
         && !old.halted()
@@ -381,7 +384,7 @@ pub fn linked(text: &str) -> String {
 pub fn link_tags(uri: &str) -> Option<(String, String)> {
     let (surface, _message) = links::decode(uri)?;
     let signal = signal()?;
-    let (look, title) = signal.with(|s| links::link_for(s, &surface, true).map(|(l, t, _, _)| (l, t)))?;
+    let (look, title, logo) = signal.with(|s| links::link_for(s, &surface, true).map(|(l, t, i, _)| (l, t, i)))?;
     let href = glib::markup_escape_text(uri);
     let tip = glib::markup_escape_text(&title);
     let (open, close) = match look {
@@ -397,7 +400,73 @@ pub fn link_tags(uri: &str) -> Option<(String, String)> {
         Look::Several(n) => (String::new(), format!("<sup><small>{n}</small></sup>")),
         Look::Found => (String::new(), String::new()),
     };
-    Some((format!("<a href=\"{href}\" title=\"{tip}\">{open}"), format!("{close}</a>")))
+    let slot = if logo.is_some() { SLOT.to_string() } else { String::new() };
+    Some((format!("{slot}<a href=\"{href}\" title=\"{tip}\">{open}"), format!("{close}</a>")))
+}
+
+/// The place a link's logo is drawn in (ref_icon_slot): a character of its own, made the logo's width.
+const SLOT: char = '\u{2063}';
+/// Between a logo and its name (LinkLabel.GAP).
+const LOGO_GAP: i32 = 3;
+
+/// A reply's label with each found Signal link's logo before it (LinkLabel): the places kept for them made the
+/// logos' width (a Pango shape), the logos drawn there over the label. The label as it is if it has none.
+pub fn with_logos(label: &gtk::Label) -> gtk::Widget {
+    let markup = label.label().to_string();
+    if !markup.contains(SLOT) {
+        return label.clone().upcast();
+    }
+    let Some(signal) = signal() else {
+        return label.clone().upcast();
+    };
+    let text = label.text().to_string();
+    let slots: Vec<usize> = text.match_indices(SLOT).map(|(i, _)| i).collect();
+    // (each slot's logo: the link after it in the markup, in order)
+    let logos: Vec<&'static str> = markup
+        .split(SLOT)
+        .skip(1)
+        .map(|after| {
+            let href = after.split('"').nth(1).unwrap_or("");
+            let href = href.replace("&amp;", "&");
+            links::decode(&href)
+                .and_then(|(name, _)| signal.with(|s| links::link_for(s, &name, true).and_then(|(_, _, i, _)| i)))
+                .unwrap_or("code")
+        })
+        .collect();
+    let metrics = label.pango_context().metrics(None, None);
+    let px = (((metrics.ascent() + metrics.descent()) as f64 / gtk::pango::SCALE as f64) * 0.78).round().max(10.) as i32;
+    let attrs = label.attributes().unwrap_or_default();
+    for at in &slots {
+        let w = (px + LOGO_GAP) * gtk::pango::SCALE;
+        let rect = gtk::pango::Rectangle::new(0, -px * gtk::pango::SCALE, w, px * gtk::pango::SCALE);
+        let mut shape = gtk::pango::AttrShape::new(&rect, &rect);
+        shape.set_start_index(*at as u32);
+        shape.set_end_index((*at + SLOT.len_utf8()) as u32);
+        attrs.insert(shape);
+    }
+    label.set_attributes(Some(&attrs));
+    let overlay = gtk::Overlay::builder().child(label).build();
+    for (i, (at, logo)) in slots.iter().zip(logos).enumerate() {
+        let image = ref_icon(logo);
+        image.set_pixel_size(px);
+        image.set_can_target(false);
+        image.set_widget_name(&format!("logo:{i}:{at}"));
+        image.set_halign(gtk::Align::Start);
+        image.set_valign(gtk::Align::Start);
+        overlay.add_overlay(&image);
+    }
+    let label2 = label.clone();
+    overlay.connect_get_child_position(move |_, child| {
+        let name = child.widget_name();
+        let at: i32 = name.rsplit(':').next()?.parse().ok()?;
+        let pos = label2.layout().index_to_pos(at);
+        let (ox, oy) = label2.layout_offsets();
+        let s = gtk::pango::SCALE as f64;
+        let x = ox as f64 + pos.x() as f64 / s;
+        let y = oy as f64 + pos.y() as f64 / s + (pos.height() as f64 / s - px as f64) / 2.;
+        Some(gdk::Rectangle::new(x.round() as i32, y.round() as i32, px, px))
+    });
+    overlay.upcast()
 }
 
 /// A label with Signal links: the pointer followed (where a popover points; hover lights a Git row).

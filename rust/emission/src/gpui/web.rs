@@ -33,12 +33,20 @@ pub struct WryWeb {
 
 /// What an IPC message from a page says: a script's answer ({id, ok} or {id, err}).
 pub fn answered(pending: &Pending, body: &str) {
-    let Ok(v) = serde_json::from_str::<Value>(body) else { return };
-    let Some(id) = v.get("id").and_then(Value::as_u64) else { return };
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return;
+    };
+    let Some(id) = v.get("id").and_then(Value::as_u64) else {
+        return;
+    };
     if let Some(tx) = pending.borrow_mut().remove(&id) {
         let _ = tx.send(match v.get("err").and_then(Value::as_str) {
             Some(why) => Err(why.to_string()),
-            None => Ok(v.get("ok").and_then(Value::as_str).unwrap_or("null").to_string()),
+            None => Ok(v
+                .get("ok")
+                .and_then(Value::as_str)
+                .unwrap_or("null")
+                .to_string()),
         });
     }
 }
@@ -79,7 +87,9 @@ impl WryWeb {
         *self.failure.borrow_mut() = Some(url.to_string());
         if let Some(v) = self.view() {
             let html = serde_json::to_string(&failure_page(url, why)).unwrap_or_default();
-            let _ = v.evaluate_script(&format!("document.open(); document.write({html}); document.close();"));
+            let _ = v.evaluate_script(&format!(
+                "document.open(); document.write({html}); document.close();"
+            ));
         }
     }
 
@@ -93,7 +103,12 @@ impl WryWeb {
     }
 
     #[cfg(target_os = "macos")]
-    fn run_native(&self, view: &wry::WebView, code: &str, page: bool) -> Fut<Result<String, String>> {
+    fn run_native(
+        &self,
+        view: &wry::WebView,
+        code: &str,
+        page: bool,
+    ) -> Fut<Result<String, String>> {
         use block2::RcBlock;
         use objc2::{rc::Retained, runtime::AnyObject};
         use objc2_foundation::{NSError, NSString};
@@ -101,12 +116,18 @@ impl WryWeb {
         use wry::WebViewExtMacOS;
         let (tx, rx) = oneshot::channel();
         let tx = RefCell::new(Some(tx));
-        let body = NSString::from_str(&format!("return JSON.stringify(await (async () => {{ {code}\n}})() ?? null);"));
+        let body = NSString::from_str(&format!(
+            "return JSON.stringify(await (async () => {{ {code}\n}})() ?? null);"
+        ));
         let Some(mtm) = objc2::MainThreadMarker::new() else {
             return Box::pin(async { Err("not on the main thread".to_string()) });
         };
         let world: Retained<WKContentWorld> = unsafe {
-            if page { WKContentWorld::pageWorld(mtm) } else { WKContentWorld::worldWithName(&NSString::from_str("emission"), mtm) }
+            if page {
+                WKContentWorld::pageWorld(mtm)
+            } else {
+                WKContentWorld::worldWithName(&NSString::from_str("emission"), mtm)
+            }
         };
         let done = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
             let answer = if !error.is_null() {
@@ -116,20 +137,23 @@ impl WryWeb {
                 Ok("null".to_string())
             } else {
                 let any = unsafe { &*result };
-                Ok(any.downcast_ref::<NSString>().map_or_else(|| "null".to_string(), |s| s.to_string()))
+                Ok(any
+                    .downcast_ref::<NSString>()
+                    .map_or_else(|| "null".to_string(), |s| s.to_string()))
             };
             if let Some(tx) = tx.borrow_mut().take() {
                 let _ = tx.send(answer);
             }
         });
         unsafe {
-            view.webview().callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
-                &body,
-                None,
-                None,
-                &world,
-                Some(&done),
-            );
+            view.webview()
+                .callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                    &body,
+                    None,
+                    None,
+                    &world,
+                    Some(&done),
+                );
         }
         Box::pin(async move { rx.await.unwrap_or_else(|_| Err("its tab's closed".into())) })
     }
@@ -137,7 +161,9 @@ impl WryWeb {
 
 impl Web for WryWeb {
     fn run_js(&self, code: String, page: bool) -> Fut<Result<String, String>> {
-        let Some(view) = self.view() else { return Box::pin(async { Err("its tab's closed".to_string()) }) };
+        let Some(view) = self.view() else {
+            return Box::pin(async { Err("its tab's closed".to_string()) });
+        };
         #[cfg(target_os = "macos")]
         {
             let _ = page;
@@ -168,14 +194,20 @@ impl Web for WryWeb {
     }
 
     fn state(&self) -> PageState {
-        let Some(v) = self.view() else { return PageState::default() };
+        let Some(v) = self.view() else {
+            return PageState::default();
+        };
         #[cfg(target_os = "macos")]
         {
             use wry::WebViewExtMacOS;
             let wk = v.webview();
             return unsafe {
                 PageState {
-                    url: wk.URL().and_then(|u| u.absoluteString()).map(|s| s.to_string()).unwrap_or_default(),
+                    url: wk
+                        .URL()
+                        .and_then(|u| u.absoluteString())
+                        .map(|s| s.to_string())
+                        .unwrap_or_default(),
                     title: wk.title().map(|s| s.to_string()).unwrap_or_default(),
                     loading: wk.isLoading(),
                     can_back: wk.canGoBack(),
@@ -237,7 +269,15 @@ impl Web for WryWeb {
 
     fn move_to(&self, _x: f64, _y: f64) {}
 
-    fn click(&self, x: f64, y: f64, button: &str, count: u32, mods: &[String], _press_ms: Option<u64>) {
+    fn click(
+        &self,
+        x: f64,
+        y: f64,
+        button: &str,
+        count: u32,
+        mods: &[String],
+        _press_ms: Option<u64>,
+    ) {
         // (the page's own events, made by script: no real input through wry)
         if let Some(v) = self.view() {
             let mods = serde_json::to_string(mods).unwrap_or_default();
@@ -293,10 +333,15 @@ fn snapshot_mac(view: &wry::WebView) -> Fut<Result<Picture, String>> {
     let tx = RefCell::new(Some(tx));
     let done = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
         let got = if image.is_null() {
-            Err(if error.is_null() { "no picture".to_string() } else { unsafe { (*error).localizedDescription().to_string() } })
+            Err(if error.is_null() {
+                "no picture".to_string()
+            } else {
+                unsafe { (*error).localizedDescription().to_string() }
+            })
         } else {
             let image = unsafe { &*image };
-            image.TIFFRepresentation()
+            image
+                .TIFFRepresentation()
                 .and_then(|tiff| NSBitmapImageRep::imageRepWithData(&tiff))
                 .and_then(|rep| {
                     let png = unsafe {
@@ -309,7 +354,11 @@ fn snapshot_mac(view: &wry::WebView) -> Fut<Result<Picture, String>> {
                 })
                 .map(|img| {
                     let rgba = img.to_rgba8();
-                    Picture { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
+                    Picture {
+                        width: rgba.width(),
+                        height: rgba.height(),
+                        rgba: rgba.into_raw(),
+                    }
                 })
                 .ok_or_else(|| "the picture couldn't be read".to_string())
         };
@@ -317,7 +366,10 @@ fn snapshot_mac(view: &wry::WebView) -> Fut<Result<Picture, String>> {
             let _ = tx.send(got);
         }
     });
-    unsafe { view.webview().takeSnapshotWithConfiguration_completionHandler(None, &done) };
+    unsafe {
+        view.webview()
+            .takeSnapshotWithConfiguration_completionHandler(None, &done)
+    };
     Box::pin(async move { rx.await.unwrap_or_else(|_| Err("its tab's closed".into())) })
 }
 
@@ -330,7 +382,11 @@ fn pdf_mac(view: &wry::WebView, path: PathBuf) -> Fut<Result<(), String>> {
     let tx = RefCell::new(Some(tx));
     let done = RcBlock::new(move |data: *mut NSData, error: *mut NSError| {
         let got = if data.is_null() {
-            Err(if error.is_null() { "no PDF".to_string() } else { unsafe { (*error).localizedDescription().to_string() } })
+            Err(if error.is_null() {
+                "no PDF".to_string()
+            } else {
+                unsafe { (*error).localizedDescription().to_string() }
+            })
         } else {
             std::fs::write(&path, unsafe { (*data).to_vec() }).map_err(|e| e.to_string())
         };
@@ -338,6 +394,9 @@ fn pdf_mac(view: &wry::WebView, path: PathBuf) -> Fut<Result<(), String>> {
             let _ = tx.send(got);
         }
     });
-    unsafe { view.webview().createPDFWithConfiguration_completionHandler(None, &done) };
+    unsafe {
+        view.webview()
+            .createPDFWithConfiguration_completionHandler(None, &done)
+    };
     Box::pin(async move { rx.await.unwrap_or_else(|_| Err("its tab's closed".into())) })
 }

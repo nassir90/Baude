@@ -347,8 +347,16 @@ pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
     fs::create_dir_all(&base)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&base, fs::Permissions::from_mode(0o700));
+        // (a folder in /tmp another user could have made first: this user's own and closed to others, or none)
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = fs::symlink_metadata(&base)?;
+        if !meta.is_dir() || meta.uid() != rustix::process::getuid().as_raw() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{} isn't this user's own folder", base.display()),
+            ));
+        }
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700))?;
     }
     Ok(base.join(name))
 }

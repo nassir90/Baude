@@ -42,7 +42,18 @@ impl XTest {
 
     pub fn origin(&self, xid: u64) -> (i32, i32) {
         let (mut x, mut y, mut child) = (0, 0, 0);
-        unsafe { (self.x.XTranslateCoordinates)(self.d, xid as xlib::Window, self.root, 0, 0, &mut x, &mut y, &mut child) };
+        unsafe {
+            (self.x.XTranslateCoordinates)(
+                self.d,
+                xid as xlib::Window,
+                self.root,
+                0,
+                0,
+                &mut x,
+                &mut y,
+                &mut child,
+            )
+        };
         (x, y)
     }
 
@@ -65,16 +76,30 @@ impl XTest {
         let mut chars = name.chars();
         if let (Some(c), None) = (chars.next(), chars.next()) {
             let code = c as u64;
-            return if code < 0x100 { code } else { 0x0100_0000 + code };
+            return if code < 0x100 {
+                code
+            } else {
+                0x0100_0000 + code
+            };
         }
-        let Ok(name) = CString::new(name) else { return 0 };
+        let Ok(name) = CString::new(name) else {
+            return 0;
+        };
         unsafe { (xlib::Xlib::open().expect("xlib").XStringToKeysym)(name.as_ptr()) }
     }
 
     fn code(&self, name: &str) -> Result<u8, String> {
         let sym = Self::sym(name);
-        let code = if sym == 0 { 0 } else { unsafe { (self.x.XKeysymToKeycode)(self.d, sym) } };
-        if code == 0 { Err(format!("no key {name:?} here")) } else { Ok(code) }
+        let code = if sym == 0 {
+            0
+        } else {
+            unsafe { (self.x.XKeysymToKeycode)(self.d, sym) }
+        };
+        if code == 0 {
+            Err(format!("no key {name:?} here"))
+        } else {
+            Ok(code)
+        }
     }
 
     /// Whether ch's key needs Shift for it (its keycode's first keysym another); None: no key makes it here.

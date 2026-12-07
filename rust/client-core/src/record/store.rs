@@ -289,10 +289,24 @@ impl Store {
     }
 
     pub fn at(path: PathBuf) -> Self {
-        let saved: Option<Map<String, Value>> = fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
+        let bytes = fs::read(&path).ok();
+        let saved: Option<Map<String, Value>> = bytes
+            .as_ref()
+            .and_then(|b| serde_json::from_slice(b).ok())
             .and_then(|v: Value| v.as_object().cloned());
+        if bytes.is_some() && saved.is_none() {
+            // (there but unreadable: kept aside, never saved over)
+            let aside = path.with_extension(format!(
+                "unreadable-{}.json",
+                jiff::Timestamp::now().as_second()
+            ));
+            let _ = fs::rename(&path, &aside);
+            eprintln!(
+                "Record: {} couldn't be read: kept as {}",
+                path.display(),
+                aside.display()
+            );
+        }
         let new = saved.is_none();
         let mut rest = saved.unwrap_or_default();
         let take = |rest: &mut Map<String, Value>, k: &str| rest.remove(k).unwrap_or(Value::Null);
@@ -432,8 +446,20 @@ impl Store {
         };
         let mut books: Vec<Value> = self.notebooks.iter().map(Notebook::to_value).collect();
         baude_notesync::apply(&mut books, list);
-        self.notebooks = books.iter().filter_map(Notebook::from_value).collect();
-        self.save().is_ok()
+        // (all of them or none: a notebook that wouldn't read back isn't dropped)
+        let Some(taken) = books
+            .iter()
+            .map(Notebook::from_value)
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        let was = std::mem::replace(&mut self.notebooks, taken);
+        if self.save().is_err() {
+            self.notebooks = was;
+            return false;
+        }
+        true
     }
 
     pub fn save(&mut self) -> std::io::Result<()> {

@@ -87,7 +87,11 @@ fn main() -> ExitCode {
     };
     // (a Record's running here already: what this one was started for handed to it, as two would each save
     // records.json over the other's)
-    let open = client_core::record_launch::Open::chat(launch.chat.as_deref());
+    let open = match (&launch.chat, &launch.notebook) {
+        (Some(chat), _) => client_core::record_launch::Open::Chat(chat),
+        (None, Some(notebook)) => client_core::record_launch::Open::Notebook { host: "", notebook },
+        (None, None) => client_core::record_launch::Open::Nothing,
+    };
     if client_core::record_launch::hand_over(open).is_some() {
         return ExitCode::SUCCESS;
     }

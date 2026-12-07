@@ -111,8 +111,14 @@ pub fn start(what: Open) -> Result<Child, String> {
     });
     // (the Rust Record beside this app (a release's, a build's), else ~/.local/bin's if it's this checkout's, else
     // record.py while the checkout has it)
-    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("record"))).filter(|p| p.is_file());
-    let mut cmd = if let Some(exe) = std::env::var_os("BAUDE_RECORD_BIN").map(PathBuf::from).or(beside) {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("record")))
+        .filter(|p| p.is_file());
+    let mut cmd = if let Some(exe) = std::env::var_os("BAUDE_RECORD_BIN")
+        .map(PathBuf::from)
+        .or(beside)
+    {
         Command::new(exe)
     } else if ours {
         Command::new(command)

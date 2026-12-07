@@ -24,16 +24,20 @@ use client_core::{
         address::{HOME_PAGE, address, download_path, downloads_folder, pdf_name},
         control::{Browser, Control, Fut, PageState, Web},
         history::{History, SHOWN},
-        profiles::{self, add_profile, data_home, keep_pages, lock_profile, open_pages, profile_id, profile_socket},
+        profiles::{
+            self, add_profile, data_home, keep_pages, lock_profile, open_pages, profile_id,
+            profile_socket,
+        },
     },
     lines::{self, Asked},
     wire::constants,
 };
 use frontend_gpui::{assets::Assets, theme as gpui_theme};
 use gpui::{
-    App, AppContext, Application, AsyncApp, Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, WindowBounds, WindowDecorations, WindowHandle,
-    WindowOptions, div, point, prelude::FluentBuilder, px, size,
+    App, AppContext, Application, AsyncApp, Bounds, Context, Entity, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, point,
+    prelude::FluentBuilder, px, size,
 };
 use gpui_component::{
     ActiveTheme, Disableable, IconName, Root, ThemeMode, TitleBar,
@@ -94,107 +98,129 @@ pub fn run(launch: Launch) -> ExitCode {
     }
     // (WebKitGTK sizes a page's text from GTK's font: the desktop's, as libadwaita gives the gtk-rs frontend's pages)
     #[cfg(target_os = "linux")]
-    if let (Some(settings), Some((family, px))) = (gtk3::Settings::default(), frontend_gpui::theme::desktop_font()) {
+    if let (Some(settings), Some((family, px))) = (
+        gtk3::Settings::default(),
+        frontend_gpui::theme::desktop_font(),
+    ) {
         use gtk3::prelude::GtkSettingsExt;
         settings.set_gtk_font_name(Some(&format!("{family} {}", px * 72. / 96.)));
     }
-    Application::new().with_assets(Assets).run(move |cx: &mut App| {
-        gpui_component::init(cx);
-        #[cfg(target_os = "linux")]
-        cx.spawn(async move |cx| {
-            loop {
-                while gtk3::events_pending() {
-                    gtk3::main_iteration_do(false);
+    Application::new()
+        .with_assets(Assets)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            #[cfg(target_os = "linux")]
+            cx.spawn(async move |cx| {
+                loop {
+                    while gtk3::events_pending() {
+                        gtk3::main_iteration_do(false);
+                    }
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(8))
+                        .await;
                 }
-                cx.background_executor().timer(std::time::Duration::from_millis(8)).await;
-            }
-        })
-        .detach();
-        let mode = if launch.dark { ThemeMode::Dark } else { ThemeMode::Light };
-        if let Err(error) = gpui_theme::apply(&package, mode, None, cx) {
-            eprintln!("emission: the theme {}: {error}", package.name);
-        }
-        let dress = frontend_gpui::scene::dress(&package, launch.theme.as_deref(), cx);
-        let pid = profile_id(&launch.profile).unwrap_or_else(|| add_profile(&launch.profile));
-        let model = Rc::new(Model {
-            agent: launch.agent,
-            profile: RefCell::new(launch.profile.clone()),
-            profile_id: RefCell::new(pid.clone()),
-            tabs: RefCell::new(Vec::new()),
-            selected: RefCell::new(None),
-            made: Cell::new(0),
-            run: format!("-{:04x}", std::process::id() as u16),
-            history: RefCell::new(History::new(&data_home(), &pid)),
-            downloads: RefCell::new(Vec::new()),
-            handle: RefCell::new(None),
-            cx: RefCell::new(Some(cx.to_async())),
-            asked_open: Arc::default(),
-            kept: Cell::new(false),
-            open_said: RefCell::new(None),
-            used: Cell::new(Instant::now()),
-            done: Cell::new(false),
-            #[cfg(not(target_os = "macos"))]
-            contexts: RefCell::new(std::collections::HashMap::new()),
-        });
-        let control = Control::new(Rc::clone(&model));
-        let (w, h) = launch.size.map(|(w, h)| (w as f32, h as f32)).unwrap_or((1280., 900.));
-        let bounds = match launch.size {
-            Some(_) => Bounds { origin: point(px(0.), px(0.)), size: size(px(w), px(h)) },
-            None => Bounds::centered(None, size(px(w), px(h)), cx),
-        };
-        let m = Rc::clone(&model);
-        let c = Rc::clone(&control);
-        let handle = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitleBar::title_bar_options()),
-                    window_decorations: Some(WindowDecorations::Client),
-                    app_id: Some(APP_ID.into()),
-                    show: !launch.agent,
-                    ..Default::default()
-                },
-                move |window, cx| {
-                    window.set_window_title("Emission");
-                    let view = cx.new(|cx| EmissionView::new(m, c, dress, window, cx));
-                    cx.new(|cx| Root::new(view, window, cx))
-                },
-            )
-            .expect("open the Emission window");
-        *model.handle.borrow_mut() = Some(handle);
-        if lock_profile(&pid) {
-            listen(&model, &control, &pid, cx);
-            // (the tabs made once the app's running, outside any update: a page is set into the window through it)
-            let (m, url, agent) = (Rc::clone(&model), launch.url.clone(), launch.agent);
-            cx.spawn(async move |_| {
-                let (urls, selected, _) = open_pages(&pid);
-                for u in &urls {
-                    m.open_tab(Some(u));
-                }
-                if let Some(url) = &url {
-                    m.open_tab(Some(url));
-                } else if let Some(id) = urls.get(selected).and(m.tabs.borrow().get(selected).map(|t| t.id.clone())) {
-                    m.select(&id);
-                } else if urls.is_empty() {
-                    m.open_tab(Some(if agent { "about:blank" } else { HOME_PAGE }));
-                }
-                m.kept.set(true);
             })
             .detach();
-        }
-        let m = Rc::clone(&model);
-        cx.spawn(async move |cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(POLL_MS)).await;
-                if m.done.get() || !m.tick(cx) {
-                    break;
-                }
+            let mode = if launch.dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            };
+            if let Err(error) = gpui_theme::apply(&package, mode, None, cx) {
+                eprintln!("emission: the theme {}: {error}", package.name);
             }
-        })
-        .detach();
-        std::mem::forget(model);
-        std::mem::forget(control);
-    });
+            let dress = frontend_gpui::scene::dress(&package, launch.theme.as_deref(), cx);
+            let pid = profile_id(&launch.profile).unwrap_or_else(|| add_profile(&launch.profile));
+            let model = Rc::new(Model {
+                agent: launch.agent,
+                profile: RefCell::new(launch.profile.clone()),
+                profile_id: RefCell::new(pid.clone()),
+                tabs: RefCell::new(Vec::new()),
+                selected: RefCell::new(None),
+                made: Cell::new(0),
+                run: format!("-{:04x}", std::process::id() as u16),
+                history: RefCell::new(History::new(&data_home(), &pid)),
+                downloads: RefCell::new(Vec::new()),
+                handle: RefCell::new(None),
+                cx: RefCell::new(Some(cx.to_async())),
+                asked_open: Arc::default(),
+                kept: Cell::new(false),
+                open_said: RefCell::new(None),
+                used: Cell::new(Instant::now()),
+                done: Cell::new(false),
+                #[cfg(not(target_os = "macos"))]
+                contexts: RefCell::new(std::collections::HashMap::new()),
+            });
+            let control = Control::new(Rc::clone(&model));
+            let (w, h) = launch
+                .size
+                .map(|(w, h)| (w as f32, h as f32))
+                .unwrap_or((1280., 900.));
+            let bounds = match launch.size {
+                Some(_) => Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: size(px(w), px(h)),
+                },
+                None => Bounds::centered(None, size(px(w), px(h)), cx),
+            };
+            let m = Rc::clone(&model);
+            let c = Rc::clone(&control);
+            let handle = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        titlebar: Some(TitleBar::title_bar_options()),
+                        window_decorations: Some(WindowDecorations::Client),
+                        app_id: Some(APP_ID.into()),
+                        show: !launch.agent,
+                        ..Default::default()
+                    },
+                    move |window, cx| {
+                        window.set_window_title("Emission");
+                        let view = cx.new(|cx| EmissionView::new(m, c, dress, window, cx));
+                        cx.new(|cx| Root::new(view, window, cx))
+                    },
+                )
+                .expect("open the Emission window");
+            *model.handle.borrow_mut() = Some(handle);
+            if lock_profile(&pid) {
+                listen(&model, &control, &pid, cx);
+                // (the tabs made once the app's running, outside any update: a page is set into the window through it)
+                let (m, url, agent) = (Rc::clone(&model), launch.url.clone(), launch.agent);
+                cx.spawn(async move |_| {
+                    let (urls, selected, _) = open_pages(&pid);
+                    for u in &urls {
+                        m.open_tab(Some(u));
+                    }
+                    if let Some(url) = &url {
+                        m.open_tab(Some(url));
+                    } else if let Some(id) = urls
+                        .get(selected)
+                        .and(m.tabs.borrow().get(selected).map(|t| t.id.clone()))
+                    {
+                        m.select(&id);
+                    } else if urls.is_empty() {
+                        m.open_tab(Some(if agent { "about:blank" } else { HOME_PAGE }));
+                    }
+                    m.kept.set(true);
+                })
+                .detach();
+            }
+            let m = Rc::clone(&model);
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(POLL_MS))
+                        .await;
+                    if m.done.get() || !m.tick(cx) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            std::mem::forget(model);
+            std::mem::forget(control);
+        });
     ExitCode::SUCCESS
 }
 
@@ -209,7 +235,9 @@ fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Erro
 /// The profile's socket: each request answered on the app's thread.
 fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut App) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Asked>();
-    let Ok(path) = profile_socket(pid) else { return };
+    let Ok(path) = profile_socket(pid) else {
+        return;
+    };
     let server = match lines::Server::listen(path, "emission-profile", tx) {
         Ok(s) => s,
         Err(why) => return eprintln!("emission: the profile's socket: {why}"),
@@ -378,7 +406,11 @@ impl Model {
         let mut urls = Vec::new();
         let mut selected = 0;
         for t in self.tabs.borrow().iter() {
-            let url = if fresh { t.web.state().url } else { t.last.borrow().url.clone() };
+            let url = if fresh {
+                t.web.state().url
+            } else {
+                t.last.borrow().url.clone()
+            };
             if !url.is_empty() && url != "about:blank" {
                 if now.as_deref() == Some(t.id.as_str()) {
                     selected = urls.len();
@@ -388,14 +420,23 @@ impl Model {
         }
         let said = (urls, selected, (!self.agent).then(|| "owner".to_string()));
         if self.open_said.borrow().as_ref() != Some(&said) {
-            keep_pages(&self.profile_id.borrow(), &said.0, said.1, said.2.as_deref());
+            keep_pages(
+                &self.profile_id.borrow(),
+                &said.0,
+                said.1,
+                said.2.as_deref(),
+            );
             *self.open_said.borrow_mut() = Some(said);
         }
     }
 
     /// The tabs' states read (each page's title, address, progress, back and forward), shown as they change.
     fn tick(self: &Rc<Self>, _cx: &mut AsyncApp) -> bool {
-        let opened: Vec<String> = self.asked_open.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default();
+        let opened: Vec<String> = self
+            .asked_open
+            .lock()
+            .map(|mut a| std::mem::take(&mut *a))
+            .unwrap_or_default();
         for u in opened {
             self.open_tab(Some(&u));
         }
@@ -403,16 +444,29 @@ impl Model {
         for t in self.tabs.borrow().clone() {
             let now = t.web.state();
             let was = t.last.borrow().clone();
-            if now.url != was.url || now.title != was.title || now.loading != was.loading || now.can_back != was.can_back {
+            if now.url != was.url
+                || now.title != was.title
+                || now.loading != was.loading
+                || now.can_back != was.can_back
+            {
                 changed = true;
-                if !now.loading && !now.url.is_empty() && t.web.failure.borrow().as_deref() != Some(now.url.as_str()) {
+                if !now.loading
+                    && !now.url.is_empty()
+                    && t.web.failure.borrow().as_deref() != Some(now.url.as_str())
+                {
                     let mut noted = t.noted.borrow_mut();
                     if now.url != noted.0 {
                         *noted = (now.url.clone(), now.title.clone());
-                        let _ = self.history.borrow_mut().note(&now.url, &now.title, None, true);
+                        let _ = self
+                            .history
+                            .borrow_mut()
+                            .note(&now.url, &now.title, None, true);
                     } else if !now.title.is_empty() && now.title != noted.1 {
                         noted.1 = now.title.clone();
-                        let _ = self.history.borrow_mut().note(&now.url, &now.title, None, false);
+                        let _ = self
+                            .history
+                            .borrow_mut()
+                            .note(&now.url, &now.title, None, false);
                     }
                 }
                 *t.last.borrow_mut() = now;
@@ -431,7 +485,10 @@ fn uuid_bytes(pid: &str) -> [u8; 16] {
     let hex: String = pid.chars().filter(char::is_ascii_hexdigit).collect();
     let mut out = [0u8; 16];
     for (i, b) in out.iter_mut().enumerate() {
-        *b = hex.get(i * 2..i * 2 + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0);
+        *b = hex
+            .get(i * 2..i * 2 + 2)
+            .and_then(|h| u8::from_str_radix(h, 16).ok())
+            .unwrap_or(0);
     }
     out
 }
@@ -440,7 +497,11 @@ impl Browser for Model {
     type Web = WryWeb;
 
     fn tabs(&self) -> Vec<(String, Rc<WryWeb>)> {
-        self.tabs.borrow().iter().map(|t| (t.id.clone(), Rc::clone(&t.web))).collect()
+        self.tabs
+            .borrow()
+            .iter()
+            .map(|t| (t.id.clone(), Rc::clone(&t.web)))
+            .collect()
     }
 
     fn selected(&self) -> Option<String> {
@@ -459,7 +520,9 @@ impl Browser for Model {
 
     fn open(&self, url: &str) -> (String, Rc<WryWeb>) {
         // (the model's Rc, found again: Control holds it)
-        let me = MODEL.with(|m| m.borrow().clone()).expect("the window's model");
+        let me = MODEL
+            .with(|m| m.borrow().clone())
+            .expect("the window's model");
         let t = me.open_tab(Some(url));
         (t.id.clone(), Rc::clone(&t.web))
     }
@@ -512,45 +575,60 @@ impl EmissionView {
         cx: &mut Context<Self>,
     ) -> Self {
         MODEL.with(|m| *m.borrow_mut() = Some(Rc::clone(&model)));
-        let address = cx.new(|cx| InputState::new(window, cx).placeholder(say("browser.address", &[])));
-        cx.subscribe_in(&address, window, |this, input, ev: &InputEvent, _window, cx| match ev {
-            InputEvent::PressEnter { .. } => {
-                let text = input.read(cx).value().to_string();
-                if let Some(t) = this.model.current() {
-                    t.web.load(&client_core::emission::address::address(&text));
-                }
-                this.offers.clear();
-                this.typing = false;
-                cx.notify();
-            }
-            InputEvent::Change => {
-                if this.typing {
+        let address =
+            cx.new(|cx| InputState::new(window, cx).placeholder(say("browser.address", &[])));
+        cx.subscribe_in(
+            &address,
+            window,
+            |this, input, ev: &InputEvent, _window, cx| match ev {
+                InputEvent::PressEnter { .. } => {
                     let text = input.read(cx).value().to_string();
-                    this.offers = this.model.history.borrow_mut().suggest(&text, None, SHOWN);
+                    if let Some(t) = this.model.current() {
+                        t.web.load(&client_core::emission::address::address(&text));
+                    }
+                    this.offers.clear();
+                    this.typing = false;
                     cx.notify();
                 }
-            }
-            InputEvent::Focus => this.typing = true,
-            InputEvent::Blur => {
-                this.typing = false;
-                this.offers.clear();
-                cx.notify();
-            }
-        })
+                InputEvent::Change => {
+                    if this.typing {
+                        let text = input.read(cx).value().to_string();
+                        this.offers = this.model.history.borrow_mut().suggest(&text, None, SHOWN);
+                        cx.notify();
+                    }
+                }
+                InputEvent::Focus => this.typing = true,
+                InputEvent::Blur => {
+                    this.typing = false;
+                    this.offers.clear();
+                    cx.notify();
+                }
+            },
+        )
         .detach();
-        let mut me =
-            Self { model, control, address, offers: Vec::new(), dress, backdrop: None, frame: None, typing: false, told: None };
+        let mut me = Self {
+            model,
+            control,
+            address,
+            offers: Vec::new(),
+            dress,
+            backdrop: None,
+            frame: None,
+            typing: false,
+            told: None,
+        };
         if let Some(path) = me.dress.scene.clone() {
             let (backdrop, mut frames) = frontend_gpui::scene::Backdrop::start(path);
             me.backdrop = Some(backdrop);
             cx.spawn(async move |this, cx| {
                 use futures_util::StreamExt;
                 while let Some(frame) = frames.next().await {
-                    if this.update(cx, |this, cx| {
-                        this.frame = Some(frame);
-                        cx.notify();
-                    })
-                    .is_err()
+                    if this
+                        .update(cx, |this, cx| {
+                            this.frame = Some(frame);
+                            cx.notify();
+                        })
+                        .is_err()
                     {
                         break;
                     }
@@ -562,21 +640,34 @@ impl EmissionView {
     }
 
     fn ask_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.model.current() else { return };
+        let Some(tab) = self.model.current() else {
+            return;
+        };
         let st = tab.web.state();
         let name = pdf_name(&st.title, &st.url);
         let asked = cx.prompt_for_new_path(&downloads_folder(), Some(&name));
         let control = Rc::clone(&self.control);
         let _ = window;
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = asked.await else { return };
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let Ok(Ok(Some(path))) = asked.await else {
+                return;
+            };
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
             let made = control.save_pdf(&tab.web, path.clone()).await;
             let _ = this.update(cx, |this, cx| {
                 this.told = Some(match made {
-                    Ok(()) => (say("file_view.saved", &[("name", name.as_str().into())]), Some(path)),
+                    Ok(()) => (
+                        say("file_view.saved", &[("name", name.as_str().into())]),
+                        Some(path),
+                    ),
                     Err(why) => (
-                        say("browser.couldnt_save_pdf", &[("name", name.as_str().into()), ("why", why.as_str().into())]),
+                        say(
+                            "browser.couldnt_save_pdf",
+                            &[("name", name.as_str().into()), ("why", why.as_str().into())],
+                        ),
                         None,
                     ),
                 });
@@ -595,7 +686,10 @@ impl Render for EmissionView {
         let viewport = window.viewport_size();
         if let Some(b) = self.backdrop.as_mut() {
             b.show(frontend_gpui::scene::View {
-                size: (f32::from(viewport.width).max(1.) as u32, f32::from(viewport.height).max(1.) as u32),
+                size: (
+                    f32::from(viewport.width).max(1.) as u32,
+                    f32::from(viewport.height).max(1.) as u32,
+                ),
                 shot: baude_scene::Shot::Chat,
                 stage: None,
                 frost: Vec::new(),
@@ -603,88 +697,148 @@ impl Render for EmissionView {
             });
         }
         let current = self.model.current();
-        let st = current.as_ref().map(|t| t.last.borrow().clone()).unwrap_or_default();
+        let st = current
+            .as_ref()
+            .map(|t| t.last.borrow().clone())
+            .unwrap_or_default();
         if !self.typing {
             let shown = self.address.read(cx).value().to_string();
             if shown != st.url {
                 let url = st.url.clone();
-                self.address.update(cx, |a, cx| a.set_value(url, window, cx));
+                self.address
+                    .update(cx, |a, cx| a.set_value(url, window, cx));
             }
         }
-        let title = if st.title.is_empty() { "Emission".to_string() } else { st.title.clone() };
+        let title = if st.title.is_empty() {
+            "Emission".to_string()
+        } else {
+            st.title.clone()
+        };
         window.set_window_title(&format!("{title} — {}", self.model.profile.borrow()));
         let m = Rc::clone(&self.model);
-        let back = Button::new("back").ghost().icon(gpui_component::Icon::empty().path("adwaita/go-previous-symbolic.svg")).tooltip(say("browser.back", &[])).disabled(!st.can_back).on_click(
-            move |_, _, _| {
+        let back = Button::new("back")
+            .ghost()
+            .icon(gpui_component::Icon::empty().path("adwaita/go-previous-symbolic.svg"))
+            .tooltip(say("browser.back", &[]))
+            .disabled(!st.can_back)
+            .on_click(move |_, _, _| {
                 if let Some(t) = m.current() {
                     t.web.back();
                 }
-            },
-        );
+            });
         let m = Rc::clone(&self.model);
-        let fwd = Button::new("forward").ghost().icon(gpui_component::Icon::empty().path("adwaita/go-next-symbolic.svg")).tooltip(say("browser.forward", &[])).disabled(!st.can_forward).on_click(
-            move |_, _, _| {
+        let fwd = Button::new("forward")
+            .ghost()
+            .icon(gpui_component::Icon::empty().path("adwaita/go-next-symbolic.svg"))
+            .tooltip(say("browser.forward", &[]))
+            .disabled(!st.can_forward)
+            .on_click(move |_, _, _| {
                 if let Some(t) = m.current() {
                     t.web.forward();
                 }
-            },
-        );
+            });
         let m = Rc::clone(&self.model);
         let loading = st.loading;
         let reload = Button::new("reload")
             .ghost()
-            .icon(if loading { gpui_component::Icon::new(IconName::Close) } else { gpui_component::Icon::empty().path("adwaita/view-refresh-symbolic.svg") })
+            .icon(if loading {
+                gpui_component::Icon::new(IconName::Close)
+            } else {
+                gpui_component::Icon::empty().path("adwaita/view-refresh-symbolic.svg")
+            })
             .tooltip(say("browser.reload", &[]))
             .on_click(move |_, _, _| {
                 if let Some(t) = m.current() {
-                    if loading { t.web.stop() } else { t.web.reload() }
+                    if loading {
+                        t.web.stop()
+                    } else {
+                        t.web.reload()
+                    }
                 }
             });
         let m = Rc::clone(&self.model);
-        let new_tab = Button::new("new-tab").ghost().icon(gpui_component::Icon::empty().path("adwaita/tab-new-symbolic.svg")).tooltip(say("browser.new_tab_shortcut", &[])).on_click(
-            move |_, _, _| {
+        let new_tab = Button::new("new-tab")
+            .ghost()
+            .icon(gpui_component::Icon::empty().path("adwaita/tab-new-symbolic.svg"))
+            .tooltip(say("browser.new_tab_shortcut", &[]))
+            .on_click(move |_, _, _| {
                 m.open_tab(Some(HOME_PAGE));
-            },
-        );
+            });
         let profile = self.model.profile.borrow().clone();
         // (bold, a caret after it: a GtkMenuButton with a label, as the gtk-rs bar's)
         let who = Button::new("who")
             .ghost()
-            .child(div().flex().items_center().gap_1().font_weight(gpui::FontWeight::BOLD).child(profile.clone()).child(gpui_component::Icon::new(IconName::ChevronDown).size(px(14.)))).dropdown_menu(move |menu, _, _| {
-            let mut menu = menu;
-            for p in profiles::profiles() {
-                let mark = if p.name == profile { "  ✓" } else { "" };
-                menu = menu.item(PopupMenuItem::new(format!("{}{mark}", p.name)));
-            }
-            menu
-        });
-        let me = cx.entity().downgrade();
-        let menu = Button::new("menu").ghost().icon(IconName::Menu).tooltip(say("chat_header.menu", &[])).dropdown_menu(move |menu, _, _| {
-            let me = me.clone();
-            menu.item(PopupMenuItem::new(say("browser.save_pdf", &[])).on_click(move |_, window, cx| {
-                if let Some(me) = me.upgrade() {
-                    me.update(cx, |this, cx| this.ask_pdf(window, cx));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(profile.clone())
+                    .child(gpui_component::Icon::new(IconName::ChevronDown).size(px(14.))),
+            )
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu;
+                for p in profiles::profiles() {
+                    let mark = if p.name == profile { "  ✓" } else { "" };
+                    menu = menu.item(PopupMenuItem::new(format!("{}{mark}", p.name)));
                 }
-            }))
-        });
+                menu
+            });
+        let me = cx.entity().downgrade();
+        let menu = Button::new("menu")
+            .ghost()
+            .icon(IconName::Menu)
+            .tooltip(say("chat_header.menu", &[]))
+            .dropdown_menu(move |menu, _, _| {
+                let me = me.clone();
+                menu.item(PopupMenuItem::new(say("browser.save_pdf", &[])).on_click(
+                    move |_, window, cx| {
+                        if let Some(me) = me.upgrade() {
+                            me.update(cx, |this, cx| this.ask_pdf(window, cx));
+                        }
+                    },
+                ))
+            });
         let bar = frontend_gpui::header::Header::new()
             .start(back)
             .start(fwd)
             .start(reload)
             // (as libadwaita centres its title widget: the bar's width less the wider end's on both sides)
-            .title(div().w(px((f32::from(window.viewport_size().width) - 2. * 290.).max(160.))).child(Input::new(&self.address)))
+            .title(
+                div()
+                    .w(px(
+                        (f32::from(window.viewport_size().width) - 2. * 290.).max(160.)
+                    ))
+                    .child(Input::new(&self.address)),
+            )
             .end(new_tab)
             .end(who)
             .end(menu);
         let tabs = self.model.tabs.borrow().clone();
         let selected = self.model.selected.borrow().clone();
         let strip = (tabs.len() > 1).then(|| {
-            let mut strip = div().flex().flex_row().w_full().h(px(34.)).gap(px(2.)).p(px(3.));
+            let mut strip = div()
+                .flex()
+                .flex_row()
+                .w_full()
+                .h(px(34.))
+                .gap(px(2.))
+                .p(px(3.));
             for (i, t) in tabs.iter().enumerate() {
                 let last = t.last.borrow();
-                let label = [&last.title, &last.url].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_else(|| say("browser.untitled_tab", &[]));
+                let label = [&last.title, &last.url]
+                    .into_iter()
+                    .find(|s| !s.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| say("browser.untitled_tab", &[]));
                 let picked = selected.as_deref() == Some(t.id.as_str());
-                let (m1, m2, id1, id2) = (Rc::clone(&self.model), Rc::clone(&self.model), t.id.clone(), t.id.clone());
+                let (m1, m2, id1, id2) = (
+                    Rc::clone(&self.model),
+                    Rc::clone(&self.model),
+                    t.id.clone(),
+                    t.id.clone(),
+                );
                 strip = strip.child(
                     div()
                         .id(("tab", i))
@@ -703,47 +857,67 @@ impl Render for EmissionView {
                         .hover(|el| el.bg(ink.opacity(0.07)))
                         .child(div().truncate().child(SharedString::from(label)))
                         // (× on the tab in front only, as libadwaita's tab bar)
-                        .when(picked, |el| el.child(
-                            div()
-                                .id(("close", i))
-                                .absolute()
-                                .right(px(6.))
-                                .size(px(20.))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .hover(|el| el.bg(ink.opacity(0.1)))
-                                .child(gpui_component::Icon::new(IconName::Close).size(px(14.)).text_color(ink))
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    m2.close_tab(&id2);
-                                }),
-                        ))
+                        .when(picked, |el| {
+                            el.child(
+                                div()
+                                    .id(("close", i))
+                                    .absolute()
+                                    .right(px(6.))
+                                    .size(px(20.))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .hover(|el| el.bg(ink.opacity(0.1)))
+                                    .child(
+                                        gpui_component::Icon::new(IconName::Close)
+                                            .size(px(14.))
+                                            .text_color(ink),
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        m2.close_tab(&id2);
+                                    }),
+                            )
+                        })
                         .on_click(move |_, _, _| m1.select(&id1)),
                 );
             }
             strip
         });
         let page = current.and_then(|t| t.web.view()).map(|v| {
-            div().flex_1().min_h_0().child(gpui::canvas(
-                move |bounds, _, _| {
-                    let _ = v.set_bounds(wry::Rect {
-                        position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition::new(
-                            f64::from(f32::from(bounds.origin.x)),
-                            f64::from(f32::from(bounds.origin.y)),
-                        )),
-                        size: wry::dpi::Size::Logical(wry::dpi::LogicalSize::new(
-                            f64::from(f32::from(bounds.size.width)),
-                            f64::from(f32::from(bounds.size.height)),
-                        )),
-                    });
-                },
-                |_, _, _, _| {},
-            ).size_full())
+            div().flex_1().min_h_0().child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        let _ = v.set_bounds(wry::Rect {
+                            position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition::new(
+                                f64::from(f32::from(bounds.origin.x)),
+                                f64::from(f32::from(bounds.origin.y)),
+                            )),
+                            size: wry::dpi::Size::Logical(wry::dpi::LogicalSize::new(
+                                f64::from(f32::from(bounds.size.width)),
+                                f64::from(f32::from(bounds.size.height)),
+                            )),
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .size_full(),
+            )
         });
         let offers = (!self.offers.is_empty()).then(|| {
-            let mut list = div().absolute().top(px(40.)).left(px(120.)).w(px(480.)).bg(theme.popover).border_1().border_color(theme.border).rounded(px(8.)).p(px(4.)).flex().flex_col();
+            let mut list = div()
+                .absolute()
+                .top(px(40.))
+                .left(px(120.))
+                .w(px(480.))
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .rounded(px(8.))
+                .p(px(4.))
+                .flex()
+                .flex_col();
             for (i, o) in self.offers.iter().enumerate() {
                 let (url, m) = (o.url.clone(), Rc::clone(&self.model));
                 let me = cx.entity().downgrade();
@@ -754,9 +928,22 @@ impl Render for EmissionView {
                         .py(px(4.))
                         .rounded(px(6.))
                         .hover(|el| el.bg(ink.opacity(0.07)))
-                        .child(div().font_weight(gpui::FontWeight::BOLD).truncate().child(SharedString::from(if o.title.is_empty() { o.url.clone() } else { o.title.clone() })))
+                        .child(div().font_weight(gpui::FontWeight::BOLD).truncate().child(
+                            SharedString::from(if o.title.is_empty() {
+                                o.url.clone()
+                            } else {
+                                o.title.clone()
+                            }),
+                        ))
                         .when(!o.title.is_empty(), |el| {
-                            el.child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(SharedString::from(client_core::emission::address::domain(&o.url))))
+                            el.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(SharedString::from(
+                                        client_core::emission::address::domain(&o.url),
+                                    )),
+                            )
                         })
                         .on_click(move |_, _, cx| {
                             if let Some(t) = m.current() {
@@ -774,7 +961,12 @@ impl Render for EmissionView {
             list
         });
         let told = self.told.clone().map(|(title, _path)| {
-            div().px(px(12.)).py(px(6.)).bg(theme.accent).text_color(theme.accent_foreground).child(SharedString::from(title))
+            div()
+                .px(px(12.))
+                .py(px(6.))
+                .bg(theme.accent)
+                .text_color(theme.accent_foreground)
+                .child(SharedString::from(title))
         });
         let address = self.address.clone();
         div()
@@ -785,7 +977,11 @@ impl Render for EmissionView {
             // (Ctrl+L, ⌘L on a Mac: the address focused, all of it picked, as every Emission bar has it)
             .capture_key_down(move |ev: &gpui::KeyDownEvent, window, cx| {
                 let m = ev.keystroke.modifiers;
-                let mine = if cfg!(target_os = "macos") { m.platform && !m.control } else { m.control && !m.platform };
+                let mine = if cfg!(target_os = "macos") {
+                    m.platform && !m.control
+                } else {
+                    m.control && !m.platform
+                };
                 if mine && !m.alt && !m.shift && ev.keystroke.key == "l" {
                     address.update(cx, |a, cx| a.focus(window, cx));
                     window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
@@ -795,7 +991,11 @@ impl Render for EmissionView {
             .when(self.frame.is_none(), |el| el.bg(theme.background))
             .text_color(ink)
             .children(self.frame.clone().map(|f| {
-                gpui::img(gpui::ImageSource::Render(f)).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Fill)
+                gpui::img(gpui::ImageSource::Render(f))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Fill)
             }))
             .child(bar)
             .child(
@@ -804,7 +1004,12 @@ impl Render for EmissionView {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .when(!self.model.agent, |el| el.mx(px(gap)).mb(px(gap)).border_1().border_color(theme.border))
+                    .when(!self.model.agent, |el| {
+                        el.mx(px(gap))
+                            .mb(px(gap))
+                            .border_1()
+                            .border_color(theme.border)
+                    })
                     .bg(theme.list)
                     .overflow_hidden()
                     .children(strip)

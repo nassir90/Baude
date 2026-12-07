@@ -71,7 +71,15 @@ pub fn listen(asked: UnboundedSender<Request>) -> io::Result<Listener> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let _ = std::fs::remove_file(&path); // (left by a Record that's gone: a start couldn't reach it)
+    // (one answering there is another Record, started at the same moment: not taken from it; one that doesn't,
+    // left by a Record that's gone)
+    if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "another Record is running here",
+        ));
+    }
+    let _ = std::fs::remove_file(&path);
     let rt = crate::lines::runtime();
     let listener = {
         let _guard = rt.enter();

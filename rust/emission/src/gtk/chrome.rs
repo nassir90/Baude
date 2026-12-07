@@ -40,15 +40,31 @@ pub struct Chrome {
 
 impl Chrome {
     pub fn new(profile: &str) -> Rc<Self> {
-        let back = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text(say("browser.back", &[])).build();
-        let fwd = gtk::Button::builder().icon_name("go-next-symbolic").tooltip_text(say("browser.forward", &[])).build();
-        let reload =
-            gtk::Button::builder().icon_name("view-refresh-symbolic").tooltip_text(say("browser.reload", &[])).build();
-        let entry = gtk::Entry::builder().hexpand(true).placeholder_text(say("browser.address", &[])).build();
+        let back = gtk::Button::builder()
+            .icon_name("go-previous-symbolic")
+            .tooltip_text(say("browser.back", &[]))
+            .build();
+        let fwd = gtk::Button::builder()
+            .icon_name("go-next-symbolic")
+            .tooltip_text(say("browser.forward", &[]))
+            .build();
+        let reload = gtk::Button::builder()
+            .icon_name("view-refresh-symbolic")
+            .tooltip_text(say("browser.reload", &[]))
+            .build();
+        let entry = gtk::Entry::builder()
+            .hexpand(true)
+            .placeholder_text(say("browser.address", &[]))
+            .build();
         entry.add_css_class("skin-address"); // (a theme's art for it: skin.rs's)
-        let new =
-            gtk::Button::builder().icon_name("tab-new-symbolic").tooltip_text(say("browser.new_tab_shortcut", &[])).build();
-        let who = gtk::MenuButton::builder().label(profile).tooltip_text("Profile").build();
+        let new = gtk::Button::builder()
+            .icon_name("tab-new-symbolic")
+            .tooltip_text(say("browser.new_tab_shortcut", &[]))
+            .build();
+        let who = gtk::MenuButton::builder()
+            .label(profile)
+            .tooltip_text("Profile")
+            .build();
         let page = gio::Menu::new(); // (what's done with the page in front: its window's actions)
         page.append(Some(&say("browser.save_pdf", &[])), Some("win.save-pdf"));
         let menu = gtk::MenuButton::builder()
@@ -69,10 +85,17 @@ impl Chrome {
         let strip = gtk::Overlay::builder().child(&tab_bar).build();
         strip.add_css_class("skin-tabs"); // (a theme's art for its tabs: skin.rs's)
         let head = gtk::Overlay::builder().child(&bar).build();
-        let progress = gtk::ProgressBar::builder().visible(false).valign(gtk::Align::End).can_target(false).build();
+        let progress = gtk::ProgressBar::builder()
+            .visible(false)
+            .valign(gtk::Align::End)
+            .can_target(false)
+            .build();
         progress.add_css_class("osd");
-        let offers =
-            gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).can_focus(false).css_classes(["navigation-sidebar"]).build();
+        let offers = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::Single)
+            .can_focus(false)
+            .css_classes(["navigation-sidebar"])
+            .build();
         let drop = gtk::Popover::builder()
             .child(&offers)
             .autohide(false)
@@ -135,7 +158,8 @@ impl Chrome {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(&me);
         keys.connect_key_pressed(move |_, key, _, _| {
-            weak.upgrade().map_or(glib::Propagation::Proceed, |me| me.offer_key(key))
+            weak.upgrade()
+                .map_or(glib::Propagation::Proceed, |me| me.offer_key(key))
         });
         me.entry.add_controller(keys);
         let focus = gtk::EventControllerFocus::new();
@@ -172,14 +196,17 @@ impl Chrome {
     fn left(self: &Rc<Self>) {
         self.stay();
         let weak = Rc::downgrade(self);
-        *self.leaving.borrow_mut() = Some(glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
-            if let Some(me) = weak.upgrade() {
-                me.leaving.borrow_mut().take();
-                if !me.hovered.get() {
-                    me.drop.popdown();
+        *self.leaving.borrow_mut() = Some(glib::timeout_add_local_once(
+            std::time::Duration::from_millis(150),
+            move || {
+                if let Some(me) = weak.upgrade() {
+                    me.leaving.borrow_mut().take();
+                    if !me.hovered.get() {
+                        me.drop.popdown();
+                    }
                 }
-            }
-        }));
+            },
+        ));
     }
 
     fn stay(&self) {
@@ -197,14 +224,27 @@ impl Chrome {
         if self.showing.get() || !self.typing() {
             return self.drop.popdown();
         }
-        let got = self.suggest.borrow().as_ref().map(|s| s(&self.entry.text())).unwrap_or_default();
+        let got = self
+            .suggest
+            .borrow()
+            .as_ref()
+            .map(|s| s(&self.entry.text()))
+            .unwrap_or_default();
         while let Some(row) = self.offers.first_child() {
             self.offers.remove(&row);
         }
         for item in &got {
-            let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(2).margin_bottom(2).build();
+            let column = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .margin_top(2)
+                .margin_bottom(2)
+                .build();
             let first = gtk::Label::builder()
-                .label(if item.title.is_empty() { &item.url } else { &item.title })
+                .label(if item.title.is_empty() {
+                    &item.url
+                } else {
+                    &item.title
+                })
                 .xalign(0.0)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .build();
@@ -223,7 +263,11 @@ impl Chrome {
                         .build(),
                 );
             }
-            let row = gtk::ListBoxRow::builder().child(&column).can_focus(false).tooltip_text(&item.url).build();
+            let row = gtk::ListBoxRow::builder()
+                .child(&column)
+                .can_focus(false)
+                .tooltip_text(&item.url)
+                .build();
             self.offers.append(&row);
         }
         *self.urls.borrow_mut() = got.iter().map(|s| s.url.clone()).collect();
@@ -242,7 +286,11 @@ impl Chrome {
         if key == gdk::Key::Down || key == gdk::Key::Up {
             let n = self.urls.borrow().len() as i32;
             let at = self.offers.selected_row().map_or(-1, |r| r.index());
-            let at = if key == gdk::Key::Down { (at + 1).min(n - 1) } else { (at - 1).max(-1) };
+            let at = if key == gdk::Key::Down {
+                (at + 1).min(n - 1)
+            } else {
+                (at - 1).max(-1)
+            };
             match self.offers.row_at_index(at) {
                 Some(row) if at >= 0 => self.offers.select_row(Some(&row)),
                 _ => self.offers.unselect_all(),
@@ -278,7 +326,11 @@ impl Chrome {
     }
 
     fn place_progress(&self) {
-        let want = if self.tab_bar.is_tabs_revealed() { &self.strip } else { &self.head };
+        let want = if self.tab_bar.is_tabs_revealed() {
+            &self.strip
+        } else {
+            &self.head
+        };
         if self.progress.parent().as_ref() != Some(want.upcast_ref()) {
             if let Some(was) = self.progress.parent().and_downcast::<gtk::Overlay>() {
                 was.remove_overlay(&self.progress);
@@ -288,7 +340,15 @@ impl Chrome {
     }
 
     /// The page in front's state shown; address: its address put in the entry too (not while something's typed).
-    pub fn show(&self, url: &str, back: bool, forward: bool, loading: bool, progress: f64, address: bool) {
+    pub fn show(
+        &self,
+        url: &str,
+        back: bool,
+        forward: bool,
+        loading: bool,
+        progress: f64,
+        address: bool,
+    ) {
         if address {
             self.showing.set(true);
             self.entry.set_text(url);
@@ -296,7 +356,11 @@ impl Chrome {
         }
         self.back.set_sensitive(back);
         self.fwd.set_sensitive(forward);
-        self.reload.set_icon_name(if loading { "process-stop-symbolic" } else { "view-refresh-symbolic" });
+        self.reload.set_icon_name(if loading {
+            "process-stop-symbolic"
+        } else {
+            "view-refresh-symbolic"
+        });
         self.progress.set_visible(loading);
         self.progress.set_fraction(progress);
     }

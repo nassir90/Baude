@@ -122,6 +122,8 @@ impl Server {
         let task = rt.spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
+                    // (out of files, say: tried again in a moment, not spun on)
+                    tokio::time::sleep(Duration::from_millis(200)).await;
                     continue;
                 };
                 let asked = asked.clone();

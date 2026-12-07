@@ -6,7 +6,9 @@ use std::{path::PathBuf, process::ExitCode};
 
 use client_core::emission::{
     address::HOME_PAGE,
-    profiles::{DEFAULT, add_profile, bot_profile, clear_leftovers, hand_over, lock_profile, profiles},
+    profiles::{
+        DEFAULT, add_profile, bot_profile, clear_leftovers, hand_over, lock_profile, profiles,
+    },
 };
 
 #[cfg(all(feature = "gtk", feature = "gpui", target_os = "linux"))]
@@ -36,7 +38,10 @@ pub struct Launch {
 
 impl Launch {
     fn parse() -> Result<Self, String> {
-        let mut launch = Self { profile: DEFAULT.into(), ..Self::default() };
+        let mut launch = Self {
+            profile: DEFAULT.into(),
+            ..Self::default()
+        };
         let mut no_theme = false;
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -101,16 +106,23 @@ fn with_display(own: bool) -> Option<String> {
     if set("EMISSION_VIRTUAL_DISPLAY") || (!own && (set("DISPLAY") || set("WAYLAND_DISPLAY"))) {
         return None;
     }
-    let Ok(me) = std::env::current_exe() else { return Some("Emission: no display".into()) };
+    let Ok(me) = std::env::current_exe() else {
+        return Some("Emission: no display".into());
+    };
     let (w, h) = client_core::emission::control::SCREEN;
     let error = std::process::Command::new("xvfb-run")
-        .args(["--auto-servernum", &format!("--server-args=-screen 0 {w}x{h}x24")])
+        .args([
+            "--auto-servernum",
+            &format!("--server-args=-screen 0 {w}x{h}x24"),
+        ])
         .arg(me)
         .args(std::env::args_os().skip(1))
         .env("EMISSION_VIRTUAL_DISPLAY", "1")
         .env("GDK_BACKEND", "x11")
         .exec();
-    Some(format!("Emission needs a display, or xvfb-run to make one: {error}"))
+    Some(format!(
+        "Emission needs a display, or xvfb-run to make one: {error}"
+    ))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -132,7 +144,11 @@ fn main() -> ExitCode {
     }
     if let Some(bot) = &launch.bot {
         let pid = bot_profile(bot, launch.name.as_deref());
-        launch.profile = profiles().into_iter().find(|p| p.id == pid).map(|p| p.name).unwrap_or(launch.profile);
+        launch.profile = profiles()
+            .into_iter()
+            .find(|p| p.id == pid)
+            .map(|p| p.name)
+            .unwrap_or(launch.profile);
         if launch.agent && !lock_profile(&pid) {
             return ExitCode::SUCCESS; // (another Emission has it already: the tools reach that one)
         }
@@ -140,13 +156,31 @@ fn main() -> ExitCode {
         let pid = add_profile(&launch.profile);
         clear_leftovers();
         #[cfg(unix)]
-        if !lock_profile(&pid) && hand_over(&pid, &[launch.url.clone().unwrap_or_else(|| HOME_PAGE.into())]) {
-            println!("Opened in the Emission that has the profile “{}”.", launch.profile);
-            return ExitCode::SUCCESS;
+        if !lock_profile(&pid) {
+            // (another Emission has the profile: what this one was for handed to it, never a second on it)
+            if hand_over(
+                &pid,
+                &[launch.url.clone().unwrap_or_else(|| HOME_PAGE.into())],
+            ) {
+                println!(
+                    "Opened in the Emission that has the profile “{}”.",
+                    launch.profile
+                );
+                return ExitCode::SUCCESS;
+            }
+            eprintln!(
+                "Another Emission has the profile “{}” and didn't answer: close it first.",
+                launch.profile
+            );
+            return ExitCode::FAILURE;
         }
     }
     let frontend = launch.frontend.clone().unwrap_or_else(|| {
-        if cfg!(all(feature = "gtk", target_os = "linux")) || !cfg!(feature = "gpui") { "gtk".into() } else { "gpui".into() }
+        if cfg!(all(feature = "gtk", target_os = "linux")) || !cfg!(feature = "gpui") {
+            "gtk".into()
+        } else {
+            "gpui".into()
+        }
     });
     match frontend.as_str() {
         #[cfg(all(feature = "gtk", target_os = "linux"))]
@@ -154,7 +188,9 @@ fn main() -> ExitCode {
         #[cfg(feature = "gpui")]
         "gpui" => gpui::run(launch),
         other => {
-            eprintln!("Emission wasn't built with the {other} frontend here (cargo build --features {other})");
+            eprintln!(
+                "Emission wasn't built with the {other} frontend here (cargo build --features {other})"
+            );
             ExitCode::FAILURE
         }
     }

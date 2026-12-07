@@ -17,7 +17,10 @@ use client_core::emission::{
 };
 use gtk::{gdk, glib, prelude::*};
 use gtk4 as gtk;
-use webkit6::{prelude::*, NetworkSession, UserContentInjectedFrames, UserScript, UserScriptInjectionTime, WebView};
+use webkit6::{
+    NetworkSession, UserContentInjectedFrames, UserScript, UserScriptInjectionTime, WebView,
+    prelude::*,
+};
 
 use super::xtest::XTest;
 
@@ -89,9 +92,16 @@ pub struct GtkWeb {
 impl GtkWeb {
     /// A page in place, on profile's session (opener: the view that opened it in a window of its own, whose session
     /// and window.opener it has).
-    pub fn new(place: &gtk::Box, session: &NetworkSession, opener: Option<&WebView>, for_bots: bool) -> Rc<Self> {
+    pub fn new(
+        place: &gtk::Box,
+        session: &NetworkSession,
+        opener: Option<&WebView>,
+        for_bots: bool,
+    ) -> Rc<Self> {
         let view = match opener {
-            Some(opener) => glib::Object::builder::<WebView>().property("related-view", opener).build(),
+            Some(opener) => glib::Object::builder::<WebView>()
+                .property("related-view", opener)
+                .build(),
             None => WebView::builder().network_session(session).build(),
         };
         view.set_hexpand(true);
@@ -116,14 +126,22 @@ impl GtkWeb {
                 &[],
             ));
         }
-        if let (Ok(agent), Some(settings)) = (std::env::var("EMISSION_USER_AGENT"), WebViewExt::settings(&view)) {
+        if let (Ok(agent), Some(settings)) = (
+            std::env::var("EMISSION_USER_AGENT"),
+            WebViewExt::settings(&view),
+        ) {
             settings.set_user_agent(Some(&agent));
         }
         place.append(&view);
-        let me = Rc::new(Self { view: RefCell::new(Some(view.clone())), failure: RefCell::new(None) });
+        let me = Rc::new(Self {
+            view: RefCell::new(Some(view.clone())),
+            failure: RefCell::new(None),
+        });
         let weak = Rc::downgrade(&me);
         view.connect_load_failed(move |view, _event, url, error| {
-            let Some(me) = weak.upgrade() else { return false };
+            let Some(me) = weak.upgrade() else {
+                return false;
+            };
             if error.matches(webkit6::NetworkError::Cancelled)
                 || error.matches(webkit6::PolicyError::FrameLoadInterruptedByPolicyChange)
             {
@@ -159,7 +177,9 @@ impl GtkWeb {
     /// Its tab's closed: its view out of its place, once the main loop's idle (what closes it may be its own
     /// signal's handler); WebKit ends its web process once no other page shares it.
     pub fn close(&self) {
-        let Some(view) = self.view.borrow_mut().take() else { return };
+        let Some(view) = self.view.borrow_mut().take() else {
+            return;
+        };
         glib::idle_add_local_once(move || {
             if let Some(parent) = view.parent().and_downcast::<gtk::Box>() {
                 parent.remove(&view);
@@ -176,17 +196,24 @@ impl GtkWeb {
         let (tx, ty) = root.surface_transform();
         let xid = root.surface().and_downcast::<gdk4_x11::X11Surface>()?.xid();
         let (ox, oy) = xt.origin(xid);
-        Some(((f64::from(ox) + tx + f64::from(p.x())) as i32, (f64::from(oy) + ty + f64::from(p.y())) as i32))
+        Some((
+            (f64::from(ox) + tx + f64::from(p.x())) as i32,
+            (f64::from(oy) + ty + f64::from(p.y())) as i32,
+        ))
     }
 
     fn no_display(what: &str) -> String {
-        format!("{what} need Emission's own display: a Bot's Emission has one, a window on someone's desktop doesn't")
+        format!(
+            "{what} need Emission's own display: a Bot's Emission has one, a window on someone's desktop doesn't"
+        )
     }
 }
 
 impl Web for GtkWeb {
     fn run_js(&self, code: String, page: bool) -> Fut<Result<String, String>> {
-        let Some(view) = self.view() else { return Box::pin(async { Err("its tab's closed".to_string()) }) };
+        let Some(view) = self.view() else {
+            return Box::pin(async { Err("its tab's closed".to_string()) });
+        };
         let body = format!("return JSON.stringify(await (async () => {{ {code}\n}})() ?? null);");
         let (tx, rx) = futures_channel_once();
         view.call_async_javascript_function(
@@ -211,7 +238,9 @@ impl Web for GtkWeb {
     }
 
     fn state(&self) -> PageState {
-        let Some(v) = self.view() else { return PageState::default() };
+        let Some(v) = self.view() else {
+            return PageState::default();
+        };
         PageState {
             url: v.uri().map(|s| s.to_string()).unwrap_or_default(),
             title: v.title().map(|s| s.to_string()).unwrap_or_default(),
@@ -247,38 +276,56 @@ impl Web for GtkWeb {
     }
 
     fn snapshot(&self) -> Fut<Result<Picture, String>> {
-        let Some(view) = self.view() else { return Box::pin(async { Err("its tab's closed".to_string()) }) };
+        let Some(view) = self.view() else {
+            return Box::pin(async { Err("its tab's closed".to_string()) });
+        };
         let (tx, rx) = futures_channel_once();
-        view.snapshot(webkit6::SnapshotRegion::Visible, webkit6::SnapshotOptions::NONE, None::<&gtk::gio::Cancellable>, move |got| {
-            let _ = tx.send(got.map_err(|e| e.message().to_string()).map(|texture| {
-                let mut loader = gdk::TextureDownloader::new(&texture);
-                loader.set_format(gdk::MemoryFormat::R8g8b8a8);
-                let (bytes, stride) = loader.download_bytes();
-                let (w, h) = (texture.width() as u32, texture.height() as u32);
-                let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-                for row in bytes.chunks(stride).take(h as usize) {
-                    rgba.extend_from_slice(&row[..(w * 4) as usize]);
-                }
-                Picture { width: w, height: h, rgba }
-            }));
-        });
+        view.snapshot(
+            webkit6::SnapshotRegion::Visible,
+            webkit6::SnapshotOptions::NONE,
+            None::<&gtk::gio::Cancellable>,
+            move |got| {
+                let _ = tx.send(got.map_err(|e| e.message().to_string()).map(|texture| {
+                    let mut loader = gdk::TextureDownloader::new(&texture);
+                    loader.set_format(gdk::MemoryFormat::R8g8b8a8);
+                    let (bytes, stride) = loader.download_bytes();
+                    let (w, h) = (texture.width() as u32, texture.height() as u32);
+                    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+                    for row in bytes.chunks(stride).take(h as usize) {
+                        rgba.extend_from_slice(&row[..(w * 4) as usize]);
+                    }
+                    Picture {
+                        width: w,
+                        height: h,
+                        rgba,
+                    }
+                }));
+            },
+        );
         Box::pin(async move { rx.await.unwrap_or_else(|_| Err("its tab's closed".into())) })
     }
 
     fn pdf(&self, path: PathBuf) -> Fut<Result<(), String>> {
-        let Some(view) = self.view() else { return Box::pin(async { Err("its tab's closed".to_string()) }) };
+        let Some(view) = self.view() else {
+            return Box::pin(async { Err("its tab's closed".to_string()) });
+        };
         let op = webkit6::PrintOperation::new(&view);
         let settings = gtk::PrintSettings::new();
         // (the file printer's name, as GTK has it here)
         settings.set_printer(&glib::dgettext(Some("gtk40"), "Print to File"));
         settings.set(gtk::PRINT_SETTINGS_OUTPUT_FILE_FORMAT, Some("pdf"));
-        settings.set(gtk::PRINT_SETTINGS_OUTPUT_URI, glib::filename_to_uri(&path, None).ok().as_deref());
+        settings.set(
+            gtk::PRINT_SETTINGS_OUTPUT_URI,
+            glib::filename_to_uri(&path, None).ok().as_deref(),
+        );
         op.set_print_settings(&settings);
         let (tx, rx) = futures_channel_once();
         let why: Rc<RefCell<Option<String>>> = Rc::default();
         {
             let why = Rc::clone(&why);
-            op.connect_failed(move |_, error| *why.borrow_mut() = Some(error.message().to_string()));
+            op.connect_failed(move |_, error| {
+                *why.borrow_mut() = Some(error.message().to_string())
+            });
         }
         let tx = RefCell::new(Some(tx));
         op.connect_finished(move |_| {
@@ -289,7 +336,8 @@ impl Web for GtkWeb {
         op.print();
         Box::pin(async move {
             let _keep = op;
-            rx.await.unwrap_or_else(|_| Err("the page went before its PDF was written".into()))
+            rx.await
+                .unwrap_or_else(|_| Err("the page went before its PDF was written".into()))
         })
     }
 
@@ -299,8 +347,18 @@ impl Web for GtkWeb {
         }
     }
 
-    fn click(&self, x: f64, y: f64, button: &str, count: u32, mods: &[String], press_ms: Option<u64>) {
-        let (Some(at), Some(xt)) = (self.screen(x, y), XTest::get()) else { return };
+    fn click(
+        &self,
+        x: f64,
+        y: f64,
+        button: &str,
+        count: u32,
+        mods: &[String],
+        press_ms: Option<u64>,
+    ) {
+        let (Some(at), Some(xt)) = (self.screen(x, y), XTest::get()) else {
+            return;
+        };
         xt.motion(at.0, at.1);
         let _held = xt.hold(mods);
         let n = if button == "middle" { 2 } else { 1 };
@@ -316,7 +374,13 @@ impl Web for GtkWeb {
 
     fn drag(&self, path: &[(f64, f64)]) {
         let Some(xt) = XTest::get() else { return };
-        let Some(at) = path.iter().map(|(x, y)| self.screen(*x, *y)).collect::<Option<Vec<_>>>() else { return };
+        let Some(at) = path
+            .iter()
+            .map(|(x, y)| self.screen(*x, *y))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
         xt.motion(at[0].0, at[0].1);
         xt.button_state(1, true);
         for p in &at[1..] {
@@ -326,7 +390,9 @@ impl Web for GtkWeb {
     }
 
     fn key(&self, name: &str, mods: &[String]) -> Result<(), String> {
-        let xt = XTest::get().filter(|_| self.screen(0.0, 0.0).is_some()).ok_or_else(|| Self::no_display("real keys"))?;
+        let xt = XTest::get()
+            .filter(|_| self.screen(0.0, 0.0).is_some())
+            .ok_or_else(|| Self::no_display("real keys"))?;
         self.focus();
         let _held = xt.hold(mods);
         let x_name = match name {
@@ -341,11 +407,15 @@ impl Web for GtkWeb {
     }
 
     fn type_char(&self, ch: char) -> bool {
-        let Some(xt) = XTest::get().filter(|_| self.screen(0.0, 0.0).is_some()) else { return false };
+        let Some(xt) = XTest::get().filter(|_| self.screen(0.0, 0.0).is_some()) else {
+            return false;
+        };
         if ch == '\n' {
             return self.key("Enter", &[]).is_ok();
         }
-        let Some(shift) = xt.shifted(ch) else { return false };
+        let Some(shift) = xt.shifted(ch) else {
+            return false;
+        };
         self.focus();
         let shifted = ["shift".to_string()];
         let _held = xt.hold(if shift { &shifted[..] } else { &[] });
@@ -353,12 +423,16 @@ impl Web for GtkWeb {
     }
 
     fn wheel(&self, x: f64, y: f64, dx: i64, dy: i64) -> Result<(), String> {
-        let at = self.screen(x, y).ok_or_else(|| Self::no_display("a real wheel"))?;
+        let at = self
+            .screen(x, y)
+            .ok_or_else(|| Self::no_display("a real wheel"))?;
         let xt = XTest::get().ok_or_else(|| Self::no_display("a real wheel"))?;
         xt.motion(at.0, at.1);
         for (amount, back, on) in [(dy, 4, 5), (dx, 6, 7)] {
             // (X's wheel: buttons 4 up, 5 down, 6 left, 7 right; a turn's about 80 pixels)
-            let turns = ((amount.abs() as f64 / 80.0).round() as i64).max(i64::from(amount != 0)).min(40);
+            let turns = ((amount.abs() as f64 / 80.0).round() as i64)
+                .max(i64::from(amount != 0))
+                .min(40);
             for _ in 0..turns {
                 xt.button(if amount > 0 { on } else { back });
             }
@@ -368,7 +442,10 @@ impl Web for GtkWeb {
 }
 
 /// A one-shot channel whose receiver is a future (futures' oneshot, through tokio's).
-fn futures_channel_once<T>() -> (tokio::sync::oneshot::Sender<T>, tokio::sync::oneshot::Receiver<T>) {
+fn futures_channel_once<T>() -> (
+    tokio::sync::oneshot::Sender<T>,
+    tokio::sync::oneshot::Receiver<T>,
+) {
     tokio::sync::oneshot::channel()
 }
 

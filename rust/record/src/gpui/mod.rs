@@ -349,7 +349,9 @@ impl Record {
                 window.activate_window();
             }
             Request::Notes { changes, taken } => {
-                self.save_now(); // (what's typed here first, so a page changed both ways keeps both)
+                // (what's typed here first, so a page changed both ways keeps both)
+                self.take_typed(cx);
+                self.save_now();
                 let ok = self.store.take_changes(&changes);
                 let open = self
                     .store

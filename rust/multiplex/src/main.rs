@@ -43,7 +43,11 @@ impl Launch {
                 }
                 "--title" => launch.title = Some(value()?),
                 "--empty" => launch.empty = true,
-                "--no-theme" => launch.theme = None,
+                "--no-theme" => {
+                    launch.theme = None;
+                    // SAFETY: before any thread is started.
+                    unsafe { std::env::set_var("BAUDE_NO_THEME", "1") };
+                }
                 "--theme" => launch.theme = Some(value()?.into()),
                 "--dark" => launch.dark = true,
                 "--frontend" => launch.frontend = Some(value()?),
@@ -76,6 +80,9 @@ impl Launch {
                     launch.command.extend(args.by_ref());
                 }
             }
+        }
+        if launch.theme.is_none() {
+            launch.theme = client_core::themes::picked();  // (Settings' theme, as every app draws in)
         }
         Ok(launch)
     }

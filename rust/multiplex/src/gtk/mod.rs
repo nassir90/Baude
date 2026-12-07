@@ -17,7 +17,7 @@ use client_core::{
     copy::say,
     terminal::link::{self, Call, Op, Pending, Screen},
 };
-use frontend_gtk::{style::Style, widgets::px};
+use frontend_gtk::style::Style;
 use gtk::{gio, glib, prelude::*};
 use gtk4 as gtk;
 use libadwaita as adw;
@@ -104,7 +104,10 @@ impl App {
             let css = gtk::CssProvider::new();
             css.load_from_string(CSS);
             gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-            app_icon(&display);
+            frontend_gtk::widgets::app_icon(&display, APP_ID, &[
+                ("scalable", include_str!("../../../../schema/icons/apps/multiplex.svg")),
+                ("16x16", include_str!("../../../../schema/icons/apps/multiplex-16.svg")),
+            ]);
         }
         // (started for a Bot with nothing in it yet: kept till its first tab, and its last's closing)
         std::mem::forget(self.app.hold());
@@ -155,7 +158,7 @@ impl App {
         let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
         holder.add_css_class("skin-tabs");
         holder.append(&pane);
-        inside(&holder);
+        frontend_gtk::widgets::inside(&holder);
         let view = adw::ToolbarView::builder().content(&holder).build();
         view.add_css_class("baude-frame");
         let new = gtk::Button::builder().icon_name("tab-new-symbolic").tooltip_text(say("browser.new_tab", &[])).build();
@@ -425,32 +428,3 @@ impl App {
     }
 }
 
-/// The box the terminals are in, set into the frame (widgets.inside, under the bar).
-fn inside(widget: &gtk::Box) {
-    let gap = px("gap.inside");
-    widget.add_css_class("baude-inside");
-    widget.add_css_class("baude-under-bar");
-    widget.set_overflow(gtk::Overflow::Hidden);
-    widget.set_margin_start(gap);
-    widget.set_margin_end(gap);
-    widget.set_margin_bottom(gap);
-}
-
-/// Multiplex's logo by its app id, from an icon folder of its own (multiplex.themed_icon).
-fn app_icon(display: &gtk::gdk::Display) {
-    let Some(root) = client_core::fonts::bundled_dir().and_then(|d| d.parent().map(|p| p.join("multiplex-icons"))) else {
-        return;
-    };
-    for (size, svg) in [
-        ("scalable", include_str!("../../../../schema/icons/apps/multiplex.svg")),
-        ("16x16", include_str!("../../../../schema/icons/apps/multiplex-16.svg")),
-    ] {
-        let path = root.join("hicolor").join(size).join("apps").join(format!("{APP_ID}.svg"));
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(svg) {
-            let _ = std::fs::create_dir_all(path.parent().expect("a folder"));
-            let _ = std::fs::write(&path, svg);
-        }
-    }
-    gtk::IconTheme::for_display(display).add_search_path(&root);
-    gtk::Window::set_default_icon_name(APP_ID);
-}

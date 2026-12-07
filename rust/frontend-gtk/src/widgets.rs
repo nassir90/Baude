@@ -57,3 +57,32 @@ pub fn themed_icon(name: &'static str, fallback: &'static str) -> &'static str {
         .is_some_and(|display| gtk::IconTheme::for_display(&display).has_icon(name));
     if has { name } else { fallback }
 }
+
+/// widget set into the frame under its bar (widgets.inside(under_bar=True)): the inside's look, the gap around it.
+pub fn inside(widget: &impl IsA<gtk::Widget>) {
+    let gap = px("gap.inside");
+    widget.add_css_class("baude-inside");
+    widget.add_css_class("baude-under-bar");
+    widget.set_overflow(gtk::Overflow::Hidden);
+    widget.set_margin_start(gap);
+    widget.set_margin_end(gap);
+    widget.set_margin_bottom(gap);
+}
+
+/// An app's logo by its app id (svgs: each size's, "scalable" and "16x16"), from an icon folder of its own in the
+/// cache, as each app's themed_icon puts it: the window's icon from then on.
+pub fn app_icon(display: &gtk::gdk::Display, app_id: &str, svgs: &[(&str, &str)]) {
+    use etcetera::BaseStrategy;
+    let Some(root) = etcetera::choose_base_strategy().ok().map(|b| b.cache_dir().join("baude").join("app-icons")) else {
+        return;
+    };
+    for (size, svg) in svgs {
+        let path = root.join("hicolor").join(size).join("apps").join(format!("{app_id}.svg"));
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(*svg) {
+            let _ = std::fs::create_dir_all(path.parent().expect("a folder"));
+            let _ = std::fs::write(&path, svg);
+        }
+    }
+    gtk::IconTheme::for_display(display).add_search_path(&root);
+    gtk::Window::set_default_icon_name(app_id);
+}

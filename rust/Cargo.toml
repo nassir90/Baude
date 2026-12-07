@@ -11,6 +11,7 @@ members = [
     "kube",
     "mcp",
     "multiplex",
+    "emission",
     "providers",
     "scene",
     "telemetry",

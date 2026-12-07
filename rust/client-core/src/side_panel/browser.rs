@@ -1276,7 +1276,7 @@ impl Pane {
 
     /// A --scene ask for this page: `browser-state:<json>` (its state, as the Python scenes set it),
     /// `browser-frame:<path>` (a picture shown as its page), `browser-acting` (the Bot at its tools: glow and
-    /// pointer), `browser-out` (out in a window of its own). True when it was one.
+    /// pointer), `browser-read-only` (watched only), `browser-out` (out in a window of its own). True when it was one.
     pub fn scene(&mut self, ask: &str) -> bool {
         if let Some(state) = ask.strip_prefix("browser-state:") {
             if let Ok(state) = serde_json::from_str::<Value>(state) {
@@ -1307,6 +1307,10 @@ impl Pane {
             self.pointer.set_acting(true);
             self.pointer
                 .play(&json!({"seq": 1, "kind": "hover", "x": 240, "y": 180}));
+            return true;
+        }
+        if ask == "browser-read-only" {
+            self.read_only = true;
             return true;
         }
         if ask == "browser-out" {

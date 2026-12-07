@@ -33,7 +33,7 @@ use gpui_component::{
 use super::super::{
     Shell,
     skin::{Skin, decode},
-    view::{Metrics, column, icon, row},
+    view::{Metrics, column, row},
 };
 
 /// What the page keeps while another is shown: its pane.

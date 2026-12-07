@@ -95,7 +95,7 @@ pub fn span(t: &str) -> Option<&'static str> {
     ) {
         return Some("shape");
     }
-    if let Ok(Some(c)) = re(&format!(r#"^([a-z_]\w*(?:\.{id})*):\s+(["']?)([\w.-]+)\2$"#)).captures(&t) {
+    if let Ok(Some(c)) = re(&format!(r#"^([a-z_]\w*(?:\.{id})*):\s+(["']?)([\w.-]+)\2$"#)).captures(t.as_str()) {
         let value = c.get(3).unwrap().as_str();
         let lower = value.to_lowercase();
         return ((re(r"[A-Za-z]{2}").is_match(value).unwrap_or(false)
@@ -159,17 +159,17 @@ pub fn kube_kind(word: &str) -> Option<&'static str> {
 pub fn kube(t: &str) -> Option<(&'static str, String, String)> {
     let t = key(t);
     if let Ok(Some(c)) =
-        re(r"^(?:\{\{-?\s*)?\$?\.Values\.([A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*)(?:\s*-?\}\})?$").captures(&t)
+        re(r"^(?:\{\{-?\s*)?\$?\.Values\.([A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*)(?:\s*-?\}\})?$").captures(t.as_str())
     {
         return Some(("values", c[1].to_owned(), String::new()));
     }
-    if let Ok(Some(c)) = re(r"^\.?((?:spec|metadata)(?:\.[A-Za-z_][\w-]*(?:\[[^\]]*\])?)+)$").captures(&t) {
+    if let Ok(Some(c)) = re(r"^\.?((?:spec|metadata)(?:\.[A-Za-z_][\w-]*(?:\[[^\]]*\])?)+)$").captures(t.as_str()) {
         return Some(("field", re(r"\[[^\]]*\]").replace_all(&c[1], "").into_owned(), String::new()));
     }
     if full_re(r"arn:aws:eks:[\w-]+:\d+:cluster/[\w.-]+", &t) {
         return Some(("context", t, String::new()));
     }
-    if let Ok(Some(c)) = re(&format!(r"^([A-Za-z][A-Za-z0-9]*)(?:\.[\w.]+)?/({KUBE_NAME})$")).captures(&t)
+    if let Ok(Some(c)) = re(&format!(r"^([A-Za-z][A-Za-z0-9]*)(?:\.[\w.]+)?/({KUBE_NAME})$")).captures(t.as_str())
         && !re(&format!(r"(?i)\.(?:{EXT}|{MORE_EXT})$")).is_match(&c[2]).unwrap_or(false)
         && let Some(kind) = kube_kind(&c[1])
     {
@@ -437,7 +437,7 @@ pub fn candidates(
     let mut found = BTreeMap::new();
     let (text, blocks) = without_blocks(text);
     for block in blocks {
-        for m in BLOCK_ROUTE.find_iter(&block).flatten() {
+        for m in BLOCK_ROUTE.find_iter(block.as_str()).flatten() {
             found
                 .entry(key(m.as_str()))
                 .or_insert(Candidate { kind: "route", strong: false });
@@ -461,14 +461,14 @@ pub fn candidates(
             continue;
         }
         let plain = re(r"\[[^\]]*\]\([^)\s]*\)|https?://\S+").replace_all(part, " ");
-        for c in re(r"\b([A-Z][A-Za-z]+|mcp__[\w-]+) tool\b").captures_iter(&plain).flatten() {
+        for c in re(r"\b([A-Z][A-Za-z]+|mcp__[\w-]+) tool\b").captures_iter(&*plain).flatten() {
             if TOOL_NAMES.contains(&&c[1]) {
                 found
                     .entry(c[0].to_owned())
                     .or_insert(Candidate { kind: "tool", strong: true });
             }
         }
-        for c in PLAIN.captures_iter(&plain).flatten() {
+        for c in PLAIN.captures_iter(&*plain).flatten() {
             let s = c.get(0).unwrap().as_str();
             let k = ["symbol", "route", "pr", "env", "commit", "file"]
                 .into_iter()

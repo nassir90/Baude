@@ -124,6 +124,26 @@ pub struct DocsPane {
 }
 
 impl DocsPane {
+    /// A toast over the pane, gone 4 s on.
+    fn say(&mut self, toast: String, cx: &mut Context<Self>) {
+        self.toast = Some((toast, Instant::now()));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+            let _ = this.update(cx, |pane, cx| {
+                if pane
+                    .toast
+                    .as_ref()
+                    .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(4))
+                {
+                    pane.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn new(
         network: Network,
         runtime: Arc<tokio::runtime::Runtime>,
@@ -263,21 +283,7 @@ impl DocsPane {
             self.editing = None;
         }
         if let Some(toast) = self.core.take_toasts().pop() {
-            self.toast = Some((toast, Instant::now()));
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_secs(4)).await;
-                let _ = this.update(cx, |pane, cx| {
-                    if pane
-                        .toast
-                        .as_ref()
-                        .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(4))
-                    {
-                        pane.toast = None;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
+            self.say(toast, cx);
         }
         self.arm(cx);
         if self.core.listed() && self.core.sensitive && !self.scene.is_empty() {
@@ -1234,21 +1240,20 @@ impl Render for DocsPane {
                         .child(
                             icon("adwaita/document-open-symbolic.svg").text_color(theme.foreground),
                         )
-                        .on_click(cx.listener(|this, _, _, _| {
+                        .on_click(cx.listener(|this, _, _, cx| {
                             let Some(t) = this.core.target().cloned() else {
                                 return;
                             };
-                            let record = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                                .join("../../record.py");
-                            let _ = std::process::Command::new("python3")
-                                .arg(record)
-                                .args([
-                                    "--host",
-                                    &t.host,
-                                    "--notebook",
-                                    &format!("bot:{}", t.session),
-                                ])
-                                .spawn();
+                            let notebook = format!("bot:{}", t.session);
+                            super::app_dialogs::launch_record(
+                                this,
+                                client_core::record_launch::Open::Notebook {
+                                    host: &t.host,
+                                    notebook: &notebook,
+                                },
+                                cx,
+                                Self::say,
+                            );
                         })),
                 )
                 .child(

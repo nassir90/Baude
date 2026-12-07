@@ -18,7 +18,7 @@ use client_core::{
         SignInCard, SignInEvent, Source, View,
     },
 };
-use gtk::{gdk, glib, prelude::*};
+use gtk::{gdk, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
 use serde_json::Value;

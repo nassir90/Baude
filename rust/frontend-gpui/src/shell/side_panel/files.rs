@@ -41,7 +41,13 @@ pub struct State {
     chat: Option<HostItem>,
     chats: HashMap<HostItem, ChatFiles>,
     now: ChatFiles,
+    /// Each folder's entries as last read (shown while it's read again).
     listed: HashMap<String, Vec<Entry>>,
+    /// The folders read since the page was last read again, and those being read now (off the main loop).
+    fresh: HashSet<String>,
+    listing: HashSet<String>,
+    /// Folders drawn that want reading.
+    wanted: Vec<String>,
     ignored: BTreeSet<String>,
     asked_ignored: HashSet<String>,
     thumbs: HashMap<(String, u32), Option<Arc<gpui::Image>>>,
@@ -69,11 +75,13 @@ fn icon_asset(name: &str) -> &'static str {
 }
 
 impl State {
+    /// folder's entries as last read (none if it hasn't been yet); it's wanted if it's not been read since the page
+    /// was last read again (list_wanted reads it).
     fn children(&mut self, folder: &str) -> Vec<Entry> {
-        self.listed
-            .entry(folder.to_owned())
-            .or_insert_with(|| core::children(folder))
-            .clone()
+        if !self.fresh.contains(folder) && !self.listing.contains(folder) {
+            self.wanted.push(folder.to_owned());
+        }
+        self.listed.get(folder).cloned().unwrap_or_default()
     }
 
     fn open_set(&self) -> BTreeSet<String> {
@@ -118,13 +126,39 @@ fn thumb(
     None
 }
 
+/// The folders drawn that want reading read off the main loop, the page drawn again as each comes.
+fn list_wanted(shell: &mut Shell, cx: &mut Context<Shell>) {
+    let state = &mut shell.side.files;
+    for folder in std::mem::take(&mut state.wanted) {
+        if !state.listing.insert(folder.clone()) {
+            continue;
+        }
+        cx.spawn(async move |weak, cx| {
+            let read = folder.clone();
+            let entries = cx
+                .background_executor()
+                .spawn(async move { core::children(&read) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                let state = &mut this.side.files;
+                state.listing.remove(&folder);
+                state.fresh.insert(folder.clone());
+                state.listed.insert(folder, entries);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
 /// The folders listed now asked about git's ignores, off the main loop.
 fn mark_ignored(shell: &mut Shell, folders: Vec<String>, cx: &mut Context<Shell>) {
     let state = &mut shell.side.files;
     let mut paths = Vec::new();
     for folder in folders {
-        if state.asked_ignored.insert(folder.clone())
+        if state.fresh.contains(&folder)
             && let Some(entries) = state.listed.get(&folder)
+            && state.asked_ignored.insert(folder.clone())
         {
             paths.extend(entries.iter().map(|e| e.path.clone()));
         }
@@ -343,7 +377,7 @@ pub fn render(
                 .child(icon("adwaita/view-refresh-symbolic.svg").text_color(theme.foreground))
                 .on_click(cx.listener(|this, _, _, cx| {
                     let state = &mut this.side.files;
-                    state.listed.clear();
+                    state.fresh.clear();
                     state.ignored.clear();
                     state.asked_ignored.clear();
                     state.gallery_entries = None;
@@ -420,6 +454,7 @@ fn tree_view(
         };
         core::tree_rows(root, &open, &mut list)
     };
+    list_wanted(shell, cx);
     mark_ignored(shell, listed_now, cx);
     let line = theme.foreground.opacity(0.3);
     let selected = shell.side.files.now.selected.clone();

@@ -61,7 +61,7 @@ mod imp {
             let view = self.obj();
             let buffer = view.buffer();
             let color = view.color();
-            for (offset, kind, level) in self.marks.borrow().iter() {
+            for (offset, kind, _level) in self.marks.borrow().iter() {
                 let it = buffer.iter_at_offset(*offset);
                 let (here, _) = view.cursor_locations(Some(&it));
                 if *kind == "rule" {

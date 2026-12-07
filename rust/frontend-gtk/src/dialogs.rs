@@ -14,7 +14,7 @@ use client_core::{
     bot_settings, copy::say, feedback, host_ask, host_filter, mesh_versions, prefs, restart,
     state::HostItem, transcript_report,
 };
-use gtk::{gdk, gio, glib, prelude::*};
+use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
 use serde_json::Value;
@@ -1098,23 +1098,30 @@ pub fn open_record(shell: &Rc<Shell>) {
         })
     });
     let chat = chat.filter(|p| std::path::Path::new(p).exists());
-    if client_core::record_launch::hand_over(chat.as_deref()).is_some() {
-        return;
-    }
-    match client_core::record_launch::start(chat.as_deref()) {
-        Err(why) => toast(&shell.window, &why),
-        Ok(child) => {
-            let child = Rc::new(RefCell::new(child));
-            let weak = Rc::downgrade(shell);
+    launch_record(
+        shell.window.upcast_ref(),
+        client_core::record_launch::Open::chat(chat.as_deref()),
+    );
+}
+
+/// Record opened on what (the one running here handed it, else one started); why it couldn't be, or that it went as
+/// it started, said in a toast on widget.
+pub fn launch_record(widget: &gtk::Widget, what: client_core::record_launch::Open) {
+    match client_core::record_launch::open(what) {
+        Err(why) => toast(widget, &why),
+        Ok(None) => {}
+        Ok(Some(child)) => {
+            let child = RefCell::new(child);
+            let weak = widget.downgrade();
             let started = std::time::Instant::now();
             glib::timeout_add_local(Duration::from_millis(500), move || {
                 let gone = child.borrow_mut().try_wait().ok().flatten().is_some();
                 if gone {
-                    if let (Some(said), Some(shell)) = (
+                    if let (Some(said), Some(widget)) = (
                         client_core::record_launch::died(&mut child.borrow_mut()),
                         weak.upgrade(),
                     ) {
-                        toast(&shell.window, &said);
+                        toast(&widget, &said);
                     }
                     return glib::ControlFlow::Break;
                 }

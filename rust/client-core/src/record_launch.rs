@@ -41,18 +41,48 @@ fn record_data() -> PathBuf {
     }
 }
 
+/// What Record's opened on: nothing in particular, a chat's file, or a host's notebook (a Bot's docs: bot:<id>).
+#[derive(Clone, Copy, Debug)]
+pub enum Open<'a> {
+    Nothing,
+    Chat(&'a str),
+    Notebook { host: &'a str, notebook: &'a str },
+}
+
+impl Open<'_> {
+    /// A chat if there's one, else nothing.
+    pub fn chat(chat: Option<&str>) -> Open<'_> {
+        chat.map_or(Open::Nothing, Open::Chat)
+    }
+
+    /// Its request to the Record running here (notes.hand_over's).
+    fn request(&self) -> serde_json::Value {
+        match *self {
+            Open::Nothing => json!({}),
+            Open::Chat(path) => json!({"chat": std::fs::canonicalize(path)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| path.to_owned())}),
+            Open::Notebook { host, notebook } => json!({"host": host, "notebook": notebook}),
+        }
+    }
+
+    /// Its arguments to a Record started on it.
+    fn args(&self) -> Vec<&str> {
+        match *self {
+            Open::Nothing => vec![],
+            Open::Chat(path) => vec!["--chat", path],
+            Open::Notebook { host, notebook } => vec!["--host", host, "--notebook", notebook],
+        }
+    }
+}
+
 /// The request handed to the Record running here: its pid (0 if it didn't say) if it took it, None if none runs.
 #[cfg(unix)]
-pub fn hand_over(chat: Option<&str>) -> Option<u32> {
+pub fn hand_over(what: Open) -> Option<u32> {
     let mut stream =
         std::os::unix::net::UnixStream::connect(record_data().join("record.sock")).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let request = match chat {
-        Some(path) => {
-            json!({"chat": std::fs::canonicalize(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_owned())})
-        }
-        None => json!({}),
-    };
+    let request = what.request();
     stream.write_all(format!("{request}\n").as_bytes()).ok()?;
     let mut buf = [0u8; 64];
     let n = stream.read(&mut buf).ok()?;
@@ -62,7 +92,7 @@ pub fn hand_over(chat: Option<&str>) -> Option<u32> {
 }
 
 #[cfg(not(unix))]
-pub fn hand_over(_chat: Option<&str>) -> Option<u32> {
+pub fn hand_over(_what: Open) -> Option<u32> {
     None
 }
 
@@ -71,8 +101,17 @@ pub fn log_path() -> PathBuf {
     data_home().join("baude/server/record.log")
 }
 
-/// Record started with the chat (its app's command where that's this checkout's, else record.py).
-pub fn start(chat: Option<&str>) -> Result<Child, String> {
+/// Record opened on what: the one running here handed it (None), else one started on it (its app's command where
+/// that's this checkout's, else this checkout's record.py, found as it runs), or what's said if it couldn't be.
+pub fn open(what: Open) -> Result<Option<Child>, String> {
+    if hand_over(what).is_some() {
+        return Ok(None);
+    }
+    start(what).map(Some)
+}
+
+/// Record started on what (its app's command where that's this checkout's, else record.py).
+pub fn start(what: Open) -> Result<Child, String> {
     let root = prefs::checkout();
     let bins = std::env::var_os("BAUDE_BINS")
         .map(PathBuf::from)
@@ -89,9 +128,7 @@ pub fn start(chat: Option<&str>) -> Result<Child, String> {
         c.arg(root.join("record.py"));
         c
     };
-    if let Some(chat) = chat {
-        cmd.args(["--chat", chat]);
-    }
+    cmd.args(what.args());
     let log = log_path();
     if let Some(dir) = log.parent() {
         let _ = std::fs::create_dir_all(dir);

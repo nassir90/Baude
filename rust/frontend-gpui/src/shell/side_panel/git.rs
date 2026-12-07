@@ -28,7 +28,7 @@ use gpui::{
     div, point, prelude::FluentBuilder, px, size,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, Selectable, Sizable, Theme, switch::Switch, tooltip::Tooltip,
+    ActiveTheme, Disableable, Selectable, Theme, switch::Switch, tooltip::Tooltip,
 };
 use serde_json::Value;
 

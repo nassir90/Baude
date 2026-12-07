@@ -10,7 +10,7 @@ use client_core::{
     main_menu::{self, Action, Section, UsageRow, UsageTarget},
     prefs::GeneralSettings,
 };
-use gtk::{gio, glib, prelude::*};
+use gtk::{gio, glib};
 use gtk4 as gtk;
 use libadwaita::prelude::*;
 

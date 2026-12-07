@@ -11,7 +11,7 @@ use client_core::{
     host_ask,
     host_filter::HostChoice,
 };
-use gtk::{glib, prelude::*};
+use gtk::glib;
 use gtk4 as gtk;
 use libadwaita as adw;
 use serde_json::Value;

@@ -315,6 +315,23 @@ async fn main() -> ExitCode {
                     .await
                 {
                     walk.shot("inbox-pictures").await;
+                    let _ = chrome.eval(&click_text("Pictures")).await;
+                    if walk
+                        .step(
+                            "gallery",
+                            chrome
+                                .wait_for(
+                                    "document.querySelectorAll('.gallery-tile img').length >= 1",
+                                    "the Inbox's pictures",
+                                )
+                                .await,
+                        )
+                        .await
+                    {
+                        walk.shot("gallery").await;
+                        walk.check("gallery").await;
+                    }
+                    let _ = chrome.eval(&click_text("Asks")).await;
                 }
                 let _ = chrome
                     .eval("[...document.querySelectorAll('.ask-title .link-button')].find(b => b.textContent.includes('card terminal'))?.click()")

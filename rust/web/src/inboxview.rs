@@ -179,8 +179,17 @@ fn InboxList() -> impl IntoView {
                         search: say("subscriptions.search_hosts", &[]),
                     }
                 />
+                <div class="linked inbox-views" role="group">
+                    <button type="button" aria-pressed=move || (!view.with(|v| v.inbox_pictures)).to_string()
+                        on:click=move |_| view.update(|v| v.inbox_pictures = false)>{say("inbox.view_asks", &[])}</button>
+                    <button type="button" aria-pressed=move || view.with(|v| v.inbox_pictures).to_string()
+                        on:click=move |_| view.update(|v| v.inbox_pictures = true)>{say("inbox.view_pictures", &[])}</button>
+                </div>
             </div>
-            <div class="inbox-list">
+            <Show when=move || view.with(|v| v.inbox_pictures)>
+                <Gallery inbox=inbox/>
+            </Show>
+            <div class="inbox-list" class:hidden=move || view.with(|v| v.inbox_pictures)>
                 <For
                     each=move || inbox.get().asks
                     key=ask_key
@@ -465,5 +474,93 @@ fn AskCard(ask: AskRef) -> impl IntoView {
             <p class="dim-label caption ask-from">{ask.from_line()}</p>
             <AskView ask=ask cut=true/>
         </article>
+    }
+}
+
+/// The Inbox's Pictures (inboxview.Gallery): every picture of the asks the search and filters leave, newest
+/// first, under each day's heading; each cropped to 16:10, its ask's title under it, then who asked and when.
+/// The picture opens large; the words open the ask.
+#[component]
+fn Gallery(inbox: Memo<inbox::Inbox>) -> impl IntoView {
+    use crate::imageviews::{AskPicture, PictureSource};
+    let view = shell().view;
+    let days = Memo::new(move |_| {
+        let now = rt::now();
+        let mut days: Vec<(
+            String,
+            String,
+            Vec<(AskRef, client_core::inboxask::Preview)>,
+        )> = Vec::new();
+        inbox.with(|i| {
+            let mut asks: Vec<&AskRef> = i
+                .asks
+                .iter()
+                .chain(&i.replied)
+                .chain(i.dismissed.iter().flat_map(|d| &d.asks))
+                .collect();
+            asks.sort_by(|a, b| {
+                b.ask
+                    .at
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    .total_cmp(&a.ask.at.as_f64().unwrap_or(0.0))
+            });
+            for a in asks {
+                let Some(latest) = a.latest() else { continue };
+                let (key, label) = inbox::date_group(a.ask.at.as_f64().unwrap_or(0.0), now);
+                for p in client_core::inboxask::gallery_pictures(latest) {
+                    match days.last_mut().filter(|d| d.0 == key) {
+                        Some(day) => day.2.push((a.clone(), p)),
+                        None => days.push((key.clone(), label.clone(), vec![(a.clone(), p)])),
+                    }
+                }
+            }
+        });
+        days
+    });
+    let searched = move || {
+        view.with(|v| {
+            !v.inbox_query.trim().is_empty()
+                || !v.inbox_bots.is_empty()
+                || !v.inbox_hosts.is_empty()
+        })
+    };
+    view! {
+        <div class="inbox-list gallery">
+            {move || days.with(Vec::is_empty).then(|| view! {
+                <p class="inbox-empty dim-label">{say(if searched() { "find.no_matches" } else { "inbox.no_pictures" }, &[])}</p>
+            })}
+            <For
+                each=move || days.get()
+                key=|(key, _, tiles)| (key.clone(), tiles.iter().map(|(a, p)| (a.ask.id.clone(), p.name.clone())).collect::<Vec<_>>())
+                children=move |(_, label, tiles)| view! {
+                    <h2 class="sidebar-folder inbox-day">{label}</h2>
+                    <div class="gallery-grid">
+                        {tiles.into_iter().map(|(a, p)| {
+                            let n = a.latest().and_then(|v| v.n.as_ref()).and_then(|n| n.as_i64()).unwrap_or(a.ask.versions.len() as i64);
+                            let source = PictureSource {
+                                host: a.host.clone(),
+                                ask: a.ask.id.clone(),
+                                version: n,
+                                pictures: a.latest().map(|v| v.pictures.clone()).unwrap_or_default(),
+                            };
+                            let item = a.item();
+                            let when = inbox::clock_when(a.ask.at.as_f64().unwrap_or(0.0), rt::now());
+                            view! {
+                                <figure class="gallery-tile">
+                                    <AskPicture source=source name=p.name.clone() alt=p.alt.clone()/>
+                                    <figcaption>
+                                        <button type="button" class="link-button" on:click=move |_| view.update(|v| v.open_ask(item.clone()))>
+                                            <strong>{a.title()}</strong>
+                                        </button>
+                                        <span class="dim-label caption">{format!("{} · {when}", a.asker)}</span>
+                                    </figcaption>
+                                </figure>
+                            }
+                        }).collect_view()}
+                    </div>
+                }
+            />
+        </div>
     }
 }

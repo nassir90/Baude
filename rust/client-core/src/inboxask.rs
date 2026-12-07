@@ -60,6 +60,24 @@ pub fn previewed(version: &InboxVersion) -> Vec<Preview> {
         .collect()
 }
 
+/// Every picture of an ask's latest version, as the Inbox's Pictures show them: those its body and picture
+/// buttons show, in their order, then the rest it lists (inboxview.gallery_pictures).
+pub fn gallery_pictures(version: &InboxVersion) -> Vec<Preview> {
+    let mut out = previewed(version);
+    for p in &version.pictures {
+        if !out.iter().any(|seen| seen.name == p.name) {
+            out.push(Preview {
+                name: p.name.clone(),
+                alt: p.name.clone(),
+                width: p.width.clone().flatten().and_then(|w| w.as_i64()),
+                height: p.height.clone().flatten().and_then(|h| h.as_i64()),
+                number: None,
+            });
+        }
+    }
+    out
+}
+
 /// The version's picture of that name, as listed.
 pub fn picture<'a>(version: &'a InboxVersion, name: &str) -> Option<&'a InboxPicture> {
     version.pictures.iter().find(|p| p.name == name)

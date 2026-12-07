@@ -322,3 +322,16 @@ input[role=switch]:checked::after { left: 20px; }
 .linked button[aria-pressed=true] { background: color-mix(in srgb, currentColor 22%, transparent); }
 .thread-comment { flex-direction: column; align-items: flex-end; gap: 2px; }
 .ask-buttons .menu-anchor > button { display: inline-flex; align-items: center; gap: 4px; }
+.inbox-views { margin-left: auto; }
+.gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+@media (min-width: 1200px) { .gallery-grid { grid-template-columns: repeat(4, 1fr); } }
+@media (max-width: 700px) { .gallery-grid { grid-template-columns: repeat(2, 1fr); } }
+.gallery-tile { margin: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.gallery-tile .ask-picture { aspect-ratio: 16 / 10 !important; margin: 0; }
+.gallery-tile figcaption { display: flex; flex-direction: column; min-width: 0; }
+.gallery-tile figcaption strong, .gallery-tile figcaption .caption { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+@media (max-width: 700px) {
+    .inbox-views { order: -1; width: 100%; margin: 0; }
+    .inbox-top .search-entry { order: -2; flex-basis: 100%; }
+    .inbox-views button { flex: 1; }
+}

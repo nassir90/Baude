@@ -489,6 +489,8 @@ pub struct ViewState {
     pub inbox_bots: BTreeSet<String>,
     /// The Inbox's sections folded: "warnings", "pending", "running".
     pub inbox_folded: BTreeSet<String>,
+    /// The Inbox shows its pictures (Asks · Pictures), kept for next time.
+    pub inbox_pictures: bool,
     pub folded_groups: BTreeSet<String>,
     pub sidebar_query: String,
     pub side_panel_open: bool,

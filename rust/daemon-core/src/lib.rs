@@ -9,6 +9,7 @@ mod antigravity;
 mod antigravityquota;
 mod atomic;
 mod autofix;
+mod backoff;
 mod bot;
 mod catalogue;
 mod claudetrust;

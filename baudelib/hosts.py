@@ -13,6 +13,18 @@ from baudelib.serverstate import lock_path, running_pid, state_home
 HEADLESS = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "baude_headless.py")
 
 
+def host_command():
+    """What starts this machine's host process: ~/.local/bin/baude-headless if another daemon's installed there (the
+    Rust one's launcher, `baude-daemon install`, which Baude's bins leave as they are), else this checkout's
+    baude_headless.py."""
+    from baudelib import bins
+    text, ours = bins._read("baude-headless")
+    if text is not None and not ours and text.startswith("#!/bin/sh\n# baude-daemon:") and \
+            os.access(bins.path("baude-headless"), os.X_OK):
+        return [bins.path("baude-headless")]
+    return [sys.executable, HEADLESS]
+
+
 def start_here(wait=20.0, follow_checkout=True, auto_update=False):
     """This machine's host process, started if it isn't running (in a process of its own, which goes on after this
     one: its output in its state folder's host.log; one started meanwhile by another head is found, as there's one
@@ -36,7 +48,7 @@ def start_here(wait=20.0, follow_checkout=True, auto_update=False):
             return False  # it there and go; a head offers to end it instead, wedged_pid, restart_wedged)
     os.makedirs(state_home(), exist_ok=True)
     with open(os.path.join(state_home(), "host.log"), "ab") as log:
-        subprocess.Popen([sys.executable, HEADLESS, "serve", *(["--follow-checkout"] if follow_checkout else []),
+        subprocess.Popen([*host_command(), "serve", *(["--follow-checkout"] if follow_checkout else []),
                           *(["--auto-update"] if auto_update else [])],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, start_new_session=True)
     return wire.wait_for_socket(path, wait)

@@ -1,0 +1,746 @@
+//! Git and GitHub for the catalogue, as lookupgit.py has them: running git (`git`), and the pull requests and issues
+//! of the GitHub repositories a folder's checkout came from (`GITHUB`), read with the gh CLI, only ever with GET, kept
+//! on disk for the next start and asked again with the ETag of the last answer.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
+
+use regex::Regex;
+use serde_json::{Value, json};
+
+use crate::wording::say;
+
+const GITHUB_LOOK_S: f64 = 60.0;
+const GITHUB_PLAIN_S: f64 = 300.0;
+const GITHUB_LOOKS_A_MINUTE: f64 = 6.0;
+const GITHUB_REPOS: usize = 24;
+const GITHUB_RECENT: usize = 50;
+const GITHUB_OPEN: usize = 100;
+const GITHUB_KEEP: i64 = 100;
+const GITHUB_OUT_S: f64 = 600.0;
+const GITHUB_GONE_S: f64 = 3600.0;
+const GITHUB_TIMEOUT_S: u64 = 30;
+const GITHUB_BACKOFF_S: f64 = 1800.0;
+const GITHUB_SCAN_S: f64 = 300.0;
+
+/// The git to run (macOS's /usr/bin/git stand-in asked once for the developer tools' own).
+pub(crate) fn git_exe() -> &'static str {
+    static GIT: OnceLock<String> = OnceLock::new();
+    GIT.get_or_init(|| {
+        let mut path =
+            crate::deps::which("git").map_or_else(|| "git".to_owned(), |p| p.display().to_string());
+        if cfg!(target_os = "macos") && path == "/usr/bin/git" {
+            let found = output(Command::new("xcrun").args(["--find", "git"]), 10)
+                .map(|(_, out, _)| String::from_utf8_lossy(&out).trim().to_owned())
+                .unwrap_or_default();
+            if !found.is_empty() && is_executable(Path::new(&found)) {
+                path = found;
+            }
+        }
+        path
+    })
+}
+
+fn is_executable(path: &Path) -> bool {
+    crate::platform::is_executable(path)
+}
+
+/// A program's (exit code, stdout, stderr), killed after timeout seconds (None then, or if it couldn't start).
+pub(crate) fn output(cmd: &mut Command, timeout: u64) -> Option<(i32, Vec<u8>, Vec<u8>)> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let mut out = child.stdout.take()?;
+    let mut err = child.stderr.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut out, &mut b);
+        b
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut err, &mut b);
+        b
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout);
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code().unwrap_or(-1),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    Some((
+        code,
+        reader.join().unwrap_or_default(),
+        err_reader.join().unwrap_or_default(),
+    ))
+}
+
+/// git's output in cwd (by -C), or None if it failed or git isn't there.
+pub(crate) fn git(cwd: Option<&Path>, args: &[&str], timeout: u64) -> Option<String> {
+    git_raw(cwd, args, timeout).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+pub(crate) fn git_raw(cwd: Option<&Path>, args: &[&str], timeout: u64) -> Option<Vec<u8>> {
+    if let Some(cwd) = cwd
+        && !cwd.is_dir()
+    {
+        return None;
+    }
+    let mut cmd = Command::new(git_exe());
+    if let Some(cwd) = cwd {
+        cmd.arg("-C").arg(cwd);
+    }
+    cmd.args(args);
+    let (code, out, _) = output(&mut cmd, timeout)?;
+    (code == 0).then_some(out)
+}
+
+/// A pull request's logo, or an issue's.
+pub(crate) fn github_icon(issue: bool, state: &str) -> &'static str {
+    if issue {
+        return if state == "closed" {
+            "issue_closed"
+        } else {
+            "issue"
+        };
+    }
+    match state {
+        "merged" => "pr_merged",
+        "closed" => "pr_closed",
+        _ => "pr_open",
+    }
+}
+
+/// The gh CLI, or None (BAUDE_GH: another, or empty for none).
+pub(crate) fn gh_path() -> Option<PathBuf> {
+    if let Ok(gh) = std::env::var("BAUDE_GH") {
+        return (!gh.is_empty()).then(|| PathBuf::from(gh));
+    }
+    crate::deps::which("gh").or_else(|| {
+        ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| is_executable(p))
+    })
+}
+
+fn github_remote() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?:^|[/@])(?:www\.)?github\.com[:/]([\w-][\w.-]*/[\w-][\w.-]*?)(?:\.git)?/?$")
+            .unwrap()
+    })
+}
+
+/// The GitHub repositories a checkout came from: its origin's and its upstream's, else the first it has.
+fn github_remotes(checkout: &Path) -> Vec<String> {
+    let mut named: Vec<(String, String)> = Vec::new();
+    for line in git(
+        Some(checkout),
+        &["config", "--get-regexp", r"^remote\..*\.url$"],
+        5,
+    )
+    .unwrap_or_default()
+    .lines()
+    {
+        let (key, url) = line.split_once(' ').unwrap_or((line, ""));
+        if let Some(m) = github_remote().captures(url.trim())
+            && !m[1].contains("..")
+            && key.len() > "remote.".len() + ".url".len()
+        {
+            let name = key["remote.".len()..key.len() - ".url".len()].to_owned();
+            if !named.iter().any(|(n, _)| *n == name) {
+                named.push((name, m[1].to_owned()));
+            }
+        }
+    }
+    let mut wanted: Vec<String> = ["origin", "upstream"]
+        .iter()
+        .filter_map(|n| named.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()))
+        .collect();
+    if wanted.is_empty() {
+        wanted = named.into_iter().take(1).map(|(_, v)| v).collect();
+    }
+    let mut out = Vec::new();
+    for w in wanted {
+        if !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out
+}
+
+/// The git checkout a folder's in (its top), or None.
+fn github_checkout(folder: &Path) -> Option<String> {
+    let top = git(Some(folder), &["rev-parse", "--show-toplevel"], 5)?;
+    let top = top.trim();
+    (!top.is_empty()).then(|| top.to_owned())
+}
+
+/// GitHub's answer to a GET of path: (status, headers lower case, body, gh's exit code).
+fn gh_get(
+    path: &str,
+    etag: Option<&str>,
+) -> (Option<u16>, HashMap<String, String>, Vec<u8>, Option<i32>) {
+    let Some(exe) = gh_path() else {
+        return (None, HashMap::new(), Vec::new(), None);
+    };
+    let mut cmd = Command::new(exe);
+    cmd.args([
+        "api",
+        "--hostname",
+        "github.com",
+        "--method",
+        "GET",
+        "-i",
+        "-H",
+        "Accept: application/vnd.github+json",
+    ]);
+    if let Some(etag) = etag.filter(|e| !e.is_empty()) {
+        cmd.args(["-H", &format!("If-None-Match: {etag}")]);
+    }
+    cmd.arg(path)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1");
+    let Some((code, out, _)) = output(&mut cmd, GITHUB_TIMEOUT_S) else {
+        return (None, HashMap::new(), Vec::new(), None);
+    };
+    static STATUS: OnceLock<regex::bytes::Regex> = OnceLock::new();
+    static SPLIT: OnceLock<regex::bytes::Regex> = OnceLock::new();
+    let status = STATUS.get_or_init(|| regex::bytes::Regex::new(r"^HTTP/[\d.]+ (\d+)").unwrap());
+    let Some(m) = status.captures(&out) else {
+        return (None, HashMap::new(), Vec::new(), Some(code));
+    };
+    let status: u16 = String::from_utf8_lossy(&m[1]).parse().unwrap_or(0);
+    let split = SPLIT.get_or_init(|| regex::bytes::Regex::new(r"\r?\n\r?\n").unwrap());
+    let (head, body) = match split.find(&out) {
+        Some(at) => (&out[..at.start()], out[at.end()..].to_vec()),
+        None => (&out[..], Vec::new()),
+    };
+    let mut headers = HashMap::new();
+    for line in String::from_utf8_lossy(head).lines().skip(1) {
+        let (name, value) = line.split_once(':').unwrap_or((line, ""));
+        headers.insert(name.trim().to_lowercase(), value.trim().to_owned());
+    }
+    (Some(status), headers, body, Some(code))
+}
+
+/// What's kept of an issue or a pull request as GitHub's REST API says it.
+fn github_kept(p: &Value) -> Option<Value> {
+    let number = p.get("number")?.clone();
+    let pr = p.get("pull_request").is_some() || p.get("merged_at").is_some();
+    static SPACE: OnceLock<Regex> = OnceLock::new();
+    let space = SPACE.get_or_init(|| Regex::new(r"\s+").unwrap());
+    let title: String = space
+        .replace_all(p["title"].as_str().unwrap_or(""), " ")
+        .trim()
+        .chars()
+        .take(300)
+        .collect();
+    let pull = if p.get("pull_request").is_some_and(crate::state::truthy) {
+        &p["pull_request"]
+    } else {
+        p
+    };
+    let state = if crate::state::truthy(&pull["merged_at"]) {
+        "merged"
+    } else if p["state"] == "closed" {
+        "closed"
+    } else {
+        "open"
+    };
+    Some(
+        json!({"number": number, "title": title, "pr": pr, "state": state, "draft": crate::state::truthy(&p["draft"]),
+                "updated": p["updated_at"].as_str().filter(|u| !u.is_empty()).unwrap_or("")}),
+    )
+}
+
+/// An item of the catalogue's for a pull request or an issue kept.
+fn github_listing(repo: &str, kept: &Value) -> Value {
+    let (number, pr, state) = (
+        &kept["number"],
+        kept["pr"] == true,
+        kept["state"].as_str().unwrap_or("open"),
+    );
+    let what = if pr {
+        match state {
+            "merged" => say("lookup.merged_pull_request", &[]),
+            "closed" => say("lookup.closed_pull_request", &[]),
+            _ if kept["draft"] == true => say("lookup.draft_pull_request", &[]),
+            _ => say("lookup.pull_request", &[]),
+        }
+    } else if state == "closed" {
+        say("lookup.closed_issue", &[])
+    } else {
+        say("lookup.issue", &[])
+    };
+    let url = format!(
+        "https://github.com/{repo}/{}/{number}",
+        if pr { "pull" } else { "issues" }
+    );
+    let surface = format!("{repo}#{number}");
+    let mut github = kept.clone();
+    github["repo"] = json!(repo);
+    github["url"] = json!(url);
+    let kind = if pr { "pr" } else { "issue" };
+    let entry = json!({"kind": kind, "hint": null, "sources": [[what, repo]], "github": github});
+    json!({"surface": surface, "canonical": surface, "faint": false, "icon": github_icon(!pr, state), "what": what,
+           "summary": format!("{} · {repo}", kept["title"].as_str().unwrap_or("")), "kind": kind, "path": null,
+           "line": null, "entry": entry, "label": crate::text::str_of(number)})
+}
+
+struct Repo {
+    listing: Vec<Value>,
+    recent: Vec<Value>,
+    open: Vec<Value>,
+    etags: serde_json::Map<String, Value>,
+    looked: f64,
+    paused: f64,
+    open_due: bool,
+    pulls: bool,
+}
+
+struct InFolder {
+    repos: Vec<String>,
+    at: f64,
+    keys: Vec<String>,
+    parts: Option<Vec<usize>>,
+}
+
+#[derive(Default)]
+struct State {
+    lists: HashMap<String, Vec<Value>>,
+    repos: HashMap<String, Repo>,
+    folders: Vec<(String, InFolder)>,
+    paused: f64,
+    fails: u32,
+    out: bool,
+    publishes: usize,
+}
+
+/// The pull requests and issues of the GitHub repositories in the folders in use (lookupgit.GitHub).
+pub(crate) struct GitHub {
+    state: Mutex<State>,
+    /// (one round at a time)
+    one: Mutex<()>,
+    todo: Mutex<Vec<String>>,
+    running: Mutex<bool>,
+}
+
+pub(crate) static GITHUB: OnceLock<GitHub> = OnceLock::new();
+
+pub(crate) fn github() -> &'static GitHub {
+    GITHUB.get_or_init(|| GitHub {
+        state: Mutex::new(State::default()),
+        one: Mutex::new(()),
+        todo: Mutex::new(Vec::new()),
+        running: Mutex::new(false),
+    })
+}
+
+/// The empty list of a folder whose repositories haven't been read: GitHub.NOTHING.
+pub(crate) const NOTHING: &[Value] = &[];
+
+impl GitHub {
+    /// The items of the repositories in a folder, as they were last read, or None (NOTHING) if none were.
+    pub(crate) fn listed(&self, folder: &str) -> Option<Vec<Value>> {
+        self.state.lock().unwrap().lists.get(folder).cloned()
+    }
+
+    /// Look at the repositories in use, if it's time to: at once, not waiting for it.
+    pub(crate) fn look(&'static self, folders: &[String]) {
+        let folders: Vec<String> = folders.iter().filter(|f| !f.is_empty()).cloned().collect();
+        if folders.is_empty() || gh_path().is_none() {
+            return;
+        }
+        self.todo.lock().unwrap().extend(folders);
+        let mut running = self.running.lock().unwrap();
+        if !*running {
+            *running = true;
+            let _ = std::thread::Builder::new()
+                .name("lookup-github".into())
+                .spawn(move || {
+                    loop {
+                        let folders = std::mem::take(&mut *self.todo.lock().unwrap());
+                        if folders.is_empty() {
+                            let mut running = self.running.lock().unwrap();
+                            if self.todo.lock().unwrap().is_empty() {
+                                *running = false;
+                                return;
+                            }
+                            continue;
+                        }
+                        self.round(&folders);
+                    }
+                });
+        }
+    }
+
+    fn round(&self, folders: &[String]) {
+        if gh_path().is_none() {
+            return;
+        }
+        let _one = self.one.lock().unwrap();
+        let repos = self.in_use(folders);
+        {
+            let mut st = self.state.lock().unwrap();
+            for repo in &repos {
+                if !st.repos.contains_key(repo) {
+                    let r = load(repo);
+                    st.repos.insert(repo.clone(), r);
+                }
+            }
+            publish(&mut st);
+        }
+        let every = GITHUB_LOOK_S.max(60.0 * repos.len() as f64 / GITHUB_LOOKS_A_MINUTE);
+        for repo in &repos {
+            let now = crate::state::now();
+            let due = {
+                let st = self.state.lock().unwrap();
+                if now < st.paused {
+                    break;
+                }
+                let r = &st.repos[repo];
+                let wait = if r.etags.get("recent").is_some_and(crate::state::truthy) {
+                    every
+                } else {
+                    GITHUB_PLAIN_S
+                };
+                now >= r.paused && now - r.looked >= wait
+            };
+            if due {
+                self.read(repo);
+                publish(&mut self.state.lock().unwrap());
+            }
+        }
+    }
+
+    fn in_use(&self, folders: &[String]) -> Vec<String> {
+        let mut seen_folders: Vec<&String> = Vec::new();
+        for f in folders {
+            if !seen_folders.contains(&f) {
+                seen_folders.push(f);
+            }
+        }
+        let each: Vec<Vec<String>> = seen_folders.iter().map(|f| self.in_folder(f)).collect();
+        let mut order: Vec<String> = each.iter().filter_map(|r| r.first().cloned()).collect();
+        let longest = each.iter().map(Vec::len).max().unwrap_or(0);
+        for i in 1..longest {
+            order.extend(each.iter().filter_map(|r| r.get(i).cloned()));
+        }
+        let mut out = Vec::new();
+        for r in order {
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+        out.truncate(GITHUB_REPOS);
+        out
+    }
+
+    fn in_folder(&self, folder: &str) -> Vec<String> {
+        {
+            let st = self.state.lock().unwrap();
+            if let Some((_, k)) = st.folders.iter().find(|(f, _)| f == folder)
+                && crate::state::now() - k.at <= GITHUB_SCAN_S
+            {
+                return k.repos.clone();
+            }
+        }
+        let top = github_checkout(Path::new(folder));
+        let mut repos = top
+            .as_deref()
+            .map(|t| github_remotes(Path::new(t)))
+            .unwrap_or_default();
+        repos.truncate(GITHUB_REPOS);
+        let mut keys = vec![folder.to_owned()];
+        if let Some(t) = top
+            && t != folder
+        {
+            keys.push(t);
+        }
+        let mut st = self.state.lock().unwrap();
+        let known = InFolder {
+            repos: repos.clone(),
+            at: crate::state::now(),
+            keys,
+            parts: None,
+        };
+        match st.folders.iter_mut().find(|(f, _)| f == folder) {
+            Some((_, k)) => {
+                let parts = k.parts.take();
+                *k = known;
+                k.parts = parts;
+            }
+            None => st.folders.push((folder.to_owned(), known)),
+        }
+        repos
+    }
+
+    fn read(&self, repo: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .repos
+            .get_mut(repo)
+            .unwrap()
+            .looked = crate::state::now();
+        let query_recent =
+            format!("state=all&sort=updated&direction=desc&per_page={GITHUB_RECENT}");
+        let mut recent = self.get(repo, "recent", &query_recent);
+        if recent == "no issues" {
+            {
+                let mut st = self.state.lock().unwrap();
+                let r = st.repos.get_mut(repo).unwrap();
+                r.pulls = true;
+                r.etags.clear();
+            }
+            recent = self.get(repo, "recent", &query_recent);
+        }
+        if recent == "changed" {
+            self.state
+                .lock()
+                .unwrap()
+                .repos
+                .get_mut(repo)
+                .unwrap()
+                .open_due = true;
+        }
+        let open_due = self.state.lock().unwrap().repos[repo].open_due;
+        if matches!(recent, "changed" | "same")
+            && open_due
+            && matches!(
+                self.get(
+                    repo,
+                    "open",
+                    &format!("state=open&sort=updated&direction=desc&per_page={GITHUB_OPEN}")
+                ),
+                "changed" | "same"
+            )
+        {
+            self.state
+                .lock()
+                .unwrap()
+                .repos
+                .get_mut(repo)
+                .unwrap()
+                .open_due = false;
+        }
+    }
+
+    fn get(&self, repo: &str, which: &str, query: &str) -> &'static str {
+        let (pulls, etag) = {
+            let st = self.state.lock().unwrap();
+            let r = &st.repos[repo];
+            (
+                r.pulls,
+                r.etags
+                    .get(which)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            )
+        };
+        let path = format!(
+            "repos/{repo}/{}?{query}",
+            if pulls { "pulls" } else { "issues" }
+        );
+        let (status, head, body, code) = gh_get(&path, etag.as_deref());
+        let now = crate::state::now();
+        let mut st = self.state.lock().unwrap();
+        if code == Some(4) || status == Some(401) {
+            st.out = true;
+            st.paused = now + GITHUB_OUT_S;
+            return "failed";
+        }
+        let Some(status) = status.filter(|s| *s < 500) else {
+            st.fails += 1;
+            st.paused = now + GITHUB_BACKOFF_S.min(GITHUB_LOOK_S * 2f64.powi(st.fails as i32));
+            return "failed";
+        };
+        st.fails = 0;
+        st.out = false;
+        let left = head
+            .get("x-ratelimit-remaining")
+            .cloned()
+            .unwrap_or_default();
+        let reset: f64 = head
+            .get("x-ratelimit-reset")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0);
+        let wait: f64 = head
+            .get("retry-after")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0);
+        if (status == 403 || status == 429) && (wait != 0.0 || left == "0") {
+            st.paused = (now + wait).max(reset).max(now + GITHUB_LOOK_S);
+            return "failed";
+        }
+        if !left.is_empty()
+            && left.bytes().all(|b| b.is_ascii_digit())
+            && left.parse::<i64>().unwrap_or(0) < GITHUB_KEEP
+        {
+            st.paused = st.paused.max(reset);
+        }
+        if status == 304 {
+            return "same";
+        }
+        let r = st.repos.get_mut(repo).unwrap();
+        if status == 410 && !r.pulls {
+            return "no issues";
+        }
+        if status != 200 {
+            r.paused = now + GITHUB_GONE_S;
+            if status == 404 {
+                r.listing.clear();
+                r.recent.clear();
+                r.open.clear();
+                r.etags.clear();
+                let _ = std::fs::remove_file(path_of(repo));
+            }
+            return "gone";
+        }
+        let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&body) else {
+            return "failed";
+        };
+        let Some(kept) = items
+            .iter()
+            .map(github_kept)
+            .collect::<Option<Vec<Value>>>()
+        else {
+            return "failed";
+        };
+        let same = if which == "recent" {
+            kept == r.recent
+        } else {
+            kept == r.open
+        };
+        if which == "recent" {
+            r.recent = kept;
+        } else {
+            r.open = kept;
+        }
+        r.etags.insert(
+            which.into(),
+            json!(head.get("etag").cloned().unwrap_or_default()),
+        );
+        if !same {
+            r.listing = listing(repo, &r.recent, &r.open);
+        }
+        save(repo, r);
+        if same { "same" } else { "changed" }
+    }
+}
+
+/// A repository's two lists as one, the latest first.
+fn listing(repo: &str, recent: &[Value], open: &[Value]) -> Vec<Value> {
+    let mut all: Vec<&Value> = recent.iter().chain(open).collect();
+    all.sort_by(|a, b| a["updated"].as_str().cmp(&b["updated"].as_str()));
+    let mut latest: Vec<(String, &Value)> = Vec::new();
+    for it in all {
+        let key = it["number"].to_string();
+        match latest.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, v)) => *v = it,
+            None => latest.push((key, it)),
+        }
+    }
+    let mut items: Vec<&Value> = latest.into_iter().map(|(_, v)| v).collect();
+    items.sort_by(|a, b| b["updated"].as_str().cmp(&a["updated"].as_str()));
+    items
+        .into_iter()
+        .map(|it| github_listing(repo, it))
+        .collect()
+}
+
+/// What's listed for each folder as things are: nothing while signed out.
+fn publish(st: &mut State) {
+    let out = st.out;
+    let mut updates: Vec<(Vec<String>, Vec<Value>)> = Vec::new();
+    let State { folders, repos, .. } = st;
+    for (_, folder) in folders.iter_mut() {
+        let parts: Vec<&Repo> = if out {
+            vec![]
+        } else {
+            folder.repos.iter().filter_map(|r| repos.get(r)).collect()
+        };
+        // (a list is a new one only if one of its parts changed: their ids are their listings' addresses)
+        let ids: Vec<usize> = parts
+            .iter()
+            .map(|r| r.listing.as_ptr() as usize ^ r.listing.len())
+            .collect();
+        if folder.parts.as_ref() != Some(&ids) {
+            folder.parts = Some(ids);
+            let made: Vec<Value> = parts
+                .iter()
+                .flat_map(|r| r.listing.iter().cloned())
+                .collect();
+            updates.push((folder.keys.clone(), made));
+        }
+    }
+    for (keys, made) in updates {
+        for key in keys {
+            if !made.is_empty() || st.lists.contains_key(&key) {
+                st.lists.insert(key, made.clone());
+                st.publishes += 1;
+            }
+        }
+    }
+}
+
+fn path_of(repo: &str) -> PathBuf {
+    let cache = crate::state::xdg("XDG_CACHE_HOME", ".cache");
+    let quoted: String = url::form_urlencoded::byte_serialize(repo.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    cache
+        .join("baude")
+        .join("github")
+        .join(format!("{quoted}.json"))
+}
+
+fn load(repo: &str) -> Repo {
+    let mut r = Repo {
+        listing: vec![],
+        recent: vec![],
+        open: vec![],
+        etags: serde_json::Map::new(),
+        looked: 0.0,
+        paused: 0.0,
+        open_due: false,
+        pulls: false,
+    };
+    if let Some(kept) = crate::state::read_json(&path_of(repo))
+        && let (Some(recent), Some(open), Some(etags)) = (
+            kept["recent"].as_array(),
+            kept["open"].as_array(),
+            kept["etags"].as_object(),
+        )
+    {
+        r.listing = listing(repo, recent, open);
+        r.recent = recent.clone();
+        r.open = open.clone();
+        r.etags = etags.clone();
+        r.pulls = crate::state::truthy(&kept["pulls"]);
+    }
+    r
+}
+
+fn save(repo: &str, r: &Repo) {
+    let body = json!({"recent": r.recent, "open": r.open, "etags": r.etags, "pulls": r.pulls});
+    let _ = crate::state::write_json(&path_of(repo), &body);
+}

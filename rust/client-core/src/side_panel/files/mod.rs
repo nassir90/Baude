@@ -1,0 +1,632 @@
+//! The Files page (codeview.FilesPage, schema/ui/Files.panel.json): the chat's folder as a tree (folders first, then
+//! files, by name; .git left out; what git ignores dimmed), or one folder at a time as a gallery (its folders as
+//! buttons, then its pictures in justified rows, then the rest as tiles). Read from the disk off the frontends' main
+//! loops; the thumbnails are the system's (thumbs).
+
+pub mod thumbs;
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::copy::say;
+
+/// What the Files page keeps per chat: the tree's root, the folders open, the row picked, and the gallery's folder.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ChatFiles {
+    pub root: Option<String>,
+    pub open: Vec<String>,
+    pub selected: Option<String>,
+    /// The folder the gallery shows (None: the tree).
+    pub gallery: Option<String>,
+}
+
+/// The settings key the gallery's on/off is remembered under, for the next folder too (codeview's "files_gallery").
+pub const GALLERY_KEY: &str = "files_gallery";
+
+/// A row's thumbnail's size, a little over an icon (FilesPage.THUMB), and its tooltip's (PREVIEW).
+pub const THUMB: u32 = 20;
+pub const PREVIEW: u32 = 240;
+/// The gallery's rows: this tall (a little more to fill one out), this far apart (FilesPage.ROW, GAP).
+pub const ROW: f32 = 120.;
+pub const GAP: f32 = 4.;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Entry {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+}
+
+/// A folder's entries: folders first, then files, by name (case-insensitive, then as written); .git left out
+/// (codeview.file_children). An unreadable folder has none.
+pub fn children(folder: &str) -> Vec<Entry> {
+    let Ok(read) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Entry> = read
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            (name != ".git").then(|| Entry {
+                is_dir: std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir()),
+                path: e.path().to_string_lossy().into_owned(),
+                name,
+            })
+        })
+        .collect();
+    sort(&mut out);
+    out
+}
+
+pub fn sort(entries: &mut [Entry]) {
+    entries.sort_by(|a, b| {
+        (!a.is_dir, a.name.to_lowercase(), &a.name).cmp(&(
+            !b.is_dir,
+            b.name.to_lowercase(),
+            &b.name,
+        ))
+    });
+}
+
+/// git, as Baude runs it (BAUDE_GIT for tests, else on PATH).
+pub fn git() -> Command {
+    let mut cmd = Command::new(std::env::var("BAUDE_GIT").unwrap_or_else(|_| "git".into()));
+    cmd.stdin(Stdio::null()).stderr(Stdio::null());
+    cmd
+}
+
+/// git's answer in folder, trimmed; None if it failed.
+pub fn git_out(folder: &str, args: &[&str]) -> Option<String> {
+    let out = git().arg("-C").arg(folder).args(args).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
+}
+
+/// The repository's top folder a path's in, or None.
+pub fn repo_top(folder: &str) -> Option<String> {
+    git_out(folder, &["rev-parse", "--show-toplevel"]).filter(|t| !t.is_empty())
+}
+
+/// What the page opens on, the first time: the repository's top if the chat's folder is in one, else the folder
+/// (FilesPage.ensure: Signal's root, else the chat's folder).
+pub fn root_for_chat(cwd: &str) -> String {
+    repo_top(cwd).unwrap_or_else(|| cwd.to_owned())
+}
+
+/// The tree a path is shown in (FilesPage.root_for): the root shown, the chat's, if it's under one, else its own
+/// repository, else its folder.
+pub fn root_for(path: &str, roots: &[&str]) -> String {
+    for root in roots {
+        let r = root.trim_end_matches('/');
+        if !r.is_empty() && (path == r || path.starts_with(&format!("{r}/"))) {
+            return (*root).to_owned();
+        }
+    }
+    let folder = if Path::new(path).is_dir() {
+        path.to_owned()
+    } else {
+        parent(path)
+    };
+    repo_top(&folder).unwrap_or(folder)
+}
+
+/// Which of a folder's entries (paths) git ignores (codeview.git_ignored, FileIgnores: one git call per repository,
+/// off the main loop). Paths as given.
+pub fn ignored(paths: &[String]) -> BTreeSet<String> {
+    let mut by_top: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut tops: Vec<String> = Vec::new();
+    let mut folders: HashMap<String, Option<String>> = HashMap::new();
+    for path in paths {
+        let folder = parent(path);
+        let real = std::fs::canonicalize(&folder)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(folder.clone());
+        let top = folders
+            .entry(folder.clone())
+            .or_insert_with(|| {
+                tops.iter()
+                    .find(|t| real == **t || real.starts_with(&format!("{t}/")))
+                    .cloned()
+                    .or_else(|| repo_top(&folder))
+            })
+            .clone();
+        let Some(top) = top else { continue };
+        if !tops.contains(&top) {
+            tops.push(top.clone());
+        }
+        let name = Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        let Some(name) = name else { continue };
+        let rel = Path::new(&real)
+            .join(&name)
+            .strip_prefix(&top)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(name);
+        by_top.entry(top).or_default().push((rel, path.clone()));
+    }
+    let mut out = BTreeSet::new();
+    for (top, named) in by_top {
+        let Ok(mut child) = git()
+            .args(["-C", &top, "check-ignore", "--stdin", "-z"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+        else {
+            continue;
+        };
+        if let Some(mut input) = child.stdin.take() {
+            let mut all = Vec::new();
+            for (rel, _) in &named {
+                all.extend_from_slice(rel.as_bytes());
+                all.push(0);
+            }
+            let _ = input.write_all(&all);
+        }
+        let Ok(done) = child.wait_with_output() else {
+            continue;
+        };
+        let hits: BTreeSet<&str> = done
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| std::str::from_utf8(s).ok())
+            .collect();
+        out.extend(
+            named
+                .into_iter()
+                .filter(|(rel, _)| hits.contains(rel.as_str()))
+                .map(|(_, path)| path),
+        );
+    }
+    out
+}
+
+/// A path's folder.
+pub fn parent(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    match trimmed.rfind('/') {
+        Some(0) => "/".into(),
+        Some(i) => trimmed[..i].to_owned(),
+        None => ".".into(),
+    }
+}
+
+/// A path's last part (the folder's own name for a folder; the path itself for /).
+pub fn base(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    match trimmed.rsplit('/').next() {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => path.to_owned(),
+    }
+}
+
+/// A row of the tree as drawn: its entry, how deep, whether it's an open folder, and its tree lines.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeRow {
+    pub entry: Entry,
+    pub depth: usize,
+    pub open: bool,
+    /// At each level above it (0 = the root's children's line), whether that level's line goes on past this row.
+    pub passing: Vec<bool>,
+    /// Whether it's the last of its folder's entries (its line ends at it, in a corner).
+    pub last: bool,
+    /// An open folder with entries: a line runs down from under its icon.
+    pub has_open_children: bool,
+}
+
+/// The tree's rows shown: root's entries, each open folder's under it (read with list), with what each row's tree
+/// lines are (pickers.TreeListView: one joined line per open folder, from under its icon down to its last row).
+pub fn tree_rows(
+    root: &str,
+    open: &BTreeSet<String>,
+    list: &mut dyn FnMut(&str) -> Vec<Entry>,
+) -> Vec<TreeRow> {
+    fn walk(
+        folder: &str,
+        depth: usize,
+        passing: &mut Vec<bool>,
+        open: &BTreeSet<String>,
+        list: &mut dyn FnMut(&str) -> Vec<Entry>,
+        out: &mut Vec<TreeRow>,
+    ) {
+        let entries = list(folder);
+        let n = entries.len();
+        for (i, entry) in entries.into_iter().enumerate() {
+            let last = i + 1 == n;
+            let is_open = entry.is_dir && open.contains(&entry.path);
+            let at = out.len();
+            out.push(TreeRow {
+                entry: entry.clone(),
+                depth,
+                open: is_open,
+                passing: passing.clone(),
+                last,
+                has_open_children: false,
+            });
+            if is_open {
+                passing.push(!last);
+                let before = out.len();
+                walk(&entry.path, depth + 1, passing, open, list, out);
+                passing.pop();
+                out[at].has_open_children = out.len() > before;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 0, &mut Vec::new(), open, list, &mut out);
+    out
+}
+
+/// The folders to open to show path in the tree under root (FilesPage.reveal): each folder on the way, and path
+/// itself if it's a folder.
+pub fn reveal(root: &str, path: &str) -> Vec<String> {
+    let root = root.trim_end_matches('/');
+    let Some(rest) = path.strip_prefix(root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut cur = root.to_owned();
+    let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
+    for (i, part) in parts.iter().enumerate() {
+        cur = format!("{cur}/{part}");
+        if i + 1 < parts.len() || Path::new(&cur).is_dir() {
+            out.push(cur.clone());
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------------------------------------------ the gallery --
+
+/// A gallery's rows: its folders (one row of buttons, wrapping), then its files in rows of tiles.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GalleryRow {
+    Folders(Vec<Entry>),
+    Tiles(Vec<Tile>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tile {
+    pub entry: Entry,
+    pub width: f32,
+    pub height: f32,
+    /// It has a thumbnail (a picture, a document…): else its icon over its name.
+    pub thumbnailed: bool,
+}
+
+/// A file's shape (width over height) for the gallery: a picture's from its header (0.25 to 4), 1 for anything else.
+pub fn shape(path: &str) -> f32 {
+    if !thumbs::wanted(path) {
+        return 1.;
+    }
+    match imagesize::size(path) {
+        Ok(size) if size.width > 0 && size.height > 0 => {
+            (size.width as f32 / size.height as f32).clamp(0.25, 4.)
+        }
+        _ => 1.,
+    }
+}
+
+/// A folder's gallery, read (shapes from the pictures' headers: call off the main loop): its folders, then its
+/// thumbnailed files, then the rest, each by name.
+pub fn gallery_entries(folder: &str) -> (Vec<Entry>, Vec<(Entry, f32, bool)>) {
+    let entries = children(folder);
+    let folders = entries.iter().filter(|e| e.is_dir).cloned().collect();
+    let mut files: Vec<(Entry, f32, bool)> = entries
+        .into_iter()
+        .filter(|e| !e.is_dir)
+        .map(|e| {
+            let wanted = thumbs::wanted(&e.path);
+            let s = shape(&e.path);
+            (e, s, wanted)
+        })
+        .collect();
+    files.sort_by_key(|(_, _, wanted)| !*wanted);
+    (folders, files)
+}
+
+/// The rows for a width (FilesPage.relayout): as many tiles in each as make it at least ROW tall across it, then all
+/// of them as tall as fills the width; the last row left at ROW.
+pub fn justify(folders: &[Entry], files: &[(Entry, f32, bool)], width: f32) -> Vec<GalleryRow> {
+    let mut rows = Vec::new();
+    if !folders.is_empty() {
+        rows.push(GalleryRow::Folders(folders.to_vec()));
+    }
+    let mut line: Vec<&(Entry, f32, bool)> = Vec::new();
+    for file in files {
+        line.push(file);
+        let total: f32 = line.iter().map(|f| f.1).sum();
+        let gaps = GAP * (line.len() - 1) as f32;
+        if total * ROW + gaps >= width {
+            let height = (width - gaps) / total;
+            rows.push(GalleryRow::Tiles(
+                line.drain(..)
+                    .map(|(e, s, t)| Tile {
+                        entry: e.clone(),
+                        width: s * height,
+                        height,
+                        thumbnailed: *t,
+                    })
+                    .collect(),
+            ));
+        }
+    }
+    if !line.is_empty() {
+        rows.push(GalleryRow::Tiles(
+            line.into_iter()
+                .map(|(e, s, t)| Tile {
+                    entry: e.clone(),
+                    width: s * ROW,
+                    height: ROW,
+                    thumbnailed: *t,
+                })
+                .collect(),
+        ));
+    }
+    rows
+}
+
+/// A folder button's name, middle-ellipsised to 18 characters (its tooltip the whole name).
+pub fn short_name(name: &str, most: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= most {
+        return name.to_owned();
+    }
+    let head = (most - 1).div_ceil(2);
+    let tail = most - 1 - head;
+    let mut out: String = chars[..head].iter().collect();
+    out.push('…');
+    out.extend(&chars[chars.len() - tail..]);
+    out
+}
+
+// ------------------------------------------------------------------------------------------ icons, opening --
+
+/// A file's icon (codeview.file_icon): the theme's generic one for its kind, so every text file has the same one;
+/// only pictures, audio, video, PDFs and archives get another.
+pub fn file_icon(name: &str) -> &'static str {
+    let mime = thumbs::mime_of(name);
+    let kind = mime.split('/').next().unwrap_or("");
+    match (kind, mime.as_str()) {
+        (_, "video/mp2t") => "text-x-generic-symbolic",
+        ("image", _) => "image-x-generic-symbolic",
+        ("audio", _) => "audio-x-generic-symbolic",
+        ("video", _) => "video-x-generic-symbolic",
+        (_, "application/pdf") => "x-office-document-symbolic",
+        (
+            _,
+            "application/zip"
+            | "application/x-tar"
+            | "application/gzip"
+            | "application/x-7z-compressed"
+            | "application/x-bzip2"
+            | "application/x-xz",
+        ) => "package-x-generic-symbolic",
+        _ => "text-x-generic-symbolic",
+    }
+}
+
+/// A folder's icon, open or closed (P293: no expander arrows; the icon says it).
+pub fn folder_icon(open: bool) -> &'static str {
+    if open {
+        "folder-open-symbolic"
+    } else {
+        "folder-symbolic"
+    }
+}
+
+/// Whether the large view shows it (codeview.is_picture).
+pub fn is_picture(path: &str) -> bool {
+    thumbs::mime_of(path).starts_with("image/")
+}
+
+/// The pictures in path's folder, by name as listed, to go through in the large view (FilesPage.view_pictures).
+pub fn pictures_beside(path: &str) -> (Vec<String>, usize) {
+    let mut paths: Vec<String> = children(&parent(path))
+        .into_iter()
+        .filter(|e| !e.is_dir && is_picture(&e.path))
+        .map(|e| e.path)
+        .collect();
+    if !paths.iter().any(|p| p == path) {
+        paths.push(path.to_owned());
+    }
+    let at = paths.iter().position(|p| p == path).unwrap_or(0);
+    (paths, at)
+}
+
+/// The system's opener for a path: a folder opened in the file manager, a file shown in its folder (FilesPage.launch:
+/// Gtk.FileLauncher's open_containing_folder) or, with reveal false, opened in its app.
+pub fn launch(path: &str, reveal: bool) {
+    let is_dir = Path::new(path).is_dir();
+    #[cfg(target_os = "macos")]
+    let cmd = if !is_dir && reveal {
+        Command::new("open").args(["-R", path]).spawn()
+    } else {
+        Command::new("open").arg(path).spawn()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let cmd = {
+        let target = if !is_dir && reveal {
+            parent(path)
+        } else {
+            path.to_owned()
+        };
+        Command::new("xdg-open").arg(target).spawn()
+    };
+    let _ = cmd;
+}
+
+/// The header's title and its caption (the folder it's in, with ~): the root's in the tree, the gallery's folder in
+/// the gallery.
+pub fn header(folder: &str, home: Option<&str>) -> (String, String) {
+    let folder = folder.trim_end_matches('/');
+    let folder = if folder.is_empty() { "/" } else { folder };
+    (
+        base(folder),
+        crate::desktop::pretty_path(&parent(folder), home),
+    )
+}
+
+/// The header's copy (schema/copy code_view).
+pub struct Copy;
+impl Copy {
+    pub fn up() -> String {
+        say("code_view.up_folder", &[])
+    }
+    pub fn show_gallery() -> String {
+        say("code_view.show_gallery", &[])
+    }
+    pub fn show_tree() -> String {
+        say("code_view.show_tree", &[])
+    }
+    pub fn read_again() -> String {
+        say("code_view.read_folders_again", &[])
+    }
+    pub fn file_manager() -> String {
+        say("code_view.open_file_manager", &[])
+    }
+    pub fn copy_path() -> String {
+        say("code_view.copy_path", &[])
+    }
+    pub fn path_copied() -> String {
+        say("code_view.path_copied", &[])
+    }
+    pub fn empty_folder() -> String {
+        say("code_view.empty_folder", &[])
+    }
+}
+
+/// A setting as settings.json has it now (what the Python app and this share).
+pub fn setting(key: &str) -> Option<serde_json::Value> {
+    crate::state::Settings::load_default()
+        .ok()?
+        .0
+        .get(key)
+        .cloned()
+}
+
+/// A setting kept in settings.json, over what's there now.
+pub fn set_setting(key: &str, value: serde_json::Value) {
+    if let Ok(path) = crate::state::Settings::default_path()
+        && let Ok(mut settings) = crate::state::Settings::load(&path)
+    {
+        settings.0.insert(key.to_owned(), value);
+        let _ = settings.save(&path);
+    }
+}
+
+/// The path, joined.
+pub fn join(folder: &str, name: &str) -> String {
+    PathBuf::from(folder)
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn e(name: &str, dir: bool) -> Entry {
+        Entry {
+            path: format!("/r/{name}"),
+            name: name.into(),
+            is_dir: dir,
+        }
+    }
+
+    #[test]
+    fn folders_first_then_by_name() {
+        let mut v = vec![
+            e("b.txt", false),
+            e("Zed", true),
+            e("a", true),
+            e("A.txt", false),
+        ];
+        sort(&mut v);
+        let names: Vec<_> = v.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["a", "Zed", "A.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn justified_rows_fill_the_width() {
+        let files: Vec<_> = (0..7)
+            .map(|i| (e(&format!("{i}.png"), false), 1.5, true))
+            .collect();
+        let rows = justify(&[e("sub", true)], &files, 400.);
+        assert!(matches!(rows[0], GalleryRow::Folders(_)));
+        for row in &rows[1..rows.len() - 1] {
+            let GalleryRow::Tiles(tiles) = row else {
+                panic!()
+            };
+            let w: f32 =
+                tiles.iter().map(|t| t.width).sum::<f32>() + GAP * (tiles.len() - 1) as f32;
+            assert!((w - 400.).abs() < 0.5, "{w}");
+            assert!(tiles[0].height <= ROW + 0.01);
+        }
+        let GalleryRow::Tiles(last) = rows.last().unwrap() else {
+            panic!()
+        };
+        assert!(last.iter().all(|t| t.height == ROW));
+        let n: usize = rows[1..]
+            .iter()
+            .map(|r| match r {
+                GalleryRow::Tiles(t) => t.len(),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(n, 7);
+    }
+
+    #[test]
+    fn tree_lines_pass_and_end() {
+        let open: BTreeSet<String> = ["/r/a".to_string()].into();
+        let mut list = |f: &str| match f {
+            "/r" => vec![e("a", true), e("z.txt", false)],
+            "/r/a" => vec![
+                Entry {
+                    path: "/r/a/x".into(),
+                    name: "x".into(),
+                    is_dir: false,
+                },
+                Entry {
+                    path: "/r/a/y".into(),
+                    name: "y".into(),
+                    is_dir: false,
+                },
+            ],
+            _ => vec![],
+        };
+        let rows = tree_rows("/r", &open, &mut list);
+        assert_eq!(rows.len(), 4);
+        assert!(rows[0].open && rows[0].has_open_children);
+        assert_eq!(rows[1].passing, vec![true]);
+        assert!(!rows[1].last && rows[2].last);
+        assert_eq!(rows[3].depth, 0);
+    }
+
+    #[test]
+    fn names_shortened_in_the_middle() {
+        assert_eq!(short_name("short", 18), "short");
+        let s = short_name("a-very-long-folder-name-indeed", 18);
+        assert_eq!(s.chars().count(), 18);
+        assert!(s.contains('…') && s.starts_with("a-very") && s.ends_with("indeed"));
+    }
+
+    #[test]
+    fn paths() {
+        assert_eq!(parent("/a/b/c"), "/a/b");
+        assert_eq!(parent("/a"), "/");
+        assert_eq!(base("/a/b/"), "b");
+        assert_eq!(reveal("/nowhere", "/elsewhere/x"), Vec::<String>::new());
+    }
+}

@@ -648,7 +648,7 @@ fn status_dot(dot: Dot) -> gtk::Image {
     image.set_tooltip_text(Some(&match dot {
         Dot::Working => say("common.working", &[]),
         Dot::Waiting => say("asks.waiting", &[]),
-        Dot::Done => "Finished — waiting for input".into(),
+        Dot::Done => say("sidebar.finished", &[]),
         Dot::Inactive => "Inactive".into(),
     }));
     image

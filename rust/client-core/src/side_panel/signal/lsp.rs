@@ -1,0 +1,923 @@
+//! Signal through the language servers (signalcode.py: LspServer, RefCode, SignalCode): pyright and
+//! typescript-language-server, fetched once with npm at pinned versions into Baude's own folder (or on PATH, or
+//! BAUDE_LSP_PYTHON / BAUDE_LSP_TYPESCRIPT, as the tests' fake_lsp.py), run read-only over stdio, say which
+//! definition a code name means where the code uses it (previous.job_id: whatever previous is there). The
+//! protocol's messages are lsp-types'; the framing (Content-Length, JSON-RPC) is here.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, Instant},
+};
+
+use lsp_types::{
+    ClientCapabilities, DidOpenTextDocumentParams, GotoDefinitionParams, InitializeParams,
+    Position, TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Uri,
+    WorkspaceFolder,
+};
+use serde_json::{Value, json};
+
+use super::{
+    Signal,
+    refs::{Loc, Ref},
+    resolve::{self, Repo},
+};
+
+/// The servers Baude fetches, at these versions (REF_LSP_PACKAGES).
+pub const PACKAGES: &[(&str, &str)] = &[
+    ("pyright", "1.1.414"),
+    ("typescript-language-server", "5.3.0"),
+    ("typescript", "5.9.3"),
+];
+
+/// Each server: its language, the variable that overrides it, its package, its script in there, its command on PATH.
+const SERVERS: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        "python",
+        "BAUDE_LSP_PYTHON",
+        "pyright",
+        "langserver.index.js",
+        "pyright-langserver",
+    ),
+    (
+        "typescript",
+        "BAUDE_LSP_TYPESCRIPT",
+        "typescript-language-server",
+        "lib/cli.mjs",
+        "typescript-language-server",
+    ),
+];
+
+/// Where Baude keeps the servers it fetched (an npm folder of its own: lsp_dir).
+pub fn lsp_dir() -> PathBuf {
+    resolve::tool_dir()
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+        .join("lsp")
+}
+
+/// Node.js, which runs both: on PATH, else the newest nvm installed.
+pub fn node() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if let Some(found) = std::env::split_paths(&path)
+        .map(|d| d.join("node"))
+        .find(|p| p.is_file())
+    {
+        return Some(found);
+    }
+    let nvm = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".nvm/versions/node");
+    let mut found: Vec<PathBuf> = std::fs::read_dir(nvm)
+        .ok()?
+        .flatten()
+        .map(|e| e.path().join("bin/node"))
+        .filter(|p| p.is_file())
+        .collect();
+    found.sort();
+    found.pop()
+}
+
+fn on_path(exe: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|d| d.join(exe))
+        .find(|p| p.is_file())
+}
+
+/// How to start each server that's there (lsp_commands): the variable's command, else Baude's own (at its pin), else
+/// one on PATH.
+pub fn commands() -> BTreeMap<&'static str, Vec<String>> {
+    let mut out = BTreeMap::new();
+    let pins: BTreeMap<&str, &str> = PACKAGES.iter().copied().collect();
+    for (lang, var, package, script, exe) in SERVERS {
+        let mine = lsp_dir().join("node_modules").join(package);
+        let version = std::fs::read_to_string(mine.join("package.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v["version"].as_str().map(str::to_owned));
+        if let Ok(cmd) = std::env::var(var)
+            && let Ok(words) = shell_words::split(&cmd)
+            && !words.is_empty()
+        {
+            out.insert(*lang, words);
+        } else if let (Some(node), Some(v)) = (node(), &version)
+            && pins.get(package) == Some(&v.as_str())
+        {
+            out.insert(
+                *lang,
+                vec![
+                    node.to_string_lossy().into_owned(),
+                    mine.join(script).to_string_lossy().into_owned(),
+                    "--stdio".into(),
+                ],
+            );
+        } else if let Some(found) = on_path(exe).filter(|_| version.is_none()) {
+            out.insert(
+                *lang,
+                vec![found.to_string_lossy().into_owned(), "--stdio".into()],
+            );
+        }
+    }
+    out
+}
+
+/// The pinned servers installed into lsp_dir() with npm (lsp_fetch): Ok(what) or Err(why). A minute or so: run it
+/// off the main loop.
+pub fn fetch() -> Result<String, String> {
+    let node = node().ok_or("they need Node.js (node and npm), which isn't installed")?;
+    let npm = node.with_file_name("npm");
+    if !npm.is_file() {
+        return Err("they need Node.js (node and npm), which isn't installed".into());
+    }
+    let folder = lsp_dir();
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    if !folder.join("package.json").exists() {
+        let _ = std::fs::write(
+            folder.join("package.json"),
+            r#"{"private": true, "description": "Language servers for Baude's Signal"}"#,
+        );
+    }
+    let path = format!(
+        "{}:{}",
+        node.parent().unwrap_or(Path::new("/")).display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = Command::new(&npm)
+        .args([
+            "install",
+            "--no-audit",
+            "--no-fund",
+            "--ignore-scripts",
+            "--save-exact",
+        ])
+        .args(PACKAGES.iter().map(|(n, v)| format!("{n}@{v}")))
+        .current_dir(&folder)
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("npm failed ({e})"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "npm failed: {}",
+            err.lines()
+                .last()
+                .unwrap_or("")
+                .chars()
+                .take(200)
+                .collect::<String>()
+        ));
+    }
+    Ok(format!(
+        "fetched {}",
+        PACKAGES
+            .iter()
+            .map(|(n, v)| format!("{n} {v}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
+/// A file's language, as the servers name it (REF_LSP_LANG).
+pub fn language(path: &str) -> Option<(&'static str, &'static str)> {
+    let ext = path.rsplit('.').next()?;
+    Some(match ext {
+        "py" | "pyi" => ("python", "python"),
+        "ts" | "mts" | "cts" => ("typescript", "typescript"),
+        "tsx" => ("typescript", "typescriptreact"),
+        "js" | "mjs" | "cjs" => ("typescript", "javascript"),
+        "jsx" => ("typescript", "javascriptreact"),
+        _ => return None,
+    })
+}
+
+fn uri(path: &Path) -> Option<Uri> {
+    let mut s = String::from("file://");
+    for b in path.to_string_lossy().bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("%{b:02X}"));
+        }
+    }
+    s.parse().ok()
+}
+
+fn path_of(uri: &str) -> Option<String> {
+    let rest = uri.strip_prefix("file://")?;
+    let bytes = rest.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(b) = u8::from_str_radix(&rest[i + 1..i + 3], 16)
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+#[derive(Default)]
+struct Inbox {
+    replies: HashMap<i64, Value>,
+    progress: BTreeSet<String>,
+    closed: bool,
+}
+
+/// One language server, running (LspServer): its stdin, what it's answered, what it's working on.
+pub struct Server {
+    child: Child,
+    stdin: Mutex<ChildStdin>,
+    inbox: Arc<(Mutex<Inbox>, Condvar)>,
+    next: Mutex<i64>,
+    opened: Mutex<BTreeSet<String>>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+fn write_msg(w: &mut impl Write, msg: &Value) -> std::io::Result<()> {
+    let body = msg.to_string();
+    write!(w, "Content-Length: {}\r\n\r\n{body}", body.len())?;
+    w.flush()
+}
+
+impl Server {
+    pub fn start(argv: &[String], root: &str) -> Option<Server> {
+        let (exe, args) = argv.split_first()?;
+        let mut child = Command::new(exe)
+            .args(args)
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdin = child.stdin.take()?;
+        let stdout = child.stdout.take()?;
+        let inbox: Arc<(Mutex<Inbox>, Condvar)> = Arc::default();
+        let server = Server {
+            child,
+            stdin: Mutex::new(stdin),
+            inbox: inbox.clone(),
+            next: Mutex::new(1),
+            opened: Mutex::default(),
+        };
+        // (what the server says, read as it comes: replies by id; its requests answered; its progress followed)
+        let answers = server.stdin.lock().unwrap().try_clone_hack();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut size = None;
+                loop {
+                    let mut line = String::new();
+                    if reader
+                        .read_line(&mut line)
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .is_none()
+                    {
+                        let (lock, ready) = &*inbox;
+                        lock.lock().unwrap().closed = true;
+                        ready.notify_all();
+                        return;
+                    }
+                    let line = line.trim();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.strip_prefix("Content-Length:") {
+                        size = v.trim().parse::<usize>().ok();
+                    }
+                }
+                let Some(size) = size else { continue };
+                let mut body = vec![0; size];
+                if reader.read_exact(&mut body).is_err() {
+                    return;
+                }
+                let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
+                    continue;
+                };
+                let (lock, ready) = &*inbox;
+                match (msg.get("id"), msg.get("method").and_then(Value::as_str)) {
+                    (Some(id), Some(method)) => {
+                        // (its requests: configuration as the Python's settings say nothing, progress tokens made)
+                        let result = if method == "workspace/configuration" {
+                            json!(
+                                msg["params"]["items"]
+                                    .as_array()
+                                    .map(|i| vec![Value::Null; i.len()])
+                                    .unwrap_or_default()
+                            )
+                        } else {
+                            Value::Null
+                        };
+                        if let Some(w) = &answers {
+                            let _ = write_msg(
+                                &mut &*w,
+                                &json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                            );
+                        }
+                    }
+                    (Some(id), None) => {
+                        if let Some(n) = id.as_i64() {
+                            lock.lock()
+                                .unwrap()
+                                .replies
+                                .insert(n, msg.get("result").cloned().unwrap_or(Value::Null));
+                            ready.notify_all();
+                        }
+                    }
+                    (None, Some("$/progress")) => {
+                        let token = msg["params"]["token"].to_string();
+                        let kind = msg["params"]["value"]["kind"].as_str().unwrap_or("");
+                        let mut inbox = lock.lock().unwrap();
+                        if kind == "begin" {
+                            inbox.progress.insert(token);
+                        } else if kind == "end" {
+                            inbox.progress.remove(&token);
+                        }
+                        ready.notify_all();
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let root_uri = uri(Path::new(root))?;
+        #[allow(deprecated)]
+        let init = InitializeParams {
+            process_id: Some(std::process::id()),
+            root_uri: Some(root_uri.clone()),
+            capabilities: ClientCapabilities {
+                window: Some(lsp_types::WindowClientCapabilities {
+                    work_done_progress: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            workspace_folders: Some(vec![WorkspaceFolder {
+                uri: root_uri,
+                name: crate::side_panel::files::base(root),
+            }]),
+            ..Default::default()
+        };
+        server.request(
+            "initialize",
+            serde_json::to_value(init).ok()?,
+            Duration::from_secs(30),
+        )?;
+        server.notify("initialized", json!({}));
+        Some(server)
+    }
+
+    pub fn notify(&self, method: &str, params: Value) {
+        let _ = write_msg(
+            &mut *self.stdin.lock().unwrap(),
+            &json!({"jsonrpc": "2.0", "method": method, "params": params}),
+        );
+    }
+
+    pub fn request(&self, method: &str, params: Value, timeout: Duration) -> Option<Value> {
+        let id = {
+            let mut n = self.next.lock().unwrap();
+            *n += 1;
+            *n
+        };
+        write_msg(
+            &mut *self.stdin.lock().unwrap(),
+            &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        )
+        .ok()?;
+        let (lock, ready) = &*self.inbox;
+        let end = Instant::now() + timeout;
+        let mut inbox = lock.lock().unwrap();
+        loop {
+            if let Some(v) = inbox.replies.remove(&id) {
+                return Some(v);
+            }
+            if inbox.closed || Instant::now() >= end {
+                return None;
+            }
+            inbox = ready.wait_timeout(inbox, end - Instant::now()).unwrap().0;
+        }
+    }
+
+    /// A file opened in the server (once), and what it's working on let finish (a project load: settle).
+    pub fn open(&self, full: &Path, lang: &str) {
+        let key = full.to_string_lossy().into_owned();
+        if !self.opened.lock().unwrap().insert(key) {
+            return;
+        }
+        let Some(uri) = uri(full) else { return };
+        let text = std::fs::read_to_string(full).unwrap_or_default();
+        let params = DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri,
+                language_id: lang.into(),
+                version: 1,
+                text,
+            },
+        };
+        if let Ok(v) = serde_json::to_value(params) {
+            self.notify("textDocument/didOpen", v);
+        }
+        self.settle();
+    }
+
+    /// Wait (a while at most) for the work it's reporting to end.
+    fn settle(&self) {
+        let (lock, ready) = &*self.inbox;
+        let end = Instant::now() + Duration::from_secs(15);
+        std::thread::sleep(Duration::from_millis(150));
+        let mut inbox = lock.lock().unwrap();
+        while !inbox.progress.is_empty() && !inbox.closed && Instant::now() < end {
+            inbox = ready.wait_timeout(inbox, end - Instant::now()).unwrap().0;
+        }
+    }
+
+    /// A file's symbols (RefCode.symbols): (name, kind, 1-based line, character, the names of the symbols around it).
+    pub fn symbols(&self, full: &Path, lang: &str) -> Vec<(String, i64, i64, u32, Vec<String>)> {
+        self.open(full, lang);
+        let Some(uri) = uri(full) else {
+            return Vec::new();
+        };
+        let Some(result) = self.request(
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": uri.as_str()}}),
+            Duration::from_secs(20),
+        ) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        fn walk(
+            items: &Value,
+            parents: &[String],
+            out: &mut Vec<(String, i64, i64, u32, Vec<String>)>,
+        ) {
+            for s in items.as_array().into_iter().flatten() {
+                let Some(name) = s["name"].as_str() else {
+                    continue;
+                };
+                let at = s
+                    .get("selectionRange")
+                    .or(s.get("range"))
+                    .or(s.get("location").and_then(|l| l.get("range")));
+                let start = at.map(|a| &a["start"]);
+                let around = match s["containerName"].as_str() {
+                    Some(c) if s.get("location").is_some() && !c.is_empty() => vec![c.to_owned()],
+                    _ => parents.to_vec(),
+                };
+                out.push((
+                    name.to_owned(),
+                    s["kind"].as_i64().unwrap_or(0),
+                    start.and_then(|x| x["line"].as_i64()).unwrap_or(0) + 1,
+                    start.and_then(|x| x["character"].as_u64()).unwrap_or(0) as u32,
+                    around,
+                ));
+                let mut deeper = parents.to_vec();
+                deeper.push(name.to_owned());
+                walk(&s["children"], &deeper, out);
+            }
+        }
+        walk(&result, &[], &mut out);
+        out
+    }
+
+    /// The symbols named exactly name in the project (RefCode.workspace): (absolute path, 1-based line).
+    pub fn workspace(&self, full: &Path, lang: &str, name: &str) -> Vec<(String, i64)> {
+        self.open(full, lang);
+        let ask = || {
+            self.request(
+                "workspace/symbol",
+                json!({"query": name}),
+                Duration::from_secs(20),
+            )
+        };
+        let mut result = ask();
+        if result
+            .as_ref()
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+        {
+            self.settle();
+            result = ask();
+        }
+        result
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|s| s["name"].as_str() == Some(name))
+            .filter_map(|s| {
+                let loc = &s["location"];
+                Some((
+                    path_of(loc["uri"].as_str()?)?,
+                    loc["range"]["start"]["line"].as_i64()? + 1,
+                ))
+            })
+            .collect()
+    }
+
+    /// Where the server says what's at (line, character) of a file is defined: [(absolute path, 1-based line)].
+    pub fn definitions(
+        &self,
+        full: &Path,
+        line: u32,
+        character: u32,
+        lang: &str,
+        method: &str,
+    ) -> Vec<(String, i64)> {
+        self.open(full, lang);
+        let Some(uri) = uri(full) else {
+            return Vec::new();
+        };
+        let params = GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position: Position { line, character },
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        let Some(result) = serde_json::to_value(params)
+            .ok()
+            .and_then(|p| self.request(method, p, Duration::from_secs(20)))
+        else {
+            return Vec::new();
+        };
+        let items = match result {
+            Value::Array(a) => a,
+            Value::Object(_) => vec![result],
+            _ => Vec::new(),
+        };
+        items
+            .iter()
+            .filter_map(|x| {
+                let range = x
+                    .get("targetSelectionRange")
+                    .or(x.get("targetRange"))
+                    .or(x.get("range"))?;
+                let path = path_of(x.get("targetUri").or(x.get("uri"))?.as_str()?)?;
+                Some((path, range["start"]["line"].as_i64()? + 1))
+            })
+            .collect()
+    }
+}
+
+trait CloneHack {
+    fn try_clone_hack(&self) -> Option<std::fs::File>;
+}
+
+impl CloneHack for ChildStdin {
+    /// A second handle on the server's stdin, for the reader thread's answers to its requests.
+    fn try_clone_hack(&self) -> Option<std::fs::File> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::{AsFd, OwnedFd};
+            let fd: OwnedFd = self.as_fd().try_clone_to_owned().ok()?;
+            Some(std::fs::File::from(fd))
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::{AsHandle, OwnedHandle};
+            let handle: OwnedHandle = self.as_handle().try_clone_to_owned().ok()?;
+            Some(std::fs::File::from(handle))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            None
+        }
+    }
+}
+
+/// The servers running for a Signal (RefCode): one a language and repository.
+#[derive(Default)]
+pub struct Code {
+    servers: HashMap<(&'static str, String), Arc<Server>>,
+}
+
+impl Code {
+    pub fn running(&self) -> usize {
+        self.servers.len()
+    }
+
+    pub fn stop(&mut self) {
+        self.servers.clear();
+    }
+}
+
+/// A column as the servers count them: UTF-16 units (lsp_col).
+fn col(text: &str, byte: usize) -> u32 {
+    text[..byte.min(text.len())].encode_utf16().count() as u32
+}
+
+impl Signal {
+    fn server(&self, lang: &'static str) -> Option<Arc<Server>> {
+        let key = (lang, self.root.clone());
+        if let Some(s) = self.code.lock().unwrap().servers.get(&key) {
+            return Some(s.clone());
+        }
+        let argv = commands().get(lang)?.clone();
+        let server = Arc::new(Server::start(&argv, &self.root)?);
+        self.code
+            .lock()
+            .unwrap()
+            .servers
+            .insert(key, server.clone());
+        Some(server)
+    }
+
+    /// The language servers stopped (Activate Signal off; started again when a code name next needs one).
+    pub fn stop_lsp(&self) -> usize {
+        let mut code = self.code.lock().unwrap();
+        let n = code.running();
+        code.stop();
+        n
+    }
+
+    /// A code name through the language servers (_symbol_lsp, _lsp_bare): the definition they give where the code
+    /// uses it; one outside the repository (the standard library, a dependency) is external. None if they don't know.
+    pub fn symbol_lsp(&self, repo: &mut Repo, surface: &str, touched: &[String]) -> Option<Ref> {
+        let name = regex::Regex::new(r"\([^()]*\)$")
+            .unwrap()
+            .replace(surface, "")
+            .into_owned();
+        let last = name.rsplit('.').next().unwrap_or(&name).to_owned();
+        let mut used = repo.grep(
+            &["-F", "-e", &name],
+            &["*.py", "*.pyi", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs"],
+            3000,
+        );
+        used.sort_by_key(|(p, _, _)| !touched.iter().any(|t| t.ends_with(&format!("/{p}"))));
+        let (mut found, mut outside) = (
+            Vec::<(String, i64)>::new(),
+            Vec::<(String, i64, String)>::new(),
+        );
+        for (path, n, text) in used.iter().take(4) {
+            let Some((lang, id)) = language(path) else {
+                continue;
+            };
+            let Some(i) = text.find(&name) else { continue };
+            let Some(server) = self.server(lang) else {
+                continue;
+            };
+            self.update(|st| {
+                st.activity = Some(format!(
+                    "Asking a language server about {name} ({path}:{n})…"
+                ))
+            });
+            let full = Path::new(&self.root).join(path);
+            let at = col(text, i + name.len() - last.len());
+            for (p, line) in
+                server.definitions(&full, (*n - 1) as u32, at, id, "textDocument/definition")
+            {
+                match self.lsp_place(&p) {
+                    Ok(rel) => {
+                        if !found.contains(&(rel.clone(), line)) {
+                            found.push((rel, line));
+                        }
+                    }
+                    Err(what) => outside.push((p, line, what)),
+                }
+            }
+            if !found.is_empty() || !outside.is_empty() {
+                break;
+            }
+        }
+        let parts: Vec<&str> = name.split('.').collect();
+        let mut how = "where the code uses it";
+        // (Class.member.member: each member in its class, on through its type: _lsp_chain)
+        if found.is_empty()
+            && outside.is_empty()
+            && parts.len() >= 2
+            && parts[0].starts_with(|c: char| c.is_ascii_uppercase())
+        {
+            found = self.lsp_chain(repo, &parts);
+            how = "through the members of the first name's class";
+        }
+        // (a name the patterns found no definition of: a symbol of that name in the project of a file that uses it)
+        if found.is_empty()
+            && outside.is_empty()
+            && parts.len() == 1
+            && let Some((path, _, _)) = used.first()
+            && let Some((lang, id)) = language(path)
+            && let Some(server) = self.server(lang)
+        {
+            let full = Path::new(&self.root).join(path);
+            for (p, line) in server.workspace(&full, id, &name) {
+                if let Ok(rel) = self.lsp_place(&p)
+                    && !found.contains(&(rel.clone(), line))
+                {
+                    found.push((rel, line));
+                }
+            }
+            how = "among the symbols of the packages that use it";
+        }
+        self.update(|st| st.activity = None);
+        if !found.is_empty() {
+            let mut locs: Vec<Loc> = found
+                .iter()
+                .take(12)
+                .map(|(p, n)| {
+                    let text =
+                        std::fs::read_to_string(Path::new(&self.root).join(p)).unwrap_or_default();
+                    let line = text.lines().nth((*n - 1) as usize).unwrap_or("");
+                    let role = resolve::def_role(p, line, &last).unwrap_or(
+                        if p.ends_with(".py") || p.ends_with(".pyi") {
+                            if line.starts_with([' ', '\t']) {
+                                "attribute"
+                            } else {
+                                "variable"
+                            }
+                        } else {
+                            "definition"
+                        },
+                    );
+                    let mut l = Loc::new(role, p, Some(*n));
+                    l.resolver = Some(if p.ends_with(".py") || p.ends_with(".pyi") {
+                        "lsp:pyright".into()
+                    } else {
+                        "lsp:typescript".into()
+                    });
+                    l
+                })
+                .collect();
+            locs.extend(
+                used.iter()
+                    .filter(|(p, n, _)| !found.contains(&(p.clone(), *n)))
+                    .take(8)
+                    .map(|(p, n, _)| {
+                        let mut l = Loc::new("used", p, Some(*n));
+                        l.resolver = Some("grep".into());
+                        l
+                    }),
+            );
+            let mut r = Ref::new(
+                surface,
+                "symbol",
+                if found.len() == 1 {
+                    "resolved"
+                } else {
+                    "ambiguous"
+                },
+            );
+            r.canonical = if found.len() == 1 {
+                format!("{}::{name}", found[0].0)
+            } else {
+                name.clone()
+            };
+            if found.len() > 1 {
+                r.reason = format!("{} definitions, by a language server {how}", found.len());
+            }
+            r.data.insert("lsp".into(), json!(how));
+            r.locations = locs;
+            return Some(r);
+        }
+        let (path, line, what) = outside.into_iter().next()?;
+        let mut r = Ref::new(surface, "external", "resolved");
+        r.canonical = name;
+        r.data
+            .insert("note".into(), json!(format!("Defined {what}")));
+        r.data.insert("lsp".into(), json!(how));
+        r.locations.push(Loc::new("definition", &path, Some(line)));
+        Some(r)
+    }
+
+    /// Class.member.member (_lsp_chain): the class's definition, then each member in it (its file's symbols), the type
+    /// of each member but the last (textDocument/typeDefinition: its class) to look in next. The last member's places.
+    fn lsp_chain(&self, repo: &mut Repo, parts: &[&str]) -> Vec<(String, i64)> {
+        let heads: Vec<String> = repo
+            .grep(
+                &["-w", "-F", "-e", parts[0]],
+                &["*.py", "*.pyi", "*.ts", "*.tsx"],
+                5000,
+            )
+            .into_iter()
+            .filter(|(p, _, t)| matches!(resolve::def_role(p, t, parts[0]), Some("class" | "type")))
+            .map(|(p, _, _)| p)
+            .collect();
+        let mut out = Vec::new();
+        for head in heads.iter().take(3) {
+            let mut path = head.clone();
+            let mut cls = parts[0].to_owned();
+            for (i, part) in parts.iter().enumerate().skip(1) {
+                let Some((lang, id)) = language(&path) else {
+                    break;
+                };
+                let Some(server) = self.server(lang) else {
+                    break;
+                };
+                let full = Path::new(&self.root).join(&path);
+                let member = server
+                    .symbols(&full, id)
+                    .into_iter()
+                    .find(|(s, _, _, _, around)| s == part && around.last() == Some(&cls));
+                let Some((_, _, line, ch, _)) = member else {
+                    break;
+                };
+                if i == parts.len() - 1 {
+                    if !out.contains(&(path.clone(), line)) {
+                        out.push((path.clone(), line));
+                    }
+                    break;
+                }
+                let types: Vec<String> = server
+                    .definitions(
+                        &full,
+                        (line - 1) as u32,
+                        ch,
+                        id,
+                        "textDocument/typeDefinition",
+                    )
+                    .into_iter()
+                    .filter_map(|(p, n)| self.lsp_place(&p).ok().map(|rel| (rel, n)))
+                    .map(|(rel, n)| format!("{rel}\u{1}{n}"))
+                    .collect();
+                let Some((next, n)) = types.first().and_then(|t| t.split_once('\u{1}')) else {
+                    break;
+                };
+                let n: i64 = n.parse().unwrap_or(0);
+                path = next.to_owned();
+                let full = Path::new(&self.root).join(&path);
+                let Some((lang, id)) = language(&path) else {
+                    break;
+                };
+                let Some(server) = self.server(lang) else {
+                    break;
+                };
+                match server
+                    .symbols(&full, id)
+                    .into_iter()
+                    .find(|(_, _, l, _, _)| *l == n)
+                {
+                    Some((name, ..)) => cls = name,
+                    None => break,
+                }
+            }
+        }
+        out
+    }
+
+    /// Where a definition a server gave is (_lsp_place): Ok(repository-relative path), or Err(what it is) outside.
+    fn lsp_place(&self, path: &str) -> Result<String, String> {
+        let real = std::fs::canonicalize(path)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| path.to_owned());
+        let root = std::fs::canonicalize(&self.root)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| self.root.clone());
+        if let Some(rel) = real.strip_prefix(&format!("{root}/"))
+            && !rel.contains("site-packages/")
+            && !rel.contains("node_modules/")
+        {
+            return Ok(rel.to_owned());
+        }
+        if let Some(c) = regex::Regex::new(r"/site-packages/([^/.-]+)")
+            .unwrap()
+            .captures(&real)
+        {
+            return Err(format!("in the Python package {}", &c[1]));
+        }
+        if regex::Regex::new(r"/typeshed[^/]*/stdlib/|/lib/python3[\d.]*/")
+            .unwrap()
+            .is_match(&real)
+        {
+            return Err("in the Python standard library".into());
+        }
+        if let Some(c) = regex::Regex::new(r"/node_modules/((?:@[^/]+/)?[^/]+)/")
+            .unwrap()
+            .captures(&real)
+        {
+            return Err(if &c[1] == "typescript" {
+                "in TypeScript's own types".into()
+            } else {
+                format!("in the npm package {}", &c[1])
+            });
+        }
+        Err("outside the repository".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_and_uris() {
+        assert_eq!(col("aé b", 4), 3);
+        let u = uri(Path::new("/a b/c.py")).unwrap();
+        assert_eq!(path_of(u.as_str()).unwrap(), "/a b/c.py");
+        assert_eq!(language("x.tsx"), Some(("typescript", "typescriptreact")));
+    }
+}

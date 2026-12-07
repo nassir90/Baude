@@ -1,0 +1,101 @@
+//! Pieces the side panel's pages share: a boxed list card and its empty line (sidepanel._empty, boxed-list).
+
+use client_core::side_panel::BackTo;
+use gpui::{
+    AnyElement, App, ClickEvent, Div, IntoElement, ParentElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
+};
+use gpui_component::Theme;
+
+use super::super::{
+    skin::Skin,
+    view::{Metrics, column, flat, icon, row},
+};
+
+/// A boxed list's card: rounded, outlined, the list colour (frosted over a theme's scene).
+pub fn boxed_list(skin: &Skin, metrics: Metrics, theme: &Theme) -> Div {
+    let pane = skin
+        .look
+        .glass
+        .filter(|_| skin.scened())
+        .map(|glass| glass.pane);
+    let card_bg = match pane {
+        Some(pane) => theme.list.opacity(pane),
+        None => theme.list,
+    };
+    column()
+        .rounded(px(metrics.card + 4.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(card_bg)
+        .when(
+            skin.look.surface("toolCard") == Some("blob") || skin.look.blob.is_some(),
+            |el| el.rounded(px(18.)),
+        )
+}
+
+/// A page's empty-state line, inside its boxed list (sidepanel._empty).
+pub fn empty(text: String, theme: &Theme) -> impl IntoElement {
+    div()
+        .py(px(20.))
+        .flex()
+        .justify_center()
+        .text_color(theme.muted_foreground)
+        .child(text)
+}
+
+/// A page's detail header (list to detail): a row's (status, the title over its line, back at the end where the row's
+/// › was: the subagent, process and side question details) or a card's (back at the start, then the title: Git's
+/// commit, Signal's name), the back button's tooltip saying where it goes (BackTo).
+#[allow(dead_code, clippy::too_many_arguments)] // (the lists', Git's and Signal's pages draw it)
+pub fn detail_header(
+    id: &'static str,
+    to: BackTo,
+    status: Option<AnyElement>,
+    title: String,
+    info: Option<String>,
+    metrics: Metrics,
+    theme: &Theme,
+    on_back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let back = flat(id)
+        .tooltip(to.tip())
+        .child(icon("adwaita/go-previous-symbolic.svg").text_color(theme.foreground))
+        .on_click(on_back);
+    let heading = div()
+        .font_weight(gpui::FontWeight::BOLD)
+        .truncate()
+        .child(title);
+    if to.at_start() {
+        return row()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(6.))
+            .child(back)
+            .child(heading.flex_1().min_w_0());
+    }
+    row()
+        .gap(px(6.))
+        .pl(px(15.))
+        .pr(px(12.))
+        .py(px(6.))
+        .children(status)
+        .child(
+            column()
+                .flex_1()
+                .min_w_0()
+                .ml(px(6.))
+                .gap(px(2.))
+                // (cut short in a row of its own: in a column, GPUI measures it at nothing and draws only "…")
+                .child(row().w_full().child(heading.flex_1().min_w_0()))
+                .when_some(info, |el, info| {
+                    el.child(
+                        div()
+                            .text_size(px(metrics.caption))
+                            .text_color(theme.muted_foreground)
+                            .child(info),
+                    )
+                }),
+        )
+        .child(back)
+}

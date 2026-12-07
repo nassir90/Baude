@@ -1,0 +1,691 @@
+[
+ {
+  "name": "tabs_context",
+  "title": "Tabs",
+  "description": "Your browser's tabs (started if need be) and recent downloads; sites: the sites it's signed in to. A tab's id is the tabId the tools take (none: the tab you last used, else the front one; other chats of the Bot use the same browser, each its own tabs). Each host has its own browser and sign-ins.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    },
+    "sites": {
+     "type": "boolean"
+    }
+   }
+  }
+ },
+ {
+  "name": "tabs_create",
+  "description": "Open a tab (on url: an address or a search) and wait for it to load.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "url": {
+     "type": "string"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   }
+  }
+ },
+ {
+  "name": "navigate",
+  "description": "Go to url (an address, a search, or back, forward, reload) and wait for it to load. Says the new page's headings; read_page, find or get_page_text read it.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "url": {
+     "type": "string"
+    },
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   },
+   "required": [
+    "url"
+   ]
+  }
+ },
+ {
+  "name": "tabs_close",
+  "description": "Close a tab.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   },
+   "required": [
+    "tabId"
+   ]
+  }
+ },
+ {
+  "name": "screenshot",
+  "description": "A picture of the page, for what text can't show: layout, images, a canvas, how it looks. read_page, find and get_page_text read pages for less, and actions say what they changed. Its pixels are click, hover, drag, scroll and zoom's x, y. width: the picture's width in pixels (none: 768 on its longer side); zoom shows a region at full detail.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "width": {
+     "type": "number"
+    },
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   }
+  }
+ },
+ {
+  "name": "zoom",
+  "description": "The page as it is now, at full detail, in region [x0, y0, x1, y1] of the last screenshot's pixels (which x, y stay in).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "region": {
+     "type": "array",
+     "items": {
+      "type": "number"
+     },
+     "minItems": 4,
+     "maxItems": 4
+    },
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   },
+   "required": [
+    "region"
+   ]
+  }
+ },
+ {
+  "name": "read_page",
+  "description": "How to read a page: its elements on screen and a screen above and below (links, buttons, fields, headings; filter all: the rest, text too), each with its role, name and ref; refs stay the same between reads. ref_id: only that element's part.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    },
+    "filter": {
+     "type": "string",
+     "enum": [
+      "interactive",
+      "all"
+     ]
+    },
+    "ref_id": {
+     "type": "string"
+    },
+    "max_chars": {
+     "type": "number"
+    },
+    "frame": {
+     "type": "string",
+     "description": "An iframe to work in: its ref, or a CSS selector; one inside another: outer >> inner. none: the page"
+    }
+   }
+  }
+ },
+ {
+  "name": "find",
+  "description": "Elements anywhere on the page best matching a description, in any order of words (its name, label, placeholder, id, link, and its role: textbox, field, button, link, checkbox, …), best first, with refs; the closest if none matches every word.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string"
+    },
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    },
+    "frame": {
+     "type": "string",
+     "description": "An iframe to work in: its ref, or a CSS selector; one inside another: outer >> inner. none: the page"
+    }
+   },
+   "required": [
+    "query"
+   ]
+  }
+ },
+ {
+  "name": "get_page_text",
+  "description": "The page's text (its main part's, if it has one).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    },
+    "max_chars": {
+     "type": "number"
+    },
+    "frame": {
+     "type": "string",
+     "description": "An iframe to work in: its ref, or a CSS selector; one inside another: outer >> inner. none: the page"
+    }
+   }
+  }
+ },
+ {
+  "name": "click",
+  "description": "Click ref's element (its middle) or x, y, as a person would (x, y: the last screenshot's pixels, CSS ones before a tab's first); count 2: a double click. Says what changed on screen, with refs. Several steps: one browser_batch.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "ref": {
+     "type": "string",
+     "description": "ref_12: from read_page, find or scroll"
+    },
+    "x": {
+     "type": "number"
+    },
+    "y": {
+     "type": "number"
+    },
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    },
+    "button": {
+     "type": "string",
+     "enum": [
+      "left",
+      "right"
+     ]
+    },
+    "count": {
+     "type": "number"
+    },
+    "modifiers": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "shift",
+       "ctrl",
+       "alt",
+       "cmd"
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "drag",
+  "description": "Drag along path [[x, y], ...] (x, y: the last screenshot's pixels, CSS ones before a tab's first): select text, move a slider, drag into place.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      }
+     }
+    },
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   },
+   "required": [
+    "path"
+   ]
+  }
+ },
+ {
+  "name": "hover",
+  "description": "Move the mouse over ref's element or x, y (x, y: the last screenshot's pixels, CSS ones before a tab's first).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "ref": {
+     "type": "string",
+     "description": "ref_12: from read_page, find or scroll"
+    },
+    "x": {
+     "type": "number"
+    },
+    "y": {
+     "type": "number"
+    },
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   }
+  }
+ },
+ {
+  "name": "type",
+  "description": "Type text, key by key, into ref's field, or the field best matching query (as find matches), focused first; else the focused field, else the only one on screen. Says what changed on screen, with refs. Several steps: one browser_batch.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string"
+    },
+    "ref": {
+     "type": "string",
+     "description": "ref_12: from read_page, find or scroll"
+    },
+    "query": {
+     "type": "string"
+    },
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    },
+    "frame": {
+     "type": "string",
+     "description": "An iframe to work in: its ref, or a CSS selector; one inside another: outer >> inner. none: the page"
+    }
+   },
+   "required": [
+    "text"
+   ]
+  }
+ },
+ {
+  "name": "key",
+  "description": "Press keys in turn, a space between: Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, Home, End, PageUp, PageDown, a character, or a combination like cmd+a. Says what changed on screen, with refs. Several steps: one browser_batch.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "keys": {
+     "type": "string"
+    },
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   },
+   "required": [
+    "keys"
+   ]
+  }
+ },
+ {
+  "name": "scroll",
+  "description": "Turn the mouse wheel over ref's element, x, y (x, y: the last screenshot's pixels, CSS ones before a tab's first) or the middle, by dy, dx CSS pixels (dy 600 if none; up is negative). Says what came into view, with refs.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "dy": {
+     "type": "number"
+    },
+    "dx": {
+     "type": "number"
+    },
+    "ref": {
+     "type": "string",
+     "description": "ref_12: from read_page, find or scroll"
+    },
+    "x": {
+     "type": "number"
+    },
+    "y": {
+     "type": "number"
+    },
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    },
+    "frame": {
+     "type": "string",
+     "description": "An iframe to work in: its ref, or a CSS selector; one inside another: outer >> inner. none: the page"
+    }
+   }
+  }
+ },
+ {
+  "name": "form_input",
+  "description": "Set ref's field: a select's option (value or text), a checkbox or radio (true, false), or a value. Says what changed on screen, with refs. Several steps: one browser_batch.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "ref": {
+     "type": "string",
+     "description": "ref_12: from read_page, find or scroll"
+    },
+    "value": {},
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   },
+   "required": [
+    "ref",
+    "value"
+   ]
+  }
+ },
+ {
+  "name": "wait",
+  "description": "Wait seconds; or until text, a CSS selector's element or ref's shows on the page (gone: until it's gone), timeout seconds at most (10 if none, 30 at most). Says what changed meanwhile. In place of screenshots to see whether a page is ready.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "seconds": {
+     "type": "number"
+    },
+    "text": {
+     "type": "string"
+    },
+    "selector": {
+     "type": "string"
+    },
+    "ref": {
+     "type": "string",
+     "description": "ref_12: from read_page, find or scroll"
+    },
+    "gone": {
+     "type": "boolean"
+    },
+    "timeout": {
+     "type": "number"
+    },
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    },
+    "frame": {
+     "type": "string",
+     "description": "An iframe to work in: its ref, or a CSS selector; one inside another: outer >> inner. none: the page"
+    }
+   }
+  }
+ },
+ {
+  "name": "javascript_tool",
+  "title": "Run JavaScript",
+  "description": "Run text in the page as a REPL does: top-level await works, and the last expression's value comes back (no return needed). Its coordinates are CSS pixels, not the screenshot's.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "action": {
+     "type": "string",
+     "enum": [
+      "javascript_exec"
+     ]
+    },
+    "text": {
+     "type": "string"
+    },
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    },
+    "frame": {
+     "type": "string",
+     "description": "An iframe to work in: its ref, or a CSS selector; one inside another: outer >> inner. none: the page"
+    }
+   },
+   "required": [
+    "text"
+   ]
+  }
+ },
+ {
+  "name": "read_console_messages",
+  "description": "The page's console messages and errors, newest last: pattern, a regex they match; onlyErrors; clear: forget them after.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    },
+    "pattern": {
+     "type": "string"
+    },
+    "onlyErrors": {
+     "type": "boolean"
+    },
+    "limit": {
+     "type": "number"
+    },
+    "clear": {
+     "type": "boolean"
+    }
+   }
+  }
+ },
+ {
+  "name": "read_network_requests",
+  "description": "What the page loaded: each URL, its kind, status, time and size; urlPattern: words in the URL; clear: forget them after.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    },
+    "urlPattern": {
+     "type": "string"
+    },
+    "limit": {
+     "type": "number"
+    },
+    "clear": {
+     "type": "boolean"
+    }
+   }
+  }
+ },
+ {
+  "name": "resize_window",
+  "description": "Make the page's viewport width by height CSS pixels.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "width": {
+     "type": "number"
+    },
+    "height": {
+     "type": "number"
+    },
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   },
+   "required": [
+    "width",
+    "height"
+   ]
+  }
+ },
+ {
+  "name": "save_pdf",
+  "title": "Save as PDF",
+  "description": "Save the page as a PDF file on the browser's host (its text kept as text); says where. path: a file or a folder there (none: Downloads, named after the page). An existing file isn't replaced.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string"
+    },
+    "tabId": {
+     "type": "string",
+     "description": "tabs_context's; none: the one you last used"
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   }
+  }
+ },
+ {
+  "name": "prompts",
+  "description": "What pages wait on you to answer: an alert, confirm or prompt, a site's sign-in box, files to upload.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   }
+  }
+ },
+ {
+  "name": "answer_prompt",
+  "description": "Answer prompt id: accept (false: Cancel), text for a prompt, user and password for a sign-in, files (paths on that host) for an upload.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "accept": {
+     "type": "boolean"
+    },
+    "text": {
+     "type": "string"
+    },
+    "user": {
+     "type": "string"
+    },
+    "password": {
+     "type": "string"
+    },
+    "files": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "host": {
+     "type": "string",
+     "description": "A mesh host (mcp__mesh__hosts); none: this one"
+    }
+   }
+  }
+ },
+ {
+  "name": "browser_batch",
+  "description": "Several of these tools in one call, one turn, in order, stopping at the first error: actions [{name, input}], input as the tool takes it (not javascript_tool or browser_batch). Each one's answer comes back. Use it for any run of steps you know ahead (click, type, key, wait), with read_page or screenshot last if you need to look.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "actions": {
+     "type": "array",
+     "maxItems": 25,
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "input": {
+        "type": "object"
+       }
+      },
+      "required": [
+       "name",
+       "input"
+      ]
+     }
+    }
+   },
+   "required": [
+    "actions"
+   ]
+  }
+ }
+]

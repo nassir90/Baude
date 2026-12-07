@@ -222,7 +222,7 @@ mod tests {
         let chat = scan(&path).unwrap();
         assert_eq!(chat.title.flatten().as_deref(), Some("list the files"));
         assert_eq!(chat.cwd.flatten().as_deref(), Some("/w/app"));
-        assert_eq!(chat.prompts, Some(1));
+        assert_eq!(chat.prompts, Some(1.into()));
         assert_eq!(
             chat.said.flatten().and_then(|n| n.as_f64()),
             epoch("2026-12-06T10:00:00Z")

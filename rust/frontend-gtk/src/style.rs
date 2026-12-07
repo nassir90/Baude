@@ -53,6 +53,11 @@ impl Style {
         Ok(style)
     }
 
+    /// The theme drawn now.
+    pub fn theme(&self) -> std::cell::Ref<'_, Theme> {
+        self.theme.borrow()
+    }
+
     pub fn scheme(scheme: adw::ColorScheme) {
         adw::StyleManager::default().set_color_scheme(scheme);
     }
@@ -66,10 +71,12 @@ impl Style {
         };
         apply(&theme, &self.provider, self.manager.is_dark());
         *self.theme.borrow_mut() = theme;
+        crate::scene::apply(path);
         Ok(())
     }
 }
 
 fn apply(theme: &Theme, provider: &gtk::CssProvider, dark: bool) {
-    provider.load_from_string(&theme.gtk_stylesheet(if dark { Mode::Dark } else { Mode::Light }));
+    let skin = crate::skin::css(theme);
+    provider.load_from_string(&(theme.gtk_stylesheet(if dark { Mode::Dark } else { Mode::Light }) + "\n" + &skin));
 }

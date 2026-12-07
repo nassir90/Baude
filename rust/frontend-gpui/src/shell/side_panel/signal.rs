@@ -1,0 +1,2147 @@
+//! Signal in the GPUI window (windowsignal.WindowSignal, sidepanel.SignalPage, refpopovers): the side panel's Signal
+//! page (the chat's names by kind, a name's card), the header's Signal button and its two switches, the links in
+//! replies (a reply with Signal links is drawn here, its paragraphs as interactive text: a click or hover on a name
+//! is Signal's), and their popovers. What's found and what a click does is client_core::side_panel::signal's.
+
+use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc, sync::Arc, time::Duration};
+
+use client_core::{
+    copy::say,
+    side_panel::{
+        Page,
+        signal::{
+            self as core, Mention, Signal,
+            links::{self, Link, Look},
+            page::{self, Click},
+        },
+    },
+    state::HostItem,
+};
+use gpui::{
+    AnyElement, App, AppContext, Context, Entity, FontStyle, FontWeight, InteractiveElement,
+    InteractiveText, IntoElement, ParentElement, Pixels, Point, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, Window, anchored, deferred, div,
+    prelude::FluentBuilder, px, svg,
+};
+use gpui_component::{
+    ActiveTheme, Disableable, Selectable, Sizable, Theme,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
+    switch::Switch,
+    tooltip::Tooltip,
+};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
+use super::{
+    super::{
+        Shell,
+        skin::Skin,
+        view::{Metrics, column, flat, icon, row},
+    },
+    widgets,
+};
+
+// ------------------------------------------------------------------------------------------- the window's Signal --
+
+/// A popover open over the window: its name, which (names or lookup), where it points.
+#[derive(Clone)]
+pub struct Pop {
+    surface: String,
+    lookup: bool,
+    at: Point<Pixels>,
+    /// What the reader says it is (not in the code, an outside tool), when that's what it shows.
+    explain: Option<client_core::side_panel::signal::Ref>,
+}
+
+#[derive(Default)]
+struct Win {
+    chat: Option<HostItem>,
+    cwd: String,
+    on: bool,
+    links: bool,
+    signal: Option<Arc<Signal>>,
+    watched: Option<usize>,
+    queued: BTreeSet<String>,
+    hovered: Option<String>,
+    pop: Option<Pop>,
+    menu: bool,
+    /// The chat's replies as they're drawn, in order (the reader's), and the reply the link clicked last is in.
+    replies: Vec<String>,
+    message: Option<String>,
+    /// The reader's page open.
+    reading: bool,
+    /// Where names run in your local clusters, as last asked (kube_running), by their run names.
+    running: std::collections::HashMap<Vec<String>, Option<Vec<core::resolve::Running>>>,
+    /// The pointer's last place over a reply (where a popover points).
+    pointer: Point<Pixels>,
+    names_seen: usize,
+    blocks_seen: usize,
+}
+
+/// The chat's history as Signal's reader reads it (signal_reader_events).
+fn chat_events(blocks: &[client_core::history::ChatBlock]) -> Vec<core::reader::Event> {
+    use client_core::history::ChatBlock;
+    use core::reader::Event;
+    let mut out = Vec::new();
+    for b in blocks {
+        match b {
+            ChatBlock::User(t) => out.push(Event::You(t.clone())),
+            ChatBlock::Reply(t) => out.push(Event::Reply(t.clone())),
+            ChatBlock::Tool(call) => {
+                out.push(Event::Call {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    input: call.input.clone(),
+                });
+                if let Some(o) = &call.output {
+                    out.push(Event::Result {
+                        id: call.id.clone(),
+                        text: o.clone(),
+                    });
+                }
+            }
+            ChatBlock::Thinking(_) => {}
+        }
+    }
+    out
+}
+
+thread_local! {
+    static WIN: RefCell<Win> = RefCell::default();
+}
+
+fn with<R>(f: impl FnOnce(&mut Win) -> R) -> R {
+    WIN.with(|w| f(&mut w.borrow_mut()))
+}
+
+fn current() -> Option<Arc<Signal>> {
+    with(|w| w.signal.clone())
+}
+
+fn chat_id() -> String {
+    with(|w| w.chat.as_ref().map(|c| c.id.clone()).unwrap_or_default())
+}
+
+/// What the page keeps while another is shown: its filter, the card shown, the scenes' asks done.
+#[derive(Default)]
+pub struct State {
+    search: Option<Entity<InputState>>,
+    card: Option<String>,
+    scened: BTreeSet<String>,
+    toast: Option<(String, bool, std::time::Instant)>,
+}
+
+/// The window's Signal as the chat shown says (apply_chat_signal): something happens only when the chat or its
+/// folder changed.
+pub fn window(shell: &mut Shell, cx: &mut Context<Shell>) {
+    if OPEN_KUBE.with(|f| f.borrow().is_none()) {
+        let weak = cx.entity().downgrade();
+        OPEN_KUBE.with(|f| {
+            *f.borrow_mut() = Some(Box::new(move |r: core::resolve::Running, cx: &mut App| {
+                let _ = weak.update(cx, |this, _| {
+                    super::views::open_kubernetes(
+                        this,
+                        &r.context,
+                        Some(&r.namespace),
+                        Some(&r.kind),
+                        Some(&r.name),
+                    );
+                });
+            }))
+        });
+    }
+    // (the chat in order, your messages and its calls too, for the reader to read and the tool cards' calls)
+    let blocks = shell.history.blocks.len();
+    if let Some(signal) = current()
+        && with(|w| std::mem::replace(&mut w.blocks_seen, blocks) != blocks)
+    {
+        signal.follow_chat(&chat_events(&shell.history.blocks));
+    }
+    let item = shell.view.selected_chat.clone();
+    let cwd = shell
+        .current()
+        .and_then(|c| c.cwd.clone().flatten())
+        .or_else(|| shell.cwd.clone())
+        .unwrap_or_default();
+    let changed = with(|w| {
+        let changed = w.chat != item || w.cwd != cwd;
+        if changed {
+            w.chat = item.clone();
+            w.cwd = cwd.clone();
+            w.queued.clear();
+            w.replies.clear();
+            let (on, links) = core::chat_switches(item.as_ref().map(|i| i.id.as_str()));
+            w.on = on;
+            w.links = links;
+        }
+        changed
+    });
+    if changed {
+        set_signal(shell, None, None, false, cx);
+    }
+    for ask in shell.side.scene.clone() {
+        if shell.side.signal.scened.contains(&ask) {
+            continue;
+        }
+        let done = match ask.as_str() {
+            "signal-on" => {
+                set_signal(shell, Some(true), None, false, cx);
+                true
+            }
+            "signal-reader:off" => {
+                core::set_option("reader", false);
+                true
+            }
+            "signal-reader:on" => {
+                core::set_option("reader", true);
+                true
+            }
+            "signal-lsp:on" => {
+                core::set_option("lsp", true);
+                true
+            }
+            "signal-links:off" => {
+                set_signal(shell, None, Some(false), false, cx);
+                true
+            }
+            "signal-menu" => {
+                with(|w| w.menu = true);
+                true
+            }
+            _ => {
+                if let Some(name) = ask.strip_prefix("signal-stale:") {
+                    let found = current()
+                        .is_some_and(|s| s.with(|st| st.refs.get(name).is_some_and(|r| r.found())));
+                    if found {
+                        current().unwrap().mark_stale(name);
+                    }
+                    found
+                } else if let Some(name) = ask.strip_prefix("signal-hover:") {
+                    // (the pointer on a name's link: its Git row lit, its database looked for)
+                    if let Some(sig) = current()
+                        && sig.with(|st| st.refs.get(name).is_some_and(|r| r.found()))
+                    {
+                        if page::db_target(&sig, name, None).is_some() {
+                            sig.prefetch_db();
+                        }
+                        let lit = page::hover(&sig, name);
+                        super::git::hover(shell, lit, cx);
+                    }
+                    false
+                } else if let Some(name) = ask.strip_prefix("signal-git:") {
+                    let found = current().and_then(|sig| match page::click(&sig, name) {
+                        Click::Git { rev, sha, folder } => Some((rev, sha, folder)),
+                        _ => None,
+                    });
+                    match found {
+                        Some((rev, sha, folder)) => {
+                            show_git(shell, rev, sha, folder, cx);
+                            true
+                        }
+                        None => false,
+                    }
+                } else if let Some(name) = ask.strip_prefix("signal-card:") {
+                    let found = current().is_some_and(|s| {
+                        s.with(|st| st.refs.get(name).is_some_and(|r| r.status != "pending"))
+                    });
+                    if found {
+                        shell.side.signal.card = Some(name.to_owned());
+                    }
+                    found
+                } else if let Some(name) = ask.strip_prefix("signal-pop:") {
+                    let ready = current().is_some_and(|s| {
+                        !s.busy()
+                            && s.with(|st| st.refs.get(name).is_some_and(|r| r.status != "pending"))
+                    });
+                    if ready {
+                        // (pointing at the reply's first line, as near the link as the scene can say)
+                        let at = gpui::point(px(420.), px(150.));
+                        with(|w| {
+                            w.pointer = at;
+                            w.pop = Some(Pop {
+                                surface: name.to_owned(),
+                                lookup: false,
+                                at,
+                                explain: None,
+                            });
+                        });
+                    }
+                    ready
+                } else {
+                    // (the page's own asks, signal-reader-open: the page marks them done)
+                    false
+                }
+            }
+        };
+        if done {
+            shell.side.signal.scened.insert(ask);
+        }
+    }
+}
+
+/// This chat's two switches (None: as they are), saved for the chat if save (set_signal).
+pub fn set_signal(
+    shell: &mut Shell,
+    on: Option<bool>,
+    links: Option<bool>,
+    save: bool,
+    cx: &mut Context<Shell>,
+) {
+    let (was_on, chat, cwd) = with(|w| {
+        (
+            w.on && w.signal.as_ref().is_some_and(|s| !s.halted()),
+            w.chat.clone(),
+            w.cwd.clone(),
+        )
+    });
+    let (on, links) = with(|w| {
+        if let Some(on) = on {
+            w.on = on;
+        }
+        if let Some(links) = links {
+            w.links = links;
+        }
+        (w.on, w.links)
+    });
+    if save && let Some(chat) = &chat {
+        core::keep_chat_switches(&chat.id, on, links);
+    }
+    let keep = !cwd.is_empty() && (on || links);
+    let signal = keep.then(|| Signal::for_folder(&cwd, !on));
+    // (what it asks the chat's host: the running databases, the name catalogue)
+    if let (Some(s), Some(chat)) = (&signal, &chat)
+        && let Some(client) = shell.network.client(&chat.host)
+    {
+        s.set_host(Some(core::live::Host {
+            client,
+            runtime: shell.runtime.handle().clone(),
+        }));
+        with(|w| w.blocks_seen = usize::MAX);
+    }
+    let mut stopped = Vec::new();
+    if let Some(s) = &signal {
+        if on {
+            s.start();
+        } else if !s.halted() {
+            stopped = s.stop();
+        }
+    }
+    let old = with(|w| {
+        w.queued.clear(); // (the replies queued again, as they're drawn: set_signal)
+        std::mem::replace(&mut w.signal, signal.clone())
+    });
+    if let Some(old) = old
+        && signal.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &old))
+        && !old.halted()
+    {
+        stopped = old.stop();
+    }
+    if save {
+        if on && !was_on {
+            shell.side.signal.toast = Some((
+                core::switched_toast(true, links, &[]),
+                true,
+                std::time::Instant::now(),
+            ));
+        } else if !on && was_on {
+            shell.side.signal.toast = Some((
+                core::switched_toast(false, links, &stopped),
+                false,
+                std::time::Instant::now(),
+            ));
+        }
+    }
+    if let Some(s) = &signal {
+        watch(s, cx);
+    }
+    relink(shell);
+    cx.notify();
+}
+
+/// The transcript laid out again (its replies' links changed).
+fn relink(shell: &mut Shell) {
+    let n = shell.history.blocks.len();
+    shell.list.reset(n);
+}
+
+/// Each change Signal says: the replies linked again when what's known of the names changed, the window drawn.
+fn watch(signal: &Arc<Signal>, cx: &mut Context<Shell>) {
+    let id = Arc::as_ptr(signal) as usize;
+    if with(|w| w.watched == Some(id)) {
+        return;
+    }
+    with(|w| w.watched = Some(id));
+    let mut changes = signal.subscribe();
+    cx.spawn(async move |weak, cx| {
+        while changes.changed().await.is_ok() {
+            if with(|w| w.watched != Some(id)) {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let _ = changes.borrow_and_update();
+            let Some(signal) = current() else { continue };
+            let names = signal.with(|s| {
+                let mut h = 0usize;
+                for (k, r) in &s.refs {
+                    h = h
+                        .wrapping_mul(31)
+                        .wrapping_add(k.len() + r.status.len() * 7 + r.locations.len());
+                }
+                h
+            });
+            let relinked = with(|w| {
+                let changed = w.names_seen != names;
+                w.names_seen = names;
+                changed && w.links
+            });
+            if weak
+                .update(cx, |this, cx| {
+                    if relinked {
+                        relink(this);
+                    }
+                    window(this, cx);
+                    cx.notify();
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+// ---------------------------------------------------------------------------------------------- the header --
+
+/// The header's Signal button: lit while Signal runs for the chat, its tooltip what it's doing, a click its popover
+/// of this chat's two switches (signal_menu).
+pub fn header_button(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
+    let theme = cx.theme().clone();
+    let (on, links, signal, open) = with(|w| (w.on, w.links, w.signal.clone(), w.menu));
+    let (tip, css) = core::button_state(signal.as_deref(), on, links);
+    let ink = if css.contains(&"ref-on") {
+        theme.primary
+    } else if css.contains(&"ref-links") {
+        theme.primary.opacity(0.5)
+    } else {
+        theme.foreground
+    };
+    let _ = shell;
+    let button = flat("signal-button")
+        .tooltip(tip)
+        .child(icon("adwaita/insert-link-symbolic.svg").text_color(ink))
+        .on_click(cx.listener(|_, _, _, cx| {
+            with(|w| w.menu = !w.menu);
+            cx.notify();
+        }));
+    let menu = open.then(|| {
+        let line = |id: &'static str,
+                    title: String,
+                    detail: String,
+                    value: bool,
+                    which: u8,
+                    cx: &mut Context<Shell>| {
+            row()
+                .id(id)
+                .gap(px(12.))
+                .h(px(28.))
+                .w_full()
+                .child(div().flex_1().child(title))
+                .child(
+                    Switch::new(SharedString::from(format!("{id}-switch")))
+                        .checked(value)
+                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                            if which == 0 {
+                                set_signal(this, None, Some(*on), true, cx);
+                            } else {
+                                set_signal(this, Some(*on), None, true, cx);
+                            }
+                        })),
+                )
+                .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+        };
+        let body = column()
+            .id("signal-menu")
+            .occlude()
+            .w(px(310.))
+            .gap(px(10.))
+            .pt(px(12.))
+            .pb(px(10.))
+            .px(px(14.))
+            .rounded(px(10.))
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
+            .child(line(
+                "signal-show",
+                say("signal_menu.show_links", &[]),
+                say("signal_menu.show_links_detail", &[]),
+                links,
+                0,
+                cx,
+            ))
+            .child(line(
+                "signal-run",
+                say("signal_menu.activate", &[]),
+                say("signal_menu.activate_detail", &[]),
+                on,
+                1,
+                cx,
+            ))
+            .on_mouse_down_out(cx.listener(|_, _, _, cx| {
+                with(|w| w.menu = false);
+                cx.notify();
+            }));
+        div().absolute().top_full().right_0().mt(px(4.)).child(
+            deferred(
+                anchored()
+                    .anchor(gpui::Corner::TopRight)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(body),
+            )
+            .with_priority(1),
+        )
+    });
+    div()
+        .relative()
+        .child(button)
+        .children(menu)
+        .into_any_element()
+}
+
+// ----------------------------------------------------------------------------------------- links in replies --
+
+/// A reply's Signal links, queueing it for Signal (once): empty with links hidden or none found.
+fn reply_links(text: &str) -> Vec<Link> {
+    let Some(signal) = current() else {
+        return Vec::new();
+    };
+    let message = links::message_key(text);
+    let (on, show, first) = with(|w| (w.on, w.links, w.queued.insert(message.clone())));
+    if first {
+        signal.queue(
+            text,
+            Mention {
+                session: chat_id(),
+                message,
+                written_at: None,
+            },
+            Vec::new(),
+            on,
+        );
+    }
+    if !show {
+        return Vec::new();
+    }
+    signal.with(|s| links::links(s, text))
+}
+
+/// A reply drawn with its Signal links (None: it has none, and the transcript's markdown view draws it): its
+/// paragraphs, headings, list items and quotes as interactive text, the rest (code, tables) by the markdown view.
+pub fn reply(
+    text: &str,
+    index: usize,
+    shell: &gpui::WeakEntity<Shell>,
+    metrics: Metrics,
+    markdown: &dyn Fn(&'static str, &str, &mut Window, &mut App) -> AnyElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let found = reply_links(text);
+    if found.is_empty() {
+        return None;
+    }
+    let theme = cx.theme().clone();
+    let mut base = window.text_style();
+    base.color = theme.foreground;
+    base.font_size = px(metrics.body).into();
+    let mut out = column().gap(px(6.));
+    let mut block: Option<(
+        String,
+        Vec<(Range<usize>, Style)>,
+        Vec<(Range<usize>, usize)>,
+        u8,
+        usize,
+    )> = None;
+    let mut styles: Vec<Style> = Vec::new();
+    let mut lists: Vec<Option<u64>> = Vec::new();
+    let mut raw_from: Option<(usize, u32)> = None;
+    let mut n = 0usize;
+    let parser = Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES)
+        .into_offset_iter();
+    let flush = |block: &mut Option<(
+        String,
+        Vec<(Range<usize>, Style)>,
+        Vec<(Range<usize>, usize)>,
+        u8,
+        usize,
+    )>,
+                 out: &mut gpui::Div,
+                 n: &mut usize| {
+        if let Some((plain, runs, linked, level, depth)) = block.take() {
+            if plain.trim().is_empty() {
+                return;
+            }
+            *n += 1;
+            out.extend([paragraph(
+                index, *n, plain, runs, linked, level, depth, &found, shell, metrics, &theme, &base,
+            )]);
+        }
+    };
+    for (event, range) in parser {
+        if let Some((start, depth)) = raw_from {
+            // (a code block, a table or a rule: by the markdown view, as written)
+            match &event {
+                Event::Start(Tag::CodeBlock(_)) | Event::Start(Tag::Table(_)) => {
+                    raw_from = Some((start, depth + 1))
+                }
+                Event::End(TagEnd::CodeBlock) | Event::End(TagEnd::Table) if depth > 1 => {
+                    raw_from = Some((start, depth - 1))
+                }
+                Event::End(TagEnd::CodeBlock) | Event::End(TagEnd::Table) => {
+                    raw_from = None;
+                    out = out.child(markdown("reply-raw", &text[start..range.end], window, cx));
+                }
+                _ => {}
+            }
+            continue;
+        }
+        match event {
+            Event::Start(Tag::CodeBlock(_)) | Event::Start(Tag::Table(_)) => {
+                flush(&mut block, &mut out, &mut n);
+                raw_from = Some((range.start, 1));
+            }
+            Event::Rule => {
+                flush(&mut block, &mut out, &mut n);
+                out = out.child(div().h(px(1.)).my(px(6.)).bg(theme.border));
+            }
+            Event::Start(Tag::Paragraph) => {
+                if block.is_none() {
+                    block = Some((String::new(), Vec::new(), Vec::new(), 0, 0));
+                }
+            }
+            Event::Start(Tag::Heading { level, .. }) => {
+                flush(&mut block, &mut out, &mut n);
+                block = Some((String::new(), Vec::new(), Vec::new(), level as u8, 0));
+            }
+            Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Heading(_)) => {
+                flush(&mut block, &mut out, &mut n)
+            }
+            Event::Start(Tag::List(first)) => {
+                flush(&mut block, &mut out, &mut n);
+                lists.push(first);
+            }
+            Event::End(TagEnd::List(_)) => {
+                flush(&mut block, &mut out, &mut n);
+                lists.pop();
+            }
+            Event::Start(Tag::Item) => {
+                flush(&mut block, &mut out, &mut n);
+                let depth = lists.len().max(1);
+                let marker = match lists.last_mut() {
+                    Some(Some(k)) => {
+                        let m = format!("{k}.");
+                        *k += 1;
+                        m
+                    }
+                    _ => {
+                        if depth % 2 == 1 {
+                            "•".into()
+                        } else {
+                            "◦".into()
+                        }
+                    }
+                };
+                block = Some((
+                    format!("{marker}\u{2003}"),
+                    Vec::new(),
+                    Vec::new(),
+                    0,
+                    depth,
+                ));
+            }
+            Event::End(TagEnd::Item) => flush(&mut block, &mut out, &mut n),
+            Event::Start(Tag::Strong) => styles.push(Style::Bold),
+            Event::Start(Tag::Emphasis) => styles.push(Style::Italic),
+            Event::Start(Tag::Strikethrough) => styles.push(Style::Strike),
+            Event::End(TagEnd::Strong)
+            | Event::End(TagEnd::Emphasis)
+            | Event::End(TagEnd::Strikethrough) => {
+                styles.pop();
+            }
+            Event::Text(t) | Event::Code(t) => {
+                let code = text[range.clone()].starts_with('`');
+                let b = block.get_or_insert_with(|| (String::new(), Vec::new(), Vec::new(), 0, 0));
+                let at = b.0.len();
+                b.0.push_str(&t);
+                let span = at..b.0.len();
+                for s in &styles {
+                    b.1.push((span.clone(), *s));
+                }
+                if code {
+                    b.1.push((span.clone(), Style::Code));
+                }
+                // (the Signal links in this stretch of the source, where they land in the plain text)
+                for (i, l) in found.iter().enumerate() {
+                    if l.start >= range.start && l.end <= range.end {
+                        if code {
+                            b.2.push((span.clone(), i));
+                        } else if let Some(off) = t.find(&text[l.start..l.end]) {
+                            b.2.push((at + off..at + off + (l.end - l.start), i));
+                        }
+                    }
+                }
+            }
+            Event::SoftBreak => {
+                if let Some(b) = block.as_mut() {
+                    b.0.push(' ');
+                }
+            }
+            Event::HardBreak => {
+                if let Some(b) = block.as_mut() {
+                    b.0.push('\n');
+                }
+            }
+            _ => {}
+        }
+    }
+    flush(&mut block, &mut out, &mut n);
+    Some(out.into_any_element())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Style {
+    Bold,
+    Italic,
+    Strike,
+    Code,
+}
+
+/// One block of a reply as interactive text: its styles (code in the code's letters), its Signal links styled by how
+/// far each lookup got with their logos before the found ones (LinkLabel), a click on one doing what open_ref does,
+/// hovering one lighting its Git row, its summary its tooltip.
+#[allow(clippy::too_many_arguments)]
+fn paragraph(
+    index: usize,
+    n: usize,
+    plain: String,
+    runs: Vec<(Range<usize>, Style)>,
+    linked: Vec<(Range<usize>, usize)>,
+    level: u8,
+    depth: usize,
+    found: &[Link],
+    shell: &gpui::WeakEntity<Shell>,
+    metrics: Metrics,
+    theme: &Theme,
+    base: &gpui::TextStyle,
+) -> AnyElement {
+    // (what goes in: a count after a name with several matches, a place for a found one's logo before it)
+    let mut plain = plain;
+    let mut runs = runs;
+    let mut linked = linked;
+    let mut logos: Vec<(usize, &'static str)> = Vec::new();
+    let mut inserts: Vec<(usize, String, Option<&'static str>)> = Vec::new();
+    for (r, i) in &linked {
+        let link = &found[*i];
+        if let Look::Several(c) = link.look {
+            inserts.push((r.end, c.to_string(), None));
+        }
+        if let Some(icon) = link.icon {
+            inserts.push((r.start, "\u{2003}".into(), Some(icon)));
+        }
+    }
+    inserts.sort_by_key(|(at, _, _)| std::cmp::Reverse(*at));
+    let mut counts: Vec<Range<usize>> = Vec::new();
+    for (at, text, logo) in inserts {
+        plain.insert_str(at, &text);
+        let len = text.len();
+        let shift = |x: usize, start: bool| {
+            if x > at || (x == at && start) {
+                x + len
+            } else {
+                x
+            }
+        };
+        for (r, _) in runs.iter_mut() {
+            *r = shift(r.start, true)..shift(r.end, false);
+        }
+        for (r, _) in linked.iter_mut() {
+            *r = shift(r.start, true)..shift(r.end, false);
+        }
+        for r in counts.iter_mut() {
+            *r = shift(r.start, true)..shift(r.end, false);
+        }
+        for (x, _) in logos.iter_mut() {
+            if *x >= at {
+                *x += len;
+            }
+        }
+        match logo {
+            Some(icon) => logos.push((at, icon)),
+            None => counts.push(at..at + len),
+        }
+    }
+    // (the text cut where any style starts or ends; each piece a run of its own)
+    let mut cuts: Vec<usize> = vec![0, plain.len()];
+    cuts.extend(runs.iter().flat_map(|(r, _)| [r.start, r.end]));
+    cuts.extend(linked.iter().flat_map(|(r, _)| [r.start, r.end]));
+    cuts.extend(counts.iter().flat_map(|r| [r.start, r.end]));
+    cuts.retain(|c| *c <= plain.len() && plain.is_char_boundary(*c));
+    cuts.sort();
+    cuts.dedup();
+    let mono: SharedString = theme.mono_font_family.clone();
+    let mut text_runs = Vec::new();
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if a == b {
+            continue;
+        }
+        let has = |s: Style| {
+            runs.iter()
+                .any(|(r, st)| *st == s && r.start <= a && r.end >= b)
+        };
+        let mut font = base.font();
+        if has(Style::Code) {
+            font.family = mono.clone();
+        }
+        if has(Style::Bold) || level > 0 {
+            font.weight = FontWeight::BOLD;
+        }
+        if has(Style::Italic) {
+            font.style = FontStyle::Italic;
+        }
+        let mut run = gpui::TextRun {
+            len: b - a,
+            font,
+            color: base.color,
+            background_color: has(Style::Code).then(|| theme.foreground.opacity(0.08)),
+            underline: None,
+            strikethrough: has(Style::Strike).then_some(gpui::StrikethroughStyle {
+                thickness: px(1.),
+                color: None,
+            }),
+        };
+        if let Some((_, i)) = linked.iter().find(|(r, _)| r.start <= a && r.end >= b) {
+            let link = &found[*i];
+            let (color, line): (gpui::Hsla, Option<gpui::Hsla>) = match link.look {
+                Look::Found | Look::Several(_) => (theme.link, Some(theme.link)),
+                Look::Pending => (theme.link.opacity(0.55), None),
+                Look::NotFound => (gpui::rgb(0x8a8a8a).into(), Some(gpui::rgb(0xc0c0c0).into())),
+                Look::Stale => (gpui::rgb(0xc27b00).into(), Some(gpui::rgb(0xc27b00).into())),
+            };
+            run.color = color;
+            run.underline = line.map(|c| gpui::UnderlineStyle {
+                thickness: px(1.),
+                color: Some(c),
+                wavy: link.look == Look::Stale,
+            });
+        }
+        if counts.iter().any(|r| r.start <= a && r.end >= b) {
+            run.color = base.color.opacity(0.6);
+            run.underline = None;
+        }
+        text_runs.push(run);
+    }
+    let ranges: Vec<Range<usize>> = linked.iter().map(|(r, _)| r.clone()).collect();
+    let surfaces: Vec<(String, String, String)> = linked
+        .iter()
+        .map(|(_, i)| {
+            (
+                found[*i].surface.clone(),
+                found[*i].title.clone(),
+                found[*i].href.clone(),
+            )
+        })
+        .collect();
+    let (s1, s2, s3) = (surfaces.clone(), surfaces.clone(), surfaces);
+    let (r2, r3) = (ranges.clone(), ranges.clone());
+    let weak = shell.clone();
+    let styled = StyledText::new(plain).with_runs(text_runs);
+    let layout = styled.layout().clone();
+    let text = InteractiveText::new(SharedString::from(format!("reply:{index}:{n}")), styled)
+        .on_click(ranges, move |i, window, cx| {
+            let surface = s1[i].0.clone();
+            with(|w| w.message = links::decode(&s1[i].2).and_then(|(_, m)| m));
+            let at = window.mouse_position();
+            let _ = weak.update(cx, |this, cx| {
+                with(|w| w.pointer = at);
+                open_ref(this, &surface, at, cx);
+            });
+        })
+        .on_hover({
+            let weak = shell.clone();
+            move |ix, _e, _window, cx| {
+                let uri = ix
+                    .and_then(|ix| r2.iter().position(|r| r.contains(&ix)))
+                    .map(|i| s2[i].0.clone());
+                if with(|w| w.hovered == uri) {
+                    return;
+                }
+                with(|w| w.hovered = uri.clone());
+                // (a table or column: its running database looked for now, so a click opens it at once)
+                if let (Some(s), Some(sig)) = (&uri, current())
+                    && page::db_target(&sig, s, with(|w| w.message.clone()).as_deref()).is_some()
+                {
+                    sig.prefetch_db();
+                }
+                let lit = uri.and_then(|s| current().and_then(|sig| page::hover(&sig, &s)));
+                let _ = weak.update(cx, |this, cx| super::git::hover(this, lit, cx));
+            }
+        })
+        .tooltip(move |ix, window, cx| {
+            let i = r3.iter().position(|r| r.contains(&ix))?;
+            let tip = s3[i].1.clone();
+            Some(Tooltip::new(tip).build(window, cx))
+        });
+    let size = match level {
+        1 => 22.,
+        2 => 18.,
+        3 => 16.,
+        _ => metrics.body,
+    };
+    let ink = base.color;
+    let logo_px = (size * 0.9).round();
+    let logos_layer = gpui::canvas(
+        |_, _, _| (),
+        move |_bounds, _, window, cx| {
+            let line = layout.line_height();
+            for (at, icon) in &logos {
+                if let Some(p) = layout.position_for_index(*at) {
+                    let top = p.y + (line - px(logo_px)) / 2.;
+                    let bounds = gpui::Bounds::new(
+                        gpui::point(p.x + px(1.), top),
+                        gpui::size(px(logo_px), px(logo_px)),
+                    );
+                    let _ = window.paint_svg(
+                        bounds,
+                        link_icon(icon).into(),
+                        gpui::TransformationMatrix::unit(),
+                        ink,
+                        cx,
+                    );
+                }
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    div()
+        .relative()
+        .text_size(px(size))
+        .when(depth > 0, |el| el.pl(px(6. + 18. * (depth - 1) as f32)))
+        .child(text)
+        .child(logos_layer)
+        .into_any_element()
+}
+
+/// A Signal link clicked (open_ref).
+fn open_ref(shell: &mut Shell, surface: &str, at: Point<Pixels>, cx: &mut Context<Shell>) {
+    let Some(signal) = current() else { return };
+    let message = with(|w| w.message.clone());
+    match page::click_in(&signal, surface, message.as_deref()) {
+        Click::Explain(r) => with(|w| {
+            w.pop = Some(Pop {
+                surface: surface.to_owned(),
+                lookup: false,
+                at,
+                explain: Some(r),
+            })
+        }),
+        Click::Nothing => {}
+        Click::Open { path, line } => super::views::open_code(shell, &path, line),
+        Click::Schema => open_schema(shell, surface, at, cx),
+        Click::Lookup => with(|w| {
+            w.pop = Some(Pop {
+                surface: surface.to_owned(),
+                lookup: true,
+                at,
+                explain: None,
+            })
+        }),
+        Click::Popover => with(|w| {
+            w.pop = Some(Pop {
+                surface: surface.to_owned(),
+                lookup: false,
+                at,
+                explain: None,
+            })
+        }),
+        Click::Git { rev, sha, folder } => show_git(shell, rev, sha, folder, cx),
+        Click::Url(url) => cx.open_url(&url),
+        Click::Card => show_ref(shell, surface, cx),
+        Click::CommitFirst => match page::commit_now(&signal, surface) {
+            Some(sha) => show_git(shell, None, Some(sha), None, cx),
+            None => with(|w| {
+                w.pop = Some(Pop {
+                    surface: surface.to_owned(),
+                    lookup: true,
+                    at,
+                    explain: None,
+                })
+            }),
+        },
+    }
+    cx.notify();
+}
+
+/// A table or column: its running database's diagram, found off the main loop (open_db_name); without that view
+/// (or the database), its popover.
+fn open_schema(shell: &mut Shell, surface: &str, at: Point<Pixels>, cx: &mut Context<Shell>) {
+    let Some(signal) = current() else { return };
+    let message = with(|w| w.message.clone());
+    let target = page::db_target(&signal, surface, message.as_deref());
+    let name = surface.to_owned();
+    let _ = shell;
+    cx.spawn(async move |weak, cx| {
+        let s2 = signal.clone();
+        let found = cx
+            .background_executor()
+            .spawn(
+                async move { target.and_then(|(t, c)| s2.locate_db(t.as_deref(), c.as_deref())) },
+            )
+            .await;
+        let _ = weak.update(cx, |this, cx| {
+            let opened = found.is_some_and(|(t, c)| {
+                super::views::open_database(
+                    this,
+                    &t.container,
+                    &t.database,
+                    &t.schema,
+                    Some(&t.name),
+                    c.as_deref(),
+                )
+            });
+            if !opened {
+                with(|w| {
+                    w.pop = Some(Pop {
+                        surface: name.clone(),
+                        lookup: false,
+                        at,
+                        explain: None,
+                    })
+                });
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn show_git(
+    shell: &mut Shell,
+    rev: Option<String>,
+    sha: Option<String>,
+    folder: Option<String>,
+    cx: &mut Context<Shell>,
+) {
+    shell.show_page(Page::Git, cx);
+    super::git::focus(shell, rev, sha, folder, cx);
+}
+
+/// The Signal page at a name's card (show_ref).
+pub fn show_ref(shell: &mut Shell, surface: &str, cx: &mut Context<Shell>) {
+    shell.side.signal.card = Some(surface.to_owned());
+    shell.show_page(Page::Signal, cx);
+}
+
+// ------------------------------------------------------------------------------------------------ popovers --
+
+/// The popover open now over the window, and the toast (the shell's top layer draws them).
+pub fn overlay(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Vec<AnyElement> {
+    let mut out = Vec::new();
+    if let Some(pop) = with(|w| w.pop.clone())
+        && let Some(signal) = current()
+    {
+        let body = if pop.lookup {
+            lookup_popover(&signal, &pop.surface, cx)
+        } else if let Some(r) = &pop.explain {
+            names_popover_of(shell, &signal, page::card_of(r, &signal.root), cx)
+        } else {
+            names_popover(shell, &signal, &pop.surface, cx)
+        };
+        if let Some(body) = body {
+            out.push(
+                deferred(
+                    anchored()
+                        .position(pop.at + gpui::point(px(-40.), px(14.)))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(body),
+                )
+                .with_priority(2)
+                .into_any_element(),
+            );
+        }
+    }
+    if let Some((text, show, at)) = shell.side.signal.toast.clone() {
+        if at.elapsed() < Duration::from_secs(4) {
+            let theme = cx.theme().clone();
+            out.push(
+                div()
+                    .absolute()
+                    .bottom(px(24.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        row()
+                            .gap(px(12.))
+                            .px(px(16.))
+                            .py(px(8.))
+                            .rounded(px(20.))
+                            .bg(theme.popover)
+                            .border_1()
+                            .border_color(theme.border)
+                            .shadow_md()
+                            .child(text)
+                            .when(show, |el| {
+                                el.child(
+                                    Button::new("signal-toast-show")
+                                        .ghost()
+                                        .small()
+                                        .label(say("common.show", &[]))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.side.signal.toast = None;
+                                            this.show_page(Page::Signal, cx);
+                                        })),
+                                )
+                            }),
+                    )
+                    .into_any_element(),
+            );
+            let left = Duration::from_secs(4) - at.elapsed();
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(left).await;
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        } else {
+            shell.side.signal.toast = None;
+        }
+    }
+    let _ = window;
+    out
+}
+
+fn markup(text: &str, theme: &Theme, mono: &SharedString) -> AnyElement {
+    let mut line = div().flex().flex_wrap().items_baseline();
+    for r in page::runs(text) {
+        let mut piece = div().child(r.text.clone()).whitespace_normal();
+        if r.bold {
+            piece = piece.font_weight(FontWeight::BOLD);
+        }
+        if r.mono {
+            piece = piece.font_family(mono.clone());
+        }
+        let colour = if r.link.is_some() {
+            theme.link
+        } else {
+            theme.foreground
+        };
+        piece = piece.text_color(colour.opacity(r.alpha));
+        line = line.child(piece);
+    }
+    line.into_any_element()
+}
+
+fn names_popover(
+    shell: &mut Shell,
+    signal: &Arc<Signal>,
+    surface: &str,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
+    let card = page::card(signal, surface)?;
+    names_popover_of(shell, signal, card, cx)
+}
+
+fn names_popover_of(
+    shell: &mut Shell,
+    signal: &Arc<Signal>,
+    card: page::Card,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
+    let surface = card.surface.clone();
+    let surface = surface.as_str();
+    let _ = signal;
+    let theme = cx.theme().clone();
+    let mono = theme.mono_font_family.clone();
+    let _ = shell;
+    let icon_btn = |id: &'static str, path: &'static str, tip: String| {
+        flat(id)
+            .tooltip(tip)
+            .child(icon(path).text_color(theme.foreground))
+    };
+    let surface_a = surface.to_owned();
+    let surface_b = surface.to_owned();
+    let mut head = row()
+        .gap(px(2.))
+        .items_start()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(markup(&card.title, &theme, &mono)),
+        );
+    if let Some(context) = card.kube_context.clone() {
+        head = head.child(
+            icon_btn(
+                "pop-kube",
+                "links/k8s.svg",
+                "Open this cluster in the Kubernetes view".into(),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                with(|w| w.pop = None);
+                super::views::open_kubernetes(this, &context, None, None, None);
+                cx.notify();
+            })),
+        );
+    }
+    if card.schema {
+        let (name, at) = (surface.to_owned(), with(|w| w.pointer));
+        head = head.child(
+            icon_btn(
+                "pop-db",
+                "links/db.svg",
+                "Show it in its database's schema diagram".into(),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                with(|w| w.pop = None);
+                open_schema(this, &name, at, cx);
+            })),
+        );
+    }
+    head = head
+        .child(
+            icon_btn(
+                "pop-again",
+                "adwaita/view-refresh-symbolic.svg",
+                card.again_tip.clone(),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                if let Some(s) = current() {
+                    s.refresh(std::slice::from_ref(&surface_a));
+                }
+                with(|w| w.pop = None);
+                cx.notify();
+            })),
+        )
+        .child(
+            icon_btn(
+                "pop-open",
+                "baude/baude-open-symbolic.svg",
+                say("common.open", &[]),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                with(|w| w.pop = None);
+                show_ref(this, &surface_b, cx);
+            })),
+        );
+    let mut body = column()
+        .id("signal-pop")
+        .occlude()
+        .w(px(if card.places.is_empty() { 320. } else { 520. }))
+        .gap(px(6.))
+        .p(px(10.))
+        .rounded(px(10.))
+        .bg(theme.popover)
+        .border_1()
+        .border_color(theme.border)
+        .shadow_lg()
+        .child(head);
+    if let Some(status) = &card.status_line {
+        body = body.child(
+            div()
+                .text_color(if card.stale {
+                    gpui::rgb(0xc27b00).into()
+                } else {
+                    theme.muted_foreground
+                })
+                .child(status.clone()),
+        );
+    }
+    if !card.places.is_empty() {
+        let mut table = column()
+            .id("pop-places")
+            .max_h(px(12. * 28.))
+            .overflow_y_scroll();
+        for (i, place) in card.places.iter().enumerate() {
+            let (s, index, was) = (surface.to_owned(), place.index, place.as_it_was);
+            table = table.child(
+                row()
+                    .id(SharedString::from(format!("place:{i}")))
+                    .gap(px(8.))
+                    .h(px(28.))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .when(was, |el| el.opacity(0.6))
+                    .hover(|el| el.bg(theme.foreground.opacity(0.06)))
+                    .child(
+                        svg()
+                            .path(link_icon(place.icon))
+                            .size(px(16.))
+                            .text_color(theme.foreground),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(220.))
+                            .truncate()
+                            .child(place.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                [place.kind.as_str(), place.where_.as_str()]
+                                    .into_iter()
+                                    .filter(|s| !s.is_empty())
+                                    .collect::<Vec<_>>()
+                                    .join(" · "),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        with(|w| w.pop = None);
+                        open_place(this, &s, index, was);
+                        cx.notify();
+                    })),
+            );
+        }
+        body = body.child(table);
+    }
+    let found = running(&card.run_names, cx);
+    if let Some(rows) = running_view(found, &theme, 15.) {
+        body = body.child(rows);
+    }
+    Some(
+        body.on_mouse_down_out(cx.listener(|_, _, _, cx| {
+            with(|w| w.pop = None);
+            cx.notify();
+        }))
+        .into_any_element(),
+    )
+}
+
+/// Where a name runs, if it's known: else asked (off the main loop), the window drawn again once it is.
+fn running(names: &[String], cx: &mut Context<Shell>) -> Vec<core::resolve::Running> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let key = names.to_vec();
+    if let Some(found) = with(|w| w.running.get(&key).cloned()) {
+        return found.unwrap_or_default();
+    }
+    with(|w| w.running.insert(key.clone(), None));
+    cx.spawn(async move |weak, cx| {
+        let k = key.clone();
+        let found = cx
+            .background_executor()
+            .spawn(async move { core::resolve::kube_running(&k) })
+            .await;
+        with(|w| w.running.insert(key, Some(found)));
+        let _ = weak.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
+    Vec::new()
+}
+
+/// Its Running heading and rows (kube_running_rows).
+fn running_view(
+    found: Vec<core::resolve::Running>,
+    theme: &Theme,
+    body: f32,
+) -> Option<AnyElement> {
+    if found.is_empty() {
+        return None;
+    }
+    let mut col = column().gap(px(2.)).child(
+        div()
+            .text_size(px(body * 0.85))
+            .font_weight(FontWeight::BOLD)
+            .opacity(0.6)
+            .child(say("signal.running", &[])),
+    );
+    for (i, r) in found.into_iter().enumerate() {
+        let tip = r.tip();
+        col = col.child(
+            row()
+                .id(SharedString::from(format!("running:{i}")))
+                .gap(px(6.))
+                .px(px(6.))
+                .min_h(px(24.))
+                .child(
+                    div()
+                        .text_color(if r.ok { theme.success } else { theme.warning })
+                        .child("●"),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(r.text()))
+                .cursor_pointer()
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(move |_, window, cx| {
+                    let _ = window;
+                    let r = r.clone();
+                    let _ = OPEN_KUBE.with(|f| f.borrow().as_ref().map(|f| f(r, cx)));
+                }),
+        );
+    }
+    Some(col.into_any_element())
+}
+
+thread_local! {
+    /// The Kubernetes view's hook as running rows call it (they're drawn where no shell's at hand).
+    static OPEN_KUBE: RefCell<Option<Box<dyn Fn(core::resolve::Running, &mut App)>>> = const { RefCell::new(None) };
+}
+
+/// A link logo's asset path (schema/icons/links).
+fn link_icon(name: &str) -> &'static str {
+    match name {
+        "pr_open" | "pr_merged" | "pr_closed" => "links/merge.svg",
+        "issue_closed" | "issue" => "links/issue.svg",
+        other => Box::leak(format!("links/{other}.svg").into_boxed_str()),
+    }
+}
+
+fn open_place(shell: &mut Shell, surface: &str, index: usize, as_it_was: bool) {
+    let Some(signal) = current() else { return };
+    if as_it_was {
+        shell.side.signal.toast = Some((
+            "That version of the file wasn't kept".into(),
+            false,
+            std::time::Instant::now(),
+        ));
+        return;
+    }
+    match signal.open_location(surface, index) {
+        Some((path, _)) => super::files::open_file(shell, &path),
+        None => {
+            shell.side.signal.toast = Some((
+                "The code there changed and this couldn't be found again".into(),
+                false,
+                std::time::Instant::now(),
+            ))
+        }
+    }
+}
+
+fn lookup_popover(
+    signal: &Arc<Signal>,
+    surface: &str,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
+    let theme = cx.theme().clone();
+    let mono = theme.mono_font_family.clone();
+    let state = page::lookup(signal, surface);
+    let s = surface.to_owned();
+    let mut body = column()
+        .id("signal-lookup")
+        .occlude()
+        .w(px(320.))
+        .gap(px(6.))
+        .p(px(10.))
+        .rounded(px(10.))
+        .bg(theme.popover)
+        .border_1()
+        .border_color(theme.border)
+        .shadow_lg()
+        .child(markup(&state.title, &theme, &mono))
+        .child(
+            row()
+                .gap(px(6.))
+                .when(state.busy, |el| {
+                    el.child(gpui_component::spinner::Spinner::new().small())
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .text_color(theme.muted_foreground)
+                        .child(state.status.clone()),
+                ),
+        );
+    if let Some((label, opens)) = state.action {
+        body = body.child(
+            row().justify_end().child(
+                Button::new("lookup-action")
+                    .primary()
+                    .small()
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if opens {
+                            let at = with(|w| {
+                                w.pop = None;
+                                w.pointer
+                            });
+                            open_ref(this, &s, at, cx);
+                        } else if let Some(sig) = current() {
+                            sig.refresh(std::slice::from_ref(&s));
+                        }
+                        cx.notify();
+                    })),
+            ),
+        );
+    }
+    Some(
+        body.on_mouse_down_out(cx.listener(|_, _, _, cx| {
+            with(|w| w.pop = None);
+            cx.notify();
+        }))
+        .into_any_element(),
+    )
+}
+
+// -------------------------------------------------------------------------------------------------- the page --
+
+pub fn render(
+    shell: &mut Shell,
+    skin: &Rc<Skin>,
+    metrics: Metrics,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    window_check(shell, cx);
+    let theme = cx.theme().clone();
+    let mono = theme.mono_font_family.clone();
+    let search = shell.side.signal.search.clone().unwrap_or_else(|| {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(say("signal.filter", &[])));
+        cx.subscribe_in(&input, window, |_, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        shell.side.signal.search = Some(input.clone());
+        input
+    });
+    if let Some(surface) = shell.side.signal.card.clone() {
+        return card_view(shell, &surface, metrics, &theme, &mono, cx);
+    }
+    let want = search.read(cx).value().to_string();
+    let signal = current();
+    let on = with(|w| w.on);
+    let opts = core::options();
+    let chat = chat_id();
+    let home = std::env::var("HOME").ok();
+    let listing = signal
+        .as_ref()
+        .map(|s| page::listing(s, &chat, &want, home.as_deref()));
+    let toggle =
+        |id: &'static str, label: String, active: bool, tip: String, which: &'static str| {
+            Button::new(id)
+                .small()
+                .outline()
+                .selected(active)
+                .label(label)
+                .tooltip(tip)
+                .on_click(move |_, _, _| core::set_option(which, !active))
+        };
+    let mut top = column()
+        .gap(px(8.))
+        .child(
+            row()
+                .gap(px(6.))
+                .child(div().flex_1().child(Input::new(&search).cleanable(true)))
+                .child(
+                    flat("signal-again")
+                        .tooltip(say("signal.search_again", &[]))
+                        .disabled(listing.as_ref().is_none_or(|l| l.not_found.is_empty()))
+                        .child(
+                            icon("adwaita/view-refresh-symbolic.svg").text_color(theme.foreground),
+                        )
+                        .on_click(|_, _, _| {
+                            if let Some(s) = current() {
+                                let missing = page::listing(&s, &chat_id(), "", None).not_found;
+                                s.refresh(&missing);
+                            }
+                        }),
+                ),
+        )
+        .child(
+            row()
+                .gap(px(6.))
+                .child(toggle(
+                    "opt-reader",
+                    opts.model.clone(),
+                    opts.reader,
+                    say("signal.reader_tip", &[]),
+                    "reader",
+                ))
+                .child(toggle(
+                    "opt-lsp",
+                    say("signal.lsp", &[]),
+                    opts.lsp,
+                    say("signal.lsp_tip", &[]),
+                    "lsp",
+                ))
+                .child(toggle(
+                    "opt-tools",
+                    say("lookup.tools", &[]),
+                    opts.tools,
+                    say("signal.tools_tip", &[]),
+                    "tools",
+                ))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id("signal-master")
+                        .child(Switch::new("signal-master-switch").checked(on).on_click(
+                            cx.listener(|this, on: &bool, _, cx| {
+                                set_signal(this, Some(*on), None, true, cx);
+                            }),
+                        ))
+                        .tooltip(|window, cx| {
+                            Tooltip::new(say("signal.this_chat", &[])).build(window, cx)
+                        }),
+                ),
+        );
+    let Some(signal) = signal else {
+        top = top.child(
+            div()
+                .py(px(24.))
+                .text_center()
+                .text_color(theme.muted_foreground)
+                .child(say("signal.off", &[])),
+        );
+        return div()
+            .id("signal-page")
+            .size_full()
+            .overflow_y_scroll()
+            .p(px(10.))
+            .child(top)
+            .into_any_element();
+    };
+    let listing = listing.unwrap_or_default();
+    let glossary = listing.glossary.clone();
+    top = top
+        .child(
+            div()
+                .id("signal-summary")
+                .text_size(px(metrics.caption))
+                .text_color(theme.muted_foreground)
+                .child(listing.summary.clone())
+                .tooltip(move |window, cx| Tooltip::new(glossary.clone()).build(window, cx)),
+        )
+        .child(
+            row()
+                .gap(px(8.))
+                .when(on && signal.busy(), |el| {
+                    el.child(gpui_component::spinner::Spinner::new().small())
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(metrics.body * 0.9))
+                        .child(signal.status_text()),
+                ),
+        );
+    // (the reader, an agent as a subagent is: its row, opening its chat on a page of its own)
+    let (shown, mark, title, line) = core::reader::row(&signal, on);
+    if !shown {
+        with(|w| w.reading = false);
+    }
+    if shown
+        && shell.side.scene.iter().any(|a| a == "signal-reader-open")
+        && !shell.side.signal.scened.contains("signal-reader-open")
+    {
+        shell.side.signal.scened.insert("signal-reader-open".into());
+        with(|w| w.reading = true);
+    }
+    if shown && with(|w| w.reading) {
+        return reader_page(
+            skin, &signal, mark, &title, &line, metrics, &theme, window, cx,
+        );
+    }
+    if shown {
+        top = top.child(
+            widgets::boxed_list(skin, metrics, &theme)
+                .overflow_hidden()
+                .child(
+                    row()
+                        .id("signal-reader-row")
+                        .gap(px(10.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(theme.foreground.opacity(0.04)))
+                        .child(super::lists::mark(reader_mark(mark), &theme))
+                        .child(
+                            column().flex_1().min_w_0().child(title.clone()).child(
+                                div()
+                                    .text_size(px(metrics.caption))
+                                    .text_color(theme.muted_foreground)
+                                    .line_clamp(2)
+                                    .child(line.clone()),
+                            ),
+                        )
+                        .child(
+                            icon("adwaita/go-next-symbolic.svg").text_color(theme.muted_foreground),
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            with(|w| w.reading = true);
+                            cx.notify();
+                        })),
+                ),
+        );
+    }
+    if !listing.any {
+        top = top.child(
+            div()
+                .py(px(24.))
+                .text_center()
+                .text_color(theme.muted_foreground)
+                .child(say("signal.empty", &[])),
+        );
+    }
+    let mut groups = column().gap(px(12.));
+    for group in listing.groups {
+        let mut list = widgets::boxed_list(skin, metrics, &theme).overflow_hidden();
+        for (i, r) in group.rows.into_iter().enumerate() {
+            let (icon_name, css) = page::status_icon(&r.status);
+            let tint = match css {
+                Some("success") => theme.success,
+                Some("warning") => theme.warning,
+                Some("dim-label") => theme.muted_foreground,
+                _ => theme.foreground,
+            };
+            let surface = r.surface.clone();
+            let tip = r.tip.clone();
+            list = list.child(
+                row()
+                    .id(SharedString::from(format!("name:{}", r.surface)))
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .py(px(5.))
+                    .when(i > 0, |el| el.border_t_1().border_color(theme.border))
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.foreground.opacity(0.04)))
+                    .child(
+                        icon(Box::leak(
+                            format!("adwaita/{icon_name}.svg").into_boxed_str(),
+                        ))
+                        .text_color(tint),
+                    )
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_family(mono.clone())
+                                    .text_size(px(metrics.mono))
+                                    .child(r.surface.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(metrics.caption))
+                                    .line_height(px(metrics.caption * 1.3))
+                                    .text_color(theme.muted_foreground)
+                                    .child(r.line.clone()),
+                            ),
+                    )
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.side.signal.card = Some(surface.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+        groups = groups
+            .child(
+                div()
+                    .text_size(px(metrics.body * 0.85))
+                    .font_weight(FontWeight::BOLD)
+                    .opacity(0.6)
+                    .child(group.title),
+            )
+            .child(list);
+    }
+    div()
+        .id("signal-page")
+        .size_full()
+        .overflow_y_scroll()
+        .p(px(10.))
+        .child(top.child(groups))
+        .into_any_element()
+}
+
+fn reader_mark(mark: &str) -> client_core::side_panel::rows::Mark {
+    use client_core::side_panel::rows::Mark;
+    match mark {
+        "running" => Mark::Running,
+        "error" => Mark::Failed,
+        "interrupted" => Mark::Interrupted,
+        _ => Mark::Done,
+    }
+}
+
+/// The reader's page: its row as its header (back at the end), its chat set into the panel as a subagent's is.
+#[allow(clippy::too_many_arguments)]
+fn reader_page(
+    skin: &Rc<Skin>,
+    signal: &Arc<Signal>,
+    mark: &str,
+    title: &str,
+    line: &str,
+    metrics: Metrics,
+    theme: &Theme,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let header = widgets::detail_header(
+        "reader-back",
+        client_core::side_panel::BackTo::Reader,
+        Some(super::lists::mark(reader_mark(mark), theme)),
+        title.to_owned(),
+        (!line.is_empty()).then(|| line.to_owned()),
+        metrics,
+        theme,
+        |_, _, cx| {
+            with(|w| w.reading = false);
+            cx.refresh_windows();
+        },
+    );
+    let items = signal.with(|st| core::reader::items(&st.reader.chat));
+    let mono = theme.mono_font_family.clone();
+    let mut body = column().gap(px(8.)).p(px(12.));
+    for (i, item) in items.into_iter().enumerate() {
+        body = body.child(match item {
+            core::reader::Item::Line { kind, text, .. } => div()
+                .text_size(px(metrics.body * 0.8))
+                .when(kind == "refused", |el| {
+                    el.text_color(theme.warning).ml(px(10.))
+                })
+                .when(kind != "refused", |el| el.opacity(0.55).mt(px(4.)))
+                .child(text)
+                .into_any_element(),
+            core::reader::Item::Glossary { markup: m, .. } => div()
+                .ml(px(10.))
+                .pl(px(8.))
+                .border_l_2()
+                .border_color(theme.primary)
+                .text_size(px(metrics.body * 0.85))
+                .children(
+                    m.lines()
+                        .map(|l| markup(l, theme, &mono))
+                        .collect::<Vec<_>>(),
+                )
+                .into_any_element(),
+            core::reader::Item::Reply(text) => {
+                gpui_component::text::TextView::markdown(("reader-reply", i), text, window, cx)
+                    .selectable(true)
+                    .into_any_element()
+            }
+            core::reader::Item::Tool(call) => column()
+                .rounded(px(metrics.card))
+                .border_1()
+                .border_color(theme.border)
+                .p(px(8.))
+                .gap(px(4.))
+                .child(
+                    row()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .child(call.name.trim_start_matches("mcp__signal__").to_owned()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(theme.muted_foreground)
+                                .child(call.description.clone()),
+                        ),
+                )
+                .children(call.output.clone().map(|o| {
+                    div()
+                        .font_family(mono.clone())
+                        .text_size(px(metrics.caption))
+                        .text_color(theme.muted_foreground)
+                        .child(o.chars().take(600).collect::<String>())
+                }))
+                .into_any_element(),
+        });
+    }
+    column()
+        .size_full()
+        .child(header)
+        .child(
+            super::lists::inside(skin, theme).flex_1().min_h_0().child(
+                div()
+                    .id("reader-chat")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(body),
+            ),
+        )
+        .into_any_element()
+}
+
+/// The window's Signal checked as the page draws (its chat may have changed since the shell last refreshed).
+fn window_check(shell: &mut Shell, cx: &mut Context<Shell>) {
+    window(shell, cx);
+}
+
+/// A name's card (show_ref): what it is, how it was found, its places (each opens), Refresh and Show in Git.
+fn card_view(
+    shell: &mut Shell,
+    surface: &str,
+    metrics: Metrics,
+    theme: &Theme,
+    mono: &SharedString,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let header = widgets::detail_header(
+        "signal-back",
+        client_core::side_panel::BackTo::Names,
+        None,
+        surface.to_owned(),
+        None,
+        metrics,
+        theme,
+        {
+            let weak = cx.entity().downgrade();
+            move |_, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.side.signal.card = None;
+                    cx.notify();
+                });
+            }
+        },
+    );
+    let _ = shell;
+    let Some(card) = current().and_then(|s| page::card(&s, surface)) else {
+        return column().child(header).into_any_element();
+    };
+    let mut body = column()
+        .gap(px(8.))
+        .p(px(10.))
+        .child(markup(&card.head, theme, mono));
+    if let Some(status) = &card.status_line {
+        body = body.child(
+            div()
+                .text_color(if card.stale {
+                    theme.warning
+                } else {
+                    theme.muted_foreground
+                })
+                .child(status.clone()),
+        );
+    }
+    for fact in &card.facts {
+        body = body.child(markup(fact, theme, mono));
+    }
+    if let Some(known) = &card.known {
+        body = body.child(
+            div()
+                .text_color(theme.muted_foreground)
+                .child(known.clone()),
+        );
+    }
+    if let Some(fields) = &card.inputs {
+        if fields.is_empty() {
+            body = body.child(div().opacity(0.6).child(say("signal_card.no_inputs", &[])));
+        } else {
+            body = body.child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .opacity(0.6)
+                    .text_size(px(metrics.body * 0.85))
+                    .child(say("signal_card.inputs", &[])),
+            );
+            let mut list = column()
+                .rounded(px(metrics.card + 4.))
+                .border_1()
+                .border_color(theme.border);
+            for (name, ty, required, doc) in fields {
+                list = list.child(
+                    column()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .child(
+                            row()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .font_family(mono.clone())
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(name.clone()),
+                                )
+                                .child(div().font_family(mono.clone()).child(ty.clone()))
+                                .when(*required, |el| {
+                                    el.child(
+                                        div().opacity(0.6).child(say("signal_card.required", &[])),
+                                    )
+                                }),
+                        )
+                        .when(!doc.is_empty(), |el| {
+                            el.child(div().opacity(0.75).child(doc.clone()))
+                        }),
+                );
+            }
+            body = body.child(list);
+        }
+    }
+    if let Some(output) = &card.output {
+        body = body
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .opacity(0.6)
+                    .text_size(px(metrics.body * 0.85))
+                    .child(say("meta.output", &[])),
+            )
+            .child(
+                div()
+                    .font_family(mono.clone())
+                    .text_size(px(metrics.caption))
+                    .p(px(8.))
+                    .rounded(px(metrics.code))
+                    .bg(theme.foreground.opacity(0.06))
+                    .child(output.clone()),
+            );
+    }
+    if let Some((n, last)) = &card.called {
+        let more = if *n > 1 {
+            say("signal_card.last_ones", &[])
+        } else {
+            ":".into()
+        };
+        body = body.child(
+            row()
+                .child(
+                    div()
+                        .font_weight(FontWeight::BOLD)
+                        .child(say("signal_card.called", &[("n", (*n).into())])),
+                )
+                .child(more),
+        );
+        for input in last {
+            body = body.child(
+                div()
+                    .font_family(mono.clone())
+                    .text_size(px(metrics.caption))
+                    .p(px(8.))
+                    .rounded(px(metrics.code))
+                    .bg(theme.foreground.opacity(0.06))
+                    .child(input.clone()),
+            );
+        }
+    }
+    if let Some(line) = &card.kinds_line {
+        body = body.child(div().opacity(0.7).child(line.clone()));
+    }
+    if !card.places.is_empty() {
+        body = body.child(
+            div()
+                .font_weight(FontWeight::BOLD)
+                .opacity(0.6)
+                .text_size(px(metrics.body * 0.85))
+                .child(say("signal.locations", &[])),
+        );
+        let mut locs = column().gap(px(2.));
+        for (i, place) in card.places.iter().filter(|p| !p.as_it_was).enumerate() {
+            let (s, index) = (surface.to_owned(), place.index);
+            let full = place.full.clone();
+            let mut line = row().gap(px(4.)).child(
+                div()
+                    .id(SharedString::from(format!("loc:{i}")))
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(6.))
+                    .py(px(2.))
+                    .min_h(px(24.))
+                    .rounded(px(6.))
+                    .hover(|el| el.bg(theme.foreground.opacity(0.06)))
+                    .cursor_pointer()
+                    .child(div().truncate().child(place.text.clone()))
+                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        open_place(this, &s, index, false);
+                        cx.notify();
+                    })),
+            );
+            if card
+                .places
+                .iter()
+                .any(|p| p.as_it_was && p.index == place.index)
+            {
+                let s = surface.to_owned();
+                line = line.child(
+                    flat(SharedString::from(format!("was:{i}")))
+                        .label("As it was")
+                        .tooltip("Open the version that was read when it was looked up")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            open_place(this, &s, index, true);
+                            cx.notify();
+                        })),
+                );
+            }
+            locs = locs.child(line);
+        }
+        body = body.child(locs);
+        if let Some(read) = &card.read_from {
+            body = body.child(
+                div()
+                    .text_size(px(metrics.caption))
+                    .opacity(0.6)
+                    .child(read.clone()),
+            );
+        }
+    }
+    let found = running(&card.run_names, cx);
+    if let Some(rows) = running_view(found, theme, metrics.body) {
+        body = body.child(rows);
+    }
+    let s = surface.to_owned();
+    let mut actions = row().gap(px(6.)).child(
+        Button::new("signal-refresh")
+            .small()
+            .outline()
+            .label(say("signal.refresh", &[]))
+            .tooltip(say("signal.refresh_tip", &[]))
+            .on_click(move |_, _, _| {
+                if let Some(sig) = current() {
+                    sig.refresh(std::slice::from_ref(&s));
+                }
+            }),
+    );
+    if card.git {
+        let s = surface.to_owned();
+        actions = actions.child(
+            Button::new("signal-git")
+                .small()
+                .outline()
+                .label(say("signal.show_in_git", &[]))
+                .tooltip(say("signal.show_in_git_tip", &[]))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(r) =
+                        current().and_then(|sig| sig.with(|st| st.refs.get(&s).cloned()))
+                        && let Click::Git { rev, sha, folder } = page::git_of(&r)
+                    {
+                        show_git(this, rev, sha, folder, cx);
+                    }
+                })),
+        );
+    }
+    body = body.child(actions);
+    column()
+        .size_full()
+        .child(header)
+        .child(
+            div()
+                .id("signal-card")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(body),
+        )
+        .into_any_element()
+}

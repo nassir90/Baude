@@ -12,6 +12,13 @@ fn main() {
     let source = Path::new("../../schema");
     let types = documents(source, "types");
     let mut generated = String::new();
+    let type_documents: Vec<_> = types
+        .iter()
+        .map(|(file, _)| {
+            let path = format!("/../../schema/types/{file}");
+            quote!((#file, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), #path))))
+        })
+        .collect();
     for (file, schema) in types {
         let parts: Vec<_> = file.trim_end_matches(".json").split('.').collect();
         let name = format_ident!("{}", parts[0]);
@@ -78,6 +85,7 @@ fn main() {
             #(#constants)*
         }
 
+        pub const TYPE_DOCUMENTS: &[(&str, &str)] = &[#(#type_documents),*];
     };
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR")).join("schema.rs"),
@@ -187,7 +195,7 @@ impl Generator {
         }
         match schema["type"].as_str().expect("schema type") {
             "string" => quote!(String),
-            "integer" => quote!(i64),
+            "integer" => quote!(crate::Integer),
             "number" => quote!(serde_json::Number),
             "boolean" => quote!(bool),
             "null" => quote!(()),

@@ -1,0 +1,102 @@
+//! The edits a message box makes as it's typed in (composerview.py's ComposerMarkdown), as plain text, for every
+//! head's box (a chat's, an Inbox ask's, a reply's): Tab and Shift+Tab move list items in or out a level (a bullet
+//! two spaces, a number its marker's width) and a code block's lines four spaces; Enter on a list item starts the
+//! next one, or ends the list on an empty one. Positions are in characters.
+
+use std::sync::LazyLock;
+
+use regex_lite::Regex;
+
+/// A list item's start: its indent, its marker (a bullet, or a number with . or )), then a space.
+static LIST_ITEM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\s*)([-*+•◦]|\d+[.)])\s").expect("a regex"));
+/// A list item, its indent, marker and text (markdownview._ITEM).
+static ITEM: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\s*)([-*+•◦]|\d+[.)])\s+(.*)$").expect("a regex"));
+static FENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*```").expect("a regex"));
+
+/// Each line, whether it's inside a code block, and whether it's a fence.
+fn lines(text: &str) -> Vec<(&str, bool, bool)> {
+    let mut open = false;
+    text.split('\n')
+        .map(|line| {
+            if FENCE.is_match(line) {
+                open = !open;
+                (line, false, true)
+            } else {
+                (line, open, false)
+            }
+        })
+        .collect()
+}
+
+/// The line a character position is on.
+pub fn line_of(text: &str, at: usize) -> usize {
+    text.chars().take(at).filter(|c| *c == '\n').count()
+}
+
+/// Tab (step 1) or Shift+Tab (-1) on the lines first..=last: each list item in or out a level, each line inside a
+/// code block four spaces; fences and prose left as they are. The new text, or None where no such line was there
+/// (Tab is then left to move the focus).
+pub fn indent(text: &str, first: usize, last: usize, step: i32) -> Option<String> {
+    let mut changed = false;
+    let mut out = Vec::new();
+    for (n, (line, code, fence)) in lines(text).into_iter().enumerate() {
+        let item = (!code).then(|| LIST_ITEM.captures(line)).flatten();
+        if !(first..=last).contains(&n) || fence || !(code || item.is_some()) {
+            out.push(line.to_owned());
+            continue;
+        }
+        let lead = line.len() - line.trim_start_matches([' ', '\t']).len();
+        let unit = match &item {
+            None => 4,
+            Some(c) if "-*+•◦".contains(&c[2]) => 2,
+            Some(c) => c[2].chars().count() + 1,
+        };
+        let width: usize = line[..lead]
+            .chars()
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum();
+        let new = if step > 0 {
+            width + unit
+        } else {
+            width.saturating_sub(unit)
+        };
+        changed |= new != width;
+        out.push(format!("{}{}", " ".repeat(new), &line[lead..]));
+    }
+    changed.then(|| out.join("\n"))
+}
+
+/// Enter at the caret: on a list item, the next item (its number the next), or, on an empty item, its marker taken
+/// away. The new text and caret, or None where the caret isn't on a list item (a plain new line then).
+pub fn continue_list(text: &str, caret: usize) -> Option<(String, usize)> {
+    let byte = text
+        .char_indices()
+        .nth(caret)
+        .map_or(text.len(), |(b, _)| b);
+    let line_start = text[..byte].rfind('\n').map_or(0, |i| i + 1);
+    let before = &text[line_start..byte];
+    if lines(&text[..byte])
+        .last()
+        .is_some_and(|(_, code, _)| *code)
+    {
+        return None;
+    }
+    let item = ITEM.captures(before)?;
+    if item[3].trim().is_empty() {
+        let kept = format!("{}{}", &text[..line_start], &text[byte..]);
+        return Some((kept, text[..line_start].chars().count()));
+    }
+    let marker = &item[2];
+    let next = match marker.chars().next() {
+        Some(c) if c.is_ascii_digit() => {
+            let (number, end) = marker.split_at(marker.len() - 1);
+            format!("{}{end}", number.parse::<u64>().unwrap_or(0) + 1)
+        }
+        _ => marker.to_owned(),
+    };
+    let put = format!("\n{}{next} ", &item[1]);
+    let caret = caret + put.chars().count();
+    Some((format!("{}{put}{}", &text[..byte], &text[byte..]), caret))
+}

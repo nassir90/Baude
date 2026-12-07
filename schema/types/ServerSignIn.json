@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "An account's name and password, posted to a Baude server's /api/login to sign in.",
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "password": {
+      "type": "string"
+    }
+  },
+  "required": ["name", "password"],
+  "additionalProperties": false
+}

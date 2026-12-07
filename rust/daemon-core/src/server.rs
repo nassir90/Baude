@@ -1,0 +1,1628 @@
+#[cfg(unix)]
+use std::io::Read;
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    env, fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use baude_wire::{LineReader, constants, request, write_line};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, BufReader},
+    sync::{mpsc, oneshot},
+    time::{interval, timeout},
+};
+
+use crate::{
+    access::{self, Access},
+    agent,
+    mesh::Mesh,
+    sessions,
+    state::*,
+};
+
+pub(crate) type Sender = mpsc::UnboundedSender<Value>;
+pub(crate) type Host = Arc<crate::ownwatch::ServerLock>;
+
+/// The host's look each WATCH (Python's _look): Bots' docs, records.json and paused queues' subscriptions read off
+/// the lock, then kept and the rest of the look done under it (tick), in that order. One at a time: a look still
+/// reading when the next's due, the next skipped.
+fn look(host: &Host) {
+    static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let (notes, ready) = {
+        let server = host.lock().unwrap();
+        (crate::notes::asked(&server), sessions::ready_asked(&server))
+    };
+    let host = host.clone();
+    off_lock(&LOOKING, move || {
+        let notes = crate::notes::looked(notes);
+        let ready = sessions::ready_back(ready);
+        host.lock().unwrap().tick(notes, ready);
+    });
+}
+
+/// work run on a blocking thread, off the host's lock, unless the last one asked for with the same flag is still
+/// going (then nothing: the next look asks again). The flag's let go even if the work panics.
+pub(crate) fn off_lock(
+    going: &'static std::sync::atomic::AtomicBool,
+    work: impl FnOnce() + Send + 'static,
+) {
+    struct Done(&'static std::sync::atomic::AtomicBool);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    if going.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let done = Done(going);
+    tokio::task::spawn_blocking(move || {
+        let _done = done;
+        work();
+    });
+}
+
+const SILENT: Duration = Duration::from_secs(constants::SILENT_S as u64);
+pub(crate) const PING: Duration = Duration::from_secs(constants::PING_S as u64);
+
+pub struct Options {
+    pub state: PathBuf,
+    pub socket: PathBuf,
+    pub name: Option<String>,
+    pub group: Option<String>,
+    pub idle: Duration,
+    pub exit: Duration,
+    /// --auto-update: kept up to date from git (selfupdate.rs), as Baude's setting also asks.
+    pub auto_update: bool,
+    /// --follow-checkout: only the checkout's HEAD followed, as something else moves it (no fetch).
+    pub follow_checkout: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            state: state_home(),
+            socket: crate::platform::default_socket(),
+            name: None,
+            group: None,
+            idle: Duration::from_secs(30 * 60),
+            exit: Duration::from_secs(4 * 3600),
+            auto_update: false,
+            follow_checkout: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Origin {
+    pub member: String,
+    pub verified: bool,
+    pub sender: Value,
+}
+
+pub(crate) struct Connection {
+    pub tx: Sender,
+    pub subscribed: bool,
+    pub archived: bool,
+    pub origin: Option<Origin>,
+    pub head: Option<Value>,
+    /// The chat (or a task's Bot) this connection's tools act for: its hello's `as` (Python's conn.acting).
+    pub acting: Option<String>,
+    /// A task's script's connection: {run, bot} (Python's conn.task), set by the tasks port.
+    pub task: Option<Value>,
+}
+
+pub(crate) struct Server {
+    pub dir: PathBuf,
+    pub identity: Value,
+    pub host: String,
+    pub commit: Option<String>,
+    pub made: Option<i64>,
+    pub sessions: BTreeMap<String, Session>,
+    pub connections: BTreeMap<u64, Connection>,
+    pub mesh: Mesh,
+    pub access: Access,
+    pub health: crate::health::Health,
+    /// BaudeInternal#603's modules' own state (sign-ins, catalogues, telemetry): hostsetup.rs.
+    pub setup: crate::hostsetup::Setup,
+    pub agents: mpsc::UnboundedSender<agent::Event>,
+    pub dirty: bool,
+    pub info_dirty: bool,
+    /// mesh-endpoints.json, beside the socket: what runs here is told of the mesh's endpoints (Python's
+    /// Mesh.changed), written the first time the mesh changes and again only if what it says does.
+    pub endpoints: PathBuf,
+    pub endpoints_told: Option<Value>,
+    pub stopped: bool,
+    pub restart: bool,
+    restart_requested: bool,
+    restart_holds: BTreeSet<u64>,
+    pub next: u64,
+    pub checkout: PathBuf,
+    pub models: Value,
+    pub inbox: crate::inbox::Inbox,
+    pub shared: crate::shared::Shared,
+    pub notes: crate::notes::Notes,
+    /// peek's, by chat: shared by every head that asks within PEEK_FRESH, one fetch at a time (sessions::peek_cached).
+    pub peeked: std::collections::HashMap<String, crate::sessions::Peeked>,
+    /// A remote Bot's memory fetched for the chat a connection's start makes (bot::prefetch: (conn, its text)).
+    pub prefetched: Option<(u64, String)>,
+    pub usage_alerts: crate::usagealerts::UsageAlerts,
+    pub deciders: std::sync::Arc<crate::deciders::Deciders>,
+    pub updated: BTreeMap<String, Instant>,
+    /// A Bot's tasks, the terminals here, Bots' browsers on phones and Emission panes watching (BaudeInternal#602).
+    pub tasks: crate::tasks::Tasks,
+    pub terminals: crate::terminal::Terminals,
+    pub phones: crate::phones::Phones,
+    pub emission: crate::emission::Watches,
+    shutdown: Option<oneshot::Sender<()>>,
+    idle: Duration,
+    exit: Duration,
+    last_connection: Instant,
+    last_ping: Instant,
+    last_sessions: Value,
+    last_info: Value,
+}
+
+impl Server {
+    pub fn id(&self) -> &str {
+        self.identity["id"].as_str().expect("host ID")
+    }
+
+    pub fn name(&self) -> &str {
+        self.identity["name"].as_str().expect("host name")
+    }
+
+    pub fn send(&self, conn: u64, message: Value) {
+        if let Some(conn) = self.connections.get(&conn) {
+            let _ = conn.tx.send(message);
+        }
+    }
+
+    pub fn session_event(
+        &self,
+        session: &Session,
+        message: Value,
+        live: bool,
+        except: Option<u64>,
+    ) {
+        for (&viewer, &is_live) in &session.viewers {
+            if Some(viewer) != except && (!live || is_live) {
+                self.send(viewer, message.clone());
+            }
+        }
+    }
+
+    pub fn token(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    pub fn listing(&self, archived: bool) -> Vec<Value> {
+        let mut listing: Vec<_> = self
+            .sessions
+            .values()
+            .filter(|s| s.meta["ephemeral"] != true && (archived || s.meta["archived"] != true))
+            .map(|s| crate::bot::listing(self, s))
+            .collect();
+        listing.sort_by(|a, b| {
+            b["said"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .total_cmp(&a["said"].as_f64().unwrap_or(0.0))
+        });
+        listing
+    }
+
+    pub fn listing_for(&self, conn: u64, listing: &[Value]) -> Vec<Value> {
+        listing
+            .iter()
+            .filter(|v| {
+                let session = id(&v["id"]).and_then(|id| self.sessions.get(id));
+                self.allowed(conn, "manage_read", session)
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn hello(&self) -> Value {
+        let mut info = json!({
+            "id": self.id(), "name": self.name(), "group": self.identity["group"],
+            "host": self.host, "version": constants::VERSION, "key": self.mesh.public_key(),
+        });
+        if let Some(name) = self.mesh.bonjour.as_ref() {
+            info["bonjour"] = json!(name);
+        }
+        info
+    }
+
+    pub fn heads(&self) -> Vec<Value> {
+        let seen: BTreeSet<_> = self
+            .connections
+            .values()
+            .filter(|conn| conn.subscribed && conn.origin.is_none())
+            .filter_map(|conn| conn.head.as_ref())
+            .map(|head| {
+                (
+                    head["client"].as_str().unwrap_or_default(),
+                    head["commit"].as_str(),
+                )
+            })
+            .collect();
+        seen.into_iter()
+            .map(|(client, commit)| {
+                let made = commit.and_then(|commit| {
+                    output(
+                        "git",
+                        &[
+                            "-C",
+                            self.checkout.to_str()?,
+                            "show",
+                            "-s",
+                            "--format=%ct",
+                            commit,
+                        ],
+                    )?
+                    .parse::<i64>()
+                    .ok()
+                });
+                json!({"client": client, "commit": commit, "made": made})
+            })
+            .collect()
+    }
+
+    pub fn info(&self) -> Value {
+        let groups: BTreeSet<_> = std::iter::once(&self.identity["group"])
+            .chain(self.sessions.values().map(|s| &s.meta["group"]))
+            .filter_map(text)
+            .collect();
+        let mesh = self.mesh.view(self);
+        let mut info = json!({
+            "id": self.id(), "name": self.name(), "group": self.identity["group"], "groups": groups,
+            "version": constants::VERSION, "traces": true, "models": self.listed_models(), "host": self.host,
+            "home": home(), "pid": std::process::id(), "checkout": self.checkout, "init": self.identity["init"],
+            "commit": self.commit, "made": self.made, "heads": self.heads(),
+            "update": crate::selfupdate::update_state(self), "restart": self.restart_state(), "providers": crate::hostsetup::providers_here(self), "mesh": mesh,
+            "notes": self.notes.seen, "edits": self.notes.edits_seen, "front": crate::hostsetup::info(self).1, "health": self.health.state(),
+            "usage_alerts": self.usage_alerts.items,
+            "telemetry": crate::hostsetup::info(self).0,
+            "tool_names": crate::toolnames::table(&self.identity["mcp_servers"]),
+        });
+        info["behind"] = json!(behind(
+            &self.checkout,
+            self.commit.as_deref(),
+            mesh["newest"].as_str()
+        ));
+        for head in info["heads"].as_array_mut().into_iter().flatten() {
+            head["behind"] = json!(behind(
+                &self.checkout,
+                head["commit"].as_str(),
+                mesh["newest"].as_str()
+            ));
+        }
+        info
+    }
+
+    /// Every model it can run, as a chat's initialize lists them (Python's models()): Claude's, as claude last said
+    /// them; Codex's catalog (codex.rs); this machine's providers' (providers.rs).
+    pub fn all_models(&self) -> Vec<Value> {
+        self.models
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| !matches!(sessions::program(&m["value"]), "codex" | "antigravity"))
+            .cloned()
+            .chain(crate::codex::models(None))
+            .chain(crate::antigravity::models(None))
+            .chain(crate::providers::runnable())
+            .collect()
+    }
+
+    /// Models as hello lists them: Codex's and Antigravity's whole, the rest by value and name.
+    fn listed_models(&self) -> Vec<Value> {
+        self.models
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| !matches!(sessions::program(&m["value"]), "codex" | "antigravity"))
+            .map(|m| json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])}))
+            // (Codex's and Antigravity's catalogs whole, as their agents list them: codex.rs, antigravity.rs)
+            .chain(crate::codex::models(None))
+            .chain(crate::antigravity::models(None))
+            // (then this machine's providers' models: Apple's, MLX's, Ollama's, an endpoint's; providers.rs)
+            .chain(crate::providers::runnable().into_iter().map(|m| {
+                json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])})
+            }))
+            .collect()
+    }
+
+    pub fn allowed(&self, conn: u64, name: &str, session: Option<&Session>) -> bool {
+        let origin = self.connections.get(&conn).and_then(|c| c.origin.as_ref());
+        self.access.allows(origin, name, session)
+    }
+
+    fn remove_connection(&mut self, conn: u64, detach: bool) {
+        crate::hostsetup::connection_gone(self, conn);
+        if self
+            .connections
+            .remove(&conn)
+            .is_some_and(|c| c.head.is_some() && c.subscribed)
+        {
+            self.info_dirty = true;
+            Mesh::publish(self);
+            Mesh::changed(self);
+        }
+        if self.restart_holds.remove(&conn) {
+            self.info_dirty = true;
+        }
+        for (sid, session) in &mut self.sessions {
+            if session.answerers.remove(&conn) {
+                session.answerer_left = Some(Instant::now());
+            }
+            if session.viewers.remove(&conn).is_some() && session.viewers.is_empty() {
+                self.updated.insert(sid.clone(), Instant::now());
+            }
+            session.routes.retain(|_, (c, _)| *c != conn);
+            session.init.retain(|(c, _)| *c != conn);
+        }
+        crate::terminal::gone(self, conn);
+        crate::phones::gone(self, conn);
+        crate::emission::gone(self, conn);
+        if detach {
+            self.expire_drafts();
+        }
+    }
+
+    fn expire_drafts(&mut self) {
+        let count = self.sessions.len();
+        self.sessions.retain(|sid, s| {
+            let temporary =
+                s.meta["draft"] == true && s.meta["bot"].is_null() || s.meta["ephemeral"] == true;
+            let wait = if s.attached && s.meta["ephemeral"] == true {
+                s.meta["grace"]
+                    .as_f64()
+                    .unwrap_or(constants::EPHEMERAL_S as f64)
+            } else {
+                30.0
+            };
+            let expired = self
+                .updated
+                .get(sid)
+                .is_some_and(|at| at.elapsed().as_secs_f64() >= wait);
+            let keep = !temporary || !s.viewers.is_empty() || !expired;
+            if !keep && let Some(proc) = &mut s.process {
+                proc.stop(false, false);
+            }
+            keep
+        });
+        self.updated
+            .retain(|sid, _| self.sessions.contains_key(sid));
+        self.dirty |= count != self.sessions.len();
+    }
+
+    /// One look (Python's _look, each WATCH): what was looked at off the lock (look) kept, then the rest under it.
+    fn tick(&mut self, notes: Option<((String, String), String)>, ready: Vec<String>) {
+        if self.stopped {
+            return;
+        }
+        crate::notes::seen(self, notes);
+        self.expire_drafts();
+        sessions::forget_linked(&self.sessions);
+        if counted_since() {
+            self.info_dirty = true;
+        }
+        let mut closed = Vec::new();
+        self.dirty |= sessions::resolve_asks(&mut self.sessions, &mut closed);
+        for (sid, rid) in closed {
+            crate::inbox::question_closed(self, &sid, &rid, false);
+        }
+        sessions::rename_overdue(self);
+        crate::bot::archive_children(self);
+        sessions::send_ready(self, ready);
+        if self.inbox.woken || crate::inbox::due(self) {
+            crate::inbox::deliver(self);
+        }
+        if self.restart_requested && self.restart_holds.is_empty() && self.blockers().is_empty() {
+            self.halt(true);
+            return;
+        }
+        if !self.connections.is_empty() {
+            self.last_connection = Instant::now();
+            for session in self.sessions.values_mut() {
+                let _ = session.rescan(&self.dir);
+            }
+            let listing = self.listing(true);
+            let listing_value = json!(listing);
+            self.dirty |= listing_value != self.last_sessions;
+            self.last_sessions = listing_value;
+            if self.dirty || self.info_dirty {
+                let info = self.info();
+                for (&id, conn) in &self.connections {
+                    if !conn.subscribed {
+                        continue;
+                    }
+                    if self.dirty {
+                        let visible = self.listing_for(id, &listing);
+                        let visible: Vec<_> = visible
+                            .into_iter()
+                            .filter(|s| conn.archived || s["archived"] != true)
+                            .collect();
+                        self.send(
+                            id,
+                            json!({"op":"sessions","server":info,"sessions":visible}),
+                        );
+                    } else if info != self.last_info {
+                        self.send(id, json!({"op":"sessions","server":info}));
+                    }
+                }
+                self.last_info = info;
+            }
+        }
+        for (sid, session) in &mut self.sessions {
+            if !session.busy
+                && session.asks.is_empty()
+                && session.viewers.is_empty()
+                && self
+                    .updated
+                    .get(sid)
+                    .is_some_and(|t| t.elapsed() >= self.idle)
+                && let Some(proc) = session.process.as_mut().filter(|p| !p.stopping)
+            {
+                proc.stop(true, true);
+            }
+        }
+        if self.last_ping.elapsed() >= PING {
+            self.last_ping = Instant::now();
+            for conn in self.connections.values() {
+                let _ = conn.tx.send(json!({"op":"ping"}));
+            }
+        }
+        let running = self.sessions.values().any(|s| s.process.is_some());
+        if running {
+            self.last_connection = Instant::now();
+        }
+        if !self.exit.is_zero()
+            && self.last_connection.elapsed() >= self.exit
+            && self.connections.is_empty()
+            && !running
+            && self.mesh.is_empty()
+            && !crate::tasks::keeps_host(self)
+            && !crate::terminal::running(self)
+        {
+            self.halt(false);
+        }
+        self.dirty = false;
+        self.info_dirty = false;
+    }
+
+    fn restart_state(&self) -> Value {
+        // (its owners and the commit an update's onto: selfupdate.rs)
+        crate::selfupdate::restart_state(self)
+    }
+
+    pub(crate) fn restart_requested(&self) -> bool {
+        self.restart_requested
+    }
+
+    pub(crate) fn request_restart(&mut self) {
+        self.restart_requested = true;
+    }
+
+    /// The restart let go of, the heads' pauses with it.
+    pub(crate) fn cancel_restart(&mut self) {
+        self.restart_requested = false;
+        self.restart_holds.clear();
+    }
+
+    pub(crate) fn restart_paused(&self) -> bool {
+        !self.restart_holds.is_empty()
+    }
+
+    pub(crate) fn restart_blockers(&self) -> Vec<Value> {
+        self.blockers()
+    }
+
+    fn blockers(&self) -> Vec<Value> {
+        let mut out: Vec<Value> = self.sessions.values().filter_map(|session| {
+            let command = session.running_commands().into_iter().next()?;
+            Some(json!({"kind":"chat","session":session.session_id(),
+                "name":text(&session.meta["bot"]["name"]).or_else(||text(&session.meta["title"])).unwrap_or_default(),
+                "what":command["what"]}))
+        }).collect();
+        out.extend(crate::tasks::blocking(self));
+        // (each agent run here for a chat on another host: agentproxy.rs)
+        out.extend(crate::agentproxy::blockers(self));
+        out.extend(crate::terminal::blocking(self));
+        out
+    }
+
+    pub fn halt(&mut self, restart: bool) {
+        self.stopped = true;
+        self.restart = restart;
+        crate::tasks::stop_all(self);
+        let _ = write_atomic(&self.dir.join(".stopping"), b"");
+        let dir = self.dir.clone();
+        let mut total = 0;
+        for session in self.sessions.values_mut() {
+            if let Some(proc) = session.process.as_mut() {
+                if session.busy || !session.asks.is_empty() {
+                    session.meta["cut"] = json!(now());
+                }
+                proc.stop(true, false);
+                total += 1;
+                let _ = session.save(&dir);
+            }
+        }
+        self.quitting(total, total);
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+    }
+
+    pub fn quitting(&self, left: usize, total: usize) {
+        for conn in self.connections.values() {
+            let _ = conn
+                .tx
+                .send(json!({"op":"stopping","left":left,"procs":total,"restart":self.restart}));
+        }
+    }
+}
+
+/// A reply as Python's `{"op": op, "req": req, **fields}` orders it.
+pub(crate) fn reply(message: &Value, op: &str, fields: Value) -> Value {
+    let mut out = serde_json::Map::new();
+    out.insert("op".into(), json!(op));
+    out.insert("req".into(), message["req"].clone());
+    if let Value::Object(fields) = fields {
+        // (a field named op or req overwrites it where it is, as **fields does)
+        out.extend(fields);
+    }
+    Value::Object(out)
+}
+
+pub(crate) fn error(message: &Value, detail: impl Into<String>) -> Value {
+    reply(message, "error", json!({"error": detail.into()}))
+}
+
+pub(crate) fn refused(
+    message: &Value,
+    code: &str,
+    description: &str,
+    detail: impl Into<String>,
+) -> Value {
+    reply(
+        message,
+        "error",
+        json!({"error":description,"code":code,"detail":detail.into()}),
+    )
+}
+
+pub(crate) fn deny(message: &Value, capability: &str) -> Value {
+    let title = access::label(capability);
+    let mut reply = refused(message, "access_denied", "access denied", title);
+    reply["denied"] = json!(capability);
+    reply
+}
+
+enum Dispatch {
+    Continue,
+    Join(Value),
+    Relay(Value),
+    Stop,
+    /// A chat's removed worktree to make again (cwd, its transcript) before msg is taken: git runs off the lock.
+    Restore(Value, String, Option<PathBuf>),
+}
+
+/// The removed worktree a message to a chat makes again first (serverrun's restore_folder): one that runs its
+/// claude (a message, a revert, a held message sent), to a chat conn may write to, whose folder isn't there.
+fn restore_wanted(server: &Server, conn: u64, msg: &Value) -> Option<(String, Option<PathBuf>)> {
+    let sent = &msg["msg"];
+    let runs = match msg["op"].as_str()? {
+        "input" => {
+            sent["type"] == "user"
+                || sent["type"] == "control_request"
+                    && sent["request"]["subtype"] == "rewind_conversation"
+        }
+        "held" => truthy(&msg["send"]),
+        _ => false,
+    };
+    let session = server
+        .sessions
+        .get(id(&msg["session"])?)
+        .filter(|s| runs && s.deleting.is_none())?;
+    let cwd = text(&session.meta["cwd"]).filter(|c| !Path::new(c).is_dir())?;
+    server
+        .allowed(conn, "manage_write", Some(session))
+        .then(|| (cwd.to_owned(), session.transcript(&server.dir)))
+}
+
+/// What a restore made of a chat's folder, said: its watchers told it's back, or msg's error if it can't be.
+/// False if msg's not to be taken now.
+fn restored(
+    host: &Host,
+    conn: u64,
+    msg: &Value,
+    cwd: &str,
+    got: Result<Option<String>, crate::worktree::Gone>,
+) -> bool {
+    let server = host.lock().unwrap();
+    match got {
+        Ok(None) => true,
+        Ok(Some(branch)) => {
+            let sid = msg["session"].as_str().unwrap_or_default();
+            eprintln!("baude-server: made {cwd} again, on {branch}, for {sid}");
+            let note =
+                json!({"op": "claude", "session": sid, "msg": crate::worktree::note(cwd, &branch)});
+            let mut told: Vec<u64> = server.sessions.get(sid).map_or_else(Vec::new, |s| {
+                s.viewers
+                    .iter()
+                    .filter(|(_, live)| **live)
+                    .map(|(c, _)| *c)
+                    .collect()
+            });
+            if !told.contains(&conn) {
+                told.push(conn);
+            }
+            for c in told {
+                server.send(c, note.clone());
+            }
+            true
+        }
+        Err(gone) => {
+            server.send(conn, crate::worktree::refused(msg, &gone));
+            false
+        }
+    }
+}
+
+fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
+    dispatch_as(host, conn, msg, false)
+}
+
+fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
+    if msg["op"] == "ping" {
+        return Dispatch::Continue;
+    }
+    let mut server = host.lock().unwrap();
+    if let Some(refusal) = request::refusal(&msg) {
+        server.send(conn, refusal);
+        return Dispatch::Continue;
+    }
+    if server.stopped {
+        return Dispatch::Continue;
+    }
+    if !restored && let Some((cwd, transcript)) = restore_wanted(&server, conn, &msg) {
+        return Dispatch::Restore(msg, cwd, transcript);
+    }
+    let op = msg["op"].as_str().unwrap().to_owned();
+    let op = op.as_str();
+    if op == "hello" && server.connections[&conn].origin.is_none() {
+        if msg["task"].is_object() && server.connections[&conn].task.is_none() {
+            // A task's script: its run's Bot's from now on, judged as the Bot's own tools are.
+            match crate::tasks::hello(&mut server, conn, &msg) {
+                Err(refusal) => {
+                    server.send(conn, refusal);
+                    return Dispatch::Continue;
+                }
+                Ok(started) => {
+                    if let Some(member) = id(&started["id"]) {
+                        let origin = Origin {
+                            member: member.to_owned(),
+                            verified: started["verified"] == true,
+                            sender: Value::Null,
+                        };
+                        server.connections.get_mut(&conn).unwrap().origin = Some(origin);
+                    }
+                }
+            }
+        } else if server.connections[&conn].task.is_none()
+            && let Some(sid) = id(&msg["as"])
+        {
+            server.connections.get_mut(&conn).unwrap().acting = Some(sid.to_owned());
+        }
+        if server.connections[&conn].task.is_none()
+            && let Some(started) = id(&msg["as"])
+                .and_then(|sid| server.sessions.get(sid))
+                .map(|s| &s.meta["started_by"])
+            && let Some(member) = id(&started["id"])
+        {
+            let origin = Origin {
+                member: member.to_owned(),
+                verified: started["verified"] == true,
+                sender: Value::Null,
+            };
+            server.connections.get_mut(&conn).unwrap().origin = Some(origin);
+        }
+    }
+    // A task's: its Bot's own browser and terminals, never another's.
+    let mut msg = msg;
+    if let Some(task) = server.connections[&conn].task.as_ref()
+        && matches!(op, "emission" | "multiplex" | "emission_watch")
+    {
+        if crate::state::truthy(&msg["default"]) {
+            server.send(conn, crate::emission::task_default(&msg));
+            return Dispatch::Continue;
+        }
+        msg["bot"] = task["bot"].clone();
+    }
+    let op = msg["op"].as_str().unwrap().to_owned();
+    let op = op.as_str();
+    let cap = match op {
+        "terminal" | "terminal_in" | "terminal_resize" | "terminal_close" | "terminals"
+        | "multiplex" => Some("shell"),
+        "emission_watch" if msg["default"] == true => Some("browser_write"),
+        "emission_watch" | "emission_watch_say" => Some("browser_read"),
+        "emission" | "emission_serve" | "emission_answer" | "browser_open" => Some("browser_write"),
+        "quit" | "restart" | "link" | "unlink" | "activate" | "deactivate" | "update"
+        | "access_set" => Some("access_write"),
+        "start" => Some("spawn"),
+        "read_file" => Some("manage_read"),
+        "access" | "usage_alert_dismiss" => Some("access_read"),
+        // (the Inbox's, notes', feedback's and deciders' ops, chatless: checked as they come, as Python's are)
+        "notes" if msg["action"] == "write" => Some("manage_write"),
+        "notes" | "edits" => Some("manage_read"),
+        "edit_propose" | "edit_revise" | "edit_withdraw" | "edit_decide" | "edit_adopt" => {
+            Some("manage_write")
+        }
+        "feedback" => Some("access_write"),
+        "deciders" if matches!(msg["what"].as_str(), Some("add" | "remove" | "test")) => {
+            Some("access_write")
+        }
+        "deciders" | "decide" => Some("providers"),
+        "fixes" if matches!(msg["what"].as_str(), Some("list" | "shot")) => Some("access_read"),
+        "fixes" => Some("access_write"),
+        _ => None,
+    };
+    if let Some(cap) = cap.filter(|cap| !server.allowed(conn, cap, None)) {
+        server.send(conn, deny(&msg, cap));
+        return Dispatch::Continue;
+    }
+    // BaudeInternal#603's modules: accounts, providers, models, telemetry, themes, deps, updates (hostsetup.rs).
+    if let Some(result) = crate::hostsetup::handle(host, &mut server, conn, &msg) {
+        if let Some(result) = result {
+            server.send(conn, result);
+        }
+        return Dispatch::Continue;
+    }
+    let result = match op {
+        "join" | "relay" => {
+            let tunneled = server.connections[&conn].origin.is_some();
+            if tunneled && op == "join" {
+                Some(error(&msg, "no host given"))
+            } else {
+                server.remove_connection(conn, false);
+                return if op == "join" {
+                    Dispatch::Join(msg)
+                } else {
+                    Dispatch::Relay(msg)
+                };
+            }
+        }
+        "hello" => {
+            if matches!(
+                msg["client"].as_str(),
+                Some("baude" | "record" | "baude-android")
+            ) && msg["here"] == true
+            {
+                let commit = mesh_commit(&msg["commit"]);
+                server.connections.get_mut(&conn).unwrap().head =
+                    Some(json!({"client":msg["client"],"commit":commit}));
+            }
+            Some(reply(&msg, "hello", json!({"server":server.info()})))
+        }
+        "subscribe" => {
+            let archived = msg["archived"] == true;
+            let connection = server.connections.get_mut(&conn).unwrap();
+            let first = !connection.subscribed;
+            let head_changed = first && connection.head.is_some();
+            connection.subscribed = true;
+            connection.archived = archived;
+            if head_changed {
+                Mesh::publish(&mut server);
+            }
+            if first {
+                // (Python looks at this machine's providers again for a head that's come, and tells the mesh)
+                Mesh::changed(&mut server);
+            }
+            let dir = server.dir.clone();
+            for session in server.sessions.values_mut() {
+                let _ = session.rescan(&dir);
+            }
+            let listing = server.listing(archived);
+            server.last_sessions = json!(server.listing(true));
+            Some(reply(
+                &msg,
+                "sessions",
+                json!({"sessions":server.listing_for(conn, &listing),"server":server.info()}),
+            ))
+        }
+        "access" | "access_set" => Some(access::handle(&mut server, conn, &msg)),
+        "health_seen" => {
+            // A head's shown an OOM kill's report: it goes, and every head's light with it.
+            if server.health.seen(msg["kind"].as_str().unwrap_or_default()) {
+                server.info_dirty = true;
+            }
+            Some(reply(&msg, "accepted", json!({})))
+        }
+        "restart" if msg["do"] != "now" => {
+            if msg["do"] == "free" {
+                server.restart_holds.remove(&conn);
+                server.restart_requested = true;
+            } else if server.restart_requested {
+                server.restart_holds.insert(conn);
+            }
+            server.info_dirty = true;
+            Some(reply(
+                &msg,
+                "restart_pending",
+                json!({"restart":server.restart_state()}),
+            ))
+        }
+        "quit" | "restart" => {
+            let commands = server.blockers();
+            if msg["if_idle"] == true && !commands.is_empty() {
+                let sessions: BTreeSet<_> = commands
+                    .iter()
+                    .filter_map(|cmd| id(&cmd["session"]))
+                    .collect();
+                server.send(
+                    conn,
+                    reply(
+                        &msg,
+                        "busy",
+                        json!({"sessions":sessions,"commands":commands}),
+                    ),
+                );
+                return Dispatch::Continue;
+            }
+            server.send(conn, reply(&msg, "quitting", json!({})));
+            server.halt(op == "restart" || msg["restart"] == true);
+            return Dispatch::Stop;
+        }
+        "link" | "unlink" | "activate" | "deactivate" => {
+            drop(server);
+            return {
+                let result = Mesh::change(host, &msg);
+                host.lock().unwrap().send(conn, result);
+                Dispatch::Continue
+            };
+        }
+        "usage_alert_dismiss" => Some(crate::usagealerts::dismiss(&mut server, &msg)),
+        "search_chats" => crate::search::op(host, &server, conn, &msg),
+        "autofix" => {
+            let session = text(&msg["session"]).and_then(|sid| server.sessions.get(sid));
+            let cap = if msg["on"].is_null() {
+                "manage_read"
+            } else {
+                "manage_write"
+            };
+            if session.is_some_and(|s| !server.allowed(conn, cap, Some(s))) {
+                Some(deny(&msg, cap))
+            } else {
+                crate::autofix::op(host, &server, conn, &msg)
+            }
+        }
+        "deciders" => {
+            crate::deciders::op(host, &server, conn, &msg);
+            None
+        }
+        "decide" => {
+            crate::deciders::decide(host, conn, &msg);
+            None
+        }
+        "fixes" => {
+            crate::fixes::fixes(host, conn, &msg, &server.checkout);
+            None
+        }
+        "feedback" => {
+            let name = server.name().to_owned();
+            crate::fixes::feedback(host, conn, &msg, &server.checkout, &server.dir, &name);
+            None
+        }
+        _ if crate::notes::OPS.contains(&op) => {
+            crate::notes::op(host, &mut server, conn, &msg);
+            None
+        }
+        "bot_docs" | "memory" if msg["session"] == crate::shared::SESSION => {
+            crate::shared::op(&mut server, conn, &msg)
+        }
+        _ if crate::inbox::OPS.contains(&op) || op == "draft_save" && !msg["ask"].is_null() => {
+            crate::inbox::op(host, &mut server, conn, &msg)
+        }
+        "terminal" | "terminal_in" | "terminal_resize" | "terminal_close" | "terminals" => {
+            crate::terminal::take(&mut server, conn, &msg).map(|bad| error(&msg, bad))
+        }
+        "emission" | "browser_open" | "emission_watch" | "emission_watch_say" => {
+            crate::emission::take(&mut server, conn, &msg)
+        }
+        "emission_serve" => {
+            crate::phones::serve(&mut server, conn, &msg);
+            None
+        }
+        "emission_answer" => {
+            crate::phones::answer(&mut server, conn, &msg);
+            None
+        }
+        "multiplex" => multiplex(&mut server, conn, &msg),
+        "task_report" | "task_ask" => crate::tasks::script_op(&mut server, conn, &msg),
+        "task_output" => Some(crate::tasks::task_output(&server, conn, &msg)),
+        op if crate::hostops::handles(op) => crate::hostops::handle(host, &mut server, conn, &msg),
+        _ => sessions::handle(&mut server, conn, &msg),
+    };
+    if let Some(result) = result {
+        server.send(conn, result);
+    }
+    if server.inbox.woken {
+        // (an Inbox answer to tell its chat: at once, as Python's woken watch does)
+        crate::inbox::deliver(&mut server);
+    }
+    Dispatch::Continue
+}
+
+/// A Bot's terminal tools' request: Multiplex's terminals here, on a thread of its own.
+fn multiplex(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
+    let bot = if msg["bot"].is_object() {
+        msg["bot"].clone()
+    } else {
+        json!({})
+    };
+    let Some(bid) = text(&bot["id"])
+        .map(str::to_owned)
+        .filter(|_| msg["call"].is_object())
+    else {
+        return Some(error(msg, "multiplex needs a Bot (its id) and a call"));
+    };
+    let host = crate::tasks::host_of(server)?;
+    let (checkout, python) = (server.checkout.clone(), crate::tasks::python_of(server));
+    let msg = msg.clone();
+    tokio::spawn(async move {
+        let call = msg["call"].clone();
+        let who = json!({"id": bid, "name": bot["name"]});
+        let got = tokio::task::spawn_blocking(move || {
+            crate::multiplex::call(&call, who, &checkout, &python)
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        let answer = match got {
+            Ok(result) => reply(&msg, "multiplex", json!({"result": result})),
+            Err(e) => error(&msg, e),
+        };
+        host.lock().unwrap().send(conn, answer);
+    });
+    None
+}
+
+/// A commit git here hasn't, to count how far behind something is: origin fetched at most this often (FETCH_S).
+const FETCH_S: Duration = Duration::from_secs(300);
+
+/// What behind has counted ((commit, newest) → its count, None till it's counted), when one git couldn't count is
+/// asked for again, the counter's queue, and whether a count's come in since the heads were last told (Python's
+/// Mesh.counted, retry, counting).
+#[derive(Default)]
+struct Counts {
+    counted: HashMap<(String, String), Option<u64>>,
+    retry: HashMap<(String, String), Instant>,
+    queue: Option<mpsc::UnboundedSender<(PathBuf, String, String)>>,
+}
+
+static COUNTS: std::sync::LazyLock<Mutex<Counts>> = std::sync::LazyLock::new(Default::default);
+static COUNTED_NEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How many commits commit lacks of newest, if git here has counted them; None if it can't (or hasn't yet: asked for,
+/// counted off the lock by count_behind, and heads told once it has: counted_since).
+pub(crate) fn behind(checkout: &Path, commit: Option<&str>, newest: Option<&str>) -> Option<u64> {
+    let (commit, newest) = commit.zip(newest)?;
+    if commit == newest {
+        return Some(0);
+    }
+    let key = (commit.to_owned(), newest.to_owned());
+    let mut counts = COUNTS.lock().unwrap();
+    let due = counts
+        .retry
+        .get(&key)
+        .is_some_and(|at| Instant::now() >= *at);
+    if !counts.counted.contains_key(&key) || due {
+        if counts.queue.is_none()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            let (tx, rx) = mpsc::unbounded_channel();
+            rt.spawn(count_behind(rx));
+            counts.queue = Some(tx);
+        }
+        // (asked from a thread with no runtime before the counter's started: not counted yet, asked again next time)
+        let Some(queue) = &counts.queue else {
+            return None;
+        };
+        let _ = queue.send((checkout.to_owned(), key.0.clone(), key.1.clone()));
+        counts.retry.remove(&key);
+        counts.counted.insert(key.clone(), None);
+    }
+    counts.counted[&key]
+}
+
+/// Whether a count's come in since this was last asked (the heads to be told: info again).
+pub(crate) fn counted_since() -> bool {
+    COUNTED_NEW.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// git's answer in a checkout, stripped, or None if it failed or took longer than limit.
+async fn git_in(checkout: &Path, args: &[&str], limit: Duration) -> Option<String> {
+    let out = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(checkout)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = timeout(limit, out).await.ok()?.ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// What behind asks for, counted by git here, one at a time. One git here can't count (it hasn't one of the
+/// commits: this checkout's never fetched them) is counted again once origin's fetched, at most every FETCH_S; the
+/// checkout itself isn't moved (Python's Mesh._count).
+async fn count_behind(mut asked: mpsc::UnboundedReceiver<(PathBuf, String, String)>) {
+    let mut fetched: Option<Instant> = None;
+    while let Some((checkout, commit, newest)) = asked.recv().await {
+        let range = format!("{commit}..{newest}");
+        let count = ["rev-list", "--count", range.as_str()];
+        let mut n = git_in(&checkout, &count, Duration::from_secs(10)).await;
+        if n.is_none() && fetched.is_none_or(|at| at.elapsed() >= FETCH_S) {
+            fetched = Some(Instant::now());
+            git_in(
+                &checkout,
+                &["fetch", "-q", "origin"],
+                Duration::from_secs(120),
+            )
+            .await;
+            n = git_in(&checkout, &count, Duration::from_secs(10)).await;
+        }
+        let key = (commit, newest);
+        let mut counts = COUNTS.lock().unwrap();
+        match n.and_then(|n| n.parse::<u64>().ok()) {
+            Some(n) => {
+                counts.counted.insert(key, Some(n));
+                COUNTED_NEW.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            None => {
+                counts.retry.insert(key, Instant::now() + FETCH_S); // (asked for again once origin can be fetched again)
+            }
+        }
+    }
+}
+
+pub(crate) fn mesh_commit(value: &Value) -> Option<&str> {
+    text(value).filter(|s| {
+        (7..=64).contains(&s.len())
+            && s.bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+pub(crate) async fn serve_channel<R, W>(host: Host, input: R, mut output: W, origin: Option<Origin>)
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let mut input = LineReader::new(BufReader::new(input));
+    let (tx, mut outgoing) = mpsc::unbounded_channel();
+    let conn = {
+        let mut server = host.lock().unwrap();
+        let id = server.token();
+        server.last_connection = Instant::now();
+        server.connections.insert(
+            id,
+            Connection {
+                tx,
+                subscribed: false,
+                archived: false,
+                origin,
+                head: None,
+                acting: None,
+                task: None,
+            },
+        );
+        id
+    };
+    let silent = tokio::time::sleep(SILENT);
+    tokio::pin!(silent);
+    let mut handoff = None;
+    let mut asked = crate::hostsetup::Asked::default();
+    loop {
+        tokio::select! {
+            biased;
+            message = outgoing.recv() => {
+                let Some(message) = message else { break };
+                crate::hostsetup::errored(&host, conn, &asked, &message);
+                if !send(&mut output, &message).await { break; }
+            }
+            _ = &mut silent => break,
+            message = input.read(), if handoff.is_none() => {
+                let Ok(Some(message)) = message else { break };
+                silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
+                asked.asking(&message);
+                crate::bot::prefetch(&host, conn, &message).await; // (a remote Bot's memory, for its child: not under the lock)
+                let (op, began) = (message["op"].as_str().unwrap_or_default().to_owned(), std::time::Instant::now());
+                let mut next = dispatch(&host, conn, message);
+                host.lock().unwrap().prefetched = None;
+                while let Dispatch::Restore(msg, cwd, transcript) = next {
+                    // (this connection waits, as Python's thread for it did; the others and the lock don't)
+                    let at = cwd.clone();
+                    let got = tokio::task::spawn_blocking(move || crate::worktree::restore(&at, transcript.as_deref()))
+                        .await
+                        .unwrap_or(Ok(None));
+                    next = if restored(&host, conn, &msg, &cwd, got) { dispatch_as(&host, conn, msg, true) } else { Dispatch::Continue };
+                }
+                // (counted with how long its handling took here, as Python's serverrun counts them)
+                crate::ownwatch::op(&op, began.elapsed().as_secs_f64());
+                match next {
+                    Dispatch::Continue => {}
+                    // Kept open as the host stops, so it hears each agent go; let go of once the last has.
+                    Dispatch::Stop => {}
+                    mode => {
+                        handoff = Some(mode);
+                        while let Ok(message) = outgoing.try_recv() {
+                            if !send(&mut output, &message).await { break; }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    host.lock().unwrap().remove_connection(conn, true);
+    match handoff {
+        Some(Dispatch::Join(msg)) => Mesh::join(host, input, output, msg).await,
+        Some(Dispatch::Relay(msg)) => Mesh::relay(host, input, output, msg).await,
+        _ => {}
+    }
+}
+
+pub(crate) async fn send(output: &mut (impl AsyncWrite + Unpin), message: &Value) -> bool {
+    // (fields given as null that the schema doesn't let be null left out, as Python's Channel.send does)
+    let message = &baude_wire::unnull::unnulled(message.clone());
+    matches!(
+        timeout(SILENT, write_line(output, message)).await,
+        Ok(Ok(()))
+    )
+}
+
+enum SignalEvent {
+    Shutdown,
+    #[cfg(unix)]
+    Rebind,
+}
+
+#[cfg(unix)]
+struct Signals {
+    term: tokio::signal::unix::Signal,
+    int: tokio::signal::unix::Signal,
+    usr1: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl Signals {
+    fn new() -> io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self {
+            term: signal(SignalKind::terminate())?,
+            int: signal(SignalKind::interrupt())?,
+            usr1: signal(SignalKind::user_defined1())?,
+        })
+    }
+
+    async fn next(&mut self) -> SignalEvent {
+        tokio::select! {
+            _ = self.term.recv() => SignalEvent::Shutdown,
+            _ = self.int.recv() => SignalEvent::Shutdown,
+            _ = self.usr1.recv() => SignalEvent::Rebind,
+        }
+    }
+}
+
+#[cfg(windows)]
+struct Signals {
+    ctrl_c: tokio::signal::windows::CtrlC,
+    ctrl_break: tokio::signal::windows::CtrlBreak,
+    ctrl_close: tokio::signal::windows::CtrlClose,
+    ctrl_shutdown: tokio::signal::windows::CtrlShutdown,
+}
+
+#[cfg(windows)]
+impl Signals {
+    fn new() -> io::Result<Self> {
+        Ok(Self {
+            ctrl_c: tokio::signal::windows::ctrl_c()?,
+            ctrl_break: tokio::signal::windows::ctrl_break()?,
+            ctrl_close: tokio::signal::windows::ctrl_close()?,
+            ctrl_shutdown: tokio::signal::windows::ctrl_shutdown()?,
+        })
+    }
+
+    async fn next(&mut self) -> SignalEvent {
+        tokio::select! {
+            _ = self.ctrl_c.recv() => SignalEvent::Shutdown,
+            _ = self.ctrl_break.recv() => SignalEvent::Shutdown,
+            _ = self.ctrl_close.recv() => SignalEvent::Shutdown,
+            _ = self.ctrl_shutdown.recv() => SignalEvent::Shutdown,
+        }
+    }
+}
+
+pub async fn serve(options: Options) -> io::Result<bool> {
+    let mut signals = Signals::new()?;
+    let host = crate::state::hostname();
+    let _lock = lock(&options.state, &host)?;
+    // (what a chat's start and can_run read under the server's lock, first looked for off it: deps.rs, providers.rs)
+    let _ = tokio::task::spawn_blocking(crate::providers::first_look).await;
+    std::thread::Builder::new()
+        .name("first-look".into())
+        .spawn(crate::deps::look_for_programs)
+        .ok();
+    let me = options.state.join("server.json");
+    let mut identity = read_json(&me)
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if id(&identity["id"]).is_none() {
+        identity["id"] = json!(new_id());
+    }
+    identity["name"] = json!(
+        options
+            .name
+            .as_deref()
+            .filter(|x| !x.is_empty())
+            .or_else(|| text(&identity["name"]))
+            .unwrap_or_else(|| host.split('.').next().unwrap_or(&host))
+    );
+    identity["group"] = json!(
+        options
+            .group
+            .as_deref()
+            .filter(|x| !x.is_empty())
+            .or_else(|| text(&identity["group"]))
+            .unwrap_or_else(|| identity["name"].as_str().unwrap())
+    );
+    identity.as_object_mut().unwrap().shift_remove("advertise");
+    write_json_indented(&me, &identity)?;
+    // (the checkout it's from: BAUDE_CHECKOUT, install.json's, else the one it was built in; a release built
+    // elsewhere has none, and says the commit it was built from)
+    let checkout = crate::install::checkout().unwrap_or_else(|| {
+        let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        built.canonicalize().unwrap_or(built)
+    });
+    let git = |args: &[&str]| {
+        let mut full = vec!["-C", checkout.to_str()?];
+        full.extend_from_slice(args);
+        output("git", &full)
+    };
+    let commit = git(&["rev-parse", "HEAD"]).or_else(|| crate::install::COMMIT.map(str::to_owned));
+    let made = git(&["show", "-s", "--format=%ct", "HEAD"]).and_then(|s| s.parse().ok());
+    let models = identity["claude_models"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let (agents, mut agent_events) = mpsc::unbounded_channel();
+    let (shutdown, mut stopped) = oneshot::channel();
+    let endpoints = crate::platform::endpoints_path(&options.socket);
+    let mut sessions = load_sessions(&options.state);
+    crate::rotate::settle(&options.state, &mut sessions);
+    let inbox = crate::inbox::Inbox::load(&options.state, &sessions);
+    let local = Arc::new(crate::ownwatch::ServerLock::new(Server {
+        health: crate::health::Health::start(&options.state, &[]),
+        setup: crate::hostsetup::Setup::default(),
+        mesh: Mesh::load(&options.state)?,
+        access: Access::load(&options.state),
+        sessions,
+        inbox,
+        shared: crate::shared::Shared::default(),
+        notes: crate::notes::Notes::new(),
+        peeked: std::collections::HashMap::new(),
+        prefetched: None,
+        usage_alerts: crate::usagealerts::UsageAlerts::load(&options.state),
+        deciders: crate::deciders::Deciders::load(&options.state),
+        checkout,
+        dir: options.state.clone(),
+        identity,
+        host,
+        commit,
+        made,
+        connections: BTreeMap::new(),
+        models: json!(models),
+        agents,
+        next: 0,
+        dirty: false,
+        info_dirty: false,
+        endpoints: endpoints.clone(),
+        endpoints_told: None,
+        stopped: false,
+        restart: false,
+        restart_requested: false,
+        restart_holds: BTreeSet::new(),
+        updated: BTreeMap::new(),
+        tasks: Default::default(),
+        terminals: Default::default(),
+        phones: Default::default(),
+        emission: Default::default(),
+        shutdown: Some(shutdown),
+        idle: options.idle,
+        exit: options.exit,
+        last_connection: Instant::now(),
+        last_ping: Instant::now(),
+        last_sessions: Value::Null,
+        last_info: Value::Null,
+    }));
+    let mut listener = crate::platform::LocalListener::bind(&options.socket)?;
+    crate::agenttools::set_socket(&options.socket);
+    {
+        // (each Bot's folder by its name, its memory its docs' Home: before anyone's told the host's up, as Python's
+        // Server does as it's made)
+        crate::bot::settle(&mut local.lock().unwrap());
+    }
+    {
+        let server = local.lock().unwrap();
+        println!(
+            "{}",
+            json!({"socket":options.socket,"id":server.id(),"group":server.identity["group"]})
+        );
+        io::stdout().flush()?;
+    }
+    Mesh::start(&local);
+    crate::hostsetup::start(&local, &options.socket);
+    crate::selfupdate::updater(&local, options.auto_update, options.follow_checkout);
+    crate::shared::start(&local);
+    crate::autofix::start(&local);
+    // (queues a restart cut short: sent as at a turn's end, hostqueue.send_left)
+    sessions::send_left(&mut local.lock().unwrap());
+    crate::tasks::start(&local, &options.socket);
+    tokio::spawn(watch_health(local.clone()));
+    // (an update's binary kept once it's served a while: release.rs)
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_secs(crate::release::CONFIRM_S)).await;
+        let _ = tokio::task::spawn_blocking(crate::release::confirm).await;
+    });
+    let mut connections = tokio::task::JoinSet::new();
+    let mut watch = interval(Duration::from_millis(500));
+    loop {
+        tokio::select! {
+            result = listener.accept() => match result {
+                Ok(stream) => {
+                    let (input, output) = tokio::io::split(stream);
+                    while connections.try_join_next().is_some() {}
+                    connections.spawn(serve_channel(local.clone(), input, output, None));
+                }
+                Err(error) => {
+                    eprintln!("baude-server: {error}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            },
+            Some(event) = agent_events.recv() => sessions::agent_event(&mut local.lock().unwrap(), event),
+            _ = &mut stopped => break,
+            sig = signals.next() => match sig {
+                SignalEvent::Shutdown => local.lock().unwrap().halt(false),
+                #[cfg(unix)]
+                SignalEvent::Rebind => listener.rebind_if_replaced(&options.socket),
+            },
+            _ = watch.tick() => {
+                listener.rebind_if_replaced(&options.socket);
+                look(&local);
+                Mesh::discover(&local);
+            }
+        }
+    }
+    let count = || {
+        local
+            .lock()
+            .unwrap()
+            .sessions
+            .values()
+            .filter(|s| s.process.is_some())
+            .count()
+    };
+    let total = count();
+    let _ = timeout(Duration::from_secs(GRACE_S + 2), async {
+        let mut left = total;
+        while left > 0 {
+            let Some(event) = agent_events.recv().await else {
+                break;
+            };
+            sessions::agent_event(&mut local.lock().unwrap(), event);
+            let now = count();
+            if now != left {
+                left = now;
+                local.lock().unwrap().quitting(left, total);
+            }
+        }
+    })
+    .await;
+    // Its connections let go of, what each was told written first.
+    local.lock().unwrap().connections.clear();
+    let _ = timeout(Duration::from_secs(1), async {
+        while connections.join_next().await.is_some() {}
+    })
+    .await;
+    listener.cleanup(&options.socket);
+    crate::health::stop(&options.state);
+    crate::hostsetup::stop(&local);
+    // .stopping stays: the next host to start takes it away as it takes the lock, as Python's does.
+    if read_json(&endpoints).is_some_and(|info| info["pid"] == std::process::id()) {
+        let _ = fs::remove_file(endpoints);
+    }
+    Ok(local.lock().unwrap().restart)
+}
+
+/// The machine looked at every LOOK, the work off the runtime's threads; heads told when what's wrong changes.
+async fn watch_health(host: Host) {
+    let mut every = interval(crate::health::LOOK);
+    every.tick().await;
+    loop {
+        every.tick().await;
+        let (dir, agents, oom) = {
+            let server = host.lock().unwrap();
+            if server.stopped {
+                return;
+            }
+            let agents: Vec<u32> = server
+                .sessions
+                .values()
+                .filter_map(|s| s.process.as_ref())
+                .filter_map(|p| p.os_pid())
+                .collect();
+            (server.dir.clone(), agents, server.health.oom().cloned())
+        };
+        let Ok(look) = tokio::task::spawn_blocking(move || {
+            crate::health::beat(&dir);
+            crate::health::look(&dir, &agents, oom.as_ref())
+        })
+        .await
+        else {
+            continue;
+        };
+        let mut server = host.lock().unwrap();
+        if server.health.apply(look) {
+            server.info_dirty = true;
+        }
+        crate::hostsetup::health_looked(&mut server);
+    }
+}
+
+pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
+    let stream = match crate::platform::connect_local(path).await {
+        Ok(stream) => stream,
+        Err(_) => {
+            let dir = state_home();
+            mkdir(&dir)?;
+            let log = fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(dir.join("host.log"))?;
+            let mut command = std::process::Command::new(env::current_exe()?);
+            command
+                .arg("serve")
+                .arg("--no-menu-bar")
+                .args(auto_update.then_some("--auto-update"))
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(log);
+            crate::platform::detach_std(&mut command);
+            command.spawn()?;
+            timeout(Duration::from_secs(20), async {
+                loop {
+                    if let Ok(stream) = crate::platform::connect_local(path).await {
+                        break stream;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await?
+        }
+    };
+    own_socket(path)?;
+    #[cfg(unix)]
+    {
+        let mut stream = stream.into_std()?;
+        stream.set_nonblocking(false)?;
+        let mut writer = stream.try_clone()?;
+        // The stdin copy can be blocked if SSH still has its sending end open.
+        // The process may exit as soon as the host's reading end closes.
+        std::thread::spawn(move || {
+            let _ = pass(&mut io::stdin().lock(), &mut writer);
+            let _ = writer.shutdown(std::net::Shutdown::Write);
+        });
+        pass(&mut stream, &mut io::stdout().lock())
+    }
+    #[cfg(not(unix))]
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut reader, mut writer) = tokio::io::split(stream);
+        tokio::spawn(async move {
+            let mut stdin = tokio::io::stdin();
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = match stdin.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                if writer.write_all(&buf[..n]).await.is_err() || writer.flush().await.is_err() {
+                    break;
+                }
+            }
+            let _ = writer.shutdown().await;
+        });
+        let mut stdout = tokio::io::stdout();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = match reader.read(&mut buf).await {
+                Ok(0) => return stdout.flush().await,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            stdout.write_all(&buf[..n]).await?;
+            stdout.flush().await?;
+        }
+    }
+}
+
+/// `quit`: this machine's host process stopped (its sessions kept), as Python's baude-headless quit does.
+pub async fn quit_local(socket: &Path) -> io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let Ok(stream) = crate::platform::connect_local(socket).await else {
+        println!("no host process is running here");
+        return Ok(());
+    };
+    let (reader, mut writer) = tokio::io::split(stream);
+    writer
+        .write_all(b"{\"op\": \"quit\", \"req\": 1}\n")
+        .await?;
+    writer.flush().await?;
+    let mut lines = BufReader::new(reader).lines();
+    let answer = timeout(Duration::from_secs(10), async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if msg["req"] == 1 {
+                return Some(msg);
+            }
+        }
+        None
+    })
+    .await;
+    match answer {
+        Ok(Some(msg)) if msg["op"] == "error" || !msg["error"].is_null() => {
+            let said = msg["error"].as_str().unwrap_or("it refused");
+            eprintln!("the host process here didn't stop: {said}");
+            std::process::exit(1);
+        }
+        Ok(_) => println!("the host process here is stopping (its chats are kept)"),
+        Err(_) => {
+            eprintln!("asked the host process here to stop: it didn't answer in 10 s");
+            std::process::exit(1);
+        }
+    }
+    Ok(())
+}
+
+/// What's read passed on as it comes. Not io::copy: on Linux, between a pipe and a socket, that's a splice, which
+/// holds what it has read until more comes (a request, or its answer, waited for the phone's next ping: BaudeInternal#612).
+#[cfg(unix)]
+fn pass(from: &mut impl Read, to: &mut impl Write) -> io::Result<()> {
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = match from.read(&mut buf) {
+            Ok(0) => return to.flush(),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        to.write_all(&buf[..n])?;
+        to.flush()?;
+    }
+}

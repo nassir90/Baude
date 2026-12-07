@@ -1,0 +1,712 @@
+//! Updates from the Baude site, for a daemon installed to follow it (install.rs: follows "site"), the way the
+//! Android app updates itself (android/.../Update.kt): the site's baude-daemon.json (site/build_shots.py's
+//! publish_daemon; BAUDE_DAEMON_FEED: another feed's address, a test's) lists a daemon tarball per target, with its
+//! versionCode (counting rust-next's commits, as the APK's does), versionName (its commit), file (beside the feed),
+//! size and sha256. One for this target with a higher versionCode than install.json's is downloaded, checked to be
+//! that size and sha256, unpacked, tried (it must run `--version`, then `serve` in a sandbox till it listens), then put
+//! in place of the installed binary for the restart to start, the one it replaces kept beside it
+//! (baude-daemon.previous) to roll back to. One that won't run, or isn't the size and sha256 the feed says, is never
+//! tried again. Looked at as the daemon starts and every hour (selfupdate.rs's updater, while Settings → Auto restart
+//! on update is on), and when a head's Update asks.
+//!
+//! An update stays pending in install.json ({"version_code", "started"}) till the new binary has served for
+//! CONFIRM_S. If it's started again while still pending (it crashed, or quit, before that), the binary it replaced is
+//! put back and started instead, and that version is never installed again (install.json's "rolled_back").
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Mutex,
+    time::Duration,
+};
+
+use serde_json::Value;
+
+use crate::install;
+
+const FEED: &str = "https://mpts.ie/apps/baude/baude-daemon.json";
+/// How often the feed is looked at (as the Android app does: Update.kt's hourly look).
+pub(crate) const CHECK_S: u64 = 60 * 60;
+
+static BROKEN: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+/// Held for a whole check: a head's update and the updater's never overlap (each would download into the same
+/// folder, and the second could keep the first's new binary as the one to roll back to).
+static CHECKING: Mutex<()> = Mutex::new(());
+/// Downloads of each version that weren't the size and sha256 the feed says: a cut-off download is tried again,
+/// MISMATCHES times.
+static MISMATCHED: Mutex<std::collections::BTreeMap<u64, u32>> =
+    Mutex::new(std::collections::BTreeMap::new());
+const MISMATCHES: u32 = 3;
+
+/// The version code installed now (install.json's; 0 if it says none, so the feed's is taken).
+fn installed() -> u64 {
+    install::installed()
+        .and_then(|i| i["version_code"].as_u64())
+        .unwrap_or(0)
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(300)))
+        .user_agent("baude-daemon")
+        .build()
+        .new_agent()
+}
+
+/// The feed's daemon for this target: its version code and name, its tarball's address, size and SHA-256 (hex).
+struct Found {
+    code: u64,
+    name: String,
+    url: String,
+    size: u64,
+    sha256: String,
+}
+
+/// The feed's daemon for this target (the highest version code, if it lists more than one).
+fn newest() -> Option<Found> {
+    let feed = std::env::var("BAUDE_DAEMON_FEED")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| FEED.into());
+    let list: Value = agent()
+        .get(&feed)
+        .header("Cache-Control", "no-cache")
+        .call()
+        .ok()?
+        .body_mut()
+        .read_json()
+        .ok()?;
+    let base = url::Url::parse(&feed).ok()?;
+    list["daemons"]
+        .as_array()?
+        .iter()
+        .filter(|d| d["target"] == install::TARGET)
+        .filter_map(|d| {
+            let sha256 = d["sha256"].as_str()?.to_ascii_lowercase();
+            (sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit())).then_some(())?;
+            Some(Found {
+                code: d["versionCode"].as_u64()?,
+                name: d["versionName"].as_str().unwrap_or_default().to_owned(),
+                url: base.join(d["file"].as_str()?).ok()?.to_string(),
+                size: d["size"].as_u64()?,
+                sha256,
+            })
+        })
+        .max_by_key(|f| f.code)
+}
+
+fn sha256_of(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = vec![0; 1 << 16];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        context.update(&buf[..n]);
+    }
+    Ok(hex::encode(context.finish()))
+}
+
+/// What became of a version fetched: its binary, in folder/new-<code>/, if it's what the feed says and runs.
+enum Fetched {
+    Ready(PathBuf),
+    /// Not what the feed says, or it won't run: never tried again.
+    Broken,
+    /// Couldn't be downloaded now: tried again at the next look.
+    NotNow,
+}
+
+/// The baude-daemon a package unpacked into dir holds: at its top, in `<top>/`, or in `<top>/bin/`.
+fn unpacked_exe(dir: &Path) -> Option<PathBuf> {
+    let bin = format!("baude-daemon{}", std::env::consts::EXE_SUFFIX);
+    for candidate in [dir.join(&bin), dir.join("bin").join(&bin)] {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .flat_map(|e| [e.path().join(&bin), e.path().join("bin").join(&bin)])
+        .find(|p| p.is_file())
+}
+
+fn unpack_zip(archive: &Path, dir: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(archive) else {
+        return false;
+    };
+    let Ok(mut zip) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    for i in 0..zip.len() {
+        let Ok(mut entry) = zip.by_index(i) else {
+            return false;
+        };
+        let Some(rel) = entry.enclosed_name() else {
+            continue;
+        };
+        let out = dir.join(rel);
+        if entry.is_dir() {
+            if std::fs::create_dir_all(&out).is_err() {
+                return false;
+            }
+        } else {
+            if let Some(parent) = out.parent()
+                && std::fs::create_dir_all(parent).is_err()
+            {
+                return false;
+            }
+            let Ok(mut dst) = std::fs::File::create(&out) else {
+                return false;
+            };
+            if std::io::copy(&mut entry, &mut dst).is_err() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Download, check, unpack and try it.
+fn fetch(found: &Found, folder: &Path) -> Fetched {
+    let dir = folder.join(format!("new-{}", found.code));
+    let _ = std::fs::remove_dir_all(&dir);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return Fetched::NotNow;
+    }
+    let is_zip = found.url.ends_with(".zip");
+    let archive = dir.join(if is_zip {
+        "daemon.zip"
+    } else {
+        "daemon.tar.gz"
+    });
+    let downloaded = (|| {
+        use std::io::Read;
+        let mut body = agent().get(&found.url).call().ok()?.into_body();
+        let mut file = std::fs::File::create(&archive).ok()?;
+        // (no more than the feed says, and one byte: a bigger one's caught without reading it all)
+        std::io::copy(&mut body.as_reader().take(found.size + 1), &mut file).ok()?;
+        file.sync_all().ok()
+    })();
+    if downloaded.is_none() {
+        return Fetched::NotNow;
+    }
+    let size = std::fs::metadata(&archive).map_or(0, |m| m.len());
+    if size != found.size || sha256_of(&archive).ok().as_deref() != Some(found.sha256.as_str()) {
+        // (a download cut short reads as one: tried again at the next looks, then taken as not the feed's)
+        let mut mismatched = MISMATCHED.lock().unwrap();
+        let n = mismatched.entry(found.code).or_default();
+        *n += 1;
+        return if *n >= MISMATCHES {
+            Fetched::Broken
+        } else {
+            Fetched::NotNow
+        };
+    }
+    let unpacked = if is_zip {
+        unpack_zip(&archive, &dir)
+    } else {
+        Command::new("tar")
+            .arg("-xzf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    match unpacked.then(|| unpacked_exe(&dir)).flatten() {
+        Some(exe) if runs(&exe) && serves(&exe) => Fetched::Ready(exe),
+        _ => Fetched::Broken,
+    }
+}
+
+/// Does it serve: `serve` in a sandbox (its own HOME, XDG folders, state and socket/pipe, no ssh) listening
+/// within 20 s? Stopped either way, with its process group (what it started).
+fn serves(exe: &Path) -> bool {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    #[cfg(unix)]
+    // (short: a socket's path is at most 104 bytes on macOS)
+    let sandbox = PathBuf::from(format!("/tmp/bd-try-{}-{stamp}", std::process::id()));
+    #[cfg(not(unix))]
+    let sandbox = std::env::temp_dir().join(format!("bd-try-{}-{stamp}", std::process::id()));
+    if crate::platform::mkdir_mode(&sandbox, false, 0o700).is_err() {
+        return false;
+    }
+    #[cfg(unix)]
+    let socket = sandbox.join("s");
+    #[cfg(windows)]
+    let socket = PathBuf::from(format!(
+        r"\\.\pipe\baude-try-{}-{stamp}",
+        std::process::id()
+    ));
+    let ok = (|| {
+        let mut cmd = Command::new(exe);
+        cmd.arg("serve")
+            .arg("--state")
+            .arg(sandbox.join("state"))
+            .arg("--socket")
+            .arg(&socket)
+            .args(["--idle-minutes", "1", "--no-advertise"])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &sandbox)
+            .env("XDG_CONFIG_HOME", sandbox.join("config"))
+            .env("XDG_DATA_HOME", sandbox.join("data"))
+            .env("XDG_STATE_HOME", sandbox.join("state-home"))
+            .env("XDG_RUNTIME_DIR", sandbox.join("run"))
+            .env("BAUDE_SSH", "false")
+            .current_dir(&sandbox)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            for k in [
+                "SYSTEMROOT",
+                "COMSPEC",
+                "USERNAME",
+                "USERPROFILE",
+                "LOCALAPPDATA",
+                "APPDATA",
+                "TEMP",
+                "TMP",
+            ] {
+                if let Some(v) = std::env::var_os(k) {
+                    cmd.env(k, v);
+                }
+            }
+        }
+        crate::platform::detach_std(&mut cmd);
+        let mut child = cmd.spawn().ok()?;
+        let group = child.id();
+        let mut ok = false;
+        let mut exited = false;
+        for _ in 0..200 {
+            #[cfg(unix)]
+            let connected = std::os::unix::net::UnixStream::connect(&socket).is_ok();
+            #[cfg(windows)]
+            let connected = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&socket)
+                .is_ok();
+            if connected {
+                ok = true;
+                break;
+            }
+            if !matches!(child.try_wait(), Ok(None)) {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if exited {
+            crate::platform::kill_group(group);
+        } else {
+            crate::platform::terminate_group(group);
+        }
+        if !exited {
+            for _ in 0..30 {
+                if !matches!(child.try_wait(), Ok(None)) {
+                    exited = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            crate::platform::kill_group(group);
+            let _ = child.kill();
+            if !exited {
+                let _ = child.wait();
+            }
+        }
+        Some(ok)
+    })()
+    .unwrap_or(false);
+    let _ = std::fs::remove_dir_all(&sandbox);
+    ok
+}
+
+/// The binary an update replaced, kept to roll back to.
+pub fn previous() -> PathBuf {
+    install::folder().join("baude-daemon.previous")
+}
+
+/// How long an update's binary serves before it's kept (install.json's pending cleared).
+pub const CONFIRM_S: u64 = 60;
+
+/// The update rolled back: the binary it replaced put back in place (and install.json's version with it), if it was
+/// kept: what to start instead. Its version is never installed again; pending's cleared either way.
+pub fn roll_back() -> Option<PathBuf> {
+    let to = install::folder().join("baude-daemon");
+    let restored = install::put(&previous(), &to).is_ok();
+    if let Some(mut info) = install::installed() {
+        let pending = info["pending"]["version_code"].take();
+        if let Some(map) = info.as_object_mut() {
+            map.remove("pending");
+        }
+        if restored {
+            info["rolled_back"] = if pending.is_null() {
+                info["version_code"].clone()
+            } else {
+                pending
+            };
+            if let Some(previous) = info.get_mut("previous").map(Value::take) {
+                info["version_code"] = previous["version_code"].clone();
+                info["version_name"] = previous["version_name"].clone();
+            }
+            if let Some(map) = info.as_object_mut() {
+                map.remove("previous");
+            }
+        }
+        let _ = install::write_info(&info);
+    }
+    restored.then_some(to)
+}
+
+/// Is this process the installed release binary, with an update pending? install.json if so.
+fn pending_here(exe: &Path) -> Option<Value> {
+    if !install::follows_site() {
+        return None;
+    }
+    let info = install::installed().filter(|i| i["pending"].is_object())?;
+    let exe = exe.canonicalize().ok()?;
+    (exe == install::folder().join("baude-daemon").canonicalize().ok()?).then_some(info)
+}
+
+fn this_exe() -> PathBuf {
+    std::env::current_exe().unwrap_or_default()
+}
+
+/// At a start (serve, or connect, which starts one): an update that's pending and was started before without being
+/// kept (confirm) rolled back, returning the binary to start instead; else, when serving, marked started.
+pub fn at_start(serving: bool) -> Option<PathBuf> {
+    started_as(&this_exe(), serving)
+}
+
+fn started_as(exe: &Path, serving: bool) -> Option<PathBuf> {
+    let mut info = pending_here(exe)?;
+    if info["pending"]["started"] == true {
+        let code = info["pending"]["version_code"].clone();
+        let back = roll_back();
+        eprintln!(
+            "baude-daemon: version code {code} was started before and didn't stay up for {CONFIRM_S} s: {}",
+            if back.is_some() {
+                "put back the binary it replaced"
+            } else {
+                "there's no binary it replaced to put back"
+            }
+        );
+        return back;
+    }
+    if serving {
+        info["pending"]["started"] = Value::Bool(true);
+        let _ = install::write_info(&info);
+    }
+    None
+}
+
+/// The update this binary is kept: it's served CONFIRM_S (install.json's pending cleared).
+pub fn confirm() {
+    confirmed_as(&this_exe());
+}
+
+fn confirmed_as(exe: &Path) {
+    if let Some(mut info) = pending_here(exe) {
+        if let Some(map) = info.as_object_mut() {
+            map.remove("pending");
+        }
+        let _ = install::write_info(&info);
+    }
+}
+
+/// Does it run (`--version`, in 10 s)?
+fn runs(exe: &Path) -> bool {
+    let Ok(mut child) = Command::new(exe)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    for _ in 0..100 {
+        match child.try_wait() {
+            Ok(Some(s)) => return s.success(),
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => return false,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
+}
+
+/// One look: (the version to restart onto (its name, the commit), its binary put in place), or (None, why) as
+/// selfupdate::check says it: "broken" if the feed's won't run, (None, None) if there's nothing newer (or the feed
+/// can't be read now).
+pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
+    let _one = CHECKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(found) = newest() else {
+        return (None, None);
+    };
+    let code = found.code;
+    if code <= installed() {
+        return (None, None);
+    }
+    if BROKEN.lock().unwrap().contains(&code)
+        || install::installed().is_some_and(|i| i["rolled_back"].as_u64() == Some(code))
+    {
+        return (None, Some("broken"));
+    }
+    let folder = install::folder();
+    let new = folder.join(format!("new-{code}"));
+    let exe = match fetch(&found, &folder) {
+        Fetched::Ready(exe) => exe,
+        Fetched::Broken => {
+            let _ = std::fs::remove_dir_all(&new);
+            BROKEN.lock().unwrap().insert(code);
+            return (None, Some("broken"));
+        }
+        Fetched::NotNow => {
+            let _ = std::fs::remove_dir_all(&new);
+            return (None, None);
+        }
+    };
+    let to = folder.join("baude-daemon");
+    // (the one it replaces kept, to roll back to)
+    if to.is_file() && install::put(&to, &previous()).is_err() {
+        return (None, None);
+    }
+    if install::put(&exe, &to).is_err() {
+        return (None, None);
+    }
+    let _ = std::fs::remove_dir_all(&new);
+    if let Some(mut info) = install::installed() {
+        info["previous"] = serde_json::json!({
+            "version_code": info["version_code"], "version_name": info["version_name"],
+        });
+        info["version_code"] = code.into();
+        info["version_name"] = found.name.clone().into();
+        info["pending"] = serde_json::json!({"version_code": code, "started": false});
+        let _ = install::write_info(&info);
+    }
+    crate::selfupdate::set_restart_exe(to);
+    let label = if found.name.is_empty() {
+        format!("version code {code}")
+    } else {
+        found.name
+    };
+    (Some(label), None)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        os::unix::fs::PermissionsExt,
+    };
+
+    /// A feed and its tarballs, served from 127.0.0.1 (path -> body) till the test ends.
+    fn serve_files(files: std::collections::HashMap<String, Vec<u8>>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) <= 2 {
+                        break;
+                    }
+                }
+                let (status, body) = match files.get(&path) {
+                    Some(b) => ("200 OK", b.clone()),
+                    None => ("404 Not Found", vec![]),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&body);
+            }
+        });
+        at
+    }
+
+    /// A tarball of a stand-in daemon: `--version` exits 0; `serve` listens on its --socket if `serves`.
+    fn tarball(dir: &Path, version: &str, serves: bool) -> Vec<u8> {
+        let name = format!("baude-daemon-{version}-{}", install::TARGET);
+        let inner = dir.join(version).join(&name);
+        std::fs::create_dir_all(&inner).unwrap();
+        let listen = if serves {
+            "python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); time.sleep(30)' \"$sock\""
+        } else {
+            "exit 3"
+        };
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo {version}; exit 0; }}\n\
+             while [ $# -gt 0 ]; do [ \"$1\" = --socket ] && sock=$2; shift; done\n{listen}\n"
+        );
+        let exe = inner.join("baude-daemon");
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = dir.join(format!("{version}.tar.gz"));
+        assert!(
+            Command::new("tar")
+                .arg("-czf")
+                .arg(&out)
+                .arg("-C")
+                .arg(dir.join(version))
+                .arg(&name)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::read(out).unwrap()
+    }
+
+    fn sha(b: &[u8]) -> String {
+        hex::encode(ring::digest::digest(&ring::digest::SHA256, b))
+    }
+
+    /// A feed listing one daemon for this target (and one for another target, higher, never taken).
+    fn feed(code: u64, file: &str, size: usize, sha256: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({"daemons": [
+            {"target": "riscv64-unknown-none", "versionCode": code + 100, "versionName": "other",
+             "file": "x.tar.gz", "size": 1, "sha256": "0".repeat(64)},
+            {"target": install::TARGET, "versionCode": code, "versionName": format!("c{code}"),
+             "file": file, "size": size, "sha256": sha256},
+        ]}))
+        .unwrap()
+    }
+
+    /// An update from the site's feed: taken only for a higher version code, only if it's the size and sha256 the feed
+    /// says and serves, the one it replaced kept and put back by roll_back. One test: it sets XDG_DATA_HOME and
+    /// BAUDE_DAEMON_FEED for the process.
+    #[test]
+    fn updates_are_checked_tried_and_rolled_back() {
+        let tmp = tempfile::Builder::new()
+            .prefix("rel")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let data = tmp.path().join("d");
+        // SAFETY: only this test reads these two variables.
+        unsafe {
+            std::env::set_var("XDG_DATA_HOME", &data);
+        }
+        let folder = install::folder();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("baude-daemon"), "old").unwrap();
+        install::write_info(
+            &serde_json::json!({"follows": "site", "version_code": 10, "version_name": "c10"}),
+        )
+        .unwrap();
+
+        let good = tarball(tmp.path(), "0.1.4", true);
+        let dead = tarball(tmp.path(), "0.1.2", false);
+        let mut files = std::collections::HashMap::new();
+        files.insert("/apps/good.tar.gz".to_owned(), good.clone());
+        files.insert("/apps/dead.tar.gz".to_owned(), dead.clone());
+        let with_feed = |body: Vec<u8>| {
+            let mut f = files.clone();
+            f.insert("/apps/baude-daemon.json".into(), body);
+            let at = serve_files(f);
+            // SAFETY: as above.
+            unsafe {
+                std::env::set_var("BAUDE_DAEMON_FEED", format!("{at}/apps/baude-daemon.json"))
+            };
+        };
+        let old = || std::fs::read(folder.join("baude-daemon")).unwrap();
+
+        // (nothing newer: a lower version code, and the same one, left be)
+        with_feed(feed(9, "good.tar.gz", good.len(), &sha(&good)));
+        assert_eq!(check(), (None, None));
+        with_feed(feed(10, "good.tar.gz", good.len(), &sha(&good)));
+        assert_eq!(check(), (None, None));
+        assert_eq!(old(), b"old");
+
+        // (one that won't serve: broken, nothing replaced)
+        with_feed(feed(11, "dead.tar.gz", dead.len(), &sha(&dead)));
+        assert_eq!(check(), (None, Some("broken")));
+        assert_eq!(old(), b"old");
+
+        // (one that isn't the sha256 the feed says, or the size: tried again (a download cut short), then broken)
+        with_feed(feed(12, "good.tar.gz", good.len(), &sha(&dead)));
+        for _ in 1..MISMATCHES {
+            assert_eq!(check(), (None, None));
+        }
+        assert_eq!(check(), (None, Some("broken")));
+        with_feed(feed(13, "good.tar.gz", good.len() - 1, &sha(&good)));
+        for _ in 1..MISMATCHES {
+            assert_eq!(check(), (None, None));
+        }
+        assert_eq!(check(), (None, Some("broken")));
+        assert_eq!(old(), b"old");
+
+        // (a good one: put in place, the old one kept, then rolled back to)
+        with_feed(feed(14, "good.tar.gz", good.len(), &sha(&good)));
+        assert_eq!(check(), (Some("c14".into()), None));
+        assert_ne!(old(), b"old");
+        assert_eq!(std::fs::read(previous()).unwrap(), b"old");
+        let info = install::installed().unwrap();
+        assert_eq!(
+            (&info["version_code"], &info["previous"]["version_code"]),
+            (&serde_json::json!(14), &serde_json::json!(10))
+        );
+        let to = folder.join("baude-daemon");
+        assert_eq!(install::installed().unwrap()["pending"]["started"], false);
+        // (started, kept once it's served a while: nothing rolled back)
+        assert_eq!(started_as(&to, true), None);
+        confirmed_as(&to);
+        assert!(install::installed().unwrap().get("pending").is_none());
+        assert_eq!(started_as(&to, true), None);
+        // (pending again, started, then started again without being kept: rolled back)
+        let mut info = install::installed().unwrap();
+        info["pending"] = serde_json::json!({"version_code": 14, "started": false});
+        install::write_info(&info).unwrap();
+        assert_eq!(started_as(&to, true), None);
+        assert_eq!(started_as(&to, false), Some(to.clone()));
+        assert_eq!(std::fs::read(&to).unwrap(), b"old");
+        let info = install::installed().unwrap();
+        assert_eq!(
+            (
+                &info["version_code"],
+                &info["version_name"],
+                &info["rolled_back"]
+            ),
+            (
+                &serde_json::json!(10),
+                &serde_json::json!("c10"),
+                &serde_json::json!(14)
+            )
+        );
+        assert!(info.get("pending").is_none());
+        // (and that version isn't installed again)
+        assert_eq!(check(), (None, Some("broken")));
+        assert_eq!(std::fs::read(&to).unwrap(), b"old");
+        unsafe {
+            std::env::remove_var("BAUDE_DAEMON_FEED");
+            std::env::remove_var("XDG_DATA_HOME");
+        }
+    }
+}

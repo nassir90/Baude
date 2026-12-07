@@ -1,0 +1,1608 @@
+//! The Git page (gitview.py, schema/ui/Git.panel.json): a branch's history as a log with lanes, what the branch
+//! tracks and came from, the pull requests the chat touches, and a commit's card. Everything is read through the
+//! chat's host (its git op: hostfiles.git, the whole page as gitread.gather reads it), so a chat on any host reads its
+//! own folder. GitView is the page's state for one window; both frontends draw it and send the Asks it makes.
+
+pub mod avatars;
+pub mod lanes;
+pub mod text;
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
+
+use crate::copy::say;
+use lanes::LaneRow;
+use text::{Line, Piece, plain, say_rich, styled};
+
+// ------------------------------------------------------------------------------------------------- what's read --
+
+fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// A commit in the log (gitread.git_log).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Commit {
+    pub sha: String,
+    #[serde(deserialize_with = "nullable")]
+    pub parents: Vec<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub author: String,
+    #[serde(deserialize_with = "nullable")]
+    pub email: String,
+    pub at: i64,
+    pub ct: i64,
+    #[serde(deserialize_with = "nullable")]
+    pub refs: Vec<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub subject: String,
+    /// What the log calls it (git_title: a merged pull request's name).
+    #[serde(deserialize_with = "nullable")]
+    pub title: String,
+    pub files: u64,
+    pub added: u64,
+    pub removed: u64,
+}
+
+/// A branch to choose from (git_checkouts', git_remote_branches', with git_branch_list's touched).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Branch {
+    #[serde(deserialize_with = "nullable")]
+    pub rev: String,
+    pub name: Option<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub label: String,
+    pub sha: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: u64,
+    pub behind: u64,
+    pub gone: bool,
+    pub worktree: Option<String>,
+    pub remote: bool,
+    pub touched: bool,
+}
+
+/// The branch the one shown came from (git_parent_branch).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Parent {
+    pub name: String,
+    pub base: String,
+    pub ahead: u64,
+    pub behind: u64,
+}
+
+/// A pull request (lookupgit.pull_info): its state open, draft, changes, merged or closed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pull {
+    pub number: u64,
+    #[serde(deserialize_with = "nullable")]
+    pub title: String,
+    pub state: Option<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub url: String,
+    pub head: Option<String>,
+}
+
+/// A commit this chat's own commands made.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Made {
+    #[serde(deserialize_with = "nullable")]
+    pub sha: String,
+    #[serde(deserialize_with = "nullable")]
+    pub subject: String,
+    pub tool_use_id: Option<String>,
+    pub branch: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Found {
+    pub sha: String,
+    pub merge: Option<String>,
+}
+
+/// A pull request a reply names: by link (its repository), or a bare #12 (None: the chat's repository's).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PullLink {
+    pub repo: Option<String>,
+    pub number: u64,
+}
+
+/// The page's whole read (git page: gitread.gather as the host answers it).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PageRead {
+    pub top: Option<String>,
+    pub folder: Option<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub branches: Vec<Branch>,
+    #[serde(deserialize_with = "nullable")]
+    pub picked: Vec<String>,
+    pub rev: Option<String>,
+    pub mine: Option<String>,
+    pub branch: Option<Branch>,
+    pub parent: Option<Parent>,
+    #[serde(deserialize_with = "nullable")]
+    pub commits: Vec<Commit>,
+    #[serde(deserialize_with = "nullable")]
+    pub own: Vec<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub theirs: Vec<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub revs: Vec<String>,
+    pub repo: Option<String>,
+    pub every: bool,
+    pub fetched: Option<bool>,
+    pub found: Option<Found>,
+    pub more: bool,
+    #[serde(deserialize_with = "nullable")]
+    pub made: Vec<Made>,
+    #[serde(deserialize_with = "nullable")]
+    pub heads: Vec<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub opened: Vec<u64>,
+    #[serde(deserialize_with = "nullable")]
+    pub links: Vec<PullLink>,
+    pub prs: Option<Vec<Pull>>,
+    pub error: Option<String>,
+    pub missing: Option<Value>,
+}
+
+/// A commit's card (git card: git_commit_card, the branches that have it, its page on GitHub; GitHub's part after).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Card {
+    pub sha: String,
+    #[serde(deserialize_with = "nullable")]
+    pub parents: Vec<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub author: String,
+    #[serde(deserialize_with = "nullable")]
+    pub email: String,
+    pub at: i64,
+    pub ct: i64,
+    #[serde(deserialize_with = "nullable")]
+    pub committer: String,
+    #[serde(deserialize_with = "nullable")]
+    pub message: String,
+    /// [path, added, removed]: None for a binary file's.
+    #[serde(deserialize_with = "files")]
+    pub files: Vec<(String, Option<u64>, Option<u64>)>,
+    pub more_files: bool,
+    pub on: Option<Vec<String>>,
+    #[serde(deserialize_with = "nullable")]
+    pub remotes: Vec<String>,
+    pub url: Option<String>,
+    pub login: Option<String>,
+    /// GitHub's part (gh signed in): the pull requests that have it.
+    pub prs: Option<Vec<Pull>>,
+}
+
+fn files<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<(String, Option<u64>, Option<u64>)>, D::Error> {
+    let raw: Option<Vec<Vec<Value>>> = Option::deserialize(d)?;
+    Ok(raw
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|f| {
+            Some((
+                f.first()?.as_str()?.to_owned(),
+                f.get(1).and_then(Value::as_u64),
+                f.get(2).and_then(Value::as_u64),
+            ))
+        })
+        .collect())
+}
+
+/// A pull request's line under the branch (gh pr list --head: the pulls answer's pr).
+pub fn pull_of(v: &Value) -> Option<Pull> {
+    serde_json::from_value(v.clone()).ok()
+}
+
+// ----------------------------------------------------------------------------------------------- per chat --
+
+/// What the Git page keeps per chat while another's shown (P141, GitPage.keep): the branches shown (following the
+/// ones it touched, or picked), the folder pinned (a link's other repository), every branch or not, the merges opened,
+/// the card open, how many commits were read and where the log was scrolled.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatGit {
+    pub follow: bool,
+    pub branches: Option<Vec<String>>,
+    pub folder: Option<String>,
+    pub every_branch: bool,
+    pub opened: BTreeMap<String, Vec<Commit>>,
+    pub opened_for: Option<(Vec<String>, bool)>,
+    pub commit: Option<String>,
+    pub count: usize,
+    pub scroll: f64,
+}
+
+/// Chats whose page is kept as it was left, at most (GIT_KEPT_CHATS): the one left longest ago goes first.
+pub const KEPT_CHATS: usize = 50;
+/// A page of the log (GIT_LOG_LIMIT).
+pub const LOG_STEP: usize = 50;
+/// A merge's own commits shown when it's opened (GIT_MERGE_LIMIT).
+pub const MERGE_LIMIT: usize = 200;
+/// Seconds a card's branches and pull requests are shown before they're read again (GIT_CARD_FRESH).
+pub const CARD_FRESH: Duration = Duration::from_secs(120);
+/// Pull requests' rows shown before the list scrolls (git.pulls-shown).
+pub const PULLS_SHOWN: usize = 8;
+/// An author's picture, px (git.avatar).
+pub const AVATAR: f32 = 20.;
+/// Between a log row's lane, picture and text, px (git.row-gap).
+pub const ROW_GAP: f32 = 6.;
+/// Over and under a log row's text, px (git.row-pad).
+pub const ROW_PAD: f32 = 4.;
+
+// ---------------------------------------------------------------------------------------------- the page --
+
+/// What the page is for: the open chat (its host, its id), and the folder it works in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Target {
+    pub host: String,
+    pub session: Option<String>,
+    pub folder: Option<String>,
+}
+
+/// A request to the chat's host, and what it's for.
+#[derive(Clone, Debug)]
+pub struct Ask {
+    pub host: String,
+    pub request: Value,
+    pub token: Token,
+}
+
+#[derive(Clone, Debug)]
+pub struct Token {
+    round: u64,
+    doing: Doing,
+}
+
+#[derive(Clone, Debug)]
+enum Doing {
+    Page(bool),
+    Pulls,
+    Card(String),
+    CardGithub(String),
+    More,
+    Merge(String),
+    Diff,
+    Autofix(bool),
+}
+
+/// What the page shows: the log, a commit's card, a diff, or that git isn't there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Shown {
+    #[default]
+    List,
+    Card,
+    Diff,
+    Missing,
+}
+
+/// A commit's card as shown: being read (card None), not there (error), or read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CardView {
+    pub sha: String,
+    pub card: Option<Card>,
+    pub error: Option<String>,
+}
+
+/// A diff shown (a commit's, or one file's in it).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DiffView {
+    pub title: String,
+    pub note: String,
+    pub text: Option<String>,
+}
+
+/// A commit or branch named elsewhere (a Signal link): hover lights its row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitRef {
+    Commit { sha: String, repo: Option<String> },
+    Branch { name: String, repo: Option<String> },
+}
+
+/// One row of the log as drawn.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LogRow {
+    pub commit: Commit,
+    pub lane: LaneRow,
+    /// A merge in a branch's own history: its ▸ (opened: ▾).
+    pub merge: bool,
+    pub opened: bool,
+    /// A commit the branch's parent has that it hasn't: drawn faint.
+    pub dim: bool,
+    /// One of the branch's own commits: its text a little heavier.
+    pub own: bool,
+    pub made: Option<Made>,
+    pub line: Line,
+    pub meta: Line,
+    pub tip: String,
+    pub who: String,
+}
+
+/// A row of the branch list: its label, whether the chat touched it (the rule after the last of those) and whether
+/// it's picked.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BranchRow {
+    pub rev: String,
+    pub label: String,
+    pub touched: bool,
+    pub rule_before: bool,
+    pub picked: bool,
+}
+
+#[derive(Default)]
+pub struct GitView {
+    target: Option<Target>,
+    round: u64,
+    /// Showing the branches the chat touched (as it goes on), not ones picked.
+    pub follow: bool,
+    pub revs: Option<Vec<String>>,
+    /// Another repository's folder (a link's), shown till the chat changes.
+    pub pinned: Option<String>,
+    pub every: bool,
+    pub reading: bool,
+    /// The refresh button's fetch, being done (its icon turns).
+    pub fetching: bool,
+    pub page: Option<PageRead>,
+    /// The host's words when the page couldn't be read at all.
+    pub failed: Option<String>,
+    pub commits: Vec<Commit>,
+    pub more: bool,
+    pub opened: BTreeMap<String, Option<Vec<Commit>>>,
+    opened_for: Option<(Vec<String>, bool)>,
+    /// The repository's pull requests as GitHub last said (None: not known).
+    pub pulls: Option<Vec<Pull>>,
+    /// The branch's own pull request (gh signed in).
+    pub pr: Option<Pull>,
+    /// {email: picture URL} the repository's recent commits say (gh signed in).
+    pub people: HashMap<String, String>,
+    pub shown: Shown,
+    pub card: Option<CardView>,
+    pub diff: Option<DiffView>,
+    cards: HashMap<(String, String), (Card, Instant)>,
+    /// A commit a link asked for: picked out, scrolled to once (scroll_found).
+    pub found: Option<String>,
+    pub scroll_found: bool,
+    highlight_after: Option<String>,
+    then: Option<String>,
+    /// The row a link in the chat points at, lit.
+    pub hover: Option<String>,
+    view_wanted: Option<(Option<String>, usize, f64)>,
+    /// Where the log was scrolled when its chat was left: scrolled back once it's drawn (the frontend takes it).
+    pub scroll_wanted: Option<f64>,
+    /// Where the log is scrolled (the frontend says, for keep).
+    pub scroll: f64,
+    /// The pull requests' list's scroll goes back to its top (another chat or checkout).
+    pub pulls_top: bool,
+    pulls_for: Option<(Option<String>, Option<String>, Option<String>)>,
+    /// What's to be said in a toast (the frontend takes them).
+    pub toasts: Vec<String>,
+    kept: Vec<((String, String), (Option<String>, ChatGit))>,
+    pub autofix_asking: bool,
+    /// What the chat was last seen doing (its state and prompts): when it goes on, the page's read again.
+    went: Option<u64>,
+    /// Goes up with every change: what the frontends hash to skip a redraw.
+    pub generation: u64,
+}
+
+impl GitView {
+    fn ask(&self, request: Value, doing: Doing) -> Option<Ask> {
+        let target = self.target.as_ref()?;
+        let mut request = request;
+        request["op"] = request.get("op").cloned().unwrap_or(json!("git"));
+        if request["op"] == "git" {
+            request["cwd"] = json!(self.folder()?);
+        }
+        Some(Ask {
+            host: target.host.clone(),
+            request,
+            token: Token {
+                round: self.round,
+                doing,
+            },
+        })
+    }
+
+    pub fn target(&self) -> Option<&Target> {
+        self.target.as_ref()
+    }
+
+    /// The folder read: a link's other repository, else the chat's.
+    pub fn folder(&self) -> Option<String> {
+        self.pinned
+            .clone()
+            .or_else(|| self.target.as_ref()?.folder.clone())
+    }
+
+    /// The repository read (the page's top), once it's in.
+    pub fn top(&self) -> Option<&str> {
+        self.page.as_ref()?.top.as_deref()
+    }
+
+    fn changed(&mut self) {
+        self.generation += 1;
+    }
+
+    /// The open chat (None: none): another chat's page as it was left there, or a new one's (the branches it touched,
+    /// at the top of their log); the same chat in another folder shows the branches it touched there (chat_check).
+    pub fn show(&mut self, target: Option<Target>) -> Vec<Ask> {
+        if target == self.target {
+            return Vec::new();
+        }
+        let key = |t: &Target| (t.host.clone(), t.session.clone().unwrap_or_default());
+        let same_chat = match (&self.target, &target) {
+            (Some(a), Some(b)) => key(a) == key(b) && a.session.is_some(),
+            _ => false,
+        };
+        if same_chat {
+            self.target = target;
+            self.follow = true;
+            self.pinned = None;
+            return self.load(false, None);
+        }
+        if let Some(old) = self.target.take()
+            && old.session.is_some()
+        {
+            let kept = self.keep();
+            let k = key(&old);
+            self.kept.retain(|(key, _)| *key != k);
+            self.kept.push((k, (old.folder.clone(), kept)));
+            if self.kept.len() > KEPT_CHATS {
+                self.kept.remove(0);
+            }
+        }
+        let back = target.as_ref().and_then(|t| {
+            let k = key(t);
+            let at = self.kept.iter().position(|(key, _)| *key == k)?;
+            let (_, (folder, kept)) = self.kept.remove(at);
+            (folder == t.folder).then_some(kept)
+        });
+        self.target = target;
+        self.bring_back(back);
+        if self.target.is_none() {
+            self.page = None;
+            self.commits.clear();
+            self.changed();
+            return Vec::new();
+        }
+        self.load(false, None)
+    }
+
+    /// The page as it is now, to bring back when its chat's shown again (GitPage.keep).
+    fn keep(&self) -> ChatGit {
+        let (card, count, scroll) = self.view_wanted.clone().unwrap_or_else(|| {
+            (
+                (self.shown == Shown::Card)
+                    .then(|| self.card.as_ref().map(|c| c.sha.clone()))
+                    .flatten(),
+                self.commits.len(),
+                self.scroll_wanted.unwrap_or(self.scroll),
+            )
+        });
+        ChatGit {
+            follow: self.follow,
+            branches: self.revs.clone(),
+            folder: self.pinned.clone(),
+            every_branch: self.every,
+            opened: self
+                .opened
+                .iter()
+                .filter_map(|(sha, c)| Some((sha.clone(), c.clone()?)))
+                .collect(),
+            opened_for: self.opened_for.clone(),
+            commit: card,
+            count,
+            scroll,
+        }
+    }
+
+    /// A chat's page as keep had it (None: a new chat's), read again: its card and scroll once its log's in.
+    fn bring_back(&mut self, kept: Option<ChatGit>) {
+        let new = kept.is_none();
+        let kept = kept.unwrap_or_default();
+        self.round += 1;
+        self.follow = new || kept.follow;
+        self.revs = kept.branches;
+        self.pinned = kept.folder;
+        self.every = kept.every_branch;
+        self.opened = kept
+            .opened
+            .into_iter()
+            .map(|(sha, c)| (sha, Some(c)))
+            .collect();
+        self.opened_for = kept.opened_for;
+        self.view_wanted = Some((kept.commit, kept.count, kept.scroll));
+        self.scroll_wanted = None;
+        self.page = None;
+        self.failed = None;
+        self.commits.clear();
+        self.more = false;
+        self.pulls = None;
+        self.pr = None;
+        self.card = None;
+        self.diff = None;
+        self.found = None;
+        self.hover = None;
+        self.shown = Shown::List;
+        self.went = None;
+        self.changed();
+    }
+
+    /// The history read again (fetch: the refresh button's: git fetch first, GitHub asked afresh; then: a commit to
+    /// find).
+    pub fn load(&mut self, fetch: bool, then: Option<String>) -> Vec<Ask> {
+        self.round += 1;
+        let count = self.view_wanted.as_ref().map_or(0, |v| v.1);
+        let limit = count.div_ceil(LOG_STEP).max(1) * LOG_STEP;
+        let mut request = json!({
+            "what": "page", "follow": self.follow, "every": self.every, "fetch": fetch, "limit": limit,
+        });
+        if let Some(session) = self.target.as_ref().and_then(|t| t.session.clone()) {
+            request["session"] = json!(session);
+        }
+        if !self.follow
+            && let Some(revs) = &self.revs
+        {
+            request["revs"] = json!(revs);
+        }
+        if let Some(then) = &then {
+            request["then"] = json!(then);
+        }
+        self.then = then;
+        let Some(ask) = self.ask(request, Doing::Page(fetch)) else {
+            return Vec::new();
+        };
+        self.reading = true;
+        self.fetching = fetch;
+        self.changed();
+        vec![ask]
+    }
+
+    /// The refresh button: fetched, and read again.
+    pub fn refresh(&mut self) -> Vec<Ask> {
+        self.load(true, None)
+    }
+
+    /// The chat went on (its state or prompts changed: what it's doing, as a hash): its history read again.
+    pub fn went_on(&mut self, stamp: u64) -> Vec<Ask> {
+        let before = self.went.replace(stamp);
+        if before.is_none() || before == Some(stamp) || self.reading || self.target.is_none() {
+            return Vec::new();
+        }
+        self.load(false, None)
+    }
+
+    /// The list toggle: every branch, remote branch and tag in one log, or not.
+    pub fn set_every(&mut self, every: bool) -> Vec<Ask> {
+        if every == self.every {
+            return Vec::new();
+        }
+        self.every = every;
+        self.load(false, None)
+    }
+
+    /// Show these branches (several: their histories together), as the list does once it's closed.
+    pub fn pick(&mut self, revs: Vec<String>) -> Vec<Ask> {
+        let picked = self.page.as_ref().map(|p| p.picked.clone());
+        if revs.is_empty() || Some(&revs) == picked.as_ref() {
+            return Vec::new();
+        }
+        self.revs = Some(revs);
+        self.follow = false;
+        self.load(false, None)
+    }
+
+    /// Show a branch (rev), or a commit (sha: a link) in the history of a branch that has it, highlighted, the merge
+    /// it came in by opened. folder: another repository's (a commit the chat made there), till the chat changes
+    /// (GitPage.focus).
+    pub fn focus(
+        &mut self,
+        rev: Option<String>,
+        sha: Option<String>,
+        folder: Option<String>,
+    ) -> Vec<Ask> {
+        self.follow = false;
+        self.pinned = folder;
+        self.view_wanted = Some((None, 0, 0.));
+        self.scroll_wanted = None;
+        if rev.is_some() || sha.is_some() {
+            self.revs = rev.map(|r| vec![r]);
+        }
+        self.load(false, sha)
+    }
+
+    /// A commit or branch the pointer is on in the chat, or None: its row lit while it's there, if this history has
+    /// it (GitPage.hover). Whether what's lit changed.
+    pub fn hover(&mut self, r: Option<GitRef>) -> bool {
+        let top = self.top().map(|t| t.trim_end_matches('/').to_owned());
+        let other = |repo: &Option<String>| {
+            repo.as_deref()
+                .is_some_and(|repo| Some(repo.trim_end_matches('/')) != top.as_deref())
+        };
+        let lit = match &r {
+            None => None,
+            Some(_) if top.is_none() => None,
+            Some(GitRef::Commit { sha, repo }) if !sha.is_empty() && !other(repo) => self
+                .shown_commits()
+                .into_iter()
+                .find(|c| c.sha.starts_with(sha.as_str()))
+                .map(|c| c.sha),
+            Some(GitRef::Branch { name, repo }) if !other(repo) => {
+                let name = name
+                    .trim_start_matches("refs/heads/")
+                    .trim_start_matches("refs/remotes/");
+                self.shown_commits()
+                    .into_iter()
+                    .find(|c| {
+                        c.refs.iter().any(|r| {
+                            r.trim_start_matches("HEAD -> ").trim_start_matches("tag: ") == name
+                        })
+                    })
+                    .map(|c| c.sha)
+            }
+            Some(_) => None,
+        };
+        if lit == self.hover {
+            return false;
+        }
+        self.hover = lit;
+        self.changed();
+        true
+    }
+
+    /// Show more: the next page of the log.
+    pub fn show_more(&mut self) -> Vec<Ask> {
+        let Some(page) = &self.page else {
+            return Vec::new();
+        };
+        let mut request = json!({
+            "what": "log", "skip": self.commits.len(), "limit": LOG_STEP, "first_parent": !page.every,
+        });
+        if page.every {
+            request["every"] = json!(true);
+        } else {
+            request["revs"] = json!(page.revs);
+        }
+        self.ask(request, Doing::More).into_iter().collect()
+    }
+
+    /// A merge's own commits shown under it (the branch it merged, from where it left), or hidden again.
+    pub fn toggle_merge(&mut self, sha: &str) -> Vec<Ask> {
+        if self.opened.remove(sha).is_some() {
+            self.changed();
+            return Vec::new();
+        }
+        let Some(c) = self.commits.iter().find(|c| c.sha == sha) else {
+            return Vec::new();
+        };
+        if c.parents.len() < 2 {
+            return Vec::new();
+        }
+        let request = json!({
+            "what": "log", "revs": [c.parents[1], format!("^{}", c.parents[0])], "limit": MERGE_LIMIT,
+        });
+        self.opened.insert(sha.to_owned(), None);
+        self.changed();
+        self.ask(request, Doing::Merge(sha.to_owned()))
+            .into_iter()
+            .collect()
+    }
+
+    /// A commit's card: git's part, then GitHub's, each read and kept (GIT_CARDS: read again after CARD_FRESH).
+    pub fn open_card(&mut self, sha: &str) -> Vec<Ask> {
+        self.shown = Shown::Card;
+        self.diff = None;
+        let key = (self.top().unwrap_or_default().to_owned(), sha.to_owned());
+        let kept = self.cards.get(&key).cloned();
+        self.card = Some(CardView {
+            sha: sha.to_owned(),
+            card: kept.as_ref().map(|(c, _)| c.clone()),
+            error: None,
+        });
+        self.changed();
+        match kept {
+            Some((_, at)) if at.elapsed() < CARD_FRESH => Vec::new(),
+            _ => self
+                .ask(
+                    json!({"what": "card", "sha": sha}),
+                    Doing::Card(sha.to_owned()),
+                )
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    /// Back to the log, scrolled where it was.
+    pub fn back(&mut self) {
+        if self.shown == Shown::Diff && self.card.is_some() {
+            self.shown = Shown::Card;
+        } else {
+            self.shown = Shown::List;
+            self.card = None;
+        }
+        self.diff = None;
+        self.changed();
+    }
+
+    /// A commit's diff, or one file's in it (the Code page's, in Python: here, in the page itself).
+    pub fn open_diff(&mut self, sha: &str, path: Option<&str>) -> Vec<Ask> {
+        let short = &sha[..sha.len().min(9)];
+        let name = path.map(|p| p.rsplit('/').next().unwrap_or(p));
+        self.diff = Some(DiffView {
+            title: match name {
+                Some(name) => format!("{short}-{name}.diff"),
+                None => format!("{short}.diff"),
+            },
+            note: match path {
+                Some(path) => say(
+                    "git.path_in_commit",
+                    &[("path", path.into()), ("sha", short.into())],
+                ),
+                None => say("git.commit_note", &[("sha", short.into())]),
+            },
+            text: None,
+        });
+        self.shown = Shown::Diff;
+        self.changed();
+        let mut request = json!({"what": "diff", "sha": sha});
+        if let Some(path) = path {
+            request["path"] = json!(path);
+        }
+        self.ask(request, Doing::Diff).into_iter().collect()
+    }
+
+    /// The Auto-fix switch turned (on or off) on the chat's host.
+    pub fn set_autofix(&mut self, on: bool) -> Vec<Ask> {
+        let Some(session) = self.target.as_ref().and_then(|t| t.session.clone()) else {
+            return Vec::new();
+        };
+        self.autofix_asking = true;
+        self.changed();
+        self.ask(
+            json!({"op": "autofix", "session": session, "on": on}),
+            Doing::Autofix(on),
+        )
+        .into_iter()
+        .collect()
+    }
+
+    /// A reply come back: what it says taken in, and what's to be read next.
+    pub fn took(&mut self, token: Token, reply: Result<Value, String>) -> Vec<Ask> {
+        if token.round != self.round && !matches!(token.doing, Doing::Autofix(_)) {
+            return Vec::new();
+        }
+        self.changed();
+        let said = |r: &Value| {
+            r["error"].as_str().map(str::to_owned).or_else(|| {
+                (r["op"] == "error").then(|| r["message"].as_str().unwrap_or("").to_owned())
+            })
+        };
+        match token.doing {
+            Doing::Page(fetch) => {
+                self.reading = false;
+                self.fetching = false;
+                let reply = match reply {
+                    Ok(r) if r["op"] == "git" => r,
+                    Ok(r) => {
+                        self.failed = Some(said(&r).unwrap_or_default());
+                        return Vec::new();
+                    }
+                    Err(e) => {
+                        self.failed = Some(e);
+                        return Vec::new();
+                    }
+                };
+                let page: PageRead = serde_json::from_value(reply).unwrap_or_default();
+                self.page_read(page, fetch)
+            }
+            Doing::Pulls => {
+                if let Ok(r) = reply {
+                    if let Some(prs) = r.get("prs").filter(|p| p.is_array())
+                        && let Ok(prs) = serde_json::from_value::<Vec<Pull>>(prs.clone())
+                    {
+                        self.pulls = Some(prs);
+                    }
+                    if let Some(pr) = r.get("pr").and_then(pull_of) {
+                        self.pr = Some(pr);
+                    }
+                    if let Some(people) = r.get("avatars").and_then(Value::as_object) {
+                        self.people.extend(
+                            people.iter().filter_map(|(k, v)| {
+                                Some((k.to_lowercase(), v.as_str()?.to_owned()))
+                            }),
+                        );
+                    }
+                }
+                Vec::new()
+            }
+            Doing::Card(sha) => {
+                let Some(view) = self.card.as_mut().filter(|c| c.sha == sha) else {
+                    return Vec::new();
+                };
+                match reply {
+                    Ok(r) if r["op"] == "git" && r.get("error").is_none() => {
+                        let card: Card = serde_json::from_value(r).unwrap_or_default();
+                        let github = !card.remotes.is_empty() && card.url.is_some();
+                        let full = card.sha.clone();
+                        view.card = Some(card.clone());
+                        let top = self.top().unwrap_or_default().to_owned();
+                        self.cards
+                            .insert((top, sha.clone()), (card, Instant::now()));
+                        if github {
+                            return self
+                                .ask(
+                                    json!({"what": "card", "sha": full, "github": true}),
+                                    Doing::CardGithub(sha),
+                                )
+                                .into_iter()
+                                .collect();
+                        }
+                    }
+                    Ok(r) => {
+                        view.error = Some(said(&r).unwrap_or_else(|| {
+                            say("git.no_commit", &[("sha", sha.as_str().into())])
+                        }))
+                    }
+                    Err(e) => view.error = Some(e),
+                }
+                Vec::new()
+            }
+            Doing::CardGithub(sha) => {
+                if let Ok(r) = reply {
+                    let top = self.top().unwrap_or_default().to_owned();
+                    let login = r["login"].as_str().map(str::to_owned);
+                    let prs = r
+                        .get("prs")
+                        .and_then(|p| serde_json::from_value::<Vec<Pull>>(p.clone()).ok());
+                    let update = |card: &mut Card| {
+                        if login.is_some() {
+                            card.login = login.clone();
+                        }
+                        if prs.is_some() {
+                            card.prs = prs.clone();
+                        }
+                    };
+                    if let Some((card, _)) = self.cards.get_mut(&(top, sha.clone())) {
+                        update(card);
+                    }
+                    if let Some(card) = self
+                        .card
+                        .as_mut()
+                        .filter(|c| c.sha == sha)
+                        .and_then(|c| c.card.as_mut())
+                    {
+                        update(card);
+                    }
+                }
+                Vec::new()
+            }
+            Doing::More => {
+                if let Ok(r) = reply
+                    && let Ok(more) = serde_json::from_value::<Vec<Commit>>(r["commits"].clone())
+                {
+                    self.more = more.len() >= LOG_STEP;
+                    self.commits.extend(more);
+                }
+                Vec::new()
+            }
+            Doing::Merge(sha) => {
+                if !self.opened.contains_key(&sha) {
+                    return Vec::new();
+                }
+                let merged = reply
+                    .ok()
+                    .and_then(|r| serde_json::from_value::<Vec<Commit>>(r["commits"].clone()).ok())
+                    .unwrap_or_default();
+                self.opened.insert(sha, Some(merged));
+                if let Some(after) = self.highlight_after.take() {
+                    self.highlight(after);
+                }
+                Vec::new()
+            }
+            Doing::Diff => {
+                if let Some(diff) = &mut self.diff {
+                    diff.text = Some(match reply {
+                        Ok(r) => r["text"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| said(&r).unwrap_or_default()),
+                        Err(e) => e,
+                    });
+                }
+                Vec::new()
+            }
+            Doing::Autofix(want) => {
+                self.autofix_asking = false;
+                let why = match reply {
+                    Ok(r) if r["op"] == "autofix" => None,
+                    Ok(r) => Some(said(&r).unwrap_or_default()),
+                    Err(e) => Some(e),
+                };
+                if let Some(why) = why {
+                    let key = if want {
+                        "autofix.couldnt"
+                    } else {
+                        "autofix.couldnt_off"
+                    };
+                    self.toasts.push(say(key, &[("why", why.into())]));
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    fn page_read(&mut self, page: PageRead, fresh: bool) -> Vec<Ask> {
+        self.failed = None;
+        if page.missing.is_some() {
+            self.shown = Shown::Missing;
+            self.page = Some(page);
+            return Vec::new();
+        }
+        if self.shown == Shown::Missing {
+            self.shown = Shown::List;
+        }
+        if page.top.is_none() {
+            self.page = Some(page);
+            self.commits.clear();
+            self.more = false;
+            self.view_wanted = None;
+            self.scroll_wanted = None;
+            self.shown = Shown::List;
+            return Vec::new();
+        }
+        self.revs = Some(page.picked.clone());
+        self.commits = page.commits.clone();
+        self.more = page.more;
+        if page.prs.is_some() {
+            self.pulls = page.prs.clone();
+        }
+        let shown = (page.picked.clone(), page.every);
+        if self.opened_for.as_ref() != Some(&shown) {
+            self.opened.clear();
+            self.opened_for = Some(shown);
+        }
+        if page.fetched == Some(false) {
+            self.toasts.push(say("git.fetch_failed", &[]));
+        }
+        let pulls_for = (page.repo.clone(), page.folder.clone(), page.mine.clone());
+        if self.pulls_for.as_ref() != Some(&pulls_for) {
+            self.pulls_for = Some(pulls_for);
+            self.pulls_top = true;
+        }
+        let found = page.found.clone();
+        if found.is_some() {
+            self.then = None;
+        }
+        let mut asks = Vec::new();
+        // GitHub's part: the pull requests as they stand now, and the branch's own (gh signed in)
+        let mut pulls = json!({"what": "pulls", "fresh": fresh, "people": avatars::enabled()});
+        if let Some(name) = page.branch.as_ref().and_then(|b| b.name.clone()) {
+            pulls["head"] = json!(name);
+        }
+        let has_repo = page.repo.is_some();
+        self.pr = None;
+        self.page = Some(page);
+        if has_repo {
+            asks.extend(self.ask(pulls, Doing::Pulls));
+        }
+        if let Some(found) = found {
+            if let Some(merge) = found.merge {
+                self.highlight_after = Some(found.sha);
+                if !self.opened.contains_key(&merge) {
+                    asks.extend(self.toggle_merge(&merge));
+                } else if let Some(after) = self.highlight_after.take() {
+                    self.highlight(after);
+                }
+            } else {
+                self.highlight(found.sha);
+            }
+            self.view_wanted = None;
+        } else if let Some(then) = self.then.take() {
+            self.view_wanted = None;
+            asks.extend(self.open_card(&then));
+        } else if let Some((card, _, scroll)) = self.view_wanted.take() {
+            self.scroll_wanted = Some(scroll);
+            match card {
+                Some(sha) => asks.extend(self.open_card(&sha)),
+                None => self.shown = Shown::List,
+            }
+        }
+        asks
+    }
+
+    fn highlight(&mut self, sha: String) {
+        self.shown = Shown::List;
+        self.card = None;
+        self.found = Some(sha);
+        self.scroll_found = true;
+        self.scroll_wanted = None;
+    }
+
+    // ------------------------------------------------------------------------------------- what's drawn --
+
+    fn made(&self, sha: &str) -> Option<&Made> {
+        self.page
+            .as_ref()?
+            .made
+            .iter()
+            .find(|m| !m.sha.is_empty() && sha.starts_with(&m.sha))
+    }
+
+    /// The commits as the log draws them: in a branch's history (first parent only), a merge's own under it once
+    /// it's opened: (as drawn, the commit, a merge in the branch's own line).
+    fn shown_rows(&self) -> Vec<(Commit, Commit, bool)> {
+        let every = self.page.as_ref().is_some_and(|p| p.every);
+        let mut shown = Vec::new();
+        for c in &self.commits {
+            if every || c.parents.len() < 2 {
+                shown.push((c.clone(), c.clone(), false));
+            } else if let Some(Some(merged)) = self.opened.get(&c.sha) {
+                shown.push((c.clone(), c.clone(), true));
+                shown.extend(merged.iter().map(|m| (m.clone(), m.clone(), false)));
+            } else {
+                let mut drawn = c.clone();
+                drawn.parents.truncate(1);
+                shown.push((drawn, c.clone(), true));
+            }
+        }
+        shown
+    }
+
+    fn shown_commits(&self) -> Vec<Commit> {
+        self.shown_rows().into_iter().map(|(_, c, _)| c).collect()
+    }
+
+    /// The log's rows, and how many lanes across they take.
+    pub fn rows(&self) -> (Vec<LogRow>, usize) {
+        let shown = self.shown_rows();
+        let lanes = lanes::lanes(
+            shown
+                .iter()
+                .map(|(drawn, _, _)| (drawn.sha.as_str(), drawn.parents.as_slice())),
+        );
+        let cols = lanes::columns(&lanes);
+        let page = self.page.as_ref();
+        let own: std::collections::HashSet<&str> = page
+            .map(|p| p.own.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        let theirs: std::collections::HashSet<&str> = page
+            .map(|p| p.theirs.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        let heads = text::pull_heads(self.pulls.as_deref().unwrap_or_default());
+        let repo = page.and_then(|p| p.repo.as_deref());
+        let now = text::now();
+        let rows = shown
+            .into_iter()
+            .zip(lanes)
+            .map(|((_, c, merge), lane)| {
+                let made = self.made(&c.sha).cloned();
+                LogRow {
+                    line: text::commit_line(&c, made.is_some(), &heads, repo),
+                    meta: text::commit_meta(&c, now),
+                    tip: text::commit_tip(&c, made.as_ref()),
+                    who: text::commit_who(&c),
+                    opened: merge && self.opened.contains_key(&c.sha),
+                    dim: theirs.contains(c.sha.as_str()),
+                    own: own.contains(c.sha.as_str()),
+                    merge,
+                    lane,
+                    made,
+                    commit: c,
+                }
+            })
+            .collect();
+        (rows, cols)
+    }
+
+    /// Where a log row's text starts, after its lane and picture (the pull requests' list's gutter).
+    pub fn gutter(cols: usize) -> f32 {
+        lanes::width(cols) + ROW_GAP + AVATAR
+    }
+
+    /// The top line: the repository's folder when it isn't the chat's own (home as ~), "Reading the history…" while
+    /// it's read, the folder when it isn't a repository.
+    pub fn where_said(&self, home: Option<&str>) -> String {
+        if self.reading {
+            return say("git.reading_history", &[]);
+        }
+        let pretty = |p: &str| match home {
+            Some(home) if !home.is_empty() && p.starts_with(home) => {
+                format!("~{}", &p[home.len()..])
+            }
+            _ => p.to_owned(),
+        };
+        match &self.page {
+            Some(page) => match &page.top {
+                None => pretty(page.folder.as_deref().unwrap_or("")),
+                Some(top) => {
+                    let norm = |p: &str| p.trim_end_matches('/').to_owned();
+                    if Some(norm(top)) == page.folder.as_deref().map(norm) {
+                        String::new()
+                    } else {
+                        pretty(top)
+                    }
+                }
+            },
+            None => self.failed.clone().unwrap_or_default(),
+        }
+    }
+
+    /// Whether the folder's a repository (the picker, the log and the pull requests show).
+    pub fn is_repo(&self) -> bool {
+        self.page.as_ref().is_some_and(|p| p.top.is_some())
+    }
+
+    /// What the branch tracks and came from, and what GitHub adds (GitPage.info_markup), a line each; or that it
+    /// isn't a repository.
+    pub fn info(&self) -> Vec<Line> {
+        let Some(page) = &self.page else {
+            return Vec::new();
+        };
+        if page.top.is_none() {
+            return vec![vec![plain(
+                page.error
+                    .clone()
+                    .unwrap_or_else(|| say("host_errors.not_a_repo", &[])),
+            )]];
+        }
+        let bold = |s: &str| styled(s, |t| t.bold = true);
+        let mut lines = Vec::new();
+        if page.every {
+            lines.push(vec![plain(say("git.every_branch", &[]))]);
+        }
+        if let Some(b) = &page.branch
+            && let Some(up) = &b.upstream
+        {
+            let track = if b.gone {
+                say("git.gone_from_remote", &[])
+            } else {
+                Some(text::ahead_behind(b.ahead, b.behind))
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| say("git.up_to_date", &[]))
+            };
+            lines.push(say_rich(
+                "git.tracks",
+                &[("track", track.into())],
+                vec![("upstream", bold(up))],
+            ));
+        }
+        if let Some(p) = &page.parent {
+            let track = Some(text::ahead_behind(p.ahead, p.behind))
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| say("git.up_to_date", &[]));
+            lines.push(say_rich(
+                "git.from_branch",
+                &[("track", track.into())],
+                vec![
+                    ("branch", bold(&p.name)),
+                    (
+                        "sha",
+                        styled(&p.base[..p.base.len().min(7)], |t| t.mono = true),
+                    ),
+                ],
+            ));
+        }
+        if let Some(pr) = &self.pr {
+            let title: String = pr.title.chars().take(60).collect();
+            lines.push(say_rich(
+                "git.pull_request",
+                &[
+                    ("title", title.into()),
+                    (
+                        "state",
+                        pr.state.clone().unwrap_or_default().to_lowercase().into(),
+                    ),
+                ],
+                vec![(
+                    "link",
+                    styled(format!("#{}", pr.number), |t| t.link = Some(pr.url.clone())),
+                )],
+            ));
+        }
+        lines
+    }
+
+    /// The pull requests this chat touches (the list at the top).
+    pub fn shown_pulls(&self) -> Vec<Pull> {
+        let (Some(page), Some(prs)) = (&self.page, &self.pulls) else {
+            return Vec::new();
+        };
+        if page.top.is_none() || page.repo.is_none() {
+            return Vec::new();
+        }
+        text::touched_pulls(
+            prs,
+            page.repo.as_deref(),
+            &page.heads,
+            &page.opened,
+            &page.links,
+        )
+    }
+
+    /// The branch list, in its order, with the rule after the branches the chat touched; chosen: the ones ticked
+    /// (None: those shown).
+    pub fn branch_rows(&self, chosen: Option<&[String]>) -> Vec<BranchRow> {
+        let Some(page) = &self.page else {
+            return Vec::new();
+        };
+        let picked = chosen.unwrap_or(&page.picked);
+        let mut before_touched = false;
+        page.branches
+            .iter()
+            .map(|b| {
+                let rule_before = before_touched && !b.touched;
+                before_touched = b.touched;
+                BranchRow {
+                    rev: b.rev.clone(),
+                    label: if page.mine.as_deref() == Some(b.rev.as_str()) {
+                        say(
+                            "git.this_chat_branch",
+                            &[("branch", b.label.as_str().into())],
+                        )
+                    } else {
+                        b.label.clone()
+                    },
+                    touched: b.touched,
+                    rule_before,
+                    picked: picked.contains(&b.rev),
+                }
+            })
+            .collect()
+    }
+
+    /// The picker's words: the branch shown (or the first of them), "+ N more", and its tooltip.
+    pub fn picker(&self) -> (String, Option<String>, String) {
+        let Some(page) = &self.page else {
+            return (String::new(), None, say("git.branches_tip", &[]));
+        };
+        let names: Vec<String> = page
+            .branches
+            .iter()
+            .filter(|b| page.picked.contains(&b.rev))
+            .map(|b| b.name.clone().unwrap_or_else(|| b.label.clone()))
+            .collect();
+        let first = names.first().cloned().unwrap_or_default();
+        let more =
+            (names.len() > 1).then(|| say("git.more_branches", &[("n", (names.len() - 1).into())]));
+        let tip = if names.len() > 1 {
+            names.join("\n")
+        } else {
+            say("git.branches_tip", &[])
+        };
+        (first, more, tip)
+    }
+
+    /// Whether the Auto-fix row shows (a host's chat, not Claude Desktop's, not a link's folder): while it's on, or
+    /// while the branch shown is the chat's own and its pull request's open (GitPage.show_autofix).
+    pub fn autofix_shown(&self, on: bool, desktop: bool) -> bool {
+        let chat = self.target.as_ref().is_some_and(|t| t.session.is_some())
+            && self.pinned.is_none()
+            && !desktop;
+        let Some(page) = &self.page else {
+            return false;
+        };
+        let open = self.pr.as_ref().is_some_and(|pr| {
+            pr.state
+                .as_deref()
+                .unwrap_or("")
+                .eq_ignore_ascii_case("open")
+        }) && page
+            .branch
+            .as_ref()
+            .and_then(|b| b.name.as_deref())
+            .is_some_and(|name| page.mine.as_deref() == Some(name));
+        chat && page.top.is_some() && (on || open)
+    }
+
+    /// A commit's card's when line: author (their GitHub profile, once known) · when in full (the commit on GitHub,
+    /// if pushed), and who committed it if that's someone else or later (GitPage.when_markup).
+    pub fn card_when(card: &Card) -> Vec<Line> {
+        let who = match &card.login {
+            Some(login) => styled(&card.author, |t| {
+                t.link = Some(format!("https://github.com/{login}"))
+            }),
+            None => plain(&card.author),
+        };
+        let made = text::full_time(card.at);
+        let when = match &card.url {
+            Some(url) => styled(made, |t| t.link = Some(url.clone())),
+            None => plain(made),
+        };
+        let mut lines = vec![vec![who, plain(" · "), when]];
+        if card.committer != card.author || (card.ct - card.at).abs() > 60 {
+            lines.push(vec![styled(
+                say(
+                    "git.committed_by",
+                    &[
+                        ("committer", card.committer.as_str().into()),
+                        ("when", text::full_time(card.ct).into()),
+                    ],
+                ),
+                |t| t.faint = true,
+            )]);
+        }
+        lines
+    }
+
+    /// A card's title (a merged pull request's name, its message below in full) and the rest of its message.
+    pub fn card_title(card: &Card) -> (String, String) {
+        let (subject, rest) = card.message.split_once('\n').unwrap_or((&card.message, ""));
+        let named = title_of(subject, rest);
+        if named != subject {
+            (named, card.message.trim().to_owned())
+        } else {
+            (named, rest.trim().to_owned())
+        }
+    }
+
+    /// The card's total: "N files" (bold) +a −r, and against which parent for a merge.
+    pub fn card_total(card: &Card) -> Line {
+        let added: u64 = card.files.iter().filter_map(|f| f.1).sum();
+        let removed: u64 = card.files.iter().filter_map(|f| f.2).sum();
+        let mut line = vec![
+            styled(say("git.files", &[("n", card.files.len().into())]), |t| {
+                t.bold = true
+            }),
+            plain("  "),
+        ];
+        line.extend(text::delta(added, removed));
+        if card.parents.len() > 1 {
+            line.push(plain("  "));
+            line.push(styled(
+                say(
+                    "git.against_parent",
+                    &[(
+                        "sha",
+                        card.parents[0][..card.parents[0].len().min(7)].into(),
+                    )],
+                ),
+                |t| t.faint = true,
+            ));
+        }
+        line
+    }
+
+    /// The card's "On …" line: the branches that have it.
+    pub fn card_on(card: &Card) -> String {
+        let Some(on) = &card.on else {
+            return say("git.on_reading", &[]);
+        };
+        let all: Vec<&String> = on.iter().chain(&card.remotes).collect();
+        if all.is_empty() {
+            return say("git.on_no_branch", &[]);
+        }
+        let first: Vec<&str> = all.iter().take(8).map(|s| s.as_str()).collect();
+        if all.len() > 8 {
+            say(
+                "git.on_branches_more",
+                &[
+                    ("branches", first.join(", ").into()),
+                    ("n", (all.len() - 8).into()),
+                ],
+            )
+        } else {
+            say("git.on_branches", &[("branches", first.join(", ").into())])
+        }
+    }
+
+    /// The card's pull request lines (gh signed in): #12 <title> (<state>), #12 a link.
+    pub fn card_prs(card: &Card) -> Vec<Line> {
+        card.prs
+            .iter()
+            .flatten()
+            .map(|p| {
+                vec![
+                    styled(format!("#{}", p.number), |t| t.link = Some(p.url.clone())),
+                    plain(format!(
+                        " {} ({})",
+                        p.title,
+                        p.state.clone().unwrap_or_default()
+                    )),
+                ]
+            })
+            .collect()
+    }
+
+    /// The authors of what's shown whose pictures are to be read now: (email, URL), each asked once.
+    pub fn pictures_wanted(&self) -> Vec<(String, String)> {
+        let mut seen = std::collections::HashSet::new();
+        avatars::wanted(
+            self.shown_commits()
+                .into_iter()
+                .filter(|c| !c.email.is_empty() && seen.insert(c.email.to_lowercase()))
+                .map(|c| {
+                    let email = c.email.to_lowercase();
+                    let url = self.people.get(&email).cloned();
+                    (email, url)
+                }),
+        )
+    }
+
+    /// The commit this chat made, if it made the card's.
+    pub fn made_of(&self, sha: &str) -> Option<Made> {
+        self.made(sha).cloned()
+    }
+}
+
+/// What a commit's called (gitread.git_title): a pull request GitHub merged by #78 and its name (the merge's body's
+/// first line), else its subject.
+pub fn title_of(subject: &str, body: &str) -> String {
+    use std::sync::OnceLock;
+    static MERGE: OnceLock<regex::Regex> = OnceLock::new();
+    static TRAILER: OnceLock<regex::Regex> = OnceLock::new();
+    let merge = MERGE.get_or_init(|| {
+        regex::Regex::new(r"^Merge pull request #(\d+) from (?:[^\s/]+/(\S+)|.+)$").unwrap()
+    });
+    let trailer = TRAILER.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)^(co-authored|signed-off|reviewed|tested|acked|reported|suggested|helped)-by: ",
+        )
+        .unwrap()
+    });
+    let Some(m) = merge.captures(subject) else {
+        return subject.to_owned();
+    };
+    let name = body
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    if !name.is_empty() && !trailer.is_match(name) {
+        return format!("#{} {name}", &m[1]);
+    }
+    match m.get(2) {
+        Some(branch) => format!("#{} {}", &m[1], branch.as_str()),
+        None => subject.to_owned(),
+    }
+}
+
+/// A piece's text (plain: tooltips).
+pub fn said(line: &[Piece]) -> String {
+    text::line_text(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn commit(sha: &str, parents: &[&str]) -> Commit {
+        Commit {
+            sha: sha.into(),
+            parents: parents.iter().map(|p| (*p).into()).collect(),
+            title: sha.into(),
+            subject: sha.into(),
+            ..Commit::default()
+        }
+    }
+
+    fn view() -> GitView {
+        let mut v = GitView::default();
+        v.show(Some(Target {
+            host: "h".into(),
+            session: Some("s1".into()),
+            folder: Some("/r".into()),
+        }));
+        v
+    }
+
+    #[test]
+    fn page_then_merge_folding() {
+        let mut v = view();
+        let page = json!({"op": "git", "top": "/r", "folder": "/r", "picked": ["main"], "commits": [
+            {"sha": "m", "parents": ["b", "s"]}, {"sha": "b", "parents": ["a"]}, {"sha": "a", "parents": []}],
+            "branches": [{"rev": "main", "name": "main", "label": "main", "touched": true},
+                         {"rev": "x", "name": "x", "label": "x"}]});
+        let asks = v.load(false, None);
+        let token = asks[0].token.clone();
+        v.took(token, Ok(page));
+        let (rows, cols) = v.rows();
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].merge && !rows[0].opened);
+        assert_eq!(
+            cols, 1,
+            "an unopened merge draws as if it had only its first parent"
+        );
+        let asks = v.toggle_merge("m");
+        assert_eq!(asks.len(), 1);
+        v.took(
+            asks[0].token.clone(),
+            Ok(json!({"op": "git", "commits": [{"sha": "s", "parents": ["a"]}]})),
+        );
+        let (rows, cols) = v.rows();
+        assert_eq!(rows.len(), 4);
+        assert!(rows[0].opened);
+        assert_eq!(cols, 2);
+        let branches = v.branch_rows(None);
+        assert!(branches[1].rule_before && branches[0].picked && !branches[1].picked);
+    }
+
+    #[test]
+    fn kept_per_chat() {
+        let mut v = view();
+        v.every = true;
+        v.revs = Some(vec!["dev".into()]);
+        v.follow = false;
+        v.show(Some(Target {
+            host: "h".into(),
+            session: Some("s2".into()),
+            folder: Some("/q".into()),
+        }));
+        assert!(v.follow && !v.every, "a new chat: the branches it touched");
+        v.show(Some(Target {
+            host: "h".into(),
+            session: Some("s1".into()),
+            folder: Some("/r".into()),
+        }));
+        assert!(v.every && !v.follow);
+        assert_eq!(v.revs, Some(vec!["dev".into()]));
+    }
+
+    #[test]
+    fn stale_replies_dropped() {
+        let mut v = view();
+        let old = v.load(false, None)[0].token.clone();
+        v.load(false, None);
+        v.took(
+            old,
+            Ok(json!({"op": "git", "top": "/r", "commits": [{"sha": "a"}]})),
+        );
+        assert!(v.commits.is_empty());
+    }
+
+    #[test]
+    fn titles() {
+        assert_eq!(
+            title_of("Merge pull request #7 from o/feat", "The feature\n"),
+            "#7 The feature"
+        );
+        assert_eq!(
+            title_of("Merge pull request #7 from o/feat", "Co-authored-by: x"),
+            "#7 feat"
+        );
+        assert_eq!(title_of("Plain", ""), "Plain");
+    }
+
+    #[test]
+    fn hover_lights_rows() {
+        let mut v = view();
+        let t = v.load(false, None)[0].token.clone();
+        v.took(
+            t,
+            Ok(
+                json!({"op": "git", "top": "/r", "folder": "/r", "commits": [
+            {"sha": "abcdef", "refs": ["HEAD -> main", "origin/main"]}]}),
+            ),
+        );
+        assert!(v.hover(Some(GitRef::Branch {
+            name: "refs/heads/main".into(),
+            repo: None
+        })));
+        assert_eq!(v.hover.as_deref(), Some("abcdef"));
+        assert!(!v.hover(Some(GitRef::Commit {
+            sha: "abc".into(),
+            repo: Some("/r/".into())
+        })));
+        assert!(v.hover(Some(GitRef::Commit {
+            sha: "abc".into(),
+            repo: Some("/other".into())
+        })));
+        assert!(v.hover.is_none());
+        let _ = commit("x", &[]);
+    }
+}

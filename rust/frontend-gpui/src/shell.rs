@@ -34,22 +34,18 @@ use gpui_component::{
 use crate::assets::Assets;
 use client_core::copy::say;
 
-mod presents;
+mod app_dialogs;
+mod area;
+mod capture;
+pub(crate) mod docs_pane;
+mod host_pages;
+mod main_menu;
+mod prefs_kit;
 mod scene;
+mod settings_view;
+mod side_panel;
 mod skin;
 mod view;
-
-/// The side panel's pages, in the Python app's order.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Panel {
-    Subagents,
-    Processes,
-    SideQuestions,
-    Artifacts,
-    Files,
-    Git,
-    Signal,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
@@ -70,7 +66,13 @@ struct Launch {
     chat: Option<String>,
     cwd: Option<String>,
     panel: bool,
+    /// The side panel page shown at launch (Page::key), the panel open.
+    page: Option<client_core::side_panel::Page>,
+    /// What the scenes ask of the side panel's pages.
+    scene: Vec<String>,
     size: Option<(f32, f32)>,
+    /// A dialog, page or menu opened once the window's ready (scenes): settings[:page], changelog, mesh, menu…
+    open: Option<String>,
 }
 
 impl Launch {
@@ -86,6 +88,16 @@ impl Launch {
                 "--chat" => result.chat = Some(value("--chat")?),
                 "--cwd" => result.cwd = Some(value("--cwd")?),
                 "--panel" => result.panel = true,
+                "--page" => {
+                    let key = value("--page")?;
+                    result.page = Some(
+                        client_core::side_panel::Page::from_key(&key)
+                            .ok_or_else(|| format!("no side panel page {key}"))?,
+                    );
+                    result.panel = true;
+                }
+                "--scene" => result.scene.push(value("--scene")?),
+                "--open" => result.open = Some(value("--open")?),
                 "--size" => {
                     let text = value("--size")?;
                     let (w, h) = text.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
@@ -117,6 +129,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
+            main_menu::bind_keys(cx);
             let mode = launch.mode.unwrap_or_else(|| cx.theme().mode);
             if let Err(error) = frontend_gpui::theme::apply(&package, mode, None, cx) {
                 eprintln!("baude: the theme {}: {error}", package.name);
@@ -185,7 +198,9 @@ struct Shell {
     network: Network,
     runtime: Arc<tokio::runtime::Runtime>,
     view: ViewState,
-    panel: Panel,
+    side: side_panel::Side,
+    /// The pages the skin's presents were dealt over.
+    skin_pages: Vec<client_core::side_panel::Page>,
     sidebar: bool,
     menu: Option<Menu>,
     /// The folder the window works in: the open chat's, else where it was started.
@@ -215,9 +230,32 @@ struct Shell {
     /// The theme's 3D scene, drawn on its own thread (scene.rs), and its last frame.
     backdrop: Option<scene::Backdrop>,
     scene_frame: Option<Arc<gpui::RenderImage>>,
+    /// Where a present can be picked: the stage and the composer on it, while the chat's empty (themescene's
+    /// _empty_at: the scene clear there); None otherwise.
+    scene_open: Option<(baude_scene::Rect, baude_scene::Rect)>,
+    /// The present under the pointer (its chat's opened on a click), and where the button went down.
+    scene_hovered: Option<String>,
+    /// The button went down on the scene (a present may be held).
+    scene_down: bool,
     /// Start a new chat once this machine's host is reached (no chat was asked for).
     start_draft: bool,
     ready_file: Option<PathBuf>,
+    /// Settings, ☰ and the app's dialogs (area.rs).
+    area: area::Area,
+    applied_accent: Option<String>,
+    applied_theme: Option<String>,
+    /// The theme's own primary colour (System's accent), before an accent's drawn over it.
+    theme_primary: Option<gpui::Hsla>,
+    pending_theme: Option<Theme>,
+    capture_pending: bool,
+    /// ☰'s rows, made by render for the menu to draw.
+    main_entries: std::cell::RefCell<Option<Vec<gpui::AnyElement>>>,
+    /// The ready file, written once a scene's --open has settled (render takes it: it has the window).
+    scene_path: Option<PathBuf>,
+    /// Expanders opened (or closed) against how they start, by key.
+    expanded: BTreeSet<String>,
+    /// The dialog on top's: Tab and Shift+Tab stay among what's inside it.
+    overlay_focus: gpui::FocusHandle,
 }
 
 impl Shell {
@@ -292,11 +330,19 @@ impl Shell {
             ..Default::default()
         };
         let start_draft = launch.chat.is_none();
-        let skin = Rc::new(skin::Skin::new(&package, &view::panel_icons()));
+        let skin = Rc::new(skin::Skin::new(
+            &package,
+            &side_panel::icons(&client_core::side_panel::pages(None)),
+        ));
         let mut shell = Self {
             network,
             runtime,
-            panel: Panel::Processes,
+            side: side_panel::Side {
+                page: launch.page.unwrap_or_default(),
+                scene: launch.scene.clone(),
+                ..Default::default()
+            },
+            skin_pages: client_core::side_panel::pages(None),
             sidebar: true,
             menu: None,
             cwd: launch.cwd.or_else(|| {
@@ -326,10 +372,24 @@ impl Shell {
             skin,
             backdrop: None,
             scene_frame: None,
+            scene_open: None,
+            scene_hovered: None,
+            scene_down: false,
             start_draft,
             ready_file: std::env::var_os("BAUDE_READY_FILE").map(PathBuf::from),
+            area: area::Area::default(),
+            applied_accent: None,
+            applied_theme: None,
+            theme_primary: None,
+            pending_theme: None,
+            capture_pending: false,
+            main_entries: Default::default(),
+            scene_path: None,
+            expanded: BTreeSet::new(),
+            overlay_focus: cx.focus_handle(),
             view: ViewState::default(),
         };
+        shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
         if let Some(id) = launch.chat {
             // the host is known by its id once reached: picked then (refresh)
             view.selected_chat = Some(HostItem {
@@ -338,6 +398,11 @@ impl Shell {
             });
         }
         shell.view = view;
+        shell.area.scene = launch.open.clone().map(|o| (o, std::time::Instant::now()));
+        shell.applied_theme = launch.theme.as_ref().map(|_| String::from("\u{0}launch"));
+        shell.follow_settings(cx);
+        shell.restored_drafts();
+        shell.settings_changed(cx);
         if let Some(path) = launch.theme.clone() {
             shell.start_scene(path, window, cx);
         }
@@ -532,6 +597,10 @@ impl Shell {
             self.start(self.cwd.clone(), None, cx);
         }
         self.maybe_ready(cx);
+        // (the open chat's subagents and processes read as they come, the panel shown or not: the status bar's count)
+        side_panel::lists::with(self, cx, |_, _, _| ());
+        // (the open chat's Signal: its two switches, and the replies it links)
+        side_panel::signal::window(self, cx);
         cx.notify();
     }
 
@@ -560,6 +629,69 @@ impl Shell {
     }
 
     /// The open chat attached on its host (its transcript and live messages come): once per connection.
+    /// Whether the chat's host lists it (else it's one only on disk here: disk::list).
+    fn listed(&self, chat: &HostItem) -> bool {
+        self.network.read(|state| {
+            state.hosts.remotes.get(&chat.host).is_some_and(|remote| {
+                remote.chats.iter().any(|c| c.id == chat.id)
+                    || remote.attached.contains_key(&chat.id)
+            })
+        })
+    }
+
+    /// A chat only on disk written in: made one of its host's first (start {adopt}: by its own id, in its folder,
+    /// claude resuming it with this message), then the text delivered, as the Python window takes one up.
+    fn adopt(&mut self, chat: HostItem, text: SharedString, cx: &mut Context<Self>) {
+        let Some(client) = self.network.client(&chat.host) else {
+            return;
+        };
+        let cwd = self
+            .disk
+            .iter()
+            .find(|c| c.id == chat.id)
+            .and_then(|c| c.cwd.clone().flatten());
+        // (as windowproc.take_up sends it: the chat's own model, effort and mode as its header shows them, this
+        // process's environment without the session it may run inside, and in no group, as Baude's own chats are)
+        let mut request = serde_json::json!({
+            "op": "start",
+            "adopt": chat.id,
+            "mode": self.chat_mode(),
+            "env": claude_env(),
+            "group": "",
+        });
+        for (key, value) in [
+            ("cwd", cwd),
+            ("model", self.model_value()),
+            ("effort", self.chat_effort()),
+        ] {
+            if let Some(value) = value {
+                request[key] = serde_json::json!(value);
+            }
+        }
+        self.pending = true;
+        self.failure = None;
+        let task = self.runtime.spawn(async move {
+            use client_core::wire::types::{Start, Started};
+            let start: Start = serde_json::from_value(request)
+                .map_err(|error| client_core::connection::Error::Protocol(error.to_string()))?;
+            client.call::<Start, Started>(&start).await
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.pending = false;
+                match result {
+                    Ok(Ok(_)) => this.deliver(chat, text, cx),
+                    Ok(Err(error)) => this.failure = Some(error.to_string()),
+                    Err(error) => this.failure = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn keep_attached(&mut self, cx: &mut Context<Self>) {
         let Some(chat) = self
             .view
@@ -584,13 +716,7 @@ impl Shell {
             return;
         }
         // (one only on disk, which the host doesn't list, is read from its file instead: from_disk)
-        let listed = self.network.read(|state| {
-            state.hosts.remotes.get(&chat.host).is_some_and(|remote| {
-                remote.chats.iter().any(|c| c.id == chat.id)
-                    || remote.attached.contains_key(&chat.id)
-            })
-        });
-        if !listed {
+        if !self.listed(&chat) {
             return;
         }
         let Some(client) = self.network.client(&chat.host) else {
@@ -640,11 +766,17 @@ impl Shell {
         let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
         if (shown || empty_ready) && !self.frame.groups.is_empty() && scene_in {
             self.ready_file = None;
-            cx.spawn(async move |_, cx| {
+            cx.spawn(async move |weak, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(600))
                     .await;
-                let _ = std::fs::write(path, b"ready\n");
+                let _ = weak.update(cx, |this, cx| {
+                    let _ = this.window.update(cx, |_, window, cx| {
+                        let _ = (window, cx);
+                    });
+                    this.scene_path = Some(path);
+                    cx.notify();
+                });
             })
             .detach();
         }
@@ -652,6 +784,20 @@ impl Shell {
 
     fn host_for_new(&self) -> Option<String> {
         self.new_host.clone().or_else(|| self.frame.local.clone())
+    }
+
+    /// The chat scrolled to the tool call id (the Git page's "Made by this chat: show the command"); false if it isn't
+    /// among what's drawn.
+    fn jump_to_tool(&mut self, id: &str) -> bool {
+        let at = self
+            .history
+            .blocks
+            .iter()
+            .position(|b| matches!(b, client_core::history::ChatBlock::Tool(t) if t.id == id));
+        if let Some(at) = at {
+            self.list.scroll_to_reveal_item(at);
+        }
+        at.is_some()
     }
 
     fn current(&self) -> Option<&Session> {
@@ -713,7 +859,8 @@ impl Shell {
         if let Some(cwd) = &cwd {
             self.cwd = Some(cwd.clone());
         }
-        let options = self.draft_options.clone();
+        let mut options = self.draft_options.clone();
+        options.mode.get_or_insert_with(|| self.new_mode());
         let task = self
             .runtime
             .spawn(async move { client.start_chat(cwd.as_deref(), &options, "", None).await });
@@ -747,20 +894,36 @@ impl Shell {
     }
 
     /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
-    fn send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value();
+        // ("/btw <question>": asked on the side, even mid-turn, saving nothing)
+        if let Some(question) = client_core::side_panel::side_questions::btw(&text) {
+            if let Some(question) = question
+                && side_panel::lists::chat_item(self).is_some()
+            {
+                let composer = self.composer.clone();
+                composer.update(cx, |input, cx| input.set_value("", window, cx));
+                side_panel::side_questions::ask(self, &question, cx);
+                self.show_page(client_core::side_panel::Page::SideQuestions, cx);
+            }
+            return;
+        }
         if self.pending {
             return;
         }
-        let text = self.composer.read(cx).value();
         if text.trim().is_empty() {
             return;
         }
+        self.telemetry_turn_sent(cx);
         match self
             .view
             .selected_chat
             .clone()
             .filter(|chat| !chat.host.is_empty())
         {
+            Some(chat) if !self.listed(&chat) && self.disk.iter().any(|c| c.id == chat.id) => {
+                self.adopt(chat, text, cx)
+            }
             Some(chat) => self.deliver(chat, text, cx),
             None => self.start(self.cwd.clone(), Some(text), cx),
         }
@@ -834,6 +997,8 @@ impl Shell {
         cx.notify();
     }
 
+    /// A theme package picked from disk (☰ no longer offers it: Settings → Theme picks the host's).
+    #[allow(dead_code)]
     fn load_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -869,14 +1034,33 @@ impl Shell {
         let (backdrop, mut frames) = scene::Backdrop::start(path);
         self.backdrop = Some(backdrop);
         cx.spawn_in(window, async move |weak, cx| {
-            while let Some(frame) = frames.next().await {
+            while let Some(event) = frames.next().await {
                 let gone = weak
-                    .update_in(cx, |this, window, cx| {
-                        if let Some(old) = this.scene_frame.replace(frame) {
-                            let _ = window.drop_image(old);
+                    .update_in(cx, |this, window, cx| match event {
+                        scene::Event::Frame(frame) => {
+                            if let Some(old) = this.scene_frame.replace(frame) {
+                                let _ = window.drop_image(old);
+                            }
+                            this.maybe_ready(cx);
+                            cx.notify();
                         }
-                        this.maybe_ready(cx);
-                        cx.notify();
+                        scene::Event::Hovered(key) => {
+                            this.scene_hovered = key;
+                            cx.notify();
+                        }
+                        // (a present's chat: the one of the sidebar's it was made for)
+                        scene::Event::Open(key) => {
+                            let chat = this
+                                .frame
+                                .groups
+                                .iter()
+                                .flat_map(|group| group.rows.iter())
+                                .find(|row| row.chat.id == key)
+                                .map(|row| row.item());
+                            if let Some(chat) = chat {
+                                this.open_chat(chat, window, cx);
+                            }
+                        }
                     })
                     .is_err();
                 if gone {
@@ -894,14 +1078,101 @@ impl Shell {
         .detach();
     }
 
+    /// (x, y) over the scene where a present can be picked (scene_open), as the scene's px; None elsewhere.
+    fn scene_at(&self, at: gpui::Point<gpui::Pixels>) -> Option<(f32, f32)> {
+        let (stage, composer) = self.scene_open?;
+        let (x, y) = (f32::from(at.x), f32::from(at.y));
+        let inside = |r: &baude_scene::Rect| {
+            x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height
+        };
+        (inside(&stage) && !inside(&composer)).then_some((x, y))
+    }
+
+    pub(super) fn scene_pointer(&mut self, at: gpui::Point<gpui::Pixels>) {
+        let Some(backdrop) = &self.backdrop else {
+            return;
+        };
+        if self.scene_down {
+            // (a present held: its string follows the pointer wherever it goes)
+            backdrop.drag(f32::from(at.x), f32::from(at.y));
+        } else {
+            backdrop.hover(self.scene_at(at));
+        }
+    }
+
+    /// The button down on the scene where nothing of the window's own is: what's under it held (scenerender.press).
+    pub(super) fn scene_press(&mut self, at: gpui::Point<gpui::Pixels>) {
+        if let (Some((x, y)), Some(backdrop)) = (self.scene_at(at), &self.backdrop) {
+            self.scene_down = true;
+            backdrop.press(x, y);
+        }
+    }
+
+    /// The button up: a press that didn't move taps the present it held, which opens its chat.
+    pub(super) fn scene_release(&mut self) {
+        if std::mem::take(&mut self.scene_down)
+            && let Some(backdrop) = &self.backdrop
+        {
+            backdrop.release(false);
+        }
+    }
+
     fn set_theme(&mut self, package: Theme, window: &mut Window, cx: &mut Context<Self>) {
         let mode = cx.theme().mode;
         match frontend_gpui::theme::apply(&package, mode, Some(window), cx) {
             Ok(()) => {
-                self.skin = Rc::new(skin::Skin::new(&package, &view::panel_icons()));
+                self.skin = Rc::new(skin::Skin::new(
+                    &package,
+                    &side_panel::icons(&self.skin_pages),
+                ));
                 self.package = package;
             }
             Err(error) => self.failure = Some(error.to_string()),
         }
     }
+}
+
+/// The code font this process draws with: Settings' as it started (a change since is the next start's).
+fn dialogs_running_font() -> String {
+    use client_core::prefs::GeneralSettings;
+    static RUNNING: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RUNNING
+        .get_or_init(|| {
+            client_core::state::Settings::load_default()
+                .map(|s| s.code_font())
+                .unwrap_or_else(|_| client_core::prefs::DEFAULT_CODE_FONT.to_owned())
+        })
+        .clone()
+}
+
+/// What a claude Baude starts inherits of this process's environment (baudelib.claude.claude_env): all but what
+/// would make it take the session Baude runs inside (a terminal's claude, Claude Desktop's) for its own: its
+/// transcript's label, its id, its messaging socket, its login and account, its claude's path, effort and --bare.
+fn claude_env() -> std::collections::BTreeMap<String, String> {
+    const HOST_SESSION_ENV: &[&str] = &[
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_HOST_SESSION_ID",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_PID",
+        "CLAUDE_CODE_DESKTOP_APP_VERSION",
+        "CLAUDE_CODE_SESSION_ATTENDED",
+        "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH",
+        "CLAUDE_CODE_HOST_AUTH_REFRESH_TIMEOUT_MS",
+        "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH",
+        "CLAUDE_CODE_SDK_HAS_SESSIONS_OAUTH_REFRESH",
+        "CLAUDE_CODE_OAUTH_SCOPES",
+        "CLAUDE_CODE_ACCOUNT_UUID",
+        "CLAUDE_CODE_ORGANIZATION_UUID",
+        "CLAUDE_CODE_USER_EMAIL",
+        "CLAUDE_CODE_EXECPATH",
+        "CLAUDE_EFFORT",
+        "CLAUDE_CODE_SIMPLE",
+    ];
+    std::env::vars()
+        .filter(|(key, _)| !HOST_SESSION_ENV.contains(&key.as_str()))
+        .collect()
 }

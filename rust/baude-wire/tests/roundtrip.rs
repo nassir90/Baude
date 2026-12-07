@@ -4,8 +4,8 @@ use baude_wire::{
 };
 use serde_json::{Value, json};
 
-const SESSION_FIXTURE: &str = include_str!("../../../tests/parity/fixtures/sessions.json");
-const TRANSCRIPT_FIXTURE: &str = include_str!("../../../tests/parity/fixtures/tools.jsonl");
+const SESSION_FIXTURE: &str = include_str!("fixtures/sessions.json");
+const TRANSCRIPT_FIXTURE: &str = include_str!("fixtures/tools.jsonl");
 
 fn roundtrip<T: Message>(json: &Value) -> T {
     let line = format!("{json}\n");
@@ -67,4 +67,38 @@ fn open_extensions_and_nested_union_round_trip() {
         &json!({"op":"error","code":"invalid_data_type","error":"invalid data type","req":3}),
     );
     roundtrip::<Open>(&json!({"op":"open","to":"h","t":17,"from":"another"}));
+}
+
+#[test]
+fn integers_wider_than_i64_round_trip_in_required_and_nullable_fields() {
+    let line = br#"{"op":"hello","version":184467440737095516160,"req":-184467440737095516160}"#;
+    let value = serde_json::from_slice(line).unwrap();
+    let msg = roundtrip::<Hello>(&value);
+    assert_eq!(
+        msg.version.unwrap().as_number().as_str(),
+        "184467440737095516160"
+    );
+    assert_eq!(
+        msg.req.unwrap().unwrap().as_number().as_str(),
+        "-184467440737095516160"
+    );
+    assert!(decode_line::<Hello>(br#"{"op":"hello","version":1.0}"#).is_err());
+    assert!(decode_line::<Hello>(br#"{"op":"hello","req":1e30}"#).is_err());
+}
+
+#[tokio::test]
+async fn line_reader_skips_empty_lines_and_closes_at_the_first_invalid_frame() {
+    use baude_wire::LineReader;
+    use tokio::io::BufReader;
+
+    let input = " \r\n\n{\"op\":\"ping\"}\n[]\n{\"op\":\"hello\"}\n";
+    let mut reader = LineReader::new(BufReader::new(input.as_bytes()));
+    assert_eq!(reader.read().await.unwrap(), Some(json!({"op":"ping"})));
+    assert_eq!(reader.read().await.unwrap(), None);
+    assert_eq!(reader.read().await.unwrap(), None);
+
+    let input = br#"{"op":"ping"}"#;
+    let mut reader = LineReader::new(BufReader::new(input.as_slice()));
+    assert_eq!(reader.read().await.unwrap(), Some(json!({"op":"ping"})));
+    assert_eq!(reader.read().await.unwrap(), None);
 }

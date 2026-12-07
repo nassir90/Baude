@@ -128,3 +128,69 @@ gain code.
 [GPUI Linux build prerequisites]: https://github.com/zed-industries/zed/blob/main/docs/src/development/linux.md
 
 [published theme index]: https://mpts.ie/apps/baude/themes.json
+
+## Record, Emission and Multiplex
+
+Each app is its own binary, drawn by gtk-rs, GPUI or both (`--frontend gtk|gpui` picks one when both are built):
+
+```sh
+cargo build -p record --features gtk,gpui
+cargo build -p multiplex --features gtk,gpui
+cargo build -p emission --features gtk     # Linux: one frontend per build
+cargo build -p emission --features gpui
+```
+
+On Linux Emission's GPUI frontend shows pages through wry, which is WebKitGTK on GTK 3, and GTK 4 won't start in a
+process that has GTK 3 in it, so its two frontends are built one at a time there. On macOS add `runtime-shaders` to
+the GPUI builds when Xcode's Metal compiler isn't installed.
+
+## Switching a host to the Rust daemon, and back
+
+A host's host process is what `~/.local/bin/baude-headless` starts: ssh runs `baude-headless connect` there, and
+Baude's desktop app starts it when none is running (`baudelib/hosts.py`). `baude_headless.py install` writes that
+command for the Python daemon. `baude-daemon install` writes it for the Rust one, and keeps Python's to put back.
+
+From a checkout, so updates follow the checkout (fetched and fast-forwarded, or only followed when Baude's own
+updater moves it, then built and restarted onto, as Python's restarts onto what it imports):
+
+```sh
+cd rust && cargo build --release -p baude-daemon --features integrations
+target/release/baude-daemon install          # follows this checkout
+baude-headless quit                          # the running host process goes; the next start is the Rust one
+```
+
+The binary has to be in the checkout's own `rust/target` (not a `CARGO_TARGET_DIR` elsewhere) for `install` to see
+which checkout it follows; `--follow checkout` says so outright.
+
+From a release, so updates follow the Baude site as the Android app's do (its `baude-daemon.json`, published by
+`site/build_shots.py --daemon rust-v0.1.N`: the daemon for this machine with a higher version code, looked at as
+the daemon starts and every hour while Settings → Auto restart on update is on, or when a head's Update asks;
+checked against the size and sha256 the feed gives, tried with `--version` and a sandboxed `serve`, then put in
+place and restarted onto, rolled back if it doesn't stay up). Settings → Rust daemon in Baude does this for you:
+
+```sh
+tar xzf baude-daemon-0.1.N-<target>.tar.gz
+baude-daemon-0.1.N-<target>/baude-daemon install --follow site --version-code <the feed's> --checkout ~/projects/Baude
+baude-headless quit
+```
+
+`install --follow site` copies the binary to `~/.local/share/baude/daemon/` and records what it did in
+`install.json` there (`--version-code`: the feed's for this binary; without it the feed's is taken at the first look).
+`--checkout DIR` names a Baude checkout for what the Rust daemon still runs from one: the
+subcommands only Python's `baude-headless` has (`list`, `models`, `link`, `mesh`, `tools`, `mcp-relay` and the
+rest go on to its `baude_headless.py`), and the Python parts of tasks and agent runs. Without one, those say they
+need a checkout.
+
+Switching back:
+
+```sh
+baude-daemon uninstall        # Python's baude-headless put back (or written again by baude_headless.py install)
+baude-headless quit
+```
+
+Neither command stops a running host process: its sessions are kept either way, as a quit always keeps them, and
+the next head or ssh connection starts whichever is installed. Both daemons keep the same state folder
+(`~/.local/share/baude/server`), socket and lock, so the chats, Bots, tasks and settings carry over both ways.
+
+Auto-update is off unless it's asked for, as Python's is: `--auto-update`, or Settings → Auto restart on update in
+this machine's Baude. `BAUDE_UPDATE=0` turns it off. A head's Update (☰ → Mesh) asks for one look now.

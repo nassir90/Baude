@@ -1,0 +1,257 @@
+# Builds every binary of the Rust suite (rust/) for macOS, Linux and Windows, and on each push to rust-next publishes
+# a GitHub pre-release, rust-v0.1.N, with the packages, the PRs merged since the last one and the parity coverage.
+name: Rust suite
+
+on:
+  push:
+    branches: [rust-next]
+  pull_request:
+    branches: [rust-next]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Pushes to rust-next queue (each makes the next version); a newer push to a PR replaces its running build.
+  group: rust-suite-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      previous: ${{ steps.version.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        name: Next version (one more than the highest rust-v0.1.N tag)
+        run: |
+          last=$(git ls-remote --tags origin 'refs/tags/rust-v0.1.*' | sed 's#.*refs/tags/rust-v0\.1\.##' \
+            | grep -E '^[0-9]+$' | sort -n | tail -1 || true)
+          n=$(( ${last:--1} + 1 ))
+          version="0.1.$n"
+          [ "$GITHUB_EVENT_NAME" = push ] || version="$version-dev"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "previous=${last:+rust-v0.1.$last}" >> "$GITHUB_OUTPUT"
+          echo "Version $version (previous release: ${last:+rust-v0.1.$last}${last:-none})" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: plan
+    name: ${{ matrix.app }} · ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The daemon.
+          - { app: daemon, os: macos-15, target: aarch64-apple-darwin }
+          - { app: daemon, os: macos-15-intel, target: x86_64-apple-darwin }
+          - { app: daemon, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { app: daemon, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { app: daemon, os: windows-2025, target: x86_64-pc-windows-msvc }
+          # gtk-rs. It needs GTK 4.16 and libadwaita 1.6: Ubuntu 26.04 has them, 24.04 doesn't.
+          - { app: gtk, os: macos-15, target: aarch64-apple-darwin }
+          - { app: gtk, os: macos-15-intel, target: x86_64-apple-darwin }
+          - { app: gtk, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, container: "ubuntu:26.04" }
+          - { app: gtk, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, container: "ubuntu:26.04" }
+          - { app: gtk, os: windows-2025, target: x86_64-pc-windows-msvc }
+          # GPUI.
+          - { app: gpui, os: macos-15, target: aarch64-apple-darwin }
+          - { app: gpui, os: macos-15-intel, target: x86_64-apple-darwin }
+          - { app: gpui, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { app: gpui, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { app: gpui, os: windows-2025, target: x86_64-pc-windows-msvc }
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      # (what the daemon says it is: `baude-daemon --version`)
+      BAUDE_RELEASE: ${{ needs.plan.outputs.version }}
+      BAUDE_COMMIT: ${{ github.sha }}
+      # A row's known gap: its build is tried, and a failure is reported in the release notes without failing the run.
+      GAP: ${{ matrix.gap }}
+    steps:
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo=; [ "$(id -u)" = 0 ] || sudo=sudo
+          case "${{ matrix.app }}" in
+            gtk) extra="libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libvte-2.91-gtk4-dev" ;;
+            gpui) extra="clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev
+                         libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev libzstd-dev
+                         libgtk-3-dev libwebkit2gtk-4.1-dev" ;;
+            *) extra= ;;
+          esac
+          $sudo apt-get update -q
+          DEBIAN_FRONTEND=noninteractive $sudo apt-get install -yq --no-install-recommends \
+            build-essential pkg-config curl ca-certificates git python3 xz-utils zstd $extra
+
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: ${{ matrix.app }}-${{ matrix.target }}
+          save-if: ${{ github.event_name == 'push' }}
+
+      - name: macOS GTK
+        if: runner.os == 'macOS' && matrix.app == 'gtk'
+        run: brew install gtk4 libadwaita adwaita-icon-theme dylibbundler pkgconf
+
+      - name: macOS Metal shader compiler
+        if: runner.os == 'macOS' && matrix.app == 'gpui'
+        run: |
+          if xcrun metal --version >/dev/null 2>&1 \
+             || { xcodebuild -downloadComponent MetalToolchain && xcrun metal --version >/dev/null 2>&1; }; then
+            echo "FEATURES=gpui" >> "$GITHUB_ENV"
+          else
+            echo "::warning title=GPUI shaders::No Metal compiler on this runner: shaders compile when the app starts"
+            echo "FEATURES=runtime-shaders" >> "$GITHUB_ENV"
+          fi
+
+      - name: Windows GTK runtime (gvsbuild)
+        if: runner.os == 'Windows' && matrix.app == 'gtk'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo wingtk/gvsbuild --pattern 'GTK4_Gvsbuild_*_x64.zip' --dir "$RUNNER_TEMP"
+          gtk='C:\gtk'
+          7z x -y -o"$gtk" "$RUNNER_TEMP"/GTK4_Gvsbuild_*_x64.zip >/dev/null
+          echo "$gtk\\bin" >> "$GITHUB_PATH"
+          echo "GTK_DIR=$gtk" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$gtk\\lib\\pkgconfig" >> "$GITHUB_ENV"
+          if [ -f /c/gtk/bin/pkgconf.exe ]; then
+            echo "PKG_CONFIG=$gtk\\bin\\pkgconf.exe" >> "$GITHUB_ENV"
+          else
+            choco install -y --no-progress pkgconfiglite
+          fi
+
+      - name: Version
+        working-directory: rust
+        run: |
+          sed -i.bak -E '/^\[workspace.package\]/,/^\[/ s/^version = ".*"/version = "'"$VERSION"'"/' Cargo.toml
+          rm Cargo.toml.bak
+          grep -m1 '^version' Cargo.toml
+
+      - id: build
+        name: Build
+        continue-on-error: ${{ matrix.gap != '' }}
+        working-directory: rust
+        run: |
+          case "${{ matrix.app }}" in
+            daemon) cargo build --release -p baude-daemon --features integrations ;;
+            gtk) cargo build --release -p frontend-gtk --features gtk ;;
+            gpui) cargo build --release -p frontend-gpui --features "${FEATURES:-gpui}" ;;
+          esac
+          # (the companion apps beside the desktop, drawn by the same frontend: Emission, Multiplex and Record on
+          # Linux and with GPUI on macOS; not yet on Windows, nor gtk-rs on macOS, which has no WebKitGTK or VTE)
+          case "${{ matrix.app }}-${{ runner.os }}" in
+            gtk-Linux) cargo build --release -p emission -p multiplex -p record --features emission/gtk,multiplex/gtk,record/gtk ;;
+            gpui-Linux|gpui-macOS) cargo build --release -p emission -p multiplex -p record --features "emission/${FEATURES:-gpui},multiplex/${FEATURES:-gpui},record/${FEATURES:-gpui}" ;;
+          esac
+
+      - name: cargo-packager
+        if: steps.build.outcome == 'success' && runner.os == 'macOS' && matrix.app != 'daemon'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager
+
+      - id: package
+        name: Package
+        if: steps.build.outcome == 'success'
+        continue-on-error: ${{ matrix.gap != '' }}
+        run: rust/packaging/package.sh "${{ matrix.app }}" "${{ matrix.target }}" "$VERSION"
+
+      - name: Upload package
+        if: steps.package.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.app }}-${{ matrix.target }}
+          path: rust/dist/*
+          if-no-files-found: error
+
+      - name: Report
+        if: always()
+        run: |
+          mkdir -p status
+          if [ "${{ steps.package.outcome }}" = success ]; then
+            line="built"
+          else
+            line="not built: ${GAP:-the build failed, see ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}}"
+            echo "::warning title=${{ matrix.app }} ${{ matrix.target }} not built::$line"
+          fi
+          printf '%s\t%s\t%s\n' "${{ matrix.app }}" "${{ matrix.target }}" "$line" > "status/${{ matrix.app }}-${{ matrix.target }}.tsv"
+          echo "${{ matrix.app }} ${{ matrix.target }}: $line" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: status-${{ matrix.app }}-${{ matrix.target }}
+          path: status/*
+
+  release:
+    needs: [plan, build]
+    # Every push to rust-next makes a release with the packages that built; the notes list the ones that didn't.
+    if: always() && github.event_name == 'push' && needs.plan.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: status-*
+          path: status
+          merge-multiple: true
+      - name: Notes
+        run: |
+          bash rust/packaging/release_notes.sh --version "$VERSION" --previous "${{ needs.plan.outputs.previous }}" \
+            --status status --repo "$GITHUB_REPOSITORY" --title-file title.txt > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish pre-release
+        run: |
+          ls dist/* >/dev/null || { echo "::error::No package built"; exit 1; }
+          # (each daemon package's SHA-256 beside it: what site/build_shots.ts --daemon checks it against before the site publishes it)
+          (cd dist && for f in baude-daemon-*.tar.gz baude-daemon-*.zip; do [ -e "$f" ] && sha256sum "$f" > "$f.sha256"; done; true)
+          gh release create "rust-v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title "$(cat title.txt)" --notes-file notes.md
+
+  prune-caches:
+    needs: build
+    # One build cache per app and target: older ones (from an earlier Cargo.lock or toolchain) go once a newer is saved.
+    if: always() && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?key=v0-rust-&per_page=100" \
+            --jq '.actions_caches[] | "\(.created_at) \(.id) \(.key)"' | sort -r \
+            | awk '{ build = $3; sub(/-build-.*/, "", build); if (seen[build]++) print $2, $3 }' \
+            | while read -r id key; do
+                echo "Deleting $key"; gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"
+              done

@@ -1,0 +1,3000 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use baude_wire::constants;
+use serde_json::{Value, json};
+
+use crate::{
+    agent::{self, Agent, Event},
+    bot,
+    mesh::{clean_sender, relay_sender},
+    server::{Server, deny, error, refused, reply},
+    state::*,
+};
+
+#[derive(Debug)]
+enum Failure {
+    Value(String),
+    Io(io::Error),
+    Reply(Value),
+    /// A chat's folder that's gone and couldn't be made again (worktree.rs).
+    Gone(crate::worktree::Gone),
+}
+
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// The key a permission an agent asked for is held by: its request id, text as it is, a number (Codex's) as its digits.
+pub(crate) fn ask_key(rid: &Value) -> Option<String> {
+    match rid {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn invalid(message: impl Into<String>) -> Failure {
+    Failure::Value(message.into())
+}
+
+fn failure(msg: &Value, issue: Failure) -> Value {
+    match issue {
+        Failure::Value(detail) => error(msg, detail),
+        Failure::Io(issue) => error(msg, os_text(&issue, None)),
+        Failure::Reply(value) => value,
+        Failure::Gone(gone) => crate::worktree::refused(msg, &gone),
+    }
+}
+
+/// The ops Python's serverrun.handle takes to its chats' path (after manage_refused), so one with no session is
+/// answered "no session None" there. in/close/kill/mcp/mcp_close/mcp_line are an agent run's or a relay's only on
+/// their connections; on any other they come here too.
+const SESSION_PATH: &[&str] = &[
+    "always_allow",
+    "answer_task",
+    "archive",
+    "attach",
+    "bot",
+    "bot_docs",
+    "bot_picture",
+    "chat_size",
+    "close",
+    "delete",
+    "detach",
+    "held",
+    "in",
+    "input",
+    "kill",
+    "mcp",
+    "mcp_close",
+    "mcp_line",
+    "memory",
+    "nest",
+    "peek",
+    "persist",
+    "queue",
+    "rename",
+    "resume_cancel",
+    "rotate",
+    "run_task",
+    "seen",
+    "senders",
+    "set_cwd",
+    "stop",
+    "subagents",
+    "task",
+    "task_bind",
+    "task_choices",
+    "task_run",
+    "task_stop",
+    "tasks",
+    "transcript",
+    "trust_folder",
+    "unarchive",
+    "waits_on",
+];
+
+pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
+    let op = msg["op"].as_str().unwrap_or_default();
+    match op {
+        "start" => return Some(start(server, conn, msg).unwrap_or_else(|e| failure(msg, e))),
+        "read_file" => return read_file(server, conn, msg),
+        _ => {}
+    }
+    if msg.get("session").is_none() && !SESSION_PATH.contains(&op) {
+        // Past the schema's checks with no session, and one Python answers before its chats' ops: a request whose
+        // module isn't ported to this daemon yet.
+        return Some(refused(
+            msg,
+            "unsupported_operation",
+            "unsupported operation",
+            format!("no op {} here", crate::text::json_str(&msg["op"])),
+        ));
+    }
+    let Some(sid) = id(&msg["session"]) else {
+        return Some(error(
+            msg,
+            format!("no session {}", display(&msg["session"])),
+        ));
+    };
+    let Some(mut session) = server.sessions.remove(sid) else {
+        return Some(error(msg, format!("no session {sid}")));
+    };
+    if session.deleting.is_some() {
+        server.sessions.insert(sid.to_owned(), session);
+        return Some(error(msg, format!("session {sid} is being deleted")));
+    }
+    let mut deleted = false;
+    let result = session_request(server, conn, msg, &mut session, &mut deleted)
+        .unwrap_or_else(|e| Some(failure(msg, e)));
+    if !deleted {
+        server.sessions.insert(sid.to_owned(), session);
+    }
+    let op_done = result.as_ref().map(|r| r["op"].clone());
+    if op_done == Some(json!("archived")) {
+        crate::inbox::chat_gone(server, sid, false);
+    } else if op_done == Some(json!("deleted")) {
+        crate::inbox::chat_gone(server, sid, true);
+    }
+    result
+}
+
+fn display(value: &Value) -> String {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::text::json_str(value))
+}
+
+/// The program a model runs on, as Python's models.model_program has it (without its MLX folder scan).
+pub(crate) fn program(model: &Value) -> &'static str {
+    let Some(model) = model.as_str() else {
+        return "claude";
+    };
+    if matches!(model, "opus" | "sonnet" | "haiku" | "fable") || model.starts_with("claude-") {
+        return "claude";
+    }
+    if let Some(rest) = model.strip_prefix("agent/")
+        && let Some((member, inner)) = rest.split_once('/')
+        && !member.is_empty()
+        && !inner.is_empty()
+    {
+        return if inner == "apple" { "apple" } else { "pi" };
+    }
+    if model.starts_with("codex/") {
+        "codex"
+    } else if model.starts_with("antigravity/") {
+        "antigravity"
+    } else if model == "apple" {
+        "apple"
+    } else if model.starts_with("ollama/")
+        || model.starts_with("openai/")
+        || model.starts_with("mlx-")
+    {
+        "pi"
+    } else {
+        "claude"
+    }
+}
+
+pub(crate) fn can_run(server: &Server, model: &Value) -> bool {
+    // (another member's, run there: while it's in the mesh)
+    if let Some((member, _)) = crate::models::proxied(model) {
+        return server.mesh.view(server)["members"]
+            .as_array()
+            .is_some_and(|ms| ms.iter().any(|m| m["id"] == member.as_str()));
+    }
+    match program(model) {
+        // (Claude's: always, as server.py's has it: one with no claude here starts, and its turn says what's missing)
+        "claude" => true,
+        "codex" => crate::codex::exe().is_some(),
+        // (agy here isn't every Antigravity model: one it lists, (none listed: agy here gone))
+        "antigravity" => {
+            crate::antigravity::exe().is_some()
+                && (model == "antigravity/default" || {
+                    let listed = crate::antigravity::models(None);
+                    listed.is_empty() || listed.iter().any(|m| m["value"] == *model)
+                })
+        }
+        // (server.py's: one Ollama or an endpoint serves, with pi here; one of this machine's providers' models, or
+        // one the host lists, as found now)
+        _ => model.as_str().is_some_and(crate::agentproxy::can_run_here) || listed(server, model),
+    }
+}
+
+fn listed(server: &Server, model: &Value) -> bool {
+    server
+        .models
+        .as_array()
+        .is_some_and(|models| models.iter().any(|m| m["value"] == *model))
+}
+
+/// Whether a model's program takes a message mid-turn (Python's PROGRAMS' steers).
+pub(crate) fn steers(model: &Value) -> bool {
+    program(model) != "apple"
+}
+
+fn failure_said(issue: Failure) -> String {
+    match issue {
+        Failure::Value(detail) => detail,
+        Failure::Io(issue) => os_text(&issue, None),
+        Failure::Reply(value) => value["error"].as_str().unwrap_or_default().to_owned(),
+        Failure::Gone(gone) => gone.said,
+    }
+}
+
+/// What the host itself gives a chat (Python's take_input with no connection): value, from sender.
+pub(crate) fn take_input(
+    server: &mut Server,
+    sid: &str,
+    value: Value,
+    sender: Value,
+) -> Result<(), String> {
+    let Some(mut session) = server.sessions.remove(sid) else {
+        return Err(format!("no session {sid}"));
+    };
+    let sender = crate::mesh::clean_sender(&sender);
+    let result = input(
+        server,
+        0,
+        &json!({"_sender": sender}),
+        &mut session,
+        value,
+        false,
+    );
+    server.sessions.insert(sid.to_owned(), session);
+    result.map_err(failure_said)
+}
+
+/// A session the host starts itself (an Inbox ask's model's): Err with what Python's thread would say of its failure.
+pub(crate) fn start_from_host(server: &mut Server, msg: &Value) -> Result<Value, String> {
+    start(server, 0, msg).map_err(|issue| match failure(msg, issue) {
+        answer => answer["error"].as_str().unwrap_or_default().to_owned(),
+    })
+}
+
+fn model_unavailable(server: &Server, model: &Value) -> Failure {
+    invalid(format!(
+        "{} can't run {}: it, or its program, isn't here",
+        server.name(),
+        display(model)
+    ))
+}
+
+fn mode(program: &str, requested: &str) -> String {
+    match (program, requested) {
+        ("codex", "bypassPermissions" | "auto") => requested.to_owned(),
+        ("codex", "acceptEdits") => "auto".into(),
+        ("codex", _) => "default".into(),
+        (_, mode) => mode.to_owned(),
+    }
+}
+
+fn environment(value: &Value) -> std::collections::BTreeMap<String, String> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, val)| {
+            let val = val.as_str()?;
+            (!name.is_empty() && !name.contains(['\0', '=']) && !val.contains('\0'))
+                .then(|| (name.clone(), val.to_owned()))
+        })
+        .collect()
+}
+
+fn group(server: &Server, msg: &Value) -> Value {
+    if msg["group"].is_string() {
+        msg["group"].clone()
+    } else {
+        server.identity["group"].clone()
+    }
+}
+
+fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> {
+    if let Some(adopt) = msg["adopt"].as_str() {
+        let Some(sid) = id(&msg["adopt"]) else {
+            return Err(invalid(format!(
+                "not a session's id: {}",
+                crate::text::json_str(&msg["adopt"])
+            )));
+        };
+        if let Some(session) = server.sessions.get(sid)
+            && !server.allowed(conn, "manage_write", Some(session))
+        {
+            return Err(Failure::Reply(deny(msg, "manage_write")));
+        }
+        if !server.sessions.contains_key(sid) {
+            let path = find_transcript(sid)
+                .ok_or_else(|| invalid(format!("no conversation {adopt} here to take up")))?;
+            let cwd = folder(text(&msg["cwd"]).unwrap_or("~"))?;
+            if !can_run(server, &msg["model"]) {
+                return Err(model_unavailable(server, &msg["model"]));
+            }
+            let meta = json!({
+                "id":sid,"cwd":cwd,"model":msg["model"],"profiles":{"claude":""},
+                "effort":msg["effort"],"mode":mode(program(&msg["model"]),text(&msg["mode"]).unwrap_or("default")),
+                "group":group(server,msg),"title":text(&msg["title"]),"prompt":"","created":now(),"options":{},
+                "path":path,"said":fs::metadata(&path)?.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
+                "ask_default":"deny","adopted":true,
+            });
+            let session = Session {
+                meta,
+                ..Session::default()
+            };
+            session.save(&server.dir)?;
+            server.sessions.insert(sid.to_owned(), session);
+        }
+        let session = server.sessions.get_mut(sid).unwrap();
+        if msg["env"].is_object() {
+            session.environment = environment(&msg["env"]);
+        }
+        server.dirty = true;
+        return Ok(reply(
+            msg,
+            "started",
+            json!({"session":crate::bot::listing(server, &server.sessions[sid])}),
+        ));
+    }
+
+    let origin = text(&msg["fork_from"]).and_then(|sid| server.sessions.get(sid));
+    if let Some(origin) = origin
+        && !server.allowed(conn, "manage_read", Some(origin))
+    {
+        return Err(Failure::Reply(deny(msg, "manage_read")));
+    }
+    let ephemeral = msg["ephemeral"] == true;
+    let mut source = origin;
+    if let Some(fork) = text(&msg["fork_from"]) {
+        match origin {
+            Some(s) if ephemeral && s.transcript(&server.dir).is_none() => source = None,
+            Some(s) if !s.keeps_transcript() && s.transcript(&server.dir).is_some() => {}
+            _ => return Err(invalid(format!("no conversation here to fork: {fork}"))),
+        }
+    }
+    let cwd = folder(
+        text(&msg["cwd"])
+            .or_else(|| origin.and_then(|s| text(&s.meta["cwd"])))
+            .unwrap_or("~"),
+    )?;
+    if let Some(source) = source
+        && cwd != real(&expand(source.meta["cwd"].as_str().unwrap_or_default()))
+    {
+        return Err(invalid(format!(
+            "a fork runs in its session's folder: {}",
+            display(&source.meta["cwd"])
+        )));
+    }
+    let mut model = text(&msg["model"])
+        .or_else(|| source.and_then(|s| text(&s.meta["model"])))
+        .map_or(Value::Null, |m| json!(m));
+    if msg["draft"] == true && !model.is_null() && !can_run(server, &model) {
+        model = Value::Null;
+    }
+    if !can_run(server, &model) {
+        return Err(model_unavailable(server, &model));
+    }
+    let program = program(&model);
+    let mut options = json!({});
+    if let Some(system) = text(&msg["system"]) {
+        options["system"] = json!(system);
+    }
+    for field in ["add_dirs", "allowed_tools", "disallowed_tools"] {
+        let values = msg[field]
+            .as_array()
+            .cloned()
+            .or_else(|| text(&msg[field]).map(|text| vec![json!(text)]));
+        if let Some(values) = values.filter(|values| !values.is_empty()) {
+            if values.iter().any(|v| {
+                !v.as_str()
+                    .is_some_and(|word| !word.trim().is_empty() && !word.starts_with('-'))
+            }) {
+                return Err(invalid(format!(
+                    "{field} is a list of words, none starting with -"
+                )));
+            }
+            options[field] = json!(values);
+        }
+    }
+    if program != "claude" && (!options.as_object().unwrap().is_empty() || source.is_some()) {
+        let mut fields: Vec<_> = options
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.extend(source.map(|_| "fork_from"));
+        return Err(invalid(format!(
+            "{}: claude's, not {}'s",
+            fields.join(", "),
+            display(&model)
+        )));
+    }
+    if !msg["ask_default"].is_null()
+        && !matches!(msg["ask_default"].as_str(), Some("allow" | "deny"))
+    {
+        return Err(invalid("ask_default is deny or allow"));
+    }
+    if let Some(tools) = msg["app_tools"].as_array() {
+        if tools.len() > 4 || tools.iter().any(|tool| id(tool).is_none()) {
+            return Err(invalid("app_tools is a list of up to 4 names"));
+        }
+        if !tools.is_empty() {
+            return Err(invalid("app_tools require a provider adapter"));
+        }
+    }
+    // A task's run's: nested under its Bot, kept in its record, judged as the member that ran it.
+    let came = if msg["task_run"].is_null() {
+        None
+    } else {
+        Some(crate::tasks::from_run(server, &msg["task_run"]).map_err(invalid)?)
+    };
+    let patched;
+    let msg = match &came {
+        Some(c) => {
+            let mut m = msg.clone();
+            m["spawned_by"] = c["sid"].clone();
+            if sent_by(server, conn, &m).is_null() {
+                m["_sender"] = json!({"kind": "host", "name": format!("Task \u{201c}{}\u{201d}", c["name"].as_str().unwrap_or_default()),
+                    "host": server.id(), "host_name": server.name(), "session": c["sid"], "task": c["task"], "run": c["run"]});
+            }
+            patched = m;
+            &patched
+        }
+        None => msg,
+    };
+
+    let origin_member = server.connections[&conn].origin.as_ref();
+    if origin_member.is_some()
+        && (msg["env"].as_object().is_some_and(|env| !env.is_empty())
+            || msg["ask_default"] == "allow"
+            || matches!(
+                msg["mode"].as_str(),
+                Some("bypassPermissions" | "dontAsk" | "auto")
+            )
+            || !options["allowed_tools"].is_null())
+        && !server.allowed(conn, "shell", None)
+    {
+        return Err(Failure::Reply(deny(msg, "shell")));
+    }
+    let sid = new_id();
+    let prompt = msg["prompt"].as_str().unwrap_or_default();
+    let parent = origin.or_else(|| id(&msg["spawned_by"]).and_then(|sid| server.sessions.get(sid)));
+    let requested = text(&msg["mode"]).unwrap_or("default");
+    let requested = if ephemeral && program == "codex" {
+        "default"
+    } else if (parent.is_some() && text(&msg["spawned_by"]).is_some() || msg["as_meta"] == true)
+        && !matches!(requested, "auto" | "acceptEdits" | "default" | "plan")
+    {
+        "auto"
+    } else {
+        requested
+    };
+    let mut meta = json!({
+        "id":sid,"cwd":cwd,"model":model,"effort":text(&msg["effort"]),"mode":mode(program,requested),
+        "group":group(server,msg),"title":text(&msg["title"]),"prompt":prompt,"created":now(),"options":options,
+        "fork_from":source.map(|s| id(&s.meta["cli_id"]).unwrap_or_else(|| s.session_id())),
+        "ask_timeout":msg["ask_timeout"].as_f64().filter(|v| *v != 0.0),
+        "ask_default":text(&msg["ask_default"]).unwrap_or("deny"),"ephemeral":ephemeral,
+        "grace":msg["grace"].as_f64().filter(|v| ephemeral && *v > 0.0).map(|v| v.min(constants::GRACE_MAX_S as f64)),
+        "spawned_by":id(&msg["spawned_by"]),"start_key":id(&msg["start_key"]),
+        "draft":msg["draft"] == true && prompt.trim().is_empty(),
+        "profiles":parent.map(|s| s.meta["profiles"].clone()).filter(Value::is_object)
+            .unwrap_or_else(|| json!({"claude":"","codex":"","antigravity":""})),
+
+    });
+    if msg["fast"] == true && program == "claude" {
+        meta["fast"] = json!(true);
+    }
+    if let Some(origin) = origin_member {
+        meta["started_by"] = json!({"id":origin.member,"verified":origin.verified});
+    } else if let Some(by) = came.as_ref().map(|c| &c["by"]).filter(|b| b.is_object()) {
+        meta["started_by"] = by.clone();
+    }
+    if let Some(c) = &came {
+        meta["task_run"] =
+            json!({"bot": c["sid"], "task": c["task"], "run": c["run"], "name": c["name"]});
+    }
+    if !ephemeral {
+        if let Some(bot_id) = id(&msg["bot_of"]["id"]) {
+            meta["bot_of"] = json!({"id":bot_id,"name":text(&msg["bot_of"]["name"]).unwrap_or("Bot"),"host":id(&msg["bot_of"]["host"])});
+        } else if let Some(parent) = parent {
+            if !parent.meta["bot"].is_null() {
+                meta["bot_of"] = json!({"id": parent.session_id(), "name":text(&parent.meta["bot"]["name"]).unwrap_or("Bot"), "host":server.id()});
+            } else if parent.meta["bot_of"].is_object() {
+                meta["bot_of"] = parent.meta["bot_of"].clone();
+            }
+        }
+    }
+    if let Some(account) = msg["account"].as_str() {
+        if !account.is_empty() {
+            return Err(invalid(format!("no subscription account {account:?}")));
+        }
+        meta["profiles"][program] = json!(account);
+    }
+    let source_id = source.map(|s| s.session_id().to_owned());
+    let mut session = Session {
+        meta,
+        environment: environment(&msg["env"]),
+        ..Session::default()
+    };
+    if let Some((_, text)) = server.prefetched.take_if(|(c, _)| *c == conn) {
+        session.remote_bot_memory = Some(text);
+    }
+    if msg["attach"] == true {
+        session.viewers.insert(conn, true);
+        if msg["answers"] != false {
+            session.answerers.insert(conn);
+        }
+        session.attached = true;
+    }
+    if !prompt.trim().is_empty() {
+        input(
+            server,
+            conn,
+            msg,
+            &mut session,
+            json!({
+                "type":"user","message":{"role":"user","content":prompt},"parent_tool_use_id":null,"session_id":""
+            }),
+            true,
+        )?;
+    }
+    session.save(&server.dir)?;
+    if let Some(source) = &source_id {
+        let path = senders_path(&server.dir, source);
+        if let Some(senders) = read_json(&path) {
+            write_json_indented(&senders_path(&server.dir, &sid), &senders)?;
+        }
+    }
+    let listing = crate::bot::listing(server, &session);
+    server.updated.insert(sid.clone(), Instant::now());
+    server.sessions.insert(sid.clone(), session);
+    if let Some(c) = &came {
+        crate::tasks::add_chat(
+            server,
+            c["run"].as_str().unwrap_or_default(),
+            c["sid"].as_str().unwrap_or_default(),
+            &sid,
+        );
+    }
+    server.dirty = true;
+    Ok(reply(
+        msg,
+        "started",
+        json!({"session":listing,"forked":source_id.is_some()}),
+    ))
+}
+
+fn folder(path: &str) -> Result<PathBuf, Failure> {
+    let dir = real(&expand(path));
+    if !dir.is_dir() {
+        return Err(invalid(format!("not a folder here: {}", dir.display())));
+    }
+    Ok(dir)
+}
+
+/// fields with session first (Python's reply(kind, session=…, **fields)).
+pub(crate) fn keyed_session(sid: &str, fields: Value) -> Value {
+    let mut out = serde_json::Map::new();
+    out.insert("session".into(), json!(sid));
+    if let Value::Object(fields) = fields {
+        out.extend(fields);
+    }
+    Value::Object(out)
+}
+
+/// memory's answer for a Bot (or the Shared notebook: meta its owner's): its memory, or why it was refused.
+pub(crate) fn memory_reply(dir: &Path, msg: &Value, meta: &Value) -> Value {
+    let sid = meta["id"].as_str().unwrap_or_default();
+    match crate::docs::memory(dir, meta, msg) {
+        Ok((fields, None)) => reply(msg, "memory", keyed_session(sid, fields)),
+        Ok((fields, Some(refused))) => {
+            let mut out = serde_json::Map::new();
+            out.insert("error".into(), json!(refused));
+            out.insert("session".into(), json!(sid));
+            out.extend(fields.as_object().cloned().unwrap_or_default());
+            reply(msg, "error", Value::Object(out))
+        }
+        Err(issue) => error(msg, issue),
+    }
+}
+
+/// Work on a Bot's docs (memory, bot_docs: files, and git keeping their history) off the host's lock: on a blocking
+/// thread, one at a time (docs::one_at_a_time), its answer sent on conn's channel once after's run with the host's
+/// lock held (info said anew, the Shared notebook looked at again). Its answer now where it can't be (no channel).
+pub(crate) fn docs_off_lock(
+    server: &Server,
+    conn: u64,
+    work: impl FnOnce() -> Value + Send + 'static,
+    after: impl FnOnce(&mut Server, &Value) + Send + 'static,
+) -> Option<Value> {
+    let (Some(tx), Some(host)) = (
+        server.connections.get(&conn).map(|c| c.tx.clone()),
+        crate::tasks::host_of(server),
+    ) else {
+        return Some(crate::docs::one_at_a_time(work));
+    };
+    tokio::task::spawn_blocking(move || {
+        let answer = crate::docs::one_at_a_time(work);
+        after(&mut host.lock().unwrap(), &answer);
+        let _ = tx.send(answer);
+    });
+    None
+}
+
+pub(crate) fn senders_path(dir: &Path, sid: &str) -> PathBuf {
+    dir.join("senders").join(format!("{sid}.json"))
+}
+
+fn session_request(
+    server: &mut Server,
+    conn: u64,
+    msg: &Value,
+    session: &mut Session,
+    deleted: &mut bool,
+) -> Result<Option<Value>, Failure> {
+    let sid = session.session_id().to_owned();
+    let op = msg["op"].as_str().unwrap_or_default();
+    let read = op == "memory" && msg["text"].is_null() && msg["seen"].is_null()
+        || op == "bot_docs" && msg["action"] != "write"
+        || matches!(
+            op,
+            "attach"
+                | "detach"
+                | "transcript"
+                | "subagents"
+                | "senders"
+                | "peek"
+                | "chat_size"
+                | "bot_picture"
+        );
+    let read = read || crate::tasks::takes(op) && crate::tasks::reads(msg);
+    let capability = if read { "manage_read" } else { "manage_write" };
+    if !server.allowed(conn, capability, Some(session)) {
+        return Ok(Some(deny(msg, capability)));
+    }
+    if crate::tasks::takes(op) {
+        return Ok(Some(crate::tasks::session_op(server, conn, msg, session)));
+    }
+    let simple = |op| reply(msg, op, json!({"session": sid}));
+    let bad = |detail: &str| Ok(Some(error(msg, detail)));
+    let mut changed = false;
+    let result = match op {
+        "attach" => {
+            let writes = server.allowed(conn, "manage_write", Some(session));
+            if (msg["env"].is_object()
+                || msg["always_allow"]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty()))
+                && (!writes || !server.allowed(conn, "shell", Some(session)))
+            {
+                return Ok(Some(deny(
+                    msg,
+                    if writes { "shell" } else { "manage_write" },
+                )));
+            }
+            if writes {
+                if msg["env"].is_object() {
+                    session.environment = environment(&msg["env"]);
+                }
+                add_tools(&mut session.allowed, &msg["always_allow"]);
+            }
+            if writes && msg["answers"] != false {
+                session.answerers.insert(conn);
+            } else {
+                session.answerers.remove(&conn);
+            }
+            session.attached = true;
+            session
+                .viewers
+                .entry(conn)
+                .and_modify(|live| *live |= msg["live"] == true)
+                .or_insert(msg["live"] == true);
+            crate::autofix::held(server, session, conn);
+            reply(
+                msg,
+                "attached",
+                json!({
+                    "session":crate::bot::listing(server, &session),"asks":session.asks.values().collect::<Vec<_>>(),
+                    "writes":writes,"login":crate::accounts::attached(server, conn, session.session_id()),"draft":writes.then(||&session.meta["composer"]),
+                    "queue":writes.then(||&session.meta["queue"]),
+                }),
+            )
+        }
+        "detach" => {
+            session.viewers.remove(&conn);
+            session.answerers.remove(&conn);
+            server.updated.insert(sid.clone(), Instant::now());
+            if session.meta["ephemeral"] == true
+                && session.attached
+                && server.allowed(conn, "manage_write", Some(session))
+            {
+                session.meta["grace"] = json!(constants::EPHEMERAL_S);
+            }
+            return Ok(None);
+        }
+        "stop" => {
+            if let Some(proc) = &mut session.process {
+                proc.stop(false, msg["restart"] == true);
+            }
+            simple("stopped")
+        }
+        "input" => {
+            let inner = &msg["msg"];
+            let request = &inner["request"];
+            let response = &inner["response"];
+            let going = inner["type"] == "user";
+            let command_perm = inner["type"] == "control_response"
+                && response["response"]["behavior"] != "deny"
+                && ask_key(&response["request_id"])
+                    .and_then(|id| session.asks.get(&id))
+                    .is_none_or(|ask| shell_tool(&ask["request"]["tool_name"]));
+            let command_mode = inner["type"] == "control_request"
+                && request["subtype"] == "set_permission_mode"
+                && !safe_mode(&request["mode"]);
+            if (command_perm || command_mode || going && unsafe_session(session))
+                && !server.allowed(conn, "shell", Some(session))
+            {
+                return Ok(Some(deny(msg, "shell")));
+            }
+            if going
+                && session.meta["bot"].is_object()
+                && !server.allowed(conn, "browser_write", Some(session))
+            {
+                return Ok(Some(deny(msg, "browser_write")));
+            }
+            input(server, conn, msg, session, msg["msg"].clone(), false)?;
+            return Ok((!msg["req"].is_null()).then(|| simple("accepted")));
+        }
+        "archive" | "unarchive" => {
+            if op == "archive"
+                && let Some(proc) = &mut session.process
+            {
+                proc.stop(false, false);
+            }
+            session.meta["archived"] = json!(op == "archive");
+            let meta = session.meta.as_object_mut().unwrap();
+            meta.shift_remove("bot_child_archive_at");
+            if op == "unarchive"
+                && meta
+                    .shift_remove("bot_child_done")
+                    .is_some_and(|v| !v.is_null() && v != false)
+            {
+                session.meta["bot_child_reused"] = json!(true);
+            }
+            changed = true;
+            simple(if op == "archive" {
+                "archived"
+            } else {
+                "unarchived"
+            })
+        }
+        "delete" => {
+            if let Some(proc) = &mut session.process {
+                proc.stop(true, false);
+                session.deleting = Some((conn, msg.clone()));
+                return Ok(None);
+            }
+            let transcript = session.transcript(&server.dir);
+            let mut paths = Vec::new();
+            if let Some(path) = transcript {
+                if path.extension().is_some_and(|s| s == "jsonl") {
+                    paths.push(path.with_extension(""));
+                }
+                paths.insert(0, path);
+            }
+            paths.extend([
+                bot_dir(&server.dir, &session.meta),
+                senders_path(&server.dir, &sid),
+            ]);
+            let mut trashed = Vec::new();
+            for path in paths.into_iter().filter(|p| p.exists()) {
+                match trash(&path) {
+                    Ok(to) => trashed.push(to),
+                    Err(issue) => {
+                        return Ok(Some(error(
+                            msg,
+                            format!("{} couldn't be moved to the trash: {issue}", path.display()),
+                        )));
+                    }
+                }
+            }
+            let _ = fs::remove_file(session_file(&server.dir, &sid));
+            server.session_event(session, json!({"op":"deleted","session":sid}), false, None);
+            *deleted = true;
+            server.dirty = true;
+            reply(msg, "deleted", json!({"session":sid,"trashed":trashed}))
+        }
+        "always_allow" => {
+            if !server.allowed(conn, "shell", Some(session)) {
+                return Ok(Some(deny(msg, "shell")));
+            }
+            if msg["add"].is_array() {
+                add_tools(&mut session.allowed, &msg["add"]);
+            } else {
+                session.allowed.clear();
+                add_tools(&mut session.allowed, &msg["tools"]);
+            }
+            server.dirty = true;
+            reply(
+                msg,
+                "allowed",
+                json!({"session":sid,"tools":session.allowed}),
+            )
+        }
+        "set_cwd" => {
+            let cwd = match folder(msg["cwd"].as_str().unwrap_or_default()) {
+                Ok(cwd) => cwd,
+                Err(Failure::Value(detail)) => return Ok(Some(error(msg, detail))),
+                Err(other) => return Err(other),
+            };
+            if session.busy {
+                return bad("it's at a turn: stop it, or wait for its end, first");
+            }
+            session.meta["cwd"] = json!(cwd);
+            if let Some(proc) = &mut session.process {
+                proc.stop(true, true);
+            }
+            changed = true;
+            reply(msg, "cwd_set", json!({"session":sid,"cwd":cwd}))
+        }
+        "rename" => {
+            let title = tidy(&display(&msg["title"]), 200);
+            if title.is_empty() || msg["title"].is_null() {
+                return Err(invalid("a title can't be empty"));
+            }
+            // A running claude writes it in its transcript itself (rename_session); else it's written here.
+            if !session.keeps_transcript()
+                && let Some(proc) = session.process.as_ref().filter(|p| !p.stopping)
+            {
+                let key = format!("srv_{}", server.token());
+                proc.send(json!({"type":"control_request","request_id":key,
+                    "request":{"subtype":"rename_session","title":title}}));
+                let due = Instant::now() + Duration::from_secs(RENAME_S);
+                session.renames.insert(key, (conn, msg.clone(), title, due));
+                return Ok(None);
+            }
+            write_title(server, session, &title, false)?;
+            changed = true;
+            reply(
+                msg,
+                "renamed",
+                json!({"session": crate::bot::listing(server, &session)}),
+            )
+        }
+        "senders" => {
+            let path = senders_path(&server.dir, &sid);
+            let senders = if path.exists() {
+                let Some(mut senders) = read_json(&path).filter(Value::is_object) else {
+                    return bad("its sender store couldn't be read: see the host's log");
+                };
+                senders
+                    .as_object_mut()
+                    .unwrap()
+                    .retain(|id_, v| id(&json!(id_)).is_some() && v.is_object());
+                senders
+            } else {
+                json!({})
+            };
+            reply(
+                msg,
+                "senders",
+                json!({"session":sid,"senders":senders,"rev":session.meta["senders"].as_u64().unwrap_or(0)}),
+            )
+        }
+        "chat_size" => {
+            // Worked out from its transcript as it is, off the host's lock: never kept.
+            let path = session.transcript(&server.dir);
+            let Some(tx) = server.connections.get(&conn).map(|c| c.tx.clone()) else {
+                return Ok(None);
+            };
+            let request = msg.clone();
+            tokio::task::spawn_blocking(move || {
+                let answer = match chat_size(path.as_deref()) {
+                    Ok(mut size) => {
+                        size["session"] = json!(sid);
+                        reply(&request, "chat_size", size)
+                    }
+                    Err(issue) => error(&request, os_text(&issue, None)),
+                };
+                let _ = tx.send(answer);
+            });
+            return Ok(None);
+        }
+        "transcript" | "subagents" => {
+            let path = session.transcript(&server.dir);
+            let mut fields = if op == "transcript" {
+                read_lines(path.as_deref(), &msg["offset"], &msg["limit"])
+            } else {
+                read_subagents(
+                    path.as_deref().filter(|_| !session.keeps_transcript()),
+                    &msg["have"],
+                    &msg["limit"],
+                )
+            };
+            fields["session"] = json!(sid);
+            reply(msg, op, fields)
+        }
+        "seen" => {
+            let ended = &session.meta["ended"];
+            if ended.is_object()
+                && *ended != session.meta["seen"]
+                && msg["upto"].as_u64().unwrap_or(0) >= ended["size"].as_u64().unwrap_or(u64::MAX)
+            {
+                session.meta["seen"] = ended.clone();
+                changed = true;
+            }
+            reply(
+                msg,
+                "seen_set",
+                json!({"session":sid,"seen":session.meta["seen"]}),
+            )
+        }
+        "peek" => {
+            // (what its turn's tools look at, small, for Running's pictures, #492: on a thread of its own)
+            let peeks = if session.busy && session.asks.is_empty() {
+                session.this_turns_peeks()
+            } else {
+                BTreeMap::new()
+            };
+            let shown: BTreeMap<String, Value> =
+                [("browser", "browser_read"), ("terminal", "shell")]
+                    .into_iter()
+                    .filter(|(k, cap)| peeks.contains_key(*k) && server.allowed(conn, cap, None))
+                    .map(|(k, _)| (k.to_owned(), peeks[k].clone()))
+                    .collect();
+            let browser = crate::bot::browser_as(server, session);
+            let (Some(tx), Some(host)) = (
+                server.connections.get(&conn).map(|c| c.tx.clone()),
+                crate::tasks::host_of(server),
+            ) else {
+                return Ok(None);
+            };
+            let (checkout, python) = (server.checkout.clone(), crate::tasks::python_of(server));
+            let request = msg.clone();
+            tokio::task::spawn_blocking(move || {
+                let got = peek_cached(&host, &sid, &shown, &browser, &checkout, &python);
+                let mut out = json!({"session": sid});
+                for k in ["browser", "terminal"] {
+                    out[k] = if shown.contains_key(k) {
+                        got[k].clone()
+                    } else {
+                        Value::Null
+                    };
+                }
+                let _ = tx.send(reply(&request, "peek", out));
+            });
+            return Ok(None);
+        }
+        "persist" => {
+            reuse(session);
+            changed = true;
+            simple("persisted")
+        }
+        "nest" => {
+            let Some(bot) = id(&msg["under"])
+                .and_then(|id| server.sessions.get(id))
+                .filter(|s| s.meta["bot"].is_object())
+            else {
+                return bad("there's no Bot here to put it under (one of its own chats can't be)");
+            };
+            if !server.allowed(conn, "manage_write", Some(bot)) {
+                return Ok(Some(deny(msg, "manage_write")));
+            }
+            let mut seen = BTreeSet::new();
+            let mut parent = Some(bot);
+            while let Some(at) = parent {
+                if at.meta["spawned_by"] == sid {
+                    return bad(
+                        "there's no Bot here to put it under (one of its own chats can't be)",
+                    );
+                }
+                if !seen.insert(at.session_id()) {
+                    break;
+                }
+                parent = id(&at.meta["spawned_by"]).and_then(|id| server.sessions.get(id));
+            }
+            let under = bot.session_id().to_owned();
+            let new_of = json!({"id":under,"name":text(&bot.meta["bot"]["name"]).unwrap_or("Bot"),"host":server.id()});
+            session.meta["spawned_by"] = json!(under);
+            session.meta["bot_of"] = new_of.clone();
+            let mut children = vec![sid.clone()];
+            let mut updated = BTreeSet::from([sid.clone()]);
+            while let Some(parent) = children.pop() {
+                for child in server
+                    .sessions
+                    .values_mut()
+                    .filter(|s| s.meta["spawned_by"] == parent && s.meta["bot"].is_null())
+                {
+                    if updated.insert(child.session_id().to_owned()) {
+                        children.push(child.session_id().to_owned());
+                        child.meta["bot_of"] = new_of.clone();
+                        child.save(&server.dir)?;
+                    }
+                }
+            }
+            reuse(session);
+            session.meta["bot_child_reused"] = json!(true);
+            changed = true;
+            reply(msg, "nested", json!({"session":sid,"under":under}))
+        }
+        "resume_cancel" => {
+            session
+                .meta
+                .as_object_mut()
+                .unwrap()
+                .shift_remove("resume_at");
+            changed = true;
+            simple("resume_cancelled")
+        }
+        "bot" => {
+            if msg["bot"].is_object() {
+                for capability in ["shell", "browser_write"] {
+                    if !server.allowed(conn, capability, Some(session)) {
+                        return Ok(Some(deny(msg, capability)));
+                    }
+                }
+            }
+            match bot::set(server, session, msg) {
+                Ok(result) => {
+                    server.dirty = true;
+                    result
+                }
+                Err(detail) => return Err(invalid(detail)),
+            }
+        }
+        "bot_picture" => bot::picture(server, session, msg)?,
+        "rotate" => crate::rotate::op(server, session, msg),
+        "memory" => {
+            if !session.meta["bot"].is_object() {
+                bot::not_a_bot(msg)
+            } else {
+                let (dir, meta, request) = (server.dir.clone(), session.meta.clone(), msg.clone());
+                let written = !msg["text"].is_null();
+                return Ok(docs_off_lock(
+                    server,
+                    conn,
+                    move || memory_reply(&dir, &request, &meta),
+                    // Its docs changed: info's notes key with them.
+                    move |server, _| server.info_dirty |= written,
+                ));
+            }
+        }
+        "bot_docs" => {
+            let (dir, meta, request) = (server.dir.clone(), session.meta.clone(), msg.clone());
+            let changed = msg["action"] == "write" || msg["action"] == "review";
+            return Ok(docs_off_lock(
+                server,
+                conn,
+                move || match crate::docs::bot_docs(&dir, &meta, &request) {
+                    Ok(fields) => reply(&request, "bot_docs", keyed_session(&sid, fields)),
+                    Err(issue) => error(&request, issue),
+                },
+                move |server, answer| server.info_dirty |= changed && answer["op"] == "bot_docs",
+            ));
+        }
+        "draft_save" => return save_draft(server, conn, msg, session).map(Some),
+        "queue" => {
+            let sending =
+                msg["add"].as_array().is_some_and(|q| !q.is_empty()) || msg["upto"].is_string();
+            if sending && unsafe_session(session) && !server.allowed(conn, "shell", Some(session)) {
+                return Ok(Some(deny(msg, "shell")));
+            }
+            if sending
+                && session.meta["bot"].is_object()
+                && !server.allowed(conn, "browser_write", Some(session))
+            {
+                return Ok(Some(deny(msg, "browser_write")));
+            }
+            return queue_change(server, conn, msg, session).map(Some);
+        }
+        "held" => {
+            let mut held = session.meta["held"].as_array().cloned().unwrap_or_default();
+            let Some(index) = held.iter().position(|item| item["id"] == msg["id"]) else {
+                return bad("no such message held for it");
+            };
+            let removed = held.remove(index);
+            if msg["send"] == true {
+                input(
+                    server,
+                    conn,
+                    msg,
+                    session,
+                    json!({"type":"user","message":{"role":"user","content":removed["text"]}}),
+                    false,
+                )?;
+            }
+            session.meta["held"] = if held.is_empty() {
+                Value::Null
+            } else {
+                json!(held)
+            };
+            changed = true;
+            simple("held")
+        }
+        "waits_on" => {
+            let on = &msg["on"];
+            if id(&on["session"]).is_none() || !on["host"].is_null() && id(&on["host"]).is_none() {
+                return bad("waits_on needs on: {session, host (None: this one)}");
+            }
+            let key = on["key"].as_str().map(|s| shorten(s, 64));
+            let mut waits = session.meta["waits_on"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let same = |w: &Value| {
+                w["session"] == on["session"] && w["host"] == on["host"] && w["key"] == json!(key)
+            };
+            let asked = waits.iter().any(|w| same(w) && w["asked"] == true);
+            waits.retain(|w| !same(w));
+            if msg["done"] != true {
+                let mut wait = json!({"session":on["session"],"host":on["host"],"kind":if on["kind"] == "chat" {"chat"} else {"subagent"},
+                    "text":on["text"].as_str(),"offset":on["offset"].as_i64().unwrap_or(0),"title":on["title"].as_str().map(|s|shorten(s,200)),
+                    "until":on["until"].as_f64().unwrap_or(0.0)});
+                if on["notify"] == true {
+                    wait["notify"] = json!(true);
+                    if matches!(on["skip"].as_i64(), Some(0 | 1)) {
+                        wait["skip"] = on["skip"].clone();
+                    }
+                }
+                if let Some(key) = key.filter(|k| !k.is_empty()) {
+                    wait["key"] = json!(key);
+                }
+                if asked {
+                    wait["asked"] = json!(true);
+                }
+                waits.push(wait);
+            }
+            session.meta["waits_on"] = if waits.is_empty() {
+                Value::Null
+            } else {
+                json!(waits)
+            };
+            session.save(&server.dir)?;
+            simple("waits_on")
+        }
+        _ => refused(
+            msg,
+            "unsupported_operation",
+            "unsupported operation",
+            format!("no op {} here", crate::text::json_str(&msg["op"])),
+        ),
+    };
+    if changed {
+        session.save(&server.dir)?;
+        server.dirty = true;
+    }
+    Ok(Some(result))
+}
+
+fn add_tools(tools: &mut BTreeSet<String>, names: &Value) {
+    tools.extend(
+        names
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+    );
+}
+
+fn reuse(session: &mut Session) {
+    let meta = session.meta.as_object_mut().unwrap();
+    if meta.shift_remove("bot_child_archive_at").is_some()
+        || meta.shift_remove("bot_child_done").is_some()
+    {
+        session.meta["bot_child_reused"] = json!(true);
+    }
+}
+
+fn save_draft(
+    server: &Server,
+    conn: u64,
+    msg: &Value,
+    session: &mut Session,
+) -> Result<Value, Failure> {
+    let sid = session.session_id().to_owned();
+    let (kind, fields, draft) = crate::drafts::save(&session.meta["composer"], msg);
+    if let Some(draft) = draft {
+        session.meta["composer"] = draft.clone();
+        session.save(&server.dir)?;
+        for &viewer in session.viewers.keys() {
+            if viewer != conn && server.allowed(viewer, "manage_write", Some(session)) {
+                server.send(
+                    viewer,
+                    json!({"op":"draft_changed","session":sid,"draft":draft}),
+                );
+            }
+        }
+    }
+    Ok(reply(
+        msg,
+        kind,
+        crate::drafts::keyed("session", &sid, fields),
+    ))
+}
+
+/// What a transcript links or names, read as far as its last whole line (Python's Session.linked_files), kept per chat
+/// and read on from where it was.
+static LINKED: std::sync::Mutex<BTreeMap<String, (PathBuf, u64, BTreeSet<PathBuf>)>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// What linked_files kept for chats that are gone, let go of (Python's went with its Session).
+pub(crate) fn forget_linked(sessions: &BTreeMap<String, Session>) {
+    LINKED
+        .lock()
+        .unwrap()
+        .retain(|sid, _| sessions.contains_key(sid));
+}
+
+/// Absolute normalized paths linked or named in a chat's transcript (path), read on from where it was last.
+fn linked_files(sid: &str, path: &Path, cwd: Option<&str>) -> BTreeSet<PathBuf> {
+    let mut all = LINKED.lock().unwrap();
+    let entry = all
+        .entry(sid.to_owned())
+        .or_insert_with(|| (path.to_owned(), 0, BTreeSet::new()));
+    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if entry.0 != path || size < entry.1 {
+        *entry = (path.to_owned(), 0, BTreeSet::new());
+    }
+    let mut data = Vec::new();
+    let read = File::open(path).and_then(|mut f| {
+        f.seek(SeekFrom::Start(entry.1))?;
+        f.take(size - entry.1).read_to_end(&mut data)
+    });
+    if read.is_err() {
+        return entry.2.clone();
+    }
+    let whole = data.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    for line in data[..whole].split(|b| *b == b'\n') {
+        entry.2.extend(crate::fileuri::transcript_paths(line, cwd));
+    }
+    entry.1 += whole as u64;
+    entry.2.clone()
+}
+
+/// Whether path (absolute, ~ expanded) is a file a chat's transcript links or names (Python's has_linked_file).
+fn has_linked_file(linked: &BTreeSet<PathBuf>, path: &Path) -> bool {
+    let (norm, resolved) = (crate::fileuri::normpath(path), real(path));
+    if linked.contains(&norm) || linked.contains(&resolved) {
+        return true;
+    }
+    let base = resolved.file_name();
+    linked
+        .iter()
+        .any(|p| p.file_name() == base && real(p) == resolved)
+}
+
+/// A file in one of its chats' folders, or linked or named in the chat msg.session's transcript (read in chunks via
+/// offset), read off the lock; a member's only in a folder or chat it may read.
+fn read_file(server: &Server, conn: u64, msg: &Value) -> Option<Value> {
+    let path = expand(msg["path"].as_str().unwrap_or_default());
+    if !path.is_absolute() {
+        return Some(reply(
+            msg,
+            "file",
+            json!({"path":path,"error":crate::wording::say("host_errors.not_absolute", &[])}),
+        ));
+    }
+    let resolved = real(&path);
+    let managed = server.sessions.values().any(|s| {
+        text(&s.meta["cwd"]).is_some_and(|cwd| resolved.starts_with(real(&expand(cwd))))
+            && server.allowed(conn, "manage_read", Some(s))
+    });
+    let linkable = (!managed)
+        .then(|| text(&msg["session"]).and_then(|sid| server.sessions.get(sid)))
+        .flatten()
+        .filter(|s| server.allowed(conn, "manage_read", Some(s)))
+        .map(|s| {
+            (
+                s.session_id().to_owned(),
+                s.transcript_finder(&server.dir),
+                text(&s.meta["cwd"]).map(str::to_owned),
+            )
+        });
+    if !managed && linkable.is_none() {
+        return Some(refused_read(server, conn, msg, &path));
+    }
+    let member = server.connections[&conn].origin.is_some();
+    let (offset, limit) = (
+        msg["offset"].as_u64().unwrap_or(0),
+        msg["limit"]
+            .as_i64()
+            .filter(|n| *n != 0)
+            .unwrap_or(4 << 20)
+            .clamp(1, 4 << 20) as u64,
+    );
+    let msg_ = msg.clone();
+    let work = move || -> Value {
+        let msg = msg_;
+        if let Some((sid, finder, cwd)) = linkable {
+            let linked = finder
+                .find()
+                .map(|t| linked_files(&sid, &t, cwd.as_deref()))
+                .unwrap_or_default();
+            if !has_linked_file(&linked, &path) {
+                return if member {
+                    deny(&msg, "manage_read")
+                } else {
+                    reply(
+                        &msg,
+                        "file",
+                        json!({"path":path,"error":crate::wording::say("host_errors.not_in_session_folder", &[])}),
+                    )
+                };
+            }
+        }
+        let read = || -> io::Result<Value> {
+            if resolved.is_dir() {
+                #[cfg(unix)]
+                return Err(io::Error::from_raw_os_error(libc::EISDIR));
+                #[cfg(not(unix))]
+                return Err(io::Error::new(
+                    io::ErrorKind::IsADirectory,
+                    "Is a directory",
+                ));
+            }
+            let mut file = File::open(&resolved)?;
+            let size = file.metadata()?.len();
+            file.seek(SeekFrom::Start(offset.min(size)))?;
+            let mut bytes = Vec::new();
+            file.take(limit).read_to_end(&mut bytes)?;
+            Ok(
+                json!({"path":path,"size":size,"offset":offset,"truncated":offset.saturating_add(bytes.len() as u64)<size,"data":STANDARD.encode(bytes)}),
+            )
+        };
+        let fields = read().unwrap_or_else(
+            |e| json!({"path":path,"error":e.to_string().split(" (os error ").next()}),
+        );
+        reply(&msg, "file", fields)
+    };
+    let (Some(tx), Some(_)) = (
+        server.connections.get(&conn).map(|c| c.tx.clone()),
+        crate::tasks::host_of(server),
+    ) else {
+        return Some(work());
+    };
+    tokio::task::spawn_blocking(move || {
+        let _ = tx.send(work());
+    });
+    None
+}
+
+/// read_file's refusal of a path in no chat's folder it may read: a member's, refused; this host's own, said.
+fn refused_read(server: &Server, conn: u64, msg: &Value, path: &Path) -> Value {
+    if server.connections[&conn].origin.is_some() {
+        return deny(msg, "manage_read");
+    }
+    reply(
+        msg,
+        "file",
+        json!({"path":path,"error":crate::wording::say("host_errors.not_in_session_folder", &[])}),
+    )
+}
+
+fn trash(path: &Path) -> io::Result<PathBuf> {
+    let freedesktop = !cfg!(target_os = "macos") || std::env::var_os("XDG_DATA_HOME").is_some();
+    let base = xdg("XDG_DATA_HOME", ".local/share").join("Trash");
+    let dir = if freedesktop {
+        base.join("files")
+    } else {
+        home().join(".Trash")
+    };
+    mkdir(&dir)?;
+    let name = path.file_name().unwrap_or_default();
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = path
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .unwrap_or_default();
+    for index in 1.. {
+        let file = if index == 1 {
+            name.to_os_string()
+        } else {
+            format!("{stem} {index}{extension}").into()
+        };
+        let target = dir.join(&file);
+        let info = base
+            .join("info")
+            .join(format!("{}.trashinfo", file.to_string_lossy()));
+        if target.symlink_metadata().is_ok() || freedesktop && info.symlink_metadata().is_ok() {
+            continue;
+        }
+        if freedesktop {
+            let path: String = path
+                .as_os_str()
+                .as_encoded_bytes()
+                .iter()
+                .map(|&b| {
+                    if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+                        char::from(b).to_string()
+                    } else {
+                        format!("%{b:02X}")
+                    }
+                })
+                .collect();
+            let date = jiff::Zoned::now().strftime("%Y-%m-%dT%H:%M:%S");
+            write_atomic(
+                &info,
+                format!("[Trash Info]\nPath={path}\nDeletionDate={date}\n").as_bytes(),
+            )?;
+        }
+        if let Err(issue) = fs::rename(path, &target) {
+            if freedesktop {
+                let _ = fs::remove_file(info);
+            }
+            return Err(issue);
+        }
+        return Ok(target);
+    }
+    unreachable!()
+}
+
+fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
+    if session.process.as_ref().is_some_and(|proc| !proc.stopping) {
+        return Ok(());
+    }
+    let adapter = !matches!(program(&session.meta["model"]), "claude" | "apple" | "pi");
+    if let Some(cwd) = text(&session.meta["cwd"]).filter(|c| !Path::new(c).is_dir()) {
+        // (gone, and not made again before this: restore_folder's)
+        return Err(Failure::Gone(crate::worktree::missing(cwd)));
+    }
+    // What the claude before ran is gone with it; heads attached told of its background tasks.
+    if session.track.is_tracking() {
+        let ended = session.track.forget();
+        if !ended.is_empty() && !server.stopped {
+            let sid = session.session_id().to_owned();
+            server.session_event(
+                session,
+                json!({"op":"claude","session":sid,"msg":{"type":"_tasks_ended","task_ids":ended}}),
+                true,
+                None,
+            );
+        }
+        server.dirty = true;
+    }
+    let program_name = program(&session.meta["model"]);
+    if matches!(program_name, "claude" | "codex" | "antigravity")
+        && let Some(dep) = crate::deps::missing_seen(program_name)
+    {
+        let feature = if program_name == "claude" {
+            "report.claude".to_owned()
+        } else {
+            format!("programs.{program_name}")
+        };
+        return Err(invalid(crate::deps::say(&dep, &feature)));
+    }
+    let resumed = session.transcript(&server.dir).is_some();
+    // (a new agent, its model's perhaps: how it says what it writes learned again; nothing of the last one's going)
+    session.streamed = false;
+    session.acting = false;
+    session.acting_by.clear();
+    session.doing.clear();
+    session.peeks.clear();
+    session.process = Some(if adapter {
+        // (Codex's App Server, agy's ACP: hostsetup.rs's adapters, said as claude's stream-json)
+        crate::hostsetup::spawn_adapter(server, session).map_err(invalid)?
+    } else if let Some(start) = {
+        // (a model of another host's, run there as an agent whose tools are here: proxied.rs)
+        let proxied = crate::models::proxied(&session.meta["model"]).is_some();
+        proxied
+            .then(|| {
+                let told = crate::bot::told(server, session).0;
+                let tools = crate::agenttools::agent_tools(server, session);
+                crate::proxied::start(server, session, told, tools)
+            })
+            .flatten()
+    } {
+        crate::proxied::spawn(start, server.agents.clone())
+    } else {
+        let (told, bot_folder) = crate::bot::told(server, session);
+        let tools = crate::agenttools::agent_tools(server, session);
+        if program(&session.meta["model"]) == "pi" {
+            // (pi here writes its session itself: a run of it elsewhere no more)
+            crate::proxied::release(text(&session.meta["cli_id"]).unwrap_or(session.session_id()));
+        }
+        Agent::spawn(
+            session,
+            resumed,
+            told,
+            bot_folder.as_deref(),
+            server.agents.clone(),
+            tools,
+        )?
+    });
+    server
+        .updated
+        .insert(session.session_id().to_owned(), Instant::now());
+    server.dirty = true;
+    Ok(())
+}
+
+fn control(request_id: &Value, response: Value) -> Value {
+    json!({"type":"control_response","response":{"request_id":request_id,"subtype":"success","response":response}})
+}
+
+fn input(
+    server: &mut Server,
+    conn: u64,
+    msg: &Value,
+    session: &mut Session,
+    mut value: Value,
+    start: bool,
+) -> Result<(), Failure> {
+    let sid = session.session_id().to_owned();
+    match value["type"].as_str() {
+        Some("user") => {
+            let at_turn = session.busy;
+            let given = id(&value["uuid"]).map(str::to_owned);
+            let mut taken = session.meta["taken"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if let Some(given) = &given {
+                if taken.iter().any(|id| id == given) {
+                    return Ok(());
+                }
+                taken.push(json!(given));
+                taken.drain(..taken.len().saturating_sub(64));
+            }
+            ensure(server, session)?;
+            if given.is_some() {
+                session.meta["taken"] = json!(taken);
+            }
+            let uuid = given.unwrap_or_else(new_id);
+            value["uuid"] = json!(uuid);
+            let meta = session.meta.as_object_mut().unwrap();
+            meta.shift_remove("cut");
+            meta.shift_remove("resume_at");
+            // A start's own prompt leaves its draft mark as it is (Python's send_user); written in, it's a chat.
+            if !start
+                && meta.shift_remove("draft") == Some(json!(true))
+                && text(&session.meta["prompt"]).is_none()
+            {
+                let content = &value["message"]["content"];
+                let prompt = content.as_str().map(str::to_owned).unwrap_or_else(|| {
+                    content
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|b| b["type"] == "text")
+                        .filter_map(|b| b["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                });
+                session.meta["prompt"] = json!(prompt);
+                session.meta["bot_child_reused"] = json!(true);
+            }
+            let sender = msg
+                .get("_sender")
+                .cloned()
+                .unwrap_or_else(|| sent_by(server, conn, msg));
+            if conn != 0 && sender.is_null() && session.meta["ended"].is_object() {
+                session.meta["seen"] = session.meta["ended"].clone();
+            }
+            if sender.is_object() {
+                if !value["message"].is_object() {
+                    value["message"] = json!({});
+                }
+                value["message"]["content"] = said_by(&sender, &value["message"]["content"]);
+                let path = senders_path(&server.dir, &sid);
+                let mut senders = if path.exists() {
+                    read_json(&path).filter(Value::is_object)
+                } else {
+                    Some(json!({}))
+                };
+                if let Some(senders) = senders.as_mut() {
+                    senders[&uuid] = sender.clone();
+                    if session.meta["ephemeral"] != true {
+                        write_json_indented(&path, senders)?;
+                    }
+                    session.meta["senders"] =
+                        json!(session.meta["senders"].as_u64().unwrap_or(0) + 1);
+                }
+            }
+            session.process.as_ref().unwrap().send(value.clone());
+            // (a chat whose transcript the host keeps: kept in it, or held till it's taken in: hostkept.rs)
+            let told = crate::hostkept::sent(server, session, &value, conn, start, at_turn);
+            if at_turn && !session.keeps_transcript() {
+                session.sent_at_turn = true; // (claude's own to take into the turn, or after it)
+            }
+            if !start && told {
+                server.session_event(session, json!({"op":"claude","session":sid,"msg":{"type":"_said","uuid":uuid,"message":value["message"]}}), true, Some(conn));
+            }
+            reuse(session);
+            session.busy = true;
+            session.turn_began = Some(now());
+            session.meta["said"] = json!(now());
+            session.save(&server.dir)?;
+            server.dirty = true;
+        }
+        Some("control_response") => {
+            let response = &value["response"];
+            let rid = ask_key(&response["request_id"]).unwrap_or_default();
+            if response["response"]["behavior"] == "allow"
+                && response["response"].get("updatedInput").is_none()
+            {
+                let Some(held) = session.asks.get(&rid) else {
+                    return Err(invalid("That permission is no longer waiting"));
+                };
+                value["response"]["response"]["updatedInput"] = held["request"]["input"].clone();
+            }
+            if session
+                .asks
+                .remove(&rid)
+                .is_some_and(|held| held["request"]["tool_name"] == "AskUserQuestion")
+            {
+                crate::inbox::question_closed(server, &sid, &rid, true);
+            }
+            session.ask_due.remove(&rid);
+            if let Some(proc) = &session.process {
+                proc.send(value);
+            }
+            server.dirty = true;
+        }
+        Some("control_request") => {
+            let rid = value["request_id"].clone();
+            let req = &value["request"];
+            let kind = req["subtype"].as_str().unwrap_or_default();
+            if kind == "initialize" {
+                if let Some(kept) = session.meta.get("init").filter(|_| {
+                    session
+                        .process
+                        .as_ref()
+                        .is_none_or(|proc| !proc.initializing)
+                }) {
+                    let mut result = kept.clone();
+                    result["models"] = server.models.clone();
+                    result["current_permission_mode"] = session.meta["mode"].clone();
+                    server.send(
+                        conn,
+                        json!({"op":"claude","session":sid,"msg":control(&rid,result)}),
+                    );
+                } else {
+                    session.init.push((conn, rid));
+                    if agent::claude().is_some() {
+                        ensure(server, session)?;
+                    }
+                }
+                return Ok(());
+            }
+            if kind == "set_model"
+                && text(&req["model"]).is_some()
+                && program(&req["model"]) != program(&session.meta["model"])
+            {
+                server.send(conn, json!({"op":"claude","session":sid,"msg":{"type":"control_response","response":{
+                    "subtype":"error","request_id":rid,"error":"another kind of model can't carry this conversation on: start a session with it"
+                }}}));
+                return Ok(());
+            }
+            let setting = match kind {
+                "set_model" => Some(("model", "model")),
+                "set_permission_mode" => Some(("mode", "mode")),
+                "set_effort" => Some(("effort", "effort")),
+                _ => None,
+            };
+            if let Some((key, field)) = setting
+                && text(&req[field]).is_some()
+            {
+                session.meta[key] = req[field].clone();
+            }
+            if kind == "apply_flag_settings" {
+                if let Some(effort) = req["settings"].get("effortLevel") {
+                    session.meta["effort"] = effort.clone();
+                }
+                if let Some(fast) = req["settings"].get("fastMode") {
+                    session.meta["fast"] = json!(fast == true);
+                }
+            }
+            if program(&session.meta["model"]) == "codex" {
+                // (Codex's effort: its model's own where the one kept isn't one it has; codex.rs)
+                let catalog = crate::codex::models(Some(&crate::accounts::profile(&session.meta)));
+                let model = text(&session.meta["model"]).unwrap_or_default().to_owned();
+                session.meta["effort"] = json!(crate::codex::effort(
+                    &catalog,
+                    &model,
+                    text(&session.meta["effort"]).map(str::to_owned)
+                ));
+            }
+            session.save(&server.dir)?;
+            if kind == "rewind_conversation" {
+                session.queue_held = session.busy;
+                ensure(server, session)?;
+            }
+            if kind == "get_context_usage" && session.meta["context_usage"].is_object() {
+                // What it last said, categories too: the listing has its count only.
+                server.send(
+                    conn,
+                    json!({"op":"claude","session":sid,"msg":control(&rid,session.meta["context_usage"].clone())}),
+                );
+            } else if let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) {
+                let key = format!("srv_{}", server.token());
+                session.routes.insert(key.clone(), (conn, rid));
+                value["request_id"] = json!(key);
+                proc.send(value);
+            } else {
+                let result = match kind {
+                    "get_settings" => {
+                        json!({"applied":{"model":session.meta["model"],"effort":session.meta["effort"]}})
+                    }
+                    "interrupt" => json!({"running":false}),
+                    "get_context_usage" => session.meta["context_usage"].as_object().map_or_else(
+                        // (Codex's: said by it as it goes, none yet)
+                        || {
+                            if program(&session.meta["model"]) == "codex" {
+                                json!({"showWithoutLimit":true})
+                            } else {
+                                json!({})
+                            }
+                        },
+                        |_| session.meta["context_usage"].clone(),
+                    ),
+                    _ => json!({}),
+                };
+                server.send(
+                    conn,
+                    json!({"op":"claude","session":sid,"msg":control(&rid,result)}),
+                );
+            }
+            server.dirty = true;
+        }
+        _ => {
+            if let Some(proc) = &session.process {
+                proc.send(value);
+            }
+        }
+    }
+    server.updated.insert(sid, Instant::now());
+    Ok(())
+}
+
+pub(crate) fn agent_event(server: &mut Server, event: Event) {
+    let (sid, pid) = match &event {
+        Event::Message(sid, pid, _) | Event::Exit(sid, pid, _) => (sid.clone(), *pid),
+    };
+    let Some(mut session) = server.sessions.remove(&sid) else {
+        return;
+    };
+    if let Event::Message(_, _, msg) = &event
+        && session.process.as_ref().is_some_and(|p| p.pid() == pid)
+    {
+        // (what's the host's own of it, an adapter's notes for it, taken here: not a head's)
+        if crate::accounts::claude_message(server, &mut session, msg) {
+            server.sessions.insert(sid, session);
+            return;
+        }
+    }
+    let Some(proc) = session.process.as_mut().filter(|proc| proc.pid() == pid) else {
+        server.sessions.insert(sid, session);
+        return;
+    };
+    match event {
+        Event::Message(_, _, mut msg) => {
+            let kind = msg["type"].as_str().unwrap_or_default().to_owned();
+            if kind == "control_response" {
+                let rid = msg["response"]["request_id"].as_str().unwrap_or_default();
+                if rid == "baude_1" && proc.initializing {
+                    proc.initializing = false;
+                    if msg["response"]["subtype"] == "success" {
+                        let given = &msg["response"]["response"];
+                        session.meta["init"] = if given.is_object() {
+                            given.clone()
+                        } else {
+                            json!({})
+                        };
+                        if program(&session.meta["model"]) == "claude" {
+                            let mut init = json!({});
+                            for field in [
+                                "commands",
+                                "models",
+                                "output_style",
+                                "available_output_styles",
+                            ] {
+                                if let Some(value) = given.get(field) {
+                                    init[field] = value.clone();
+                                }
+                            }
+                            server.identity["init"] = json!(init);
+                        }
+                        if let Some(models) = given["models"].as_array().filter(|m| !m.is_empty()) {
+                            server.identity["claude_models"] = json!(models);
+                            let mut models = models.clone();
+                            models.extend(
+                                server
+                                    .models
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|m| program(&m["value"]) != "claude")
+                                    .cloned(),
+                            );
+                            server.models = json!(models);
+                        }
+                        let _ =
+                            write_json_indented(&server.dir.join("server.json"), &server.identity);
+                        msg["response"]["response"] = session.meta["init"].clone();
+                        msg["response"]["response"]["models"] = json!(server.all_models());
+                        let _ = session.save(&server.dir);
+                        server.info_dirty = true;
+                        if session.meta["context_usage"].is_null() {
+                            ask_context(server, &mut session);
+                        }
+                    }
+                    for (conn, theirs) in session.init.drain(..) {
+                        msg["response"]["request_id"] = theirs;
+                        server.send(conn, json!({"op":"claude","session":sid,"msg":msg}));
+                    }
+                } else if session.renames.contains_key(rid) {
+                    let rid = rid.to_owned();
+                    let by_claude = msg["response"]["subtype"] == "success";
+                    finish_rename(server, &mut session, &rid, by_claude);
+                } else if session.context_route.as_deref() == Some(rid) {
+                    session.context_route = None;
+                    if msg["response"]["subtype"] == "success" {
+                        let usage = msg["response"]["response"].clone();
+                        keep_context(server, &mut session, &usage);
+                    }
+                    server.sessions.insert(sid, session);
+                    return;
+                } else if let Some((conn, theirs)) = session.routes.remove(rid) {
+                    if msg["response"]["subtype"] == "success"
+                        && msg["response"]["response"]["running"] == false
+                    {
+                        session.busy = false;
+                    }
+                    msg["response"]["request_id"] = theirs;
+                    server.send(conn, json!({"op":"claude","session":sid,"msg":msg}));
+                }
+            } else if kind == "control_request" {
+                let rid = &msg["request_id"];
+                let request = &msg["request"];
+                if request["subtype"] != "can_use_tool" {
+                    proc.send(json!({"type":"control_response","response":{"subtype":"error","request_id":rid,
+                        "error":format!("baude-server: unsupported {}",display(&request["subtype"]))}}));
+                } else if request["tool_name"]
+                    .as_str()
+                    .is_some_and(|tool| session.allowed.contains(tool))
+                {
+                    proc.send(control(rid, json!({"behavior":"allow","updatedInput":request.get("input").cloned().unwrap_or_else(|| json!({}))})));
+                } else if let Some(rid) = ask_key(rid) {
+                    let rid = rid.as_str();
+                    session.asks.insert(rid.to_owned(), msg.clone());
+                    if request["tool_name"] == "AskUserQuestion" {
+                        // (its questions in the Inbox too)
+                        let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
+                        crate::inbox::question(server, &session, rid, &input);
+                    }
+                    if let Some(wait) = ask_timeout(&session) {
+                        session
+                            .ask_due
+                            .insert(rid.to_owned(), Instant::now() + wait);
+                    }
+                    server.session_event(
+                        &session,
+                        json!({"op":"claude","session":sid,"msg":msg}),
+                        false,
+                        None,
+                    );
+                }
+            } else {
+                if kind == "system" && msg["subtype"] == "init" {
+                    // The MCP servers it has, by their names: info's tool_names.
+                    let mut named: BTreeSet<String> = server.identity["mcp_servers"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|n| n.as_str().map(str::to_owned))
+                        .collect();
+                    named.extend(
+                        msg["mcp_servers"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|m| text(&m["name"]).map(str::to_owned)),
+                    );
+                    let named = json!(named);
+                    if named != server.identity["mcp_servers"]
+                        && !(named == json!([]) && server.identity["mcp_servers"].is_null())
+                    {
+                        server.identity["mcp_servers"] = named;
+                        let _ =
+                            write_json_indented(&server.dir.join("server.json"), &server.identity);
+                        server.info_dirty = true;
+                    }
+                }
+                if kind == "system"
+                    && msg["subtype"] == "init"
+                    && program(&session.meta["model"]) != "codex"
+                    && let Some(cli) = id(&msg["session_id"])
+                    && cli != id(&session.meta["cli_id"]).unwrap_or(&sid)
+                {
+                    session.meta["cli_id"] = json!(cli);
+                    session.meta.as_object_mut().unwrap().shift_remove("path");
+                    let _ = session.save(&server.dir);
+                }
+                if matches!(kind.as_str(), "assistant" | "stream_event")
+                    && msg["parent_tool_use_id"].is_null()
+                {
+                    if !session.busy {
+                        session.turn_began = Some(now());
+                    }
+                    session.busy = true;
+                }
+                if kind == "stream_event"
+                    && msg["parent_tool_use_id"].as_str().is_none_or(str::is_empty)
+                {
+                    // (its text said as it's written: the same text come whole after is late)
+                    session.streamed = true;
+                }
+                if matches!(kind.as_str(), "stream_event" | "assistant") {
+                    let streamed = session.streamed;
+                    let acting = note_acting(&mut session.acting_by, &msg, streamed);
+                    if acting != session.acting {
+                        session.acting = acting;
+                        server.dirty = true;
+                    }
+                }
+                if kind == "assistant" && msg["parent_tool_use_id"].as_str().is_none() {
+                    server.dirty |= note_doing(&mut session, &msg);
+                }
+                if kind == "assistant" && msg["parent_tool_use_id"].is_null() {
+                    let began = session.meta["said"].as_f64();
+                    crate::inbox::delivered(server, &sid, None, began);
+                }
+                server.dirty |= session.track.follow(&msg);
+                if kind == "result" {
+                    crate::autofix::turn_over(&mut session, now());
+                    crate::hostsetup::turn_ended(server, &mut session, &msg);
+                    session.busy = false;
+                    session.acting = false;
+                    session.acting_by.clear();
+                    crate::inbox::turn_over(server, &session, &msg);
+                    asks_gone(server, &mut session);
+                    session.ask_due.clear();
+                    session.meta["said"] = json!(now());
+                    session.meta.as_object_mut().unwrap().shift_remove("cut");
+                    let mut end = Value::Null;
+                    note_written(&server.dir, &mut session);
+                    if let Some(path) = session.transcript(&server.dir)
+                        && let Ok(stat) = fs::metadata(path)
+                    {
+                        if session.meta["spawned_by"].is_null()
+                            && session.meta["task_run"].is_null()
+                        {
+                            end = json!({"uuid":id(&msg["uuid"]).map(str::to_owned).unwrap_or_else(new_id),"size":stat.len()});
+                            session.meta["ended"] = end.clone();
+                            msg["uuid"] = end["uuid"].clone();
+                            if session.meta["seen"]["size"].as_u64().unwrap_or(0) > stat.len() {
+                                session.meta.as_object_mut().unwrap().shift_remove("seen");
+                            }
+                        }
+                    }
+                    // Told as it happens, so a turn too short for a listing to see isn't missed.
+                    let ended = json!({"op":"turn_ended","session":sid,"uuid":end["uuid"],"size":end["size"],
+                        "result":msg["result"],"is_error":truthy(&msg["is_error"]),"cost":msg["total_cost_usd"],
+                        "turns":msg["num_turns"],"duration_ms":msg["duration_ms"]});
+                    let archived = session.meta["archived"] == true;
+                    for (&conn, c) in &server.connections {
+                        if c.subscribed
+                            && (c.archived || !archived)
+                            && server.allowed(conn, "manage_read", Some(&session))
+                        {
+                            server.send(conn, ended.clone());
+                        }
+                    }
+                }
+                // (as Python: kept on disk as claude changes what it's in, and at a turn's end; a stream event
+                // writes nothing to its transcript either)
+                if kind != "stream_event" {
+                    let _ = session.rescan(&server.dir);
+                }
+                if kind == "result" {
+                    let _ = session.save(&server.dir);
+                }
+                server.session_event(
+                    &session,
+                    json!({"op":"claude","session":sid,"msg":msg}),
+                    true,
+                    None,
+                );
+                if kind == "result" {
+                    ask_context(server, &mut session);
+                    // (its tasks' asks it took: answered; a task's run's chat: its Bot told)
+                    crate::tasks::turn_over(server, &sid, &msg);
+                    let over = if msg["subtype"] == "error_during_execution" {
+                        "stopped"
+                    } else if truthy(&msg["is_error"]) {
+                        "failed"
+                    } else {
+                        "finished"
+                    };
+                    crate::tasks::chat_over(server, &mut session, &msg["result"], over);
+                    let followed = std::mem::take(&mut session.sent_at_turn)
+                        || server
+                            .setup
+                            .kept
+                            .get(&sid)
+                            .is_some_and(|k| !k.told.is_empty());
+                    crate::bot::child_finished(server, &mut session, followed);
+                    let held = std::mem::take(&mut session.queue_held);
+                    session.queue_left = held && queued(&session);
+                    if !held
+                        && !session.busy
+                        && !server.stopped
+                        && session.deleting.is_none()
+                        && session.process.as_ref().is_some_and(|p| !p.stopping)
+                        && queued(&session)
+                    {
+                        wait_or_send(server, &mut session);
+                    }
+                }
+            }
+        }
+        Event::Exit(_, _, code) => {
+            // Renames it never answered: written here.
+            for key in session.renames.keys().cloned().collect::<Vec<_>>() {
+                finish_rename(server, &mut session, &key, false);
+            }
+            let Some(proc) = session.process.as_mut() else {
+                server.sessions.insert(sid, session);
+                return;
+            };
+            let stopping = proc.stopping;
+            let restarting = proc.restarting;
+            let at_turn = session.busy;
+            if session.busy && !server.stopped && !restarting {
+                // (a task's run's chat, stopped or gone before its turn's end: its Bot told)
+                let said = if stopping {
+                    json!("stopped")
+                } else {
+                    json!(format!(
+                        "claude exited ({})",
+                        code.map_or_else(|| "None".to_owned(), |c| c.to_string())
+                    ))
+                };
+                crate::tasks::chat_over(
+                    server,
+                    &mut session,
+                    &said,
+                    if stopping { "stopped" } else { "failed" },
+                );
+            }
+            crate::tasks::agent_gone(server, &sid);
+            session.process = None;
+            session.busy = false;
+            session.acting = false;
+            session.acting_by.clear();
+            session.doing.clear();
+            session.peeks.clear();
+            // Its claude's gone: what it ran with it; heads told of background tasks only for a restart.
+            let ended = session.track.forget();
+            if restarting && !ended.is_empty() && !server.stopped {
+                server.session_event(
+                    &session,
+                    json!({"op":"claude","session":sid,"msg":{"type":"_tasks_ended","task_ids":ended}}),
+                    true,
+                    None,
+                );
+            }
+            asks_gone(server, &mut session);
+            crate::inbox::agent_gone(server, &session);
+            let error = format!(
+                "claude exited ({})",
+                code.map_or_else(|| "None".to_owned(), |code| code.to_string())
+            );
+            for (conn, theirs) in session
+                .init
+                .drain(..)
+                .chain(std::mem::take(&mut session.routes).into_values())
+            {
+                server.send(
+                    conn,
+                    json!({"op":"claude","session":sid,"msg":{"type":"control_response","response":{
+                        "subtype":"error","request_id":theirs,"error":error
+                    }}}),
+                );
+            }
+            note_written(&server.dir, &mut session);
+            let _ = session.rescan(&server.dir);
+            let _ = session.save(&server.dir);
+            if !server.stopped && !restarting {
+                let mut msg = json!({"op":"exited","session":sid,"code":code});
+                if stopping {
+                    msg["stopped"] = json!(true);
+                }
+                server.session_event(&session, msg, true, None);
+            }
+            if at_turn && !server.stopped && session.deleting.is_none() {
+                // (its turn over, stopped outright: what was queued at it sent now, hostqueue.exited)
+                let held = std::mem::take(&mut session.queue_held);
+                session.queue_left = held && queued(&session);
+                if !held && queued(&session) {
+                    wait_or_send(server, &mut session);
+                }
+            }
+        }
+    }
+    crate::hostkept::after(server, &session);
+    server.dirty = true;
+    server.updated.insert(sid.clone(), Instant::now());
+    let pending = if session.process.is_none() {
+        session.deleting.take()
+    } else {
+        None
+    };
+    server.sessions.insert(sid, session);
+    if server.inbox.woken {
+        // (an Inbox answer waiting on this chat, now its turn's over)
+        crate::inbox::deliver(server);
+    }
+    if let Some((conn, request)) = pending {
+        // A delete accepted earlier remains authorized when the requesting head disconnects.
+        if let Some(answer) = handle(server, conn, &request) {
+            server.send(conn, answer);
+        }
+    }
+}
+
+/// How long its transcript is as its own claude left it: listed, so a head can tell another writer's lines.
+fn note_written(dir: &Path, session: &mut Session) {
+    session.meta["written"] = session
+        .transcript(dir)
+        .and_then(|path| fs::metadata(path).ok())
+        .map_or(Value::Null, |stat| json!(stat.len()));
+}
+
+/// A chat's size from its transcript as it is now: its bytes, its messages (a prompt, or a reply once however many
+/// lines it's written in; tools' results not counted) and every image in it.
+fn chat_size(path: Option<&Path>) -> io::Result<Value> {
+    fn images(content: &Value) -> u64 {
+        content
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| b.is_object())
+            .map(|b| u64::from(b["type"] == "image") + images(&b["content"]))
+            .sum()
+    }
+    let Some(path) = path.filter(|p| p.exists()) else {
+        return Ok(json!({"bytes":0,"messages":0,"images":0}));
+    };
+    let bytes = fs::metadata(path)?.len();
+    let (mut messages, mut pictures) = (0u64, 0u64);
+    let mut replies = BTreeSet::new();
+    let text = fs::read(path)?;
+    for line in String::from_utf8_lossy(&text).lines() {
+        let Ok(d) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let kind = d["type"].as_str().unwrap_or_default();
+        if !matches!(kind, "user" | "assistant") || truthy(&d["isMeta"]) {
+            continue;
+        }
+        let content = &d["message"]["content"];
+        pictures += images(content);
+        if kind == "assistant" {
+            let mid = if truthy(&d["message"]["id"]) {
+                &d["message"]["id"]
+            } else {
+                &d["uuid"]
+            };
+            if replies.insert(mid.to_string()) {
+                messages += 1;
+            }
+        } else if content.is_string()
+            || content.as_array().is_some_and(|c| {
+                c.iter()
+                    .any(|b| matches!(b["type"].as_str(), Some("text" | "image")))
+            })
+        {
+            messages += 1;
+        }
+    }
+    Ok(json!({"bytes":bytes,"messages":messages,"images":pictures}))
+}
+
+/// What a claude asked to rename its session is given to answer: then it's done without it.
+const RENAME_S: u64 = 15;
+
+/// A session's title, as Claude Code keeps it: by_claude, its claude wrote it in its transcript; else the record
+/// claude writes for a rename, put in its transcript here; the server's own for a transcript it keeps.
+fn write_title(
+    server: &mut Server,
+    session: &mut Session,
+    title: &str,
+    by_claude: bool,
+) -> io::Result<()> {
+    let path = session
+        .transcript(&server.dir)
+        .filter(|_| !session.keeps_transcript());
+    if let Some(path) = &path
+        && !by_claude
+    {
+        let cli = id(&session.meta["cli_id"])
+            .unwrap_or(session.session_id())
+            .to_owned();
+        let mut file = OpenOptions::new().append(true).open(path)?;
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"custom-title","customTitle":title,"sessionId":cli})
+        )?;
+        if session.process.is_none() {
+            session.meta["written"] = json!(fs::metadata(path)?.len());
+        }
+    }
+    if path.is_some() {
+        session.meta.as_object_mut().unwrap().shift_remove("title");
+    } else {
+        session.meta["title"] = json!(title);
+    }
+    session.save(&server.dir)?;
+    session.rescan(&server.dir)?;
+    server.dirty = true;
+    Ok(())
+}
+
+/// A rename its claude was asked for, done: by it (answered), or here (refused, gone, or not answered in time).
+fn finish_rename(server: &mut Server, session: &mut Session, key: &str, by_claude: bool) {
+    let Some((conn, request, title, _)) = session.renames.remove(key) else {
+        return;
+    };
+    let answer = match write_title(server, session, &title, by_claude) {
+        Ok(()) => reply(
+            &request,
+            "renamed",
+            json!({"session": crate::bot::listing(server, &session)}),
+        ),
+        Err(issue) => failure(&request, issue.into()),
+    };
+    server.send(conn, answer);
+}
+
+/// Renames whose claude didn't answer in time, done here.
+pub(crate) fn rename_overdue(server: &mut Server) {
+    let now = Instant::now();
+    let due: Vec<(String, String)> = server
+        .sessions
+        .iter()
+        .flat_map(|(sid, s)| {
+            s.renames
+                .iter()
+                .filter(|(_, (.., at))| *at <= now)
+                .map(|(key, _)| (sid.clone(), key.clone()))
+        })
+        .collect();
+    for (sid, key) in due {
+        if let Some(mut session) = server.sessions.remove(&sid) {
+            finish_rename(server, &mut session, &key, false);
+            server.sessions.insert(sid, session);
+        }
+    }
+}
+
+/// How much of its window the agent has used, asked of it; Codex says it itself.
+fn ask_context(server: &mut Server, session: &mut Session) {
+    if program(&session.meta["model"]) == "codex" {
+        return;
+    }
+    let key = format!("srv_{}", server.token());
+    if let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) {
+        session.context_route = Some(key.clone());
+        proc.send(json!({"type":"control_request","request_id":key,"request":{"subtype":"get_context_usage"}}));
+    }
+}
+
+/// What the agent said of its context, kept as every head is told it.
+pub(crate) fn keep_context(server: &mut Server, session: &mut Session, usage: &Value) {
+    let Some(kept) = context_kept(usage) else {
+        return;
+    };
+    let shown = |v: &Value| {
+        let mut v = v.clone();
+        if let Some(o) = v.as_object_mut() {
+            o.shift_remove("categories");
+        }
+        v
+    };
+    let listed = shown(&kept) != shown(&session.meta["context_usage"]);
+    session.meta["context_usage"] = kept;
+    if !session.busy {
+        let _ = session.save(&server.dir);
+    }
+    server.dirty |= listed;
+}
+
+fn sent_by(server: &Server, conn: u64, msg: &Value) -> Value {
+    let Some(connection) = server.connections.get(&conn) else {
+        return Value::Null;
+    };
+    let Some(origin) = &connection.origin else {
+        return relay_sender(server, msg);
+    };
+    let mut said = if origin.sender.is_object() {
+        origin.sender.clone()
+    } else if let Some(sid) = id(&msg["as"]) {
+        json!({"kind":"chat","session":sid})
+    } else {
+        return Value::Null;
+    };
+    said["host"] = json!(origin.member);
+    let name = server.mesh.name(server.id(), server.name(), &origin.member);
+    if name != shorten(&origin.member, 8) {
+        said["host_name"] = json!(name);
+    }
+    clean_sender(&said)
+}
+
+fn escape_markup(text: &str, attribute: bool) -> String {
+    let text = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    if attribute {
+        text.replace('"', "&quot;").replace('\'', "&#x27;")
+    } else {
+        text
+    }
+}
+
+fn said_by(sender: &Value, content: &Value) -> Value {
+    let name = text(&sender["name"]);
+    let mut who = match (sender["kind"].as_str(), name) {
+        (Some("bot"), Some(name)) => format!("{name}, a Bot"),
+        (Some("bot"), None) => "a Bot".into(),
+        (Some("subagent"), Some(name)) => format!("subagent “{name}”"),
+        (Some("subagent"), None) => "a subagent".into(),
+        (Some("chat"), Some(name)) => format!("chat “{name}”"),
+        (Some("chat"), None) => "a chat".into(),
+        (_, name) => name.unwrap_or("the host").to_owned(),
+    };
+    if sender["kind"] != "host"
+        && let Some(host) = text(&sender["host_name"])
+    {
+        who.push_str(&format!(" on {host}"));
+    }
+    let attrs: String = sender
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| {
+            Some(format!(
+                " {key}=\"{}\"",
+                escape_markup(value.as_str()?, true)
+            ))
+        })
+        .collect();
+    let head = format!(
+        "<baude-sender{attrs}>A message from {}, not from your user</baude-sender>\n\n",
+        escape_markup(&who, false)
+    );
+    if let Some(content) = content.as_str() {
+        return json!(head + content);
+    }
+    let mut blocks = content.as_array().cloned().unwrap_or_default();
+    if let Some(block) = blocks.iter_mut().find(|block| block["type"] == "text") {
+        block["text"] = json!(head + block["text"].as_str().unwrap_or_default());
+    } else {
+        blocks.insert(0, json!({"type":"text","text":head.trim_end()}));
+    }
+    json!(blocks)
+}
+
+pub(crate) fn queue(session: &Session) -> Value {
+    session
+        .meta
+        .get("queue")
+        .filter(|q| q["turns"].is_array())
+        .cloned()
+        .unwrap_or_else(|| json!({"turns":[],"upto":null,"rev":0}))
+}
+
+fn queue_change(
+    server: &mut Server,
+    conn: u64,
+    msg: &Value,
+    session: &mut Session,
+) -> Result<Value, Failure> {
+    let was = queue(session);
+    let sent = sent_by(server, conn, msg);
+    let mut ids: BTreeSet<_> = msg["drop"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(id)
+        .map(str::to_owned)
+        .collect();
+    let mut turns: Vec<_> = was["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|turn| id(&turn["id"]).is_some_and(|id| ids.insert(id.to_owned())))
+        .cloned()
+        .collect();
+    let remaining = turns.len();
+    for turn in msg["add"].as_array().into_iter().flatten() {
+        if let Some(id) = id(&turn["id"]).filter(|id| ids.insert((*id).to_owned())) {
+            turns.push(json!({"id":id,"text":turn["text"],"content":turn["content"],"at":now(),"sender":sent}));
+        }
+    }
+    let added = turns.len() > remaining;
+    if added
+        && serde_json::to_string(&turns)
+            .map_or(true, |s| s.len() > constants::QUEUE_CHARS_MAX as usize)
+    {
+        return Ok(reply(
+            msg,
+            "error",
+            json!({"error":"invalid data type","code":"invalid_data_type"}),
+        ));
+    }
+    let upto = msg["upto"].as_str().or_else(|| was["upto"].as_str());
+    if was["turns"] != json!(turns) || was["upto"] != json!(upto) {
+        put_queue(server, session, &turns, upto, Some(conn))?;
+    }
+    let paused = !turns.is_empty() && queue_paused(&server.dir, session);
+    if paused {
+        // (what's queued waits for the subscription: send_ready, as it's back)
+        session.meta["queue_paused"] = json!(true);
+    }
+    if !session.busy
+        && (added && !session.queue_left && !paused
+            || msg["upto"].is_string() && !subscription_off(&session.meta))
+    {
+        // (none going: at once; its subscription out: once it's back, send_ready; a send-now goes while it's only
+        // exhausted, its limit's reset maybe not known yet)
+        send_queue(server, session)?;
+    }
+    Ok(reply(
+        msg,
+        "queue",
+        json!({"session":session.session_id(),"queue":queue(session)}),
+    ))
+}
+
+pub(crate) fn put_queue(
+    server: &Server,
+    session: &mut Session,
+    turns: &[Value],
+    upto: Option<&str>,
+    except: Option<u64>,
+) -> io::Result<()> {
+    let before = session.meta["queue"].clone();
+    let upto = upto.filter(|upto| turns.iter().any(|turn| turn["id"] == *upto));
+    let value = json!({"turns":turns,"upto":upto,"rev":before["rev"].as_u64().unwrap_or(0).saturating_add(1)});
+    session.meta["queue"] = value.clone();
+    if let Err(issue) = session.save(&server.dir) {
+        session.meta["queue"] = before;
+        return Err(issue);
+    }
+    for &viewer in session.viewers.keys() {
+        if Some(viewer) != except && server.allowed(viewer, "manage_write", Some(session)) {
+            server.send(
+                viewer,
+                json!({"op":"queue_changed","session":session.session_id(),"queue":value}),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// peek's browser frame at most this big, waited for this long; given every head that asks this soon after; its
+/// terminal's last lines, cut to this wide (serverrun's PEEK_*).
+const PEEK_W: u32 = 240;
+const PEEK_H: u32 = 150;
+const PEEK_WAIT: Duration = Duration::from_secs(3);
+const PEEK_FRESH: Duration = Duration::from_millis(2500);
+const PEEK_LINES: usize = 5;
+const PEEK_COLS: usize = 60;
+
+/// A chat's last peek: being fetched, when, of what, and what it was.
+pub(crate) struct Peeked {
+    busy: bool,
+    at: Instant,
+    kinds: BTreeSet<String>,
+    out: Value,
+}
+
+/// peek's, for a chat, shared by every head that asks within PEEK_FRESH, and one at a time: one asked while another's
+/// fetching gets the last there was. Fetched again when it's asked for more than was fetched (peek_cached).
+fn peek_cached(
+    host: &crate::server::Host,
+    sid: &str,
+    peeks: &BTreeMap<String, Value>,
+    browser: &Value,
+    checkout: &Path,
+    python: &str,
+) -> Value {
+    let kinds: BTreeSet<String> = peeks.keys().cloned().collect();
+    {
+        let mut server = host.lock().unwrap();
+        if let Some(had) = server.peeked.get(sid)
+            && (had.busy || had.at.elapsed() < PEEK_FRESH && kinds.is_subset(&had.kinds))
+        {
+            return had.out.clone();
+        }
+        let out = server
+            .peeked
+            .get(sid)
+            .map_or_else(|| json!({}), |had| had.out.clone());
+        server.peeked.insert(
+            sid.to_owned(),
+            Peeked {
+                busy: true,
+                at: Instant::now(),
+                kinds: BTreeSet::new(),
+                out,
+            },
+        );
+    }
+    // (as Python's try/finally: the entry let go of even if peek panics, then the panic goes on)
+    let peeked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        peek(peeks, browser, checkout, python)
+    }));
+    let out = peeked.as_ref().map_or_else(|_| json!({}), Clone::clone);
+    let mut server = host.lock().unwrap();
+    server.peeked.insert(
+        sid.to_owned(),
+        Peeked {
+            busy: false,
+            at: Instant::now(),
+            kinds,
+            out: out.clone(),
+        },
+    );
+    server
+        .peeked
+        .retain(|_, v| v.at.elapsed() <= Duration::from_secs(60));
+    drop(server);
+    if let Err(panic) = peeked {
+        std::panic::resume_unwind(panic);
+    }
+    out
+}
+
+/// What a chat's turn's tools look at now, small: its browser's page (a frame of its Emission's, if that's running:
+/// never started for this) and the last lines of the terminal it's at. {browser: {jpeg, w, h} or None, terminal:
+/// [lines] or None} (serverrun.peek).
+fn peek(peeks: &BTreeMap<String, Value>, browser: &Value, checkout: &Path, python: &str) -> Value {
+    let mut out = json!({"browser": null, "terminal": null});
+    if peeks.contains_key("browser")
+        && let Some(bid) = browser["id"].as_str()
+        && let Ok(path) = crate::emission::profile_socket(&crate::emission::bot_profile_id(bid))
+    {
+        out["browser"] = watch_frame(&path).unwrap_or(Value::Null);
+    }
+    if let Some(terminal) = peeks.get("terminal").and_then(|t| t["id"].as_str())
+        && let Ok(screen) = crate::multiplex::call(
+            &json!({"op": "read", "terminal": terminal}),
+            Value::Null,
+            checkout,
+            python,
+        )
+    {
+        let text = screen["screen"].as_str().unwrap_or_default();
+        let lines: Vec<String> = crate::text::splitlines(text)
+            .into_iter()
+            .filter(|l| !str::trim(l).is_empty())
+            .map(|l| {
+                l.trim_end_matches(char::is_whitespace)
+                    .chars()
+                    .take(PEEK_COLS)
+                    .collect()
+            })
+            .collect();
+        out["terminal"] = json!(lines[lines.len().saturating_sub(PEEK_LINES)..]);
+    }
+    out
+}
+
+/// The first frame an Emission sends a watcher ({jpeg, w, h}), waited for PEEK_WAIT at most.
+#[cfg(unix)]
+fn watch_frame(path: &Path) -> Option<Value> {
+    use std::io::{BufRead, BufReader, Write};
+    let end = Instant::now() + PEEK_WAIT;
+    let mut sock = std::os::unix::net::UnixStream::connect(path).ok()?;
+    sock.set_write_timeout(Some(PEEK_WAIT)).ok()?;
+    let ask = json!({"op": "watch", "from_pane": false, "max_w": PEEK_W, "max_h": PEEK_H});
+    sock.write_all(format!("{ask}\n").as_bytes()).ok()?;
+    let mut reader = BufReader::new(sock);
+    let mut read = 0usize;
+    let mut line = Vec::new();
+    while read < 8 << 20 {
+        let left = end
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())?;
+        reader.get_ref().set_read_timeout(Some(left)).ok()?;
+        line.clear();
+        let n = reader.read_until(b'\n', &mut line).ok()?;
+        if n == 0 {
+            return None;
+        }
+        read += n;
+        if let Ok(said) = serde_json::from_slice::<Value>(&line)
+            && said["jpeg"].is_string()
+        {
+            let mut frame = json!({});
+            for k in ["jpeg", "w", "h"] {
+                if let Some(v) = said.get(k) {
+                    frame[k] = v.clone();
+                }
+            }
+            return Some(frame);
+        }
+    }
+    None
+}
+
+#[cfg(not(unix))]
+fn watch_frame(_path: &Path) -> Option<Value> {
+    None
+}
+
+/// Emission's tools' names, as an agent calls them.
+const EMISSION_TOOL: &str = "mcp__emission__";
+/// Running's lines under a working chat: its latest tool calls (#492).
+const DOING_KEEP: usize = 2;
+
+/// Whether one of a turn's agents is at its browser's tools once msg has come, was being whether it was before: a
+/// call of Emission's begun (its block started, as it's streamed; or come whole), and it is; another tool's call, or
+/// text, begun, and it isn't. streamed: text come whole is what was streamed already, not looked at. Thinking, and the
+/// rest, leave it as it was (serverstate.turn_acting).
+fn turn_acting(msg: &Value, was: bool, streamed: bool) -> bool {
+    let stream = msg["type"] == "stream_event";
+    let blocks: Vec<&Value> = if stream {
+        let event = &msg["event"];
+        if event["type"] != "content_block_start" {
+            return was;
+        }
+        vec![&event["content_block"]]
+    } else {
+        msg["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c.is_object())
+            .collect()
+    };
+    let calls: Vec<&&Value> = blocks
+        .iter()
+        .filter(|b| matches!(b["type"].as_str(), Some("tool_use" | "server_tool_use")))
+        .collect();
+    if !calls.is_empty() {
+        return calls.iter().any(|b| {
+            b["name"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with(EMISSION_TOOL)
+        });
+    }
+    if !stream && streamed {
+        return was;
+    }
+    if blocks.iter().any(|b| b["type"] == "text") {
+        false
+    } else {
+        was
+    }
+}
+
+/// Whether any of a turn's agents (its own, and its subagents: msg's parent_tool_use_id) is at Emission's tools, once
+/// msg has come; by (whose call's begun) kept for it (serverstate.note_acting).
+fn note_acting(by: &mut BTreeMap<Option<String>, bool>, msg: &Value, streamed: bool) -> bool {
+    let who = msg["parent_tool_use_id"]
+        .as_str()
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned);
+    if turn_acting(msg, by.get(&who).copied().unwrap_or(false), streamed) {
+        by.insert(who, true);
+    } else {
+        by.remove(&who);
+    }
+    !by.is_empty()
+}
+
+/// Its turn's own tool calls as Running says them (and what they look at, for peek): whether that's changed.
+fn note_doing(session: &mut Session, msg: &Value) -> bool {
+    let mut changed = false;
+    for c in msg["message"]["content"].as_array().into_iter().flatten() {
+        if c["type"] != "tool_use" || !c["id"].is_string() {
+            continue;
+        }
+        let Some(name) = c["name"].as_str() else {
+            continue;
+        };
+        let inp = if c["input"].is_object() {
+            c["input"].clone()
+        } else {
+            json!({})
+        };
+        let began = session.turn_began.unwrap_or(0.0);
+        if !session.busy
+            || session
+                .doing
+                .last()
+                .is_some_and(|d| d["at"].as_f64().unwrap_or(0.0) < began)
+        {
+            // (a turn before's: gone)
+            session.doing.clear();
+            session.peeks.clear();
+        }
+        if name.starts_with("mcp__emission__") {
+            session.peeks.insert("browser".into(), json!({"at": now()}));
+        } else if name.starts_with("mcp__multiplex__")
+            && let Some(terminal) = inp["terminal"].as_str()
+            && !truthy(&inp["host"])
+        {
+            session
+                .peeks
+                .insert("terminal".into(), json!({"at": now(), "id": terminal}));
+        }
+        session
+            .doing
+            .push(json!({"text": crate::toolnames::doing(name, &inp), "at": now()}));
+        let extra = session.doing.len().saturating_sub(DOING_KEEP);
+        session.doing.drain(..extra);
+        changed = true;
+    }
+    changed
+}
+
+/// Whether anything's queued in it.
+pub(crate) fn queued(session: &Session) -> bool {
+    session.meta["queue"]["turns"]
+        .as_array()
+        .is_some_and(|t| !t.is_empty())
+}
+
+/// Whether the subscription a chat runs on is disabled on this host (Session.subscription_off).
+pub(crate) fn subscription_off(meta: &Value) -> bool {
+    crate::accounts::subscription(meta).is_some_and(|key| baude_accounts::disabled(&key))
+}
+
+/// Whether a chat's subscription is out (disabled, or exhausted till it resets): its queue waits, sent once it's back
+/// (send_ready), every head's banner saying so (hostqueue.paused).
+fn queue_paused(dir: &Path, session: &Session) -> bool {
+    crate::accounts::subscription(&session.meta).is_some_and(|key| {
+        baude_accounts::disabled(&key)
+            || crate::hostresume::exhausted(dir, &key, &session.meta["model"]).is_some()
+    })
+}
+
+/// Its queue sent now, or kept for its subscription to be back (hostqueue.wait_or_send).
+fn wait_or_send(server: &mut Server, session: &mut Session) {
+    if queue_paused(&server.dir, session) {
+        session.meta["queue_paused"] = json!(true);
+        let _ = session.save(&server.dir);
+    } else {
+        let _ = send_queue(server, session);
+    }
+}
+
+/// Whether a chat's queue waits for its subscription to be back (send_ready's).
+fn waits_paused(s: &Session) -> bool {
+    s.meta["queue_paused"] == true && queued(s) && !s.busy && s.deleting.is_none() && !s.queue_left
+}
+
+/// The chats whose queues wait for their subscription, with it and their model (under the lock), and the host's
+/// folder: what ready_back looks at off it.
+pub(crate) fn ready_asked(server: &Server) -> (PathBuf, Vec<(String, Option<String>, Value)>) {
+    let asked = server
+        .sessions
+        .iter()
+        .filter(|(_, s)| waits_paused(s))
+        .map(|(id, s)| {
+            (
+                id.clone(),
+                crate::accounts::subscription(&s.meta),
+                s.meta["model"].clone(),
+            )
+        })
+        .collect();
+    (server.dir.clone(), asked)
+}
+
+/// Those of them whose subscription's back (enabled again, or its window reset), read off the lock (the accounts
+/// file, the exhaustion cache).
+pub(crate) fn ready_back(
+    (dir, asked): (PathBuf, Vec<(String, Option<String>, Value)>),
+) -> Vec<String> {
+    asked
+        .into_iter()
+        .filter(|(_, key, model)| {
+            key.as_deref().is_none_or(|key| {
+                !baude_accounts::disabled(key)
+                    && crate::hostresume::exhausted(&dir, key, model).is_none()
+            })
+        })
+        .map(|(id, _, _)| id)
+        .collect()
+}
+
+/// Each chat's queue that waited for its subscription sent, now it's back (back: ready_back's): as at a turn's end,
+/// where no turn's going (hostqueue.send_ready, each look).
+pub(crate) fn send_ready(server: &mut Server, back: Vec<String>) {
+    for id in back {
+        let Some(mut s) = server.sessions.remove(&id) else {
+            continue;
+        };
+        if waits_paused(&s) {
+            s.meta.as_object_mut().unwrap().shift_remove("queue_paused");
+            let _ = send_queue(server, &mut s);
+        }
+        server.sessions.insert(id, s);
+    }
+}
+
+/// Each chat's queue a restart cut short sent now, as at a turn's end, where no turn's going (hostqueue.send_left).
+pub(crate) fn send_left(server: &mut Server) {
+    let ids: Vec<String> = server
+        .sessions
+        .iter()
+        .filter(|(_, s)| queued(s) && !s.busy && s.deleting.is_none())
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in ids {
+        let Some(mut s) = server.sessions.remove(&id) else {
+            continue;
+        };
+        wait_or_send(server, &mut s);
+        server.sessions.insert(id, s);
+    }
+}
+
+pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Result<()> {
+    let value = queue(session);
+    let turns = value["turns"].as_array().unwrap();
+    let upto = value["upto"].as_str();
+    let count = turns
+        .iter()
+        .position(|turn| turn["id"].as_str().is_some_and(|id| Some(id) == upto))
+        .map_or(turns.len(), |index| index + 1);
+    if count == 0 {
+        return Ok(());
+    }
+    let (going, rest) = turns.split_at(count);
+    put_queue(server, session, rest, None, None)?;
+    session.queue_held = false;
+    session.queue_left = false;
+    let mut offset = 0;
+    for run in going.chunk_by(|a, b| a["sender"] == b["sender"]) {
+        let mut blocks = Vec::new();
+        let mut texts = Vec::new();
+        for turn in run {
+            if let Some(content) = text(&turn["content"]) {
+                texts.push(content);
+            }
+            for block in turn["content"].as_array().into_iter().flatten() {
+                if block["type"] != "text" {
+                    blocks.push(block.clone());
+                } else if let Some(text) = text(&block["text"]) {
+                    texts.push(text);
+                }
+            }
+        }
+        let text = texts.join("\n\n");
+        let content = if blocks.is_empty() {
+            json!(text)
+        } else {
+            if !text.is_empty() {
+                blocks.push(json!({"type":"text","text":text}));
+            }
+            json!(blocks)
+        };
+        let uuid = if run.len() == 1 {
+            run[0]["id"].clone()
+        } else {
+            json!(new_id())
+        };
+        let result = input(
+            server,
+            0,
+            &json!({"_sender":run[0]["sender"]}),
+            session,
+            json!({"type":"user","uuid":uuid,"message":{"role":"user","content":content}}),
+            false,
+        );
+        if result.is_err() {
+            put_queue(server, session, &turns[offset..], None, None)?;
+            break;
+        }
+        // (a task's asks it held: sent, their waits on, joined in one message or not)
+        let ids: Vec<Value> = run.iter().map(|t| t["id"].clone()).collect();
+        crate::tasks::unqueued(server, session.session_id(), &ids);
+        offset += run.len();
+    }
+    Ok(())
+}
+
+fn shell_tool(tool: &Value) -> bool {
+    tool.as_str()
+        .is_some_and(|t| matches!(t.split('(').next(), Some("Bash" | "PowerShell")))
+}
+
+fn safe_mode(mode: &Value) -> bool {
+    mode.is_null() || matches!(mode.as_str(), Some("default" | "plan" | "acceptEdits"))
+}
+
+fn unsafe_session(session: &Session) -> bool {
+    !safe_mode(&session.meta["mode"])
+        || session.meta["bot"].is_object()
+        || session.allowed.contains("Bash")
+        || session.allowed.contains("PowerShell")
+        || session.meta["options"]["allowed_tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(shell_tool)
+}
+
+fn ask_timeout(session: &Session) -> Option<Duration> {
+    Duration::try_from_secs_f64(session.meta["ask_timeout"].as_f64()?)
+        .ok()
+        .filter(|wait| !wait.is_zero() && *wait < Duration::from_secs(31_536_000))
+}
+
+/// What a session's agent asked and wasn't answered, gone with its turn or itself: its questions' asks in the Inbox
+/// stopped too (Python's asks_gone).
+fn asks_gone(server: &mut Server, session: &mut Session) {
+    let sid = session.session_id().to_owned();
+    for (rid, held) in std::mem::take(&mut session.asks) {
+        if held["request"]["tool_name"] == "AskUserQuestion" {
+            crate::inbox::question_closed(server, &sid, &rid, false);
+        }
+    }
+    session.ask_due.clear();
+}
+
+/// Asks nobody answered in time, answered as the session's ask_default says; (session, request) of its questions'
+/// ones put in closed.
+pub(crate) fn resolve_asks(
+    sessions: &mut BTreeMap<String, Session>,
+    closed: &mut Vec<(String, String)>,
+) -> bool {
+    let now = Instant::now();
+    let mut changed = false;
+    for session in sessions.values_mut() {
+        let sid = session.session_id().to_owned();
+        let Some(wait) = ask_timeout(session) else {
+            continue;
+        };
+        let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) else {
+            continue;
+        };
+        let answered = !session.answerers.is_empty()
+            || session
+                .answerer_left
+                .is_some_and(|left| now.saturating_duration_since(left) < Duration::from_secs(20));
+        let allow = session.meta["ask_default"] == "allow";
+        session.ask_due.retain(|rid, due| {
+            if now < *due {
+                return true;
+            }
+            if answered {
+                *due = now + wait;
+                return true;
+            }
+            if let Some(ask) = session.asks.remove(rid) {
+                if ask["request"]["tool_name"] == "AskUserQuestion" {
+                    closed.push((sid.clone(), rid.clone()));
+                }
+                let input = ask["request"].get("input").cloned().unwrap_or_else(|| json!({}));
+                proc.send(control(&ask["request_id"], if allow { json!({"behavior":"allow","updatedInput":input}) }
+                    else { json!({"behavior":"deny","message":format!("Nobody answered within {} s.",wait.as_secs_f64())}) }));
+                changed = true;
+            }
+            false
+        });
+    }
+    changed
+}

@@ -7,6 +7,12 @@ mod shell;
 
 #[cfg(feature = "gpui")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // (Signal's reader's tools: Claude Code starts this binary as their MCP server, relaying to the window's Signal)
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--signal-mcp") && args.len() > 2 {
+        client_core::side_panel::signal::reader::mcp_relay(std::path::Path::new(&args[2]));
+        return Ok(());
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     shell::run()
 }

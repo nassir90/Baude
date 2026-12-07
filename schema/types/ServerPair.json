@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A host pairing itself with a Baude server's account (POST /api/pair): the code the account had made, and the name the host goes by there.",
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    }
+  },
+  "required": ["code", "name"],
+  "additionalProperties": false
+}

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "From a Baude server to a signed-in app, on its host list's WebSocket: every host the account has, sent first and again whenever one is paired, removed, dials in or drops out.",
+  "properties": {
+    "op": { "const": "server_hosts" },
+    "hosts": {
+      "type": "array",
+      "items": { "$ref": "ServerHost.json" }
+    }
+  },
+  "required": ["op", "hosts"],
+  "additionalProperties": false
+}

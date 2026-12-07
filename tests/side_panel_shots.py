@@ -67,6 +67,7 @@ class Host:
         self.req = 10
         self.sessions = {}
         self.messages = []
+        self.ch.keep_alive()  # (a ping every PING_S: the host takes a silent link for gone, mid-wait on a long turn)
         self.ch.send({"op": "subscribe", "req": 1})
 
     def pump(self, until, timeout=60, what="a message"):

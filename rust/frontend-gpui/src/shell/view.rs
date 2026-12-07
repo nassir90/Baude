@@ -307,6 +307,8 @@ impl Shell {
                             .text_color(theme.muted_foreground)
                             .child(waiting.to_string()),
                     )
+                    // (the asks' dot beside their count, as a waiting chat's)
+                    .child(div().mr(px(4.)).size(px(8.)).rounded_full().bg(theme.warning))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.show_main(page, cx)))
                 .into_any_element()
@@ -455,10 +457,18 @@ impl Shell {
         } else {
             theme.foreground
         };
-        let title = self
-            .current()
-            .map(desktop::chat_title)
-            .unwrap_or_else(|| say("sidebar.new_session", &[]));
+        // (a page other than a chat: its own title, and none of a chat's controls)
+        let chat_page = self.view.main == MainPage::Chat;
+        let title = match self.view.main {
+            MainPage::Chat => self
+                .current()
+                .map(desktop::chat_title)
+                .unwrap_or_else(|| say("sidebar.new_session", &[])),
+            MainPage::Feedback => self.feedback_title(),
+            MainPage::Meta => say("meta_settings.title", &[]),
+            MainPage::Shared => say("shared_docs.title", &[]),
+            MainPage::Inbox => say("inbox.title", &[]),
+        };
         let title: String = if title.chars().count() > 48 {
             title.chars().take(47).chain(['…']).collect()
         } else {
@@ -554,7 +564,7 @@ impl Shell {
         let right = row()
             .gap(px(4.))
             .pr(px(4.))
-            .when(selected.is_some_and(|m| m.fast) || fast, |el| {
+            .when(chat_page && (selected.is_some_and(|m| m.fast) || fast), |el| {
                 el.child(
                     flat("fast")
                         .tooltip(say("chat_header.fast_tip", &[]))
@@ -567,6 +577,7 @@ impl Shell {
                         })),
                 )
             })
+            .when(chat_page, |el| el
             .child(hang(
                 flat("model")
                     .tooltip(say("common.model", &[]))
@@ -616,7 +627,7 @@ impl Shell {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Mode, cx))),
                 menu_for(Menu::Mode),
                 true,
-            ))
+            )))
             .child(
                 flat("panel-toggle")
                     .tooltip(say("side_panel.toggle_tip", &[]))
@@ -1943,6 +1954,24 @@ pub(super) fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::The
 
 /// A short id for a piece of text (element ids for code boxes and their copy buttons).
 /// Text as Markdown, as the chat draws it (its code blocks with their language and a copy button).
+/// A heading whose words start with a # ("### #128 Add…") kept whole: escaped, as the markdown parser drops it.
+fn heading_hashes(text: &str) -> String {
+    if !text.contains("# #") {
+        return text.to_owned();
+    }
+    text.split_inclusive('\n')
+        .map(|line| {
+            let marks = line.len() - line.trim_start_matches('#').len();
+            match line[marks..].strip_prefix(' ') {
+                Some(rest) if (1..=6).contains(&marks) && rest.starts_with('#') => {
+                    format!("{} \\{rest}", &line[..marks])
+                }
+                _ => line.to_owned(),
+            }
+        })
+        .collect()
+}
+
 pub(super) fn markdown_view(
     id: impl Into<gpui::ElementId>,
     text: &str,
@@ -1956,13 +1985,13 @@ pub(super) fn markdown_view(
     let dim = theme.muted_foreground;
     let mut style = TextViewStyle::default()
         .paragraph_gap(gpui::rems(0.35))
-        .heading_font_size(move |level, _| {
-            px(match level {
-                1 => 22.,
-                2 => 18.,
-                3 => 16.,
-                _ => 15.,
-            })
+        // (as the Python view sizes them, .md-h1 and .md-h2: the text's size from ### on, bold)
+        .heading_font_size(move |level, base| {
+            base * match level {
+                1 => 1.44,
+                2 => 1.2,
+                _ => 1.,
+            }
         });
     style.is_dark = dark;
     if dark {
@@ -1970,7 +1999,7 @@ pub(super) fn markdown_view(
     }
     let mut refinement = gpui::StyleRefinement::default();
     refinement.background = Some(code_bg.into());
-    TextView::markdown(id, text.to_owned(), window, cx)
+    TextView::markdown(id, heading_hashes(text), window, cx)
         .selectable(true)
         .style(style.code_block(refinement))
         .code_block_actions(move |block, _, _| {

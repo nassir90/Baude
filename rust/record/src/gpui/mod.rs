@@ -228,6 +228,24 @@ impl Record {
                 me.open_chat(&chat.path, false, cx);
             }
         }
+        // (RECORD_ACT: one of the window's actions (the gtk-rs window's names) done a moment after it's up, for the
+        // screenshot drivers)
+        if let Ok(act) = std::env::var("RECORD_ACT") {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let _ = this.update_in(cx, |this, window, cx| match act.as_str() {
+                    "settings" => this.settings(window, cx),
+                    "openchat" => this.choose_chat(window, cx),
+                    "export" => this.ask_export(false, window, cx),
+                    "exportall" => this.ask_export(true, window, cx),
+                    "rename" => this.ask_rename(&say("common.rename", &[]), &say("common.rename", &[]), window, cx),
+                    "delete" => this.ask_delete(window, cx),
+                    "new" => this.new_notebook(window, cx),
+                    _ => eprintln!("record: no action {act}"),
+                });
+            })
+            .detach();
+        }
         // (the notebooks rolled into the one zip every 10 minutes, if they've changed)
         cx.spawn(async move |this, cx| {
             loop {

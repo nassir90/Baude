@@ -142,6 +142,13 @@ pub fn run(launch: Launch) -> ExitCode {
             }
             let win = Win::new(app, &launch);
             win.window.present();
+            // (RECORD_ACT: one of the window's actions done a moment after it's up, for the screenshot drivers)
+            if let Ok(act) = std::env::var("RECORD_ACT") {
+                let w = win.window.clone();
+                glib::timeout_add_seconds_local_once(1, move || {
+                    let _ = WidgetExt::activate_action(&w, &format!("win.{act}"), None);
+                });
+            }
             *held.borrow_mut() = Some((win, style));
         });
     }

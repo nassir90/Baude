@@ -1639,3 +1639,144 @@ fn tail(text: &str, most: usize) -> &str {
     }
     &text[from..]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Meta's journal taken through actions, keeps and turns in any order: a turn's changes to the chats are one
+    /// action, each chat marked once in it as mark_after says for the marks it was given; kept or undone, its marks
+    /// go; a highlight lasts till the next turn.
+    #[test]
+    fn any_order_of_actions() {
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let hows = ["added", "removed", "moved", "archived", "edited"];
+        // (MetaTools' MARK_AFTER and MARK_STRENGTH, written out: a row marked twice keeps this)
+        let after = |first: &str, second: &str| -> Option<String> {
+            let strength = |how: &str| match how {
+                "archived" => 4,
+                "added" => 3,
+                "moved" => 2,
+                "edited" => 1,
+                _ => 0,
+            };
+            match (first, second) {
+                ("added", "removed") | ("added", "archived") | ("archived", "added") => None,
+                ("removed", "added") => Some("edited".into()),
+                ("moved", "removed") | ("edited", "removed") => Some("removed".into()),
+                _ if strength(first) > strength(second) => Some(first.into()),
+                _ => Some(second.into()),
+            }
+        };
+        for _ in 0..300 {
+            let mut journal = Journal::default();
+            // (each chat's marks given in this turn, in order: what its mark should be)
+            let mut given: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for _ in 0..30 {
+                match next(6) {
+                    0 => {
+                        journal.turn();
+                        given.clear();
+                        assert!(journal.highlight.is_empty());
+                    }
+                    1 => {
+                        let chat = format!("c{}", next(4));
+                        journal.highlight.insert(chat.clone());
+                    }
+                    2 | 3 => {
+                        let chat = format!("c{}", next(4));
+                        let how = hows[next(5) as usize].to_owned();
+                        let id = journal.act(
+                            "said".into(),
+                            "move",
+                            json!({}),
+                            vec![Mark {
+                                chat: chat.clone(),
+                                how: how.clone(),
+                                note: String::new(),
+                            }],
+                        );
+                        given.entry(chat).or_default().push(how);
+                        let unkept = journal.unkept();
+                        assert!(unkept.iter().any(|a| a.id == id));
+                        // (one unkept action a turn: the bundle)
+                        let this_turn = unkept.iter().filter(|a| a.turn == journal.turn).count();
+                        assert_eq!(this_turn, 1);
+                        let bundle = unkept.iter().find(|a| a.id == id).unwrap();
+                        for (chat, hows) in &given {
+                            let mut want: Option<String> = None;
+                            for how in hows {
+                                want = match want {
+                                    None => Some(how.clone()),
+                                    Some(first) => after(&first, how),
+                                };
+                            }
+                            let got = bundle
+                                .marks
+                                .iter()
+                                .filter(|m| &m.chat == chat)
+                                .collect::<Vec<_>>();
+                            assert!(got.len() <= 1);
+                            assert_eq!(
+                                got.first().map(|m| m.how.clone()),
+                                want,
+                                "{chat}: {hows:?}"
+                            );
+                        }
+                    }
+                    4 => {
+                        let ids: Vec<String> =
+                            journal.unkept().iter().map(|a| a.id.clone()).collect();
+                        journal.keep(&ids);
+                        given.clear();
+                        assert!(journal.unkept().is_empty());
+                        assert!(
+                            journal
+                                .marks()
+                                .values()
+                                .all(|(m, _)| m.how == "highlighted")
+                        );
+                    }
+                    _ => {
+                        // (a change that marks nothing: kept as it's made, never the bundle)
+                        let id = journal.act("set".into(), "show_groups", json!({}), Vec::new());
+                        assert!(journal.actions.iter().any(|a| a.id == id && a.kept));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The JSON-RPC handshake and listing are answered at once, a call is handed back, a notification isn't answered.
+    #[test]
+    fn rpc_lines() {
+        let listed = rpc(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+        let Rpc::Answer(listed) = listed else {
+            panic!("tools/list answered")
+        };
+        let listed: Value = serde_json::from_str(&listed).unwrap();
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(names.len(), tools().as_array().unwrap().len());
+        assert!(names.contains(&"move_chats"));
+        assert_eq!(
+            rpc(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
+            Rpc::Nothing
+        );
+        assert_eq!(rpc("not json"), Rpc::Nothing);
+        assert!(matches!(
+            rpc(r#"{"jsonrpc":"2.0","id":"x","method":"tools/call","params":{"name":"undo","arguments":{"action":"last"}}}"#),
+            Rpc::Call { name, .. } if name == "undo"
+        ));
+    }
+}

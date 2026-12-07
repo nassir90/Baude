@@ -338,6 +338,7 @@ impl Inner {
         let scale = self.picture.scale_factor();
         if w > 0 && h > 0 {
             self.with(|p| p.set_picture(f64::from(w), f64::from(h), f64::from(scale)));
+            self.presence.queue_draw();
         }
     }
 
@@ -957,6 +958,12 @@ impl Inner {
         if !pane.presence_wanted() {
             return;
         }
+        // (the area's the picture's own: the frame placed in it as it's drawn now)
+        pane.set_picture(
+            f64::from(area.width()),
+            f64::from(area.height()),
+            f64::from(area.scale_factor()),
+        );
         let Some((x, y, w, h, sx, sy)) = pane.frame_rect() else {
             return;
         };

@@ -477,11 +477,13 @@ impl Render for BrowserPane {
         )
         .disabled(!drives)
         .on_click(cx.listener(|this, _, _, cx| this.act(Pane::reload, cx)));
+        // (a column: the field stretched across it, the bar's spare room, at least ADDRESS_PX)
         let address = div()
             .flex()
+            .flex_col()
             .flex_1()
             .min_w(px(core::ADDRESS_PX as f32))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.address).small().w_full().disabled(!drives)));
+            .child(Input::new(&self.address).small().disabled(!drives));
         let new = flat_icon("b-new", "adwaita/tab-new-symbolic.svg", say("browser.new_tab", &[]))
             .disabled(!drives)
             .on_click(cx.listener(|this, _, _, cx| this.act(Pane::new_tab, cx)));

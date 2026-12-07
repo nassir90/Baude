@@ -89,6 +89,22 @@ SCENES = [("chat", TURN, True, None), ("empty", None, False, None), ("long", LON
     (name, chat, False, name) for name, (chat, _where, _opened) in TRANSCRIPT.SCENES.items()]
 
 
+def claude_known():
+    """The sandboxed host told what its claude says to initialize (its models and commands), as a host is once any
+    chat's claude has started there (serversessions.from_claude keeps it in server.json): what the Rust frontends' pickers
+    and / list show before the chat's own claude says, where the Python window's own claude has just told it. The fake
+    claude's, written before the host starts."""
+    import fake_claude
+    from baudelib import atomicfile, serverstate
+    state = serverstate.state_home()
+    assert os.path.realpath(state).startswith(os.path.realpath(T.TMP)), f"not the sandbox's: {state}"
+    os.makedirs(state, exist_ok=True)
+    path = os.path.join(state, "server.json")
+    me = atomicfile.read_json(path, {})
+    me["init"] = {"commands": fake_claude.COMMANDS, "models": fake_claude.MODELS}
+    atomicfile.write_json(path, me, indent=1)
+
+
 def python_shot(app, chat, panel, scheme, theme, path, scene=None):
     import themelook
     from baudelib import themes
@@ -184,6 +200,7 @@ def main():
     out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
 
+    claude_known()
     log = open(os.path.join(T.TMP, "host.log"), "wb")
     host = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(T.HERE), "baude_headless.py"), "serve"],
                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)

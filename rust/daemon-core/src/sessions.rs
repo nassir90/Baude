@@ -191,7 +191,8 @@ pub(crate) fn program(model: &Value) -> &'static str {
 
 pub(crate) fn can_run(server: &Server, model: &Value) -> bool {
     match program(model) {
-        "claude" => agent::claude().is_some(),
+        // (Claude's: always, as server.py's has it: one with no claude here starts, and its turn says what's missing)
+        "claude" => true,
         "codex" => crate::codex::exe().is_some(),
         // (agy here isn't every Antigravity model: one it lists, (none listed: agy here gone))
         "antigravity" => {
@@ -1448,6 +1449,13 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
             );
         }
         server.dirty = true;
+    }
+    let program_name = program(&session.meta["model"]);
+    if matches!(program_name, "claude" | "codex" | "antigravity")
+        && let Some(dep) = crate::deps::missing(program_name)
+    {
+        let feature = if program_name == "claude" { "report.claude".to_owned() } else { format!("programs.{program_name}") };
+        return Err(invalid(crate::deps::say(&dep, &feature)));
     }
     let resumed = session.transcript(&server.dir).is_some();
     // (a new agent, its model's perhaps: how it says what it writes learned again; nothing of the last one's going)

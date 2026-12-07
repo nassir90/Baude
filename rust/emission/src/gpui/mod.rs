@@ -4,6 +4,8 @@
 //! for the next browser on its profile, and the theme's scene behind it.
 
 mod web;
+#[cfg(target_os = "linux")]
+mod x11;
 
 use std::{
     cell::{Cell, RefCell},
@@ -307,6 +309,16 @@ impl Model {
                         m.downloads.borrow_mut().push(json!({"name": name, "path": if ok { json!(path) } else { Value::Null }}));
                     }
                 });
+            // (on Linux into GPUI's X11 window as the X server has it: GPUI won't hand its handle over)
+            #[cfg(target_os = "linux")]
+            let view = {
+                let _ = window;
+                match x11::own_window(APP_ID) {
+                    Some(parent) => builder.build_as_child(&parent),
+                    None => Err(wry::Error::UnsupportedWindowHandle),
+                }
+            };
+            #[cfg(not(target_os = "linux"))]
             let view = builder.build_as_child(window);
             #[cfg(not(target_os = "macos"))]
             if let Some(m) = me.upgrade() {

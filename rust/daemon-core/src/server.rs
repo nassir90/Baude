@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -1332,10 +1332,24 @@ pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
     // The stdin copy can be blocked if SSH still has its sending end open.
     // The process may exit as soon as the host's reading end closes.
     std::thread::spawn(move || {
-        let _ = io::copy(&mut io::stdin().lock(), &mut writer);
+        let _ = pass(&mut io::stdin().lock(), &mut writer);
         let _ = writer.shutdown(std::net::Shutdown::Write);
     });
-    let mut stdout = io::stdout().lock();
-    io::copy(&mut stream, &mut stdout)?;
-    stdout.flush()
+    pass(&mut stream, &mut io::stdout().lock())
+}
+
+/// What's read passed on as it comes. Not io::copy: on Linux, between a pipe and a socket, that's a splice, which
+/// holds what it has read until more comes (a request, or its answer, waited for the phone's next ping: BaudeInternal#612).
+fn pass(from: &mut impl Read, to: &mut impl Write) -> io::Result<()> {
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = match from.read(&mut buf) {
+            Ok(0) => return to.flush(),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        to.write_all(&buf[..n])?;
+        to.flush()?;
+    }
 }

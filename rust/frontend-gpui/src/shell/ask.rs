@@ -46,6 +46,8 @@ pub(super) struct AskUi {
     pub fields: BTreeMap<String, Field>,
     pub tall: Rc<Cell<f32>>,
     pub filled_from: Option<String>,
+    /// Shown in the chat that asked: who it's from not said.
+    pub no_sender: bool,
 }
 
 pub(super) enum Field {
@@ -80,6 +82,7 @@ impl AskUi {
             fields: BTreeMap::new(),
             tall: Rc::new(Cell::new(0.)),
             filled_from: None,
+            no_sender: false,
         };
         ui.make_fields(item, window, cx);
         ui
@@ -346,9 +349,9 @@ impl Shell {
             let ui = AskUi::new(item, window, cx);
             self.inbox.asks.insert(key.clone(), ui);
         }
-        let (opened, mut n) = {
+        let (opened, mut n, no_sender) = {
             let ui = &self.inbox.asks[&key];
-            (ui.opened, ui.shown)
+            (ui.opened, ui.shown, ui.no_sender)
         };
         // (a new version: shown, if the latest was)
         n = n.clamp(1, item.ask.versions.len().max(1));
@@ -358,8 +361,7 @@ impl Shell {
         // who asked, and its state
         let from = item.from_line();
         let state = item.state_line().unwrap_or_default();
-        let face = item
-            .from_bot()
+        let face = (item.from_bot() && !no_sender)
             .then(|| self.avatar(face_key(item), &flat(&item.ask.bot).cloned().unwrap_or_default(), 20., cx));
         let asker = (!item.ask.session.is_empty() && item.chat.is_some()).then(|| HostItem {
             host: item.host.clone(),
@@ -425,7 +427,7 @@ impl Shell {
                     .text_size(px(metrics.caption))
                     .text_color(theme.muted_foreground)
                     .when(asker.is_some(), |el| el.cursor_pointer().hover(|s| s.text_color(theme.link)))
-                    .child(from)
+                    .when(!no_sender, |el| el.child(from))
                     .when_some(asker, |el, chat| {
                         el.on_click(cx.listener(move |this, _, window, cx| {
                             this.open_chat(chat.clone(), window, cx);
@@ -1238,6 +1240,83 @@ impl Shell {
             .child(head)
             .child(inside)
             .into_any_element()
+    }
+
+    /// An ask a chat's agent made, shown in that chat as the Inbox shows it (inboxview.AskInChat): its card, who it's
+    /// from not said, a quiet ↩ Reply in its head that answers it from the chat's own box; None once it's answered or
+    /// dismissed (the call's own card then, with Answered under it).
+    pub(super) fn ask_in_chat(
+        &mut self,
+        key: &HostItem,
+        metrics: Metrics,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let item = self.network.read(|app| inbox::in_chat(app, key))?;
+        self.asks_seen.insert(key.clone());
+        if !self.inbox.asks.contains_key(key) {
+            let ui = AskUi::new(&item, window, cx);
+            self.inbox.asks.insert(key.clone(), ui);
+        }
+        if let Some(ui) = self.inbox.asks.get_mut(key) {
+            ui.no_sender = true;
+        }
+        let theme = cx.theme().clone();
+        let card = self.ask_card(&item, "", metrics, window, cx);
+        let k = key.clone();
+        let reply = div()
+            .id(SharedString::from(format!("reply-{}-{}", key.host, key.id)))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.))
+            .px(px(8.))
+            .py(px(2.))
+            .rounded(px(6.))
+            .opacity(0.78)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+            .child(icon("adwaita/mail-reply-sender-symbolic.svg"))
+            .child(say("inbox.reply", &[]))
+            .on_click(cx.listener(move |this, _, window, cx| this.reply_to_ask(k.clone(), window, cx)));
+        Some(
+            div()
+                .relative()
+                .child(card)
+                .child(div().absolute().top(px(10.)).right(px(16.)).child(reply))
+                .into_any_element(),
+        )
+    }
+
+    /// An ask of this chat's answered in words from its box (its card's Reply): the box says so over it, and what's
+    /// sent next goes to the ask (inbox_say), not the chat.
+    pub(super) fn reply_to_ask(&mut self, key: HostItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.reply_ask = Some(key);
+        self.composer.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    /// What's written sent to the ask being replied to; put back, and said, if its host won't take it.
+    pub(super) fn send_reply(&mut self, key: HostItem, typed: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.reply_ask = None;
+        self.composer.update(cx, |input, cx| input.set_value("", window, cx));
+        let request = Request::Say { ask: key.id.clone(), text: typed.clone(), attachments: vec![] };
+        self.request(&key.host, request.to_value(), move |this, reply, cx| {
+            if let Some(why) = inbox::reply_error(&reply) {
+                this.toast(&why, cx);
+                let handle = this.window;
+                cx.spawn(async move |weak, cx| {
+                    let _ = cx.update_window(handle, |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            if this.composer.read(cx).value().is_empty() {
+                                this.composer.update(cx, |input, cx| input.set_value(typed, window, cx));
+                            }
+                        });
+                    });
+                })
+                .detach();
+            }
+        }, cx);
     }
 
     /// An answered ask's last word: what was said (written, or the button pressed) as a bubble, Queued with Send now;

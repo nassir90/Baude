@@ -5633,8 +5633,10 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gtk4",
+ "image",
  "libadwaita",
  "serde_json",
+ "smallvec",
  "tokio",
  "vte4",
 ]

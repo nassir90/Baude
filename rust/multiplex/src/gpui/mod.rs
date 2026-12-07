@@ -1,0 +1,504 @@
+//! Multiplex in GPUI: its window (the frame, "Multiplex" over the picked terminal's host, a New tab button), its
+//! tabs (a borderless strip only with more than one, as Emission's), a terminal each; and the requests of Bots'
+//! terminal tools, answered from its terminals.
+
+mod term;
+
+use std::{
+    borrow::Cow,
+    path::PathBuf,
+    process::ExitCode,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+
+use baude_theme::Theme;
+use client_core::{
+    copy::say,
+    terminal::link::{self, Call, Op, Pending, Screen},
+    wire::constants,
+};
+use frontend_gpui::{assets::Assets, theme as gpui_theme};
+use gpui::{
+    App, AppContext, Application, Bounds, Context, Entity, Render, Subscription, Window,
+    WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::*, px, size,
+};
+use gpui_component::{ActiveTheme, IconName, Root, ThemeMode, TitleBar, button::{Button, ButtonVariants}};
+use serde_json::{Value, json};
+use term::{Emitted, Terminal};
+
+use crate::Launch;
+
+static THEMED: AtomicBool = AtomicBool::new(false);
+
+pub fn themed() -> bool {
+    THEMED.load(Ordering::Relaxed)
+}
+
+pub fn run(launch: Launch) -> ExitCode {
+    let package = match load_theme(launch.theme.as_deref()) {
+        Ok(package) => package,
+        Err(error) => {
+            eprintln!("multiplex: the theme: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    THEMED.store(launch.theme.is_some(), Ordering::Relaxed);
+    Application::new().with_assets(Assets).run(move |cx: &mut App| {
+        gpui_component::init(cx);
+        let fonts: Vec<Cow<'static, [u8]>> =
+            client_core::fonts::BUNDLED.iter().map(|(_, bytes)| Cow::Borrowed(*bytes)).collect();
+        if let Err(error) = cx.text_system().add_fonts(fonts) {
+            eprintln!("multiplex: the bundled fonts: {error}");
+        }
+        let mode = if launch.dark { ThemeMode::Dark } else { ThemeMode::Light };
+        if let Err(error) = gpui_theme::apply(&package, mode, None, cx) {
+            eprintln!("multiplex: the theme {}: {error}", package.name);
+        }
+        let app = cx.new(|cx| Multiplex::new(launch.clone(), cx));
+        if !launch.empty {
+            let first = (!launch.command.is_empty()).then(|| launch.command.clone());
+            app.update(cx, |this, cx| {
+                this.open(first, Some(launch.cwd.clone()), launch.title.clone(), true, cx);
+            });
+        } else {
+            let app = app.downgrade();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_secs(60)).await;
+                let none = app.update(cx, |this, _| this.window.is_none()).unwrap_or(true);
+                if none {
+                    let _ = cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+        }
+        // (kept alive: the app holds itself till its last tab's closed)
+        std::mem::forget(app);
+    });
+    ExitCode::SUCCESS
+}
+
+fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Error> {
+    match path {
+        Some(path) if path.is_dir() => Theme::load_directory(path, constants::VERSION as i64),
+        Some(path) => Theme::load(path, constants::VERSION as i64),
+        None => Theme::from_files("Default", None, None),
+    }
+}
+
+/// The app: its terminals, its one window, and Bots' requests.
+pub struct Multiplex {
+    launch: Launch,
+    terms: Vec<Entity<Terminal>>,
+    selected: usize,
+    window: Option<gpui::WindowHandle<Root>>,
+    n: u32,
+    pending: Vec<(Pending, Entity<Terminal>, Call)>,
+    checking: bool,
+    _server: Option<link::Server>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Multiplex {
+    fn new(launch: Launch, cx: &mut Context<Self>) -> Self {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        #[cfg(unix)]
+        let server = match link::Server::listen(tx) {
+            Ok(server) => Some(server),
+            Err(error) => {
+                eprintln!("multiplex: Bots can't reach its terminals: {error}");
+                None
+            }
+        };
+        #[cfg(not(unix))]
+        let server = {
+            drop(tx);
+            None
+        };
+        cx.spawn(async move |this, cx| {
+            while let Some(call) = rx.recv().await {
+                if this.update(cx, |this, cx| this.take(call, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            launch,
+            terms: Vec::new(),
+            selected: 0,
+            window: None,
+            n: 0,
+            pending: Vec::new(),
+            checking: false,
+            _server: server,
+            _subscriptions: Vec::new(),
+        }
+    }
+
+    fn ensure_window(&mut self, cx: &mut Context<Self>) -> gpui::WindowHandle<Root> {
+        if let Some(window) = self.window {
+            return window;
+        }
+        let (w, h) = self.launch.size.map(|(w, h)| (w as f32, h as f32)).unwrap_or((900., 580.));
+        let bounds = match self.launch.size {
+            Some(_) => Bounds { origin: point(px(0.), px(0.)), size: size(px(w), px(h)) },
+            None => Bounds::centered(None, size(px(w), px(h)), cx),
+        };
+        let app = cx.entity();
+        let window = cx
+            .open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitleBar::title_bar_options()),
+                    window_decorations: Some(WindowDecorations::Client),
+                    app_id: Some(crate::APP_ID.into()),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    window.set_window_title("Multiplex");
+                    let view = cx.new(|_| WindowView { app: app.clone() });
+                    cx.new(|cx| Root::new(view, window, cx))
+                },
+            )
+            .expect("open the Multiplex window");
+        let app = cx.entity().downgrade();
+        let _ = window.update(cx, |_, window, cx| {
+            window.on_window_should_close(cx, move |_, cx| {
+                if let Some(app) = app.upgrade() {
+                    app.update(cx, |this, cx| this.close_all(cx));
+                }
+                true
+            });
+        });
+        self.window = Some(window);
+        window
+    }
+
+    /// A new tab running argv (the user's shell if none) in cwd: its terminal.
+    fn open(
+        &mut self,
+        argv: Option<Vec<String>>,
+        cwd: Option<PathBuf>,
+        title: Option<String>,
+        show: bool,
+        cx: &mut Context<Self>,
+    ) -> Entity<Terminal> {
+        let window = self.ensure_window(cx);
+        self.n += 1;
+        let id = format!("{}.{}", std::process::id(), self.n);
+        let cwd = cwd.unwrap_or_else(|| self.launch.cwd.clone());
+        let term = cx.new(|cx| Terminal::new(id, argv.unwrap_or_default(), cwd, title, cx));
+        let sub = cx.subscribe(&term, |this, term, event: &Emitted, cx| match event {
+            Emitted::Exited => {
+                if term.read(cx).kept_to_read() {
+                    cx.notify();
+                } else {
+                    this.close_tab(&term, cx);
+                }
+            }
+            Emitted::Titled => cx.notify(),
+            Emitted::NewTab => {
+                this.open(None, None, None, true, cx);
+            }
+            Emitted::CloseTab => this.close_tab(&term, cx),
+        });
+        self._subscriptions.push(sub);
+        self.terms.push(term.clone());
+        self.selected = self.terms.len() - 1;
+        let focus = term.clone();
+        let _ = window.update(cx, |_, window, cx| {
+            focus.read(cx).focus(window);
+            if show {
+                window.activate_window();
+            }
+        });
+        cx.notify();
+        term
+    }
+
+    fn close_tab(&mut self, term: &Entity<Terminal>, cx: &mut Context<Self>) {
+        let Some(at) = self.terms.iter().position(|t| t == term) else { return };
+        let term = self.terms.remove(at);
+        term.update(cx, |t, _| t.stop());
+        if self.selected >= self.terms.len() {
+            self.selected = self.terms.len().saturating_sub(1);
+        } else if at < self.selected {
+            self.selected -= 1;
+        }
+        if self.terms.is_empty() {
+            self._server.take();
+            cx.quit();
+            return;
+        }
+        if let (Some(window), Some(current)) = (self.window, self.terms.get(self.selected).cloned()) {
+            let _ = window.update(cx, |_, window, cx| current.read(cx).focus(window));
+        }
+        cx.notify();
+    }
+
+    fn close_all(&mut self, cx: &mut Context<Self>) {
+        for term in &self.terms {
+            term.update(cx, |t, _| t.stop());
+        }
+        self._server.take();
+        cx.quit();
+    }
+
+    fn pick(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(term) = self.terms.get(at) {
+            self.selected = at;
+            term.read(cx).focus(window);
+            cx.notify();
+        }
+    }
+
+    fn find(&self, id: &str, cx: &App) -> Result<Entity<Terminal>, String> {
+        self.terms
+            .iter()
+            .find(|t| t.read(cx).id == id)
+            .cloned()
+            .ok_or_else(|| format!("no terminal {id} (list_terminals: the ones there are)"))
+    }
+
+    fn take(&mut self, call: Call, cx: &mut Context<Self>) {
+        let request = match call.request.clone() {
+            Ok(request) => request,
+            Err(why) => return call.fail(why),
+        };
+        let bot = request.bot.clone();
+        let found = |this: &Self, id: &str, cx: &mut Context<Self>| {
+            let term = this.find(id, cx)?;
+            term.update(cx, |t, cx| t.touched(bot.as_ref(), cx));
+            Ok::<_, String>(term)
+        };
+        match request.op {
+            Op::Info => call.answer(json!({"pid": std::process::id(), "app": "multiplex", "opens": true})),
+            Op::List { query } => {
+                let out: Vec<Value> = self
+                    .terms
+                    .iter()
+                    .filter_map(|t| link::listed(t.read(cx) as &dyn Screen, "multiplex", &query))
+                    .map(Value::Object)
+                    .collect();
+                call.answer(json!({"terminals": out}));
+            }
+            Op::Open { argv, cwd, title, show } => {
+                let term = self.open(argv, cwd, title, show, cx);
+                term.update(cx, |t, cx| {
+                    t.touched(bot.as_ref(), cx);
+                    t.output_from = Some(0);
+                });
+                self.wait(Pending::settle(true, true, "multiplex"), term, call, cx);
+            }
+            Op::Read { terminal, above } => match found(self, &terminal, cx) {
+                Ok(term) => {
+                    let t = term.read(cx);
+                    let mut out = link::info(t, "multiplex");
+                    out.extend(link::screen(t, above));
+                    call.answer(Value::Object(out));
+                }
+                Err(why) => call.fail(why),
+            },
+            Op::Type { terminal, text, enter } => match found(self, &terminal, cx) {
+                Ok(term) => {
+                    let typed = term.update(cx, |t, _| {
+                        let row = (enter || text.ends_with(['\n', '\r'])).then(|| link::answer_row(t, &text)).flatten();
+                        t.output_from = row;
+                        t.type_bytes(&link::typed_bytes(&text, enter))
+                    });
+                    match typed {
+                        Ok(()) => self.wait(Pending::settle(false, false, "multiplex"), term, call, cx),
+                        Err(why) => call.fail(why),
+                    }
+                }
+                Err(why) => call.fail(why),
+            },
+            Op::Key { terminal, bytes } => match found(self, &terminal, cx) {
+                Ok(term) => {
+                    let typed = term.update(cx, |t, _| {
+                        t.output_from = None;
+                        t.type_bytes(bytes.as_bytes())
+                    });
+                    match typed {
+                        Ok(()) => self.wait(Pending::settle(false, false, "multiplex"), term, call, cx),
+                        Err(why) => call.fail(why),
+                    }
+                }
+                Err(why) => call.fail(why),
+            },
+            Op::Wait { terminal, pattern, quiet, timeout } => match found(self, &terminal, cx) {
+                Ok(term) => {
+                    let t = term.read(cx);
+                    let pending = Pending::wait(t, pattern.as_deref(), quiet, timeout, t.output_from);
+                    self.wait(pending, term, call, cx);
+                }
+                Err(why) => call.fail(why),
+            },
+            Op::Close { terminal } => match found(self, &terminal, cx) {
+                Ok(term) => {
+                    let id = term.read(cx).id.clone();
+                    call.answer(json!({"closed": id}));
+                    term.update(cx, |t, cx| t.close(cx));
+                }
+                Err(why) => call.fail(why),
+            },
+        }
+    }
+
+    fn wait(&mut self, pending: Pending, term: Entity<Terminal>, call: Call, cx: &mut Context<Self>) {
+        self.pending.push((pending, term, call));
+        if self.checking {
+            return;
+        }
+        self.checking = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                let more = this
+                    .update(cx, |this, cx| {
+                        let all = std::mem::take(&mut this.pending);
+                        for (pending, term, call) in all {
+                            match pending.check(term.read(cx) as &dyn Screen) {
+                                Some(reply) => call.answer(reply),
+                                None => {
+                                    term.update(cx, |t, cx| {
+                                        if t.bot.is_some() {
+                                            t.glow_on(None, cx);
+                                        }
+                                    });
+                                    this.pending.push((pending, term, call));
+                                }
+                            }
+                        }
+                        let more = !this.pending.is_empty();
+                        this.checking = more;
+                        more
+                    })
+                    .unwrap_or(false);
+                if !more {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+struct WindowView {
+    app: Entity<Multiplex>,
+}
+
+impl Render for WindowView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let app = self.app.read(cx);
+        let terms = app.terms.clone();
+        let selected = app.selected;
+        let current = terms.get(selected).cloned();
+        let host = current.as_ref().map(|t| t.read(cx).host_label()).unwrap_or_default();
+        let gap = frontend_px("gap.inside");
+        let ink = theme.foreground;
+        let app_entity = self.app.clone();
+        let new_tab = Button::new("new-tab")
+            .ghost()
+            .icon(IconName::Plus)
+            .tooltip(say("browser.new_tab", &[]))
+            .on_click(move |_, _, cx| {
+                app_entity.update(cx, |this, cx| {
+                    this.open(None, None, None, true, cx);
+                });
+            });
+        let heading = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .child(div().text_color(ink).font_weight(gpui::FontWeight::BOLD).text_size(px(14.)).child("Multiplex"))
+            .when(!host.is_empty(), |el| {
+                el.child(div().text_color(theme.muted_foreground).text_size(px(12.)).child(host.clone()))
+            });
+        let bar = TitleBar::new().bg(gpui::transparent_black()).border_0().child(
+            div().relative().size_full().flex().items_center().child(heading).child(div().pl(px(6.)).child(new_tab)),
+        );
+        let strip = (terms.len() > 1).then(|| {
+            let mut strip = div().flex().flex_row().w_full().h(px(34.)).gap(px(2.)).p(px(3.));
+            for (i, term) in terms.iter().enumerate() {
+                let label = term.read(cx).label();
+                let picked = i == selected;
+                let app = self.app.clone();
+                let close_app = self.app.clone();
+                let closing = term.clone();
+                strip = strip.child(
+                    div()
+                        .id(("tab", i))
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .relative()
+                        .rounded(px(6.))
+                        .px(px(28.))
+                        .text_size(px(13.))
+                        .text_color(if picked { ink } else { theme.muted_foreground })
+                        .when(picked, |el| el.bg(ink.opacity(0.1)))
+                        .hover(|el| el.bg(ink.opacity(0.07)))
+                        .child(div().truncate().child(label))
+                        .child(
+                            div()
+                                .id(("close", i))
+                                .absolute()
+                                .right(px(6.))
+                                .size(px(20.))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|el| el.bg(ink.opacity(0.1)))
+                                .child(gpui_component::Icon::new(IconName::Close).size(px(14.)).text_color(ink))
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    close_app.update(cx, |this, cx| this.close_tab(&closing, cx));
+                                }),
+                        )
+                        .on_click(move |_, window, cx| app.update(cx, |this, cx| this.pick(i, window, cx))),
+                );
+            }
+            strip
+        });
+        let _ = window;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.background)
+            .text_color(ink)
+            .child(bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .mx(px(gap))
+                    .mb(px(gap))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.list)
+                    .overflow_hidden()
+                    .children(strip)
+                    .children(current.map(|t| div().flex_1().min_h_0().child(t))),
+            )
+    }
+}
+
+fn frontend_px(path: &str) -> f32 {
+    baude_theme::css_template(&format!("{{{path}}}"))
+        .ok()
+        .and_then(|v| v.strip_suffix("px").and_then(|n| n.parse().ok()))
+        .unwrap_or(6.0)
+}

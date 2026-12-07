@@ -14,7 +14,8 @@ path = "src/main.rs"
 # The gtk-rs frontend (terminals drawn by VTE), the GPUI one (alacritty_terminal's grid, drawn by GPUI), or both:
 # `multiplex --frontend gpui` picks one when both are built.
 gtk = ["dep:gtk4", "dep:libadwaita", "dep:vte4", "dep:frontend-gtk", "frontend-gtk/gtk"]
-gpui = ["dep:gpui", "dep:gpui-component", "dep:alacritty_terminal", "dep:frontend-gpui", "frontend-gpui/gpui"]
+runtime-shaders = ["gpui", "gpui/runtime_shaders"]
+gpui = ["dep:gpui", "dep:gpui-component", "dep:alacritty_terminal", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:image", "dep:smallvec"]
 
 [dependencies]
 baude-theme.workspace = true
@@ -29,3 +30,5 @@ gpui = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
 alacritty_terminal = { version = "0.26", optional = true }
 frontend-gpui = { path = "../frontend-gpui", optional = true }
+image = { version = "0.25", default-features = false, optional = true }
+smallvec = { version = "1", optional = true }

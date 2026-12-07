@@ -94,6 +94,7 @@ def _delitem(self, key):
 _Environ.__setitem__, _Environ.__delitem__ = _setitem, _delitem
 hosts._in_process = _rust_daemon
 atexit.register(_stop)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # (stopped: its daemon stopped with it, by atexit)
 
 if __name__ == "__main__":
     try:

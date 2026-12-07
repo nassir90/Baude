@@ -7,7 +7,8 @@ publish.workspace = true
 
 [dependencies]
 baude-wire.workspace = true
-tokio = { workspace = true, features = ["macros", "process", "sync", "time"] }
+baude-tokens.workspace = true
+tokio = { workspace = true, features = ["macros", "process", "sync", "time", "net", "io-util"] }
 serde.workspace = true
 serde_json.workspace = true
 backon.workspace = true
@@ -23,6 +24,13 @@ notify-debouncer-mini = "0.8"
 tempfile = "3"
 sha1 = "0.11"
 regex = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }

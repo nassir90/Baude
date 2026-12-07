@@ -109,7 +109,8 @@ impl Default for Identity {
     fn default() -> Self {
         Self {
             client: "baude".into(),
-            commit: None,
+            // (the commit this app's code is, as every head tells its host: ☰ → Mesh shows it)
+            commit: crate::prefs::started(),
             as_chat: None,
             as_meta: false,
             as_agent: None,
@@ -595,6 +596,11 @@ pub struct Replies {
 }
 
 impl Replies {
+    /// The request's number, which its answers carry back (another message on the same request sends it too).
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+
     pub async fn recv(&mut self) -> Result<Value, Error> {
         self.rx.recv().await.ok_or(Error::Closed)
     }

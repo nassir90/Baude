@@ -20,7 +20,12 @@ pub struct Measures {
 
 impl Default for Measures {
     fn default() -> Self {
-        Self { head: 34., row: 24., pad: 12., max_w: 380. }
+        Self {
+            head: 34.,
+            row: 24.,
+            pad: 12.,
+            max_w: 380.,
+        }
     }
 }
 
@@ -93,17 +98,27 @@ pub fn layout(sizes: &[(f64, f64)], links: &[(usize, usize)], gap: f64) -> Vec<(
     // the longest chain of references below each table (iteratively)
     let mut rank: Vec<Option<i64>> = vec![None; n];
     for start in 0..n {
-        let mut stack: Vec<(usize, Vec<usize>)> = vec![(start, parents[start].iter().copied().collect())];
+        let mut stack: Vec<(usize, Vec<usize>)> =
+            vec![(start, parents[start].iter().copied().collect())];
         let mut onpath = BTreeSet::from([start]);
         while let Some((node, rest)) = stack.last_mut() {
             let node = *node;
-            if let Some(pos) = rest.iter().position(|p| rank[*p].is_none() && !onpath.contains(p)) {
+            if let Some(pos) = rest
+                .iter()
+                .position(|p| rank[*p].is_none() && !onpath.contains(p))
+            {
                 let next = rest.remove(pos);
                 stack.push((next, parents[next].iter().copied().collect()));
                 onpath.insert(next);
                 continue;
             }
-            rank[node] = Some(1 + parents[node].iter().filter_map(|p| rank[*p]).max().unwrap_or(-1));
+            rank[node] = Some(
+                1 + parents[node]
+                    .iter()
+                    .filter_map(|p| rank[*p])
+                    .max()
+                    .unwrap_or(-1),
+            );
             onpath.remove(&node);
             stack.pop();
         }
@@ -121,7 +136,11 @@ pub fn layout(sizes: &[(f64, f64)], links: &[(usize, usize)], gap: f64) -> Vec<(
                 if parents[i].is_empty() {
                     -1.
                 } else {
-                    parents[i].iter().map(|p| order.get(p).copied().unwrap_or(0.)).sum::<f64>() / parents[i].len() as f64
+                    parents[i]
+                        .iter()
+                        .map(|p| order.get(p).copied().unwrap_or(0.))
+                        .sum::<f64>()
+                        / parents[i].len() as f64
                 }
             };
             avg(a)
@@ -145,7 +164,10 @@ pub fn layout(sizes: &[(f64, f64)], links: &[(usize, usize)], gap: f64) -> Vec<(
             .enumerate()
             .filter_map(|(i, p)| p.map(|p| p.1 + sizes[i].1))
             .fold(0., f64::max);
-        let height = rest.iter().map(|&i| sizes[i].1).fold(linked_h.max((area * 0.6).sqrt()), f64::max);
+        let height = rest
+            .iter()
+            .map(|&i| sizes[i].1)
+            .fold(linked_h.max((area * 0.6).sqrt()), f64::max);
         rest.sort_by(|&a, &b| sizes[b].1.total_cmp(&sizes[a].1));
         let (mut col_w, mut y) = (0., 0.);
         for i in rest {
@@ -185,8 +207,12 @@ pub struct Diagram {
 
 impl Diagram {
     /// The cards of tables, each sized by its text (measure(text, bold): its width in px), laid out.
-    pub fn new(tables: Vec<Table>, links: &[((String, String), String, (String, String), String)], m: Measures,
-               measure: &dyn Fn(&str, bool) -> f64) -> Self {
+    pub fn new(
+        tables: Vec<Table>,
+        links: &[((String, String), String, (String, String), String)],
+        m: Measures,
+        measure: &dyn Fn(&str, bool) -> f64,
+    ) -> Self {
         let mut index = BTreeMap::new();
         let mut cards = vec![];
         for t in tables {
@@ -198,22 +224,42 @@ impl Diagram {
                 .map(|c| measure(&c.name, false) + measure(&type_text(c), false) + 64.)
                 .fold(head, f64::max);
             let h = m.head + m.row * t.columns.len().max(1) as f64 + 6.;
-            cards.push(Card { w: m.max_w.min(widest + 2. * m.pad), h, x: 0., y: 0., table: t });
+            cards.push(Card {
+                w: m.max_w.min(widest + 2. * m.pad),
+                h,
+                x: 0.,
+                y: 0.,
+                table: t,
+            });
         }
         let links: Vec<Link> = links
             .iter()
-            .filter_map(|(a, ac, b, bc)| Some((*index.get(a)?, ac.clone(), *index.get(b)?, bc.clone())))
+            .filter_map(|(a, ac, b, bc)| {
+                Some((*index.get(a)?, ac.clone(), *index.get(b)?, bc.clone()))
+            })
             .collect();
         let pos = layout(
             &cards.iter().map(|c| (c.w, c.h)).collect::<Vec<_>>(),
-            &links.iter().map(|(a, _, b, _)| (*a, *b)).collect::<Vec<_>>(),
+            &links
+                .iter()
+                .map(|(a, _, b, _)| (*a, *b))
+                .collect::<Vec<_>>(),
             56.,
         );
         for (c, (x, y)) in cards.iter_mut().zip(pos) {
             c.x = x;
             c.y = y;
         }
-        Self { cards, links, scale: 1., ox: 40., oy: 40., size: (800., 600.), m, ..Self::default() }
+        Self {
+            cards,
+            links,
+            scale: 1.,
+            ox: 40.,
+            oy: 40.,
+            size: (800., 600.),
+            m,
+            ..Self::default()
+        }
     }
 
     pub fn to_canvas(&self, x: f64, y: f64) -> (f64, f64) {
@@ -222,12 +268,10 @@ impl Diagram {
 
     pub fn card_at(&self, x: f64, y: f64) -> Option<usize> {
         let (cx, cy) = self.to_canvas(x, y);
-        (0..self.cards.len())
-            .rev()
-            .find(|&i| {
-                let c = &self.cards[i];
-                c.x <= cx && cx <= c.x + c.w && c.y <= cy && cy <= c.y + c.h
-            })
+        (0..self.cards.len()).rev().find(|&i| {
+            let c = &self.cards[i];
+            c.x <= cx && cx <= c.x + c.w && c.y <= cy && cy <= c.y + c.h
+        })
     }
 
     fn bounds(&self, only: Option<usize>) -> Option<(f64, f64, f64, f64)> {
@@ -247,9 +291,13 @@ impl Diagram {
     }
 
     fn fit_scale(&self) -> f64 {
-        let Some(b) = self.bounds(None) else { return 1. };
+        let Some(b) = self.bounds(None) else {
+            return 1.;
+        };
         let (w, h) = self.size;
-        ((w - 60.) / (b.2 - b.0).max(1.)).min((h - 60.) / (b.3 - b.1).max(1.)).max(0.01)
+        ((w - 60.) / (b.2 - b.0).max(1.))
+            .min((h - 60.) / (b.3 - b.1).max(1.))
+            .max(0.01)
     }
 
     fn min_scale(&self) -> f64 {
@@ -266,7 +314,15 @@ impl Diagram {
         let dx1 = (w - self.ox) / k - (b.2 + w / 2. / k);
         let dy0 = -self.oy / k - (b.1 - h / 2. / k);
         let dy1 = (h - self.oy) / k - (b.3 + h / 2. / k);
-        let pick = |d0: f64, d1: f64| if d1 > d0 { (d0 + d1) / 2. } else if d0.min(0.) != 0. { d0.min(0.) } else { d1.max(0.) };
+        let pick = |d0: f64, d1: f64| {
+            if d1 > d0 {
+                (d0 + d1) / 2.
+            } else if d0.min(0.) != 0. {
+                d0.min(0.)
+            } else {
+                d1.max(0.)
+            }
+        };
         self.ox += k * pick(dx0, dx1);
         self.oy += k * pick(dy0, dy1);
     }
@@ -299,7 +355,11 @@ impl Diagram {
 
     /// Ctrl+scroll: by 2^(−dy × factor) about the pointer (pixels: a touchpad's stream, else a wheel's notches).
     pub fn wheel_zoom(&mut self, dy: f64, pixels: bool, px: f64, py: f64) {
-        self.zoom_to(self.scale * 2f64.powf(-dy * if pixels { PIXEL_ZOOM } else { WHEEL_ZOOM }), px, py);
+        self.zoom_to(
+            self.scale * 2f64.powf(-dy * if pixels { PIXEL_ZOOM } else { WHEEL_ZOOM }),
+            px,
+            py,
+        );
     }
 
     pub fn pan_by(&mut self, dx: f64, dy: f64) {
@@ -310,7 +370,9 @@ impl Diagram {
 
     /// Zoom and pan so every card fills the view (no closer than 1.2).
     pub fn fit(&mut self) {
-        let Some((x0, y0, x1, y1)) = self.bounds(None) else { return };
+        let Some((x0, y0, x1, y1)) = self.bounds(None) else {
+            return;
+        };
         let (w, h) = self.size;
         self.scale = 1.2f64.min(self.fit_scale());
         self.ox = (w - (x1 - x0) * self.scale) / 2. - x0 * self.scale;
@@ -339,7 +401,9 @@ impl Diagram {
 
     /// The cards linked to the one selected (their edges lit), and it.
     pub fn near(&self) -> BTreeSet<usize> {
-        let Some(s) = self.selected else { return BTreeSet::new() };
+        let Some(s) = self.selected else {
+            return BTreeSet::new();
+        };
         let mut out = BTreeSet::from([s]);
         for (a, _, b, _) in &self.links {
             if *a == s {
@@ -357,7 +421,9 @@ impl Diagram {
             .columns
             .iter()
             .position(|c| c.name == column)
-            .map_or(card.y + self.m.head / 2., |k| card.y + self.m.head + k as f64 * self.m.row + self.m.row / 2.)
+            .map_or(card.y + self.m.head / 2., |k| {
+                card.y + self.m.head + k as f64 * self.m.row + self.m.row / 2.
+            })
     }
 
     /// A link's curve on the canvas: its start, its two control points and its end.
@@ -365,7 +431,11 @@ impl Diagram {
         let (a, ac, b, bc) = link;
         let (ca, cb) = (&self.cards[*a], &self.cards[*b]);
         let (ya, yb) = (self.row_y(ca, ac), self.row_y(cb, bc));
-        let (xa, xb, d) = if ca.x + ca.w / 2. >= cb.x + cb.w / 2. { (ca.x, cb.x + cb.w, -1.) } else { (ca.x + ca.w, cb.x, 1.) };
+        let (xa, xb, d) = if ca.x + ca.w / 2. >= cb.x + cb.w / 2. {
+            (ca.x, cb.x + cb.w, -1.)
+        } else {
+            (ca.x + ca.w, cb.x, 1.)
+        };
         if a == b {
             return [(xa, ya), (xa + 60., ya), (xa + 60., yb), (xa, yb)];
         }
@@ -404,7 +474,13 @@ impl Diagram {
         let (i, row) = self.matches[at];
         self.mark_column = row.map(|k| self.cards[i].table.columns[k].name.clone());
         self.focus(i);
-        Some(say("glossary.count", &[("matched", (at + 1).into()), ("total", self.matches.len().into())]))
+        Some(say(
+            "glossary.count",
+            &[
+                ("matched", (at + 1).into()),
+                ("total", self.matches.len().into()),
+            ],
+        ))
     }
 
     /// Find's text changed (find_changed): every match lit and the first shown (a table named just so before any);
@@ -417,12 +493,17 @@ impl Diagram {
             return None;
         }
         if self.matches.is_empty() {
-            return Some(say("glossary.count", &[("matched", 0.into()), ("total", 0.into())]));
+            return Some(say(
+                "glossary.count",
+                &[("matched", 0.into()), ("total", 0.into())],
+            ));
         }
         let exact = self
             .matches
             .iter()
-            .position(|(i, row)| row.is_none() && self.cards[*i].table.name.to_lowercase() == self.query)
+            .position(|(i, row)| {
+                row.is_none() && self.cards[*i].table.name.to_lowercase() == self.query
+            })
             .unwrap_or(0);
         self.match_at = exact.checked_sub(1);
         self.next_match(1)
@@ -440,12 +521,22 @@ impl Diagram {
         let (x0, y0, x1, y1) = (x0 - m, y0 - m, x1 + m, y1 + m);
         let k = (mini.0 / (x1 - x0).max(1.)).min(mini.1 / (y1 - y0).max(1.));
         let (mw, mh) = ((x1 - x0) * k, (y1 - y0) * k);
-        Some(Mini { x: w - mini.2 - mw, y: h - mini.2 - mh, w: mw, h: mh, k, bx: x0, by: y0 })
+        Some(Mini {
+            x: w - mini.2 - mw,
+            y: h - mini.2 - mh,
+            w: mw,
+            h: mh,
+            k,
+            bx: x0,
+            by: y0,
+        })
     }
 
     /// Whether (x, y) in the view is on the minimap.
     pub fn in_mini(&self, mini: (f64, f64, f64), x: f64, y: f64) -> bool {
-        self.mini(mini).is_some_and(|g| g.x - 4. <= x && x <= g.x + g.w + 4. && g.y - 4. <= y && y <= g.y + g.h + 4.)
+        self.mini(mini).is_some_and(|g| {
+            g.x - 4. <= x && x <= g.x + g.w + 4. && g.y - 4. <= y && y <= g.y + g.h + 4.
+        })
     }
 
     /// The view centred on the canvas point under (x, y) in the minimap.
@@ -459,11 +550,20 @@ impl Diagram {
     }
 
     pub fn name_matches(&self, i: usize) -> bool {
-        !self.query.is_empty() && self.cards[i].table.name.to_lowercase().contains(&self.query)
+        !self.query.is_empty()
+            && self.cards[i]
+                .table
+                .name
+                .to_lowercase()
+                .contains(&self.query)
     }
 
     pub fn column_matches(&self, i: usize, k: usize) -> bool {
-        !self.query.is_empty() && self.cards[i].table.columns[k].name.to_lowercase().contains(&self.query)
+        !self.query.is_empty()
+            && self.cards[i].table.columns[k]
+                .name
+                .to_lowercase()
+                .contains(&self.query)
     }
 }
 
@@ -487,7 +587,11 @@ pub fn type_text(c: &DbColumn) -> String {
 /// A server as its picker lists it: its container, engine and version.
 pub fn server_label(s: &Value) -> String {
     let container = s["container"].as_str().unwrap_or_default();
-    let engine = if s["engine"] == "arango" { "ArangoDB" } else { "Postgres" };
+    let engine = if s["engine"] == "arango" {
+        "ArangoDB"
+    } else {
+        "Postgres"
+    };
     match s["version"].as_str().filter(|v| !v.is_empty()) {
         Some(v) => format!("{container} ({engine} {v})"),
         None => container.to_owned(),
@@ -524,7 +628,11 @@ fn dbs(v: &Value) -> Value {
 
 impl Databases {
     pub fn new(m: Measures) -> Self {
-        Self { m, namespace: "public".into(), ..Self::default() }
+        Self {
+            m,
+            namespace: "public".into(),
+            ..Self::default()
+        }
     }
 
     pub fn title() -> String {
@@ -536,7 +644,11 @@ impl Databases {
         self.status = say("databases.looking_for_servers", &[]);
         self.missing = None;
         self.generation += 1;
-        Ask { generation: self.generation, step: Step::Contexts, request: dbs(&json!("servers")) }
+        Ask {
+            generation: self.generation,
+            step: Step::Contexts,
+            request: dbs(&json!("servers")),
+        }
     }
 
     pub fn server_labels(&self) -> Vec<String> {
@@ -544,16 +656,26 @@ impl Databases {
     }
 
     pub fn container(&self) -> Option<String> {
-        self.servers.get(self.server?)?["container"].as_str().map(str::to_owned)
+        self.servers.get(self.server?)?["container"]
+            .as_str()
+            .map(str::to_owned)
     }
 
     pub fn database_names(&self) -> Vec<String> {
-        self.container().and_then(|c| self.dbs.get(&c).cloned()).unwrap_or_default()
+        self.container()
+            .and_then(|c| self.dbs.get(&c).cloned())
+            .unwrap_or_default()
     }
 
     /// The schemas of the database read: public first.
     pub fn namespaces(&self) -> Vec<String> {
-        let mut s: Vec<String> = self.tables.iter().map(|t| t.schema.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+        let mut s: Vec<String> = self
+            .tables
+            .iter()
+            .map(|t| t.schema.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         s.sort_by_key(|n| (n != "public", n.clone()));
         if s.is_empty() {
             s.push("public".into());
@@ -565,7 +687,11 @@ impl Databases {
     pub fn pick_server(&mut self, i: usize) -> Option<Ask> {
         self.server = Some(i);
         let names = self.database_names();
-        let db = names.iter().find(|d| *d != "postgres").or(names.first())?.clone();
+        let db = names
+            .iter()
+            .find(|d| *d != "postgres")
+            .or(names.first())?
+            .clone();
         Some(self.load(&db))
     }
 
@@ -582,11 +708,26 @@ impl Databases {
     }
 
     /// A schema picked: its tables drawn.
-    pub fn show_namespace(&mut self, ns: &str, measure: &dyn Fn(&str, bool) -> f64, took: Option<f64>) {
+    pub fn show_namespace(
+        &mut self,
+        ns: &str,
+        measure: &dyn Fn(&str, bool) -> f64,
+        took: Option<f64>,
+    ) {
         self.namespace = ns.to_owned();
-        let mut tables: Vec<Table> = self.tables.iter().filter(|t| t.schema == ns).cloned().collect();
+        let mut tables: Vec<Table> = self
+            .tables
+            .iter()
+            .filter(|t| t.schema == ns)
+            .cloned()
+            .collect();
         tables.sort_by(|a, b| a.name.cmp(&b.name));
-        let links: Vec<_> = self.links.iter().filter(|l| l.0.0 == ns && l.2.0 == ns).cloned().collect();
+        let links: Vec<_> = self
+            .links
+            .iter()
+            .filter(|l| l.0.0 == ns && l.2.0 == ns)
+            .cloned()
+            .collect();
         let size = self.diagram.size;
         let query = self.diagram.query.clone();
         self.diagram = Diagram::new(tables, &links, self.m, measure);
@@ -596,12 +737,18 @@ impl Databases {
         let mut parts = vec![
             self.database.clone().unwrap_or_default(),
             ns.to_owned(),
-            say("databases.tables", &[("n", self.diagram.cards.len().into())]),
+            say(
+                "databases.tables",
+                &[("n", self.diagram.cards.len().into())],
+            ),
             say("databases.foreign_keys", &[("n", links.len().into())]),
             say("databases.read_only", &[]),
         ];
         if let Some(t) = took.filter(|t| *t > 0.) {
-            parts.push(say("databases.read_in", &[("seconds", format!("{t:.2}").into())]));
+            parts.push(say(
+                "databases.read_in",
+                &[("seconds", format!("{t:.2}").into())],
+            ));
         }
         self.summary = parts.join(" · ");
         self.status = self.summary.clone();
@@ -617,7 +764,12 @@ impl Databases {
         let t = self.diagram.cards.get(card)?.table.clone();
         self.rows_generation += 1;
         self.rows = Some((
-            format!("{}.{}: {}", t.schema, t.name, say("databases.reading_rows", &[])),
+            format!(
+                "{}.{}: {}",
+                t.schema,
+                t.name,
+                say("databases.reading_rows", &[])
+            ),
             t.columns.iter().map(|c| c.name.clone()).collect(),
             vec![],
         ));
@@ -630,7 +782,12 @@ impl Databases {
     }
 
     /// A reply to ask: the view as it says; the next request, if there's one.
-    pub fn answer(&mut self, ask: &Ask, reply: &Value, measure: &dyn Fn(&str, bool) -> f64) -> Option<Ask> {
+    pub fn answer(
+        &mut self,
+        ask: &Ask,
+        reply: &Value,
+        measure: &dyn Fn(&str, bool) -> f64,
+    ) -> Option<Ask> {
         match &ask.step {
             Step::Details(name) => {
                 if ask.generation != self.rows_generation {
@@ -671,7 +828,14 @@ impl Databases {
                     .map(|o| {
                         o.iter()
                             .map(|(k, v)| {
-                                (k.clone(), v.as_array().into_iter().flatten().filter_map(|d| d.as_str().map(str::to_owned)).collect())
+                                (
+                                    k.clone(),
+                                    v.as_array()
+                                        .into_iter()
+                                        .flatten()
+                                        .filter_map(|d| d.as_str().map(str::to_owned))
+                                        .collect(),
+                                )
                             })
                             .collect()
                     })
@@ -721,11 +885,20 @@ impl Databases {
                     .flatten()
                     .map(|l| {
                         let s = |k: &str| l[k].as_str().unwrap_or_default().to_owned();
-                        ((s("from_schema"), s("from_table")), s("from_column"), (s("to_schema"), s("to_table")), s("to_column"))
+                        (
+                            (s("from_schema"), s("from_table")),
+                            s("from_column"),
+                            (s("to_schema"), s("to_table")),
+                            s("to_column"),
+                        )
                     })
                     .collect();
                 let spaces = self.namespaces();
-                let ns = if spaces.contains(&self.namespace) { self.namespace.clone() } else { spaces[0].clone() };
+                let ns = if spaces.contains(&self.namespace) {
+                    self.namespace.clone()
+                } else {
+                    spaces[0].clone()
+                };
                 self.show_namespace(&ns, measure, reply["took"].as_f64());
                 None
             }
@@ -735,7 +908,11 @@ impl Databases {
 }
 
 fn clip(s: &str) -> String {
-    if s.chars().count() > 120 { format!("{}…", s.chars().take(120).collect::<String>()) } else { s.to_owned() }
+    if s.chars().count() > 120 {
+        format!("{}…", s.chars().take(120).collect::<String>())
+    } else {
+        s.to_owned()
+    }
 }
 
 #[cfg(test)]
@@ -751,8 +928,12 @@ mod tests {
         let mut d = Databases::new(Measures::default());
         let ask = d.look();
         let ask = d
-            .answer(&ask, &json!({"servers": [{"container": "pg", "version": "16.2"}],
-                                  "databases": {"pg": ["postgres", "shop"]}}), &width)
+            .answer(
+                &ask,
+                &json!({"servers": [{"container": "pg", "version": "16.2"}],
+                                  "databases": {"pg": ["postgres", "shop"]}}),
+                &width,
+            )
             .unwrap();
         assert_eq!(ask.request["database"], "shop");
         assert_eq!(d.server_labels(), ["pg (Postgres 16.2)"]);
@@ -767,7 +948,10 @@ mod tests {
         let at = |n: &str| cards.iter().find(|c| c.table.name == n).unwrap();
         assert!(at("users").x < at("orders").x);
         assert!(at("notes").x > at("orders").x);
-        assert_eq!(d.status, "shop · public · 3 tables · 1 foreign key · read-only · read in 0.12 s");
+        assert_eq!(
+            d.status,
+            "shop · public · 3 tables · 1 foreign key · read-only · read in 0.12 s"
+        );
         d.diagram.set_query("user");
         assert_eq!(d.diagram.matches.len(), 2);
         d.diagram.size = (800., 600.);

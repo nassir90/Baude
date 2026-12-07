@@ -820,9 +820,22 @@ impl HostBook {
     /// deactivated, on another machine's; then Add Host…, always. Each with its label.
     pub fn host_menu(&self, picked: Option<&str>) -> Vec<Vec<(HostAction, String)>> {
         let mut out = vec![];
-        if let Some(remote) = picked.and_then(|k| self.remotes.get(k)).filter(|r| !r.mine()) {
-            let label = say(if remote.deactivated { "hosts.activate" } else { "hosts.deactivate" }, &[]);
-            out.push(vec![(HostAction::Deactivate(remote.key.clone(), !remote.deactivated), label)]);
+        if let Some(remote) = picked
+            .and_then(|k| self.remotes.get(k))
+            .filter(|r| !r.mine())
+        {
+            let label = say(
+                if remote.deactivated {
+                    "hosts.activate"
+                } else {
+                    "hosts.deactivate"
+                },
+                &[],
+            );
+            out.push(vec![(
+                HostAction::Deactivate(remote.key.clone(), !remote.deactivated),
+                label,
+            )]);
         }
         out.push(vec![(HostAction::AddHost, say("sidebar.add_host", &[]))]);
         out
@@ -831,7 +844,14 @@ impl HostBook {
 
 /// What Deactivate or Activate toasts: "<host> deactivated", "<host> activated".
 pub fn deactivated_note(host: &str, off: bool) -> String {
-    say(if off { "hosts.now_deactivated" } else { "hosts.now_activated" }, &[("host", host.into())])
+    say(
+        if off {
+            "hosts.now_deactivated"
+        } else {
+            "hosts.now_activated"
+        },
+        &[("host", host.into())],
+    )
 }
 
 /// Add Host…'s form (windowremote.host_form): its heading, the field's placeholder, its verb; check(text) says why

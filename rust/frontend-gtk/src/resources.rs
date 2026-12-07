@@ -1233,6 +1233,9 @@ impl ResourcePage {
             return;
         };
         self.details.set_visible(true);
+        // (the table keeps about two thirds of the room beside the sidebar: kubeview's DETAILS_SHARE)
+        let room = self.root.width() - px("kube.sidebar-width");
+        self.details.set_width_request(((room as f64 * 0.35) as i32).max(360));
         self.details_title.set_text(&d.title);
         let text = d.text.as_deref().unwrap_or_default();
         let buffer = self.details_text.buffer();
@@ -1240,10 +1243,20 @@ impl ResourcePage {
             // (keys, strings and true/false/null coloured as the source view has them: client_core's inspect_spans)
             let table = buffer.tag_table();
             if let Some(shell) = self.shell() {
-                for (name, token) in [("key", "libadwaita.success_color"), ("str", "libadwaita.error_color")] {
+                // (the source view's schemes: classic's green keys and red strings, Adwaita-dark's blue and green)
+                let dark = shell.dark();
+                let (key, string) = if dark {
+                    ("libadwaita.accent_color", "libadwaita.success_color")
+                } else {
+                    ("libadwaita.success_color", "libadwaita.error_color")
+                };
+                for (name, token) in [("key", key), ("str", string)] {
                     if let (Some(tag), Some(c)) = (table.lookup(name), shell.token_color(token)) {
                         tag.set_foreground_rgba(Some(&c));
                     }
+                }
+                if let Some(tag) = table.lookup("key") {
+                    tag.set_weight(if dark { 400 } else { 700 });
                 }
             }
             buffer.set_text("");

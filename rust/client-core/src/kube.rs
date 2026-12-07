@@ -11,7 +11,8 @@ use serde_json::{Map, Value, json};
 use crate::{
     copy::say,
     resources::{
-        Act, Ask, Choice, Column, Confirm, Details, Fault, ResourceView, Row, RowButtons, Screen, SideRow, Step, Table,
+        Act, Ask, Choice, Column, Confirm, Details, Fault, ResourceView, Row, RowButtons, Screen,
+        SideRow, Step, Table,
     },
 };
 
@@ -48,7 +49,10 @@ impl Page {
         Self {
             title: v["title"].as_str().unwrap_or_default().to_owned(),
             resource: v["resource"].as_str().unwrap_or_default().to_owned(),
-            crd: v["crd"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+            crd: v["crd"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
             namespaced: v["namespaced"].as_bool().unwrap_or(false),
             served: v["served"].as_bool().unwrap_or(true),
             optional: v["optional"].as_bool().unwrap_or(false),
@@ -169,7 +173,11 @@ impl Kube {
         let folded = settings
             .get("kube_folded")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default();
         Self {
             folded,
@@ -184,7 +192,10 @@ impl Kube {
     }
 
     fn key(&self) -> (String, String) {
-        (self.context.clone().unwrap_or_default(), self.server.clone())
+        (
+            self.context.clone().unwrap_or_default(),
+            self.server.clone(),
+        )
     }
 
     fn ask(&self, mut request: Value, step: Step) -> Ask {
@@ -226,7 +237,12 @@ impl Kube {
         let names: Vec<&str> = self.contexts.iter().map(|c| c.name.as_str()).collect();
         let want = last
             .filter(|l| names.contains(l))
-            .or_else(|| self.contexts.iter().find(|c| c.current).map(|c| c.name.as_str()))
+            .or_else(|| {
+                self.contexts
+                    .iter()
+                    .find(|c| c.current)
+                    .map(|c| c.name.as_str())
+            })
             .unwrap_or(names[0])
             .to_owned();
         Some(self.switch_to(&want, None))
@@ -252,7 +268,12 @@ impl Kube {
     pub fn contexts_changed(&mut self, reply: &Value) {
         self.set_contexts(reply);
         let (name, server) = self.key();
-        if !name.is_empty() && !self.contexts.iter().any(|c| c.name == name && c.server == server) {
+        if !name.is_empty()
+            && !self
+                .contexts
+                .iter()
+                .any(|c| c.name == name && c.server == server)
+        {
             self.removed();
         }
     }
@@ -262,7 +283,10 @@ impl Kube {
         self.screen = Some(Screen::Removed);
         self.details = None;
         self.table.set_rows(vec![]);
-        self.status_reading = say("kube.removed_status", &[("context", self.context.clone().unwrap_or_default().into())]);
+        self.status_reading = say(
+            "kube.removed_status",
+            &[("context", self.context.clone().unwrap_or_default().into())],
+        );
     }
 
     /// A context shown: its namespaces and the kinds it serves read (connect), then the page. It shows namespaces,
@@ -276,7 +300,8 @@ impl Kube {
             .map(|c| c.server.clone())
             .unwrap_or_default();
         self.namespaces.clear();
-        self.ns_shown = namespaces.or_else(|| self.ns_by_context.get(&self.key()).cloned().flatten());
+        self.ns_shown =
+            namespaces.or_else(|| self.ns_by_context.get(&self.key()).cloned().flatten());
         self.ns_by_context.insert(self.key(), self.ns_shown.clone());
         self.status_reading = say("kube.connecting", &[("context", name.into())]);
         self.details = None;
@@ -298,7 +323,12 @@ impl Kube {
             .map(|s| Section {
                 title: s["title"].as_str().unwrap_or_default().to_owned(),
                 icon: s["icon"].as_str().unwrap_or_default().to_owned(),
-                pages: s["pages"].as_array().into_iter().flatten().map(Page::from_wire).collect(),
+                pages: s["pages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(Page::from_wire)
+                    .collect(),
             })
             .collect();
         self.namespaces = reply["namespaces"]
@@ -309,9 +339,16 @@ impl Kube {
             .collect();
         self.node_count = reply["nodes"].as_u64().unwrap_or(0) as usize;
         let page = self.page();
-        let served = self.find_page(&page).map(|p| p.served).unwrap_or(page.is_home());
+        let served = self
+            .find_page(&page)
+            .map(|p| p.served)
+            .unwrap_or(page.is_home());
         if !served {
-            self.page = Some(self.find_page(&Page::pods()).cloned().unwrap_or_else(Page::pods));
+            self.page = Some(
+                self.find_page(&Page::pods())
+                    .cloned()
+                    .unwrap_or_else(Page::pods),
+            );
         } else if let Some(p) = self.find_page(&page) {
             self.page = Some(p.clone());
         }
@@ -319,7 +356,10 @@ impl Kube {
     }
 
     fn find_page(&self, page: &Page) -> Option<&Page> {
-        self.sections.iter().flat_map(|s| &s.pages).find(|p| p.same(page))
+        self.sections
+            .iter()
+            .flat_map(|s| &s.pages)
+            .find(|p| p.same(page))
     }
 
     /// A reply that says the view can't go on: what's missing, the cluster removed, or why it can't be read.
@@ -353,7 +393,10 @@ impl Kube {
             if let Some(ns) = &self.ns_shown {
                 msg["namespaces"] = json!(ns);
             }
-            let key = (self.context.clone().unwrap_or_default(), self.ns_shown.clone());
+            let key = (
+                self.context.clone().unwrap_or_default(),
+                self.ns_shown.clone(),
+            );
             if self.home_key.as_ref() != Some(&key) {
                 self.home_key = Some(key);
                 self.history.clear();
@@ -382,14 +425,27 @@ impl Kube {
             page.namespaced = p["namespaced"].as_bool().unwrap_or(page.namespaced);
             self.page = Some(page.clone());
         }
-        let columns: Vec<Column> = reply["columns"].as_array().into_iter().flatten().map(Column::from_wire).collect();
+        let columns: Vec<Column> = reply["columns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(Column::from_wire)
+            .collect();
         if self.table_page.as_ref() != Some(&page) || self.table.columns != columns {
             let mut table = Table::new(&page.resource, columns, settings, HIDDEN_SETTING);
             if page.resource == "events" {
                 // (the latest first: the age column, ascending)
-                table.sort = table.columns.iter().position(|c| c.kind.as_deref() == Some("age")).map(|i| (i, false));
+                table.sort = table
+                    .columns
+                    .iter()
+                    .position(|c| c.kind.as_deref() == Some("age"))
+                    .map(|i| (i, false));
             }
-            table.selected = self.table.selected.take().filter(|_| self.table_page.as_ref() == Some(&page));
+            table.selected = self
+                .table
+                .selected
+                .take()
+                .filter(|_| self.table_page.as_ref() == Some(&page));
             self.table = table;
             self.table_page = Some(page.clone());
         }
@@ -406,10 +462,18 @@ impl Kube {
     }
 
     fn set_rows(&mut self, reply: &Value) {
-        let rows = reply["rows"].as_array().into_iter().flatten().cloned().map(Row::from_wire).collect();
+        let rows = reply["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .cloned()
+            .map(Row::from_wire)
+            .collect();
         self.table.set_rows(rows);
         let page = self.page();
-        self.metrics_note = if (page.is_pods() || page.resource == "nodes") && reply["metrics"] == Value::Bool(false) {
+        self.metrics_note = if (page.is_pods() || page.resource == "nodes")
+            && reply["metrics"] == Value::Bool(false)
+        {
             say("kube.no_metrics", &[])
         } else {
             String::new()
@@ -456,7 +520,11 @@ impl Kube {
                 .cloned(),
         );
         let minutes = summary["minutes"].as_f64().unwrap_or(0.);
-        if let Some(edge) = history.last().and_then(|h| h["at"].as_f64()).map(|at| at - 60. * minutes) {
+        if let Some(edge) = history
+            .last()
+            .and_then(|h| h["at"].as_f64())
+            .map(|at| at - 60. * minutes)
+        {
             history.retain(|h| h["at"].as_f64().unwrap_or(0.) >= edge);
         }
         self.history = history.clone();
@@ -512,7 +580,11 @@ impl Kube {
     /// A namespace's box clicked: added to those shown, or taken out (every one ticked: all).
     pub fn ns_toggle(&mut self, name: &str, on: bool) -> Option<Ask> {
         let (_, checks) = self.ns_checks();
-        let mut shown: Vec<String> = checks.iter().filter(|c| c.on).map(|c| c.name.clone()).collect();
+        let mut shown: Vec<String> = checks
+            .iter()
+            .filter(|c| c.on)
+            .map(|c| c.name.clone())
+            .collect();
         if on {
             if !shown.iter().any(|n| n == name) {
                 shown.push(name.to_owned());
@@ -565,7 +637,11 @@ impl Kube {
         }
         self.ns_shown = Some(vec![ns.to_owned()]);
         self.ns_by_context.insert(self.key(), self.ns_shown.clone());
-        self.page = Some(self.find_page(&Page::pods()).cloned().unwrap_or_else(Page::pods));
+        self.page = Some(
+            self.find_page(&Page::pods())
+                .cloned()
+                .unwrap_or_else(Page::pods),
+        );
         Some(self.load(false))
     }
 
@@ -583,32 +659,73 @@ impl Kube {
         let row = self.table.rows.get(row)?;
         let (ns, name) = (row.text("namespace"), row.text("name"));
         let context = self.context.clone().unwrap_or_default();
-        let local = self.contexts.iter().find(|c| c.name == context).is_some_and(|c| c.local);
-        let mut body = vec![say("kube.in_namespace", &[("namespace", ns.into()), ("context", context.as_str().into())])];
+        let local = self
+            .contexts
+            .iter()
+            .find(|c| c.name == context)
+            .is_some_and(|c| c.local);
+        let mut body = vec![say(
+            "kube.in_namespace",
+            &[
+                ("namespace", ns.into()),
+                ("context", context.as_str().into()),
+            ],
+        )];
         if !local {
-            body.push(say("kube.remote_cluster", &[("context", context.as_str().into())]));
+            body.push(say(
+                "kube.remote_cluster",
+                &[("context", context.as_str().into())],
+            ));
         }
-        body.push(say(if force { "kube.force_delete_body" } else { "kube.delete_body" }, &[]));
+        body.push(say(
+            if force {
+                "kube.force_delete_body"
+            } else {
+                "kube.delete_body"
+            },
+            &[],
+        ));
         let (kind, owner) = (row.text("owner_kind"), row.text("owner_name"));
         body.push(if !kind.is_empty() && !owner.is_empty() {
-            say("kube.controlled_by", &[("kind", kind.into()), ("name", owner.into())])
+            say(
+                "kube.controlled_by",
+                &[("kind", kind.into()), ("name", owner.into())],
+            )
         } else {
             say("kube.no_controller", &[])
         });
         Some(Confirm {
             heading: say(
-                if force { "kube.force_delete_heading" } else { "kube.delete_heading" },
+                if force {
+                    "kube.force_delete_heading"
+                } else {
+                    "kube.delete_heading"
+                },
                 &[("name", name.into())],
             ),
             body: body.join("\n\n"),
-            response: say(if force { "kube.force_delete_response" } else { "common.delete" }, &[]),
+            response: say(
+                if force {
+                    "kube.force_delete_response"
+                } else {
+                    "common.delete"
+                },
+                &[],
+            ),
             ask: Ask {
                 generation: self.generation,
                 step: Step::Act(context.clone()),
                 request: json!({"op": "kube", "what": "delete", "context": context, "server": self.server,
                                 "namespace": ns, "name": name, "force": force}),
             },
-            doing: say(if force { "kube.force_deleting" } else { "kube.deleting" }, &[("name", name.into())]),
+            doing: say(
+                if force {
+                    "kube.force_deleting"
+                } else {
+                    "kube.deleting"
+                },
+                &[("name", name.into())],
+            ),
         })
     }
 
@@ -619,7 +736,12 @@ impl Kube {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|c| (c["name"].as_str().unwrap_or_default(), c["init"].as_bool().unwrap_or(false)))
+            .map(|c| {
+                (
+                    c["name"].as_str().unwrap_or_default(),
+                    c["init"].as_bool().unwrap_or(false),
+                )
+            })
             .collect();
         let default = row.text("default");
         let container = containers
@@ -673,7 +795,10 @@ impl ResourceView for Kube {
     }
 
     fn contexts(&self) -> (Vec<String>, Option<String>) {
-        (self.contexts.iter().map(|c| c.name.clone()).collect(), self.context.clone())
+        (
+            self.contexts.iter().map(|c| c.name.clone()).collect(),
+            self.context.clone(),
+        )
     }
 
     fn context_tip(&self) -> String {
@@ -717,7 +842,10 @@ impl ResourceView for Kube {
                 if self.context.as_deref() != Some(context) {
                     return None;
                 }
-                let said = reply["said"].as_str().or(reply["error"].as_str()).unwrap_or_default();
+                let said = reply["said"]
+                    .as_str()
+                    .or(reply["error"].as_str())
+                    .unwrap_or_default();
                 self.table.set_note(said.to_owned());
                 Some(self.load(false))
             }
@@ -731,7 +859,9 @@ impl ResourceView for Kube {
                         reply["text"]
                             .as_str()
                             .map(str::to_owned)
-                            .unwrap_or_else(|| format!("# {}\n", reply["error"].as_str().unwrap_or_default())),
+                            .unwrap_or_else(|| {
+                                format!("# {}\n", reply["error"].as_str().unwrap_or_default())
+                            }),
                     );
                     d.file = reply["file"].as_str().unwrap_or("object.yaml").to_owned();
                 }
@@ -739,7 +869,10 @@ impl ResourceView for Kube {
             }
             _ if ask.generation != self.generation => None,
             Step::Contexts => {
-                let last = settings.get("kube_context").and_then(Value::as_str).map(str::to_owned);
+                let last = settings
+                    .get("kube_context")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 self.got_contexts(reply, last.as_deref())
             }
             Step::Connect => self.connected(reply),
@@ -794,7 +927,11 @@ impl ResourceView for Kube {
                 icon,
             };
             if s.single() {
-                out.push(row(listed[0], false, Some(s.icon.clone()).filter(|i| !i.is_empty())));
+                out.push(row(
+                    listed[0],
+                    false,
+                    Some(s.icon.clone()).filter(|i| !i.is_empty()),
+                ));
                 continue;
             }
             let folded = self.folded.contains(&s.title);
@@ -811,7 +948,12 @@ impl ResourceView for Kube {
     }
 
     fn pick_page(&mut self, key: &str) -> Option<Ask> {
-        let page = self.sections.iter().flat_map(|s| &s.pages).find(|p| p.key() == key).cloned()?;
+        let page = self
+            .sections
+            .iter()
+            .flat_map(|s| &s.pages)
+            .find(|p| p.key() == key)
+            .cloned()?;
         if self.page.as_ref().is_some_and(|p| p.same(&page)) || !page.served {
             return None;
         }
@@ -851,7 +993,10 @@ impl ResourceView for Kube {
 
     /// The Node column only on a cluster of more than one node.
     fn column_shown(&self, column: usize) -> bool {
-        self.table.columns.get(column).is_none_or(|c| c.title != "Node" || self.node_count > 1)
+        self.table
+            .columns
+            .get(column)
+            .is_none_or(|c| c.title != "Node" || self.node_count > 1)
     }
 
     fn status(&self) -> String {
@@ -865,7 +1010,13 @@ impl ResourceView for Kube {
                     &page.what(),
                     |count| {
                         if self.ns_shown.is_some() && page.namespaced {
-                            say("kube.in_namespaces", &[("shown", count.into()), ("namespaces", self.ns_summary().into())])
+                            say(
+                                "kube.in_namespaces",
+                                &[
+                                    ("shown", count.into()),
+                                    ("namespaces", self.ns_summary().into()),
+                                ],
+                            )
                         } else {
                             count
                         }
@@ -873,11 +1024,14 @@ impl ResourceView for Kube {
                     &self.metrics_note,
                 )
             }
-            Some(Screen::Home) => [self.table.noted().unwrap_or_default(), self.metrics_note.as_str()]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · "),
+            Some(Screen::Home) => [
+                self.table.noted().unwrap_or_default(),
+                self.metrics_note.as_str(),
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · "),
             _ => self.status_reading.clone(),
         }
     }
@@ -890,8 +1044,15 @@ impl ResourceView for Kube {
     fn select(&mut self, row: usize) -> Option<Ask> {
         let row = self.table.rows.get(row)?.clone();
         let page = self.page();
-        let (name, ns) = (row.text("name").to_owned(), row.text("namespace").to_owned());
-        let kind = page.title.strip_suffix('s').unwrap_or(&page.title).to_owned();
+        let (name, ns) = (
+            row.text("name").to_owned(),
+            row.text("namespace").to_owned(),
+        );
+        let kind = page
+            .title
+            .strip_suffix('s')
+            .unwrap_or(&page.title)
+            .to_owned();
         let key = format!("{ns}/{name}");
         self.table.selected = Some(key.clone());
         if self.details.as_ref().is_some_and(|d| d.key == key) {
@@ -899,14 +1060,22 @@ impl ResourceView for Kube {
         }
         self.details = Some(Details {
             key: key.clone(),
-            title: if ns.is_empty() { format!("{kind} {name}") } else { format!("{kind} {name} · {ns}") },
+            title: if ns.is_empty() {
+                format!("{kind} {name}")
+            } else {
+                format!("{kind} {name} · {ns}")
+            },
             text: None,
             file: "object.yaml".into(),
         });
         let mut msg = kube("yaml");
         page.reference(&mut msg);
         msg["name"] = json!(name);
-        msg["namespace"] = if ns.is_empty() { Value::Null } else { json!(ns) };
+        msg["namespace"] = if ns.is_empty() {
+            Value::Null
+        } else {
+            json!(ns)
+        };
         Some(self.ask(msg, Step::Details(key)))
     }
 
@@ -940,17 +1109,24 @@ impl ResourceView for Kube {
 
     fn act(&mut self, row: usize, action: &str) -> Act {
         match action {
-            "logs" => self.logs_request(row, false).map_or(Act::Nothing, |(t, r)| Act::Logs(t, r)),
-            "shell" => self.shell_request(row).map_or(Act::Nothing, |(t, r)| Act::Shell(t, r)),
-            "delete" | "force-delete" => {
-                self.ask_delete(row, action == "force-delete").map_or(Act::Nothing, Act::Confirm)
-            }
+            "logs" => self
+                .logs_request(row, false)
+                .map_or(Act::Nothing, |(t, r)| Act::Logs(t, r)),
+            "shell" => self
+                .shell_request(row)
+                .map_or(Act::Nothing, |(t, r)| Act::Shell(t, r)),
+            "delete" | "force-delete" => self
+                .ask_delete(row, action == "force-delete")
+                .map_or(Act::Nothing, Act::Confirm),
             _ => Act::Nothing,
         }
     }
 
     fn cell_link(&self, column: usize) -> bool {
-        self.table.columns.get(column).is_some_and(|c| c.kind.as_deref() == Some("namespace"))
+        self.table
+            .columns
+            .get(column)
+            .is_some_and(|c| c.kind.as_deref() == Some("namespace"))
     }
 
     fn link(&mut self, row: usize, column: usize) -> Option<Ask> {
@@ -962,8 +1138,15 @@ impl ResourceView for Kube {
 /// A pod's containers as its Containers cell draws them (KubeSquares): each one's look (ok, starting, restarted, bad,
 /// done), init containers first; the tooltip naming each and its state.
 pub fn squares(row: &Row) -> (Vec<String>, String) {
-    let list: Vec<&Value> = row.obj["containers"].as_array().into_iter().flatten().collect();
-    let looks = list.iter().map(|c| c["look"].as_str().unwrap_or("done").to_owned()).collect();
+    let list: Vec<&Value> = row.obj["containers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    let looks = list
+        .iter()
+        .map(|c| c["look"].as_str().unwrap_or("done").to_owned())
+        .collect();
     let tip = list
         .iter()
         .map(|c| {
@@ -997,7 +1180,11 @@ pub fn fmt_bytes(n: Option<f64>) -> String {
         v /= 1024.;
         i += 1;
     }
-    if i == 0 { format!("{v:.0}B") } else { format!("{v:.1}{}", units[i]) }
+    if i == 0 {
+        format!("{v:.0}B")
+    } else {
+        format!("{v:.1}{}", units[i])
+    }
 }
 
 #[cfg(test)]
@@ -1036,7 +1223,9 @@ mod tests {
             .iter()
             .map(|r| match r {
                 SideRow::Head { title, .. } => format!("#{title}"),
-                SideRow::Page { title, enabled, .. } => format!("{title}{}", if *enabled { "" } else { "~" }),
+                SideRow::Page { title, enabled, .. } => {
+                    format!("{title}{}", if *enabled { "" } else { "~" })
+                }
             })
             .collect();
         assert_eq!(titles, ["Home", "#Workloads", "Pods", "CronJobs~"]);
@@ -1060,17 +1249,29 @@ mod tests {
     fn a_pod_delete_names_its_remote_cluster_and_controller() {
         let mut k = connected_view();
         let ask = k.pick_page("pods").unwrap();
-        let none = k.answer(&ask, &json!({"columns": [{"title": "Name", "kind": "name"}],
+        let none = k.answer(
+            &ask,
+            &json!({"columns": [{"title": "Name", "kind": "name"}],
             "rows": [{"cells": ["web-1"], "keys": ["web-1"], "name": "web-1", "namespace": "shop",
-                      "owner_kind": "ReplicaSet", "owner_name": "web-7f"}]}), &Map::new());
+                      "owner_kind": "ReplicaSet", "owner_name": "web-7f"}]}),
+            &Map::new(),
+        );
         assert!(none.is_none());
-        let Act::Confirm(c) = k.act(0, "force-delete") else { panic!() };
+        let Act::Confirm(c) = k.act(0, "force-delete") else {
+            panic!()
+        };
         assert_eq!(c.heading, "Force delete pod web-1?");
         assert!(c.body.contains("remote cluster") && c.body.contains("ReplicaSet web-7f"));
         assert_eq!(c.ask.request["force"], true);
         assert_eq!(k.status(), "1 pods");
         let sent = k.confirmed(&c);
-        let again = k.answer(&sent, &json!({"said": "pod \"web-1\" deleted"}), &Map::new()).unwrap();
+        let again = k
+            .answer(
+                &sent,
+                &json!({"said": "pod \"web-1\" deleted"}),
+                &Map::new(),
+            )
+            .unwrap();
         assert_eq!(again.request["what"], "list");
         assert!(k.status().starts_with("pod \"web-1\" deleted"));
     }

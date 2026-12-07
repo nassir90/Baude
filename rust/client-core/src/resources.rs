@@ -54,12 +54,15 @@ impl Fault {
                 said: f["said"].as_str().unwrap_or_default().to_owned(),
             });
         }
-        reply["error"].as_str().filter(|e| !e.is_empty()).map(|e| Self {
-            title: e.to_owned(),
-            why: String::new(),
-            fix: None,
-            said: String::new(),
-        })
+        reply["error"]
+            .as_str()
+            .filter(|e| !e.is_empty())
+            .map(|e| Self {
+                title: e.to_owned(),
+                why: String::new(),
+                fix: None,
+                said: String::new(),
+            })
     }
 }
 
@@ -85,7 +88,11 @@ pub enum Screen {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SideRow {
     /// A category's heading (its fold, where it folds: clicked, it folds).
-    Head { title: String, icon: String, folded: Option<bool> },
+    Head {
+        title: String,
+        icon: String,
+        folded: Option<bool>,
+    },
     /// A page: nested under its heading, or a category of its own (with its icon); dim (with why) where it isn't
     /// served.
     Page {
@@ -261,7 +268,12 @@ impl Row {
     pub fn from_wire(obj: Value) -> Self {
         let cells = obj["cells"]
             .as_array()
-            .map(|cells| cells.iter().map(|c| c.as_str().unwrap_or_default().to_owned()).collect())
+            .map(|cells| {
+                cells
+                    .iter()
+                    .map(|c| c.as_str().unwrap_or_default().to_owned())
+                    .collect()
+            })
             .unwrap_or_default();
         let keys = obj["keys"].as_array().cloned().unwrap_or_default();
         Self { cells, keys, obj }
@@ -272,7 +284,10 @@ impl Row {
     }
 
     fn listed(&self, field: &str, i: usize) -> &str {
-        self.obj[field].get(i).and_then(Value::as_str).unwrap_or_default()
+        self.obj[field]
+            .get(i)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
     }
 
     /// The cell's tone, or none.
@@ -319,7 +334,11 @@ pub fn order(a: Option<&Value>, b: Option<&Value>) -> Ordering {
             Some(Value::String(s)) if s.is_empty() => (2, vec![], String::new()),
             Some(Value::Bool(b)) => (0, vec![f64::from(u8::from(*b))], String::new()),
             Some(Value::Number(n)) => (0, vec![n.as_f64().unwrap_or(0.)], String::new()),
-            Some(Value::Array(items)) => (0, items.iter().map(|v| v.as_f64().unwrap_or(0.)).collect(), String::new()),
+            Some(Value::Array(items)) => (
+                0,
+                items.iter().map(|v| v.as_f64().unwrap_or(0.)).collect(),
+                String::new(),
+            ),
             Some(Value::String(s)) => (1, vec![], s.clone()),
             Some(other) => (1, vec![], other.to_string()),
         }
@@ -402,7 +421,12 @@ pub struct Table {
 
 impl Table {
     /// A page's table, its column filters as the settings keep them under setting.
-    pub fn new(kind: &str, columns: Vec<Column>, settings: &Map<String, Value>, setting: &str) -> Self {
+    pub fn new(
+        kind: &str,
+        columns: Vec<Column>,
+        settings: &Map<String, Value>,
+        setting: &str,
+    ) -> Self {
         let hidden = settings
             .get(setting)
             .and_then(|s| s.get(kind))
@@ -422,8 +446,15 @@ impl Table {
             })
             .unwrap_or_default();
         // (sorted by its name, A first, as a page is first shown: ResourceView.show_table's sort_by_column)
-        let sort = (!columns.is_empty())
-            .then(|| (columns.iter().position(|c| c.kind.as_deref() == Some("name")).unwrap_or(0), false));
+        let sort = (!columns.is_empty()).then(|| {
+            (
+                columns
+                    .iter()
+                    .position(|c| c.kind.as_deref() == Some("name"))
+                    .unwrap_or(0),
+                false,
+            )
+        });
         Self {
             columns,
             kind: kind.to_owned(),
@@ -485,7 +516,10 @@ impl Table {
         let Some(column) = self.columns.get(i) else {
             return false;
         };
-        let filtered = self.hidden.get(&column.title).is_some_and(|g| !g.is_empty());
+        let filtered = self
+            .hidden
+            .get(&column.title)
+            .is_some_and(|g| !g.is_empty());
         if filtered {
             return true;
         }
@@ -532,9 +566,16 @@ impl Table {
             .into_iter()
             .map(|value| {
                 let n = counts.get(&value).copied().unwrap_or(0);
-                let shown = if value.is_empty() { say("kube.no_value", &[]) } else { value.clone() };
+                let shown = if value.is_empty() {
+                    say("kube.no_value", &[])
+                } else {
+                    value.clone()
+                };
                 Choice {
-                    label: say("kube.value_count", &[("value", shown.into()), ("n", n.into())]),
+                    label: say(
+                        "kube.value_count",
+                        &[("value", shown.into()), ("n", n.into())],
+                    ),
                     on: !gone.contains(&value),
                     dim: n == 0,
                     value,
@@ -560,7 +601,11 @@ impl Table {
                     self.hidden.remove(&title);
                 }
                 None => {
-                    let all = self.choices(i, |_| true).into_iter().map(|c| c.value).collect();
+                    let all = self
+                        .choices(i, |_| true)
+                        .into_iter()
+                        .map(|c| c.value)
+                        .collect();
                     self.hidden.insert(title, all);
                 }
                 Some(value) => {
@@ -592,8 +637,11 @@ impl Table {
     ) -> Map<String, Value> {
         let choices = self.choices(i, |_| true);
         let filtering = self.filtering(i);
-        let mut picked: BTreeSet<String> =
-            choices.iter().filter(|c| filtering && c.on).map(|c| c.value.clone()).collect();
+        let mut picked: BTreeSet<String> = choices
+            .iter()
+            .filter(|c| filtering && c.on)
+            .map(|c| c.value.clone())
+            .collect();
         if add {
             if !picked.remove(value) {
                 picked.insert(value.to_owned());
@@ -604,8 +652,11 @@ impl Table {
             picked = BTreeSet::from([value.to_owned()]);
         }
         if let Some(column) = self.columns.get(i) {
-            let gone: BTreeSet<String> =
-                choices.into_iter().map(|c| c.value).filter(|v| !picked.is_empty() && !picked.contains(v)).collect();
+            let gone: BTreeSet<String> = choices
+                .into_iter()
+                .map(|c| c.value)
+                .filter(|v| !picked.is_empty() && !picked.contains(v))
+                .collect();
             if gone.is_empty() {
                 self.hidden.remove(&column.title);
             } else {
@@ -654,15 +705,26 @@ impl Table {
         metrics: &str,
     ) -> String {
         let count = if shown != total {
-            say("kube.count_of", &[("n", shown.into()), ("what", what.into()), ("total", total.into())])
+            say(
+                "kube.count_of",
+                &[
+                    ("n", shown.into()),
+                    ("what", what.into()),
+                    ("total", total.into()),
+                ],
+            )
         } else {
             say("kube.count", &[("n", shown.into()), ("what", what.into())])
         };
-        [self.noted().unwrap_or_default().to_owned(), counted(count), metrics.to_owned()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ")
+        [
+            self.noted().unwrap_or_default().to_owned(),
+            counted(count),
+            metrics.to_owned(),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
     }
 }
 
@@ -676,17 +738,39 @@ mod tests {
 
     #[test]
     fn numbers_sort_before_text_and_nothing_last() {
-        let mut keys = [json!("b"), json!(""), json!(3), json!([1, 2]), json!("a"), Value::Null, json!(2)];
+        let mut keys = [
+            json!("b"),
+            json!(""),
+            json!(3),
+            json!([1, 2]),
+            json!("a"),
+            Value::Null,
+            json!(2),
+        ];
         keys.sort_by(|a, b| order(Some(a), Some(b)));
-        assert_eq!(keys[..5], [json!([1, 2]), json!(2), json!(3), json!("a"), json!("b")]);
+        assert_eq!(
+            keys[..5],
+            [json!([1, 2]), json!(2), json!(3), json!("a"), json!("b")]
+        );
     }
 
     #[test]
     fn a_status_column_of_words_is_filtered_and_remembered() {
-        let mut t = Table::new("pods", vec![
-            Column { title: "Name".into(), kind: Some("name".into()) },
-            Column { title: "Status".into(), kind: Some("status".into()) },
-        ], &Map::new(), "kube_hidden");
+        let mut t = Table::new(
+            "pods",
+            vec![
+                Column {
+                    title: "Name".into(),
+                    kind: Some("name".into()),
+                },
+                Column {
+                    title: "Status".into(),
+                    kind: Some("status".into()),
+                },
+            ],
+            &Map::new(),
+            "kube_hidden",
+        );
         t.set_rows(vec![
             row(&["a", "Running"], json!(["a", "Running"])),
             row(&["b", "Pending"], json!(["b", "Pending"])),
@@ -695,11 +779,19 @@ mod tests {
         assert!(!t.filterable(0));
         assert!(t.filterable(1));
         let change = t.pick(1, Some("Running"), false, &Map::new(), "kube_hidden");
-        assert_eq!(change["kube_hidden"], json!({"pods": {"Status": ["Running"]}}));
+        assert_eq!(
+            change["kube_hidden"],
+            json!({"pods": {"Status": ["Running"]}})
+        );
         assert_eq!(t.shown(|_| true), vec![1]);
         let choices = t.choices(1, |_| true);
-        assert_eq!(choices.iter().map(|c| (c.value.as_str(), c.on)).collect::<Vec<_>>(),
-                   [("Pending", true), ("Running", false)]);
+        assert_eq!(
+            choices
+                .iter()
+                .map(|c| (c.value.as_str(), c.on))
+                .collect::<Vec<_>>(),
+            [("Pending", true), ("Running", false)]
+        );
         let again = Table::new("pods", t.columns.clone(), &change, "kube_hidden");
         assert_eq!(again.hidden, t.hidden);
         assert_eq!(t.sort, Some((0, false))); // (by name, A first, from the start)
@@ -712,8 +804,18 @@ mod tests {
     fn ids_and_numbers_offer_no_filter() {
         assert!(!filterable("", &["x1", "x2"], &[None, None], false));
         assert!(!filterable("", &["3", "3"], &[None, None], false));
-        assert!(filterable("", &["tcp", "tcp", "udp"], &[None, None, None], false));
-        assert!(!filterable("", &["tcp", "tcp"], &[Some(&json!(1)), None], false));
+        assert!(filterable(
+            "",
+            &["tcp", "tcp", "udp"],
+            &[None, None, None],
+            false
+        ));
+        assert!(!filterable(
+            "",
+            &["tcp", "tcp"],
+            &[Some(&json!(1)), None],
+            false
+        ));
     }
 }
 
@@ -741,7 +843,15 @@ pub fn inspect_spans(line: &str) -> Vec<(Tok, String)> {
     let yaml_key = !trimmed.starts_with('"')
         && !trimmed.starts_with('{')
         && !trimmed.starts_with('[')
-        && trimmed.trim_start_matches("- ").split_once(": ").or_else(|| trimmed.trim_start_matches("- ").strip_suffix(':').map(|k| (k, "")))
+        && trimmed
+            .trim_start_matches("- ")
+            .split_once(": ")
+            .or_else(|| {
+                trimmed
+                    .trim_start_matches("- ")
+                    .strip_suffix(':')
+                    .map(|k| (k, ""))
+            })
             .is_some_and(|(k, _)| !k.is_empty() && !k.contains(' ') && !k.contains('"'));
     let mut rest = line;
     if yaml_key {
@@ -762,16 +872,36 @@ pub fn inspect_spans(line: &str) -> Vec<(Tok, String)> {
             }
             let end = chars.get(j + 1).map_or(rest.len(), |&(e, _)| e);
             let after = rest[end..].trim_start();
-            push(&mut out, if !yaml_key && after.starts_with(':') { Tok::Key } else { Tok::Str }, &rest[at..end]);
+            push(
+                &mut out,
+                if !yaml_key && after.starts_with(':') {
+                    Tok::Key
+                } else {
+                    Tok::Str
+                },
+                &rest[at..end],
+            );
             i = j + 1;
-        } else if c.is_ascii_digit() || (c == '-' && chars.get(i + 1).is_some_and(|&(_, d)| d.is_ascii_digit())) {
+        } else if c.is_ascii_digit()
+            || (c == '-' && chars.get(i + 1).is_some_and(|&(_, d)| d.is_ascii_digit()))
+        {
             let mut j = i + 1;
-            while j < chars.len() && (chars[j].1.is_ascii_alphanumeric() || matches!(chars[j].1, '.' | '-' | '+')) {
+            while j < chars.len()
+                && (chars[j].1.is_ascii_alphanumeric() || matches!(chars[j].1, '.' | '-' | '+'))
+            {
                 j += 1;
             }
             let end = chars.get(j).map_or(rest.len(), |&(e, _)| e);
             let word = &rest[at..end];
-            push(&mut out, if word.parse::<f64>().is_ok() { Tok::Num } else { Tok::Plain }, word);
+            push(
+                &mut out,
+                if word.parse::<f64>().is_ok() {
+                    Tok::Num
+                } else {
+                    Tok::Plain
+                },
+                word,
+            );
             i = j;
         } else if c.is_ascii_alphabetic() {
             let mut j = i + 1;
@@ -780,7 +910,15 @@ pub fn inspect_spans(line: &str) -> Vec<(Tok, String)> {
             }
             let end = chars.get(j).map_or(rest.len(), |&(e, _)| e);
             let word = &rest[at..end];
-            push(&mut out, if matches!(word, "true" | "false" | "null") { Tok::Lit } else { Tok::Plain }, word);
+            push(
+                &mut out,
+                if matches!(word, "true" | "false" | "null") {
+                    Tok::Lit
+                } else {
+                    Tok::Plain
+                },
+                word,
+            );
             i = j;
         } else {
             let end = chars.get(i + 1).map_or(rest.len(), |&(e, _)| e);
@@ -800,14 +938,42 @@ mod inspect_tests {
         use Tok::*;
         assert_eq!(
             inspect_spans(r#"    "Running": true, "ExitCode": 0,"#),
-            vec![(Plain, "    ".into()), (Key, r#""Running""#.into()), (Plain, ": ".into()), (Lit, "true".into()),
-                 (Plain, ", ".into()), (Key, r#""ExitCode""#.into()), (Plain, ": ".into()), (Num, "0".into()), (Plain, ",".into())]
+            vec![
+                (Plain, "    ".into()),
+                (Key, r#""Running""#.into()),
+                (Plain, ": ".into()),
+                (Lit, "true".into()),
+                (Plain, ", ".into()),
+                (Key, r#""ExitCode""#.into()),
+                (Plain, ": ".into()),
+                (Num, "0".into()),
+                (Plain, ",".into())
+            ]
         );
-        assert_eq!(inspect_spans(r#"  "PORT=80","#), vec![(Plain, "  ".into()), (Str, r#""PORT=80""#.into()), (Plain, ",".into())]);
+        assert_eq!(
+            inspect_spans(r#"  "PORT=80","#),
+            vec![
+                (Plain, "  ".into()),
+                (Str, r#""PORT=80""#.into()),
+                (Plain, ",".into())
+            ]
+        );
         assert_eq!(
             inspect_spans("  restartCount: 7"),
-            vec![(Plain, "  ".into()), (Key, "restartCount".into()), (Plain, ": ".into()), (Num, "7".into())]
+            vec![
+                (Plain, "  ".into()),
+                (Key, "restartCount".into()),
+                (Plain, ": ".into()),
+                (Num, "7".into())
+            ]
         );
-        assert_eq!(inspect_spans("- name: api"), vec![(Plain, "- ".into()), (Key, "name".into()), (Plain, ": api".into())]);
+        assert_eq!(
+            inspect_spans("- name: api"),
+            vec![
+                (Plain, "- ".into()),
+                (Key, "name".into()),
+                (Plain, ": api".into())
+            ]
+        );
     }
 }

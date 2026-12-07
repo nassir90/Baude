@@ -44,7 +44,8 @@ impl Shot {
             sort: var("BAUDE_SHOT_SORT"),
             select: var("BAUDE_SHOT_SELECT").and_then(|v| v.parse().ok()),
             popup: var("BAUDE_SHOT_POPUP"),
-            namespaces: var("BAUDE_SHOT_NAMESPACES").map(|v| v.split(',').map(str::to_owned).collect()),
+            namespaces: var("BAUDE_SHOT_NAMESPACES")
+                .map(|v| v.split(',').map(str::to_owned).collect()),
             schema: var("BAUDE_SHOT_SCHEMA").map(PathBuf::from),
             table: var("BAUDE_SHOT_TABLE"),
         };
@@ -63,7 +64,9 @@ impl Shot {
             }
         }
         if let Some(sort) = self.sort.take() {
-            let (title, most) = sort.strip_prefix('-').map_or((sort.as_str(), false), |t| (t, true));
+            let (title, most) = sort
+                .strip_prefix('-')
+                .map_or((sort.as_str(), false), |t| (t, true));
             if let Some(i) = view.table().columns.iter().position(|c| c.title == title) {
                 view.table_mut().sort = Some((i, most));
             }
@@ -80,9 +83,15 @@ impl Shot {
 
     /// The Databases view drawn from the file's sample instead of a host (38c-schema-diagram's).
     pub fn sample(&self, dbs: &mut Databases, measure: &dyn Fn(&str, bool) -> f64) -> bool {
-        let Some(path) = &self.schema else { return false };
-        let Ok(text) = std::fs::read_to_string(path) else { return false };
-        let Ok(sample) = serde_json::from_str::<Value>(&text) else { return false };
+        let Some(path) = &self.schema else {
+            return false;
+        };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return false;
+        };
+        let Ok(sample) = serde_json::from_str::<Value>(&text) else {
+            return false;
+        };
         let look = dbs.look();
         if let Some(read) = dbs.answer(&look, &sample, measure) {
             dbs.answer(&read, &sample["schema"], measure);

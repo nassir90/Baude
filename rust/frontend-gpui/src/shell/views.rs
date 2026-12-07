@@ -785,7 +785,8 @@ impl Shell {
             div()
                 .flex()
                 .flex_col()
-                .w(px(360.))
+                .w(relative(0.35))
+                .min_w(px(360.))
                 .flex_shrink_0()
                 .border_l_1()
                 .border_color(theme.border)
@@ -849,7 +850,10 @@ impl Shell {
                         .children({
                             // (numbered, keys, strings and true/false/null coloured as the source view has them)
                             let text = d.text.unwrap_or_default();
-                            let (key, string, dim) = (theme.success, theme.danger, theme.muted_foreground);
+                            // (the source view's schemes: classic's green keys and red strings, Adwaita-dark's blue and green)
+                            let dark = theme.mode.is_dark();
+                            let (key, string, dim) =
+                                if dark { (self.token_color("libadwaita.accent_color", true).unwrap_or(theme.primary), theme.success, theme.muted_foreground) } else { (theme.success, theme.danger, theme.muted_foreground) };
                             text.lines()
                                 .enumerate()
                                 .map(|(n, l)| {
@@ -861,7 +865,7 @@ impl Shell {
                                         .children(client_core::resources::inspect_spans(l).into_iter().map(|(tok, piece)| {
                                             let el = div().child(piece);
                                             match tok {
-                                                Tok::Key => el.text_color(key).font_weight(FontWeight::BOLD),
+                                                Tok::Key => el.text_color(key).when(!dark, |el| el.font_weight(FontWeight::BOLD)),
                                                 Tok::Str => el.text_color(string),
                                                 Tok::Lit => el.font_weight(FontWeight::BOLD),
                                                 _ => el,
@@ -1311,7 +1315,7 @@ impl Shell {
             .map(|i| {
                 let title = head(&shares.columns[i].title, true) + if shares.sort.is_some_and(|(s, _)| s == i) { 12. } else { 0. };
                 let cells = shares.rows.iter().filter_map(|r| r.cells.get(i)).map(|t| body(t, false)).fold(0., f64::max);
-                title.max(cells) as f32 + if i == 0 { 40. } else { 28. }
+                (title * 1.08).max(cells) as f32 + if i == 0 { 40. } else { 34. }
             })
             .collect();
         let cell_w = |i: usize| widths.get(i).copied().unwrap_or(110.);

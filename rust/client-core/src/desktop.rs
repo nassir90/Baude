@@ -202,6 +202,42 @@ pub fn chat_title(chat: &Session) -> String {
         .map_or_else(|| say("sidebar.new_session", &[]), str::to_owned)
 }
 
+/// Of every host's chats, those an agent on another host started (spawned_by: a chat of another host, none of their
+/// own host's), and those such a chat started in turn there (sessionlist.started_elsewhere): each is listed only under
+/// the agent that started it. One whose agent is nowhere is its own host's.
+fn started_elsewhere(every: &[(&str, &Session, bool)]) -> BTreeSet<(String, String)> {
+    let by_host: BTreeMap<(&str, &str), &Session> = every
+        .iter()
+        .map(|(h, c, _)| ((*h, c.id.as_str()), *c))
+        .collect();
+    let mut hosts_of: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (h, c, _) in every {
+        hosts_of.entry(c.id.as_str()).or_default().insert(h);
+    }
+    let far = |host: &str, chat: &Session| -> bool {
+        let (host_now, mut at, mut seen) = (host, chat, BTreeSet::new());
+        loop {
+            let Some(by) = at.spawned_by.as_ref().and_then(Option::as_deref) else {
+                return false;
+            };
+            match by_host.get(&(host_now, by)) {
+                None => {
+                    return hosts_of
+                        .get(by)
+                        .is_some_and(|hosts| hosts.iter().any(|h| *h != host_now));
+                }
+                Some(up) if !seen.insert(up.id.as_str()) || up.id == at.id => return false, // (a loop: its host's own)
+                Some(up) => at = up, // (a parent on its own host: far if that one is)
+            }
+        }
+    };
+    every
+        .iter()
+        .filter(|(h, c, _)| far(h, c))
+        .map(|(h, c, _)| (h.to_string(), c.id.clone()))
+        .collect()
+}
+
 /// The sidebar's groups for every host listed. here: the window's folder (its host, the folder as its id), first
 /// among folders and its heading in the accent. disk: this machine's chats on disk (disk::list), listed under the
 /// local host where it doesn't list them itself.
@@ -216,6 +252,22 @@ pub fn sidebar_groups(
     let mut archived: Vec<SidebarRow> = Vec::new();
     let mut bots: Vec<Vec<SidebarRow>> = Vec::new();
     let mut latest: BTreeMap<String, f64> = BTreeMap::new();
+    // every host's chats (this machine's on disk too), for chats an agent on another host started (started_elsewhere)
+    let every: Vec<(&str, &Session, bool)> = app
+        .hosts
+        .remotes
+        .iter()
+        .flat_map(|(key, remote)| {
+            let on_disk = remote.is_local().then_some(disk).unwrap_or_default().iter();
+            let listed = remote.chats.iter();
+            let dead = !remote.alive();
+            listed
+                .chain(on_disk.filter(move |c| !remote.chats.iter().any(|l| l.id == c.id)))
+                .filter(|c| c.draft != Some(true))
+                .map(move |c| (key.as_str(), c, dead))
+        })
+        .collect();
+    let elsewhere = started_elsewhere(&every);
     for (key, remote) in &app.hosts.remotes {
         if !view.sidebar_hosts.is_empty() && !view.sidebar_hosts.contains(key) {
             continue;
@@ -253,7 +305,10 @@ pub fn sidebar_groups(
             dot: Dot::of(chat, dead),
             dead,
         };
-        for chat in chats.iter().copied().filter(|chat| parent(chat).is_none()) {
+        // (one an agent on another host started is listed under that agent, never among its host's own)
+        for chat in chats.iter().copied().filter(|chat| {
+            parent(chat).is_none() && !elsewhere.contains(&(key.clone(), chat.id.clone()))
+        }) {
             let group = chat
                 .group
                 .as_ref()
@@ -282,20 +337,49 @@ pub fn sidebar_groups(
                 continue;
             }
             let mut tree = vec![row(chat, 0)];
-            let mut stack = vec![(chat.id.clone(), 1)];
-            while let Some((id, depth)) = stack.pop() {
-                for child in chats
-                    .iter()
-                    .copied()
-                    .filter(|child| parent(child).as_deref() == Some(id.as_str()))
-                    .rev()
-                {
+            let mut stack = vec![(key.clone(), chat.id.clone(), 1)];
+            while let Some((host, id, depth)) = stack.pop() {
+                // (what it started: on its own host, and on others where an agent of its started them)
+                let kids: Vec<SidebarRow> = if host == *key {
+                    chats
+                        .iter()
+                        .copied()
+                        .filter(|child| parent(child).as_deref() == Some(id.as_str()))
+                        .map(|child| row(child, depth))
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+                .into_iter()
+                .chain(
+                    every
+                        .iter()
+                        .filter(|(h, c, _)| {
+                            let started = c.spawned_by.as_ref().and_then(Option::as_deref)
+                                == Some(id.as_str());
+                            started
+                                && if *h == host {
+                                    host != *key // (on the far host: its own children there)
+                                } else {
+                                    elsewhere.contains(&(h.to_string(), c.id.clone()))
+                                }
+                        })
+                        .map(|(h, c, dead)| SidebarRow {
+                            host: h.to_string(),
+                            chat: (*c).clone(),
+                            depth,
+                            dot: Dot::of(c, *dead),
+                            dead: *dead,
+                        }),
+                )
+                .collect();
+                for kid in kids.into_iter().rev() {
                     let at = tree
                         .iter()
-                        .position(|row| row.chat.id == id)
+                        .position(|row| row.chat.id == id && row.host == host)
                         .map_or(tree.len(), |index| index + 1);
-                    tree.insert(at, row(child, depth));
-                    stack.push((child.id.clone(), depth + 1));
+                    stack.push((kid.host.clone(), kid.chat.id.clone(), depth + 1));
+                    tree.insert(at, kid);
                 }
             }
             if chat.archived == Some(true) {
@@ -421,7 +505,10 @@ mod tests {
 
     #[test]
     fn spans_merge_any_case() {
-        assert_eq!(find_spans("Fix the Login login", &query_words("log in")), vec![(8, 13), (14, 19)]);
+        assert_eq!(
+            find_spans("Fix the Login login", &query_words("log in")),
+            vec![(8, 13), (14, 19)]
+        );
         assert_eq!(find_spans("abcabc", &query_words("bca abc")), vec![(0, 6)]);
         assert!(find_spans("x", &[]).is_empty());
     }
@@ -454,5 +541,32 @@ mod tests {
         assert_eq!(picks.iter().collect::<Vec<_>>(), ["b"]);
         pick_filter(&mut picks, "b", false);
         assert!(picks.is_empty());
+    }
+
+    #[test]
+    fn a_chat_an_agent_elsewhere_started_is_listed_under_it() {
+        let chat = |id: &str, by: Option<&str>| -> Session {
+            serde_json::from_value(serde_json::json!({"id": id, "spawned_by": by})).unwrap()
+        };
+        let (bot, far, farkid, local, orphan) = (
+            chat("bot", None),
+            chat("far", Some("bot")),
+            chat("farkid", Some("far")),
+            chat("local", Some("bot")),
+            chat("o", Some("gone")),
+        );
+        let every = vec![
+            ("a", &bot, false),
+            ("b", &far, false),
+            ("b", &farkid, false),
+            ("a", &local, false),
+            ("b", &orphan, false),
+        ];
+        let elsewhere = started_elsewhere(&every);
+        let ids: Vec<(&str, &str)> = elsewhere
+            .iter()
+            .map(|(h, i)| (h.as_str(), i.as_str()))
+            .collect();
+        assert_eq!(ids, [("b", "far"), ("b", "farkid")]);
     }
 }

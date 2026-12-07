@@ -73,7 +73,10 @@ pub struct List {
 }
 
 fn entries(health: &Value) -> &[Value] {
-    health["items"].as_array().map(Vec::as_slice).unwrap_or_default()
+    health["items"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
 }
 
 /// The light as the host's health is now.
@@ -103,7 +106,11 @@ pub fn list(health: &Value, host: &str, notices: &Notices) -> List {
         let b = |k: &str| memory_bytes(memory[k].as_f64());
         say(
             "health.memory_line",
-            &[("host", b("host").into()), ("agents", b("agents").into()), ("total", b("total").into())],
+            &[
+                ("host", b("host").into()),
+                ("agents", b("agents").into()),
+                ("total", b("total").into()),
+            ],
         )
     });
     List {
@@ -111,7 +118,14 @@ pub fn list(health: &Value, host: &str, notices: &Notices) -> List {
         items,
         memory,
         recent_title: say("health.recent", &[]),
-        recent: notices.recent().into_iter().map(|n| { let when = clock_when(n.at); (n, when) }).collect(),
+        recent: notices
+            .recent()
+            .into_iter()
+            .map(|n| {
+                let when = clock_when(n.at);
+                (n, when)
+            })
+            .collect(),
         nothing: say("health.nothing_yet", &[]),
         seen: oom.then(|| json!({"op": "health_seen", "kind": "oom"})),
     }
@@ -127,11 +141,24 @@ fn item(item: &Value) -> Item {
         Some("disk") => Item {
             icon: "drive-harddisk-symbolic",
             title: say("health.disk_pressure", &[]),
-            subtitle: Some(say("health.disk_free", &[("free", memory_bytes(item["free"].as_f64()).into())])),
+            subtitle: Some(say(
+                "health.disk_free",
+                &[("free", memory_bytes(item["free"].as_f64()).into())],
+            )),
         },
         _ => Item {
             icon: "dialog-warning-symbolic",
-            title: say("health.oom", &[("time", item["at"].as_f64().map(clock_when).unwrap_or_default().into())]),
+            title: say(
+                "health.oom",
+                &[(
+                    "time",
+                    item["at"]
+                        .as_f64()
+                        .map(clock_when)
+                        .unwrap_or_default()
+                        .into(),
+                )],
+            ),
             subtitle: None,
         },
     }
@@ -144,9 +171,15 @@ pub fn memory_bytes(n: Option<f64>) -> String {
     };
     let v = n.max(0.);
     if v >= (1u64 << 30) as f64 {
-        say("telemetry.size_gb", &[("gb", format!("{:.1}", v / (1u64 << 30) as f64).into())])
+        say(
+            "telemetry.size_gb",
+            &[("gb", format!("{:.1}", v / (1u64 << 30) as f64).into())],
+        )
     } else {
-        say("images.size_mb", &[("mb", format!("{:.0}", v / (1u64 << 20) as f64).into())])
+        say(
+            "images.size_mb",
+            &[("mb", format!("{:.0}", v / (1u64 << 20) as f64).into())],
+        )
     }
 }
 
@@ -181,8 +214,14 @@ mod tests {
         assert_eq!(l.tip, "Host health: 2 things to look at");
         let list = list(&h, "studio", &Notices::default());
         assert_eq!(list.title.as_deref(), Some("studio's host"));
-        assert_eq!(list.items[0].subtitle.as_deref(), Some("2.0 GB free where the host keeps its state"));
-        assert_eq!(list.memory.as_deref(), Some("Host 100 MB · agents 1.0 GB of 16.0 GB"));
+        assert_eq!(
+            list.items[0].subtitle.as_deref(),
+            Some("2.0 GB free where the host keeps its state")
+        );
+        assert_eq!(
+            list.memory.as_deref(),
+            Some("Host 100 MB · agents 1.0 GB of 16.0 GB")
+        );
         assert!(list.seen.is_some());
         assert_eq!(list.nothing, "Nothing yet");
     }

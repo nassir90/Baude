@@ -11,7 +11,11 @@ use crate::{
 };
 
 /// The bars' measures: (copy key, the use's field).
-pub const MEASURES: [(&str, &str); 3] = [("requested", "requests"), ("used", "used"), ("limits", "limits")];
+pub const MEASURES: [(&str, &str); 3] = [
+    ("requested", "requests"),
+    ("used", "used"),
+    ("limits", "limits"),
+];
 
 /// A history scaled to allocatable from a quarter of it; to its own peak again below a fifth.
 const SPARK_FULL: f64 = 0.25;
@@ -70,7 +74,12 @@ impl Spark {
     }
 
     /// The sample nearest x (0..1 across), unless that's in a gap; its tooltip (spark_values).
-    pub fn at(&self, x: f64, limits: Option<f64>, allocatable: Option<f64>) -> Option<(usize, String)> {
+    pub fn at(
+        &self,
+        x: f64,
+        limits: Option<f64>,
+        allocatable: Option<f64>,
+    ) -> Option<(usize, String)> {
         let last = self.samples.last()?.0;
         let at = last - 60. * self.minutes * (1. - x);
         let (i, s) = self
@@ -82,9 +91,19 @@ impl Spark {
         if (s.0 - at).abs() > 2. * self.every {
             return None;
         }
-        let f = |n: Option<f64>| if self.memory { fmt_bytes(n) } else { fmt_cores(n) };
+        let f = |n: Option<f64>| {
+            if self.memory {
+                fmt_bytes(n)
+            } else {
+                fmt_cores(n)
+            }
+        };
         let when = jiff::Timestamp::from_millisecond((s.0 * 1000.) as i64)
-            .map(|t| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%H:%M:%S").to_string())
+            .map(|t| {
+                t.to_zoned(jiff::tz::TimeZone::system())
+                    .strftime("%H:%M:%S")
+                    .to_string()
+            })
             .unwrap_or_default();
         Some((
             i,
@@ -133,11 +152,19 @@ fn num(v: &Value) -> Option<f64> {
 /// A card of a KubeUse, with the summary's history (key: cpu or memory).
 pub fn card(summary: &Value, key: &str, full: bool) -> (Card, bool) {
     let use_ = &summary[key];
-    let cells: Vec<String> = (0..4).map(|i| use_["cells"][i].as_str().unwrap_or_default().to_owned()).collect();
-    let shares: Vec<String> = (0..3).map(|i| use_["shares"][i].as_str().unwrap_or_default().to_owned()).collect();
+    let cells: Vec<String> = (0..4)
+        .map(|i| use_["cells"][i].as_str().unwrap_or_default().to_owned())
+        .collect();
+    let shares: Vec<String> = (0..3)
+        .map(|i| use_["shares"][i].as_str().unwrap_or_default().to_owned())
+        .collect();
     let alloc = num(&use_["allocatable"]);
     let values: Vec<Option<f64>> = MEASURES.iter().map(|(_, f)| num(&use_[*f])).collect();
-    let scale = values.iter().flatten().copied().fold(alloc.unwrap_or(0.), f64::max);
+    let scale = values
+        .iter()
+        .flatten()
+        .copied()
+        .fold(alloc.unwrap_or(0.), f64::max);
     let scale = if scale > 0. { scale } else { 1. };
     let a = alloc.unwrap_or(0.);
     let bars = MEASURES
@@ -168,7 +195,10 @@ pub fn card(summary: &Value, key: &str, full: bool) -> (Card, bool) {
         .map(|(v, k)| {
             say(
                 "kube.over_allocatable",
-                &[("what", say(&format!("kube.{k}"), &[]).into()), ("times", format!("{:.1}", v / a).into())],
+                &[
+                    ("what", say(&format!("kube.{k}"), &[]).into()),
+                    ("times", format!("{:.1}", v / a).into()),
+                ],
             )
         });
     let memory = key == "memory";
@@ -184,7 +214,10 @@ pub fn card(summary: &Value, key: &str, full: bool) -> (Card, bool) {
             )
         })
         .collect();
-    let minutes = summary["minutes"].as_f64().filter(|m| *m > 0.).unwrap_or(30.);
+    let minutes = summary["minutes"]
+        .as_f64()
+        .filter(|m| *m > 0.)
+        .unwrap_or(30.);
     let every = summary["every"].as_f64().filter(|m| *m > 0.).unwrap_or(10.);
     let limits = num(&use_["limits"]);
     let mut spark = Spark {
@@ -194,14 +227,21 @@ pub fn card(summary: &Value, key: &str, full: bool) -> (Card, bool) {
         memory,
         ..Spark::default()
     };
-    let has = |pick: fn(&(f64, Option<f64>, Option<f64>)) -> Option<f64>| samples.iter().filter(|s| pick(s).is_some()).count() >= 2;
+    let has = |pick: fn(&(f64, Option<f64>, Option<f64>)) -> Option<f64>| {
+        samples.iter().filter(|s| pick(s).is_some()).count() >= 2
+    };
     let lines_used = has(|s| s.1);
     let lines_req = has(|s| s.2);
     let mut full_now = full;
     if lines_used || lines_req {
         let peak = samples
             .iter()
-            .flat_map(|s| [if lines_used { s.1 } else { None }, if lines_req { s.2 } else { None }])
+            .flat_map(|s| {
+                [
+                    if lines_used { s.1 } else { None },
+                    if lines_req { s.2 } else { None },
+                ]
+            })
             .flatten()
             .fold(0., f64::max);
         let (top, f) = spark_top(peak, alloc, full);
@@ -277,7 +317,9 @@ pub struct ShareRow {
 }
 
 fn key_of(r: &Value, i: usize) -> Option<f64> {
-    r["keys"].get(i).and_then(|v| if v.is_boolean() { None } else { v.as_f64() })
+    r["keys"]
+        .get(i)
+        .and_then(|v| if v.is_boolean() { None } else { v.as_f64() })
 }
 
 fn fmt_cell(kind: &str, n: Option<f64>, none: &str) -> String {
@@ -301,11 +343,19 @@ fn other(columns: &[ShareColumn], rows: &[&Value], metrics: bool) -> ShareRow {
     };
     let mut keys: Vec<Option<f64>> = vec![None];
     for (i, c) in columns.iter().enumerate().skip(1) {
-        keys.push(if c.kind == "share" { None } else { add(i, rows) });
+        keys.push(if c.kind == "share" {
+            None
+        } else {
+            add(i, rows)
+        });
     }
     for (i, c) in columns.iter().enumerate() {
         if c.kind == "share" && c.of.len() == 2 {
-            let among: Vec<&Value> = rows.iter().copied().filter(|r| key_of(r, c.of[1]).is_some_and(|v| v != 0.)).collect();
+            let among: Vec<&Value> = rows
+                .iter()
+                .copied()
+                .filter(|r| key_of(r, c.of[1]).is_some_and(|v| v != 0.))
+                .collect();
             let (n, of) = (add(c.of[0], &among), add(c.of[1], &among));
             keys[i] = match (n, of) {
                 (Some(n), Some(of)) if of != 0. => Some(100. * n / of),
@@ -314,10 +364,20 @@ fn other(columns: &[ShareColumn], rows: &[&Value], metrics: bool) -> ShareRow {
         }
     }
     let none = |c: &ShareColumn| {
-        if !metrics && (c.kind == "cores" || c.kind == "bytes") && c.title.ends_with(" used") { "N/A" } else { "–" }
+        if !metrics && (c.kind == "cores" || c.kind == "bytes") && c.title.ends_with(" used") {
+            "N/A"
+        } else {
+            "–"
+        }
     };
     let mut cells = vec![title];
-    cells.extend(columns.iter().zip(&keys).skip(1).map(|(c, n)| fmt_cell(&c.kind, *n, none(c))));
+    cells.extend(
+        columns
+            .iter()
+            .zip(&keys)
+            .skip(1)
+            .map(|(c, n)| fmt_cell(&c.kind, *n, none(c))),
+    );
     ShareRow {
         name: String::new(),
         cells,
@@ -327,7 +387,14 @@ fn other(columns: &[ShareColumn], rows: &[&Value], metrics: bool) -> ShareRow {
 
 /// A table of namespaces' or nodes' parts as the host gave them (columns, shares), narrowed by the filter box's
 /// text, sorted (sort; none: the host's order), the first `shown` and an "Other (n)" row of the rest.
-pub fn shares(columns: &Value, rows: &Value, query: &str, sort: Option<(usize, bool)>, shown: usize, metrics: bool) -> Shares {
+pub fn shares(
+    columns: &Value,
+    rows: &Value,
+    query: &str,
+    sort: Option<(usize, bool)>,
+    shown: usize,
+    metrics: bool,
+) -> Shares {
     let columns: Vec<ShareColumn> = columns
         .as_array()
         .into_iter()
@@ -335,7 +402,12 @@ pub fn shares(columns: &Value, rows: &Value, query: &str, sort: Option<(usize, b
         .map(|c| ShareColumn {
             title: c["title"].as_str().unwrap_or_default().to_owned(),
             kind: c["kind"].as_str().unwrap_or_default().to_owned(),
-            of: c["of"].as_array().into_iter().flatten().filter_map(|v| v.as_u64().map(|v| v as usize)).collect(),
+            of: c["of"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_u64().map(|v| v as usize))
+                .collect(),
         })
         .collect();
     let q = query.trim().to_lowercase();
@@ -345,25 +417,40 @@ pub fn shares(columns: &Value, rows: &Value, query: &str, sort: Option<(usize, b
         .flatten()
         .filter(|s| {
             q.is_empty()
-                || s["cells"].as_array().into_iter().flatten().any(|c| c.as_str().unwrap_or_default().to_lowercase().contains(&q))
+                || s["cells"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|c| c.as_str().unwrap_or_default().to_lowercase().contains(&q))
         })
         .collect();
     if let Some((col, desc)) = sort {
         // (a row without the column's number last either way; rows alike kept in the host's order)
-        let key = |r: &Value| -> Option<Value> { r["keys"].get(col).filter(|v| !v.is_null()).cloned() };
-        let (mut have, rest): (Vec<&Value>, Vec<&Value>) = kept.into_iter().partition(|r| key(r).is_some());
+        let key =
+            |r: &Value| -> Option<Value> { r["keys"].get(col).filter(|v| !v.is_null()).cloned() };
+        let (mut have, rest): (Vec<&Value>, Vec<&Value>) =
+            kept.into_iter().partition(|r| key(r).is_some());
         have.sort_by(|a, b| {
             let o = crate::resources::order(key(a).as_ref(), key(b).as_ref());
             if desc { o.reverse() } else { o }
         });
         kept = have.into_iter().chain(rest).collect();
     }
-    let rest: Vec<&Value> = if kept.len() > shown + 1 { kept.split_off(shown) } else { vec![] };
+    let rest: Vec<&Value> = if kept.len() > shown + 1 {
+        kept.split_off(shown)
+    } else {
+        vec![]
+    };
     let mut out: Vec<ShareRow> = kept
         .iter()
         .map(|r| ShareRow {
             name: r["name"].as_str().unwrap_or_default().to_owned(),
-            cells: r["cells"].as_array().into_iter().flatten().map(|c| c.as_str().unwrap_or_default().to_owned()).collect(),
+            cells: r["cells"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|c| c.as_str().unwrap_or_default().to_owned())
+                .collect(),
             other: false,
         })
         .collect();
@@ -410,12 +497,31 @@ pub fn home(summary: &Value, query: &str, state: &mut HomeState) -> Home {
     let shown = summary["shown"].as_u64().filter(|n| *n > 0).unwrap_or(10) as usize;
     let metrics = summary["metrics"].as_bool().unwrap_or(false);
     let ns_sort = *state.namespaces_sort.get_or_insert(sorted_by);
-    let namespaces = shares(&summary["namespace_columns"], &summary["namespaces"], query, ns_sort, shown, metrics);
+    let namespaces = shares(
+        &summary["namespace_columns"],
+        &summary["namespaces"],
+        query,
+        ns_sort,
+        shown,
+        metrics,
+    );
     let nodes = (summary["nodes"].as_array().is_some_and(|n| n.len() > 1)).then(|| {
         let sort = *state.nodes_sort.get_or_insert(sorted_by);
-        shares(&summary["node_columns"], &summary["nodes"], query, sort, shown, metrics)
+        shares(
+            &summary["node_columns"],
+            &summary["nodes"],
+            query,
+            sort,
+            shown,
+            metrics,
+        )
     });
-    Home { cpu, memory, namespaces, nodes }
+    Home {
+        cpu,
+        memory,
+        namespaces,
+        nodes,
+    }
 }
 
 #[cfg(test)]
@@ -439,11 +545,15 @@ mod tests {
 
     #[test]
     fn a_long_table_ends_with_other() {
-        let cols = json!([{"title": "Namespace", "kind": "name"}, {"title": "Pods", "kind": "count"}]);
+        let cols =
+            json!([{"title": "Namespace", "kind": "name"}, {"title": "Pods", "kind": "count"}]);
         let rows: Vec<Value> = (0..13).map(|i| json!({"name": format!("ns{i}"), "cells": [format!("ns{i}"), "2"], "keys": [format!("ns{i}"), 2]})).collect();
         let t = shares(&cols, &json!(rows), "", None, 10, true);
         assert_eq!(t.rows.len(), 11);
         assert_eq!(t.rows[10].cells, ["Other (3)", "6"]);
-        assert_eq!(shares(&cols, &json!(rows), "", None, 12, true).rows.len(), 13);
+        assert_eq!(
+            shares(&cols, &json!(rows), "", None, 12, true).rows.len(),
+            13
+        );
     }
 }

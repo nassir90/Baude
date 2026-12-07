@@ -8,7 +8,8 @@ use serde_json::{Map, Value, json};
 use crate::{
     copy::say,
     resources::{
-        Act, Ask, Choice, Column, Confirm, Details, Fault, ResourceView, Row, RowButtons, Screen, SideRow, Step, Table,
+        Act, Ask, Choice, Column, Confirm, Details, Fault, ResourceView, Row, RowButtons, Screen,
+        SideRow, Step, Table,
     },
 };
 
@@ -144,14 +145,24 @@ impl Docker {
             .map(|s| Section {
                 title: s["title"].as_str().unwrap_or_default().into(),
                 icon: s["icon"].as_str().unwrap_or_default().into(),
-                pages: s["pages"].as_array().into_iter().flatten().map(Page::from_wire).collect(),
+                pages: s["pages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(Page::from_wire)
+                    .collect(),
             })
             .collect();
         self.contexts = reply["contexts"]
             .as_array()
             .into_iter()
             .flatten()
-            .map(|c| (c["name"].as_str().unwrap_or_default().to_owned(), c["current"].as_bool().unwrap_or(false)))
+            .map(|c| {
+                (
+                    c["name"].as_str().unwrap_or_default().to_owned(),
+                    c["current"].as_bool().unwrap_or(false),
+                )
+            })
             .collect();
         if self.failed(reply) {
             return None;
@@ -165,7 +176,12 @@ impl Docker {
         let want = last
             .filter(|l| self.contexts.iter().any(|(n, _)| n == l))
             .map(str::to_owned)
-            .or_else(|| self.contexts.iter().find(|(_, c)| *c).map(|(n, _)| n.clone()))
+            .or_else(|| {
+                self.contexts
+                    .iter()
+                    .find(|(_, c)| *c)
+                    .map(|(n, _)| n.clone())
+            })
             .unwrap_or_else(|| self.contexts[0].0.clone());
         Some(self.switch(&want).0)
     }
@@ -182,15 +198,31 @@ impl Docker {
             return;
         }
         let page = self.page();
-        let columns: Vec<Column> = reply["columns"].as_array().into_iter().flatten().map(Column::from_wire).collect();
+        let columns: Vec<Column> = reply["columns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(Column::from_wire)
+            .collect();
         if self.table_page.as_deref() != Some(&page.key) || self.table.columns != columns {
-            let selected = self.table.selected.take().filter(|_| self.table_page.as_deref() == Some(&page.key));
+            let selected = self
+                .table
+                .selected
+                .take()
+                .filter(|_| self.table_page.as_deref() == Some(&page.key));
             self.table = Table::new(&page.key, columns, settings, HIDDEN_SETTING);
             self.table.selected = selected;
             self.table_page = Some(page.key.clone());
         }
-        self.table
-            .set_rows(reply["rows"].as_array().into_iter().flatten().cloned().map(Row::from_wire).collect());
+        self.table.set_rows(
+            reply["rows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .cloned()
+                .map(Row::from_wire)
+                .collect(),
+        );
         self.screen = Some(Screen::Table);
     }
 
@@ -207,7 +239,10 @@ impl Docker {
     /// JSON or YAML picked: the object inspected again; the settings change (docker_inspect).
     pub fn set_yaml(&mut self, yaml: bool) -> (Map<String, Value>, Option<Ask>) {
         self.yaml = yaml;
-        let change = Map::from_iter([("docker_inspect".into(), json!(if yaml { "yaml" } else { "json" }))]);
+        let change = Map::from_iter([(
+            "docker_inspect".into(),
+            json!(if yaml { "yaml" } else { "json" }),
+        )]);
         if let Some(d) = self.details.as_mut() {
             d.text = None;
         }
@@ -237,7 +272,10 @@ impl ResourceView for Docker {
     }
 
     fn contexts(&self) -> (Vec<String>, Option<String>) {
-        (self.contexts.iter().map(|(n, _)| n.clone()).collect(), self.context.clone())
+        (
+            self.contexts.iter().map(|(n, _)| n.clone()).collect(),
+            self.context.clone(),
+        )
     }
 
     fn context_tip(&self) -> String {
@@ -254,7 +292,10 @@ impl ResourceView for Docker {
         self.context = Some(name.to_owned());
         self.details = None;
         self.table.selected = None;
-        (self.load(), Map::from_iter([("docker_context".into(), json!(name))]))
+        (
+            self.load(),
+            Map::from_iter([("docker_context".into(), json!(name))]),
+        )
     }
 
     fn reload(&mut self) -> Option<Ask> {
@@ -268,7 +309,10 @@ impl ResourceView for Docker {
                 if self.context.as_deref() != Some(context) {
                     return None;
                 }
-                let said = reply["said"].as_str().or(reply["error"].as_str()).unwrap_or_default();
+                let said = reply["said"]
+                    .as_str()
+                    .or(reply["error"].as_str())
+                    .unwrap_or_default();
                 self.table.set_note(said.to_owned());
                 Some(self.load())
             }
@@ -279,15 +323,23 @@ impl ResourceView for Docker {
                         reply["text"]
                             .as_str()
                             .map(str::to_owned)
-                            .unwrap_or_else(|| format!("# {}\n", reply["error"].as_str().unwrap_or_default())),
+                            .unwrap_or_else(|| {
+                                format!("# {}\n", reply["error"].as_str().unwrap_or_default())
+                            }),
                     );
-                    d.file = reply["file"].as_str().map(str::to_owned).unwrap_or_else(|| format!("inspect.{fmt}"));
+                    d.file = reply["file"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("inspect.{fmt}"));
                 }
                 None
             }
             _ if ask.generation != self.generation => None,
             Step::Contexts => {
-                let last = settings.get("docker_context").and_then(Value::as_str).map(str::to_owned);
+                let last = settings
+                    .get("docker_context")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 self.got_contexts(reply, last.as_deref())
             }
             Step::List => {
@@ -312,7 +364,11 @@ impl ResourceView for Docker {
                 selected: p.key == page.key,
             };
             if s.single() {
-                out.push(row(&s.pages[0], false, Some(s.icon.clone()).filter(|i| !i.is_empty())));
+                out.push(row(
+                    &s.pages[0],
+                    false,
+                    Some(s.icon.clone()).filter(|i| !i.is_empty()),
+                ));
                 continue;
             }
             out.push(SideRow::Head {
@@ -326,7 +382,12 @@ impl ResourceView for Docker {
     }
 
     fn pick_page(&mut self, key: &str) -> Option<Ask> {
-        let page = self.sections.iter().flat_map(|s| &s.pages).find(|p| p.key == key).cloned()?;
+        let page = self
+            .sections
+            .iter()
+            .flat_map(|s| &s.pages)
+            .find(|p| p.key == key)
+            .cloned()?;
         if self.page.as_ref() == Some(&page) {
             return None;
         }
@@ -359,9 +420,13 @@ impl ResourceView for Docker {
 
     fn status(&self) -> String {
         match &self.screen {
-            Some(Screen::Table) => {
-                self.table.status(self.shown().len(), self.table.rows.len(), &self.page().what, |c| c, "")
-            }
+            Some(Screen::Table) => self.table.status(
+                self.shown().len(),
+                self.table.rows.len(),
+                &self.page().what,
+                |c| c,
+                "",
+            ),
             _ => self.status_reading.clone(),
         }
     }
@@ -419,7 +484,9 @@ impl ResourceView for Docker {
     /// is, its name, the context, what goes with it).
     fn act(&mut self, row: usize, action: &str) -> Act {
         if action == "logs" {
-            return self.logs_request(row).map_or(Act::Nothing, |(t, r)| Act::Logs(t, r));
+            return self
+                .logs_request(row)
+                .map_or(Act::Nothing, |(t, r)| Act::Logs(t, r));
         }
         let Some(r) = self.table.rows.get(row) else {
             return Act::Nothing;
@@ -469,7 +536,11 @@ impl ResourceView for Docker {
         };
         Act::Confirm(Confirm {
             heading: say(heading, &[("name", name.as_str().into())]),
-            body: [say("docker.on_context", &[("context", context.as_str().into())]), say(body, &[])].join("\n\n"),
+            body: [
+                say("docker.on_context", &[("context", context.as_str().into())]),
+                say(body, &[]),
+            ]
+            .join("\n\n"),
             response: say("common.remove", &[]),
             ask,
             doing,
@@ -500,7 +571,9 @@ mod tests {
                       "shell": ["docker", "exec", "-it", "abc", "sh"]}]}),
             &Map::new());
         assert_eq!(d.status(), "1 running containers");
-        let Act::Confirm(c) = d.act(0, "remove") else { panic!() };
+        let Act::Confirm(c) = d.act(0, "remove") else {
+            panic!()
+        };
         assert_eq!(c.heading, "Remove container db?");
         assert!(c.body.starts_with("On default.") && c.body.contains("stopped, then removed"));
         assert_eq!(d.side_rows().len(), 4);

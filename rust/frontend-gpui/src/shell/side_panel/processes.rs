@@ -24,7 +24,7 @@ use super::{
     super::{
         Shell,
         skin::Skin,
-        view::{Metrics, column, row},
+        view::{Metrics, column, icon, row},
     },
     lists, widgets,
 };
@@ -65,29 +65,45 @@ fn title_text(text: &str, is_code: bool, theme: &Theme) -> AnyElement {
 
 /// A block of code (its command, its output), as the chat's code boxes are.
 fn code_box(text: &str, lang: &str, metrics: Metrics, theme: &Theme) -> AnyElement {
-    column()
-        .relative()
+    let code = text.trim_end().to_owned();
+    let copied = code.clone();
+    // (its text, then in its corner its language and Copy, as the chat's code blocks have them)
+    row()
+        .items_start()
         .rounded(px(metrics.code))
         .bg(theme.foreground.opacity(0.06))
         .p(px(8.))
+        .gap(px(6.))
         .font_family(theme.mono_font_family.clone())
         .text_size(px(metrics.mono))
         .child(
             div()
-                .absolute()
-                .top(px(4.))
-                .right(px(8.))
-                .text_size(px(11.))
-                .text_color(theme.muted_foreground)
-                .child(lang.to_owned()),
-        )
-        .child(
-            div()
-                .id(SharedString::from(format!("code:{lang}:{}", text.len())))
+                .id(SharedString::from(format!("code:{lang}:{}", code.len())))
+                .flex_1()
+                .min_w_0()
                 .overflow_x_scroll()
                 .whitespace_nowrap()
-                .pr(px(40.))
-                .child(text.trim_end().to_owned()),
+                .child(code),
+        )
+        .child(
+            row()
+                .flex_none()
+                .gap(px(4.))
+                .text_size(px(11.))
+                .text_color(theme.muted_foreground)
+                .child(lang.to_owned())
+                .child(
+                    div()
+                        .id(SharedString::from(format!("copy:{lang}:{}", copied.len())))
+                        .cursor_pointer()
+                        .child(
+                            icon("adwaita/edit-copy-symbolic.svg")
+                                .text_color(theme.muted_foreground),
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()))
+                        }),
+                ),
         )
         .into_any_element()
 }

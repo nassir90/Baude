@@ -6,7 +6,9 @@ converts the scenes listed below to WebP in both themes (full size, and a smalle
 makes the square card for mpts.ie/apps, writes index.html from page.html with the grid filled in, and puts the Android
 app beside it (baude-android.apk, from android/: npm run build:apk builds it), with what the app looks at to update
 itself (baude-android.json: the APK's versionCode and versionName, its size and sha256), and the theme index
-(themes.json, and the theme packages beside it in themes/: publish_themes) the apps look at for their themes.
+(themes.json, and the theme packages beside it in themes/: publish_themes) the apps look at for their themes, and the
+Rust daemon's feed (baude-daemon.json, and its tarballs beside it: publish_daemon) an installed daemon updates itself
+from. `build_shots.py --daemon rust-v0.1.N` picks the daemon published: stage_daemon.
 Needs Pillow.
 """
 import hashlib
@@ -15,7 +17,9 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 
@@ -31,6 +35,15 @@ OUT = os.path.join(HERE, "public", "apps", "baude")
 FEED = "https://mpts.ie/apps/baude/baude-android.json"  # (what the app looks at, as it's live: publish_apk's)
 # (the theme packages published: kept off the repo, in this folder (BAUDE_SITE_THEMES names another), each a .baudetheme)
 THEMES_DIR = os.environ.get("BAUDE_SITE_THEMES") or os.path.expanduser("~/projects/baude-site-themes")
+# (the Rust daemon published: the release stage_daemon took, kept off the repo here (BAUDE_SITE_DAEMON names another))
+DAEMON_DIR = os.environ.get("BAUDE_SITE_DAEMON") or os.path.expanduser("~/projects/baude-site-daemon")
+DAEMON_FEED = "https://mpts.ie/apps/baude/baude-daemon.json"  # (what installed daemons look at, as it's live)
+RELEASES = "https://github.com/nassir90/Baude/releases/download"
+DAEMON_TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu")
+# (what goes into the daemon: its version code counts rust-next's commits (not merges) that change these, as the APK's
+# versionCode counts android/'s; DAEMON_FROM is added, for if what's counted ever has to change and the count drop)
+DAEMON_PATHS = ("rust", "schema")
+DAEMON_FROM = 0
 THEMES = ("light", "dark")
 GRID_WIDTH = 760  # the grid's image width: two columns on a 1040px page, sharp on 2x screens
 
@@ -65,6 +78,28 @@ def webp(src, dest, width=None):
     return im.size
 
 
+def read_live(live, what):
+    """The feed live at live, as JSON; None if none's published yet (404). Anything else stops the build."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(live, headers={"Cache-Control": "no-cache", "User-Agent": "baude-site-build"}),
+                                    timeout=30) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        sys.exit(f"not publishing {what}: couldn't read {live}: {e}")
+    except (OSError, ValueError) as e:
+        sys.exit(f"not publishing {what}: couldn't read {live}: {e}")
+
+
+def sha256_of(path):
+    sha = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
 def publish_apk(built_apk, out, live=FEED):
     """built_apk copied into out as baude-android.apk, and baude-android.json beside it: the build's versionCode and
     versionName (from the output-metadata.json Gradle writes beside built_apk), the APK's name, size and sha256. The
@@ -80,14 +115,8 @@ def publish_apk(built_apk, out, live=FEED):
                  "(android/, emission.py, emissioncontrol.py and schema/ committed)")
     if live:
         try:
-            with urllib.request.urlopen(urllib.request.Request(live, headers={"Cache-Control": "no-cache", "User-Agent": "baude-site-build"}),
-                                        timeout=30) as r:
-                was = json.load(r)["versionCode"]
-        except urllib.error.HTTPError as e:
-            if e.code != 404:  # (404: none published yet)
-                sys.exit(f"not publishing the Android app: couldn't read {live}: {e}")
-            was = 0
-        except (OSError, ValueError, KeyError) as e:
+            was = (read_live(live, "the Android app") or {"versionCode": 0})["versionCode"]
+        except (KeyError, TypeError) as e:
             sys.exit(f"not publishing the Android app: couldn't read {live}: {e}")
         if code < was:
             sys.exit(f"not publishing the Android app: its versionCode {code} is below the live one's, {was} "
@@ -96,15 +125,132 @@ def publish_apk(built_apk, out, live=FEED):
             print(f"the Android app is versionCode {code}, as the live one is: phones won't update")
     apk = os.path.join(out, "baude-android.apk")
     shutil.copyfile(built_apk, apk)
-    sha = hashlib.sha256()
-    with open(apk, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            sha.update(chunk)
     feed = {"versionCode": code, "versionName": name,
-            "apk": os.path.basename(apk), "size": os.path.getsize(apk), "sha256": sha.hexdigest()}
+            "apk": os.path.basename(apk), "size": os.path.getsize(apk), "sha256": sha256_of(apk)}
     with open(os.path.join(out, "baude-android.json"), "w") as f:
         json.dump(feed, f, indent=1)
         f.write("\n")
+
+
+def live_daemon_code(live, what):
+    """The highest versionCode the daemon feed live at live lists (0: none published yet)."""
+    feed = read_live(live, what) if live else None
+    try:
+        return max((d["versionCode"] for d in (feed or {}).get("daemons", [])), default=0)
+    except (KeyError, TypeError, AttributeError) as e:
+        sys.exit(f"not publishing {what}: couldn't read {live}: {e}")
+
+
+def stage_daemon(tag, folder=DAEMON_DIR, live=DAEMON_FEED, repo=os.path.join(HERE, ".."), releases=RELEASES, built=None):
+    """A release of rust-next's (tag: rust-v0.1.N) taken as the Rust daemon the site publishes: its daemon tarball for
+    each of DAEMON_TARGETS downloaded into folder (what was there replaced) and checked against the .sha256 beside it,
+    and folder/baude-daemon.json written: {"daemons": [{target, versionCode, versionName, file, size, sha256}]}.
+    versionCode is how many of rust-next's commits (not merges) up to the release's change DAEMON_PATHS, plus
+    DAEMON_FROM, as the APK's versionCode is made; versionName is the release's commit. An installed daemon
+    (rust/daemon-core/src/release.rs) takes a higher versionCode for its target, only if it's that size and sha256.
+    Refused (nothing replaced) for a build that isn't a release of rust-next (a PR's -dev build, a tag on another
+    branch), a checkout too shallow to count in, a target missing, a tarball not its .sha256, or a versionCode
+    below the one live (live: the feed now published, None not to look).
+    built: a folder of tarballs built here instead (baude-daemon-<version>-<target>.tar.gz, as the release workflow
+    packs them), tag then a commit of rust-next's they were built from; the targets found are published, the rest
+    left out (a daemon on one of those sees none for it and stays as it is)."""
+    what = f"the Rust daemon of {tag}"
+    m = re.fullmatch(r"rust-v(\d+\.\d+\.\d+)", tag)
+    if not m and not built:
+        sys.exit(f"not publishing {tag}: give a release of rust-next's, rust-v0.1.N (not a PR's -dev build)")
+    version = m[1] if m else None
+
+    def git(*argv):
+        done = subprocess.run(["git", "-C", repo, *argv], capture_output=True, text=True)
+        if done.returncode:
+            sys.exit(f"not publishing {what}: git {argv[0]}: {(done.stderr or done.stdout).strip()}")
+        return done.stdout.strip()
+
+    git("fetch", "--quiet", "origin", "+refs/heads/rust-next:refs/remotes/origin/rust-next",
+        *([f"+refs/tags/{tag}:refs/tags/{tag}"] if m else []))
+    if git("rev-parse", "--is-shallow-repository") != "false":
+        sys.exit(f"not publishing {what}: {repo} is a shallow checkout: its version code can't be counted")
+    commit = git("rev-parse", f"{tag}^{{commit}}")
+    if subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", commit, "origin/rust-next"]).returncode:
+        sys.exit(f"not publishing {what}: {commit[:12]} isn't on rust-next")
+    code = DAEMON_FROM + int(git("rev-list", "--count", "--no-merges", "--full-history", commit, "--", *DAEMON_PATHS))
+    name = git("rev-parse", "--short", commit)
+    was = live_daemon_code(live, what)
+    if code < was:
+        sys.exit(f"not publishing {what}: its versionCode {code} is below the live one's, {was}")
+    if code == was:
+        print(f"{tag}'s daemon is versionCode {code}, as the live one is: installed daemons won't update")
+    parent = os.path.dirname(os.path.abspath(folder))
+    os.makedirs(parent, exist_ok=True)
+    staged = tempfile.mkdtemp(prefix=".daemon-", dir=parent)
+    try:
+        daemons = []
+        for target in DAEMON_TARGETS:
+            if built:
+                files = sorted(f for f in os.listdir(built) if f.startswith("baude-daemon-")
+                               and f.endswith(f"-{target}.tar.gz"))
+                if not files:
+                    continue
+                file = files[-1]
+                path = os.path.join(staged, file)
+                shutil.copyfile(os.path.join(built, file), path)
+                daemons.append({"target": target, "versionCode": code, "versionName": name, "file": file,
+                                "size": os.path.getsize(path), "sha256": sha256_of(path)})
+                continue
+            file = f"baude-daemon-{version}-{target}.tar.gz"
+            path = os.path.join(staged, file)
+            try:
+                urllib.request.urlretrieve(f"{releases}/{tag}/{file}", path)
+                with urllib.request.urlopen(f"{releases}/{tag}/{file}.sha256", timeout=30) as r:
+                    want = r.read().decode().split()[0].lower()
+            except (OSError, IndexError, UnicodeDecodeError) as e:
+                sys.exit(f"not publishing {what}: couldn't download {file} (and its .sha256): {e}")
+            got = sha256_of(path)
+            if got != want:
+                sys.exit(f"not publishing {what}: {file} isn't what its .sha256 says (sha256 {got})")
+            daemons.append({"target": target, "versionCode": code, "versionName": name, "file": file,
+                            "size": os.path.getsize(path), "sha256": got})
+        if not daemons:
+            sys.exit(f"not publishing {what}: no baude-daemon-*-<target>.tar.gz in {built}")
+        with open(os.path.join(staged, "baude-daemon.json"), "w") as f:
+            json.dump({"daemons": daemons}, f, indent=1)
+            f.write("\n")
+        if os.path.isdir(folder):
+            shutil.rmtree(folder)
+        os.rename(staged, folder)
+    finally:
+        if os.path.isdir(staged):
+            shutil.rmtree(staged)
+    print(f"{what}: versionCode {code} ({name}), {len(daemons)} targets -> {folder}; the site's next build publishes it")
+
+
+def publish_daemon(folder, out, live=DAEMON_FEED):
+    """The Rust daemon stage_daemon took (folder's baude-daemon.json and the tarballs it lists) copied into out, each
+    tarball checked to be the size and sha256 it says. None (nothing published, and no daemon feed) without a feed in
+    folder; one that doesn't check out, or a versionCode below the live one's, stops the build."""
+    for f in os.listdir(out):
+        if f == "baude-daemon.json" or (f.startswith("baude-daemon-") and f.endswith(".tar.gz")):
+            os.remove(os.path.join(out, f))
+    try:
+        with open(os.path.join(folder, "baude-daemon.json")) as f:
+            feed = json.load(f)
+    except FileNotFoundError:
+        return None
+    except ValueError as e:
+        sys.exit(f"not publishing the Rust daemon: {folder}/baude-daemon.json: {e}")
+    what = "the Rust daemon"
+    code = max(d["versionCode"] for d in feed["daemons"])
+    was = live_daemon_code(live, what)
+    if code < was:
+        sys.exit(f"not publishing {what}: its versionCode {code} is below the live one's, {was} "
+                 f"(an older release in {folder}?)")
+    for d in feed["daemons"]:
+        src = os.path.join(folder, os.path.basename(d["file"]))
+        if not os.path.isfile(src) or os.path.getsize(src) != d["size"] or sha256_of(src) != d["sha256"]:
+            sys.exit(f"not publishing {what}: {src} isn't the size and sha256 baude-daemon.json says")
+        shutil.copyfile(src, os.path.join(out, os.path.basename(d["file"])))
+    shutil.copyfile(os.path.join(folder, "baude-daemon.json"), os.path.join(out, "baude-daemon.json"))
+    return feed
 
 
 def publish_themes(folder, out):
@@ -175,6 +321,9 @@ def main():
     if not os.path.exists(APK):
         sys.exit(f"missing {os.path.normpath(APK)}: run npm run build:apk first")
     publish_apk(APK, OUT)
+    daemon = publish_daemon(DAEMON_DIR, OUT)
+    print(f"the Rust daemon, versionCode {daemon['daemons'][0]['versionCode']} -> baude-daemon.json" if daemon else
+          f"no Rust daemon published (none staged in {DAEMON_DIR}: build_shots.py --daemon rust-v0.1.N)")
     themes = publish_themes(THEMES_DIR, OUT)
     print(f"{len(themes)} theme packages -> themes.json")
     total = sum(os.path.getsize(os.path.join(shots, n)) for n in os.listdir(shots))
@@ -182,4 +331,11 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--daemon"] and len(sys.argv) == 3:
+        stage_daemon(sys.argv[2])
+    elif sys.argv[1:2] == ["--daemon"] and len(sys.argv) == 5 and sys.argv[3] == "--built":
+        stage_daemon(sys.argv[2], built=sys.argv[4])
+    elif sys.argv[1:]:
+        sys.exit("usage: build_shots.py [--daemon rust-v0.1.N | --daemon <rust-next commit> --built DIR]")
+    else:
+        main()

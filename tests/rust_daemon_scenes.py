@@ -60,6 +60,8 @@ _pending = []
 
 
 def _restart():
+    if not _pending:
+        return False
     _pending.clear()
     if STARTED and STARTED[-1].poll() is None:
         _stop()
@@ -92,6 +94,17 @@ def _delitem(self, key):
 
 
 _Environ.__setitem__, _Environ.__delitem__ = _setitem, _delitem
+_window = screenshots.T.App.window
+
+
+def _window_after_restart(self, *args, **kwargs):
+    """A scene's window made once the daemon's restarted onto what the last scene set (or put back): restarted on an
+    idle, it'd stop under the new window's chat as it starts."""
+    _restart()
+    return _window(self, *args, **kwargs)
+
+
+screenshots.T.App.window = _window_after_restart
 hosts._in_process = _rust_daemon
 atexit.register(_stop)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # (stopped: its daemon stopped with it, by atexit)

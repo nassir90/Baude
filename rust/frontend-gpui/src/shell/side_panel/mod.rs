@@ -474,7 +474,10 @@ impl Shell {
         let kind = skin.switcher();
         let pages = core::pages(self.current());
         let shown = core::page_for(self.current(), self.side.page);
-        self.side.page = shown;
+        if self.current().is_some() {
+            // (a page asked for before the chat's in, --page memory, say, kept till it's known)
+            self.side.page = shown;
+        }
         // (its pages in a row that scrolls sideways once the panel's narrower than they are, the page shown kept in
         // view: they never hold the panel wide; P748)
         self.page_in_view(&pages, shown, panel_width);
@@ -499,8 +502,8 @@ impl Shell {
             };
             // (one line, cut short when the button's too narrow for it: the narrow policy's titles)
             let line = || {
-                // (not centred itself: a line cut short ends in its ellipsis; the button centres a short one)
-                div().max_w_full().truncate().child(name.clone())
+                // (the button's width, so gpui knows where to cut it and put its ellipsis; a short one centred)
+                div().w_full().truncate().text_center().child(name.clone())
             };
             let face: AnyElement = match kind {
                 Some("shelf") => {
@@ -528,7 +531,7 @@ impl Shell {
                                 .when_some(skin.font("title"), |el, f| el.font_family(f))
                                 .text_size(px(metrics.caption))
                                 .max_w_full()
-                                .child(line()),
+                                .child(div().truncate().child(name.clone())),
                         )
                         .into_any_element()
                 }

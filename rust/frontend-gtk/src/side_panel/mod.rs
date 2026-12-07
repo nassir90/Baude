@@ -85,6 +85,8 @@ pub struct SidePanel {
     pub frame: OnceCell<Frame>,
     /// The theme's shelf of presents for the switcher (shelf::css).
     shelf: gtk::CssProvider,
+    /// A page asked for (show) that the open chat may not have till it's in: --page memory before the Bot's chat is.
+    wanted: Cell<Option<Page>>,
 }
 
 /// The window's frame round the chat (baudewindow, windowdrafts): the split the panel's the end of and its slide,
@@ -161,6 +163,7 @@ impl SidePanel {
             pages,
             stack_pages,
             frame: OnceCell::new(),
+            wanted: Cell::new(None),
             shelf: {
                 let provider = gtk::CssProvider::new();
                 if let Some(display) = gdk::Display::default() {
@@ -427,6 +430,7 @@ impl SidePanel {
         if let Some(added) = self.stack_pages.get(&page) {
             added.set_visible(true);
         }
+        self.wanted.set(Some(page));
         self.stack.set_visible_child_name(page.key());
     }
 
@@ -446,6 +450,12 @@ impl SidePanel {
             added.set_visible(page.shown_for(chat.as_ref()));
         }
         self.dress_shelf(shell);
+        if chat.is_some()
+            && let Some(want) = self.wanted.take()
+            && want.shown_for(chat.as_ref())
+        {
+            self.stack.set_visible_child_name(want.key());
+        }
         let shown = core::page_for(chat.as_ref(), self.page());
         if shown != self.page() {
             self.stack.set_visible_child_name(shown.key());

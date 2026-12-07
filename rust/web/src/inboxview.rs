@@ -42,8 +42,14 @@ pub fn InboxPage() -> impl IntoView {
                     },
                     rt::now(),
                 );
-                // (an answered ask's tab closes: only those waiting, stopped or written back to keep theirs)
-                let every: Vec<&AskRef> = all.asks.iter().chain(&all.replied).collect();
+                // (a tab stays while its ask is listed: answered elsewhere, it says so; closed by hand, or once
+                // something's sent from it)
+                let every: Vec<&AskRef> = all
+                    .asks
+                    .iter()
+                    .chain(&all.replied)
+                    .chain(all.dismissed.iter().flat_map(|d| &d.asks))
+                    .collect();
                 items
                     .into_iter()
                     .filter_map(|item| {
@@ -58,9 +64,11 @@ pub fn InboxPage() -> impl IntoView {
     };
     // (a memo: the page under the tabs is drawn again only when the tab shown, or its ask, changes, not on every
     // change to the window's view, such as a letter typed in the search)
+    // (by the ask alone: its page is made once and kept up as the ask changes, its box and form keeping what's in them)
     let picked = Memo::new(move |_| {
         let item = view.with(|v| v.selected_ask.clone())?;
-        tabs.with(|tabs| tabs.iter().find(|a| a.item() == item).cloned())
+        tabs.with(|tabs| tabs.iter().any(|a| a.item() == item))
+            .then_some(item)
     });
     let picked = move || picked.get();
     view! {
@@ -74,7 +82,7 @@ pub fn InboxPage() -> impl IntoView {
                 </button>
                 <For
                     each=move || tabs.get()
-                    key=|a| a.item()
+                    key=|a| (a.item(), a.tab_title())
                     children=move |a| {
                         let item = a.item();
                         let (open, close) = (item.clone(), item.clone());
@@ -96,7 +104,7 @@ pub fn InboxPage() -> impl IntoView {
                 />
             </nav>
             {move || match picked() {
-                Some(ask) => view! { <AskPage ask=ask/> }.into_any(),
+                Some(item) => view! { <AskPage item=item/> }.into_any(),
                 None => view! { <InboxList/> }.into_any(),
             }}
         </div>
@@ -510,7 +518,11 @@ fn AskCard(ask: AskRef) -> impl IntoView {
                 <span class="dim-label caption">{when}</span>
             </header>
             <div class="dim-label caption ask-from">
-                {crate::inboxask::ask_face(&ask)}<span>{ask.from_line()}</span>
+                {crate::inboxask::ask_face(&ask)}
+                <button type="button" class="link-button" on:click={
+                    let chat = client_core::state::HostItem { host: ask.host.clone(), id: ask.ask.session.clone() };
+                    move |_| crate::sidebar::open_chat(chat.clone())
+                }>{ask.from_line()}</button>
                 <crate::inboxask::AskMenu ask=ask.clone() version=version/>
             </div>
             {match ask.ask.status {

@@ -6,10 +6,13 @@ use client_core::{
     copy::say,
     inbox::{self, AskRef},
     rt,
-    wire::types::{InboxButtonStyle, InboxProposalStatus, TaskField, TaskFieldType},
+    wire::types::{
+        InboxAskStatus, InboxButtonStyle, InboxProposalStatus, TaskField, TaskFieldType,
+    },
 };
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::{Map, Value};
+use wasm_bindgen::JsCast;
 
 use crate::{
     app::shell,
@@ -62,16 +65,26 @@ fn act(
 /// The ask itself: its body (cut in the list), a model's proposed answer, its form, its buttons and Dismiss
 /// (Remove on a stopped one). `version`: which of its versions is shown (None: the latest, the one answered).
 #[component]
-pub fn AskView(ask: AskRef, cut: bool, #[prop(optional)] version: Option<usize>) -> impl IntoView {
+pub fn AskView(
+    ask: AskRef,
+    cut: bool,
+    #[prop(optional)] version: Option<usize>,
+    /// The form's values, kept by whoever shows it, so they outlast the ask being drawn again as it changes.
+    #[prop(optional)]
+    values: Option<RwSignal<Map<String, Value>>>,
+    /// Answered elsewhere: shown as it was, its buttons off.
+    #[prop(optional)]
+    gone: bool,
+) -> impl IntoView {
     let error = RwSignal::new(None::<String>);
-    let values = RwSignal::new(Map::<String, Value>::new());
+    let values = values.unwrap_or_else(|| RwSignal::new(Map::<String, Value>::new()));
     let latest = version.is_none_or(|v| v + 1 == ask.ask.versions.len());
     let shown = version
         .and_then(|v| ask.ask.versions.get(v))
         .or(ask.latest())
         .cloned();
     let stopped = ask.stopped();
-    let off = stopped || !latest;
+    let off = stopped || !latest || gone;
     let body = shown.as_ref().map(inbox::under_title).unwrap_or_default();
     let fields = shown.as_ref().map(|v| v.form.clone()).unwrap_or_default();
     let buttons = shown
@@ -310,11 +323,26 @@ fn FieldRow(
         .clone()
         .flatten()
         .unwrap_or_else(|| field.name.clone());
-    if let Some(default) = field.default.clone().filter(|d| !d.is_null()) {
-        values.update(|v| {
-            v.entry(name.clone()).or_insert(default);
+    // (every field has a value from the start, as the desktop's rows each say one: its default, else a choice's
+    // first, off, or nothing typed)
+    let start = field
+        .default
+        .clone()
+        .filter(|d| !d.is_null())
+        .unwrap_or_else(|| match field.r#type {
+            TaskFieldType::Choice => field
+                .choices
+                .clone()
+                .flatten()
+                .and_then(|c| c.into_iter().next())
+                .map_or(Value::Null, Value::String),
+            TaskFieldType::Bool => Value::Bool(false),
+            TaskFieldType::Text => Value::String(String::new()),
+            TaskFieldType::Number => Value::Null,
         });
-    }
+    values.update(|v| {
+        v.entry(name.clone()).or_insert(start);
+    });
     let current = {
         let name = name.clone();
         move || values.with(|v| v.get(&name).cloned().unwrap_or(Value::Null))
@@ -365,59 +393,129 @@ fn FieldRow(
 /// An ask opened in its tab: who it's from and ⋯ (History: its versions; Remove on a stopped one), the ask (the
 /// version picked), the thread written under it, and the box that writes to whoever asked.
 #[component]
-pub fn AskPage(ask: AskRef) -> impl IntoView {
-    let version = RwSignal::new(None::<usize>);
-    let count = ask.ask.versions.len();
-    let note = ask.stopped_reason().or_else(|| {
-        ask.ask
-            .sent_to_name
-            .clone()
-            .flatten()
-            .map(|bot| say("inbox.sent_to", &[("bot", bot.into())]))
+pub fn AskPage(item: client_core::state::HostItem) -> impl IntoView {
+    let shell = shell();
+    // (the ask as its host says it now; the last it said while it waited, once it's answered elsewhere)
+    let found = {
+        let (shell, item) = (shell.clone(), item.clone());
+        Memo::new(move |_| {
+            shell.read(|app| {
+                let none = Default::default();
+                let all = inbox::inbox(
+                    app,
+                    &inbox::Filters {
+                        query: "",
+                        bots: &none,
+                        hosts: &none,
+                    },
+                    rt::now(),
+                );
+                all.asks
+                    .into_iter()
+                    .chain(all.replied)
+                    .chain(all.dismissed.into_iter().flat_map(|d| d.asks))
+                    .find(|a| a.item() == item)
+            })
+        })
+    };
+    let Some(first) = found.get_untracked() else {
+        return ().into_any();
+    };
+    let gone = Memo::new(move |_| {
+        found.with(|a| {
+            a.as_ref().is_none_or(|a| {
+                !matches!(
+                    a.ask.status,
+                    InboxAskStatus::Waiting | InboxAskStatus::Stopped
+                )
+            })
+        })
     });
-    let thread = view! { <Thread ask=ask.clone()/> };
-    let writes = ask.writes_to();
-    let to = ask
+    let version = RwSignal::new(None::<usize>);
+    let values = RwSignal::new(Map::<String, Value>::new());
+    let writes = first.writes_to();
+    let to = first
         .ask
         .bot
         .clone()
         .flatten()
-        .or(ask.ask.chat.clone().flatten())
-        .unwrap_or_else(|| ask.asker.clone());
-    let page_ask = ask.clone();
-    view! {
-        <section class="ask-page" aria-label=ask.tab_title()>
-            <div class="ask-scroll">
-                <div class="chat-column">
-                    <div class="ask-from-line">
-                        {ask_face(&ask)}
-                        <button type="button" class="link-button dim-label caption row-title"
-                            on:click={
-                                let item = client_core::state::HostItem { host: ask.host.clone(), id: ask.ask.session.clone() };
-                                move |_| crate::sidebar::open_chat(item.clone())
-                            }>{ask.from_line()}</button>
-                        {note.map(|note| view! { <span class="dim-label caption">{note}</span> })}
-                        <AskMenu ask=ask.clone() version=version/>
-                    </div>
-                    <h2 class="heading ask-page-title">{ask.title()}</h2>
-                    {move || view! { <AskView ask=page_ask.clone() cut=false version=version.get().unwrap_or(count.saturating_sub(1))/> }}
-                    <div class="ask-thread">{thread}</div>
-                </div>
+        .or(first.ask.chat.clone().flatten())
+        .unwrap_or_else(|| first.asker.clone());
+    let view = shell.view;
+    let close = {
+        let item = item.clone();
+        move || {
+            view.update(|v| {
+                v.inbox_tabs.retain(|t| t != &item);
+                if v.selected_ask.as_ref() == Some(&item) {
+                    v.selected_ask = None;
+                }
+            })
+        }
+    };
+    let title = first.tab_title();
+    let body = move || {
+        let a = found.get()?;
+        let count = a.ask.versions.len();
+        let note = if gone.get() {
+            Some(say("inbox.gone", &[]))
+        } else {
+            a.stopped_reason().or_else(|| {
+                a.ask
+                    .sent_to_name
+                    .clone()
+                    .flatten()
+                    .map(|bot| say("inbox.sent_to", &[("bot", bot.into())]))
+            })
+        };
+        let open_chat = {
+            let item = client_core::state::HostItem {
+                host: a.host.clone(),
+                id: a.ask.session.clone(),
+            };
+            move |_| crate::sidebar::open_chat(item.clone())
+        };
+        Some(view! {
+            <div class="ask-from-line">
+                {ask_face(&a)}
+                <button type="button" class="link-button dim-label caption row-title" on:click=open_chat>{a.from_line()}</button>
+                {note.map(|note| view! { <span class="dim-label caption">{note}</span> })}
+                <AskMenu ask=a.clone() version=version/>
             </div>
-            {writes.then(|| view! { <AskBox ask=ask.clone() to=to.clone()/> })}
+            <h2 class="heading ask-page-title">{a.title()}</h2>
+            {let shown = a.clone(); move || view! { <AskView ask=shown.clone() cut=false version=version.get().unwrap_or(count.saturating_sub(1)) values=values gone=gone.get()/> }}
+            <Thread ask=a.clone()/>
+        })
+    };
+    view! {
+        <section class="ask-page" aria-label=title>
+            <div class="ask-scroll">
+                <div class="chat-column">{body}</div>
+            </div>
+            {writes.then(|| view! { <AskBox ask=first.clone() to=to.clone() sent=close.clone()/> })}
         </section>
     }
+    .into_any()
 }
 
 /// The box at an ask's foot (composerview's Composer): what's written goes to whoever asked (inbox_say), with
 /// what's attached; its send button's tooltip says to whom.
 #[component]
-fn AskBox(ask: AskRef, to: String) -> impl IntoView {
+fn AskBox(
+    ask: AskRef,
+    to: String,
+    sent: impl Fn() + Clone + Send + Sync + 'static,
+) -> impl IntoView {
     let tip = say("inbox.send_to", &[("bot", to.into())]);
     let (host_of, key_of) = (ask.host.clone(), ask.ask.id.clone());
     let network = shell().network;
     let send: crate::composerview::OnSend = std::sync::Arc::new(move |words, files| {
-        let (host, id, network) = (ask.host.clone(), ask.ask.id.clone(), network.clone());
+        let (host, id, network, sent) = (
+            ask.host.clone(),
+            ask.ask.id.clone(),
+            network.clone(),
+            sent.clone(),
+        );
         Box::pin(async move {
             let client = network
                 .client(&host)
@@ -425,7 +523,10 @@ fn AskBox(ask: AskRef, to: String) -> impl IntoView {
             client
                 .inbox_say(&id, &words, &files)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            // (written back to it: its tab closes, as the desktop's does)
+            sent();
+            Ok(())
         })
     });
     let whose = crate::boxdraft::Whose {
@@ -446,6 +547,7 @@ fn Forward(ask: AskRef, error: RwSignal<Option<String>>) -> impl IntoView {
     let query = RwSignal::new(String::new());
     let note = RwSignal::new(String::new());
     let lit = RwSignal::new(0usize);
+    let search = NodeRef::<leptos::html::Input>::new();
     let bots = {
         let shell = shell.clone();
         Memo::new(move |_| {
@@ -504,7 +606,13 @@ fn Forward(ask: AskRef, error: RwSignal<Option<String>>) -> impl IntoView {
                 e.prevent_default();
                 lit.update(|l| *l = l.saturating_sub(1));
             }
-            "Enter" => {
+            // (Enter forwards to the lit Bot only from the search: on a Bot's own button it's that button's click)
+            "Enter"
+                if e.target().is_some_and(|t| {
+                    t.dyn_ref::<web_sys::HtmlInputElement>()
+                        .is_some_and(|i| i.type_() == "search")
+                }) =>
+            {
                 e.prevent_default();
                 if let Some(bot) = bots.with(|b| b.get(lit.get_untracked()).cloned()) {
                     forward(bot);
@@ -517,14 +625,19 @@ fn Forward(ask: AskRef, error: RwSignal<Option<String>>) -> impl IntoView {
     view! {
         <div class="menu-anchor">
             <button type="button" class="flat" title=say("inbox.forward_tip", &[]) aria-expanded=move || open.get().to_string()
-                on:click=move |_| { lit.set(0); open.update(|o| *o = !*o) }>
+                on:click=move |_| {
+                    lit.set(0);
+                    open.update(|o| *o = !*o);
+                    // (its search takes the keys as it opens: ↑ ↓ move the light, Enter forwards)
+                    request_animation_frame(move || if let Some(s) = search.get_untracked() { let _ = s.focus(); });
+                }>
                 {say("inbox.forward_menu", &[])}
                 <Icon name="pan-down-symbolic"/>
             </button>
             <div class="popover forward-menu" hidden=move || !open.get() on:keydown=on_key>
                 <label class="search-entry">
                     <Icon name="system-search-symbolic"/>
-                    <input type="search" placeholder=say("inbox.search_bots", &[]) aria-label=say("inbox.search_bots", &[])
+                    <input type="search" node_ref=search placeholder=say("inbox.search_bots", &[]) aria-label=say("inbox.search_bots", &[])
                         prop:value=query on:input=move |e| { query.set(event_target_value(&e)); lit.set(0) }/>
                 </label>
                 <ul aria-label=say("inbox.forward_menu", &[])>

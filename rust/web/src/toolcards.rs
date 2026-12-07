@@ -40,6 +40,8 @@ fn AskInChat(id: String, tool: ToolCall) -> impl IntoView {
         })
     };
     let replying = use_context::<RwSignal<Option<client_core::inbox::AskRef>>>();
+    // (kept as the ask is drawn again when its host says something new of it)
+    let values = RwSignal::new(serde_json::Map::new());
     move || match ask.get() {
         Some(a) => {
             let title = a.title();
@@ -56,7 +58,7 @@ fn AskInChat(id: String, tool: ToolCall) -> impl IntoView {
                             </button>
                         })}
                     </header>
-                    <crate::inboxask::AskView ask=a cut=true/>
+                    <crate::inboxask::AskView ask=a cut=true values=values/>
                 </article>
             }
             .into_any()

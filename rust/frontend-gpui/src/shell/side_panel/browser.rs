@@ -90,6 +90,10 @@ pub fn visible(shell: &mut Shell, on: bool, cx: &mut Context<Shell>) {
 
 type Fields = Vec<(&'static str, Entity<InputState>)>;
 
+/// A small flat icon button's width in the panel's bar, with its gap; the bar's height.
+const ICON_W: f32 = 25.;
+const BAR_H: f32 = 32.;
+
 
 /// One Browser page: its Pane, drawn.
 pub struct BrowserPane {
@@ -512,6 +516,7 @@ impl Render for BrowserPane {
         let address = div()
             .flex_1()
             .min_w_0()
+            .w_full()
             .child(Input::new(&self.address).small().disabled(!drives));
         let new = flat_icon(
             "b-new",
@@ -603,19 +608,46 @@ impl Render for BrowserPane {
                 )
                 .child(lock)
         } else {
-            row()
+            // (the buttons held at the bar's ends, the address between them: a row's flex leaves gpui-component's
+            // field only as wide as its text)
+            let right = usize::from(host_pick.is_some())
+                + usize::from(!out) * 2
+                + usize::from(out_toggle.is_some());
+            div()
+                .relative()
                 .w_full()
-                .px(px(6.))
-                .py(px(4.))
-                .gap(px(2.))
+                .h(px(BAR_H))
+                .child(
+                    row()
+                        .absolute()
+                        .left(px(6.))
+                        .top_0()
+                        .bottom_0()
+                        .gap(px(2.))
+                        .when(!out, |el| el.child(back).child(fwd).child(reload)),
+                )
                 .when(!out, |el| {
-                    el.child(back).child(fwd).child(reload).child(address)
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(4.))
+                            .left(px(6. + 3. * ICON_W))
+                            .right(px(6. + right as f32 * ICON_W))
+                            .child(address),
+                    )
                 })
-                .when(out, |el| el.child(div().flex_1()))
-                .children(host_pick)
-                .when(!out, |el| el.child(new))
-                .children(out_toggle)
-                .when(!out, |el| el.child(lock))
+                .child(
+                    row()
+                        .absolute()
+                        .right(px(6.))
+                        .top_0()
+                        .bottom_0()
+                        .gap(px(2.))
+                        .children(host_pick)
+                        .when(!out, |el| el.child(new))
+                        .children(out_toggle)
+                        .when(!out, |el| el.child(lock)),
+                )
         };
 
         // ---- the tab strip: only while there's more than one tab

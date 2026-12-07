@@ -71,8 +71,8 @@ TYPED = "hello"
 
 
 def test_page():
-    with open(TEST_PAGE, "w") as f:
-        f.write("""<!doctype html><title>Emission test page</title>
+    with open(TEST_PAGE, "w", encoding="utf-8") as f:
+        f.write("""<!doctype html><meta charset=utf-8><title>Emission test page</title>
 <body style="margin:0;font:18px sans-serif;background:#fff;color:#1f2328">
 <h1 style="position:absolute;left:40px;top:16px;margin:0;font-size:26px">Emission test page</h1>
 <button id=b style="position:absolute;left:40px;top:80px;width:220px;height:60px;font-size:20px"
@@ -144,6 +144,36 @@ def bot(host):
         host.request({"op": "bot", "session": sid, "bot": {"name": "Juniper"}})  # (made a Bot, as frame.py's is)
         BOTS["Juniper"] = sid
     return BOTS["Juniper"]
+
+
+def wake_bot(host):
+    """Fresh Bots whose Emission has never been started: Rowan for Python, Hazel for Rust (P303)."""
+    test_page()
+    for name in ("Rowan", "Hazel"):
+        if name not in BOTS:
+            sid = host.start("Check the release page", wait=False)
+            host.request({"op": "bot", "session": sid, "bot": {"name": name}})
+            BOTS[name] = sid
+    return BOTS["Hazel"]
+
+
+def py_wake(app):
+    """Python wakes a stopped Bot's Emission by submitting a URL in the address bar (P303)."""
+    import scenes_panels as P
+    from scenelib import opts
+    sid = BOTS["Rowan"]
+    win = app.window(opts())
+    T.wait_for(lambda: P.session_row(win, sid) is not None, "the Bot's row", 30)
+    win.sidebar.on_activate(win.sidebar.list, P.session_row(win, sid))
+    T.wait_for(lambda: win.session_id == sid, "the Bot open")
+    win.show_panel(True, "browser")
+    pane = win.panel.browser
+    T.wait_for(lambda: pane.idle, "not started", 30)
+    pane.address.set_text(TEST_URL)
+    pane.submit_address(pane.address)
+    T.wait_for(lambda: pane.picture.get_paintable() is not None, "its first frame", 60)
+    T.pump(1.5)
+    return win
 
 
 def chat(host):
@@ -268,4 +298,8 @@ SCENES = [
     # moved out into its own window (P322): Emission's bar over the same page, the window shot
     Scene("browser-window", "browser", rust_live("browser-window"), py_build=py_live(window=True),
           size=(1170, 810), settle=10),
+    # a stopped Bot's Emission started when the user submits a URL in the address bar (P303)
+    Scene("browser-wake", "browser",
+          lambda host: {"session": wake_bot(host), "scene": ["browser-live", "browser-go:" + TEST_URL]},
+          py_build=py_wake, settle=14),
 ]

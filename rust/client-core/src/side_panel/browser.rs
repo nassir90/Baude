@@ -645,6 +645,16 @@ impl Pane {
         };
         self.idle = true;
         self.later(Timer::Idle, Duration::from_secs(IDLE_S));
+        if self.scene_live
+            && !self.scene_stepping
+            && self
+                .scene_steps
+                .front()
+                .is_some_and(|s| s.starts_with("browser-go:"))
+        {
+            self.scene_stepping = true;
+            self.later(Timer::Scene, Duration::from_millis(500));
+        }
     }
 
     fn stop_idle(&mut self) {
@@ -1485,5 +1495,19 @@ mod tests {
         png.extend_from_slice(&480u32.to_be_bytes());
         png.extend_from_slice(&[0; 8]);
         assert_eq!(jpeg_size(&png), Some((640, 480)));
+    }
+
+    #[test]
+    fn submit_address_wakes_idle_browser() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let net = Network::start(crate::network::NetworkOptions::default()).unwrap();
+        let (mut pane, _rx) = Pane::new(rt.handle().clone(), net, false);
+        pane.show_idle();
+        assert!(pane.idle);
+        assert!(!pane.woken);
+        pane.submit_address("https://example.com");
+        assert!(pane.woken);
+        assert!(!pane.idle);
     }
 }

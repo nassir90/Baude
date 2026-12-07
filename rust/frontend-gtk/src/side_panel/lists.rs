@@ -68,8 +68,11 @@ pub fn with<R>(
                 .remotes
                 .get(&item.host)
                 .and_then(|r| r.transcripts.get(&item.id))
+                && chat.work.update(transcript)
             {
-                chat.work.update(transcript);
+                let files = std::mem::take(&mut chat.subagents);
+                chat.work.take_subagents(&files);
+                chat.subagents = files;
             }
         });
         // (its subagents' files fetched again as the newest of them changes)

@@ -32,6 +32,8 @@ pub struct AskRef {
     pub host_label: String,
     /// Its host is connected now.
     pub alive: bool,
+    /// The asking Bot's name and picture stamp (None: no picture), when a Bot asked.
+    pub bot_face: Option<(String, Option<String>)>,
 }
 
 impl AskRef {
@@ -389,6 +391,14 @@ pub fn inbox(app: &AppState, filters: &Filters<'_>, now: f64) -> Inbox {
                 asker: asker(remote, ask),
                 host_label: label.clone(),
                 alive: remote.alive(),
+                bot_face: remote
+                    .chats
+                    .iter()
+                    .find(|c| c.id == ask.session)
+                    .and_then(|c| {
+                        let bot = c.bot.clone().flatten()?;
+                        Some((bot.name, bot.picture.flatten().map(|p| p.to_string())))
+                    }),
                 ask: ask.clone(),
             })
         })

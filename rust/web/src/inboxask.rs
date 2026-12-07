@@ -409,6 +409,7 @@ pub fn AskPage(ask: AskRef) -> impl IntoView {
             <div class="ask-scroll">
                 <div class="chat-column">
                     <div class="ask-from-line">
+                        {ask_face(&ask)}
                         <button type="button" class="link-button dim-label caption row-title"
                             on:click={
                                 let item = client_core::state::HostItem { host: ask.host.clone(), id: ask.ask.session.clone() };
@@ -675,4 +676,21 @@ fn Thread(ask: AskRef) -> impl IntoView {
         </div>
     }
     .into_any()
+}
+
+/// The asking Bot's picture before an ask's from line (none for a chat that isn't a Bot), and a gone host's mark.
+pub fn ask_face(ask: &AskRef) -> impl IntoView + use<> {
+    let face = ask.bot_face.clone().map(|(name, stamp)| match stamp {
+        Some(stamp) => view! { <crate::widgets::Avatar name=name size=20 bot=(ask.host.clone(), ask.ask.session.clone(), stamp)/> }.into_any(),
+        None => view! { <crate::widgets::Avatar name=name size=20/> }.into_any(),
+    });
+    let gone = (!ask.alive).then(|| {
+        view! {
+            <span class="dim-label" title=say("sidebar.no_connection", &[])>
+                <Icon name="baude-no-connection-symbolic"/>
+                <span class="visually-hidden">{say("sidebar.no_connection", &[])}</span>
+            </span>
+        }
+    });
+    view! { {face}{gone} }
 }

@@ -361,3 +361,5 @@ mark.find-match { background: var(--find-match); color: #1e1e1e; border-radius: 
     border-radius: 8px; background: var(--baude-raised); }
 .attachment-chip .image-button { min-width: 22px; min-height: 22px; padding: 3px; }
 .composer .attach { min-width: 34px; min-height: 34px; }
+.ask-from { display: flex; align-items: center; gap: 6px; }
+.ask-from-line .avatar, .ask-from .avatar { font-size: 9px !important; }

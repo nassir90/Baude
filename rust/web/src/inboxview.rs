@@ -505,7 +505,7 @@ fn AskCard(ask: AskRef) -> impl IntoView {
                 </h2>
                 <span class="dim-label caption">{when}</span>
             </header>
-            <p class="dim-label caption ask-from">{ask.from_line()}</p>
+            <p class="dim-label caption ask-from">{crate::inboxask::ask_face(&ask)}{ask.from_line()}</p>
             {match ask.ask.status {
                 InboxAskStatus::Answered | InboxAskStatus::Withdrawn => view! { <Said ask=ask/> }.into_any(),
                 _ => view! { <AskView ask=ask cut=true/> }.into_any(),

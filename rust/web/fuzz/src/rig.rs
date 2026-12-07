@@ -546,6 +546,15 @@ pub async fn seed_inbox(socket: &Path, claude: &Path, home: &Path) -> Result<(),
     host_says(socket, "", &[json!({"op": "inbox_dismiss", "ask": ask})])
         .await
         .ok();
+    // An ask a Bot made: its picture on the from line.
+    host_says(
+        socket,
+        "0b1c2d3e-0000-4000-8000-000000000003",
+        &[json!({"op": "inbox_raise",
+        "session": "0b1c2d3e-0000-4000-8000-000000000003", "title": "Send this week's summary?",
+        "body": "Three notes this week, all about the shop.", "buttons": [{"label": "Send"}]})],
+    )
+    .await?;
     // A chat another started (spawned_by), waiting on a permission too: under its starter in Pending's tree.
     host_says(socket, "", &[json!({"op": "input", "session": "0b1c2d3e-0000-4000-8000-000000000003", "msg": {
         "type": "user", "uuid": "33333333-3333-4333-8333-333333333333", "message": {"role": "user", "content": "list the files"}}})]).await?;

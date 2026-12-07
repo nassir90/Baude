@@ -11,7 +11,7 @@ use client_core::{
         attach::{self, Attachment, Kind},
         boxed::{self, BoxState, Completion, QueueAct},
         draft::{BoxDraft, Do, DraftBox},
-        mentions::{RefItem, Space},
+        mentions::Space,
         queue,
         route, slash,
         text,
@@ -675,16 +675,18 @@ impl Shell {
             .or_else(|| self.host_for_new());
         let task = self.runtime.spawn(async move { client.catalogue(&cwd, false).await });
         cx.spawn(async move |weak, cx| {
-            let Ok(Ok(reply)) = task.await else { return };
+            // (a host that didn't answer: its chats still listed)
+            let reply = match task.await {
+                Ok(Ok(reply)) => reply,
+                _ => serde_json::Value::Null,
+            };
             let busy = reply["busy"] == true;
-            let items: Vec<RefItem> = reply["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(RefItem::from_catalogue)
-                .collect();
             let again = weak
                 .update(cx, |this, cx| {
+                    // (every host's chats, then the folder's names: MetaNames)
+                    let (items, busy) = this.network.read(|app| {
+                        client_core::composer::mentions::box_names(app, &reply, client_core::composer::boxed::now())
+                    });
                     this.composer.state.space = Some(Space::new(items, host, busy));
                     this.complete(cx);
                     cx.notify();

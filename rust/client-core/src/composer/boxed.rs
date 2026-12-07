@@ -269,10 +269,15 @@ impl BoxState {
                         words: q.split_whitespace().map(str::to_owned).collect(),
                     })
                     .collect();
-                let note = if total > rows.len() {
-                    crate::copy::say("references.more", &[("n", (total - rows.len()).into())])
+                // (an @ and words that name nothing: just words, no list)
+                if rows.is_empty() && q.contains(' ') {
+                    return None;
+                }
+                // (how many found, as RefCompleter says it)
+                let note = if total > 0 {
+                    crate::copy::say("meta.found", &[("n", total.into())])
                 } else {
-                    String::new()
+                    crate::copy::say("meta.nothing_found", &[])
                 };
                 Some(Completion {
                     kind: ListKind::Ref,

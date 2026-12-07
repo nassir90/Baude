@@ -519,3 +519,20 @@ mod tests {
         assert_eq!(find_spans("relay", &["ry"], true), [(0, 1), (4, 5)]);
     }
 }
+
+/// What @ lists in a chat's box (MetaNames): every host's chats by their titles, then the names the chat's folder has
+/// (its host's catalogue reply), and whether more of the catalogue is coming.
+pub fn box_names(app: &crate::state::AppState, catalogue: &Value, now: f64) -> (Vec<RefItem>, bool) {
+    let mut items: Vec<RefItem> = crate::glossary::chats(app, now)
+        .into_iter()
+        .map(|n| n.item)
+        .collect();
+    items.extend(
+        catalogue["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(RefItem::from_catalogue),
+    );
+    (items, catalogue["busy"] == true)
+}

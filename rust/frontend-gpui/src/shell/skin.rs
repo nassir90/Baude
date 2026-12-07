@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use baude_theme::{
     Color, Look, Paper,
-    stylesheet::{Extent, Node, Paint, Style, Stylesheet},
+    stylesheet::{Extent, Node, Paint, Place, Span, Style, Stylesheet},
 };
 use gpui::{
     AnyElement, Bounds, BoxShadow, Corners, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
@@ -36,6 +36,8 @@ pub struct Skin {
     /// The package's own theme.css (baude_theme::stylesheet), drawn where it styles Baude's widgets.
     css: Stylesheet,
     css_dark: Stylesheet,
+    /// The CSS's pictures, decoded once.
+    pictures: std::cell::RefCell<std::collections::BTreeMap<(u32, usize), Option<Arc<RenderImage>>>>,
     /// Whether the window's in its dark mode (set as it's drawn).
     dark: std::cell::Cell<bool>,
     gradients: std::cell::RefCell<std::collections::BTreeMap<String, Arc<RenderImage>>>,
@@ -81,6 +83,7 @@ impl Skin {
             css: Stylesheet::of_theme(theme, baude_theme::Mode::Light),
             css_dark: Stylesheet::of_theme(theme, baude_theme::Mode::Dark),
             dark: Default::default(),
+            pictures: Default::default(),
             gradients: Default::default(),
         }
     }
@@ -206,10 +209,34 @@ impl Skin {
             look.hover.background_image.as_deref(),
             look.active.background_image.as_deref(),
         );
+        // (a state's sizes and places, else the rest's)
+        let sizes = |state: &Style| {
+            state
+                .background_size
+                .as_deref()
+                .or(look.rest.background_size.as_deref())
+                .unwrap_or_default()
+                .to_vec()
+        };
+        let places = |state: &Style| {
+            state
+                .background_position
+                .as_deref()
+                .or(look.rest.background_position.as_deref())
+                .unwrap_or_default()
+                .to_vec()
+        };
         if !rest_layers.is_empty() && (hover_layers.is_some() || active_layers.is_some()) {
             // (dress drew the rest's; drawn again here they'd double: instead the rest's are hidden in a state)
             el = el.child(
-                self.layers(div().absolute().inset_0(), rest_layers, radius, border)
+                self.layers(
+                    div().absolute().inset_0(),
+                    rest_layers,
+                    &sizes(&look.rest),
+                    &places(&look.rest),
+                    radius,
+                    border,
+                )
                     .id(gpui::SharedString::from(format!("css-{id}-rest")))
                     .when(hover_layers.is_some(), |el| {
                         el.group_hover(group.clone(), |s| s.invisible())
@@ -221,14 +248,28 @@ impl Skin {
         }
         if let Some(layers) = hover_layers.filter(|layers| !layers.is_empty()) {
             el = el.child(
-                self.layers(div().absolute().inset_0().invisible(), layers, radius, border)
-                    .group_hover(group.clone(), |s| s.visible()),
+                self.layers(
+                    div().absolute().inset_0().invisible(),
+                    layers,
+                    &sizes(&look.hover),
+                    &places(&look.hover),
+                    radius,
+                    border,
+                )
+                .group_hover(group.clone(), |s| s.visible()),
             );
         }
         if let Some(layers) = active_layers.filter(|layers| !layers.is_empty()) {
             el = el.child(
-                self.layers(div().absolute().inset_0().invisible(), layers, radius, border)
-                    .id(gpui::SharedString::from(format!("css-{id}-active")))
+                self.layers(
+                    div().absolute().inset_0().invisible(),
+                    layers,
+                    &sizes(&look.active),
+                    &places(&look.active),
+                    radius,
+                    border,
+                )
+                .id(gpui::SharedString::from(format!("css-{id}-active")))
                     .group_active(group.clone(), |s| s.visible()),
             );
         }
@@ -297,7 +338,14 @@ impl Skin {
         }
         el = el.relative();
         if !layers.is_empty() {
-            el = el.child(self.layers(div().absolute().inset_0(), layers, radius, border));
+            el = el.child(self.layers(
+                div().absolute().inset_0(),
+                layers,
+                style.background_size.as_deref().unwrap_or_default(),
+                style.background_position.as_deref().unwrap_or_default(),
+                radius,
+                border,
+            ));
         }
         if !insets.is_empty() {
             el = el.child(inset_shadows(&insets, radius, border, ink));
@@ -328,11 +376,38 @@ impl Skin {
         el
     }
 
-    /// `holder` (an absolute box over the padding) holding gradient `layers`, the top one last.
-    fn layers(&self, holder: Div, layers: &[Paint], radius: [f32; 4], border: f32) -> Div {
+    /// `holder` (an absolute box over the padding) holding `layers`, the top one last: gradients over the whole
+    /// box, pictures at their sizes and places (`sizes` and `places` repeated over the layers, as CSS does).
+    fn layers(
+        &self,
+        holder: Div,
+        layers: &[Paint],
+        sizes: &[(Span, Span)],
+        places: &[(Place, Place)],
+        radius: [f32; 4],
+        border: f32,
+    ) -> Div {
         let [tl, tr, br, bl] = radius.map(|r| px((r - border).max(0.)));
-        layers.iter().rev().fold(holder, |holder, paint| {
-            holder.child(
+        let nth = |list: &[(Span, Span)], i: usize| list.get(i % list.len().max(1)).copied();
+        layers.iter().enumerate().rev().fold(holder, |holder, (i, paint)| match paint {
+            Paint::Picture(picture) => {
+                let Some(image) = self.picture(picture) else {
+                    return holder;
+                };
+                let natural = image.size(0);
+                let size = nth(sizes, i).unwrap_or((Span::Auto, Span::Auto));
+                let place = places
+                    .get(i % places.len().max(1))
+                    .copied()
+                    .unwrap_or((Place::Start(0.), Place::Start(0.)));
+                holder.child(placed(
+                    image,
+                    size,
+                    place,
+                    (natural.width.0 as f32, natural.height.0 as f32),
+                ))
+            }
+            _ => holder.child(
                 gpui::img(self.gradient(paint))
                     .absolute()
                     .inset_0()
@@ -342,8 +417,17 @@ impl Skin {
                     .rounded_br(br)
                     .rounded_bl(bl)
                     .object_fit(gpui::ObjectFit::Fill),
-            )
+            ),
         })
+    }
+
+    /// A layer's picture, decoded once and kept (None: it isn't one that can be read).
+    fn picture(&self, picture: &baude_theme::stylesheet::Picture) -> Option<Arc<RenderImage>> {
+        self.pictures
+            .borrow_mut()
+            .entry((picture.key, picture.bytes.len()))
+            .or_insert_with(|| decode(&picture.bytes))
+            .clone()
     }
 
     /// A gradient drawn once (and kept) as a small picture, stretched over the box it fills.
@@ -744,6 +828,59 @@ pub fn render_image(mut rgba: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([Frame::new(rgba)]))
 }
 
+/// A picture layer sized and placed in its box as CSS's background-size and -position say (a part of the box
+/// less px: inset from both sides, as `calc(100% - 40px)` at `20px` is). The box placed holds the picture
+/// stretched over it (a picture on its own keeps its own size whatever its insets).
+fn placed(
+    image: Arc<RenderImage>,
+    (sx, sy): (Span, Span),
+    (px_, py): (Place, Place),
+    natural: (f32, f32),
+) -> Div {
+    fn side(el: Div, span: Span, place: Place, natural: f32, x: bool) -> Div {
+        let start = |el: Div, v: gpui::Length| if x { el.left(v) } else { el.top(v) };
+        let end = |el: Div, v: gpui::Length| if x { el.right(v) } else { el.bottom(v) };
+        let long = |el: Div, v: gpui::Length| if x { el.w(v) } else { el.h(v) };
+        let shift = |el: Div, v: f32| if x { el.ml(px(v)) } else { el.mt(px(v)) };
+        let len = |v: f32| -> gpui::Length { px(v).into() };
+        let part = |v: f32| -> gpui::Length { gpui::relative(v).into() };
+        let span = match span {
+            Span::Auto => Span::Px(natural),
+            span => span,
+        };
+        match (span, place) {
+            (Span::Px(w), Place::Start(a)) => start(long(el, len(w)), len(a)),
+            (Span::Px(w), Place::End(a)) => end(long(el, len(w)), len(a)),
+            (Span::Px(w), Place::Center) => shift(start(long(el, len(w)), part(0.5)), -w / 2.),
+            (Span::Px(w), Place::Part(q)) => shift(start(long(el, len(w)), part(q)), -w * q),
+            (Span::Part { of, less }, place) if of >= 0.999 => match place {
+                Place::Start(a) => end(start(el, len(a)), len(less - a)),
+                Place::End(a) => start(end(el, len(a)), len(less - a)),
+                Place::Center | Place::Part(_) => end(start(el, len(less / 2.)), len(less / 2.)),
+            },
+            (Span::Part { of, .. }, place) => {
+                let el = long(el, part(of));
+                match place {
+                    Place::Start(a) => start(el, len(a)),
+                    Place::End(a) => end(el, len(a)),
+                    Place::Center => start(el, part((1. - of) / 2.)),
+                    Place::Part(q) => start(el, part((1. - of) * q)),
+                }
+            }
+            (Span::Auto, _) => el,
+        }
+    }
+    let el = side(div().absolute(), sx, px_, natural.0, true);
+    // (the picture absolute in it, so it gives the box no size of its own)
+    side(el, sy, py, natural.1, false).overflow_hidden().child(
+        gpui::img(image)
+            .absolute()
+            .inset_0()
+            .size_full()
+            .object_fit(gpui::ObjectFit::Fill),
+    )
+}
+
 /// A widget's look from its package's CSS: at rest, and what hovering and pressing it change.
 #[derive(Clone, Debug, Default)]
 pub struct CssLook {
@@ -754,7 +891,7 @@ pub struct CssLook {
 
 /// A state's changes as a refinement over the rest: colours, border colour, text colour, opacity (its gradient
 /// layers are drawn by `wear`).
-fn refine(mut s: gpui::StyleRefinement, change: &Style) -> gpui::StyleRefinement {
+pub fn refine(mut s: gpui::StyleRefinement, change: &Style) -> gpui::StyleRefinement {
     if let Some(color) = change.background_color {
         s = s.bg(hsla(color));
     }
@@ -823,6 +960,7 @@ fn gradient_image(paint: &Paint, side: u32) -> RgbaImage {
             .collect()
     };
     let shader = match paint {
+        Paint::Picture(_) => None,
         Paint::Linear { angle, stops: s_ } => {
             let (sin, cos) = angle.to_radians().sin_cos();
             let half = (s * sin.abs() + s * cos.abs()) / 2.;

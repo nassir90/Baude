@@ -734,6 +734,7 @@ dependencies = [
 name = "baude-theme"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "baude-tokens",
  "crc32fast",
  "csscolorparser",

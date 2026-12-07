@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.22"
 baude-tokens.workspace = true
 crc32fast = "1"
 csscolorparser = "0.9"

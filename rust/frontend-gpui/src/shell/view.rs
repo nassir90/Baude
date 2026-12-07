@@ -416,11 +416,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let ink = if skin.scened() {
+        let header_css = skin.css(&[FRAME, Node::new("headerbar", &[])]);
+        let ink = header_css.color.map(hsla).unwrap_or(if skin.scened() {
             skin.header_ink().unwrap_or(theme.foreground)
         } else {
             theme.foreground
-        };
+        });
         let title = self
             .current()
             .map(|chat| desktop::chat_title(chat).to_owned())
@@ -724,7 +725,9 @@ impl Shell {
                 menu_for(Menu::Main),
                 true,
             ));
-        TitleBar::new()
+        // (the package's own CSS on the bar, IceWM's title gradient: under it, the bar's clear)
+        let bar = skin.dress(div().w_full().h(px(metrics.bar)), &header_css);
+        bar.child(TitleBar::new()
             .h(px(metrics.bar))
             .bg(gpui::transparent_black())
             .border_0()
@@ -752,7 +755,7 @@ impl Shell {
                     )
                     .child(left)
                     .child(right),
-            )
+            ))
     }
 
     fn sidebar_view(
@@ -972,16 +975,34 @@ impl Shell {
                     skin.card(&kind, &chat.id, active, div().child(content))
                         .mx(px(12.))
                 } else {
-                    div()
+                    // (the package's own CSS on the row, GTK's list.navigation-sidebar > row.chat-row, where it
+                    // paints one: IceWM's navy selection; else the tokens' shade)
+                    const SELECTED: &[&str] = &["selected"];
+                    let css = skin.look(&[
+                        FRAME,
+                        SIDEBAR,
+                        Node::new("list", &["navigation-sidebar"]),
+                        Node::new("row", &["chat-row"]).with_states(if active { SELECTED } else { &[] }),
+                    ]);
+                    let painted = css.rest.has_background();
+                    let row = div()
                         .mx(px(10.))
                         .px(px(4.))
                         .h(px(29.))
                         .flex()
                         .items_center()
-                        .rounded(px(6.))
-                        .when(active, |el| el.bg(theme.foreground.opacity(0.1)))
-                        .hover(|s| s.bg(theme.foreground.opacity(0.05)))
-                        .child(content.w_full().px(px(1.)))
+                        .rounded(px(6.));
+                    if painted {
+                        let hover = css.hover.clone();
+                        skin.dress(row, &css.rest)
+                            .hover(move |s| super::skin::refine(s, &hover))
+                            .child(content.w_full().px(px(1.)))
+                    } else {
+                        row.when(active, |el| el.bg(theme.foreground.opacity(0.1)))
+                            .when_some(css.rest.color, |el, color| el.text_color(hsla(color)))
+                            .hover(|s| s.bg(theme.foreground.opacity(0.05)))
+                            .child(content.w_full().px(px(1.)))
+                    }
                 });
             }
         }

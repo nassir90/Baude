@@ -68,8 +68,11 @@ impl<'a> Node<'a> {
 pub struct Style {
     /// Painted under the image layers.
     pub background_color: Option<Color>,
-    /// The gradient layers, the top one first; Some(empty): `background-image: none`.
+    /// The gradient and picture layers, the top one first; Some(empty): `background-image: none`.
     pub background_image: Option<Vec<Paint>>,
+    /// Each layer's size and place (repeated over the layers, as CSS repeats them); Some(empty): the defaults.
+    pub background_size: Option<Vec<(Span, Span)>>,
+    pub background_position: Option<Vec<(Place, Place)>>,
     pub border_width: Option<f32>,
     /// Top, right, bottom, left.
     pub border_color: Option<[Color; 4]>,
@@ -99,6 +102,8 @@ impl Style {
         Style {
             background_color: pick(&self.background_color, &over.background_color),
             background_image: pick(&self.background_image, &over.background_image),
+            background_size: pick(&self.background_size, &over.background_size),
+            background_position: pick(&self.background_position, &over.background_position),
             border_width: pick(&self.border_width, &over.border_width),
             border_color: pick(&self.border_color, &over.border_color),
             radius: pick(&self.radius, &over.radius),
@@ -113,12 +118,50 @@ impl Style {
 pub enum Paint {
     /// CSS's angle in degrees (180: top to bottom; a corner keyword's as on a square box), its stops at 0..1.
     Linear { angle: f32, stops: Vec<(f32, Color)> },
+    Picture(Picture),
     /// About `center` (0..1 of the box), out to `extent`.
     Radial {
         center: (f32, f32),
         extent: Extent,
         stops: Vec<(f32, Color)>,
     },
+}
+
+/// A picture a layer paints: a `data:` URL's bytes (GTK's `-gtk-scaled()`'s first, its 1× one).
+#[derive(Clone)]
+pub struct Picture {
+    pub bytes: std::sync::Arc<[u8]>,
+    /// The bytes' CRC (what tells pictures apart).
+    pub key: u32,
+}
+
+impl fmt::Debug for Picture {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Picture({:08x}, {} bytes)", self.key, self.bytes.len())
+    }
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.bytes.len() == other.bytes.len()
+    }
+}
+
+/// A layer's size along one side: its picture's own, px, or a part of the box less px (`calc(100% - 40px)`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Span {
+    Auto,
+    Px(f32),
+    Part { of: f32, less: f32 },
+}
+
+/// Where a layer sits along one side: px from the start or the end, centred, or at a part of the room left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    Start(f32),
+    End(f32),
+    Center,
+    Part(f32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -157,6 +200,8 @@ struct Rule {
 enum Declaration {
     BackgroundColor(Color),
     BackgroundImage(Vec<Paint>),
+    BackgroundSize(Vec<(Span, Span)>),
+    BackgroundPosition(Vec<(Place, Place)>),
     BorderWidth(f32),
     BorderColor([Color; 4]),
     Radius([Option<f32>; 4]),
@@ -244,6 +289,8 @@ impl Declaration {
         match self {
             Self::BackgroundColor(color) => style.background_color = Some(*color),
             Self::BackgroundImage(layers) => style.background_image = Some(layers.clone()),
+            Self::BackgroundSize(sizes) => style.background_size = Some(sizes.clone()),
+            Self::BackgroundPosition(places) => style.background_position = Some(places.clone()),
             Self::BorderWidth(width) => style.border_width = Some(*width),
             Self::BorderColor(color) => style.border_color = Some(*color),
             Self::Radius(corners) => {
@@ -349,6 +396,12 @@ impl<'i> DeclarationParser<'i> for Body<'_> {
             "background" => background(input, names)?,
             "background-color" => vec![Declaration::BackgroundColor(color(input, names)?)],
             "background-image" => vec![Declaration::BackgroundImage(layers(input, names)?)],
+            "background-size" => vec![Declaration::BackgroundSize(
+                input.parse_comma_separated(background_size)?,
+            )],
+            "background-position" => vec![Declaration::BackgroundPosition(
+                input.parse_comma_separated(background_position)?,
+            )],
             "border" => border(input, names)?,
             "border-width" => vec![Declaration::BorderWidth(sides(input, length)?)],
             "border-color" => vec![Declaration::BorderColor(four(input, |i| color(i, names))?)],
@@ -660,6 +713,8 @@ fn background<'i>(
             }
             if let Ok(paint) = layer.try_parse(|i| gradient(i, names)) {
                 paints.push(paint);
+            } else if let Ok(found) = layer.try_parse(picture) {
+                paints.extend(found);
             } else if let Ok(c) = layer.try_parse(|i| color(i, names)) {
                 color_seen = Some(c);
             } else {
@@ -671,25 +726,26 @@ fn background<'i>(
     Ok(vec![
         Declaration::BackgroundColor(color_seen.unwrap_or(Color([0, 0, 0, 0]))),
         Declaration::BackgroundImage(paints),
+        Declaration::BackgroundSize(Vec::new()),
+        Declaration::BackgroundPosition(Vec::new()),
     ])
 }
 
-/// `background-image`: its gradient layers, the top first (`none`, `url()` and GTK's picture functions paint
-/// nothing here).
+/// `background-image`: its layers, the top first: gradients, and pictures (`data:` URLs, GTK's `-gtk-scaled()`);
+/// `none`, and other pictures (files, icons), paint nothing here.
 fn layers<'i>(input: &mut Parser<'i>, names: &Names) -> Result<Vec<Paint>, Error> {
     let layers = input.parse_comma_separated(|layer| {
         if let Ok(paint) = layer.try_parse(|i| gradient(i, names)) {
             return Ok(Some(paint));
         }
+        if let Ok(found) = layer.try_parse(picture) {
+            return Ok(found);
+        }
         let token = layer.next()?.clone();
         match &token {
             Token::Ident(word) if word.eq_ignore_ascii_case("none") => Ok(None),
-            Token::UnquotedUrl(_) => Ok(None),
             Token::Function(name)
-                if matches!(
-                    &*name.to_ascii_lowercase(),
-                    "url" | "-gtk-scaled" | "-gtk-icontheme" | "image" | "cross-fade"
-                ) =>
+                if matches!(&*name.to_ascii_lowercase(), "-gtk-icontheme" | "image" | "cross-fade") =>
             {
                 layer.parse_nested_block(|args| {
                     while args.next().is_ok() {}
@@ -701,6 +757,123 @@ fn layers<'i>(input: &mut Parser<'i>, names: &Names) -> Result<Vec<Paint>, Error
         }
     })?;
     Ok(layers.into_iter().flatten().collect())
+}
+
+/// A picture: `url(…)` or GTK's `-gtk-scaled(url(1×), url(2×)…)` (its first); Some where it's a `data:` URL.
+fn picture<'i>(input: &mut Parser<'i>) -> Result<Option<Paint>, Error> {
+    let token = input.next()?.clone();
+    match &token {
+        Token::UnquotedUrl(url) => Ok(data_url(url)),
+        Token::Function(name) if name.eq_ignore_ascii_case("url") => input.parse_nested_block(|args| {
+            let url = args.expect_string()?.clone();
+            Ok::<_, Error>(data_url(&url))
+        }),
+        Token::Function(name) if name.eq_ignore_ascii_case("-gtk-scaled") => {
+            input.parse_nested_block(|args| {
+                let first = picture(args)?;
+                while args.next().is_ok() {}
+                Ok::<_, Error>(first)
+            })
+        }
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+/// A `data:…;base64,…` URL's bytes as a picture.
+fn data_url(url: &str) -> Option<Paint> {
+    use base64::Engine as _;
+    let (head, payload) = url.strip_prefix("data:")?.split_once(',')?;
+    if !head.ends_with(";base64") {
+        return None;
+    }
+    let payload: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(payload).ok()?;
+    Some(Paint::Picture(Picture {
+        key: crc32fast::hash(&bytes),
+        bytes: bytes.into(),
+    }))
+}
+
+/// One layer's `background-size`: one or two spans (`cover`/`contain`: the box).
+fn background_size<'i>(input: &mut Parser<'i>) -> Result<(Span, Span), Error> {
+    if let Ok(word) = input.try_parse(|i| i.expect_ident_cloned()) {
+        match &*word.to_ascii_lowercase() {
+            "cover" | "contain" => {
+                let all = Span::Part { of: 1., less: 0. };
+                return Ok((all, all));
+            }
+            "auto" => {
+                let y = input.try_parse(span).unwrap_or(Span::Auto);
+                return Ok((Span::Auto, y));
+            }
+            _ => return Err(ParseError::unexpected_token()),
+        }
+    }
+    let x = span(input)?;
+    let y = input.try_parse(span).unwrap_or(Span::Auto);
+    Ok((x, y))
+}
+
+fn span<'i>(input: &mut Parser<'i>) -> Result<Span, Error> {
+    if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
+        return Ok(Span::Auto);
+    }
+    if let Ok(px) = input.try_parse(length) {
+        return Ok(Span::Px(px));
+    }
+    let token = input.next()?.clone();
+    match &token {
+        Token::Percentage { unit_value, .. } => Ok(Span::Part {
+            of: *unit_value,
+            less: 0.,
+        }),
+        Token::Function(name) if name.eq_ignore_ascii_case("calc") => input.parse_nested_block(|args| {
+            let of = match args.next()? {
+                Token::Percentage { unit_value, .. } => *unit_value,
+                _ => return Err(ParseError::unexpected_token()),
+            };
+            let sign = if args.try_parse(|i| i.expect_delim('-')).is_ok() {
+                1.
+            } else if args.try_parse(|i| i.expect_delim('+')).is_ok() {
+                -1.
+            } else {
+                // (`100% -40px`: the sign on the number)
+                -1.
+            };
+            let less = sign * length(args)?;
+            args.expect_exhausted()?;
+            Ok(Span::Part { of, less })
+        }),
+        _ => Err(ParseError::unexpected_token()),
+    }
+}
+
+/// One layer's `background-position`: keywords, px or percentages (one value centres the other side).
+fn background_position<'i>(input: &mut Parser<'i>) -> Result<(Place, Place), Error> {
+    let (mut x, mut y) = (None, None);
+    let mut loose = Vec::new();
+    while let Ok(token) = input.try_parse(|i| i.next().cloned()) {
+        match &token {
+            Token::Ident(word) => match &*word.to_ascii_lowercase() {
+                "left" => x = Some(Place::Start(0.)),
+                "right" => x = Some(Place::End(0.)),
+                "top" => y = Some(Place::Start(0.)),
+                "bottom" => y = Some(Place::End(0.)),
+                "center" => loose.push(Place::Center),
+                _ => return Err(ParseError::unexpected_token()),
+            },
+            Token::Percentage { unit_value, .. } => loose.push(Place::Part(*unit_value)),
+            Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => {
+                loose.push(Place::Start(*value))
+            }
+            Token::Number { value, .. } if *value == 0. => loose.push(Place::Start(0.)),
+            _ => return Err(ParseError::unexpected_token()),
+        }
+    }
+    let mut loose = loose.into_iter();
+    let x = x.or_else(|| loose.next()).unwrap_or(Place::Center);
+    let y = y.or_else(|| loose.next()).unwrap_or(Place::Center);
+    Ok((x, y))
 }
 
 fn gradient<'i>(input: &mut Parser<'i>, names: &Names) -> Result<Paint, Error> {
@@ -1291,5 +1464,35 @@ mod tests {
             panic!()
         };
         assert_eq!((center, extent), ((0.5, 0.), Extent::ClosestSide));
+    }
+
+    #[test]
+    fn three_slice_pictures_keep_their_sizes_and_places() {
+        // (XP's buttons: a left cap, a stretched middle, a right cap; a 1×1 PNG each)
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let css = format!(
+            "button {{ background-image: -gtk-scaled(url(\"data:image/png;base64,{png}\"), url(\"data:image/png;base64,{png}\")), \
+             url(data:image/png;base64,{png}), url('data:image/png;base64,{png}'); background-repeat: no-repeat; \
+             background-size: 11px 100%, calc(100% - 22px) 100%, 11px 100%; background-position: left center, 11px center, right center; }}"
+        );
+        let style = Stylesheet::parse(&css).style(&[Node::new("button", &[])]);
+        assert_eq!(style.background_image.as_ref().map(Vec::len), Some(3));
+        assert!(matches!(style.background_image.as_deref(), Some([Paint::Picture(_), ..])));
+        assert_eq!(
+            style.background_size.as_deref(),
+            Some(&[
+                (Span::Px(11.), Span::Part { of: 1., less: 0. }),
+                (Span::Part { of: 1., less: 22. }, Span::Part { of: 1., less: 0. }),
+                (Span::Px(11.), Span::Part { of: 1., less: 0. }),
+            ][..])
+        );
+        assert_eq!(
+            style.background_position.as_deref(),
+            Some(&[
+                (Place::Start(0.), Place::Center),
+                (Place::Start(11.), Place::Center),
+                (Place::End(0.), Place::Center),
+            ][..])
+        );
     }
 }

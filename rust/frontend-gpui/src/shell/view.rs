@@ -15,7 +15,7 @@ use gpui::{
     svg,
 };
 use gpui_component::{
-    ActiveTheme, IconName, Selectable, Sizable, ThemeMode, TitleBar,
+    ActiveTheme, Disableable, IconName, Selectable, Sizable, ThemeMode, TitleBar,
     button::{Button, ButtonVariants},
     input::Input,
 };
@@ -755,6 +755,20 @@ impl Shell {
                 }
             }
             Menu::Main => {
+                // (the chat's section first, as Python's ☰: Read-only session, checked as it is, greyed while it's
+                // forced or there's no chat: read_only)
+                let (checked, enabled) = self.current().map_or((false, false), |chat| {
+                    let settings = self.chrome.settings();
+                    (
+                        client_core::read_only::read_only(&settings, chat, self.writes()),
+                        !client_core::read_only::forced(chat, self.writes()),
+                    )
+                });
+                entries = entries.child(
+                    menu_button("read-only", say("window.read_only", &[]), checked)
+                        .disabled(!enabled)
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_read_only(!checked, cx))),
+                );
                 for (mode, key) in [
                     (ThemeMode::Light, "phone_settings.light"),
                     (ThemeMode::Dark, "phone_settings.dark"),

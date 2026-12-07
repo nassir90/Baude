@@ -192,6 +192,8 @@ pub struct BannerInputs {
     pub host_error: Option<HostError>,
     /// A Claude Desktop chat Claude Desktop is writing now (only Desktop's chats: #125).
     pub live_elsewhere: bool,
+    /// The chat's read-only, by choice or forced (read_only::read_only): no text box either.
+    pub read_only: bool,
     /// Its connection to its host dropped, not reattached yet.
     pub dropped: bool,
     pub subscription: Option<SubscriptionOut>,
@@ -360,7 +362,7 @@ pub fn gates(inputs: &BannerInputs) -> Gates {
     let disabled = inputs.subscription.as_ref().is_some_and(|out| out.disabled);
     Gates {
         send_off: gone || missing || error_gate || inputs.dropped || disabled,
-        composer_hidden: inputs.live_elsewhere,
+        composer_hidden: inputs.live_elsewhere || inputs.read_only,
     }
 }
 

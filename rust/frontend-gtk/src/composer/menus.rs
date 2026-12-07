@@ -62,7 +62,10 @@ impl Menus {
         let face = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         face.append(&model_icon);
         face.append(&model_label);
-        let search = gtk::SearchEntry::builder().hexpand(true).build();
+        let search = gtk::SearchEntry::builder()
+            .hexpand(true)
+            .placeholder_text(say("model_picker.search", &[]))
+            .build();
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::Browse)
             .css_classes(["model-list"])

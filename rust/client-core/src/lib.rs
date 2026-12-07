@@ -17,6 +17,7 @@ pub mod format;
 pub mod glossary;
 pub mod groups;
 pub mod header;
+pub mod read_only;
 pub mod hosts;
 pub mod model_menus;
 pub mod models;

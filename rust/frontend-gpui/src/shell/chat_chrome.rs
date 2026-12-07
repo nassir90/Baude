@@ -377,10 +377,11 @@ impl Shell {
     /// After every refresh: the banner, the host note, Update, restart toasts, notifications, the groups.
     pub(super) fn chrome_refresh(&mut self, cx: &mut Context<Self>) {
         let mut watch = std::mem::take(&mut self.chrome.watch);
-        let inputs = self
+        let mut inputs = self
             .network
             .read(|app| banners::inputs_for(app, &mut watch, "Baude", now()));
         self.chrome.watch = watch;
+        inputs.read_only = self.open_read_only();
         self.chrome.banner = banners::chat_banner(&inputs);
         self.chrome.gates = banners::gates(&inputs);
         let settings = self.chrome.settings();

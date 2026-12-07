@@ -276,6 +276,10 @@ impl Shell {
             .active(launch.panel)
             .build();
         let menu = gio::Menu::new();
+        // (the chat's section first, as Python's ☰: Read-only session, read_only)
+        let chat_items = gio::Menu::new();
+        chat_items.append(Some(&say("window.read_only", &[])), Some("win.readonly"));
+        menu.append_section(None, &chat_items);
         let look = gio::Menu::new();
         look.append(Some("Open theme package…"), Some("win.theme"));
         look.append(Some("Default theme"), Some("win.default-theme"));
@@ -513,7 +517,17 @@ impl Shell {
                 _ => adw::ColorScheme::Default,
             });
         });
-        for action in [theme, default_theme, scheme] {
+        // (☰ → Read-only session: the open chat kept read-only by choice, its text box gone: read_only::choose)
+        let readonly = gio::SimpleAction::new_stateful("readonly", None, &false.to_variant());
+        readonly.set_enabled(false);
+        let weak = Rc::downgrade(self);
+        readonly.connect_change_state(move |_, value| {
+            let (Some(shell), Some(on)) = (weak.upgrade(), value.and_then(|v| v.get::<bool>())) else {
+                return;
+            };
+            shell.set_read_only(on);
+        });
+        for action in [theme, default_theme, scheme, readonly] {
             self.window.add_action(&action);
         }
     }
@@ -790,6 +804,42 @@ impl Shell {
         });
     }
 
+    /// Whether the open chat is read-only (read_only: chosen, archived, or its host lets this head only read it).
+    pub fn open_read_only(&self) -> bool {
+        let item = self.view.borrow().selected_chat.clone();
+        let writes = !item
+            .as_ref()
+            .is_some_and(|item| self.asked.borrow().get(item).is_some_and(|a| a.reads_only));
+        let settings = self.settings().current();
+        self.network.read(|app| {
+            client_core::read_only::open_read_only(
+                &settings,
+                item.as_ref().and_then(|item| app.session(item)),
+                writes,
+            )
+        })
+    }
+
+    /// The open chat made read-only by choice, or not (set_read_only), kept in settings.json by its id.
+    fn set_read_only(self: &Rc<Self>, on: bool) {
+        let Some(item) = self.view.borrow().selected_chat.clone() else {
+            return;
+        };
+        let writes = !self.asked.borrow().get(&item).is_some_and(|a| a.reads_only);
+        let settings = self.settings().current();
+        let change = self.network.read(|app| {
+            app.session(&item)
+                .and_then(|chat| client_core::read_only::choose(&settings, chat, writes, on))
+        });
+        if let Some(change) = change {
+            if let Err(error) = self.settings().update(change) {
+                self.failed(error.to_string());
+            }
+            self.refresh_header();
+            crate::chat_chrome::refresh(self);
+        }
+    }
+
     fn refresh_header(self: &Rc<Self>) {
         let item = self.view.borrow().selected_chat.clone();
         let host = self.selection_host();
@@ -798,7 +848,17 @@ impl Shell {
             .as_ref()
             .and_then(|item| self.asked.borrow().get(item).cloned());
         let pending = self.pending_model.borrow().clone();
-        let (header, commands) = self.network.read(|app| {
+        let settings = self.settings().current();
+        let (header, commands, menu_item) = self.network.read(|app| {
+            // (☰ → Read-only session: checked as it is, greyed while it's forced or there's no chat)
+            let chat = item.as_ref().and_then(|item| app.session(item));
+            let writes = !asked.as_ref().is_some_and(|a| a.reads_only);
+            let menu_item = chat.map(|chat| {
+                (
+                    client_core::read_only::read_only(&settings, chat, writes),
+                    !client_core::read_only::forced(chat, writes),
+                )
+            });
             let said = asked
                 .zip(item.as_ref())
                 .map(|(asked, item)| asked.read(app, item))
@@ -811,8 +871,17 @@ impl Shell {
                 &options,
                 pending.as_deref(),
             );
-            (header, said.commands)
+            (header, said.commands, menu_item)
         });
+        if let Some(action) = self
+            .window
+            .lookup_action("readonly")
+            .and_downcast::<gio::SimpleAction>()
+        {
+            let (checked, enabled) = menu_item.unwrap_or((false, false));
+            action.set_state(&checked.to_variant());
+            action.set_enabled(enabled);
+        }
         // (claude's commands and skills, as its initialize says them: the / list's)
         if !commands.is_empty() {
             let commands = client_core::composer::slash::commands(&commands);
@@ -1489,8 +1558,10 @@ impl Shell {
         let task = tokio::spawn(async move {
             if attach {
                 // (this window answers what the chat asks)
-                client.attach_chat(&id, true).await?;
-                ChatAsked::ask(&client, &id).await.map(Some)
+                let writes = client.attach_chat(&id, true).await?;
+                ChatAsked::ask(&client, &id)
+                    .await
+                    .map(|asked| Some(ChatAsked { reads_only: !writes, ..asked }))
             } else {
                 client.read_chat(&id).await.map(|()| None)
             }

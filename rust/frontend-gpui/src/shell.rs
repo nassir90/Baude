@@ -695,8 +695,8 @@ impl Shell {
             .spawn(async move { client.attach_chat(&id, false).await });
         cx.spawn(async move |weak, cx| {
             match task.await {
-                Ok(Ok(())) => {
-                    let _ = weak.update(cx, |this, cx| this.ask_chat(chat, cx));
+                Ok(Ok(writes)) => {
+                    let _ = weak.update(cx, |this, cx| this.ask_chat(chat, !writes, cx));
                 }
                 Ok(Err(error)) => {
                 let _ = weak.update(cx, |this, cx| {
@@ -750,6 +750,35 @@ impl Shell {
 
     fn current(&self) -> Option<&Session> {
         self.frame.current.as_ref()
+    }
+
+    /// Whether the open chat's attach said this head may change it (false: its host lets it only read it).
+    fn writes(&self) -> bool {
+        !self
+            .view
+            .selected_chat
+            .as_ref()
+            .and_then(|chat| self.composer.asked.get(chat))
+            .is_some_and(|asked| asked.reads_only)
+    }
+
+    /// Whether the open chat is read-only (read_only: chosen, archived, or its host lets this head only read it).
+    pub(super) fn open_read_only(&self) -> bool {
+        client_core::read_only::open_read_only(&self.chrome.settings(), self.current(), self.writes())
+    }
+
+    /// The open chat made read-only by choice, or not (☰ → Read-only session: set_read_only).
+    pub(super) fn set_read_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(chat) = self.current() else { return };
+        let change = client_core::read_only::choose(&self.chrome.settings(), chat, self.writes(), on);
+        if let Some(change) = change
+            && let Some(error) = self.chrome.save(change)
+        {
+            self.failure = Some(error);
+        }
+        self.menu = None;
+        self.chrome_refresh(cx);
+        cx.notify();
     }
 
     fn open_chat(&mut self, chat: HostItem, window: &mut Window, cx: &mut Context<Self>) {

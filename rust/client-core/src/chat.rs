@@ -173,14 +173,16 @@ impl Client {
     }
 
     /// The chat attached (its live messages come) and its transcript read. answers: this window answers what the
-    /// chat asks (permissions, questions); false, the host leaves those to a window that does.
-    pub async fn attach_chat(&self, session: &str, answers: bool) -> Result<(), Error> {
-        let _: Attached = self
+    /// chat asks (permissions, questions); false, the host leaves those to a window that does. Whether this head may
+    /// change the chat (writes: false, its host lets it only read it).
+    pub async fn attach_chat(&self, session: &str, answers: bool) -> Result<bool, Error> {
+        let attached: Attached = self
             .call(&serde_json::from_value::<Attach>(
                 json!({"op": "attach", "session": session, "live": true, "answers": answers}),
             )?)
             .await?;
-        self.read_chat(session).await
+        self.read_chat(session).await?;
+        Ok(attached.writes != Some(false))
     }
 
     pub async fn detach_chat(&self, session: &str) -> Result<(), Error> {
@@ -276,6 +278,8 @@ pub struct ChatAsked {
     pub initialize: String,
     pub settings: String,
     pub usage: String,
+    /// Its host lets this head only read the chat (attach's writes false): no text box (read_only).
+    pub reads_only: bool,
 }
 
 /// What the chat's agent said to ChatAsked's requests, so far.
@@ -300,6 +304,7 @@ impl ChatAsked {
             usage: client
                 .control(id, json!({"subtype": "get_context_usage"}))
                 .await?,
+            reads_only: false,
         })
     }
 

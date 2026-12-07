@@ -1493,8 +1493,9 @@ impl Shell {
                 f64::from(window.height()),
             );
             snapshot_popovers(window, &shot);
-            let saved = shot
-                .to_node()
+            let node = shot.to_node();
+            let shot_node_some = node.is_some();
+            let saved = node
                 .zip(window.renderer())
                 .is_some_and(|(node, renderer)| {
                     renderer
@@ -1503,7 +1504,15 @@ impl Shell {
                         .is_ok()
                 });
             if !saved {
-                eprintln!("Could not render {}", path.display());
+                eprintln!(
+                    "Could not render {} (node {}, renderer {}, mapped {}, {}x{})",
+                    path.display(),
+                    shot_node_some,
+                    window.renderer().is_some(),
+                    window.is_mapped(),
+                    window.width(),
+                    window.height()
+                );
                 result.set(ExitCode::FAILURE);
             }
             window.close();

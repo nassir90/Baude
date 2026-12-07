@@ -92,6 +92,7 @@ class SettingsDialog(Adw.PreferencesDialog):
         win.lookup_action("launcher").set_state(GLib.Variant.new_boolean(LAUNCHER.installed()))
         group.add(self.switch(wording.say("window.show_in", where=LAUNCHER.where), None, "win.launcher"))
         group.add(update.settings_row())  # (Record's too: the one setting)
+        group.add(update.rust_daemon_row())  # (this machine's host process: Rust's or Python's)
         group.add(theming.notifications_row())  # (Record's too)
         self.version_row = update.version_row()
         group.add(self.version_row)

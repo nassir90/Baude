@@ -226,6 +226,42 @@ def settings_row():
     return theming.follow_setting(row, "auto_update", lambda v: row.set_active(v is True and up is not None))
 
 
+def rust_daemon_row():
+    """Settings → Rust daemon: this machine's host process as the Rust daemon or Python's (baudelib.rustdaemon), switched
+    off the main thread; the subtitle says which it is, or why it couldn't switch."""
+    from baudelib import rustdaemon
+    row = Adw.SwitchRow(title=wording.say("updates.rust_daemon"), active=rustdaemon.on())
+
+    def said():
+        row.set_subtitle(wording.say("updates.rust_daemon_on" if rustdaemon.on() else "updates.rust_daemon_off"))
+    said()
+
+    def done(error):
+        row.busy = True  # (set back to what's installed: no switch of its own)
+        row.set_active(rustdaemon.on())
+        row.busy = False
+        row.set_sensitive(True)
+        said() if error is None else row.set_subtitle(wording.say("updates.rust_daemon_failed", why=str(error)))
+
+    def flipped(r, _p):
+        if getattr(r, "busy", False) or r.get_active() == rustdaemon.on():
+            return
+        r.set_sensitive(False)
+        r.set_subtitle(wording.say("updates.rust_daemon_switching"))
+        rust = r.get_active()
+
+        def work():
+            try:
+                rustdaemon.switch(rust)
+                error = None
+            except Exception as e:  # noqa: BLE001
+                error = e
+            GLib.idle_add(done, error)
+        threading.Thread(target=work, daemon=True).start()
+    row.connect("notify::active", flipped)
+    return row
+
+
 def made_when(stamp):
     return time.strftime("%-d %B %Y, %H:%M", time.localtime(stamp))
 

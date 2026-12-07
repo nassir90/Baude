@@ -237,7 +237,6 @@ impl Track {
     }
 
     /// The subagents running in the background, by id.
-    #[allow(dead_code)] // (rotate's)
     pub fn background_agents(&self) -> Vec<String> {
         self.background_agents.iter().cloned().collect()
     }

@@ -444,7 +444,7 @@ impl Session {
             "state": if self.process.is_none() {"stopped"} else if !self.asks.is_empty() {"waiting"} else if self.busy {"working"} else {"idle"},
             "prompts": info.prompts, "transcript": path,
             "subagents": subagents(path.as_deref().filter(|_| !self.keeps_transcript())).values().map(|st| mtime_ns(st)).max().unwrap_or(0),
-            "commands": self.running_commands(), "running_tasks": self.track.running_tasks(), "task_asks": listed.0, "task_runs": listed.1, "autofix": null, "acting": false,
+            "commands": self.running_commands(), "running_tasks": self.track.running_tasks(), "task_asks": listed.0, "task_runs": listed.1, "autofix": crate::autofix::listing(&self.meta["autofix"]), "acting": false,
             "doing": [], "peeks": [], "on_phone": crate::phones::on_phone(self.session_id()), "elsewhere": false, "account": account.0,
             "account_gone": account.1, "account_disabled": account.2, "account_exhausted": crate::hostresume::listed(dir, &self.meta).0, "account_resets": crate::hostresume::listed(dir, &self.meta).1,
             "context": context, "bot": bot_name.map(|name| json!({"name": name, "since": bot["since"], "picture": fs::metadata(bot_dir(dir,&self.meta).join("picture")).ok().map(|st| mtime(&st))})),

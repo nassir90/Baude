@@ -18,7 +18,7 @@ fn rule(msg: &Value) -> Option<&'static str> {
         "agent" => "spawn",
         "accounts" if matches!(what, Some("list" | "usage")) => "subscriptions_read",
         "accounts" | "login" | "login_code" => "subscriptions_write",
-        "telemetry_read" | "usage_alert_dismiss" => "access_read",
+        "telemetry_read" => "access_read",
         "telemetry_set" | "theme_save" | "theme_remove" | "update" => "access_write",
         "deciders" if matches!(what, Some("add" | "remove" | "test")) => "access_write",
         _ => return None,
@@ -44,7 +44,6 @@ fn takes(op: &str) -> bool {
             | "telemetry_read"
             | "agent"
             | "infer"
-            | "usage_alert_dismiss"
             | "update"
     )
 }
@@ -111,11 +110,6 @@ pub(crate) fn handle(
             // (☰ → Mesh's Update: on a thread of its own, as it fetches and builds)
             crate::selfupdate::update(host, server, tx, msg);
             None
-        }
-        "usage_alert_dismiss" => {
-            // (a head's dismissed a usage alert: gone from every head's Warnings)
-            crate::usagealerts::dismiss(server, msg);
-            Some(reply(msg, "accepted", serde_json::json!({})))
         }
         "agent" => {
             let socket = server.setup.socket.clone();
@@ -194,8 +188,6 @@ pub(crate) struct Setup {
     pub restart_to: Option<String>,
     /// info's update: what its updater waits to restart onto ({to, waiting}), or None.
     pub update: Value,
-    /// Its subscriptions near a limit (usagealerts.rs: Inbox's Warnings).
-    pub usage_alerts: crate::usagealerts::UsageAlerts,
     /// The host's socket (what an agent's MCP relays connect to).
     pub socket: std::path::PathBuf,
     /// This machine's providers that run models, as last looked at (providers.local_providers: the mesh's local).

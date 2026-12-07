@@ -7,6 +7,8 @@ pub mod control;
 pub mod history;
 pub mod page;
 pub mod profiles;
+pub mod protocol;
+pub mod watch;
 
 pub const APP_ID: &str = "dev.baude.Emission";
 /// Each page's title, address, progress, back and forward read this often, on every engine.

@@ -1,49 +1,98 @@
 //! A Unix socket of JSON lines, as Multiplex's link and each Emission profile's socket are: a request a line, an
-//! answer a line (maybe later: a screenshot, a script), served on threads of its own and handed to the app's thread.
-//! Dropped, the socket file goes.
+//! answer a line (maybe later: a screenshot, a script), served on Tokio and handed to the app's thread. Dropped, the
+//! socket file goes and the listener stops.
 
 use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::Duration,
 };
 
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
-/// A request: its JSON object, answered once (dropped unanswered: the asker sees the socket close).
+/// Shared multi-threaded Tokio runtime for companion apps' local sockets and background tasks (one concurrency model:
+/// Tokio, no per-connection OS threads).
+pub fn runtime() -> &'static tokio::runtime::Handle {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("baude-io")
+            .enable_all()
+            .build()
+            .expect("build baude-io tokio runtime")
+    })
+    .handle()
+}
+
+/// A request: its raw JSON line and parsed object, answered once (dropped unanswered: the asker sees the socket close).
 pub struct Asked {
+    pub raw: String,
     pub msg: Map<String, Value>,
     #[cfg(unix)]
-    stream: Option<std::os::unix::net::UnixStream>,
+    stream: Option<tokio::net::UnixStream>,
 }
 
 impl Asked {
-    pub fn answer(mut self, reply: Value) {
+    /// Parse the incoming request line into a typed serde struct.
+    pub fn parse<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
+        let trimmed = self.raw.trim();
+        serde_json::from_str(if trimmed.is_empty() { "{}" } else { trimmed })
+    }
+
+    /// Answer with a typed serde value (written asynchronously on Tokio).
+    pub fn answer_typed<T: Serialize>(mut self, reply: &T) {
         #[cfg(unix)]
         if let Some(mut stream) = self.stream.take() {
-            stream.set_write_timeout(Some(Duration::from_secs(30))).ok();
-            let _ = stream.write_all(format!("{reply}\n").as_bytes());
+            let Ok(mut bytes) = serde_json::to_vec(reply) else { return };
+            bytes.push(b'\n');
+            runtime().spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                let _ = tokio::time::timeout(Duration::from_secs(30), async {
+                    let _ = stream.write_all(&bytes).await;
+                    let _ = stream.shutdown().await;
+                })
+                .await;
+            });
         }
+        #[cfg(not(unix))]
+        let _ = reply;
+    }
+
+    pub fn answer(self, reply: Value) {
+        self.answer_typed(&reply);
     }
 
     pub fn fail(self, why: impl Into<String>) {
         self.answer(json!({"error": why.into()}));
     }
 
-    /// The connection kept (a watch: frames go on it, acks come back), not answered.
+    /// The connection kept as a Tokio UnixStream (a watch: frames go on it, acks come back), not answered.
+    #[cfg(unix)]
+    pub fn keep_async(mut self) -> Option<tokio::net::UnixStream> {
+        self.stream.take()
+    }
+
+    /// The connection kept as a std UnixStream, not answered.
     #[cfg(unix)]
     pub fn keep(mut self) -> Option<std::os::unix::net::UnixStream> {
-        self.stream.take()
+        self.stream.take().and_then(|s| s.into_std().ok())
     }
 }
 
 pub struct Server {
     path: PathBuf,
+    task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -58,30 +107,37 @@ impl Server {
 
     /// path served (a socket left there by a process that's gone replaced), each request sent to asked.
     #[cfg(unix)]
-    pub fn listen(path: PathBuf, name: &str, asked: UnboundedSender<Asked>) -> std::io::Result<Self> {
-        use std::{io::Read, os::unix::net::UnixListener};
+    pub fn listen(path: PathBuf, _name: &str, asked: UnboundedSender<Asked>) -> std::io::Result<Self> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader as AsyncBufReader};
         let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path)?;
-        std::thread::Builder::new().name(name.into()).spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
+        let rt = runtime();
+        let _guard = rt.enter();
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        let task = rt.spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else { continue };
                 let asked = asked.clone();
-                std::thread::spawn(move || {
-                    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
+                tokio::spawn(async move {
+                    let mut reader = AsyncBufReader::new(stream);
                     let mut line = String::new();
-                    let Ok(clone) = stream.try_clone() else { return };
-                    if BufReader::new(clone.take(MOST)).read_line(&mut line).is_err() {
+                    let read = tokio::time::timeout(Duration::from_secs(10), async {
+                        let mut limited = (&mut reader).take(MOST);
+                        limited.read_line(&mut line).await
+                    })
+                    .await;
+                    if !matches!(read, Ok(Ok(n)) if n > 0) {
                         return;
                     }
                     let msg = match serde_json::from_str::<Value>(if line.trim().is_empty() { "{}" } else { &line }) {
                         Ok(Value::Object(msg)) => msg,
                         _ => return,
                     };
-                    let _ = asked.send(Asked { msg, stream: Some(stream) });
+                    let stream = reader.into_inner();
+                    let _ = asked.send(Asked { raw: line, msg, stream: Some(stream) });
                 });
             }
-        })?;
-        Ok(Self { path })
+        });
+        Ok(Self { path, task: Some(task) })
     }
 
     #[cfg(not(unix))]
@@ -91,17 +147,28 @@ impl Server {
     }
 }
 
-/// msg asked of the socket at path: its answer (timeout: for the whole of it).
+/// Typed request asked of the socket at path: its typed answer (timeout: for the whole of it).
 #[cfg(unix)]
-pub fn ask(path: &Path, msg: &Value, timeout: Duration) -> std::io::Result<Value> {
+pub fn ask_typed<Req: Serialize, Res: DeserializeOwned>(path: &Path, msg: &Req, timeout: Duration) -> std::io::Result<Res> {
     use std::os::unix::net::UnixStream;
     let mut stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
-    stream.write_all(format!("{msg}\n").as_bytes())?;
+    let mut bytes = serde_json::to_vec(msg).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    bytes.push(b'\n');
+    stream.write_all(&bytes)?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
+    if line.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "closed before answering"));
+    }
     serde_json::from_str(&line).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// msg asked of the socket at path: its answer (timeout: for the whole of it).
+#[cfg(unix)]
+pub fn ask(path: &Path, msg: &Value, timeout: Duration) -> std::io::Result<Value> {
+    ask_typed(path, msg, timeout)
 }
 
 #[cfg(all(test, unix))]

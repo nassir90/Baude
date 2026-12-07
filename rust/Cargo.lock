@@ -1585,6 +1585,7 @@ dependencies = [
  "base64 0.22.1",
  "baude-tokens",
  "baude-wire",
+ "crc32fast",
  "etcetera",
  "fancy-regex 0.21.0",
  "futures-util",

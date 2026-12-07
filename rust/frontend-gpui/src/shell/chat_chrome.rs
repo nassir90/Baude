@@ -1450,15 +1450,10 @@ impl Shell {
         } else {
             let settings = self.chrome.settings();
             let cut = self.chrome.picks.cut.len();
-            let disk = std::rc::Rc::clone(&self.disk);
+            let chat = self.chat_of(&item);
             let menu = self.network.read(|app| {
                 let remote = app.hosts.remotes.get(&item.host)?;
-                // (one on this machine's disk the host doesn't list, as the sidebar lists it)
-                let chat = remote
-                    .chats
-                    .iter()
-                    .find(|c| c.id == item.id)
-                    .or_else(|| remote.is_local().then(|| disk.iter().find(|c| c.id == item.id)).flatten())?;
+                let chat = chat.as_ref()?;
                 let host_group = remote.info.as_ref().and_then(|i| i.group.as_deref());
                 let chats = app.hosts.remotes.values().flat_map(|r| {
                     let g = r.info.as_ref().and_then(|i| i.group.as_deref());
@@ -1884,16 +1879,24 @@ impl Shell {
         cx.notify();
     }
 
+    /// A chat by its row: as its host lists it, else (the local host's) as it's on this machine's disk, as the sidebar
+    /// lists it.
+    pub(super) fn chat_of(&self, item: &HostItem) -> Option<client_core::wire::types::Session> {
+        let (listed, local) = self.network.read(|app| match app.hosts.remotes.get(&item.host) {
+            Some(remote) => (remote.chats.iter().find(|c| c.id == item.id).cloned(), remote.is_local()),
+            None => (None, false),
+        });
+        listed.or_else(|| local.then(|| self.disk.iter().find(|c| c.id == item.id).cloned()).flatten())
+    }
+
     pub(super) fn ask_rename(&mut self, item: &HostItem, cx: &mut Context<Self>) {
-        let Some((current, bot)) = self.network.read(|app| {
-            app.session(item).map(|chat| {
-                let bot = chat.bot.as_ref().and_then(Option::as_ref);
-                (
-                    bot.map(|b| b.name.clone())
-                        .unwrap_or_else(|| client_core::desktop::chat_title(chat)),
-                    bot.is_some(),
-                )
-            })
+        let Some((current, bot)) = self.chat_of(item).map(|chat| {
+            let bot = chat.bot.as_ref().and_then(Option::as_ref);
+            (
+                bot.map(|b| b.name.clone())
+                    .unwrap_or_else(|| client_core::desktop::chat_title(&chat)),
+                bot.is_some(),
+            )
         }) else {
             return;
         };
@@ -1914,9 +1917,10 @@ impl Shell {
             dialogs::trash_many(items.len())
         } else {
             let Some(item) = items.first() else { return };
+            let chat = self.chat_of(item);
             let Some(what) = self.network.read(|app| {
                 let remote = app.hosts.remotes.get(&item.host)?;
-                let chat = remote.chats.iter().find(|c| c.id == item.id)?;
+                let chat = chat.as_ref()?;
                 Some(TrashWhat {
                     name: chat
                         .bot

@@ -1160,12 +1160,7 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
     }
     let resumed = session.transcript(&server.dir).is_some();
     let tools = crate::agenttools::agent_tools(server, session);
-    session.process = Some(Agent::spawn(
-        session,
-        resumed,
-        server.agents.clone(),
-        tools,
-    )?);
+    session.process = Some(Agent::spawn(session, resumed, None, server.agents.clone(), tools)?);
     server
         .updated
         .insert(session.session_id().to_owned(), Instant::now());
@@ -1262,6 +1257,7 @@ fn input(
             }
             reuse(session);
             session.busy = true;
+            session.turn_began = Some(now());
             session.meta["said"] = json!(now());
             session.save(&server.dir)?;
             server.dirty = true;
@@ -1537,6 +1533,9 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 if matches!(kind.as_str(), "assistant" | "stream_event")
                     && msg["parent_tool_use_id"].is_null()
                 {
+                    if !session.busy {
+                        session.turn_began = Some(now());
+                    }
                     session.busy = true;
                 }
                 server.dirty |= session.track.follow(&msg);

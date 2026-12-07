@@ -42,6 +42,7 @@ impl Agent {
     pub fn spawn(
         session: &Session,
         resumed: bool,
+        told: Option<String>,
         events: mpsc::UnboundedSender<Event>,
         tools: Option<crate::agenttools::Tools>,
     ) -> io::Result<Self> {
@@ -110,7 +111,13 @@ impl Agent {
                 command.arg(flag).args(&tools.rules).args(own);
                 continue;
             }
-            if let Some(arg) = text(option) {
+            if field == "system"
+                && let Some(told) = &told
+            {
+                // (what the host tells every chat, after its own system prompt)
+                let system = text(option).map_or_else(|| told.clone(), |own| format!("{own}\n\n{told}"));
+                command.args([flag, &system]);
+            } else if let Some(arg) = text(option) {
                 command.args([flag, arg]);
             } else if let Some(list) = option.as_array().filter(|list| !list.is_empty()) {
                 command

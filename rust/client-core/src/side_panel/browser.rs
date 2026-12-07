@@ -288,6 +288,9 @@ pub struct Pane {
     scale: f64,
     sized_to: Option<(i64, i64)>,
     size_due: bool,
+    /// A scene's state or frame shown: not watched (what it'd say would put them out).
+    still: bool,
+    scroll_due: bool,
     press: Option<Press>,
     clicks: Clicks,
     typed: String,
@@ -352,6 +355,8 @@ impl Pane {
             scale: 1.,
             sized_to: None,
             size_due: false,
+            still: false,
+            scroll_due: false,
             press: None,
             clicks: Clicks::default(),
             typed: String::new(),
@@ -386,6 +391,7 @@ impl Pane {
         self.stop_idle();
         self.woken = false;
         self.phoned = false;
+        self.still = false;
         self.pointer = pointer::BotPointer::default();
         self.pointer_seen = None;
         self.generation += 1;
@@ -553,7 +559,7 @@ impl Pane {
             self.stop(true);
             return;
         }
-        if self.whose.is_none() || self.watch.is_some() || self.is_out() {
+        if self.whose.is_none() || self.watch.is_some() || self.is_out() || self.still {
             return;
         }
         if self.on_phone() {
@@ -906,6 +912,7 @@ impl Pane {
                 false
             }
             Timer::Scroll => {
+                self.scroll_due = false;
                 let at = self.pointer_at.and_then(|p| self.to_page(p));
                 if let Some(call) = self.scroll.take(self.tab().as_deref(), at) {
                     self.ask(call);
@@ -1214,14 +1221,9 @@ impl Pane {
     /// A wheel's or trackpad's turn at the pointer: merged with those close by.
     pub fn scrolled(&mut self, dx: f64, dy: f64, wheel: bool) {
         self.scroll.add(dx, dy, wheel);
-        if self.timers[Timer::Scroll as usize] % 2 == 0 {
-            self.timers[Timer::Scroll as usize] += 1;
-            let (n, events) = (self.timers[Timer::Scroll as usize] + 1, self.events.clone());
-            self.timers[Timer::Scroll as usize] = n;
-            self.runtime.spawn(async move {
-                tokio::time::sleep(Duration::from_millis(input::SCROLL_MS)).await;
-                let _ = events.send(Event::Timer(Timer::Scroll, n));
-            });
+        if !self.scroll_due {
+            self.scroll_due = true;
+            self.later(Timer::Scroll, Duration::from_millis(input::SCROLL_MS));
         }
     }
 
@@ -1278,6 +1280,8 @@ impl Pane {
     pub fn scene(&mut self, ask: &str) -> bool {
         if let Some(state) = ask.strip_prefix("browser-state:") {
             if let Ok(state) = serde_json::from_str::<Value>(state) {
+                self.still = true;
+                self.watch = None;
                 self.set_state(state);
             }
             return true;
@@ -1285,6 +1289,7 @@ impl Pane {
         if let Some(path) = ask.strip_prefix("browser-frame:") {
             if let Ok(bytes) = std::fs::read(path) {
                 let (w, h) = jpeg_size(&bytes).unwrap_or((1280, 800));
+                self.still = true;
                 self.watch = None;
                 self.frame = Some(Frame {
                     seq: 0,

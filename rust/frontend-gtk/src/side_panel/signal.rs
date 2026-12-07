@@ -55,6 +55,8 @@ struct Win {
     replies: Vec<String>,
     /// The reply the link clicked last is in (its hash).
     message: Option<String>,
+    /// The chat's history's length as Signal last followed it.
+    blocks_seen: usize,
 }
 
 thread_local! {
@@ -102,6 +104,13 @@ pub fn window(shell: &Rc<Shell>) {
     });
     if changed {
         set_signal(shell, None, None, false);
+    }
+    // (the chat in order, your messages and its calls too: the reader reads it; the tool cards count its calls)
+    let n = shell.chat_len();
+    if let Some(signal) = signal()
+        && with(|w| std::mem::replace(&mut w.blocks_seen, n) != n)
+    {
+        signal.follow_chat(&chat_events(&shell.chat_blocks()));
     }
     // (the scenes' asks: signal-on and signal-links:off set the chat's switches; signal-stale:NAME marks a name
     // stale once it's found, as the Python scene's mark_stale)
@@ -275,6 +284,7 @@ pub fn set_signal(shell: &Rc<Shell>, on: Option<bool>, links: Option<bool>, save
     }
     let old = with(|w| {
         w.queued.retain(|q| q.starts_with('\u{1}')); // (the replies queued again, as they're drawn: set_signal)
+        w.blocks_seen = usize::MAX;
         std::mem::replace(&mut w.signal, signal.clone())
     });
     if let Some(old) = old
@@ -495,9 +505,7 @@ pub fn linked(text: &str) -> String {
         );
     }
     // (the chat in order, your messages and its calls too, for the reader to read and the tool cards' calls)
-    if first && let Some(shell) = shell() {
-        signal.follow_chat(&chat_events(&shell.chat_blocks()));
-    }
+
     if !show {
         return text.to_owned();
     }
@@ -1711,6 +1719,25 @@ impl View {
                 }
                 body.append(&list);
             }
+        }
+        if let Some(output) = &card.output {
+            let out = gtk::Expander::builder().label(say("meta.output", &[])).build();
+            out.set_child(Some(&crate::chat::code_block("ts", output)));
+            body.append(&out);
+        }
+        if let Some((n, last)) = &card.called {
+            let more = if *n > 1 { say("signal_card.last_ones", &[]) } else { ":".into() };
+            body.append(&sel(&format!(
+                "<b>{}</b>{}",
+                say("signal_card.called", &[("n", (*n).into())]),
+                glib::markup_escape_text(&more)
+            )));
+            for input in last {
+                body.append(&crate::chat::code_block("json", input));
+            }
+        }
+        if let Some(line) = &card.kinds_line {
+            body.append(&sel(&format!("<span alpha=\"70%\">{}</span>", glib::markup_escape_text(line))));
         }
         if !card.places.is_empty() {
             body.append(

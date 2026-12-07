@@ -11,7 +11,12 @@ Python windows built here.
 The Rust apps' --scene asks: files-open:PATH (the tree opened down to it), files-gallery[:PATH], signal-on (the chat's
 Activate Signal on), signal-links:off, signal-stale:NAME (a name marked stale once found, as the Python scene's
 mark_stale), signal-card:NAME (its card open), signal-pop:NAME (its link's popover open), signal-menu (the header's
-popover open), panel:WIDTH.
+popover open), signal-reader:on|off and signal-lsp:on (the page's toggles), signal-reader-open (the reader's page),
+signal-hover:NAME (the pointer on its link: a commit's Git row lit, a table's database looked for), signal-git:NAME
+(a click on a commit's or branch's link: the Git page at it), panel:WIDTH.
+
+The database scene sets a local cluster with Postgres in a pod (tests/fake_kubectl.py) and Docker the fake's, in the
+environment the host and both apps start with; the LSP scene sets BAUDE_LSP_PYTHON to tests/fake_lsp.py.
 """
 import json
 import os

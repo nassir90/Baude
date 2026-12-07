@@ -607,6 +607,11 @@ impl Shell {
         self.history.try_borrow().map(|h| h.1.blocks.clone()).unwrap_or_default()
     }
 
+    /// How long the open chat's history is (what Signal follows changed or not).
+    pub fn chat_len(&self) -> usize {
+        self.history.try_borrow().map(|h| h.1.blocks.len()).unwrap_or(0)
+    }
+
     /// The replies drawn again (Signal's links changed: WindowSignal's relink).
     pub fn relink(&self) {
         self.refresh_transcript(true);

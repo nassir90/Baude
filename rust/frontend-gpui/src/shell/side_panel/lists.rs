@@ -431,7 +431,8 @@ pub fn list_row(
                     )
                 }),
         )
-        .children(suffix)
+        // (its buttons side by side, as an action row's suffixes: not the row's gap between them)
+        .when(!suffix.is_empty(), |el| el.child(row().flex_none().gap(px(2.)).children(suffix)))
 }
 
 /// Finished's header (markdownview.group_header, as the sidebar's groups and the Inbox's Dismissed): its name, and an

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "baude-daemon",
+    "baude-server",
     "baude-wire",
     "baude-tokens",
     "client-core",

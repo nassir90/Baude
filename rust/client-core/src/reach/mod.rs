@@ -23,9 +23,12 @@ mod native;
 pub use native::{runtime_dir, socket_path};
 
 /// Carries one wire frame per item, without its newline.
-pub trait Lines: Stream<Item = Result<String, Error>> + Sink<String, Error = Error> + MaybeSend {}
-impl<T: Stream<Item = Result<String, Error>> + Sink<String, Error = Error> + MaybeSend + ?Sized> Lines
-    for T
+pub trait Lines:
+    Stream<Item = Result<String, Error>> + Sink<String, Error = Error> + MaybeSend
+{
+}
+impl<T: Stream<Item = Result<String, Error>> + Sink<String, Error = Error> + MaybeSend + ?Sized>
+    Lines for T
 {
 }
 

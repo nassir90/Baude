@@ -216,9 +216,7 @@ pub fn valid_where(address: &Where) -> bool {
         WhereVia::Unix => address.path.is_some(),
         WhereVia::Ssh => address.dest.as_deref().is_some_and(valid_destination),
         WhereVia::Mesh => address.host.as_deref().is_some_and(valid_id),
-        WhereVia::Server => {
-            address.host.as_deref().is_some_and(valid_id) && address.url.is_some()
-        }
+        WhereVia::Server => address.host.as_deref().is_some_and(valid_id) && address.url.is_some(),
     }
 }
 
@@ -365,9 +363,7 @@ impl HostBook {
 
     /// This machine's host process, once its socket is there. True if it was just found.
     pub fn here_if_socket(&mut self) -> bool {
-        if !crate::reach::here_socket_exists()
-            || self.remotes.values().any(Remote::mine)
-        {
+        if !crate::reach::here_socket_exists() || self.remotes.values().any(Remote::mine) {
             return false;
         }
         let address = Where {
@@ -451,9 +447,10 @@ impl HostBook {
             self.drop_remote(&key);
         }
         for host in hosts.iter().filter(|host| valid_id(&host.id)) {
-            let known = self.remotes.values_mut().find(|remote| {
-                remote.key == host.id || remote.id() == Some(host.id.as_str())
-            });
+            let known = self
+                .remotes
+                .values_mut()
+                .find(|remote| remote.key == host.id || remote.id() == Some(host.id.as_str()));
             if let Some(remote) = known {
                 if through(remote) && remote.alias.as_deref() != Some(&host.name) {
                     remote.alias = Some(host.name.clone());
@@ -472,7 +469,11 @@ impl HostBook {
             let slot = self.slot();
             let mut remote = Remote::new(slot, host.id.clone(), address, FoundBy::Server);
             remote.alias = Some(host.name.clone());
-            remote.seen = host.seen.as_ref().and_then(|seen| seen.as_f64()).unwrap_or(0.0);
+            remote.seen = host
+                .seen
+                .as_ref()
+                .and_then(|seen| seen.as_f64())
+                .unwrap_or(0.0);
             self.remotes.insert(host.id.clone(), remote);
             changed = true;
         }

@@ -565,4 +565,3 @@ impl Drop for Replies {
         self.pending.lock().unwrap().remove(&self.id);
     }
 }
-

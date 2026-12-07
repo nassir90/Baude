@@ -960,9 +960,9 @@ impl Shell {
                                 .frame
                                 .groups
                                 .iter()
-                                .flat_map(|group| group.chats.iter())
-                                .find(|(chat, _)| chat.id == key)
-                                .map(|(chat, _)| chat.clone());
+                                .flat_map(|group| group.rows.iter())
+                                .find(|row| row.chat.id == key)
+                                .map(|row| row.item());
                             if let Some(chat) = chat {
                                 this.open_chat(chat, window, cx);
                             }

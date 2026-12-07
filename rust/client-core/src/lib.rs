@@ -3,6 +3,7 @@
 pub mod chat;
 pub mod connection;
 pub mod copy;
+pub mod databases;
 pub mod desktop;
 pub mod disk;
 pub mod docker;

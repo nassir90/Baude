@@ -61,6 +61,16 @@ pub trait Actions {
     fn bots(&self) -> Vec<client_core::ask_card::Bot> {
         Vec::new()
     }
+    /// One of an Inbox ask's pictures' bytes, from its host (once).
+    fn ask_picture(
+        &self,
+        _host: &str,
+        _ask: &str,
+        _media: &client_core::ask_card::Media,
+        then: Box<dyn FnOnce(Option<std::sync::Arc<[u8]>>)>,
+    ) {
+        then(None)
+    }
     fn view_images(&self, pictures: Vec<Picture>, at: usize, from: &gtk::Widget);
     fn open_subagent(&self, _tool_id: &str) {}
 }

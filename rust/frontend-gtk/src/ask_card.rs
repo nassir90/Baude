@@ -219,21 +219,59 @@ fn view(shown: &Shown, ctx: &Ctx, in_chat: bool) -> gtk::Widget {
 /// Its body, cut CUT px down (Show more under it: Show less once opened), faded out as it's cut.
 fn body(shown: &Shown, ctx: &Ctx) -> gtk::Widget {
     let box_ = column(6);
-    let md = markdown(&shown.body(), ctx);
-    md.add_css_class("zoomable");
-    if shown.gone() {
-        md.add_css_class("ask-gone");
+    fill_body(&box_, shown, ctx);
+    box_.upcast()
+}
+
+/// Its body (AskView.draw_body): cut, with Show more; with pictures, cut it's its text and a taste of them, opened the
+/// whole of it, its pictures where they are.
+fn fill_body(box_: &gtk::Box, shown: &Shown, ctx: &Ctx) {
+    while let Some(c) = box_.first_child() {
+        box_.remove(&c);
     }
     let id = shown.ask.id.clone();
     let opened = FORMS.with(|f| f.borrow().opened(&id));
+    let previews = shown.previews();
+    let tasting = !previews.is_empty() && !opened;
+    let content = column(6);
+    for part in shown.body_parts(!tasting) {
+        match part {
+            client_core::ask_card::Part::Text(text) => {
+                let md = markdown(&text, ctx);
+                md.add_css_class("zoomable");
+                if shown.gone() {
+                    md.add_css_class("ask-gone");
+                }
+                content.append(&md);
+            }
+            client_core::ask_card::Part::Picture(media) => content.append(&crate::ask_media::wide(shown, &media, ctx)),
+        }
+    }
     let show = gtk::Button::builder()
         .label(say(if opened { "inbox.show_less" } else { "git.show_more" }, &[]))
         .css_classes(["flat"])
         .halign(gtk::Align::Start)
-        .visible(opened)
+        .visible(opened || !previews.is_empty())
         .build();
-    let clip = Cut::new(md.upcast_ref(), CUT);
+    let clip = Cut::new(content.upcast_ref(), CUT);
     clip.set_open(opened);
+    if !previews.is_empty() {
+        // (Show more, or less: the whole ask, its pictures where they are, or the taste again)
+        let (weak, shown2, ctx2) = (box_.downgrade(), shown.clone(), ctx.clone());
+        show.connect_clicked(move |_| {
+            FORMS.with(|f| f.borrow_mut().set_opened(&id, !opened));
+            if let Some(b) = weak.upgrade() {
+                fill_body(&b, &shown2, &ctx2);
+            }
+        });
+        box_.append(&clip);
+        if tasting {
+            box_.append(&crate::ask_media::previews(shown, &show, ctx));
+        } else {
+            box_.append(&show);
+        }
+        return;
+    }
     {
         let show = show.clone();
         let weak = clip.downgrade();
@@ -254,7 +292,6 @@ fn body(shown: &Shown, ctx: &Ctx) -> gtk::Widget {
     }
     box_.append(&clip);
     box_.append(&show);
-    box_.upcast()
 }
 
 /// One of the person's words (a bubble), or the asking chat's reply (its name over its text, plain).
@@ -394,7 +431,16 @@ fn buttons_row(shown: &Shown, ctx: &Ctx, suggested: Option<usize>) -> gtk::Widge
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let wrap = gtk::Box::builder().spacing(8).hexpand(true).build();
     for (i, b) in shown.buttons().iter().enumerate() {
-        let button = gtk::Button::builder().label(&b.label).valign(gtk::Align::Start).build();
+        // (a picture button: its picture, which a click opens large, over a button with its label)
+        let pictured = shown.button_media(b).map(|m| {
+            let (unit, button, pic) = crate::ask_media::picture_button(shown, &m, &b.label);
+            crate::ask_media::fill_button(shown, &m, &pic, ctx);
+            (unit, button)
+        });
+        let (unit, button) = match pictured {
+            Some((unit, button)) => (Some(unit), button),
+            None => (None, gtk::Button::builder().label(&b.label).valign(gtk::Align::Start).build()),
+        };
         match b.look {
             Look::Primary => button.add_css_class("suggested-action"),
             Look::Colour(c) => button.add_css_class(&format!("ask-{c}")),
@@ -411,7 +457,10 @@ fn buttons_row(shown: &Shown, ctx: &Ctx, suggested: Option<usize>) -> gtk::Widge
             let values = FORMS.with(|f| f.borrow().values(&shown));
             actions.ask(&shown.host, &shown.ask.id, Act::Press { button: i, values, version: shown.version() });
         });
-        wrap.append(&button);
+        match unit {
+            Some(unit) => wrap.append(&unit),
+            None => wrap.append(&button),
+        }
     }
     row.append(&wrap);
     let quietly = gio::Menu::new();

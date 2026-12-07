@@ -62,6 +62,77 @@ pub struct Shown {
     pub ask: InboxAsk,
 }
 
+/// A part of an ask's body: Markdown, or one of its pictures (or silent looping videos) between paragraphs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    Text(String),
+    Picture(Media),
+}
+
+/// One of an ask's pictures: its name, what it's called, its shape (known before its bytes come), what it is, and the
+/// version it's of (its bytes fetched by those: inbox_picture).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Media {
+    pub name: String,
+    pub alt: String,
+    pub width: i64,
+    pub height: i64,
+    pub mime: String,
+    pub version: i64,
+}
+
+impl Media {
+    pub fn video(&self) -> bool {
+        self.mime == "video/mp4"
+    }
+
+    pub fn gif(&self) -> bool {
+        self.mime == "image/gif"
+    }
+}
+
+/// px a picture between paragraphs is at most: TALLEST of its window's height, TALLEST_LEAST at least (WidePicture).
+pub const TALLEST: f32 = 0.55;
+pub const TALLEST_LEAST: f32 = 280.0;
+/// A picture button's picture, at most this many times as tall as it's wide (PICTURE_TALL).
+pub const PICTURE_TALL: f32 = 1.25;
+/// Pictures' bytes kept (PICTURES_KEPT).
+pub const PICTURES_KEPT: usize = 64;
+
+/// A cut ask's taste of its pictures (Previews): this tall, this many at most (four where they're all portrait), each as
+/// wide as its shape has it, cropped to these widths to height.
+pub const PREVIEW_TALL: f32 = 88.0;
+pub const PREVIEWS: usize = 3;
+pub const PREVIEWS_PORTRAIT: usize = 4;
+pub const PREVIEW_SHAPES: (f32, f32) = (0.6, 1.6);
+
+/// The previews shown and each one's width, and how many more there are ("+n" on the last).
+pub fn preview_strip(pictures: &[Media]) -> (Vec<(Media, f32)>, usize) {
+    let portrait = pictures.len() >= PREVIEWS_PORTRAIT
+        && pictures[..PREVIEWS_PORTRAIT].iter().all(|m| m.height > m.width);
+    let n = pictures.len().min(if portrait { PREVIEWS_PORTRAIT } else { PREVIEWS });
+    let (least, most) = PREVIEW_SHAPES;
+    let shown = pictures[..n]
+        .iter()
+        .map(|m| (m.clone(), (PREVIEW_TALL * (m.width as f32 / m.height.max(1) as f32).clamp(least, most)).round()))
+        .collect();
+    (shown, pictures.len() - n)
+}
+
+/// One of an ask's pictures' bytes from its host (inbox_picture): none if it can't be had.
+pub async fn picture(client: &crate::connection::Client, ask: &str, media: &Media) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let mut replies = client
+        .request(serde_json::json!({"op": "inbox_picture", "ask": ask, "version": media.version, "name": media.name}))
+        .await
+        .ok()?;
+    let r = replies.recv().await.ok()?;
+    if r["op"] != "inbox_picture_data" {
+        return None;
+    }
+    base64::engine::general_purpose::STANDARD.decode(r["data"].as_str().unwrap_or_default()).ok()
+}
+
 /// A button of an ask: its label, its look and its picture (a picture button), if any.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Button {
@@ -388,6 +459,94 @@ impl Shown {
                     opt(&p.width).unwrap_or(4),
                     opt(&p.height).unwrap_or(3),
                 ));
+            }
+        }
+        out
+    }
+
+    /// Its body as its parts are drawn, its pictures where they are (AskMarkdown's): with_pictures false (cut, with a
+    /// taste of them under it) the text alone, as `body` says it.
+    pub fn body_parts(&self, with_pictures: bool) -> Vec<Part> {
+        if !with_pictures {
+            return vec![Part::Text(self.body())];
+        }
+        let v = self.latest();
+        let mut text = under_title(v);
+        if self.gone() && text == v.body {
+            let re = regex::RegexBuilder::new(r"^(#{1,6})\s+(.+)$").multi_line(true).build().expect("regex");
+            text = re.replacen(&text, 1, |m: &regex::Captures| format!("{} ~~{}~~", &m[1], m[2].trim())).into_owned();
+        }
+        let image = regex::Regex::new(r"!\[([^\]]*)\]\(([^)\s]+)\)").expect("regex");
+        let mut out = Vec::new();
+        let mut at = 0;
+        for m in image.captures_iter(&text) {
+            let whole = m.get(0).expect("match");
+            let Some(media) = self.media(&m[2], &m[1]) else { continue };
+            let before = text[at..whole.start()].trim_matches('\n');
+            if !before.trim().is_empty() {
+                out.push(Part::Text(before.to_owned()));
+            }
+            out.push(Part::Picture(media));
+            at = whole.end();
+        }
+        let rest = text[at..].trim_matches('\n');
+        if !rest.trim().is_empty() || out.is_empty() {
+            out.push(Part::Text(rest.to_owned()));
+        }
+        out
+    }
+
+    /// One of its latest version's pictures, by its name, alt: what it's called in the body (else its name).
+    pub fn media(&self, name: &str, alt: &str) -> Option<Media> {
+        let v = self.latest();
+        let p = v.pictures.iter().find(|p| p.name == name)?;
+        let video = p.mime == "video/mp4";
+        let (width, height) = match (opt(&p.width), opt(&p.height)) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
+            // (a video whose host didn't say its size: 16:9 till its bytes do, inboxview.media)
+            _ if video => (16, 9),
+            _ => (4, 3),
+        };
+        Some(Media {
+            name: name.to_owned(),
+            alt: if alt.is_empty() { name.to_owned() } else { alt.to_owned() },
+            width,
+            height,
+            mime: p.mime.clone(),
+            version: v.n.unwrap_or(self.ask.versions.len() as i64),
+        })
+    }
+
+    /// A picture button's picture (Button.picture), named by its label.
+    pub fn button_media(&self, button: &Button) -> Option<Media> {
+        self.media(button.picture.as_deref()?, &button.label)
+    }
+
+    /// The pictures a cut ask tastes (previewed), as media.
+    pub fn previews(&self) -> Vec<Media> {
+        self.pictures().into_iter().filter_map(|(name, alt, _, _)| self.media(&name, &alt)).collect()
+    }
+
+    /// Each picture button's picture's number, 1, 2, 3 as they come (numbered): what ties a preview to its button.
+    pub fn numbers(&self) -> BTreeMap<String, usize> {
+        self.latest()
+            .buttons
+            .iter()
+            .filter_map(|b| opt(&b.picture))
+            .enumerate()
+            .map(|(i, name)| (name, i + 1))
+            .collect()
+    }
+
+    /// Every picture it shows, in order, once (what the large view steps through: Lightbox.open).
+    pub fn all_media(&self) -> Vec<Media> {
+        let mut out = self.previews();
+        for m in self.body_parts(true).into_iter().filter_map(|p| match p {
+            Part::Picture(m) => Some(m),
+            Part::Text(_) => None,
+        }) {
+            if !out.iter().any(|o| o.name == m.name) {
+                out.push(m);
             }
         }
         out
@@ -982,6 +1141,26 @@ mod tests {
             asker: Some("Planner".into()),
             ask: serde_json::from_value(base).unwrap(),
         }
+    }
+
+    #[test]
+    fn its_pictures_sit_between_its_paragraphs_and_cut_it_tastes_them() {
+        let s = ask(json!({"versions": [{"n": 2, "at": 1.0, "title": null, "form": [],
+            "body": "# Pick one\nThe old one:\n\n![before](a.png)\n\nand ![clip](b.mp4) or ![x](c.png)",
+            "pictures": [{"name": "a.png", "mime": "image/png", "size": 9, "width": 800, "height": 600},
+                         {"name": "b.mp4", "mime": "video/mp4", "size": 9},
+                         {"name": "d.png", "mime": "image/png", "size": 9, "width": 10, "height": 20}],
+            "buttons": [{"label": "Dee", "style": "primary", "picture": "d.png"}]}]}));
+        let parts = s.body_parts(true);
+        assert_eq!(parts.len(), 5);
+        assert_eq!(parts[0], Part::Text("The old one:".into()));
+        assert!(matches!(&parts[1], Part::Picture(m) if m.name == "a.png" && m.alt == "before" && m.version == 2));
+        assert!(matches!(&parts[3], Part::Picture(m) if m.video() && (m.width, m.height) == (16, 9)));
+        // (an unlisted picture stays as the Markdown said it)
+        assert_eq!(parts[4], Part::Text(" or ![x](c.png)".into()));
+        assert_eq!(s.body_parts(false), vec![Part::Text(s.body())]);
+        assert_eq!(s.previews().iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["a.png", "b.mp4", "d.png"]);
+        assert_eq!(s.numbers().get("d.png"), Some(&1));
     }
 
     #[test]

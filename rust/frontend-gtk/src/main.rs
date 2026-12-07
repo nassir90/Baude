@@ -5,6 +5,8 @@ mod app;
 #[cfg(feature = "gtk")]
 mod ask_card;
 #[cfg(feature = "gtk")]
+mod ask_media;
+#[cfg(feature = "gtk")]
 mod chat_chrome;
 #[cfg(feature = "gtk")]
 mod chrome_menus;
@@ -45,6 +47,7 @@ mod tests {
             include_str!("app.rs"),
             include_str!("lightbox.rs"),
             include_str!("ask_card.rs"),
+            include_str!("ask_media.rs"),
             include_str!("glossary.rs"),
             include_str!("code_view.rs"),
             include_str!("transcript.rs"),

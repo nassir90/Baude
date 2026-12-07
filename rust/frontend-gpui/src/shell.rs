@@ -40,7 +40,6 @@ mod capture;
 mod host_pages;
 mod main_menu;
 mod prefs_kit;
-mod presents;
 mod scene;
 mod settings_view;
 mod skin;
@@ -988,7 +987,7 @@ impl Shell {
     /// The scene of the package at path behind the window, its frames shown as they come (none: none drawn).
     fn start_scene(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         use futures::StreamExt;
-        let (backdrop, mut frames) = scene::Backdrop::start(path);
+        let (backdrop, mut frames) = scene::start(path);
         self.backdrop = Some(backdrop);
         cx.spawn_in(window, async move |weak, cx| {
             while let Some(event) = frames.next().await {

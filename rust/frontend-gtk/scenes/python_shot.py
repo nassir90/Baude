@@ -61,6 +61,8 @@ def open_scene(win, what):
                 if isinstance(page, Adw.PreferencesPage) and page.get_title() == wording.say(titles[arg]):
                     dialog.set_visible_page(page)
                     break
+    elif what == "inbox":
+        win.open_inbox()
     elif what == "changelog":
         win.activate_action("win.changelog", None)
     elif what == "mesh":

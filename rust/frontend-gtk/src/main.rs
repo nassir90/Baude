@@ -13,6 +13,10 @@ mod settings;
 #[cfg(feature = "gtk")]
 mod sidebar;
 #[cfg(feature = "gtk")]
+mod scene;
+#[cfg(feature = "gtk")]
+mod skin;
+#[cfg(feature = "gtk")]
 mod style;
 #[cfg(feature = "gtk")]
 mod widgets;

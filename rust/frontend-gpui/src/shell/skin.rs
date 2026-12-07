@@ -63,7 +63,7 @@ impl Skin {
                         let k = page % shelf.presents.len();
                         let face = shelf.faces.get(k).and_then(Option::as_ref);
                         let icon = crate::assets::icon(icon);
-                        super::presents::dress(&shelf.presents[k], face, icon, shelf.tag_ink)
+                        baude_theme::shelf::dress(&shelf.presents[k], face, icon, shelf.tag_ink)
                             .map(render_image)
                     })
                     .collect()

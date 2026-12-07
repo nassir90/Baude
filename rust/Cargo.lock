@@ -913,7 +913,9 @@ dependencies = [
  "crc32fast",
  "csscolorparser",
  "cssparser",
+ "image",
  "precomputed-hash",
+ "resvg",
  "selectors",
  "serde",
  "serde_json",
@@ -3024,11 +3026,14 @@ dependencies = [
 name = "frontend-gtk"
 version = "0.1.0"
 dependencies = [
+ "baude-scene",
  "baude-theme",
  "client-core",
  "dioxus-devtools",
  "gtk4",
+ "image",
  "libadwaita",
+ "pango",
  "pangocairo",
  "pulldown-cmark",
  "serde_json",

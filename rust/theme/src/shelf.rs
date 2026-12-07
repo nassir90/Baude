@@ -1,9 +1,9 @@
-//! A theme's shelf presents as themeshelf.py draws them: one of shelf.presents (a picture of a present, rendered in
+//! A theme's shelf presents as themeshelf.py draws them (for both desktop frontends): one of shelf.presents (a picture of a present, rendered in
 //! 3D), and on its front face a label (a square of white paper, its top right corner folded over, a shadow under it)
 //! with a page's icon standing off it in layers. Each layer is drawn flat on the plate's own square (0 to S), then
 //! mapped in perspective onto shelf.faces' plate and moved toward the eye by its out. Drawn once per present and icon.
 
-use baude_theme::{Color, Face};
+use crate::{Color, Face};
 use image::{Rgba, RgbaImage};
 use resvg::tiny_skia::{
     self, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, Shader,

@@ -698,15 +698,23 @@ fn list_page(
                 .child(view.where_said(home)),
         )
         .child(
-            flat("git-every")
-                .icon(gpui_component::Icon::empty().path("adwaita/view-list-bullet-symbolic.svg"))
-                .selected(every)
-                .tooltip(say("git.show_every_branch", &[]))
-                .on_click(cx.listener(move |shell, _, _, cx| {
-                    let asks = shell.side.git.view.set_every(!every);
-                    send(shell, asks, cx);
-                    cx.notify();
-                })),
+            div()
+                .rounded(px(6.))
+                .when(every, |el| el.bg(theme.foreground.opacity(0.1)))
+                .child(
+                    flat("git-every")
+                        .icon(
+                            gpui_component::Icon::empty()
+                                .path("adwaita/view-list-bullet-symbolic.svg"),
+                        )
+                        .selected(every)
+                        .tooltip(say("git.show_every_branch", &[]))
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            let asks = shell.side.git.view.set_every(!every);
+                            send(shell, asks, cx);
+                            cx.notify();
+                        })),
+                ),
         )
         .child(
             flat("git-refresh")

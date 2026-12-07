@@ -8137,11 +8137,13 @@ dependencies = [
  "client-core",
  "frontend-gpui",
  "frontend-gtk",
+ "futures-util",
  "gpui",
  "gpui-component",
  "gtk4",
  "jiff 0.2.46",
  "libadwaita",
+ "regex",
  "serde_json",
  "tokio",
 ]

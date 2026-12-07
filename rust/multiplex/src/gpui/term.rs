@@ -50,6 +50,10 @@ pub enum Emitted {
     Titled,
     NewTab,
     CloseTab,
+    /// The tab so many along (Ctrl+Page Up/Down, Ctrl+Tab), as the gtk-rs window's tabs do.
+    Step(isize),
+    /// The tab at (Alt+1…9).
+    Pick(usize),
 }
 
 /// Where the grid was painted last: its origin and a cell's size (for the mouse).
@@ -419,6 +423,23 @@ impl Terminal {
                 "w" => cx.emit(Emitted::CloseTab),
                 _ => return,
             }
+            cx.stop_propagation();
+            return;
+        }
+        // (the tabs' own keys, as libadwaita's: Ctrl+Page Up/Down, Ctrl+(Shift+)Tab, Alt+1…9)
+        let step = match ks.key.as_str() {
+            "pageup" if m.control && !m.alt => Some(-1),
+            "pagedown" if m.control && !m.alt => Some(1),
+            "tab" if m.control && !m.alt => Some(if m.shift { -1 } else { 1 }),
+            _ => None,
+        };
+        if let Some(step) = step {
+            cx.emit(Emitted::Step(step));
+            cx.stop_propagation();
+            return;
+        }
+        if m.alt && !m.control && !m.platform && let Some(d @ 1..=9) = ks.key.parse::<usize>().ok() {
+            cx.emit(Emitted::Pick(d - 1));
             cx.stop_propagation();
             return;
         }

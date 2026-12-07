@@ -6,3 +6,5 @@ pub mod assets;
 pub mod scene;
 #[cfg(feature = "gpui")]
 pub mod theme;
+#[cfg(feature = "gpui")]
+pub mod header;

@@ -1143,21 +1143,11 @@ impl Render for Record {
             }
             menu
         });
-        let title = div().absolute().inset_0().flex().items_center().justify_center().child(match &self.dress.title_font {
+        let title = match &self.dress.title_font {
             Some(font) => div().text_color(head_ink).font_family(font.clone()).text_size(px(21.)).child(name.clone()),
-            None => div().text_color(head_ink).text_size(px(14.)).child(name.clone()),
-        });
-        let bar = TitleBar::new().bg(gpui::transparent_black()).border_0().child(
-            div()
-                .relative()
-                .size_full()
-                .flex()
-                .items_center()
-                .child(title)
-                .child(div().pl(px(6.)).flex().items_center().gap_1().child(toggle).child(host))
-                .child(div().flex_1())
-                .child(div().pr(px(6.)).child(menu)),
-        );
+            None => div().text_color(head_ink).font_weight(gpui::FontWeight::BOLD).text_size(px(14.)).child(name.clone()),
+        };
+        let bar = frontend_gpui::header::Header::new().start(toggle).start(host).title(title).end(menu);
         let side = if self.side { Some(self.side_bar(cx)) } else { None };
         let strip = self.tab_strip(cx);
         let page = self.page_view(window, cx);

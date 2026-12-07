@@ -261,6 +261,18 @@ impl Multiplex {
                 this.open(None, None, None, true, cx);
             }
             Emitted::CloseTab => this.close_tab(&term, cx),
+            Emitted::Step(by) => {
+                let n = this.terms.len() as isize;
+                if n > 0 {
+                    let at = (this.selected as isize + by).rem_euclid(n) as usize;
+                    this.pick_soon(at, cx);
+                }
+            }
+            Emitted::Pick(at) => {
+                if *at < this.terms.len() {
+                    this.pick_soon(*at, cx);
+                }
+            }
         });
         self._subscriptions.push(sub);
         self.terms.push(term.clone());
@@ -312,6 +324,16 @@ impl Multiplex {
             term.read(cx).focus(window);
             cx.notify();
         }
+    }
+
+    /// The tab at, picked from a terminal's key (its window's taken outside the terminal's update).
+    fn pick_soon(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.selected = at;
+        let (Some(window), Some(term)) = (self.window, self.terms.get(at).cloned()) else { return cx.notify() };
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| term.read(cx).focus(window));
+        });
+        cx.notify();
     }
 
     fn find(&self, id: &str, cx: &App) -> Result<Entity<Terminal>, String> {
@@ -484,7 +506,7 @@ impl Render for WindowView {
         let app_entity = self.app.clone();
         let new_tab = Button::new("new-tab")
             .ghost()
-            .icon(IconName::Plus)
+            .icon(gpui_component::Icon::empty().path("adwaita/tab-new-symbolic.svg"))
             .tooltip(say("browser.new_tab", &[]))
             .on_click(move |_, _, cx| {
                 app_entity.update(cx, |this, cx| {
@@ -492,8 +514,6 @@ impl Render for WindowView {
                 });
             });
         let heading = div()
-            .absolute()
-            .inset_0()
             .flex()
             .flex_col()
             .items_center()
@@ -507,9 +527,7 @@ impl Render for WindowView {
                 let sub = if dress.header_ink.is_some() { head_ink } else { theme.muted_foreground };
                 el.child(div().text_color(sub).text_size(px(12.)).child(host.clone()))
             });
-        let bar = TitleBar::new().bg(gpui::transparent_black()).border_0().child(
-            div().relative().size_full().flex().items_center().child(heading).child(div().pl(px(6.)).child(new_tab)),
-        );
+        let bar = frontend_gpui::header::Header::new().start(new_tab).title(heading);
         let strip = (terms.len() > 1).then(|| {
             let mut strip = div().flex().flex_row().w_full().h(px(34.)).gap(px(2.)).p(px(3.));
             for (i, term) in terms.iter().enumerate() {
@@ -536,7 +554,7 @@ impl Render for WindowView {
                         .when(picked, |el| el.bg(ink.opacity(0.1)))
                         .hover(|el| el.bg(ink.opacity(0.07)))
                         .child(div().truncate().child(label))
-                        .child(
+                        .when(picked, |el| el.child(
                             div()
                                 .id(("close", i))
                                 .absolute()
@@ -552,7 +570,7 @@ impl Render for WindowView {
                                     cx.stop_propagation();
                                     close_app.update(cx, |this, cx| this.close_tab(&closing, cx));
                                 }),
-                        )
+                        ))
                         .on_click(move |_, window, cx| app.update(cx, |this, cx| this.pick(i, window, cx))),
                 );
             }

@@ -551,7 +551,7 @@ impl Render for WindowView {
                         .px(px(28.))
                         .text_size(if dress.title_font.is_some() { px(16.25) } else { theme.font_size })
                         .when_some(dress.title_font.clone(), |el, font| el.font_family(font))
-                        .text_color(if picked { ink } else { theme.muted_foreground })
+                        .text_color(ink)
                         .when(picked, |el| el.bg(ink.opacity(0.1)))
                         .hover(|el| el.bg(ink.opacity(0.07)))
                         .child(div().truncate().child(label))

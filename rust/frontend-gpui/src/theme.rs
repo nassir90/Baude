@@ -25,7 +25,7 @@ pub fn apply(
                 .map_err(|error| error.into_boxed_dyn_error())?;
         }
     }
-    let desktop = desktop_font();
+    let desktop = gpui_font();
     let theme = Theme::global_mut(cx);
     for mut config in themes.themes {
         if let Some((family, size)) = &desktop {
@@ -49,9 +49,8 @@ pub fn apply(
 
 /// The desktop's own font on Linux, as libadwaita's windows draw in: GNOME's font-name where there's a session to
 /// ask (libadwaita reads it from the settings portal), else libadwaita's own default, Adwaita Sans 11, if it's
-/// installed, else fontconfig's sans at 11pt. GPUI's ".SystemUIFont" there is a face with no bold. (family, size in
-/// px); None elsewhere (GPUI's is the system's).
-fn desktop_font() -> Option<(String, f32)> {
+/// installed, else fontconfig's sans at 11pt. (family, size in px); None elsewhere (the system's is used there).
+pub fn desktop_font() -> Option<(String, f32)> {
     if !cfg!(target_os = "linux") {
         return None;
     }
@@ -74,15 +73,31 @@ fn desktop_font() -> Option<(String, f32)> {
         (!family.trim().is_empty()).then(|| (family.trim().to_string(), px(size)))
     });
     let sans = || run("fc-match", &["-f", "%{family[0]}", "sans"]).filter(|f| !f.is_empty());
-    let (family, size) = gnome
+    gnome
         .or_else(|| run("fc-list", &["Adwaita Sans", "family"]).filter(|f| !f.is_empty()).map(|_| ("Adwaita Sans".to_string(), px(11.))))
-        .or_else(|| sans().map(|f| (f, px(11.))))?;
-    // (a family that's one variable font, as Adwaita Sans: GPUI draws only its regular, so never bold; fontconfig's
-    // sans instead, at the same size, where its bold is a face of its own)
-    let file = |pattern: String| run("fc-match", &["-f", "%{file}", &pattern]);
+        .or_else(|| sans().map(|f| (f, px(11.))))
+}
+
+/// The desktop's font as GPUI can draw it: a family that's one variable font (Adwaita Sans) GPUI draws only in its
+/// regular, never bold, so there fontconfig's sans instead, at the same size, where its bold is a face of its own.
+/// GPUI's own ".SystemUIFont" on Linux has no bold either.
+fn gpui_font() -> Option<(String, f32)> {
+    let (family, size) = desktop_font()?;
+    let run = |args: &[&str]| {
+        std::process::Command::new("fc-match")
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|f| !f.is_empty())
+    };
+    let file = |pattern: String| run(&["-f", "%{file}", &pattern]);
     let one_file = |family: &str| file(family.to_string()).is_some_and(|regular| file(format!("{family}:bold")).as_ref() == Some(&regular));
     if one_file(&family)
-        && let Some(other) = sans().filter(|other| *other != family && !one_file(other))
+        && let Some(other) = run(&["-f", "%{family[0]}", "sans"]).filter(|other| *other != family && !one_file(other))
     {
         return Some((other, size));
     }

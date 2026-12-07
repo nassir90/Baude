@@ -1456,7 +1456,7 @@ impl Record {
                     .relative()
                     .rounded(px(6.))
                     .px(px(28.))
-                    .text_color(if picked { ink } else { theme.muted_foreground })
+                    .text_color(ink)
                     .when(picked, |el| el.bg(ink.opacity(0.08)))
                     .hover(|el| el.bg(ink.opacity(0.06)))
                     .child(gpui_component::Icon::new(icon).size(px(14.)))

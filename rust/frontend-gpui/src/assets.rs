@@ -26,7 +26,7 @@ fn baude(path: &str) -> Option<&'static [u8]> {
         adwaita/"system-users-symbolic", adwaita/"dialog-question-symbolic", adwaita/"media-playlist-shuffle-symbolic",
         adwaita/"list-add-symbolic", adwaita/"media-playback-stop-symbolic", adwaita/"edit-copy-symbolic",
         adwaita/"web-browser-symbolic", adwaita/"document-edit-symbolic", adwaita/"text-x-generic-symbolic",
-        adwaita/"window-close-symbolic", adwaita/"window-maximize-symbolic", adwaita/"tab-new-symbolic",
+        adwaita/"window-close-symbolic", adwaita/"window-maximize-symbolic", adwaita/"tab-new-symbolic", adwaita/"go-previous-symbolic", adwaita/"go-next-symbolic", adwaita/"view-refresh-symbolic",
         baude/"baude-meta-symbolic", baude/"baude-fast-symbolic", baude/"baude-claude-symbolic", baude/"baude-dot-symbolic",
         baude/"baude-no-connection-symbolic", baude/"baude-return-symbolic", baude/"baude-waiting-symbolic",
         baude/"baude-filter-symbolic",

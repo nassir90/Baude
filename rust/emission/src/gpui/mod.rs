@@ -92,6 +92,12 @@ pub fn run(launch: Launch) -> ExitCode {
         eprintln!("emission: GTK, for the pages: {error}");
         return ExitCode::FAILURE;
     }
+    // (WebKitGTK sizes a page's text from GTK's font: the desktop's, as libadwaita gives the gtk-rs frontend's pages)
+    #[cfg(target_os = "linux")]
+    if let (Some(settings), Some((family, px))) = (gtk3::Settings::default(), frontend_gpui::theme::desktop_font()) {
+        use gtk3::prelude::GtkSettingsExt;
+        settings.set_gtk_font_name(Some(&format!("{family} {}", px * 72. / 96.)));
+    }
     Application::new().with_assets(Assets).run(move |cx: &mut App| {
         gpui_component::init(cx);
         #[cfg(target_os = "linux")]
@@ -608,7 +614,7 @@ impl Render for EmissionView {
         let title = if st.title.is_empty() { "Emission".to_string() } else { st.title.clone() };
         window.set_window_title(&format!("{title} — {}", self.model.profile.borrow()));
         let m = Rc::clone(&self.model);
-        let back = Button::new("back").ghost().icon(IconName::ArrowLeft).tooltip(say("browser.back", &[])).disabled(!st.can_back).on_click(
+        let back = Button::new("back").ghost().icon(gpui_component::Icon::empty().path("adwaita/go-previous-symbolic.svg")).tooltip(say("browser.back", &[])).disabled(!st.can_back).on_click(
             move |_, _, _| {
                 if let Some(t) = m.current() {
                     t.web.back();
@@ -616,7 +622,7 @@ impl Render for EmissionView {
             },
         );
         let m = Rc::clone(&self.model);
-        let fwd = Button::new("forward").ghost().icon(IconName::ArrowRight).tooltip(say("browser.forward", &[])).disabled(!st.can_forward).on_click(
+        let fwd = Button::new("forward").ghost().icon(gpui_component::Icon::empty().path("adwaita/go-next-symbolic.svg")).tooltip(say("browser.forward", &[])).disabled(!st.can_forward).on_click(
             move |_, _, _| {
                 if let Some(t) = m.current() {
                     t.web.forward();
@@ -627,7 +633,7 @@ impl Render for EmissionView {
         let loading = st.loading;
         let reload = Button::new("reload")
             .ghost()
-            .icon(if loading { IconName::Close } else { IconName::Redo })
+            .icon(if loading { gpui_component::Icon::new(IconName::Close) } else { gpui_component::Icon::empty().path("adwaita/view-refresh-symbolic.svg") })
             .tooltip(say("browser.reload", &[]))
             .on_click(move |_, _, _| {
                 if let Some(t) = m.current() {
@@ -635,13 +641,16 @@ impl Render for EmissionView {
                 }
             });
         let m = Rc::clone(&self.model);
-        let new_tab = Button::new("new-tab").ghost().icon(IconName::Plus).tooltip(say("browser.new_tab_shortcut", &[])).on_click(
+        let new_tab = Button::new("new-tab").ghost().icon(gpui_component::Icon::empty().path("adwaita/tab-new-symbolic.svg")).tooltip(say("browser.new_tab_shortcut", &[])).on_click(
             move |_, _, _| {
                 m.open_tab(Some(HOME_PAGE));
             },
         );
         let profile = self.model.profile.borrow().clone();
-        let who = Button::new("who").ghost().label(profile.clone()).dropdown_menu(move |menu, _, _| {
+        // (bold, a caret after it: a GtkMenuButton with a label, as the gtk-rs bar's)
+        let who = Button::new("who")
+            .ghost()
+            .child(div().flex().items_center().gap_1().font_weight(gpui::FontWeight::BOLD).child(profile.clone()).child(gpui_component::Icon::new(IconName::ChevronDown).size(px(14.)))).dropdown_menu(move |menu, _, _| {
             let mut menu = menu;
             for p in profiles::profiles() {
                 let mark = if p.name == profile { "  ✓" } else { "" };
@@ -689,11 +698,12 @@ impl Render for EmissionView {
                         .rounded(px(6.))
                         .px(px(28.))
                         .text_size(cx.theme().font_size)
-                        .text_color(if picked { ink } else { theme.muted_foreground })
+                        .text_color(ink)
                         .when(picked, |el| el.bg(ink.opacity(0.1)))
                         .hover(|el| el.bg(ink.opacity(0.07)))
                         .child(div().truncate().child(SharedString::from(label)))
-                        .child(
+                        // (× on the tab in front only, as libadwaita's tab bar)
+                        .when(picked, |el| el.child(
                             div()
                                 .id(("close", i))
                                 .absolute()
@@ -709,7 +719,7 @@ impl Render for EmissionView {
                                     cx.stop_propagation();
                                     m2.close_tab(&id2);
                                 }),
-                        )
+                        ))
                         .on_click(move |_, _, _| m1.select(&id1)),
                 );
             }

@@ -58,30 +58,47 @@ pub fn text<'a>(parts: impl IntoIterator<Item = (&'a str, &'a Joint, usize)>) ->
     out
 }
 
+/// What's selected of one piece (key), between the anchor and the pointer's place (ChatSelection._select_to), keys in
+/// reading order: its (start, end), if any of it is. anchor_end: the end of the anchor's line when the press was at or
+/// left of its text (P642: dragging up from the left edge has that line whole), anchor_len its length; upward: the
+/// pointer above where it was pressed.
+#[allow(clippy::too_many_arguments)]
+pub fn part<K: Ord + Copy>(
+    anchor: (K, usize),
+    anchor_end: Option<usize>,
+    anchor_len: usize,
+    hit: (K, usize),
+    upward: bool,
+    key: K,
+    len: usize,
+) -> Option<(usize, usize)> {
+    let mut from = anchor;
+    if let Some(end) = anchor_end
+        && (hit < from || (hit == from && upward))
+    {
+        from.1 = end.min(anchor_len);
+    }
+    let (lo, hi) = if from <= hit { (from, hit) } else { (hit, from) };
+    if key < lo.0 || key > hi.0 {
+        return None;
+    }
+    let start = if key == lo.0 { lo.1 } else { 0 };
+    let end = if key == hi.0 { hi.1 } else { len };
+    (end > start).then_some((start, end))
+}
+
 /// A place in the pieces: which (in reading order), and the character in it.
 pub type Place = (usize, usize);
 
-/// What's selected from the anchor to the pointer's place (ChatSelection._select_to): each piece's (index, start, end).
-/// anchor_end: the end of the anchor's line when the press was at or left of its text (P642: dragging up from the left
-/// edge has that line whole); upward: the pointer above where it was pressed.
+/// What's selected from the anchor to the pointer's place, pieces by index: each one's (index, start, end).
 pub fn span(anchor: Place, anchor_end: Option<usize>, hit: Place, upward: bool, lengths: &[usize]) -> Vec<(usize, usize, usize)> {
-    let ((mut first, mut at), (mut last, mut to)) = (anchor, hit);
-    if first >= lengths.len() || last >= lengths.len() {
+    if anchor.0 >= lengths.len() || hit.0 >= lengths.len() {
         return Vec::new();
     }
-    if let Some(end) = anchor_end
-        && ((last, to) < (first, at) || ((last, to) == (first, at) && upward))
-    {
-        at = end.min(lengths[first]);
-    }
-    if (first, at) > (last, to) {
-        (first, last, at, to) = (last, first, to, at);
-    }
-    (first..=last)
+    let (lo, hi) = (anchor.0.min(hit.0), anchor.0.max(hit.0));
+    (lo..=hi)
         .filter_map(|i| {
-            let start = if i == first { at } else { 0 };
-            let end = if i == last { to } else { lengths[i] };
-            (end > start).then_some((i, start, end))
+            part(anchor, anchor_end, lengths[anchor.0], hit, upward, i, lengths[i]).map(|(s, e)| (i, s, e))
         })
         .collect()
 }

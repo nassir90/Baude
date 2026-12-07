@@ -639,7 +639,17 @@ impl super::super::Shell {
                         .pr(px(10.))
                         .when(wrap, |el| el.flex_1().min_w_0())
                         .when(!wrap, |el| el.whitespace_nowrap())
-                        .child(SelText::new(SharedString::from(format!("code/{n}")), line_text, hl, Vec::new(), &ctx)),
+                        .child(
+                            SelText::new(
+                                SharedString::from(format!("code/{n}")),
+                                line_text,
+                                hl,
+                                Vec::new(),
+                                // (each line a row of its own, after any chat's, copied a line apart)
+                                &Ctx { row: super::CODE_ROWS + n, ..ctx.clone() },
+                            )
+                            .joint(client_core::transcript::selection::Joint::Diff { block: usize::MAX }),
+                        ),
                 )
                 .into_any_element()
         };

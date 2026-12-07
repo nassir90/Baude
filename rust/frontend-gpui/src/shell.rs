@@ -497,6 +497,7 @@ impl Shell {
                 let fresh = self.history_key.as_ref() != Some(chat);
                 if fresh {
                     self.history = Rc::new(History::default());
+                    transcript::forget_selection();
                     self.history_key = Some(chat.clone());
                     self.disk_stamp = None;
                 }
@@ -638,6 +639,7 @@ impl Shell {
         }
         let transcript = disk::transcript(std::path::Path::new(&path))?;
         self.history = Rc::new(History::read(&transcript));
+        transcript::forget_selection();
         self.history_key = Some(chat);
         self.disk_stamp = Some(stamp);
         Some((true, true))
@@ -760,6 +762,7 @@ impl Shell {
             self.failure = None;
             self.opened.borrow_mut().clear();
             self.history = Rc::new(History::default());
+            transcript::forget_selection();
             self.history_key = None;
             self.list.reset(0);
             self.load_draft(cx);
@@ -774,6 +777,7 @@ impl Shell {
         self.chrome.watch.open(Some(chat.clone()));
         self.view.open_chat(chat);
         self.history = Rc::new(History::default());
+        transcript::forget_selection();
         self.history_key = None;
         self.list.reset(0);
         self.load_draft(cx);

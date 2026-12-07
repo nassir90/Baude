@@ -47,6 +47,7 @@ def _rust_daemon(path, wait):
             [EXE, "serve", "--socket", path, "--state", serverstate.state_home(), "--no-menu-bar",
              "--exit-after-hours", "0"], env=dict(os.environ), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
             start_new_session=True))
+        print(f"host process: the Rust daemon, pid {STARTED[-1].pid}", flush=True)
     return wire.wait_for_socket(path, wait)
 
 

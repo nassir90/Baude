@@ -193,7 +193,10 @@ fn finish(image: image::DynamicImage) -> Thumb {
 
 /// QuickLook's thumbnail, by its own tool (qlmanage -t: the system's thumbnail, as Finder's).
 fn quicklook(path: &str, px: u32) -> Option<image::DynamicImage> {
-    let dir = tempfile::Builder::new().prefix("baude-thumb-").tempdir().ok()?;
+    let dir = tempfile::Builder::new()
+        .prefix("baude-thumb-")
+        .tempdir()
+        .ok()?;
     let status = Command::new("qlmanage")
         .args(["-t", "-s", &px.to_string(), "-o"])
         .arg(dir.path())
@@ -206,10 +209,7 @@ fn quicklook(path: &str, px: u32) -> Option<image::DynamicImage> {
     if !status.success() {
         return None;
     }
-    let name = format!(
-        "{}.png",
-        Path::new(path).file_name()?.to_string_lossy()
-    );
+    let name = format!("{}.png", Path::new(path).file_name()?.to_string_lossy());
     image::open(dir.path().join(name)).ok()
 }
 
@@ -218,14 +218,21 @@ fn quicklook(path: &str, px: u32) -> Option<image::DynamicImage> {
 // URI>.png, a PNG whose Thumb::URI and Thumb::MTime say what it's of. A file no thumbnailer could do is marked under
 // fail/<app>, so it isn't tried again until it changes.
 
-const SIZES: &[(&str, u32)] = &[("normal", 128), ("large", 256), ("x-large", 512), ("xx-large", 1024)];
+const SIZES: &[(&str, u32)] = &[
+    ("normal", 128),
+    ("large", 256),
+    ("x-large", 512),
+    ("xx-large", 1024),
+];
 const FAIL_DIR: &str = "baude-1";
 
 fn cache_root() -> PathBuf {
     std::env::var_os("XDG_CACHE_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")
+        })
         .join("thumbnails")
 }
 
@@ -290,7 +297,9 @@ fn cached(uri: &str, mtime: u64, sizes: &[&str]) -> Cached {
         }
     }
     let fail = root.join("fail").join(FAIL_DIR).join(&name);
-    if png_texts(&fail).is_some_and(|t| t.get("Thumb::MTime").map(String::as_str) == Some(&mtime.to_string())) {
+    if png_texts(&fail)
+        .is_some_and(|t| t.get("Thumb::MTime").map(String::as_str) == Some(&mtime.to_string()))
+    {
         return Cached::Failed;
     }
     Cached::Miss
@@ -301,10 +310,12 @@ fn thumbnailers() -> &'static HashMap<String, String> {
     static FOUND: OnceLock<HashMap<String, String>> = OnceLock::new();
     FOUND.get_or_init(|| {
         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-        let mut dirs = vec![std::env::var_os("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local/share"))];
+        let mut dirs = vec![
+            std::env::var_os("XDG_DATA_HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".local/share")),
+        ];
         let system = std::env::var("XDG_DATA_DIRS")
             .ok()
             .filter(|v| !v.is_empty())
@@ -317,7 +328,10 @@ fn thumbnailers() -> &'static HashMap<String, String> {
             };
             let mut names: Vec<PathBuf> = read.flatten().map(|e| e.path()).collect();
             names.sort();
-            for path in names.into_iter().filter(|p| p.extension().is_some_and(|e| e == "thumbnailer")) {
+            for path in names
+                .into_iter()
+                .filter(|p| p.extension().is_some_and(|e| e == "thumbnailer"))
+            {
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     continue;
                 };
@@ -330,7 +344,11 @@ fn thumbnailers() -> &'static HashMap<String, String> {
                         match k.trim() {
                             "Exec" => exec = Some(v.trim().to_owned()),
                             "MimeType" => {
-                                mimes = v.split(';').filter(|m| !m.is_empty()).map(str::to_owned).collect()
+                                mimes = v
+                                    .split(';')
+                                    .filter(|m| !m.is_empty())
+                                    .map(str::to_owned)
+                                    .collect()
                             }
                             _ => {}
                         }
@@ -348,7 +366,10 @@ fn thumbnailers() -> &'static HashMap<String, String> {
 }
 
 fn run_thumbnailer(exec: &str, path: &str, uri: &str, px: u32) -> Option<image::DynamicImage> {
-    let dir = tempfile::Builder::new().prefix("baude-thumb-").tempdir().ok()?;
+    let dir = tempfile::Builder::new()
+        .prefix("baude-thumb-")
+        .tempdir()
+        .ok()?;
     let out = dir.path().join("out.png");
     let words = shell_words::split(exec).ok()?;
     let args: Vec<String> = words
@@ -414,7 +435,11 @@ fn save(image: &image::DynamicImage, folder: &Path, name: &str, uri: &str, mtime
         let mut encoder = png::Encoder::new(&mut bytes, rgba.width(), rgba.height());
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
-        for (k, v) in [("Thumb::URI", uri), ("Thumb::MTime", &mtime.to_string()), ("Software", "Baude")] {
+        for (k, v) in [
+            ("Thumb::URI", uri),
+            ("Thumb::MTime", &mtime.to_string()),
+            ("Software", "Baude"),
+        ] {
             let _ = encoder.add_text_chunk(k.into(), v.into());
         }
         let Ok(mut writer) = encoder.write_header() else {
@@ -424,10 +449,15 @@ fn save(image: &image::DynamicImage, folder: &Path, name: &str, uri: &str, mtime
             return;
         }
     }
-    if let Ok(mut tmp) = tempfile::Builder::new().prefix(".baude-").tempfile_in(folder) {
+    if let Ok(mut tmp) = tempfile::Builder::new()
+        .prefix(".baude-")
+        .tempfile_in(folder)
+    {
         use std::{io::Write, os::unix::fs::PermissionsExt};
         if tmp.write_all(&bytes).is_ok() {
-            let _ = tmp.as_file().set_permissions(std::fs::Permissions::from_mode(0o600));
+            let _ = tmp
+                .as_file()
+                .set_permissions(std::fs::Permissions::from_mode(0o600));
             let _ = tmp.persist(folder.join(name));
         }
     }
@@ -442,8 +472,16 @@ fn freedesktop(path: &str, px: u32) -> Option<image::DynamicImage> {
         .ok()?
         .as_secs();
     let uri = file_uri(path);
-    let fits: Vec<&str> = SIZES.iter().filter(|(_, n)| *n >= px).map(|(s, _)| *s).collect();
-    let fits = if fits.is_empty() { vec!["xx-large"] } else { fits };
+    let fits: Vec<&str> = SIZES
+        .iter()
+        .filter(|(_, n)| *n >= px)
+        .map(|(s, _)| *s)
+        .collect();
+    let fits = if fits.is_empty() {
+        vec!["xx-large"]
+    } else {
+        fits
+    };
     match cached(&uri, mtime, &fits) {
         Cached::Failed => return None,
         Cached::Hit(image) => return Some(image),

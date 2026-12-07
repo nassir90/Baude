@@ -64,7 +64,8 @@ pub struct ReaderState {
 
 impl ReaderState {
     pub fn busy(&self) -> bool {
-        !self.stopped && (self.part.is_some() || (self.given < self.replies.len() && self.cost < self.budget))
+        !self.stopped
+            && (self.part.is_some() || (self.given < self.replies.len() && self.cost < self.budget))
     }
 
     /// Its mark, as a subagent's is (SignalPage.reader_state): running, error (its last call refused), interrupted
@@ -77,7 +78,10 @@ impl ReaderState {
         if last == Some("refused") {
             return "error";
         }
-        if !matches!(last, Some("done") | None) || (self.cost >= self.budget && self.part.is_some()) || (self.stopped && self.given < self.replies.len()) {
+        if !matches!(last, Some("done") | None)
+            || (self.cost >= self.budget && self.part.is_some())
+            || (self.stopped && self.given < self.replies.len())
+        {
             return "interrupted";
         }
         "done"
@@ -89,7 +93,9 @@ impl ReaderState {
             return format!("Reading replies {a} to {b}");
         }
         for e in self.chat.iter().rev() {
-            if matches!(e.kind.as_str(), "part" | "done" | "refused") && let Some(t) = e.value.as_str() {
+            if matches!(e.kind.as_str(), "part" | "done" | "refused")
+                && let Some(t) = e.value.as_str()
+            {
                 return t.to_owned();
             }
             if e.kind == "assistant" {
@@ -101,7 +107,11 @@ impl ReaderState {
                     .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
                     .filter_map(|c| c.get("text").and_then(Value::as_str))
                     .collect();
-                let said = said.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+                let said = said
+                    .join(" ")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 if !said.is_empty() {
                     return said;
                 }
@@ -113,21 +123,39 @@ impl ReaderState {
     /// What a name points at in a reply (Signal.decision): its own decision, else the nearest earlier reply's (a name
     /// means the same until the reader says otherwise), else a later one's.
     pub fn decision(&self, message: &str, surface: &str) -> Option<&Decision> {
-        if let Some(d) = self.decisions.get(&(message.to_owned(), surface.to_owned())) {
+        if let Some(d) = self
+            .decisions
+            .get(&(message.to_owned(), surface.to_owned()))
+        {
             return Some(d);
         }
-        let order: BTreeMap<&str, usize> = self.replies.iter().enumerate().map(|(i, (_, h))| (h.as_str(), i)).collect();
+        let order: BTreeMap<&str, usize> = self
+            .replies
+            .iter()
+            .enumerate()
+            .map(|(i, (_, h))| (h.as_str(), i))
+            .collect();
         let here = *order.get(message)?;
         self.decisions
             .values()
             .filter(|d| d.surface == surface)
             .filter_map(|d| order.get(d.message.as_str()).map(|i| (*i, d)))
-            .min_by_key(|(i, _)| if *i < here { (0, here - i) } else { (1, i - here) })
+            .min_by_key(|(i, _)| {
+                if *i < here {
+                    (0, here - i)
+                } else {
+                    (1, i - here)
+                }
+            })
             .map(|(_, d)| d)
     }
 
     fn said(&mut self, kind: &str, value: Value) {
-        self.chat.push(Entry { when: now(), kind: kind.into(), value });
+        self.chat.push(Entry {
+            when: now(),
+            kind: kind.into(),
+            value,
+        });
         let cut = self.chat.len().saturating_sub(400);
         self.chat.drain(..cut);
     }
@@ -179,18 +207,33 @@ pub fn tools() -> Value {
 
 /// Whether a Bash command only reads (ref_agent_bash_ok).
 pub fn bash_ok(command: &str) -> bool {
-    let cmd = regex::Regex::new(r"^\s*cd\s+[^;&|<>`$]+?\s*(&&|;)\s*").unwrap().replace(command, "").into_owned();
-    if regex::Regex::new(r"[;&><`\n]|\$\(|\s-(exec|execdir|delete|ok|fprint)\b|--output\b").unwrap().is_match(&cmd) {
+    let cmd = regex::Regex::new(r"^\s*cd\s+[^;&|<>`$]+?\s*(&&|;)\s*")
+        .unwrap()
+        .replace(command, "")
+        .into_owned();
+    if regex::Regex::new(r"[;&><`\n]|\$\(|\s-(exec|execdir|delete|ok|fprint)\b|--output\b")
+        .unwrap()
+        .is_match(&cmd)
+    {
         return false;
     }
     let mut parts = cmd.split('|').map(str::trim);
     let first = parts.next().unwrap_or("");
     let ok_first = regex::Regex::new(r"^(git\s+(log|show|grep|ls-files|ls-tree|rev-parse|branch|status|diff|cat-file|for-each-ref|blame|describe)|rg|grep|ls|wc|find|head|tail|cat|file|stat|tree)\b").unwrap();
-    ok_first.is_match(first) && parts.all(|p| regex::Regex::new(r"^(head|tail|wc|grep|sort|uniq|cut)\b").unwrap().is_match(p))
+    ok_first.is_match(first)
+        && parts.all(|p| {
+            regex::Regex::new(r"^(head|tail|wc|grep|sort|uniq|cut)\b")
+                .unwrap()
+                .is_match(p)
+        })
 }
 
 fn money(x: f64) -> String {
-    if x < 1. { format!("${x:.3}") } else { format!("${x:.2}") }
+    if x < 1. {
+        format!("${x:.3}")
+    } else {
+        format!("${x:.2}")
+    }
 }
 
 /// A running session: its stdin.
@@ -240,11 +283,15 @@ pub fn mcp_relay(socket: &Path) {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines().map_while(Result::ok) {
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
         let id = msg.get("id").cloned();
         let result = match msg["method"].as_str().unwrap_or("") {
-            "initialize" => json!({"protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
-                                   "capabilities": {"tools": {}}, "serverInfo": {"name": "signal", "version": "1"}}),
+            "initialize" => {
+                json!({"protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                                   "capabilities": {"tools": {}}, "serverInfo": {"name": "signal", "version": "1"}})
+            }
             "tools/list" => json!({"tools": tools()}),
             "tools/call" => {
                 let answer = UnixStream::connect(socket)
@@ -266,7 +313,11 @@ pub fn mcp_relay(socket: &Path) {
             }
         };
         if let Some(id) = id {
-            let _ = writeln!(stdout, "{}", json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            let _ = writeln!(
+                stdout,
+                "{}",
+                json!({"jsonrpc": "2.0", "id": id, "result": result})
+            );
             let _ = stdout.flush();
         }
     }
@@ -282,11 +333,20 @@ impl Signal {
             }
             let r = &mut st.reader;
             if r.model.is_empty() {
-                r.model = super::files::setting("signal_model").and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "sonnet".into());
-                r.budget = super::files::setting("signal_budget").and_then(|v| v.as_f64()).unwrap_or(5.);
+                r.model = super::files::setting("signal_model")
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "sonnet".into());
+                r.budget = super::files::setting("signal_budget")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(5.);
             }
-            let known: Vec<(String, String)> = replies.iter().map(|t| (t.clone(), super::links::message_key(t))).collect();
-            if known.len() < r.replies.len() || known.iter().zip(&r.replies).any(|(a, b)| a.1 != b.1) {
+            let known: Vec<(String, String)> = replies
+                .iter()
+                .map(|t| (t.clone(), super::links::message_key(t)))
+                .collect();
+            if known.len() < r.replies.len()
+                || known.iter().zip(&r.replies).any(|(a, b)| a.1 != b.1)
+            {
                 r.replies = known; // (another chat's, or its start rewritten: read afresh)
                 r.given = 0;
             } else {
@@ -328,7 +388,9 @@ impl Signal {
             let (a, b) = (r.given + 1, r.replies.len());
             r.parts += 1;
             let k = r.parts;
-            let events: Vec<String> = (a..=b).map(|n| format!("[reply {n}]\n{}", r.replies[n - 1].0)).collect();
+            let events: Vec<String> = (a..=b)
+                .map(|n| format!("[reply {n}]\n{}", r.replies[n - 1].0))
+                .collect();
             let text = format!(
                 "Part {k}: replies {a} to {b}.\n\n{}\n\nThe backticked names Baude's rules found:\n{}\nDecide every name in replies {a} to {b} with mcp__signal__decide.",
                 events.join("\n\n"),
@@ -337,17 +399,25 @@ impl Signal {
             r.part = Some((k, a, b));
             r.started = now();
             let total = r.replies.len();
-            r.said("part", json!(format!("Part {k} · replies {a} to {b} of {total}")));
+            r.said(
+                "part",
+                json!(format!("Part {k} · replies {a} to {b} of {total}")),
+            );
             (k, a, b, text, r.model.clone())
         };
-        self.say_activity(Some(format!("{}: reading part {k} (replies {a} to {b})…", super::refs::capitalise(&model))));
+        self.say_activity(Some(format!(
+            "{}: reading part {k} (replies {a} to {b})…",
+            super::refs::capitalise(&model)
+        )));
         let mut session = self.session.lock().unwrap();
         if session.is_none() {
             *session = self.spawn_reader(&model);
         }
         let sent = session.as_mut().is_some_and(|s| {
             let msg = json!({"type": "user", "message": {"role": "user", "content": text}});
-            writeln!(s.stdin, "{msg}").and_then(|_| s.stdin.flush()).is_ok()
+            writeln!(s.stdin, "{msg}")
+                .and_then(|_| s.stdin.flush())
+                .is_ok()
         });
         if !sent {
             *session = None;
@@ -355,7 +425,10 @@ impl Signal {
             self.update(|st| {
                 st.reader.part = None;
                 st.reader.stopped = true;
-                st.reader.said("refused", json!("The reader couldn't start: Claude Code isn't here to run"));
+                st.reader.said(
+                    "refused",
+                    json!("The reader couldn't start: Claude Code isn't here to run"),
+                );
             });
             self.say_activity(None);
         }
@@ -377,21 +450,54 @@ impl Signal {
         };
         let exe = std::env::current_exe().ok()?;
         let cfg = socket.with_extension("json");
-        let mcp = json!({"mcpServers": {"signal": {"command": exe, "args": ["--signal-mcp", socket]}}});
+        let mcp =
+            json!({"mcpServers": {"signal": {"command": exe, "args": ["--signal-mcp", socket]}}});
         std::fs::write(&cfg, mcp.to_string()).ok()?;
         let agent = json!({"signal-reader": {"description": "Baude Signal's reader: links the names in a chat's replies", "prompt": intro(&self.root)}});
         let settings = json!({"autoMemoryEnabled": false, "disableClaudeAiConnectors": true});
-        let claude = std::env::var("BAUDE_CLAUDE").ok().filter(|c| !c.is_empty()).unwrap_or_else(|| "claude".into());
+        let claude = std::env::var("BAUDE_CLAUDE")
+            .ok()
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| "claude".into());
         let mut child = Command::new(claude)
-            .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                   "--permission-prompt-tool", "stdio", "--model", model, "--no-session-persistence", "--mcp-config"])
+            .args([
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--permission-prompt-tool",
+                "stdio",
+                "--model",
+                model,
+                "--no-session-persistence",
+                "--mcp-config",
+            ])
             .arg(&cfg)
-            .args(["--strict-mcp-config", "--max-turns", "80", "--agents", &agent.to_string(), "--agent", "signal-reader",
-                   "--tools", "Read,Grep,Glob,Bash", "--disable-slash-commands", "--setting-sources", "user",
-                   "--settings", &settings.to_string()])
+            .args([
+                "--strict-mcp-config",
+                "--max-turns",
+                "80",
+                "--agents",
+                &agent.to_string(),
+                "--agent",
+                "signal-reader",
+                "--tools",
+                "Read,Grep,Glob,Bash",
+                "--disable-slash-commands",
+                "--setting-sources",
+                "user",
+                "--settings",
+                &settings.to_string(),
+            ])
             .current_dir(&self.root)
-            .envs([("ENABLE_TOOL_SEARCH", "false"), ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
-                   ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"), ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")])
+            .envs([
+                ("ENABLE_TOOL_SEARCH", "false"),
+                ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+                ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
+                ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -428,16 +534,37 @@ impl Signal {
         match msg["type"].as_str().unwrap_or("") {
             "assistant" if msg.get("parent_tool_use_id").is_none_or(Value::is_null) => {
                 let content = msg["message"]["content"].clone();
-                let call = content.as_array().into_iter().flatten().find(|c| c["type"] == "tool_use").map(|c| {
-                    let inp = &c["input"];
-                    let what = ["name", "pattern", "command", "file_path"].iter().find_map(|k| inp[k].as_str().map(str::to_owned))
-                        .or_else(|| inp["decisions"].as_array().map(|d| format!("{} decisions", d.len())))
-                        .unwrap_or_default();
-                    format!("{} {}", c["name"].as_str().unwrap_or("").trim_start_matches("mcp__signal__"), what.chars().take(70).collect::<String>())
-                });
+                let call = content
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|c| c["type"] == "tool_use")
+                    .map(|c| {
+                        let inp = &c["input"];
+                        let what = ["name", "pattern", "command", "file_path"]
+                            .iter()
+                            .find_map(|k| inp[k].as_str().map(str::to_owned))
+                            .or_else(|| {
+                                inp["decisions"]
+                                    .as_array()
+                                    .map(|d| format!("{} decisions", d.len()))
+                            })
+                            .unwrap_or_default();
+                        format!(
+                            "{} {}",
+                            c["name"]
+                                .as_str()
+                                .unwrap_or("")
+                                .trim_start_matches("mcp__signal__"),
+                            what.chars().take(70).collect::<String>()
+                        )
+                    });
                 self.update(|st| {
                     if let Some(call) = call {
-                        let (model, k) = (super::refs::capitalise(&st.reader.model), st.reader.part.map_or(0, |p| p.0));
+                        let (model, k) = (
+                            super::refs::capitalise(&st.reader.model),
+                            st.reader.part.map_or(0, |p| p.0),
+                        );
                         st.activity = Some(format!("{model}, part {k}: {call}"));
                     }
                     st.reader.said("assistant", content);
@@ -455,16 +582,33 @@ impl Signal {
                 let ok = name.starts_with("mcp__signal__")
                     || matches!(name, "Read" | "Grep" | "Glob" | "LS")
                     || (name == "Bash" && bash_ok(inp["command"].as_str().unwrap_or("")));
-                let kubeconfig = inp.to_string().contains("kube/config") || inp.to_string().contains("kubeconfig");
+                let kubeconfig = inp.to_string().contains("kube/config")
+                    || inp.to_string().contains("kubeconfig");
                 if ok && !name.starts_with("mcp__signal__") && kubeconfig {
                     self.respond(&rid, json!({"behavior": "deny", "message": "Signal's reader doesn't read kubeconfig files (they hold cluster credentials): mcp__signal__kube lists their contexts' names, clusters and namespaces."}));
-                    self.update(|st| st.reader.said("refused", json!(format!("Refused: reading a kubeconfig ({name})"))));
+                    self.update(|st| {
+                        st.reader.said(
+                            "refused",
+                            json!(format!("Refused: reading a kubeconfig ({name})")),
+                        )
+                    });
                 } else if ok {
                     self.respond(&rid, json!({"behavior": "allow", "updatedInput": inp}));
                 } else {
                     self.respond(&rid, json!({"behavior": "deny", "message": "Signal's reader is read-only: use Grep, Glob, Read, read-only git commands, or the mcp__signal__ tools."}));
-                    let what = inp["command"].as_str().map(str::to_owned).unwrap_or_else(|| inp.to_string());
-                    self.update(|st| st.reader.said("refused", json!(format!("Refused: {name} {}", what.chars().take(100).collect::<String>()))));
+                    let what = inp["command"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| inp.to_string());
+                    self.update(|st| {
+                        st.reader.said(
+                            "refused",
+                            json!(format!(
+                                "Refused: {name} {}",
+                                what.chars().take(100).collect::<String>()
+                            )),
+                        )
+                    });
                 }
             }
             "result" => {
@@ -477,10 +621,20 @@ impl Signal {
                         r.given = b;
                         let took = now() - r.started;
                         let cost = r.cost;
-                        r.said("done", json!(format!("Part {k} read in {took:.0} s ({}; {} so far)", money(delta), money(cost))));
+                        r.said(
+                            "done",
+                            json!(format!(
+                                "Part {k} read in {took:.0} s ({}; {} so far)",
+                                money(delta),
+                                money(cost)
+                            )),
+                        );
                     }
                     st.activity = None;
-                    !st.halted && !st.reader.stopped && st.reader.given < st.reader.replies.len() && st.reader.cost < st.reader.budget
+                    !st.halted
+                        && !st.reader.stopped
+                        && st.reader.given < st.reader.replies.len()
+                        && st.reader.cost < st.reader.budget
                 });
                 if more {
                     self.read_part();
@@ -494,7 +648,14 @@ impl Signal {
     pub fn tool(self: &Arc<Self>, name: &str, args: &Value) -> Value {
         match name {
             "known" => {
-                let names: Vec<String> = args["names"].as_array().into_iter().flatten().filter_map(Value::as_str).take(60).map(str::to_owned).collect();
+                let names: Vec<String> = args["names"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .take(60)
+                    .map(str::to_owned)
+                    .collect();
                 self.with(|st| {
                     let number: BTreeMap<&str, usize> = st.reader.replies.iter().enumerate().map(|(i, (_, h))| (h.as_str(), i + 1)).collect();
                     let out: Vec<Value> = names
@@ -527,8 +688,22 @@ impl Signal {
                 if name.is_empty() {
                     return json!({"error": "no name"});
                 }
-                let kind = args["kind"].as_str().filter(|k| !k.is_empty()).map(|k| match k { "file" => "file", "env" => "env", "constant" => "constant", "route" => "route", "config" => "config", "k8s" => "k8s", "commit" => "commit", "branch" => "branch", _ => "symbol" })
-                    .or_else(|| names::kind(&name)).unwrap_or("symbol");
+                let kind = args["kind"]
+                    .as_str()
+                    .filter(|k| !k.is_empty())
+                    .map(|k| match k {
+                        "file" => "file",
+                        "env" => "env",
+                        "constant" => "constant",
+                        "route" => "route",
+                        "config" => "config",
+                        "k8s" => "k8s",
+                        "commit" => "commit",
+                        "branch" => "branch",
+                        _ => "symbol",
+                    })
+                    .or_else(|| names::kind(&name))
+                    .unwrap_or("symbol");
                 self.update(|st| {
                     st.reader.searched.insert(name.clone());
                 });
@@ -553,14 +728,26 @@ impl Signal {
     fn decide(self: &Arc<Self>, args: &Value) -> Value {
         let (mut kept, mut rejected, mut rows) = (0, Vec::new(), Vec::new());
         let replies: Vec<(String, String)> = self.with(|st| st.reader.replies.clone());
-        for (i, d) in args["decisions"].as_array().into_iter().flatten().enumerate() {
+        for (i, d) in args["decisions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
             let Some(n) = d["reply"].as_i64() else {
                 rejected.push(json!({"i": i, "why": "reply must be a number"}));
                 continue;
             };
-            let name = d["name"].as_str().unwrap_or("").trim().trim_matches('`').to_owned();
-            let Some((text, message)) = replies.get((n - 1).max(0) as usize).filter(|_| n >= 1) else {
-                rejected.push(json!({"i": i, "name": name, "why": format!("there is no reply {n}")}));
+            let name = d["name"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('`')
+                .to_owned();
+            let Some((text, message)) = replies.get((n - 1).max(0) as usize).filter(|_| n >= 1)
+            else {
+                rejected
+                    .push(json!({"i": i, "name": name, "why": format!("there is no reply {n}")}));
                 continue;
             };
             let key = names::key(&name);
@@ -578,24 +765,43 @@ impl Signal {
                 surface: surface.clone(),
                 verdict: verdict.clone(),
                 kind: d["kind"].as_str().map(|k| k.chars().take(20).collect()),
-                note: d["note"].as_str().map(|t| t.lines().next().unwrap_or("").chars().take(160).collect()),
+                note: d["note"]
+                    .as_str()
+                    .map(|t| t.lines().next().unwrap_or("").chars().take(160).collect()),
                 ..Decision::default()
             };
             match verdict.as_str() {
                 "link" => {
-                    let rel = d["path"].as_str().unwrap_or("").trim_start_matches("./").trim_start_matches(&format!("{}/", self.root)).to_owned();
+                    let rel = d["path"]
+                        .as_str()
+                        .unwrap_or("")
+                        .trim_start_matches("./")
+                        .trim_start_matches(&format!("{}/", self.root))
+                        .to_owned();
                     let full = Path::new(&self.root).join(&rel);
                     if rel.is_empty() || !full.exists() {
                         rejected.push(json!({"i": i, "name": name, "why": format!("{:?} isn't in this checkout ({}); not_in_code with why elsewhere, if it's somewhere else", d["path"], self.root)}));
                         continue;
                     }
                     row.line = d["line"].as_i64().filter(|_| full.is_file());
-                    row.role = Some(d["role"].as_str().map(str::to_owned).unwrap_or_else(|| if full.is_dir() { "folder".into() } else { "definition".into() }));
+                    row.role = Some(d["role"].as_str().map(str::to_owned).unwrap_or_else(|| {
+                        if full.is_dir() {
+                            "folder".into()
+                        } else {
+                            "definition".into()
+                        }
+                    }));
                     row.path = Some(rel);
                 }
                 "not_in_code" => {
-                    let why = d["why"].as_str().filter(|w| ["proposed", "external", "elsewhere", "not_found"].contains(w)).unwrap_or("not_found");
-                    let searched = self.with(|st| st.reader.searched.contains(&surface) || st.refs.get(&surface).is_some_and(|r| r.status != "pending"));
+                    let why = d["why"]
+                        .as_str()
+                        .filter(|w| ["proposed", "external", "elsewhere", "not_found"].contains(w))
+                        .unwrap_or("not_found");
+                    let searched = self.with(|st| {
+                        st.reader.searched.contains(&surface)
+                            || st.refs.get(&surface).is_some_and(|r| r.status != "pending")
+                    });
                     if why != "external" && !searched {
                         rejected.push(json!({"i": i, "name": name, "why": format!("search for {surface:?} first (lookup, or Grep): it may be in the code")}));
                         continue;
@@ -603,7 +809,10 @@ impl Signal {
                     row.why = Some(why.into());
                 }
                 "plain" => {
-                    if names::kind(&surface).is_some() && !names::cloud_provider(&surface) && surface.contains(['_', '/', '.', '(']) {
+                    if names::kind(&surface).is_some()
+                        && !names::cloud_provider(&surface)
+                        && surface.contains(['_', '/', '.', '('])
+                    {
                         rejected.push(json!({"i": i, "name": name, "why": format!("{surface:?} is written as code, not English: link it, or not_in_code")}));
                         continue;
                     }
@@ -618,15 +827,23 @@ impl Signal {
         }
         let n_rejected = rejected.len();
         if !rows.is_empty() {
-            let glossary: Vec<Value> = rows.iter().map(|r| json!({"surface": r.surface, "kind": r.kind, "verdict": r.verdict})).collect();
+            let glossary: Vec<Value> = rows
+                .iter()
+                .map(|r| json!({"surface": r.surface, "kind": r.kind, "verdict": r.verdict}))
+                .collect();
             self.update(|st| {
                 for r in &rows {
-                    st.reader.decisions.insert((r.message.clone(), r.surface.clone()), r.clone());
+                    st.reader
+                        .decisions
+                        .insert((r.message.clone(), r.surface.clone()), r.clone());
                     if r.verdict == "link" {
                         st.strong.insert(r.surface.clone());
                     }
                 }
-                st.reader.said("glossary", json!({"rows": glossary, "rejected": n_rejected}));
+                st.reader.said(
+                    "glossary",
+                    json!({"rows": glossary, "rejected": n_rejected}),
+                );
             });
         }
         json!({"kept": kept, "rejected": rejected})
@@ -667,7 +884,11 @@ fn places(r: &super::Ref, n: usize) -> Vec<String> {
                 l.path,
                 l.line.map(|n| format!(":{n}")).unwrap_or_default(),
                 l.role,
-                l.note.as_deref().filter(|n| !n.is_empty()).map(|n| format!(", {n}")).unwrap_or_default()
+                l.note
+                    .as_deref()
+                    .filter(|n| !n.is_empty())
+                    .map(|n| format!(", {n}"))
+                    .unwrap_or_default()
             )
         })
         .collect()
@@ -691,8 +912,20 @@ mod tests {
     #[test]
     fn decisions_carry_forward() {
         let mut r = ReaderState::default();
-        r.replies = vec![("a".into(), "h1".into()), ("b".into(), "h2".into()), ("c".into(), "h3".into())];
-        r.decisions.insert(("h1".into(), "x".into()), Decision { message: "h1".into(), surface: "x".into(), verdict: "link".into(), ..Default::default() });
+        r.replies = vec![
+            ("a".into(), "h1".into()),
+            ("b".into(), "h2".into()),
+            ("c".into(), "h3".into()),
+        ];
+        r.decisions.insert(
+            ("h1".into(), "x".into()),
+            Decision {
+                message: "h1".into(),
+                surface: "x".into(),
+                verdict: "link".into(),
+                ..Default::default()
+            },
+        );
         assert_eq!(r.decision("h3", "x").unwrap().message, "h1");
         assert!(r.decision("h3", "y").is_none());
     }
@@ -703,8 +936,15 @@ mod tests {
 /// with their results.
 #[derive(Clone, Debug)]
 pub enum Item {
-    Line { kind: String, text: String, when: f64 },
-    Glossary { markup: String, when: f64 },
+    Line {
+        kind: String,
+        text: String,
+        when: f64,
+    },
+    Glossary {
+        markup: String,
+        when: f64,
+    },
     Reply(String),
     Tool(crate::history::ToolCall),
 }
@@ -717,10 +957,17 @@ pub fn items(chat: &[Entry]) -> Vec<Item> {
             if c["type"] == "tool_result" {
                 let text = match &c["content"] {
                     Value::String(s) => s.clone(),
-                    Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                    Value::Array(parts) => parts
+                        .iter()
+                        .filter_map(|p| p["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
                     _ => String::new(),
                 };
-                results.insert(c["tool_use_id"].as_str().unwrap_or("").to_owned(), (text, c["is_error"].as_bool().unwrap_or(false)));
+                results.insert(
+                    c["tool_use_id"].as_str().unwrap_or("").to_owned(),
+                    (text, c["is_error"].as_bool().unwrap_or(false)),
+                );
             }
         }
     }
@@ -730,7 +977,9 @@ pub fn items(chat: &[Entry]) -> Vec<Item> {
             "assistant" => {
                 for c in entry.value.as_array().into_iter().flatten() {
                     match c["type"].as_str() {
-                        Some("text") if c["text"].as_str().is_some_and(|t| !t.trim().is_empty()) => {
+                        Some("text")
+                            if c["text"].as_str().is_some_and(|t| !t.trim().is_empty()) =>
+                        {
                             out.push(Item::Reply(c["text"].as_str().unwrap().trim().to_owned()));
                         }
                         Some("tool_use") => {
@@ -741,7 +990,10 @@ pub fn items(chat: &[Entry]) -> Vec<Item> {
                                 .iter()
                                 .find_map(|k| input[k].as_str().map(str::to_owned))
                                 .unwrap_or_default();
-                            let (output, failed) = results.get(&id).cloned().map_or((None, false), |(t, f)| (Some(t), f));
+                            let (output, failed) = results
+                                .get(&id)
+                                .cloned()
+                                .map_or((None, false), |(t, f)| (Some(t), f));
                             out.push(Item::Tool(crate::history::ToolCall {
                                 id,
                                 name,
@@ -758,7 +1010,11 @@ pub fn items(chat: &[Entry]) -> Vec<Item> {
             }
             "glossary" => {
                 let rows = entry.value["rows"].as_array().cloned().unwrap_or_default();
-                let of = |v: &str| rows.iter().filter(|r| r["verdict"] == v).collect::<Vec<_>>();
+                let of = |v: &str| {
+                    rows.iter()
+                        .filter(|r| r["verdict"] == v)
+                        .collect::<Vec<_>>()
+                };
                 let mut parts = Vec::new();
                 let links = of("link");
                 if !links.is_empty() {
@@ -766,31 +1022,52 @@ pub fn items(chat: &[Entry]) -> Vec<Item> {
                         .iter()
                         .take(30)
                         .map(|r| {
-                            let kind = r["kind"].as_str().filter(|k| !k.is_empty()).map(|k| format!(" ({})", e(k))).unwrap_or_default();
+                            let kind = r["kind"]
+                                .as_str()
+                                .filter(|k| !k.is_empty())
+                                .map(|k| format!(" ({})", e(k)))
+                                .unwrap_or_default();
                             format!("<tt>{}</tt>{kind}", e(r["surface"].as_str().unwrap_or("")))
                         })
                         .collect();
-                    let more = if links.len() > 30 { format!(" and {} more", links.len() - 30) } else { String::new() };
+                    let more = if links.len() > 30 {
+                        format!(" and {} more", links.len() - 30)
+                    } else {
+                        String::new()
+                    };
                     parts.push(format!("Linked {}{more}", named.join(", ")));
                 }
                 let absent = of("not_in_code");
                 if !absent.is_empty() {
                     parts.push(format!(
                         "Not in the code: {}",
-                        absent.iter().take(20).map(|r| format!("<tt>{}</tt>", e(r["surface"].as_str().unwrap_or("")))).collect::<Vec<_>>().join(", ")
+                        absent
+                            .iter()
+                            .take(20)
+                            .map(|r| format!("<tt>{}</tt>", e(r["surface"].as_str().unwrap_or(""))))
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ));
                 }
                 let plain = of("plain");
                 if !plain.is_empty() {
                     parts.push(format!(
                         "Plain words: {}",
-                        plain.iter().take(20).map(|r| e(r["surface"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(", ")
+                        plain
+                            .iter()
+                            .take(20)
+                            .map(|r| e(r["surface"].as_str().unwrap_or("")))
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ));
                 }
                 if let Some(n) = entry.value["rejected"].as_u64().filter(|n| *n > 0) {
                     parts.push(format!("{n} rejected by the checks"));
                 }
-                out.push(Item::Glossary { markup: parts.join("\n"), when: entry.when });
+                out.push(Item::Glossary {
+                    markup: parts.join("\n"),
+                    when: entry.when,
+                });
             }
             "results" => {}
             kind => out.push(Item::Line {
@@ -809,7 +1086,11 @@ pub fn items(chat: &[Entry]) -> Vec<Item> {
 pub fn row(signal: &Signal, running: bool) -> (bool, &'static str, String, String) {
     signal.with(|st| {
         let r = &st.reader;
-        let title = if r.model.is_empty() { "Reader".to_owned() } else { super::refs::capitalise(&r.model) };
+        let title = if r.model.is_empty() {
+            "Reader".to_owned()
+        } else {
+            super::refs::capitalise(&r.model)
+        };
         (!r.chat.is_empty(), r.mark(running), title, r.line())
     })
 }

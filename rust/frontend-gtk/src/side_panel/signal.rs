@@ -126,7 +126,8 @@ pub fn window(shell: &Rc<Shell>) {
                         scene_popover(shell, name);
                     }
                 } else if let Some(name) = ask.strip_prefix("signal-stale:") {
-                    let found = signal().is_some_and(|s| s.with(|st| st.refs.get(name).is_some_and(|r| r.found())));
+                    let found = signal()
+                        .is_some_and(|s| s.with(|st| st.refs.get(name).is_some_and(|r| r.found())));
                     if found {
                         signal().unwrap().mark_stale(name);
                     } else {
@@ -147,18 +148,14 @@ pub fn settling(shell: &Rc<Shell>) -> bool {
         if a.starts_with("signal-pop:") {
             return with(|w| w.popover.as_ref().is_none_or(|p| !p.is_visible()));
         }
-        (a.starts_with("signal-stale:") || a == "signal-menu") && !with(|w| w.queued.contains(&format!("\u{1}{a}")))
+        (a.starts_with("signal-stale:") || a == "signal-menu")
+            && !with(|w| w.queued.contains(&format!("\u{1}{a}")))
     });
     let card = shell
         .scene
         .iter()
         .filter_map(|a| a.strip_prefix("signal-card:"))
         .any(|n| !shell.panel.pages.signal.showing(n));
-    if std::env::var_os("BAUDE_SIGNAL_DEBUG").is_some() {
-        let (activity, waiting, part) = signal.with(|s| (s.activity.clone(), s.waiting, s.reader.part));
-        eprintln!("signal settling: busy={} activity={activity:?} waiting={waiting} part={part:?} pending={pending} card={card} popover={:?}",
-            signal.busy(), with(|w| w.popover.as_ref().map(|p| (p.is_visible(), p.is_mapped(), p.parent().is_some(), p.width(), p.height()))));
-    }
     // (ready, then drawn: what just opened laid out and shown before the shot)
     thread_local! {
         static READY_AT: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
@@ -178,7 +175,13 @@ fn scene_popover(shell: &Rc<Shell>, name: &str) -> bool {
     if signal.busy() || !signal.with(|s| s.refs.get(name).is_some_and(|r| r.status != "pending")) {
         return false;
     }
-    let want = format!("{}{}", links::SCHEME, links::href(name, "").trim_start_matches(links::SCHEME).trim_end_matches('#'));
+    let want = format!(
+        "{}{}",
+        links::SCHEME,
+        links::href(name, "")
+            .trim_start_matches(links::SCHEME)
+            .trim_end_matches('#')
+    );
     let mut stack = vec![shell.chat.transcript.clone().upcast::<gtk::Widget>()];
     while let Some(w) = stack.pop() {
         if let Some(label) = w.downcast_ref::<gtk::Label>()
@@ -186,7 +189,9 @@ fn scene_popover(shell: &Rc<Shell>, name: &str) -> bool {
             && label.is_mapped()
         {
             let text = label.text().to_string();
-            let Some(at) = text.find(name) else { return false };
+            let Some(at) = text.find(name) else {
+                return false;
+            };
             let pos = label.layout().index_to_pos((at + name.len() / 2) as i32);
             let (ox, oy) = label.layout_offsets();
             let x = ox as f64 + pos.x() as f64 / gtk::pango::SCALE as f64;
@@ -211,7 +216,13 @@ fn scene_popover(shell: &Rc<Shell>, name: &str) -> bool {
 /// if either's on (on alone: it looks names up; links alone: what's known is drawn), started or stopped, the replies
 /// drawn again.
 pub fn set_signal(shell: &Rc<Shell>, on: Option<bool>, links: Option<bool>, save: bool) {
-    let (was_on, chat, cwd) = with(|w| (w.on && w.signal.as_ref().is_some_and(|s| !s.halted()), w.chat.clone(), w.cwd.clone()));
+    let (was_on, chat, cwd) = with(|w| {
+        (
+            w.on && w.signal.as_ref().is_some_and(|s| !s.halted()),
+            w.chat.clone(),
+            w.cwd.clone(),
+        )
+    });
     let (on, links) = with(|w| {
         if let Some(on) = on {
             w.on = on;
@@ -277,12 +288,16 @@ fn watch(shell: &Rc<Shell>, signal: &Arc<Signal>) {
             let Some(shell) = weak.upgrade() else { break };
             glib::timeout_future(Duration::from_millis(120)).await;
             let _ = changes.borrow_and_update();
-            let Some(signal) = with(|w| w.signal.clone()) else { continue };
+            let Some(signal) = with(|w| w.signal.clone()) else {
+                continue;
+            };
             // (the replies drawn again only when what's known of the names changed: not for each status line)
             let names = signal.with(|s| {
                 let mut h = 0usize;
                 for (k, r) in &s.refs {
-                    h = h.wrapping_mul(31).wrapping_add(k.len() + r.status.len() * 7 + r.locations.len());
+                    h = h
+                        .wrapping_mul(31)
+                        .wrapping_add(k.len() + r.status.len() * 7 + r.locations.len());
                 }
                 h
             });
@@ -301,7 +316,10 @@ fn watch(shell: &Rc<Shell>, signal: &Arc<Signal>) {
 }
 
 fn toast(shell: &Rc<Shell>, text: &str, show: bool) {
-    let t = adw::Toast::builder().title(glib::markup_escape_text(text)).timeout(4).build();
+    let t = adw::Toast::builder()
+        .title(glib::markup_escape_text(text))
+        .timeout(4)
+        .build();
     if show {
         t.set_button_label(Some(&say("common.show", &[])));
         let weak = Rc::downgrade(shell);
@@ -339,13 +357,25 @@ pub fn header(shell: &Rc<Shell>) {
     let row = |title: &str, detail: &str| {
         let line = gtk::Box::builder().spacing(12).tooltip_text(detail).build();
         let switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
-        line.append(&gtk::Label::builder().label(title).xalign(0.).hexpand(true).build());
+        line.append(
+            &gtk::Label::builder()
+                .label(title)
+                .xalign(0.)
+                .hexpand(true)
+                .build(),
+        );
         line.append(&switch);
         column.append(&line);
         switch
     };
-    let show = row(&say("signal_menu.show_links", &[]), &say("signal_menu.show_links_detail", &[]));
-    let run = row(&say("signal_menu.activate", &[]), &say("signal_menu.activate_detail", &[]));
+    let show = row(
+        &say("signal_menu.show_links", &[]),
+        &say("signal_menu.show_links_detail", &[]),
+    );
+    let run = row(
+        &say("signal_menu.activate", &[]),
+        &say("signal_menu.activate_detail", &[]),
+    );
     SWITCHES.with(|sw| *sw.borrow_mut() = Some((show.clone(), run.clone())));
     pop.set_child(Some(&column));
     shell.signal_btn.set_popover(Some(&pop));
@@ -417,7 +447,11 @@ pub fn linked(text: &str) -> String {
     }
     // (the chat's replies in order, for the reader to read)
     let replies = with(|w| {
-        if !w.replies.iter().any(|r| links::message_key(r) == links::message_key(text)) {
+        if !w
+            .replies
+            .iter()
+            .any(|r| links::message_key(r) == links::message_key(text))
+        {
             w.replies.push(text.to_owned());
         }
         w.replies.clone()
@@ -435,24 +469,35 @@ pub fn linked(text: &str) -> String {
 pub fn link_tags(uri: &str) -> Option<(String, String)> {
     let (surface, message) = links::decode(uri)?;
     let signal = signal()?;
-    let (look, title, logo) = signal.with(|s| links::link_in(s, &surface, true, message.as_deref()).map(|(l, t, i, _)| (l, t, i)))?;
+    let (look, title, logo) = signal.with(|s| {
+        links::link_in(s, &surface, true, message.as_deref()).map(|(l, t, i, _)| (l, t, i))
+    })?;
     let href = glib::markup_escape_text(uri);
     let tip = glib::markup_escape_text(&title);
     let (open, close) = match look {
         Look::Pending => ("<span alpha=\"55%\">".to_owned(), "</span>".to_owned()),
         Look::NotFound => (
-            "<span foreground=\"#8a8a8a\" underline=\"single\" underline_color=\"#c0c0c0\">".to_owned(),
+            "<span foreground=\"#8a8a8a\" underline=\"single\" underline_color=\"#c0c0c0\">"
+                .to_owned(),
             "</span>".to_owned(),
         ),
         Look::Stale => (
-            "<span foreground=\"#c27b00\" underline=\"error\" underline_color=\"#c27b00\">".to_owned(),
+            "<span foreground=\"#c27b00\" underline=\"error\" underline_color=\"#c27b00\">"
+                .to_owned(),
             "</span>".to_owned(),
         ),
         Look::Several(n) => (String::new(), format!("<sup><small>{n}</small></sup>")),
         Look::Found => (String::new(), String::new()),
     };
-    let slot = if logo.is_some() { SLOT.to_string() } else { String::new() };
-    Some((format!("{slot}<a href=\"{href}\" title=\"{tip}\">{open}"), format!("{close}</a>")))
+    let slot = if logo.is_some() {
+        SLOT.to_string()
+    } else {
+        String::new()
+    };
+    Some((
+        format!("{slot}<a href=\"{href}\" title=\"{tip}\">{open}"),
+        format!("{close}</a>"),
+    ))
 }
 
 /// The place a link's logo is drawn in (ref_icon_slot): a character of its own, made the logo's width.
@@ -480,16 +525,23 @@ pub fn with_logos(label: &gtk::Label) -> gtk::Widget {
             let href = after.split('"').nth(1).unwrap_or("");
             let href = href.replace("&amp;", "&");
             links::decode(&href)
-                .and_then(|(name, m)| signal.with(|s| links::link_in(s, &name, true, m.as_deref()).and_then(|(_, _, i, _)| i)))
+                .and_then(|(name, m)| {
+                    signal.with(|s| {
+                        links::link_in(s, &name, true, m.as_deref()).and_then(|(_, _, i, _)| i)
+                    })
+                })
                 .unwrap_or("code")
         })
         .collect();
     let metrics = label.pango_context().metrics(None, None);
-    let px = (((metrics.ascent() + metrics.descent()) as f64 / gtk::pango::SCALE as f64) * 0.78).round().max(10.) as i32;
+    let px = (((metrics.ascent() + metrics.descent()) as f64 / gtk::pango::SCALE as f64) * 0.78)
+        .round()
+        .max(10.) as i32;
     let attrs = label.attributes().unwrap_or_default();
     for at in &slots {
         let w = (px + LOGO_GAP) * gtk::pango::SCALE;
-        let rect = gtk::pango::Rectangle::new(0, -px * gtk::pango::SCALE, w, px * gtk::pango::SCALE);
+        let rect =
+            gtk::pango::Rectangle::new(0, -px * gtk::pango::SCALE, w, px * gtk::pango::SCALE);
         let mut shape = gtk::pango::AttrShape::new(&rect, &rect);
         shape.set_start_index(*at as u32);
         shape.set_end_index((*at + SLOT.len_utf8()) as u32);
@@ -512,7 +564,12 @@ pub fn with_logos(label: &gtk::Label) -> gtk::Widget {
     let label3 = label.clone();
     overlay.connect_map(move |_| {
         let c = label3.color();
-        let hex = format!("#{:02x}{:02x}{:02x}", (c.red() * 255.) as u8, (c.green() * 255.) as u8, (c.blue() * 255.) as u8);
+        let hex = format!(
+            "#{:02x}{:02x}{:02x}",
+            (c.red() * 255.) as u8,
+            (c.green() * 255.) as u8,
+            (c.blue() * 255.) as u8
+        );
         let scale = label3.scale_factor().max(1);
         for (image, logo) in &images {
             if let Some(tex) = logo_texture(logo, &hex, px * scale) {
@@ -529,7 +586,12 @@ pub fn with_logos(label: &gtk::Label) -> gtk::Widget {
         let s = gtk::pango::SCALE as f64;
         let x = ox as f64 + pos.x() as f64 / s;
         let y = oy as f64 + pos.y() as f64 / s + (pos.height() as f64 / s - px as f64) / 2.;
-        Some(gdk::Rectangle::new(x.round() as i32, y.round() as i32, px, px))
+        Some(gdk::Rectangle::new(
+            x.round() as i32,
+            y.round() as i32,
+            px,
+            px,
+        ))
     });
     overlay.upcast()
 }
@@ -539,7 +601,11 @@ pub fn follow(label: &gtk::Label) {
     let motion = gtk::EventControllerMotion::new();
     motion.connect_motion(|ctl, x, y| {
         with(|w| w.pointer = (x, y));
-        let uri = ctl.widget().and_downcast::<gtk::Label>().and_then(|l| l.current_uri()).map(|u| u.to_string());
+        let uri = ctl
+            .widget()
+            .and_downcast::<gtk::Label>()
+            .and_then(|l| l.current_uri())
+            .map(|u| u.to_string());
         hover(uri);
     });
     motion.connect_leave(|_| hover(None));
@@ -553,7 +619,9 @@ fn hover(uri: Option<String>) {
         return;
     }
     with(|w| w.hovered = uri.clone());
-    let (Some(shell), Some(signal)) = (shell(), signal()) else { return };
+    let (Some(shell), Some(signal)) = (shell(), signal()) else {
+        return;
+    };
     let lit = uri
         .as_deref()
         .and_then(links::decode)
@@ -580,14 +648,20 @@ pub fn activate(label: &gtk::Label, uri: &str) -> bool {
 fn open_ref(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &gtk::Label) {
     let message = with(|w| w.message.clone());
     match page::click_in(signal, surface, message.as_deref()) {
-        Click::Explain(r) => names_popover_of(shell, signal, page::card_of(&r, &signal.root), anchor),
+        Click::Explain(r) => {
+            names_popover_of(shell, signal, page::card_of(&r, &signal.root), anchor)
+        }
         Click::Nothing => {}
         Click::Open { path, line: _ } => super::files::open_file(anchor, &path),
         Click::Lookup => lookup_popover(shell, signal, surface, anchor),
         Click::Popover | Click::Schema => names_popover(shell, signal, surface, anchor),
         Click::Git { rev, sha, folder } => show_git(shell, rev, sha, folder),
         Click::Url(url) => {
-            let _ = gtk::UriLauncher::new(&url).launch(anchor.root().and_downcast_ref::<gtk::Window>(), gtk::gio::Cancellable::NONE, |_| {});
+            let _ = gtk::UriLauncher::new(&url).launch(
+                anchor.root().and_downcast_ref::<gtk::Window>(),
+                gtk::gio::Cancellable::NONE,
+                |_| {},
+            );
         }
         Click::Card => show_ref(shell, surface),
         Click::CommitFirst => match page::commit_now(signal, surface) {
@@ -602,7 +676,11 @@ fn show_git(shell: &Rc<Shell>, rev: Option<String>, sha: Option<String>, folder:
     if let Some(frame) = shell.panel.frame.get() {
         frame.slide.set_shown(true);
     }
-    shell.panel.pages.git.focus(rev.as_deref(), sha.as_deref(), folder.as_deref());
+    shell
+        .panel
+        .pages
+        .git
+        .focus(rev.as_deref(), sha.as_deref(), folder.as_deref());
 }
 
 /// The Signal page at a name's card (show_ref).
@@ -642,7 +720,9 @@ fn popup(pop: &gtk::Popover, anchor: &gtk::Label) {
     // one's presented itself)
     let pop2 = pop.clone();
     glib::idle_add_local_once(move || {
-        if pop2.parent().is_some_and(|p| p.is_mapped()) && with(|w| w.popover.as_ref() == Some(&pop2)) {
+        if pop2.parent().is_some_and(|p| p.is_mapped())
+            && with(|w| w.popover.as_ref() == Some(&pop2))
+        {
             pop2.popup();
             pop2.present();
         }
@@ -651,7 +731,9 @@ fn popup(pop: &gtk::Popover, anchor: &gtk::Label) {
 
 /// The popover open now, drawn again as Signal's answer comes (a lookup popover's).
 fn refresh_popover() {
-    let Some(pop) = with(|w| w.popover.clone()) else { return };
+    let Some(pop) = with(|w| w.popover.clone()) else {
+        return;
+    };
     if pop.is_visible() {
         pop.present();
     }
@@ -667,10 +749,23 @@ fn logo_texture(name: &str, colour: &str, px: i32) -> Option<gdk::Texture> {
         "issue_closed" => "issue",
         other => other,
     };
-    let svg = std::fs::read_to_string(crate::app::icons_folder().join("links").join(format!("{file}.svg"))).ok()?;
+    let svg = std::fs::read_to_string(
+        crate::app::icons_folder()
+            .join("links")
+            .join(format!("{file}.svg")),
+    )
+    .ok()?;
     let svg = svg.replace("currentColor", colour);
-    let stream = gtk::gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(svg.into_bytes()));
-    let pixbuf = gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale(&stream, px, px, true, gtk::gio::Cancellable::NONE).ok()?;
+    let stream =
+        gtk::gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(svg.into_bytes()));
+    let pixbuf = gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale(
+        &stream,
+        px,
+        px,
+        true,
+        gtk::gio::Cancellable::NONE,
+    )
+    .ok()?;
     #[allow(deprecated)]
     Some(gdk::Texture::for_pixbuf(&pixbuf))
 }
@@ -689,11 +784,18 @@ fn markup_label(markup: &str) -> gtk::Label {
 /// The names popover (RefPopover): its kind and name over icon buttons (its cluster, its database, Search again,
 /// Open), its status line, a table of its places (each opens), and where it runs.
 fn names_popover(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &gtk::Label) {
-    let Some(card) = page::card(signal, surface) else { return };
+    let Some(card) = page::card(signal, surface) else {
+        return;
+    };
     names_popover_of(shell, signal, card, anchor);
 }
 
-fn names_popover_of(shell: &Rc<Shell>, signal: &Arc<Signal>, card: page::Card, anchor: &gtk::Label) {
+fn names_popover_of(
+    shell: &Rc<Shell>,
+    signal: &Arc<Signal>,
+    card: page::Card,
+    anchor: &gtk::Label,
+) {
     let surface = card.surface.clone();
     let surface = surface.as_str();
     let pop = gtk::Popover::new();
@@ -721,10 +823,16 @@ fn names_popover_of(shell: &Rc<Shell>, signal: &Arc<Signal>, card: page::Card, a
         b
     };
     if card.kube_context.is_some() {
-        icon_button("baude-kube-symbolic", "Open this cluster in the Kubernetes view");
+        icon_button(
+            "baude-kube-symbolic",
+            "Open this cluster in the Kubernetes view",
+        );
     }
     if card.schema {
-        let b = icon_button("baude-db-symbolic", "Show it in its database's schema diagram");
+        let b = icon_button(
+            "baude-db-symbolic",
+            "Show it in its database's schema diagram",
+        );
         b.set_sensitive(false);
     }
     let again = icon_button("view-refresh-symbolic", &card.again_tip);
@@ -746,12 +854,22 @@ fn names_popover_of(shell: &Rc<Shell>, signal: &Arc<Signal>, card: page::Card, a
             .css_classes(["ref-list"])
             .build();
         for place in &card.places {
-            let row = gtk::Box::builder().spacing(8).margin_top(3).margin_bottom(3).margin_start(6).margin_end(6).build();
+            let row = gtk::Box::builder()
+                .spacing(8)
+                .margin_top(3)
+                .margin_bottom(3)
+                .margin_start(6)
+                .margin_end(6)
+                .build();
             if place.as_it_was {
                 row.set_opacity(0.6);
             }
             let logo = gtk::Image::builder().pixel_size(16).build();
-            let hex = if adw::StyleManager::default().is_dark() { "#ffffff" } else { "#2e3436" };
+            let hex = if adw::StyleManager::default().is_dark() {
+                "#ffffff"
+            } else {
+                "#2e3436"
+            };
             if let Some(tex) = logo_texture(place.icon, hex, 16 * anchor.scale_factor().max(1)) {
                 logo.set_paintable(Some(&tex));
             }
@@ -763,7 +881,11 @@ fn names_popover_of(shell: &Rc<Shell>, signal: &Arc<Signal>, card: page::Card, a
                 .ellipsize(gtk::pango::EllipsizeMode::Middle)
                 .tooltip_text(&place.name)
                 .build();
-            let what = [place.kind.as_str(), place.where_.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            let what = [place.kind.as_str(), place.where_.as_str()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
             let where_ = gtk::Label::builder()
                 .label(&what)
                 .xalign(0.)
@@ -774,11 +896,19 @@ fn names_popover_of(shell: &Rc<Shell>, signal: &Arc<Signal>, card: page::Card, a
                 .build();
             row.append(&name);
             row.append(&where_);
-            let item = gtk::ListBoxRow::builder().child(&row).activatable(true).build();
+            let item = gtk::ListBoxRow::builder()
+                .child(&row)
+                .activatable(true)
+                .build();
             item.set_widget_name(&format!("{}:{}", place.index, place.as_it_was));
             list.append(&item);
         }
-        let (weak, signal2, surface2, anchor2) = (Rc::downgrade(shell), signal.clone(), surface.to_owned(), anchor.clone());
+        let (weak, signal2, surface2, anchor2) = (
+            Rc::downgrade(shell),
+            signal.clone(),
+            surface.to_owned(),
+            anchor.clone(),
+        );
         let pop2 = pop.clone();
         list.connect_row_activated(move |_, row| {
             let name = row.widget_name();
@@ -821,7 +951,11 @@ fn running_rows(column: &gtk::Box, names: Vec<String>) {
     if names.is_empty() {
         return;
     }
-    let holder = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).visible(false).build();
+    let holder = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .visible(false)
+        .build();
     column.append(&holder);
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
@@ -832,12 +966,36 @@ fn running_rows(column: &gtk::Box, names: Vec<String>) {
         if found.is_empty() || holder.root().is_none() {
             return;
         }
-        holder.append(&gtk::Label::builder().label(say("signal.running", &[])).xalign(0.).css_classes(["ref-kind"]).build());
+        holder.append(
+            &gtk::Label::builder()
+                .label(say("signal.running", &[]))
+                .xalign(0.)
+                .css_classes(["ref-kind"])
+                .build(),
+        );
         for r in found {
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            line.append(&gtk::Label::builder().label("●").css_classes([if r.ok { "success" } else { "warning" }]).build());
-            line.append(&gtk::Label::builder().label(r.text()).xalign(0.).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::Middle).build());
-            holder.append(&gtk::Button::builder().child(&line).tooltip_text(r.tip()).css_classes(["flat", "ref-loc"]).build());
+            line.append(
+                &gtk::Label::builder()
+                    .label("●")
+                    .css_classes([if r.ok { "success" } else { "warning" }])
+                    .build(),
+            );
+            line.append(
+                &gtk::Label::builder()
+                    .label(r.text())
+                    .xalign(0.)
+                    .hexpand(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                    .build(),
+            );
+            holder.append(
+                &gtk::Button::builder()
+                    .child(&line)
+                    .tooltip_text(r.tip())
+                    .css_classes(["flat", "ref-loc"])
+                    .build(),
+            );
         }
         holder.set_visible(true);
     });
@@ -845,14 +1003,25 @@ fn running_rows(column: &gtk::Box, names: Vec<String>) {
 
 /// A place opened where it is now (open_location): lost, it's marked stale and said; As it was, the version read
 /// when it was looked up.
-fn open_location(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, index: usize, as_it_was: bool, anchor: &impl IsA<gtk::Widget>) {
+fn open_location(
+    shell: &Rc<Shell>,
+    signal: &Arc<Signal>,
+    surface: &str,
+    index: usize,
+    as_it_was: bool,
+    anchor: &impl IsA<gtk::Widget>,
+) {
     if as_it_was {
         toast(shell, "That version of the file wasn't kept", false);
         return;
     }
     match signal.open_location(surface, index) {
         Some((path, _line)) => super::files::open_file(anchor, &path),
-        None => toast(shell, "The code there changed and this couldn't be found again", false),
+        None => toast(
+            shell,
+            "The code there changed and this couldn't be found again",
+            false,
+        ),
     }
 }
 
@@ -881,12 +1050,21 @@ fn lookup_popover(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor
         .build();
     line.append(&spinner);
     line.append(&status);
-    let actions = gtk::Box::builder().spacing(6).halign(gtk::Align::End).build();
+    let actions = gtk::Box::builder()
+        .spacing(6)
+        .halign(gtk::Align::End)
+        .build();
     column.append(&title);
     column.append(&line);
     column.append(&actions);
     pop.set_child(Some(&column));
-    let (weak, signal2, surface2, anchor2, pop2) = (Rc::downgrade(shell), signal.clone(), surface.to_owned(), anchor.clone(), pop.clone());
+    let (weak, signal2, surface2, anchor2, pop2) = (
+        Rc::downgrade(shell),
+        signal.clone(),
+        surface.to_owned(),
+        anchor.clone(),
+        pop.clone(),
+    );
     let redraw: Box<dyn Fn()> = Box::new(move || {
         let state = page::lookup(&signal2, &surface2);
         title.set_markup(&state.title);
@@ -896,8 +1074,17 @@ fn lookup_popover(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor
             actions.remove(&c);
         }
         if let Some((label, opens)) = state.action {
-            let b = gtk::Button::builder().label(&label).css_classes(["suggested-action"]).build();
-            let (weak, signal3, surface3, anchor3, pop3) = (weak.clone(), signal2.clone(), surface2.clone(), anchor2.clone(), pop2.clone());
+            let b = gtk::Button::builder()
+                .label(&label)
+                .css_classes(["suggested-action"])
+                .build();
+            let (weak, signal3, surface3, anchor3, pop3) = (
+                weak.clone(),
+                signal2.clone(),
+                surface2.clone(),
+                anchor2.clone(),
+                pop2.clone(),
+            );
             b.connect_clicked(move |_| {
                 if opens {
                     pop3.popdown();
@@ -962,15 +1149,27 @@ impl View {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let opts = core::options();
         let toggle = |label: &str, on: bool, tip: &str| {
-            let b = gtk::ToggleButton::builder().label(label).active(on).tooltip_text(tip).build();
+            let b = gtk::ToggleButton::builder()
+                .label(label)
+                .active(on)
+                .tooltip_text(tip)
+                .build();
             b.add_css_class("ref-option");
             row.append(&b);
             b
         };
         let options = [
             toggle(&opts.model, opts.reader, &say("signal.reader_tip", &[])),
-            toggle(&say("signal.lsp", &[]), opts.lsp, &say("signal.lsp_tip", &[])),
-            toggle(&say("lookup.tools", &[]), opts.tools, &say("signal.tools_tip", &[])),
+            toggle(
+                &say("signal.lsp", &[]),
+                opts.lsp,
+                &say("signal.lsp_tip", &[]),
+            ),
+            toggle(
+                &say("lookup.tools", &[]),
+                opts.tools,
+                &say("signal.tools_tip", &[]),
+            ),
         ];
         let master = gtk::Switch::builder()
             .hexpand(true)
@@ -980,7 +1179,11 @@ impl View {
             .build();
         row.append(&master);
         top.append(&row);
-        let summary = gtk::Label::builder().xalign(0.).wrap(true).css_classes(["dim-label", "caption"]).build();
+        let summary = gtk::Label::builder()
+            .xalign(0.)
+            .wrap(true)
+            .css_classes(["dim-label", "caption"])
+            .build();
         top.append(&summary);
         let now_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let spinner = adw::Spinner::builder().visible(false).build();
@@ -1000,7 +1203,11 @@ impl View {
             .css_classes(["boxed-list"])
             .build();
         // (the reader, an agent as a subagent is: its row, opening its chat on a page of its own)
-        let reader_row = adw::ActionRow::builder().activatable(true).title("Reader").subtitle_lines(2).build();
+        let reader_row = adw::ActionRow::builder()
+            .activatable(true)
+            .title("Reader")
+            .subtitle_lines(2)
+            .build();
         let reader_status = super::lists::status_box(client_core::side_panel::rows::Mark::Done);
         reader_row.add_prefix(&reader_status);
         reader_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
@@ -1029,8 +1236,15 @@ impl View {
         // the reader's page: its row as its header (status, its model, what it's doing; back at the end), its chat set
         // into the panel as a subagent's is
         let reading = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let head = gtk::Box::builder().spacing(6).margin_start(15).margin_end(12).margin_top(6).margin_bottom(6).build();
-        let reader_page_status = super::lists::status_box(client_core::side_panel::rows::Mark::Done);
+        let head = gtk::Box::builder()
+            .spacing(6)
+            .margin_start(15)
+            .margin_end(12)
+            .margin_top(6)
+            .margin_bottom(6)
+            .build();
+        let reader_page_status =
+            super::lists::status_box(client_core::side_panel::rows::Mark::Done);
         let titles = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(2)
@@ -1038,7 +1252,11 @@ impl View {
             .valign(gtk::Align::Center)
             .margin_start(6)
             .build();
-        let reader_title = gtk::Label::builder().xalign(0.).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["heading"]).build();
+        let reader_title = gtk::Label::builder()
+            .xalign(0.)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["heading"])
+            .build();
         let reader_info = gtk::Label::builder()
             .xalign(0.)
             .wrap(true)
@@ -1113,7 +1331,8 @@ impl View {
 
     /// Whether a name's card is shown.
     pub fn showing(&self, surface: &str) -> bool {
-        self.current.borrow().as_deref() == Some(surface) && self.stack.visible_child_name().as_deref() == Some("detail")
+        self.current.borrow().as_deref() == Some(surface)
+            && self.stack.visible_child_name().as_deref() == Some("detail")
     }
 
     pub fn sync_master(&self, on: bool) {
@@ -1164,21 +1383,34 @@ impl View {
         self.empty.set_visible(!listing.any);
         self.again.set_sensitive(!listing.not_found.is_empty());
         for group in listing.groups {
-            let heading = gtk::Label::builder().label(&group.title).xalign(0.).css_classes(["ref-kind"]).build();
+            let heading = gtk::Label::builder()
+                .label(&group.title)
+                .xalign(0.)
+                .css_classes(["ref-kind"])
+                .build();
             self.groups.append(&heading);
             let list = gtk::ListBox::builder()
                 .selection_mode(gtk::SelectionMode::None)
                 .css_classes(["boxed-list"])
                 .build();
             for r in group.rows {
-                let line = gtk::Box::builder().spacing(8).margin_top(5).margin_bottom(5).margin_start(8).margin_end(8).build();
+                let line = gtk::Box::builder()
+                    .spacing(8)
+                    .margin_top(5)
+                    .margin_bottom(5)
+                    .margin_start(8)
+                    .margin_end(8)
+                    .build();
                 let (icon, css) = page::status_icon(&r.status);
                 let img = gtk::Image::from_icon_name(icon);
                 if let Some(css) = css {
                     img.add_css_class(css);
                 }
                 line.append(&img);
-                let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
+                let text = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Vertical)
+                    .hexpand(true)
+                    .build();
                 text.append(
                     &gtk::Label::builder()
                         .label(&r.surface)
@@ -1196,14 +1428,22 @@ impl View {
                         .build(),
                 );
                 line.append(&text);
-                let row = gtk::ListBoxRow::builder().child(&line).activatable(true).tooltip_text(&r.tip).build();
+                let row = gtk::ListBoxRow::builder()
+                    .child(&line)
+                    .activatable(true)
+                    .tooltip_text(&r.tip)
+                    .build();
                 row.set_widget_name(&r.surface);
                 list.append(&row);
             }
             let weak = Rc::downgrade(shell);
             list.connect_row_activated(move |_, row| {
                 if let Some(shell) = weak.upgrade() {
-                    shell.panel.pages.signal.show_card(&shell, &row.widget_name());
+                    shell
+                        .panel
+                        .pages
+                        .signal
+                        .show_card(&shell, &row.widget_name());
                 }
             });
             self.groups.append(&list);
@@ -1234,7 +1474,8 @@ impl View {
             super::lists::set_status(slot, mark);
         }
         self.reader_row.set_title(&title);
-        self.reader_row.set_subtitle(&glib::markup_escape_text(&line));
+        self.reader_row
+            .set_subtitle(&glib::markup_escape_text(&line));
         self.reader_title.set_label(&title);
         self.reader_info.set_label(&line);
         self.reader_info.set_visible(!line.is_empty());
@@ -1260,7 +1501,11 @@ impl View {
                     .wrap(true)
                     .selectable(true)
                     .wrap_mode(gtk::pango::WrapMode::WordChar)
-                    .css_classes([if kind == "refused" { "reader-refused" } else { "reader-part" }])
+                    .css_classes([if kind == "refused" {
+                        "reader-refused"
+                    } else {
+                        "reader-part"
+                    }])
                     .tooltip_text(clock(when))
                     .build()
                     .upcast(),
@@ -1276,7 +1521,9 @@ impl View {
                     .build()
                     .upcast(),
                 core::reader::Item::Reply(text) => crate::chat::markdown(&text).upcast(),
-                core::reader::Item::Tool(call) => crate::chat::render(&client_core::history::ChatBlock::Tool(call)),
+                core::reader::Item::Tool(call) => {
+                    crate::chat::render(&client_core::history::ChatBlock::Tool(call))
+                }
             };
             self.reader_box.append(&widget);
         }
@@ -1291,7 +1538,9 @@ impl View {
     }
 
     fn fill_card(&self, shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str) {
-        let Some(card) = page::card(signal, surface) else { return };
+        let Some(card) = page::card(signal, surface) else {
+            return;
+        };
         self.detail_title.set_label(surface);
         let body = &self.detail_body;
         while let Some(c) = body.first_child() {
@@ -1318,18 +1567,45 @@ impl View {
         }
         if let Some(fields) = &card.inputs {
             if fields.is_empty() {
-                body.append(&sel(&format!("<span alpha=\"60%\">{}</span>", say("signal_card.no_inputs", &[]))));
+                body.append(&sel(&format!(
+                    "<span alpha=\"60%\">{}</span>",
+                    say("signal_card.no_inputs", &[])
+                )));
             } else {
-                body.append(&gtk::Label::builder().label(say("signal_card.inputs", &[])).xalign(0.).css_classes(["ref-kind"]).build());
-                let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+                body.append(
+                    &gtk::Label::builder()
+                        .label(say("signal_card.inputs", &[]))
+                        .xalign(0.)
+                        .css_classes(["ref-kind"])
+                        .build(),
+                );
+                let list = gtk::ListBox::builder()
+                    .selection_mode(gtk::SelectionMode::None)
+                    .css_classes(["boxed-list"])
+                    .build();
                 for (name, ty, required, doc) in fields {
                     let e = |t: &str| glib::markup_escape_text(t).to_string();
                     let line = format!(
                         "<tt><b>{}</b></tt>{}{}{}",
                         e(name),
-                        if ty.is_empty() { String::new() } else { format!("  <tt>{}</tt>", e(ty)) },
-                        if *required { format!("  <span alpha=\"60%\">{}</span>", say("signal_card.required", &[])) } else { String::new() },
-                        if doc.is_empty() { String::new() } else { format!("\n<span alpha=\"75%\">{}</span>", e(doc)) }
+                        if ty.is_empty() {
+                            String::new()
+                        } else {
+                            format!("  <tt>{}</tt>", e(ty))
+                        },
+                        if *required {
+                            format!(
+                                "  <span alpha=\"60%\">{}</span>",
+                                say("signal_card.required", &[])
+                            )
+                        } else {
+                            String::new()
+                        },
+                        if doc.is_empty() {
+                            String::new()
+                        } else {
+                            format!("\n<span alpha=\"75%\">{}</span>", e(doc))
+                        }
                     );
                     let l = sel(&line);
                     l.set_margin_top(6);
@@ -1342,7 +1618,13 @@ impl View {
             }
         }
         if !card.places.is_empty() {
-            body.append(&gtk::Label::builder().label(say("signal.locations", &[])).xalign(0.).css_classes(["ref-kind"]).build());
+            body.append(
+                &gtk::Label::builder()
+                    .label(say("signal.locations", &[]))
+                    .xalign(0.)
+                    .css_classes(["ref-kind"])
+                    .build(),
+            );
             let locs = gtk::Box::new(gtk::Orientation::Vertical, 2);
             for place in card.places.iter().filter(|p| !p.as_it_was) {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -1350,22 +1632,42 @@ impl View {
                     .hexpand(true)
                     .tooltip_text(&place.full)
                     .css_classes(["flat", "ref-loc"])
-                    .child(&gtk::Label::builder().label(&place.text).xalign(0.).ellipsize(gtk::pango::EllipsizeMode::Middle).build())
+                    .child(
+                        &gtk::Label::builder()
+                            .label(&place.text)
+                            .xalign(0.)
+                            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                            .build(),
+                    )
                     .build();
-                let (weak, s2, n2, index) = (Rc::downgrade(shell), signal.clone(), surface.to_owned(), place.index);
+                let (weak, s2, n2, index) = (
+                    Rc::downgrade(shell),
+                    signal.clone(),
+                    surface.to_owned(),
+                    place.index,
+                );
                 b.connect_clicked(move |b| {
                     if let Some(shell) = weak.upgrade() {
                         open_location(&shell, &s2, &n2, index, false, b);
                     }
                 });
                 row.append(&b);
-                if card.places.iter().any(|p| p.as_it_was && p.index == place.index) {
+                if card
+                    .places
+                    .iter()
+                    .any(|p| p.as_it_was && p.index == place.index)
+                {
                     let was = gtk::Button::builder()
                         .label("As it was")
                         .tooltip_text("Open the version that was read when it was looked up")
                         .css_classes(["flat"])
                         .build();
-                    let (weak, s2, n2, index) = (Rc::downgrade(shell), signal.clone(), surface.to_owned(), place.index);
+                    let (weak, s2, n2, index) = (
+                        Rc::downgrade(shell),
+                        signal.clone(),
+                        surface.to_owned(),
+                        place.index,
+                    );
                     was.connect_clicked(move |b| {
                         if let Some(shell) = weak.upgrade() {
                             open_location(&shell, &s2, &n2, index, true, b);
@@ -1377,7 +1679,10 @@ impl View {
             }
             body.append(&locs);
             if let Some(read) = &card.read_from {
-                let l = sel(&format!("<span alpha=\"60%\">{}</span>", glib::markup_escape_text(read)));
+                let l = sel(&format!(
+                    "<span alpha=\"60%\">{}</span>",
+                    glib::markup_escape_text(read)
+                ));
                 l.add_css_class("caption");
                 body.append(&l);
             }
@@ -1398,7 +1703,8 @@ impl View {
                 .build();
             let (weak, s2, n2) = (Rc::downgrade(shell), signal.clone(), surface.to_owned());
             git.connect_clicked(move |_| {
-                if let (Some(shell), Some(r)) = (weak.upgrade(), s2.with(|s| s.refs.get(&n2).cloned()))
+                if let (Some(shell), Some(r)) =
+                    (weak.upgrade(), s2.with(|s| s.refs.get(&n2).cloned()))
                     && let Click::Git { rev, sha, folder } = page::git_of(&r)
                 {
                     show_git(&shell, rev, sha, folder);
@@ -1462,7 +1768,9 @@ impl PanelPage for View {
         for ask in &shell.scene {
             if let Some(name) = ask.strip_prefix("signal-card:") {
                 let shown = self.current.borrow().as_deref() == Some(name);
-                let ready = signal().is_some_and(|s| s.with(|st| st.refs.get(name).is_some_and(|r| r.status != "pending")));
+                let ready = signal().is_some_and(|s| {
+                    s.with(|st| st.refs.get(name).is_some_and(|r| r.status != "pending"))
+                });
                 if !shown && ready {
                     self.show_card(shell, name);
                 }
@@ -1470,7 +1778,8 @@ impl PanelPage for View {
         }
         self.draw(shell);
         // (signal-reader-open: the reader's page, once it's read something)
-        if shell.scene.iter().any(|a| a == "signal-reader-open") && self.reader.is_visible()
+        if shell.scene.iter().any(|a| a == "signal-reader-open")
+            && self.reader.is_visible()
             && self.stack.visible_child_name().as_deref() == Some("list")
         {
             self.stack.set_visible_child_name("reader");

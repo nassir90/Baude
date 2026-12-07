@@ -14,12 +14,11 @@ use client_core::{
     state::HostItem,
 };
 use gpui::{
-    AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px,
+    AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
+    prelude::FluentBuilder, px,
 };
-use gpui_component::{
-    ActiveTheme, Disableable, Selectable, Sizable, tooltip::Tooltip,
-};
+use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, tooltip::Tooltip};
 
 use super::{
     super::{
@@ -83,19 +82,32 @@ impl State {
 }
 
 /// path's thumbnail at px, if it's made: else asked for, the page drawn again once it is.
-fn thumb(shell: &mut Shell, path: &str, px: u32, cx: &mut Context<Shell>) -> Option<Arc<gpui::Image>> {
+fn thumb(
+    shell: &mut Shell,
+    path: &str,
+    px: u32,
+    cx: &mut Context<Shell>,
+) -> Option<Arc<gpui::Image>> {
     let key = (path.to_owned(), px);
     if let Some(hit) = shell.side.files.thumbs.get(&key) {
         return hit.clone();
     }
     shell.side.files.thumbs.insert(key.clone(), None);
     let (tx, rx) = futures::channel::oneshot::channel();
-    thumbs::thumbnail(path, px, move |t| {
-        let _ = tx.send(t);
-    }, None);
+    thumbs::thumbnail(
+        path,
+        px,
+        move |t| {
+            let _ = tx.send(t);
+        },
+        None,
+    );
     cx.spawn(async move |weak, cx| {
         if let Ok(Some(t)) = rx.await {
-            let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, t.png.clone()));
+            let image = Arc::new(gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                t.png.clone(),
+            ));
             let _ = weak.update(cx, |this, cx| {
                 this.side.files.thumbs.insert(key, Some(image));
                 cx.notify();
@@ -270,7 +282,8 @@ pub fn render(
                     .child(icon("adwaita/go-up-symbolic.svg").text_color(theme.foreground))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let state = &mut this.side.files;
-                        if let (Some(g), Some(r)) = (state.now.gallery.clone(), state.now.root.clone())
+                        if let (Some(g), Some(r)) =
+                            (state.now.gallery.clone(), state.now.root.clone())
                             && g.trim_end_matches('/') != r.trim_end_matches('/')
                         {
                             state.now.gallery = Some(core::parent(&g));
@@ -284,7 +297,16 @@ pub fn render(
             column()
                 .flex_1()
                 .min_w_0()
-                .child(row().w_full().child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::BOLD).child(title)))
+                .child(
+                    row().w_full().child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(title),
+                    ),
+                )
                 .child(
                     div()
                         .text_size(px(metrics.caption))
@@ -295,7 +317,11 @@ pub fn render(
         )
         .child(
             flat("files-mode")
-                .tooltip(if gallery.is_some() { Copy::show_tree() } else { Copy::show_gallery() })
+                .tooltip(if gallery.is_some() {
+                    Copy::show_tree()
+                } else {
+                    Copy::show_gallery()
+                })
                 .selected(gallery.is_some())
                 .child(
                     icon(if gallery.is_some() {
@@ -330,7 +356,12 @@ pub fn render(
                 .child(icon("adwaita/folder-open-symbolic.svg").text_color(theme.foreground))
                 .on_click(cx.listener(|this, _, _, _| {
                     let now = &this.side.files.now;
-                    if let Some(p) = now.gallery.clone().or(now.selected.clone()).or(now.root.clone()) {
+                    if let Some(p) = now
+                        .gallery
+                        .clone()
+                        .or(now.selected.clone())
+                        .or(now.root.clone())
+                    {
                         core::launch(&p, true);
                     }
                 })),
@@ -372,7 +403,12 @@ pub fn render(
     page.into_any_element()
 }
 
-fn tree_view(shell: &mut Shell, root: &str, metrics: Metrics, cx: &mut Context<Shell>) -> AnyElement {
+fn tree_view(
+    shell: &mut Shell,
+    root: &str,
+    metrics: Metrics,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let theme = cx.theme().clone();
     let open = shell.side.files.open_set();
     let mut listed_now = Vec::new();
@@ -398,13 +434,31 @@ fn tree_view(shell: &mut Shell, root: &str, metrics: Metrics, cx: &mut Context<S
         let at = |j: usize| x0 + j as f32 * INDENT + core::THUMB as f32 / 2.;
         for j in 0..r.depth.saturating_sub(1) {
             if r.passing.get(j + 1).copied().unwrap_or(false) {
-                lines.push(div().absolute().left(px(at(j))).top_0().h(px(ROW_H)).w(px(1.)).bg(line).into_any_element());
+                lines.push(
+                    div()
+                        .absolute()
+                        .left(px(at(j)))
+                        .top_0()
+                        .h(px(ROW_H))
+                        .w(px(1.))
+                        .bg(line)
+                        .into_any_element(),
+                );
             }
         }
         if r.depth > 0 {
             let x = at(r.depth - 1);
             let down = if r.last { mid } else { ROW_H };
-            lines.push(div().absolute().left(px(x)).top_0().h(px(down + 1.)).w(px(1.)).bg(line).into_any_element());
+            lines.push(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top_0()
+                    .h(px(down + 1.))
+                    .w(px(1.))
+                    .bg(line)
+                    .into_any_element(),
+            );
             lines.push(
                 div()
                     .absolute()
@@ -431,13 +485,20 @@ fn tree_view(shell: &mut Shell, root: &str, metrics: Metrics, cx: &mut Context<S
         }
         let name = r.entry.name.clone();
         let face: AnyElement = if r.entry.is_dir {
-            icon(icon_asset(core::folder_icon(r.open))).text_color(theme.foreground).into_any_element()
+            icon(icon_asset(core::folder_icon(r.open)))
+                .text_color(theme.foreground)
+                .into_any_element()
         } else if thumbs::wanted(&path)
             && let Some(image) = thumb(shell, &path, core::THUMB * 2, cx)
         {
-            img(image).size(px(core::THUMB as f32)).rounded(px(3.)).into_any_element()
+            img(image)
+                .size(px(core::THUMB as f32))
+                .rounded(px(3.))
+                .into_any_element()
         } else {
-            icon(icon_asset(core::file_icon(&name))).text_color(theme.foreground).into_any_element()
+            icon(icon_asset(core::file_icon(&name)))
+                .text_color(theme.foreground)
+                .into_any_element()
         };
         let dimmed = shell.side.files.ignored.contains(&path);
         let picked = selected.as_deref() == Some(path.as_str());
@@ -463,7 +524,13 @@ fn tree_view(shell: &mut Shell, root: &str, metrics: Metrics, cx: &mut Context<S
                         .pl(px(icon_x))
                         .pr(px(8.))
                         .gap(px(6.))
-                        .child(div().w(px(core::THUMB as f32)).flex().justify_center().child(face))
+                        .child(
+                            div()
+                                .w(px(core::THUMB as f32))
+                                .flex()
+                                .justify_center()
+                                .child(face),
+                        )
                         .child(div().flex_1().min_w_0().truncate().child(name)),
                 )
                 .tooltip(move |window, cx| {
@@ -473,7 +540,11 @@ fn tree_view(shell: &mut Shell, root: &str, metrics: Metrics, cx: &mut Context<S
                         column()
                             .gap(px(6.))
                             .when_some(big.clone(), |el, image| {
-                                el.child(img(image).max_w(px(core::PREVIEW as f32)).max_h(px(core::PREVIEW as f32)))
+                                el.child(
+                                    img(image)
+                                        .max_w(px(core::PREVIEW as f32))
+                                        .max_h(px(core::PREVIEW as f32)),
+                                )
                             })
                             .child(tip.clone())
                     })
@@ -546,28 +617,36 @@ fn gallery_view(
                 .child(Copy::empty_folder()),
         );
     }
-    for (r, line) in core::justify(&folders, &files, width.max(120.)).into_iter().enumerate() {
+    for (r, line) in core::justify(&folders, &files, width.max(120.))
+        .into_iter()
+        .enumerate()
+    {
         match line {
             GalleryRow::Folders(folders) => {
                 let mut flow = div().flex().flex_wrap().gap(px(core::GAP));
                 for (i, e) in folders.into_iter().enumerate() {
                     let path = e.path.clone();
                     flow = flow.child(
-                        gpui_component::button::Button::new(SharedString::from(format!("gfolder:{i}")))
-                            .outline()
-                            .small()
-                            .tooltip(e.name.clone())
-                            .child(
-                                row()
-                                    .gap(px(6.))
-                                    .child(icon("adwaita/folder-symbolic.svg").text_color(theme.foreground))
-                                    .child(core::short_name(&e.name, 18)),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.side.files.now.gallery = Some(path.clone());
-                                keep(&mut this.side.files);
-                                cx.notify();
-                            })),
+                        gpui_component::button::Button::new(SharedString::from(format!(
+                            "gfolder:{i}"
+                        )))
+                        .outline()
+                        .small()
+                        .tooltip(e.name.clone())
+                        .child(
+                            row()
+                                .gap(px(6.))
+                                .child(
+                                    icon("adwaita/folder-symbolic.svg")
+                                        .text_color(theme.foreground),
+                                )
+                                .child(core::short_name(&e.name, 18)),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.side.files.now.gallery = Some(path.clone());
+                            keep(&mut this.side.files);
+                            cx.notify();
+                        })),
                     );
                 }
                 grid = grid.child(flow);
@@ -640,7 +719,12 @@ fn gallery_view(
 }
 
 /// A row's menu (FilesPage.menu): Show as a gallery (a folder's), Copy Path, Open in your file manager.
-fn menu(shell: &mut Shell, path: &str, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Shell>) -> AnyElement {
+fn menu(
+    shell: &mut Shell,
+    path: &str,
+    at: gpui::Point<gpui::Pixels>,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let theme = cx.theme().clone();
     let is_dir = std::path::Path::new(path).is_dir();
     let mut items: Vec<(String, u8)> = Vec::new();
@@ -667,7 +751,9 @@ fn menu(shell: &mut Shell, path: &str, at: gpui::Point<gpui::Pixels>, cx: &mut C
                             this.side.files.copied = Some(std::time::Instant::now());
                             let weak = cx.entity().downgrade();
                             cx.spawn(async move |_, cx| {
-                                cx.background_executor().timer(std::time::Duration::from_millis(2600)).await;
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(2600))
+                                    .await;
                                 let _ = weak.update(cx, |_, cx| cx.notify());
                             })
                             .detach();
@@ -701,18 +787,24 @@ fn menu(shell: &mut Shell, path: &str, at: gpui::Point<gpui::Pixels>, cx: &mut C
 
 /// The large view (Lightbox.open_files), over the whole window: one picture as big as it lets it be, ‹ › to go
 /// through the folder's others, a click outside to close.
-pub fn lightbox(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Option<AnyElement> {
+pub fn lightbox(
+    shell: &mut Shell,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
     let (paths, at) = shell.side.files.lightbox.clone()?;
     let theme = cx.theme().clone();
     let path = paths.get(at)?.clone();
     let size = window.viewport_size();
     let n = paths.len();
-    let step = move |d: i64| move |this: &mut Shell, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Shell>| {
-        if let Some((paths, at)) = this.side.files.lightbox.as_mut() {
-            let n = paths.len() as i64;
-            *at = ((*at as i64 + d).rem_euclid(n.max(1))) as usize;
+    let step = move |d: i64| {
+        move |this: &mut Shell, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Shell>| {
+            if let Some((paths, at)) = this.side.files.lightbox.as_mut() {
+                let n = paths.len() as i64;
+                *at = ((*at as i64 + d).rem_euclid(n.max(1))) as usize;
+            }
+            cx.notify();
         }
-        cx.notify();
     };
     Some(
         div()
@@ -748,7 +840,9 @@ pub fn lightbox(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>)
                 el.child(
                     div().absolute().left(px(16.)).top(size.height / 2.).child(
                         flat("lightbox-prev")
-                            .child(icon("adwaita/go-previous-symbolic.svg").text_color(gpui::white()))
+                            .child(
+                                icon("adwaita/go-previous-symbolic.svg").text_color(gpui::white()),
+                            )
                             .on_click(cx.listener(step(-1))),
                     ),
                 )

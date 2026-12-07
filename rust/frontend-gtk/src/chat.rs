@@ -168,17 +168,21 @@ pub fn markdown(source: &str) -> gtk::Box {
             Event::End(TagEnd::Emphasis) => markup.push_str("</i>"),
             Event::Start(Tag::Strikethrough) => markup.push_str("<s>"),
             Event::End(TagEnd::Strikethrough) => markup.push_str("</s>"),
-            Event::Start(Tag::Link { dest_url, .. }) => match crate::side_panel::signal::link_tags(&dest_url) {
-                Some((open, close)) => {
-                    markup.push_str(&open);
-                    link_ends.push(close);
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                match crate::side_panel::signal::link_tags(&dest_url) {
+                    Some((open, close)) => {
+                        markup.push_str(&open);
+                        link_ends.push(close);
+                    }
+                    None => {
+                        let _ = write!(markup, "<a href=\"{}\">", escape(&dest_url));
+                        link_ends.push("</a>".into());
+                    }
                 }
-                None => {
-                    let _ = write!(markup, "<a href=\"{}\">", escape(&dest_url));
-                    link_ends.push("</a>".into());
-                }
-            },
-            Event::End(TagEnd::Link) => markup.push_str(&link_ends.pop().unwrap_or_else(|| "</a>".into())),
+            }
+            Event::End(TagEnd::Link) => {
+                markup.push_str(&link_ends.pop().unwrap_or_else(|| "</a>".into()))
+            }
             Event::Start(Tag::Heading { level, .. }) => {
                 flush(&container, &mut markup, blocks.last(), quotes > 0);
                 blocks.push(Block::Heading(level as u8));

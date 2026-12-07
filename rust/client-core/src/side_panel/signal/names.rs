@@ -7,7 +7,8 @@ use fancy_regex::Regex;
 
 pub const METHODS: &str = "GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS";
 pub const EXT: &str = "py|pyi|ts|tsx|js|jsx|mjs|cjs|rs|go|java|kt|rb|sh|bash|ya?ml|toml|json|md|css|scss|html|sql|tf|tsl|tsp|mmd|svg|ini|cfg|conf";
-pub const MORE_EXT: &str = "lock|txt|log|csv|png|jpe?g|gif|webp|pdf|xml|tpl|j2|mako|dockerfile|env|example|sample|bak";
+pub const MORE_EXT: &str =
+    "lock|txt|log|csv|png|jpe?g|gif|webp|pdf|xml|tpl|j2|mako|dockerfile|env|example|sample|bak";
 pub const KUBE_NAME: &str = r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?";
 
 fn re(pattern: &str) -> Regex {
@@ -53,7 +54,8 @@ pub fn key(text: &str) -> String {
 /// A commit hash as people write one: 7-12 hex digits, or all 40 (64), letters and digits both.
 pub fn hashlike(t: &str) -> bool {
     let n = t.len();
-    t.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    t.bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         && ((7..=12).contains(&n) || n == 40 || n == 64)
         && t.bytes().any(|b| b.is_ascii_alphabetic())
         && t.bytes().any(|b| b.is_ascii_digit())
@@ -73,7 +75,9 @@ pub fn symbolish(t: &str) -> bool {
     let Ok(Some(caps)) = M.captures(t) else {
         return false;
     };
-    let name = re(r"\[[^\]]*\]").replace_all(caps.get(1).unwrap().as_str(), "").into_owned();
+    let name = re(r"\[[^\]]*\]")
+        .replace_all(caps.get(1).unwrap().as_str(), "")
+        .into_owned();
     caps.get(2).is_some()
         || name.contains('.')
         || re(r"[a-z0-9]_\w|^_+[a-z]").is_match(&name).unwrap_or(false)
@@ -90,12 +94,18 @@ pub fn span(t: &str) -> Option<&'static str> {
     let id = r"[A-Za-z_]\w*";
     let dotted = format!(r"{id}(?:\.{id})*");
     if full_re(
-        &format!(r"(?:({dotted})\s*[:=]\s*)?\[?\{{\s*({id}\??(?:\s*,\s*{id}\??)+)(?:\s*,\s*(?:\.\.\.|…))?\s*\}}\]?"),
+        &format!(
+            r"(?:({dotted})\s*[:=]\s*)?\[?\{{\s*({id}\??(?:\s*,\s*{id}\??)+)(?:\s*,\s*(?:\.\.\.|…))?\s*\}}\]?"
+        ),
         &t,
     ) {
         return Some("shape");
     }
-    if let Ok(Some(c)) = re(&format!(r#"^([a-z_]\w*(?:\.{id})*):\s+(["']?)([\w.-]+)\2$"#)).captures(t.as_str()) {
+    if let Ok(Some(c)) = re(&format!(
+        r#"^([a-z_]\w*(?:\.{id})*):\s+(["']?)([\w.-]+)\2$"#
+    ))
+    .captures(t.as_str())
+    {
         let value = c.get(3).unwrap().as_str();
         let lower = value.to_lowercase();
         return ((re(r"[A-Za-z]{2}").is_match(value).unwrap_or(false)
@@ -110,7 +120,9 @@ pub fn span(t: &str) -> Option<&'static str> {
     if re(r"[A-Za-z_]\w").is_match(&t).unwrap_or(false)
         && re(r#"[=\["'(]|->"#).is_match(&t).unwrap_or(false)
         && !t.contains("://")
-        && !re(&format!(r"^(?:-|\$|(?:{METHODS})\s)")).is_match(&t).unwrap_or(false)
+        && !re(&format!(r"^(?:-|\$|(?:{METHODS})\s)"))
+            .is_match(&t)
+            .unwrap_or(false)
         && letters >= 3
     {
         return Some("excerpt");
@@ -134,8 +146,14 @@ pub fn kube_kind(word: &str) -> Option<&'static str> {
         ("Ingress", "ing ingress ingresses"),
         ("Namespace", "ns namespace namespaces"),
         ("ServiceAccount", "sa serviceaccount serviceaccounts"),
-        ("PersistentVolumeClaim", "pvc persistentvolumeclaim persistentvolumeclaims"),
-        ("HorizontalPodAutoscaler", "hpa horizontalpodautoscaler horizontalpodautoscalers"),
+        (
+            "PersistentVolumeClaim",
+            "pvc persistentvolumeclaim persistentvolumeclaims",
+        ),
+        (
+            "HorizontalPodAutoscaler",
+            "hpa horizontalpodautoscaler horizontalpodautoscalers",
+        ),
         ("NetworkPolicy", "netpol networkpolicy networkpolicies"),
         ("Role", "role roles"),
         ("RoleBinding", "rolebinding rolebindings"),
@@ -159,18 +177,30 @@ pub fn kube_kind(word: &str) -> Option<&'static str> {
 pub fn kube(t: &str) -> Option<(&'static str, String, String)> {
     let t = key(t);
     if let Ok(Some(c)) =
-        re(r"^(?:\{\{-?\s*)?\$?\.Values\.([A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*)(?:\s*-?\}\})?$").captures(t.as_str())
+        re(r"^(?:\{\{-?\s*)?\$?\.Values\.([A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*)(?:\s*-?\}\})?$")
+            .captures(t.as_str())
     {
         return Some(("values", c[1].to_owned(), String::new()));
     }
-    if let Ok(Some(c)) = re(r"^\.?((?:spec|metadata)(?:\.[A-Za-z_][\w-]*(?:\[[^\]]*\])?)+)$").captures(t.as_str()) {
-        return Some(("field", re(r"\[[^\]]*\]").replace_all(&c[1], "").into_owned(), String::new()));
+    if let Ok(Some(c)) =
+        re(r"^\.?((?:spec|metadata)(?:\.[A-Za-z_][\w-]*(?:\[[^\]]*\])?)+)$").captures(t.as_str())
+    {
+        return Some((
+            "field",
+            re(r"\[[^\]]*\]").replace_all(&c[1], "").into_owned(),
+            String::new(),
+        ));
     }
     if full_re(r"arn:aws:eks:[\w-]+:\d+:cluster/[\w.-]+", &t) {
         return Some(("context", t, String::new()));
     }
-    if let Ok(Some(c)) = re(&format!(r"^([A-Za-z][A-Za-z0-9]*)(?:\.[\w.]+)?/({KUBE_NAME})$")).captures(t.as_str())
-        && !re(&format!(r"(?i)\.(?:{EXT}|{MORE_EXT})$")).is_match(&c[2]).unwrap_or(false)
+    if let Ok(Some(c)) = re(&format!(
+        r"^([A-Za-z][A-Za-z0-9]*)(?:\.[\w.]+)?/({KUBE_NAME})$"
+    ))
+    .captures(t.as_str())
+        && !re(&format!(r"(?i)\.(?:{EXT}|{MORE_EXT})$"))
+            .is_match(&c[2])
+            .unwrap_or(false)
         && let Some(kind) = kube_kind(&c[1])
     {
         return Some(("object", kind.to_owned(), c[2].to_owned()));
@@ -189,7 +219,10 @@ pub fn kube(t: &str) -> Option<(&'static str, String, String)> {
 pub fn command(t: &str) -> Option<(&'static str, String)> {
     let t = key(t);
     let mut words: Vec<&str> = t.split(' ').collect();
-    while words.first().is_some_and(|w| full_re(r"[A-Z_][A-Z0-9_]*=\S*", w)) {
+    while words
+        .first()
+        .is_some_and(|w| full_re(r"[A-Z_][A-Z0-9_]*=\S*", w))
+    {
         words.remove(0);
     }
     if words.len() < 2 || t.len() > 160 || !full_re(r"[\w./~-]+", words[0]) {
@@ -200,16 +233,27 @@ pub fn command(t: &str) -> Option<(&'static str, String)> {
     }
     if let Some(i) = words[..words.len() - 1].iter().position(|w| *w == "-m")
         && i > 0
-        && full_re(r"python[\d.]*", words[i - 1].rsplit('/').next().unwrap_or(""))
+        && full_re(
+            r"python[\d.]*",
+            words[i - 1].rsplit('/').next().unwrap_or(""),
+        )
         && full_re(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", words[i + 1])
     {
         return Some(("module", words[i + 1].to_owned()));
     }
     for w in &words {
-        if w.starts_with('-') || w.contains('<') || w.contains('$') || w.contains('*') || w.contains("://") {
+        if w.starts_with('-')
+            || w.contains('<')
+            || w.contains('$')
+            || w.contains('*')
+            || w.contains("://")
+        {
             continue;
         }
-        let w = w.rsplit_once('=').map_or(*w, |(_, v)| v).trim_matches(|c| c == '\'' || c == '"');
+        let w = w
+            .rsplit_once('=')
+            .map_or(*w, |(_, v)| v)
+            .trim_matches(|c| c == '\'' || c == '"');
         if full_re(&format!(r"(?i)[\w./~@+-]*[\w@+-]\.(?:{EXT})"), w) {
             return Some(("file", w.to_owned()));
         }
@@ -234,7 +278,10 @@ pub fn kind(text: &str) -> Option<&'static str> {
     }
     if full_re(&format!(r"(?:{METHODS})\s+(?:…|\.\.\.)?/\S*"), &t)
         || full_re(r"(?:…|\.\.\.)/[\w.{}<>:~*-]+(?:/[\w.{}<>:~*-]*)*", &t)
-        || full_re(r"/(?:v\d+|api|private|internal|auth|__[\w-]+)(?:/[\w.{}<>:~*-]*)*(?:…|\.\.\.)?", &t)
+        || full_re(
+            r"/(?:v\d+|api|private|internal|auth|__[\w-]+)(?:/[\w.{}<>:~*-]*)*(?:…|\.\.\.)?",
+            &t,
+        )
     {
         return Some("route");
     }
@@ -251,10 +298,17 @@ pub fn kind(text: &str) -> Option<&'static str> {
         return Some("cli");
     }
     if let Some((what, _, _)) = kube(&t) {
-        return Some(if what == "values" || what == "field" { "config" } else { "k8s" });
+        return Some(if what == "values" || what == "field" {
+            "config"
+        } else {
+            "k8s"
+        });
     }
     if t.contains(' ') {
-        if re(r"^(?:[\w./~-]*/)?(?:kubectl|kubectx|oc|helm)\s").is_match(&t).unwrap_or(false) {
+        if re(r"^(?:[\w./~-]*/)?(?:kubectl|kubectx|oc|helm)\s")
+            .is_match(&t)
+            .unwrap_or(false)
+        {
             return command(&t).map(|_| "cli");
         }
         return if (t.contains('(') && symbolish(&t)) || span(&t).is_some() {
@@ -276,13 +330,18 @@ pub fn kind(text: &str) -> Option<&'static str> {
         let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
         if !path.ends_with('/')
             && !path.starts_with(['/', '~', '.'])
-            && !re(r"\.[A-Za-z][A-Za-z0-9]{0,7}$").is_match(last).unwrap_or(false)
+            && !re(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
+                .is_match(last)
+                .unwrap_or(false)
         {
             return Some("branch");
         }
         return Some("file");
     }
-    if full_re(&format!(r"(?i)[\w@+-][\w.@+-]*\.(?:{EXT}|{MORE_EXT})"), &path) {
+    if full_re(
+        &format!(r"(?i)[\w@+-][\w.@+-]*\.(?:{EXT}|{MORE_EXT})"),
+        &path,
+    ) {
         return Some("file");
     }
     (symbolish(&t) || span(&t).is_some()).then_some("symbol")
@@ -298,11 +357,48 @@ pub fn quiet(surface: &str) -> bool {
 
 /// Well-known cloud, hosting and platform providers: never a link, nor their products (CLOUD_PROVIDERS).
 const CLOUD_PROVIDERS: &[&str] = &[
-    "cloudflare", "vercel", "netlify", "supabase", "firebase", "shopify", "aws", "amazon web services", "gcp",
-    "google cloud", "google cloud platform", "azure", "microsoft azure", "heroku", "digitalocean", "digital ocean",
-    "fly.io", "linode", "akamai", "fastly", "hetzner", "ovh", "ovhcloud", "render.com", "railway.app", "planetscale",
-    "upstash", "appwrite", "auth0", "okta", "stripe", "twilio", "sendgrid", "mailgun", "sentry", "datadog",
-    "new relic", "github pages", "oracle cloud", "ibm cloud", "alibaba cloud", "backblaze",
+    "cloudflare",
+    "vercel",
+    "netlify",
+    "supabase",
+    "firebase",
+    "shopify",
+    "aws",
+    "amazon web services",
+    "gcp",
+    "google cloud",
+    "google cloud platform",
+    "azure",
+    "microsoft azure",
+    "heroku",
+    "digitalocean",
+    "digital ocean",
+    "fly.io",
+    "linode",
+    "akamai",
+    "fastly",
+    "hetzner",
+    "ovh",
+    "ovhcloud",
+    "render.com",
+    "railway.app",
+    "planetscale",
+    "upstash",
+    "appwrite",
+    "auth0",
+    "okta",
+    "stripe",
+    "twilio",
+    "sendgrid",
+    "mailgun",
+    "sentry",
+    "datadog",
+    "new relic",
+    "github pages",
+    "oracle cloud",
+    "ibm cloud",
+    "alibaba cloud",
+    "backblaze",
 ];
 
 /// Whether a name is a cloud provider's, or one and a word after it (AWS Lambda): never a link (P272). Written all in
@@ -328,14 +424,40 @@ pub fn cloud_provider(surface: &str) -> bool {
 
 /// Claude Code's built-in tools (signalrefs' TOOL_NAMES' start: what the CLI lists).
 pub const TOOL_NAMES: &[&str] = &[
-    "Agent", "Task", "Bash", "BashOutput", "Edit", "MultiEdit", "Write", "Read", "Glob", "Grep", "LS", "NotebookEdit",
-    "NotebookRead", "WebFetch", "WebSearch", "TodoWrite", "ExitPlanMode", "KillShell", "KillBash", "Skill",
-    "SlashCommand", "AskUserQuestion", "ListMcpResourcesTool", "ReadMcpResourceTool", "TaskOutput", "TaskStop",
+    "Agent",
+    "Task",
+    "Bash",
+    "BashOutput",
+    "Edit",
+    "MultiEdit",
+    "Write",
+    "Read",
+    "Glob",
+    "Grep",
+    "LS",
+    "NotebookEdit",
+    "NotebookRead",
+    "WebFetch",
+    "WebSearch",
+    "TodoWrite",
+    "ExitPlanMode",
+    "KillShell",
+    "KillBash",
+    "Skill",
+    "SlashCommand",
+    "AskUserQuestion",
+    "ListMcpResourcesTool",
+    "ReadMcpResourceTool",
+    "TaskOutput",
+    "TaskStop",
 ];
 
 /// Claude Code's built-in subagent types.
 pub const SUBAGENTS_BUILT_IN: &[(&str, &str)] = &[
-    ("general-purpose", "researches, searches and runs multi-step tasks (all tools)"),
+    (
+        "general-purpose",
+        "researches, searches and runs multi-step tasks (all tools)",
+    ),
     ("Explore", "searches a codebase fast, read-only"),
     ("Plan", "designs an implementation plan, read-only"),
     ("statusline-setup", "configures the status line"),
@@ -344,16 +466,32 @@ pub const SUBAGENTS_BUILT_IN: &[(&str, &str)] = &[
 
 /// Whether a backticked name is a tool, subagent type or skill (ref_tool_kind): a tool name that's a plain word
 /// counts only with "tool" beside it.
-pub fn tool_kind(name: &str, before: &str, after: &str, agents: &[String], skills: &[String]) -> Option<&'static str> {
+pub fn tool_kind(
+    name: &str,
+    before: &str,
+    after: &str,
+    agents: &[String],
+    skills: &[String],
+) -> Option<&'static str> {
     if TOOL_NAMES.contains(&name) || name.starts_with("mcp__") {
         if full_re(r"[A-Z][a-z]+", name) {
             let near = format!(
                 "{} {}",
-                before.chars().rev().take(40).collect::<String>().chars().rev().collect::<String>(),
+                before
+                    .chars()
+                    .rev()
+                    .take(40)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>(),
                 after.chars().take(40).collect::<String>()
             )
             .to_lowercase();
-            return re(r"\btools?\b").is_match(&near).unwrap_or(false).then_some("tool");
+            return re(r"\btools?\b")
+                .is_match(&near)
+                .unwrap_or(false)
+                .then_some("tool");
         }
         return Some("tool");
     }
@@ -377,7 +515,12 @@ pub fn kube_hint(before: &str, after: &str) -> Option<String> {
         .captures(after)
         .ok()
         .flatten()
-        .or_else(|| re(&format!(r"\b({hint})\s+$")).captures(before).ok().flatten())?;
+        .or_else(|| {
+            re(&format!(r"\b({hint})\s+$"))
+                .captures(before)
+                .ok()
+                .flatten()
+        })?;
     let word = caught[1].split(' ').next_back().unwrap_or("").to_owned();
     Some(if word == "context" {
         "context".into()
@@ -438,9 +581,10 @@ pub fn candidates(
     let (text, blocks) = without_blocks(text);
     for block in blocks {
         for m in BLOCK_ROUTE.find_iter(block.as_str()).flatten() {
-            found
-                .entry(key(m.as_str()))
-                .or_insert(Candidate { kind: "route", strong: false });
+            found.entry(key(m.as_str())).or_insert(Candidate {
+                kind: "route",
+                strong: false,
+            });
         }
     }
     let parts = code_split(&text);
@@ -449,23 +593,52 @@ pub fn candidates(
             let before = if i > 0 { parts[i - 1].0.as_str() } else { "" };
             let after = parts.get(i + 1).map_or("", |p| p.0.as_str());
             if let Some(tool) = tool_kind(part, before, after, agents, skills) {
-                found.insert(part.clone(), Candidate { kind: tool, strong: true });
-            } else if let Some(hint) = kube_hint(before, after).filter(|_| full_re(KUBE_NAME, part)) {
-                found.insert(part.clone(), Candidate { kind: "k8s", strong: hint != "context" });
+                found.insert(
+                    part.clone(),
+                    Candidate {
+                        kind: tool,
+                        strong: true,
+                    },
+                );
+            } else if let Some(hint) = kube_hint(before, after).filter(|_| full_re(KUBE_NAME, part))
+            {
+                found.insert(
+                    part.clone(),
+                    Candidate {
+                        kind: "k8s",
+                        strong: hint != "context",
+                    },
+                );
                 hints.insert(part.clone(), hint);
             } else if let Some(k) = kind(part) {
-                found.insert(key(part), Candidate { kind: k, strong: !quiet(part) });
+                found.insert(
+                    key(part),
+                    Candidate {
+                        kind: k,
+                        strong: !quiet(part),
+                    },
+                );
             } else if full_re(r"\d{7,12}", part) {
-                found.insert(part.clone(), Candidate { kind: "commit", strong: false });
+                found.insert(
+                    part.clone(),
+                    Candidate {
+                        kind: "commit",
+                        strong: false,
+                    },
+                );
             }
             continue;
         }
         let plain = re(r"\[[^\]]*\]\([^)\s]*\)|https?://\S+").replace_all(part, " ");
-        for c in re(r"\b([A-Z][A-Za-z]+|mcp__[\w-]+) tool\b").captures_iter(&*plain).flatten() {
+        for c in re(r"\b([A-Z][A-Za-z]+|mcp__[\w-]+) tool\b")
+            .captures_iter(&*plain)
+            .flatten()
+        {
             if TOOL_NAMES.contains(&&c[1]) {
-                found
-                    .entry(c[0].to_owned())
-                    .or_insert(Candidate { kind: "tool", strong: true });
+                found.entry(c[0].to_owned()).or_insert(Candidate {
+                    kind: "tool",
+                    strong: true,
+                });
             }
         }
         for c in PLAIN.captures_iter(&*plain).flatten() {
@@ -477,7 +650,10 @@ pub fn candidates(
             if k == "commit" && !hashlike(s) {
                 continue;
             }
-            found.entry(key(s)).or_insert(Candidate { kind: k, strong: false });
+            found.entry(key(s)).or_insert(Candidate {
+                kind: k,
+                strong: false,
+            });
         }
     }
     found
@@ -506,14 +682,19 @@ const CATALOGUE_STOP: &str = "main master develop development dev staging stage 
 /// Whether a name is distinctive enough to link wherever it's written (catalogue_shaped).
 pub fn catalogue_shaped(name: &str) -> bool {
     name.chars().count() >= 4
-        && name.chars().any(|c| "-_./".contains(c) || c.is_ascii_digit())
+        && name
+            .chars()
+            .any(|c| "-_./".contains(c) || c.is_ascii_digit())
         && !CATALOGUE_STOP.split(' ').any(|w| w == name.to_lowercase())
         && !name.starts_with('_')
         && !full_re(r"v?[\d.:/-]+\w?", name)
 }
 
 /// The names in a reply the catalogue has (catalogue_hits): in prose the distinctive ones, in backticks any.
-pub fn catalogue_hits(text: &str, has: &dyn Fn(&str) -> Option<&'static str>) -> BTreeMap<String, Candidate> {
+pub fn catalogue_hits(
+    text: &str,
+    has: &dyn Fn(&str) -> Option<&'static str>,
+) -> BTreeMap<String, Candidate> {
     let mut found = BTreeMap::new();
     let (text, _) = without_blocks(text);
     for (part, code) in code_split(&text) {
@@ -527,7 +708,9 @@ pub fn catalogue_hits(text: &str, has: &dyn Fn(&str) -> Option<&'static str>) ->
                 if catalogue_shaped(&token)
                     && let Some(kind) = has(&token)
                 {
-                    found.entry(token).or_insert(Candidate { kind, strong: true });
+                    found
+                        .entry(token)
+                        .or_insert(Candidate { kind, strong: true });
                 }
             }
         }
@@ -564,7 +747,13 @@ mod tests {
             &[],
             &mut hints,
         );
-        for name in ["loop.py:11", "tick()", "STALE_AFTER", "SVC_RUNNER_KEY", "a1b2c3d"] {
+        for name in [
+            "loop.py:11",
+            "tick()",
+            "STALE_AFTER",
+            "SVC_RUNNER_KEY",
+            "a1b2c3d",
+        ] {
             assert!(found.contains_key(name), "{name}: {found:?}");
         }
         assert!(!found["SVC_RUNNER_KEY"].strong && found["STALE_AFTER"].strong);
@@ -585,6 +774,14 @@ mod tests {
     #[test]
     fn spans_split() {
         let parts = code_split("a `b` c `d");
-        assert_eq!(parts, vec![("a ".into(), false), ("b".into(), true), (" c `".into(), false), ("d".into(), false)]);
+        assert_eq!(
+            parts,
+            vec![
+                ("a ".into(), false),
+                ("b".into(), true),
+                (" c `".into(), false),
+                ("d".into(), false)
+            ]
+        );
     }
 }

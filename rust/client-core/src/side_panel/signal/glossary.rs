@@ -29,7 +29,13 @@ PRAGMA user_version = 2;
 ";
 
 /// What makes a folder a package a language server starts in: its names are that scope's (SCOPE_MARKERS).
-const SCOPE_MARKERS: &[&str] = &["pyproject.toml", "setup.py", "setup.cfg", "package.json", "tsconfig.json"];
+const SCOPE_MARKERS: &[&str] = &[
+    "pyproject.toml",
+    "setup.py",
+    "setup.cfg",
+    "package.json",
+    "tsconfig.json",
+];
 
 /// Where a folder's names are kept, and which are its own (lookup.signal_place): store, the repository's .baude (its
 /// main checkout's), else the folder's; checkout, "" for the main checkout, else the worktree's top; scope, the
@@ -57,7 +63,8 @@ pub fn place(folder: &str) -> Place {
     let top = std::fs::canonicalize(&top)
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or(top);
-    let common = git_out(&folder, &["rev-parse", "--git-common-dir"]).unwrap_or_else(|| ".git".into());
+    let common =
+        git_out(&folder, &["rev-parse", "--git-common-dir"]).unwrap_or_else(|| ".git".into());
     let common = std::fs::canonicalize(Path::new(&folder).join(&common))
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or(common);
@@ -77,7 +84,11 @@ pub fn place(folder: &str) -> Place {
     }
     Place {
         store: Path::new(&main).join(".baude"),
-        checkout: if main == top { String::new() } else { top.clone() },
+        checkout: if main == top {
+            String::new()
+        } else {
+            top.clone()
+        },
         scope,
         top: Some(top),
     }
@@ -113,11 +124,16 @@ impl Glossary {
             std::fs::create_dir_all(&self.place.store).ok()?;
             let ignore = self.place.store.join(".gitignore");
             if !ignore.exists() {
-                let _ = std::fs::write(&ignore, "# Baude Signal's glossary (see Baude's README)\n*\n");
+                let _ = std::fs::write(
+                    &ignore,
+                    "# Baude Signal's glossary (see Baude's README)\n*\n",
+                );
             }
             let db = Connection::open(self.path()).ok()?;
             let _ = db.busy_timeout(std::time::Duration::from_secs(5));
-            let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(0);
+            let version: i64 = db
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap_or(0);
             if version < 2 {
                 db.execute_batch(SCHEMA).ok()?;
             }
@@ -192,7 +208,11 @@ impl Glossary {
             })
             .unwrap_or_default();
         let written_at: Option<f64> = db
-            .query_row("SELECT MIN(written_at) FROM mention WHERE entity_id = ?", params![eid], |r| r.get(0))
+            .query_row(
+                "SELECT MIN(written_at) FROM mention WHERE entity_id = ?",
+                params![eid],
+                |r| r.get(0),
+            )
             .ok()
             .flatten();
         let surface = surface.to_owned();

@@ -3,14 +3,7 @@
 //! replies (a reply with Signal links is drawn here, its paragraphs as interactive text: a click or hover on a name
 //! is Signal's), and their popovers. What's found and what a click does is client_core::side_panel::signal's.
 
-use std::{
-    cell::RefCell,
-    collections::BTreeSet,
-    ops::Range,
-    rc::Rc,
-    sync::Arc,
-    time::Duration,
-};
+use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc, sync::Arc, time::Duration};
 
 use client_core::{
     copy::say,
@@ -25,9 +18,10 @@ use client_core::{
     state::HostItem,
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FontStyle, FontWeight, InteractiveElement, InteractiveText,
-    IntoElement, ParentElement, Point, Pixels, SharedString, StatefulInteractiveElement, Styled, StyledText, Window,
-    deferred, anchored, div, prelude::FluentBuilder, px, svg,
+    AnyElement, App, AppContext, Context, Entity, FontStyle, FontWeight, InteractiveElement,
+    InteractiveText, IntoElement, ParentElement, Pixels, Point, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, Window, anchored, deferred, div,
+    prelude::FluentBuilder, px, svg,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Selectable, Sizable, Theme,
@@ -160,27 +154,36 @@ pub fn window(shell: &mut Shell, cx: &mut Context<Shell>) {
             }
             _ => {
                 if let Some(name) = ask.strip_prefix("signal-stale:") {
-                    let found = current().is_some_and(|s| s.with(|st| st.refs.get(name).is_some_and(|r| r.found())));
+                    let found = current()
+                        .is_some_and(|s| s.with(|st| st.refs.get(name).is_some_and(|r| r.found())));
                     if found {
                         current().unwrap().mark_stale(name);
                     }
                     found
                 } else if let Some(name) = ask.strip_prefix("signal-card:") {
-                    let found = current().is_some_and(|s| s.with(|st| st.refs.get(name).is_some_and(|r| r.status != "pending")));
+                    let found = current().is_some_and(|s| {
+                        s.with(|st| st.refs.get(name).is_some_and(|r| r.status != "pending"))
+                    });
                     if found {
                         shell.side.signal.card = Some(name.to_owned());
                     }
                     found
                 } else if let Some(name) = ask.strip_prefix("signal-pop:") {
                     let ready = current().is_some_and(|s| {
-                        !s.busy() && s.with(|st| st.refs.get(name).is_some_and(|r| r.status != "pending"))
+                        !s.busy()
+                            && s.with(|st| st.refs.get(name).is_some_and(|r| r.status != "pending"))
                     });
                     if ready {
                         // (pointing at the reply's first line, as near the link as the scene can say)
                         let at = gpui::point(px(420.), px(150.));
                         with(|w| {
                             w.pointer = at;
-                            w.pop = Some(Pop { surface: name.to_owned(), lookup: false, at, explain: None });
+                            w.pop = Some(Pop {
+                                surface: name.to_owned(),
+                                lookup: false,
+                                at,
+                                explain: None,
+                            });
                         });
                     }
                     ready
@@ -197,8 +200,20 @@ pub fn window(shell: &mut Shell, cx: &mut Context<Shell>) {
 }
 
 /// This chat's two switches (None: as they are), saved for the chat if save (set_signal).
-pub fn set_signal(shell: &mut Shell, on: Option<bool>, links: Option<bool>, save: bool, cx: &mut Context<Shell>) {
-    let (was_on, chat, cwd) = with(|w| (w.on && w.signal.as_ref().is_some_and(|s| !s.halted()), w.chat.clone(), w.cwd.clone()));
+pub fn set_signal(
+    shell: &mut Shell,
+    on: Option<bool>,
+    links: Option<bool>,
+    save: bool,
+    cx: &mut Context<Shell>,
+) {
+    let (was_on, chat, cwd) = with(|w| {
+        (
+            w.on && w.signal.as_ref().is_some_and(|s| !s.halted()),
+            w.chat.clone(),
+            w.cwd.clone(),
+        )
+    });
     let (on, links) = with(|w| {
         if let Some(on) = on {
             w.on = on;
@@ -233,9 +248,17 @@ pub fn set_signal(shell: &mut Shell, on: Option<bool>, links: Option<bool>, save
     }
     if save {
         if on && !was_on {
-            shell.side.signal.toast = Some((core::switched_toast(true, links, &[]), true, std::time::Instant::now()));
+            shell.side.signal.toast = Some((
+                core::switched_toast(true, links, &[]),
+                true,
+                std::time::Instant::now(),
+            ));
         } else if !on && was_on {
-            shell.side.signal.toast = Some((core::switched_toast(false, links, &stopped), false, std::time::Instant::now()));
+            shell.side.signal.toast = Some((
+                core::switched_toast(false, links, &stopped),
+                false,
+                std::time::Instant::now(),
+            ));
         }
     }
     if let Some(s) = &signal {
@@ -264,13 +287,17 @@ fn watch(signal: &Arc<Signal>, cx: &mut Context<Shell>) {
             if with(|w| w.watched != Some(id)) {
                 break;
             }
-            cx.background_executor().timer(Duration::from_millis(120)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
             let _ = changes.borrow_and_update();
             let Some(signal) = current() else { continue };
             let names = signal.with(|s| {
                 let mut h = 0usize;
                 for (k, r) in &s.refs {
-                    h = h.wrapping_mul(31).wrapping_add(k.len() + r.status.len() * 7 + r.locations.len());
+                    h = h
+                        .wrapping_mul(31)
+                        .wrapping_add(k.len() + r.status.len() * 7 + r.locations.len());
                 }
                 h
             });
@@ -320,10 +347,16 @@ pub fn header_button(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             cx.notify();
         }));
     let menu = open.then(|| {
-        let line = |id: &'static str, title: String, detail: String, value: bool, which: u8, cx: &mut Context<Shell>| {
+        let line = |id: &'static str,
+                    title: String,
+                    detail: String,
+                    value: bool,
+                    which: u8,
+                    cx: &mut Context<Shell>| {
             row()
                 .id(id)
                 .gap(px(12.))
+                .h(px(28.))
                 .w_full()
                 .child(div().flex_1().child(title))
                 .child(
@@ -343,10 +376,10 @@ pub fn header_button(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             .id("signal-menu")
             .occlude()
             .w(px(310.))
-            .gap(px(12.))
-            .pt(px(8.))
-            .pb(px(6.))
-            .px(px(10.))
+            .gap(px(10.))
+            .pt(px(12.))
+            .pb(px(10.))
+            .px(px(14.))
             .rounded(px(10.))
             .bg(theme.popover)
             .border_1()
@@ -373,25 +406,49 @@ pub fn header_button(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                 cx.notify();
             }));
         div().absolute().top_full().right_0().mt(px(4.)).child(
-            deferred(anchored().anchor(gpui::Corner::TopRight).snap_to_window_with_margin(px(8.)).child(body))
-                .with_priority(1),
+            deferred(
+                anchored()
+                    .anchor(gpui::Corner::TopRight)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(body),
+            )
+            .with_priority(1),
         )
     });
-    div().relative().child(button).children(menu).into_any_element()
+    div()
+        .relative()
+        .child(button)
+        .children(menu)
+        .into_any_element()
 }
 
 // ----------------------------------------------------------------------------------------- links in replies --
 
 /// A reply's Signal links, queueing it for Signal (once): empty with links hidden or none found.
 fn reply_links(text: &str) -> Vec<Link> {
-    let Some(signal) = current() else { return Vec::new() };
+    let Some(signal) = current() else {
+        return Vec::new();
+    };
     let message = links::message_key(text);
     let (on, show, first) = with(|w| (w.on, w.links, w.queued.insert(message.clone())));
     if first {
-        signal.queue(text, Mention { session: chat_id(), message, written_at: None }, Vec::new(), on);
+        signal.queue(
+            text,
+            Mention {
+                session: chat_id(),
+                message,
+                written_at: None,
+            },
+            Vec::new(),
+            on,
+        );
     }
     let replies = with(|w| {
-        if !w.replies.iter().any(|r| links::message_key(r) == links::message_key(text)) {
+        if !w
+            .replies
+            .iter()
+            .any(|r| links::message_key(r) == links::message_key(text))
+        {
             w.replies.push(text.to_owned());
         }
         w.replies.clone()
@@ -423,13 +480,26 @@ pub fn reply(
     base.color = theme.foreground;
     base.font_size = px(metrics.body).into();
     let mut out = column().gap(px(6.));
-    let mut block: Option<(String, Vec<(Range<usize>, Style)>, Vec<(Range<usize>, usize)>, u8, usize)> = None;
+    let mut block: Option<(
+        String,
+        Vec<(Range<usize>, Style)>,
+        Vec<(Range<usize>, usize)>,
+        u8,
+        usize,
+    )> = None;
     let mut styles: Vec<Style> = Vec::new();
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut raw_from: Option<(usize, u32)> = None;
     let mut n = 0usize;
-    let parser = Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES).into_offset_iter();
-    let flush = |block: &mut Option<(String, Vec<(Range<usize>, Style)>, Vec<(Range<usize>, usize)>, u8, usize)>,
+    let parser = Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES)
+        .into_offset_iter();
+    let flush = |block: &mut Option<(
+        String,
+        Vec<(Range<usize>, Style)>,
+        Vec<(Range<usize>, usize)>,
+        u8,
+        usize,
+    )>,
                  out: &mut gpui::Div,
                  n: &mut usize| {
         if let Some((plain, runs, linked, level, depth)) = block.take() {
@@ -437,15 +507,21 @@ pub fn reply(
                 return;
             }
             *n += 1;
-            out.extend([paragraph(index, *n, plain, runs, linked, level, depth, &found, shell, metrics, &theme, &base)]);
+            out.extend([paragraph(
+                index, *n, plain, runs, linked, level, depth, &found, shell, metrics, &theme, &base,
+            )]);
         }
     };
     for (event, range) in parser {
         if let Some((start, depth)) = raw_from {
             // (a code block, a table or a rule: by the markdown view, as written)
             match &event {
-                Event::Start(Tag::CodeBlock(_)) | Event::Start(Tag::Table(_)) => raw_from = Some((start, depth + 1)),
-                Event::End(TagEnd::CodeBlock) | Event::End(TagEnd::Table) if depth > 1 => raw_from = Some((start, depth - 1)),
+                Event::Start(Tag::CodeBlock(_)) | Event::Start(Tag::Table(_)) => {
+                    raw_from = Some((start, depth + 1))
+                }
+                Event::End(TagEnd::CodeBlock) | Event::End(TagEnd::Table) if depth > 1 => {
+                    raw_from = Some((start, depth - 1))
+                }
                 Event::End(TagEnd::CodeBlock) | Event::End(TagEnd::Table) => {
                     raw_from = None;
                     out = out.child(markdown("reply-raw", &text[start..range.end], window, cx));
@@ -472,7 +548,9 @@ pub fn reply(
                 flush(&mut block, &mut out, &mut n);
                 block = Some((String::new(), Vec::new(), Vec::new(), level as u8, 0));
             }
-            Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Heading(_)) => flush(&mut block, &mut out, &mut n),
+            Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Heading(_)) => {
+                flush(&mut block, &mut out, &mut n)
+            }
             Event::Start(Tag::List(first)) => {
                 flush(&mut block, &mut out, &mut n);
                 lists.push(first);
@@ -490,15 +568,29 @@ pub fn reply(
                         *k += 1;
                         m
                     }
-                    _ => if depth % 2 == 1 { "•".into() } else { "◦".into() },
+                    _ => {
+                        if depth % 2 == 1 {
+                            "•".into()
+                        } else {
+                            "◦".into()
+                        }
+                    }
                 };
-                block = Some((format!("{marker}\u{2003}"), Vec::new(), Vec::new(), 0, depth));
+                block = Some((
+                    format!("{marker}\u{2003}"),
+                    Vec::new(),
+                    Vec::new(),
+                    0,
+                    depth,
+                ));
             }
             Event::End(TagEnd::Item) => flush(&mut block, &mut out, &mut n),
             Event::Start(Tag::Strong) => styles.push(Style::Bold),
             Event::Start(Tag::Emphasis) => styles.push(Style::Italic),
             Event::Start(Tag::Strikethrough) => styles.push(Style::Strike),
-            Event::End(TagEnd::Strong) | Event::End(TagEnd::Emphasis) | Event::End(TagEnd::Strikethrough) => {
+            Event::End(TagEnd::Strong)
+            | Event::End(TagEnd::Emphasis)
+            | Event::End(TagEnd::Strikethrough) => {
                 styles.pop();
             }
             Event::Text(t) | Event::Code(t) => {
@@ -587,7 +679,13 @@ fn paragraph(
     for (at, text, logo) in inserts {
         plain.insert_str(at, &text);
         let len = text.len();
-        let shift = |x: usize, start: bool| if x > at || (x == at && start) { x + len } else { x };
+        let shift = |x: usize, start: bool| {
+            if x > at || (x == at && start) {
+                x + len
+            } else {
+                x
+            }
+        };
         for (r, _) in runs.iter_mut() {
             *r = shift(r.start, true)..shift(r.end, false);
         }
@@ -622,7 +720,10 @@ fn paragraph(
         if a == b {
             continue;
         }
-        let has = |s: Style| runs.iter().any(|(r, st)| *st == s && r.start <= a && r.end >= b);
+        let has = |s: Style| {
+            runs.iter()
+                .any(|(r, st)| *st == s && r.start <= a && r.end >= b)
+        };
         let mut font = base.font();
         if has(Style::Code) {
             font.family = mono.clone();
@@ -639,7 +740,10 @@ fn paragraph(
             color: base.color,
             background_color: has(Style::Code).then(|| theme.foreground.opacity(0.08)),
             underline: None,
-            strikethrough: has(Style::Strike).then_some(gpui::StrikethroughStyle { thickness: px(1.), color: None }),
+            strikethrough: has(Style::Strike).then_some(gpui::StrikethroughStyle {
+                thickness: px(1.),
+                color: None,
+            }),
         };
         if let Some((_, i)) = linked.iter().find(|(r, _)| r.start <= a && r.end >= b) {
             let link = &found[*i];
@@ -650,7 +754,11 @@ fn paragraph(
                 Look::Stale => (gpui::rgb(0xc27b00).into(), Some(gpui::rgb(0xc27b00).into())),
             };
             run.color = color;
-            run.underline = line.map(|c| gpui::UnderlineStyle { thickness: px(1.), color: Some(c), wavy: link.look == Look::Stale });
+            run.underline = line.map(|c| gpui::UnderlineStyle {
+                thickness: px(1.),
+                color: Some(c),
+                wavy: link.look == Look::Stale,
+            });
         }
         if counts.iter().any(|r| r.start <= a && r.end >= b) {
             run.color = base.color.opacity(0.6);
@@ -661,7 +769,13 @@ fn paragraph(
     let ranges: Vec<Range<usize>> = linked.iter().map(|(r, _)| r.clone()).collect();
     let surfaces: Vec<(String, String, String)> = linked
         .iter()
-        .map(|(_, i)| (found[*i].surface.clone(), found[*i].title.clone(), found[*i].href.clone()))
+        .map(|(_, i)| {
+            (
+                found[*i].surface.clone(),
+                found[*i].title.clone(),
+                found[*i].href.clone(),
+            )
+        })
         .collect();
     let (s1, s2, s3) = (surfaces.clone(), surfaces.clone(), surfaces);
     let (r2, r3) = (ranges.clone(), ranges.clone());
@@ -681,7 +795,9 @@ fn paragraph(
         .on_hover({
             let weak = shell.clone();
             move |ix, _e, _window, cx| {
-                let uri = ix.and_then(|ix| r2.iter().position(|r| r.contains(&ix))).map(|i| s2[i].0.clone());
+                let uri = ix
+                    .and_then(|ix| r2.iter().position(|r| r.contains(&ix)))
+                    .map(|i| s2[i].0.clone());
                 if with(|w| w.hovered == uri) {
                     return;
                 }
@@ -706,16 +822,28 @@ fn paragraph(
     };
     let ink = base.color;
     let logo_px = (size * 0.9).round();
-    let logos_layer = gpui::canvas(|_, _, _| (), move |_bounds, _, window, cx| {
-        let line = layout.line_height();
-        for (at, icon) in &logos {
-            if let Some(p) = layout.position_for_index(*at) {
-                let top = p.y + (line - px(logo_px)) / 2.;
-                let bounds = gpui::Bounds::new(gpui::point(p.x + px(1.), top), gpui::size(px(logo_px), px(logo_px)));
-                let _ = window.paint_svg(bounds, link_icon(icon).into(), gpui::TransformationMatrix::unit(), ink, cx);
+    let logos_layer = gpui::canvas(
+        |_, _, _| (),
+        move |_bounds, _, window, cx| {
+            let line = layout.line_height();
+            for (at, icon) in &logos {
+                if let Some(p) = layout.position_for_index(*at) {
+                    let top = p.y + (line - px(logo_px)) / 2.;
+                    let bounds = gpui::Bounds::new(
+                        gpui::point(p.x + px(1.), top),
+                        gpui::size(px(logo_px), px(logo_px)),
+                    );
+                    let _ = window.paint_svg(
+                        bounds,
+                        link_icon(icon).into(),
+                        gpui::TransformationMatrix::unit(),
+                        ink,
+                        cx,
+                    );
+                }
             }
-        }
-    })
+        },
+    )
     .absolute()
     .top_0()
     .left_0()
@@ -734,25 +862,59 @@ fn open_ref(shell: &mut Shell, surface: &str, at: Point<Pixels>, cx: &mut Contex
     let Some(signal) = current() else { return };
     let message = with(|w| w.message.clone());
     match page::click_in(&signal, surface, message.as_deref()) {
-        Click::Explain(r) => with(|w| w.pop = Some(Pop { surface: surface.to_owned(), lookup: false, at, explain: Some(r) })),
+        Click::Explain(r) => with(|w| {
+            w.pop = Some(Pop {
+                surface: surface.to_owned(),
+                lookup: false,
+                at,
+                explain: Some(r),
+            })
+        }),
         Click::Nothing => {}
         Click::Open { path, .. } => {
             super::files::open_file(shell, &path);
         }
-        Click::Lookup => with(|w| w.pop = Some(Pop { surface: surface.to_owned(), lookup: true, at, explain: None })),
-        Click::Popover | Click::Schema => with(|w| w.pop = Some(Pop { surface: surface.to_owned(), lookup: false, at, explain: None })),
+        Click::Lookup => with(|w| {
+            w.pop = Some(Pop {
+                surface: surface.to_owned(),
+                lookup: true,
+                at,
+                explain: None,
+            })
+        }),
+        Click::Popover | Click::Schema => with(|w| {
+            w.pop = Some(Pop {
+                surface: surface.to_owned(),
+                lookup: false,
+                at,
+                explain: None,
+            })
+        }),
         Click::Git { rev, sha, folder } => show_git(shell, rev, sha, folder, cx),
         Click::Url(url) => cx.open_url(&url),
         Click::Card => show_ref(shell, surface, cx),
         Click::CommitFirst => match page::commit_now(&signal, surface) {
             Some(sha) => show_git(shell, None, Some(sha), None, cx),
-            None => with(|w| w.pop = Some(Pop { surface: surface.to_owned(), lookup: true, at, explain: None })),
+            None => with(|w| {
+                w.pop = Some(Pop {
+                    surface: surface.to_owned(),
+                    lookup: true,
+                    at,
+                    explain: None,
+                })
+            }),
         },
     }
     cx.notify();
 }
 
-fn show_git(shell: &mut Shell, rev: Option<String>, sha: Option<String>, folder: Option<String>, cx: &mut Context<Shell>) {
+fn show_git(
+    shell: &mut Shell,
+    rev: Option<String>,
+    sha: Option<String>,
+    folder: Option<String>,
+    cx: &mut Context<Shell>,
+) {
     shell.show_page(Page::Git, cx);
     super::git::focus(shell, rev.as_deref(), sha.as_deref(), folder.as_deref());
 }
@@ -780,9 +942,14 @@ pub fn overlay(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) 
         };
         if let Some(body) = body {
             out.push(
-                deferred(anchored().position(pop.at + gpui::point(px(-40.), px(14.))).snap_to_window_with_margin(px(8.)).child(body))
-                    .with_priority(2)
-                    .into_any_element(),
+                deferred(
+                    anchored()
+                        .position(pop.at + gpui::point(px(-40.), px(14.)))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(body),
+                )
+                .with_priority(2)
+                .into_any_element(),
             );
         }
     }
@@ -847,19 +1014,33 @@ fn markup(text: &str, theme: &Theme, mono: &SharedString) -> AnyElement {
         if r.mono {
             piece = piece.font_family(mono.clone());
         }
-        let colour = if r.link.is_some() { theme.link } else { theme.foreground };
+        let colour = if r.link.is_some() {
+            theme.link
+        } else {
+            theme.foreground
+        };
         piece = piece.text_color(colour.opacity(r.alpha));
         line = line.child(piece);
     }
     line.into_any_element()
 }
 
-fn names_popover(shell: &mut Shell, signal: &Arc<Signal>, surface: &str, cx: &mut Context<Shell>) -> Option<AnyElement> {
+fn names_popover(
+    shell: &mut Shell,
+    signal: &Arc<Signal>,
+    surface: &str,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
     let card = page::card(signal, surface)?;
     names_popover_of(shell, signal, card, cx)
 }
 
-fn names_popover_of(shell: &mut Shell, signal: &Arc<Signal>, card: page::Card, cx: &mut Context<Shell>) -> Option<AnyElement> {
+fn names_popover_of(
+    shell: &mut Shell,
+    signal: &Arc<Signal>,
+    card: page::Card,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
     let surface = card.surface.clone();
     let surface = surface.as_str();
     let _ = signal;
@@ -867,29 +1048,61 @@ fn names_popover_of(shell: &mut Shell, signal: &Arc<Signal>, card: page::Card, c
     let mono = theme.mono_font_family.clone();
     let _ = shell;
     let icon_btn = |id: &'static str, path: &'static str, tip: String| {
-        flat(id).tooltip(tip).child(icon(path).text_color(theme.foreground))
+        flat(id)
+            .tooltip(tip)
+            .child(icon(path).text_color(theme.foreground))
     };
     let surface_a = surface.to_owned();
     let surface_b = surface.to_owned();
-    let mut head = row().gap(px(2.)).items_start().child(div().flex_1().min_w_0().child(markup(&card.title, &theme, &mono)));
+    let mut head = row()
+        .gap(px(2.))
+        .items_start()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(markup(&card.title, &theme, &mono)),
+        );
     if card.kube_context.is_some() {
-        head = head.child(icon_btn("pop-kube", "links/k8s.svg", "Open this cluster in the Kubernetes view".into()));
+        head = head.child(icon_btn(
+            "pop-kube",
+            "links/k8s.svg",
+            "Open this cluster in the Kubernetes view".into(),
+        ));
     }
     if card.schema {
-        head = head.child(icon_btn("pop-db", "links/db.svg", "Show it in its database's schema diagram".into()));
+        head = head.child(icon_btn(
+            "pop-db",
+            "links/db.svg",
+            "Show it in its database's schema diagram".into(),
+        ));
     }
     head = head
-        .child(icon_btn("pop-again", "adwaita/view-refresh-symbolic.svg", card.again_tip.clone()).on_click(cx.listener(move |_, _, _, cx| {
-            if let Some(s) = current() {
-                s.refresh(std::slice::from_ref(&surface_a));
-            }
-            with(|w| w.pop = None);
-            cx.notify();
-        })))
-        .child(icon_btn("pop-open", "baude/baude-open-symbolic.svg", say("common.open", &[])).on_click(cx.listener(move |this, _, _, cx| {
-            with(|w| w.pop = None);
-            show_ref(this, &surface_b, cx);
-        })));
+        .child(
+            icon_btn(
+                "pop-again",
+                "adwaita/view-refresh-symbolic.svg",
+                card.again_tip.clone(),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                if let Some(s) = current() {
+                    s.refresh(std::slice::from_ref(&surface_a));
+                }
+                with(|w| w.pop = None);
+                cx.notify();
+            })),
+        )
+        .child(
+            icon_btn(
+                "pop-open",
+                "baude/baude-open-symbolic.svg",
+                say("common.open", &[]),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                with(|w| w.pop = None);
+                show_ref(this, &surface_b, cx);
+            })),
+        );
     let mut body = column()
         .id("signal-pop")
         .occlude()
@@ -903,10 +1116,21 @@ fn names_popover_of(shell: &mut Shell, signal: &Arc<Signal>, card: page::Card, c
         .shadow_lg()
         .child(head);
     if let Some(status) = &card.status_line {
-        body = body.child(div().text_color(if card.stale { gpui::rgb(0xc27b00).into() } else { theme.muted_foreground }).child(status.clone()));
+        body = body.child(
+            div()
+                .text_color(if card.stale {
+                    gpui::rgb(0xc27b00).into()
+                } else {
+                    theme.muted_foreground
+                })
+                .child(status.clone()),
+        );
     }
     if !card.places.is_empty() {
-        let mut table = column().id("pop-places").max_h(px(12. * 28.)).overflow_y_scroll();
+        let mut table = column()
+            .id("pop-places")
+            .max_h(px(12. * 28.))
+            .overflow_y_scroll();
         for (i, place) in card.places.iter().enumerate() {
             let (s, index, was) = (surface.to_owned(), place.index, place.as_it_was);
             table = table.child(
@@ -918,8 +1142,19 @@ fn names_popover_of(shell: &mut Shell, signal: &Arc<Signal>, card: page::Card, c
                     .rounded(px(6.))
                     .when(was, |el| el.opacity(0.6))
                     .hover(|el| el.bg(theme.foreground.opacity(0.06)))
-                    .child(svg().path(link_icon(place.icon)).size(px(16.)).text_color(theme.foreground))
-                    .child(div().flex_none().max_w(px(220.)).truncate().child(place.name.clone()))
+                    .child(
+                        svg()
+                            .path(link_icon(place.icon))
+                            .size(px(16.))
+                            .text_color(theme.foreground),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(220.))
+                            .truncate()
+                            .child(place.name.clone()),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -927,7 +1162,13 @@ fn names_popover_of(shell: &mut Shell, signal: &Arc<Signal>, card: page::Card, c
                             .truncate()
                             .text_size(px(12.))
                             .text_color(theme.muted_foreground)
-                            .child([place.kind.as_str(), place.where_.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")),
+                            .child(
+                                [place.kind.as_str(), place.where_.as_str()]
+                                    .into_iter()
+                                    .filter(|s| !s.is_empty())
+                                    .collect::<Vec<_>>()
+                                    .join(" · "),
+                            ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         with(|w| w.pop = None);
@@ -963,7 +1204,10 @@ fn running(names: &[String], cx: &mut Context<Shell>) -> Vec<core::resolve::Runn
     with(|w| w.running.insert(key.clone(), None));
     cx.spawn(async move |weak, cx| {
         let k = key.clone();
-        let found = cx.background_executor().spawn(async move { core::resolve::kube_running(&k) }).await;
+        let found = cx
+            .background_executor()
+            .spawn(async move { core::resolve::kube_running(&k) })
+            .await;
         with(|w| w.running.insert(key, Some(found)));
         let _ = weak.update(cx, |_, cx| cx.notify());
     })
@@ -972,12 +1216,20 @@ fn running(names: &[String], cx: &mut Context<Shell>) -> Vec<core::resolve::Runn
 }
 
 /// Its Running heading and rows (kube_running_rows).
-fn running_view(found: Vec<core::resolve::Running>, theme: &Theme, body: f32) -> Option<AnyElement> {
+fn running_view(
+    found: Vec<core::resolve::Running>,
+    theme: &Theme,
+    body: f32,
+) -> Option<AnyElement> {
     if found.is_empty() {
         return None;
     }
     let mut col = column().gap(px(2.)).child(
-        div().text_size(px(body * 0.85)).font_weight(FontWeight::BOLD).opacity(0.6).child(say("signal.running", &[])),
+        div()
+            .text_size(px(body * 0.85))
+            .font_weight(FontWeight::BOLD)
+            .opacity(0.6)
+            .child(say("signal.running", &[])),
     );
     for (i, r) in found.into_iter().enumerate() {
         let tip = r.tip();
@@ -987,7 +1239,11 @@ fn running_view(found: Vec<core::resolve::Running>, theme: &Theme, body: f32) ->
                 .gap(px(6.))
                 .px(px(6.))
                 .min_h(px(24.))
-                .child(div().text_color(if r.ok { theme.success } else { theme.warning }).child("●"))
+                .child(
+                    div()
+                        .text_color(if r.ok { theme.success } else { theme.warning })
+                        .child("●"),
+                )
                 .child(div().flex_1().min_w_0().truncate().child(r.text()))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
         );
@@ -1007,19 +1263,30 @@ fn link_icon(name: &str) -> &'static str {
 fn open_place(shell: &mut Shell, surface: &str, index: usize, as_it_was: bool) {
     let Some(signal) = current() else { return };
     if as_it_was {
-        shell.side.signal.toast = Some(("That version of the file wasn't kept".into(), false, std::time::Instant::now()));
+        shell.side.signal.toast = Some((
+            "That version of the file wasn't kept".into(),
+            false,
+            std::time::Instant::now(),
+        ));
         return;
     }
     match signal.open_location(surface, index) {
         Some((path, _)) => super::files::open_file(shell, &path),
         None => {
-            shell.side.signal.toast =
-                Some(("The code there changed and this couldn't be found again".into(), false, std::time::Instant::now()))
+            shell.side.signal.toast = Some((
+                "The code there changed and this couldn't be found again".into(),
+                false,
+                std::time::Instant::now(),
+            ))
         }
     }
 }
 
-fn lookup_popover(signal: &Arc<Signal>, surface: &str, cx: &mut Context<Shell>) -> Option<AnyElement> {
+fn lookup_popover(
+    signal: &Arc<Signal>,
+    surface: &str,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
     let theme = cx.theme().clone();
     let mono = theme.mono_font_family.clone();
     let state = page::lookup(signal, surface);
@@ -1039,24 +1306,35 @@ fn lookup_popover(signal: &Arc<Signal>, surface: &str, cx: &mut Context<Shell>) 
         .child(
             row()
                 .gap(px(6.))
-                .when(state.busy, |el| el.child(gpui_component::spinner::Spinner::new().small()))
-                .child(div().flex_1().text_color(theme.muted_foreground).child(state.status.clone())),
+                .when(state.busy, |el| {
+                    el.child(gpui_component::spinner::Spinner::new().small())
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .text_color(theme.muted_foreground)
+                        .child(state.status.clone()),
+                ),
         );
     if let Some((label, opens)) = state.action {
         body = body.child(
             row().justify_end().child(
-                Button::new("lookup-action").primary().small().label(label).on_click(cx.listener(move |this, _, _, cx| {
-                    if opens {
-                        let at = with(|w| {
-                            w.pop = None;
-                            w.pointer
-                        });
-                        open_ref(this, &s, at, cx);
-                    } else if let Some(sig) = current() {
-                        sig.refresh(std::slice::from_ref(&s));
-                    }
-                    cx.notify();
-                })),
+                Button::new("lookup-action")
+                    .primary()
+                    .small()
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if opens {
+                            let at = with(|w| {
+                                w.pop = None;
+                                w.pointer
+                            });
+                            open_ref(this, &s, at, cx);
+                        } else if let Some(sig) = current() {
+                            sig.refresh(std::slice::from_ref(&s));
+                        }
+                        cx.notify();
+                    })),
             ),
         );
     }
@@ -1101,16 +1379,19 @@ pub fn render(
     let opts = core::options();
     let chat = chat_id();
     let home = std::env::var("HOME").ok();
-    let listing = signal.as_ref().map(|s| page::listing(s, &chat, &want, home.as_deref()));
-    let toggle = |id: &'static str, label: String, active: bool, tip: String, which: &'static str| {
-        Button::new(id)
-            .small()
-            .outline()
-            .selected(active)
-            .label(label)
-            .tooltip(tip)
-            .on_click(move |_, _, _| core::set_option(which, !active))
-    };
+    let listing = signal
+        .as_ref()
+        .map(|s| page::listing(s, &chat, &want, home.as_deref()));
+    let toggle =
+        |id: &'static str, label: String, active: bool, tip: String, which: &'static str| {
+            Button::new(id)
+                .small()
+                .outline()
+                .selected(active)
+                .label(label)
+                .tooltip(tip)
+                .on_click(move |_, _, _| core::set_option(which, !active))
+        };
     let mut top = column()
         .gap(px(8.))
         .child(
@@ -1121,7 +1402,9 @@ pub fn render(
                     flat("signal-again")
                         .tooltip(say("signal.search_again", &[]))
                         .disabled(listing.as_ref().is_none_or(|l| l.not_found.is_empty()))
-                        .child(icon("adwaita/view-refresh-symbolic.svg").text_color(theme.foreground))
+                        .child(
+                            icon("adwaita/view-refresh-symbolic.svg").text_color(theme.foreground),
+                        )
                         .on_click(|_, _, _| {
                             if let Some(s) = current() {
                                 let missing = page::listing(&s, &chat_id(), "", None).not_found;
@@ -1133,17 +1416,39 @@ pub fn render(
         .child(
             row()
                 .gap(px(6.))
-                .child(toggle("opt-reader", opts.model.clone(), opts.reader, say("signal.reader_tip", &[]), "reader"))
-                .child(toggle("opt-lsp", say("signal.lsp", &[]), opts.lsp, say("signal.lsp_tip", &[]), "lsp"))
-                .child(toggle("opt-tools", say("lookup.tools", &[]), opts.tools, say("signal.tools_tip", &[]), "tools"))
+                .child(toggle(
+                    "opt-reader",
+                    opts.model.clone(),
+                    opts.reader,
+                    say("signal.reader_tip", &[]),
+                    "reader",
+                ))
+                .child(toggle(
+                    "opt-lsp",
+                    say("signal.lsp", &[]),
+                    opts.lsp,
+                    say("signal.lsp_tip", &[]),
+                    "lsp",
+                ))
+                .child(toggle(
+                    "opt-tools",
+                    say("lookup.tools", &[]),
+                    opts.tools,
+                    say("signal.tools_tip", &[]),
+                    "tools",
+                ))
                 .child(div().flex_1())
                 .child(
                     div()
                         .id("signal-master")
-                        .child(Switch::new("signal-master-switch").checked(on).on_click(cx.listener(|this, on: &bool, _, cx| {
-                            set_signal(this, Some(*on), None, true, cx);
-                        })))
-                        .tooltip(|window, cx| Tooltip::new(say("signal.this_chat", &[])).build(window, cx)),
+                        .child(Switch::new("signal-master-switch").checked(on).on_click(
+                            cx.listener(|this, on: &bool, _, cx| {
+                                set_signal(this, Some(*on), None, true, cx);
+                            }),
+                        ))
+                        .tooltip(|window, cx| {
+                            Tooltip::new(say("signal.this_chat", &[])).build(window, cx)
+                        }),
                 ),
         );
     let Some(signal) = signal else {
@@ -1154,7 +1459,13 @@ pub fn render(
                 .text_color(theme.muted_foreground)
                 .child(say("signal.off", &[])),
         );
-        return div().id("signal-page").size_full().overflow_y_scroll().p(px(10.)).child(top).into_any_element();
+        return div()
+            .id("signal-page")
+            .size_full()
+            .overflow_y_scroll()
+            .p(px(10.))
+            .child(top)
+            .into_any_element();
     };
     let listing = listing.unwrap_or_default();
     let glossary = listing.glossary.clone();
@@ -1170,49 +1481,73 @@ pub fn render(
         .child(
             row()
                 .gap(px(8.))
-                .when(on && signal.busy(), |el| el.child(gpui_component::spinner::Spinner::new().small()))
-                .child(div().flex_1().text_size(px(metrics.body * 0.9)).child(signal.status_text())),
+                .when(on && signal.busy(), |el| {
+                    el.child(gpui_component::spinner::Spinner::new().small())
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(metrics.body * 0.9))
+                        .child(signal.status_text()),
+                ),
         );
     // (the reader, an agent as a subagent is: its row, opening its chat on a page of its own)
     let (shown, mark, title, line) = core::reader::row(&signal, on);
     if !shown {
         with(|w| w.reading = false);
     }
-    if shown && shell.side.scene.iter().any(|a| a == "signal-reader-open") && !shell.side.signal.scened.contains("signal-reader-open") {
+    if shown
+        && shell.side.scene.iter().any(|a| a == "signal-reader-open")
+        && !shell.side.signal.scened.contains("signal-reader-open")
+    {
         shell.side.signal.scened.insert("signal-reader-open".into());
         with(|w| w.reading = true);
     }
     if shown && with(|w| w.reading) {
-        return reader_page(skin, &signal, mark, &title, &line, metrics, &theme, window, cx);
+        return reader_page(
+            skin, &signal, mark, &title, &line, metrics, &theme, window, cx,
+        );
     }
     if shown {
         top = top.child(
-            widgets::boxed_list(skin, metrics, &theme).overflow_hidden().child(
-                row()
-                    .id("signal-reader-row")
-                    .gap(px(10.))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .cursor_pointer()
-                    .hover(|el| el.bg(theme.foreground.opacity(0.04)))
-                    .child(super::lists::mark(reader_mark(mark), &theme))
-                    .child(
-                        column()
-                            .flex_1()
-                            .min_w_0()
-                            .child(title.clone())
-                            .child(div().text_size(px(metrics.caption)).text_color(theme.muted_foreground).line_clamp(2).child(line.clone())),
-                    )
-                    .child(icon("adwaita/go-next-symbolic.svg").text_color(theme.muted_foreground))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        with(|w| w.reading = true);
-                        cx.notify();
-                    })),
-            ),
+            widgets::boxed_list(skin, metrics, &theme)
+                .overflow_hidden()
+                .child(
+                    row()
+                        .id("signal-reader-row")
+                        .gap(px(10.))
+                        .px(px(12.))
+                        .py(px(8.))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(theme.foreground.opacity(0.04)))
+                        .child(super::lists::mark(reader_mark(mark), &theme))
+                        .child(
+                            column().flex_1().min_w_0().child(title.clone()).child(
+                                div()
+                                    .text_size(px(metrics.caption))
+                                    .text_color(theme.muted_foreground)
+                                    .line_clamp(2)
+                                    .child(line.clone()),
+                            ),
+                        )
+                        .child(
+                            icon("adwaita/go-next-symbolic.svg").text_color(theme.muted_foreground),
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            with(|w| w.reading = true);
+                            cx.notify();
+                        })),
+                ),
         );
     }
     if !listing.any {
-        top = top.child(div().py(px(24.)).text_center().text_color(theme.muted_foreground).child(say("signal.empty", &[])));
+        top = top.child(
+            div()
+                .py(px(24.))
+                .text_center()
+                .text_color(theme.muted_foreground)
+                .child(say("signal.empty", &[])),
+        );
     }
     let mut groups = column().gap(px(12.));
     for group in listing.groups {
@@ -1236,13 +1571,31 @@ pub fn render(
                     .when(i > 0, |el| el.border_t_1().border_color(theme.border))
                     .cursor_pointer()
                     .hover(|el| el.bg(theme.foreground.opacity(0.04)))
-                    .child(icon(Box::leak(format!("adwaita/{icon_name}.svg").into_boxed_str())).text_color(tint))
+                    .child(
+                        icon(Box::leak(
+                            format!("adwaita/{icon_name}.svg").into_boxed_str(),
+                        ))
+                        .text_color(tint),
+                    )
                     .child(
                         column()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().font_family(mono.clone()).text_size(px(metrics.mono)).child(r.surface.clone()))
-                            .child(div().truncate().text_size(px(metrics.caption)).line_height(px(metrics.caption * 1.3)).text_color(theme.muted_foreground).child(r.line.clone())),
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_family(mono.clone())
+                                    .text_size(px(metrics.mono))
+                                    .child(r.surface.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(metrics.caption))
+                                    .line_height(px(metrics.caption * 1.3))
+                                    .text_color(theme.muted_foreground)
+                                    .child(r.line.clone()),
+                            ),
                     )
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1313,7 +1666,9 @@ fn reader_page(
         body = body.child(match item {
             core::reader::Item::Line { kind, text, .. } => div()
                 .text_size(px(metrics.body * 0.8))
-                .when(kind == "refused", |el| el.text_color(theme.warning).ml(px(10.)))
+                .when(kind == "refused", |el| {
+                    el.text_color(theme.warning).ml(px(10.))
+                })
                 .when(kind != "refused", |el| el.opacity(0.55).mt(px(4.)))
                 .child(text)
                 .into_any_element(),
@@ -1323,26 +1678,60 @@ fn reader_page(
                 .border_l_2()
                 .border_color(theme.primary)
                 .text_size(px(metrics.body * 0.85))
-                .children(m.lines().map(|l| markup(l, theme, &mono)).collect::<Vec<_>>())
+                .children(
+                    m.lines()
+                        .map(|l| markup(l, theme, &mono))
+                        .collect::<Vec<_>>(),
+                )
                 .into_any_element(),
-            core::reader::Item::Reply(text) => gpui_component::text::TextView::markdown(("reader-reply", i), text, window, cx)
-                .selectable(true)
-                .into_any_element(),
+            core::reader::Item::Reply(text) => {
+                gpui_component::text::TextView::markdown(("reader-reply", i), text, window, cx)
+                    .selectable(true)
+                    .into_any_element()
+            }
             core::reader::Item::Tool(call) => column()
                 .rounded(px(metrics.card))
                 .border_1()
                 .border_color(theme.border)
                 .p(px(8.))
                 .gap(px(4.))
-                .child(row().gap(px(6.)).child(div().font_weight(FontWeight::BOLD).child(call.name.trim_start_matches("mcp__signal__").to_owned())).child(div().truncate().text_color(theme.muted_foreground).child(call.description.clone())))
-                .children(call.output.clone().map(|o| div().font_family(mono.clone()).text_size(px(metrics.caption)).text_color(theme.muted_foreground).child(o.chars().take(600).collect::<String>())))
+                .child(
+                    row()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .child(call.name.trim_start_matches("mcp__signal__").to_owned()),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(theme.muted_foreground)
+                                .child(call.description.clone()),
+                        ),
+                )
+                .children(call.output.clone().map(|o| {
+                    div()
+                        .font_family(mono.clone())
+                        .text_size(px(metrics.caption))
+                        .text_color(theme.muted_foreground)
+                        .child(o.chars().take(600).collect::<String>())
+                }))
                 .into_any_element(),
         });
     }
     column()
         .size_full()
         .child(header)
-        .child(super::lists::inside(skin, theme).flex_1().min_h_0().child(div().id("reader-chat").size_full().overflow_y_scroll().child(body)))
+        .child(
+            super::lists::inside(skin, theme).flex_1().min_h_0().child(
+                div()
+                    .id("reader-chat")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(body),
+            ),
+        )
         .into_any_element()
 }
 
@@ -1352,7 +1741,14 @@ fn window_check(shell: &mut Shell, cx: &mut Context<Shell>) {
 }
 
 /// A name's card (show_ref): what it is, how it was found, its places (each opens), Refresh and Show in Git.
-fn card_view(shell: &mut Shell, surface: &str, metrics: Metrics, theme: &Theme, mono: &SharedString, cx: &mut Context<Shell>) -> AnyElement {
+fn card_view(
+    shell: &mut Shell,
+    surface: &str,
+    metrics: Metrics,
+    theme: &Theme,
+    mono: &SharedString,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let header = widgets::detail_header(
         "signal-back",
         client_core::side_panel::BackTo::Names,
@@ -1375,9 +1771,20 @@ fn card_view(shell: &mut Shell, surface: &str, metrics: Metrics, theme: &Theme, 
     let Some(card) = current().and_then(|s| page::card(&s, surface)) else {
         return column().child(header).into_any_element();
     };
-    let mut body = column().gap(px(8.)).p(px(10.)).child(markup(&card.head, theme, mono));
+    let mut body = column()
+        .gap(px(8.))
+        .p(px(10.))
+        .child(markup(&card.head, theme, mono));
     if let Some(status) = &card.status_line {
-        body = body.child(div().text_color(if card.stale { theme.warning } else { theme.muted_foreground }).child(status.clone()));
+        body = body.child(
+            div()
+                .text_color(if card.stale {
+                    theme.warning
+                } else {
+                    theme.muted_foreground
+                })
+                .child(status.clone()),
+        );
     }
     for fact in &card.facts {
         body = body.child(markup(fact, theme, mono));
@@ -1386,8 +1793,17 @@ fn card_view(shell: &mut Shell, surface: &str, metrics: Metrics, theme: &Theme, 
         if fields.is_empty() {
             body = body.child(div().opacity(0.6).child(say("signal_card.no_inputs", &[])));
         } else {
-            body = body.child(div().font_weight(FontWeight::BOLD).opacity(0.6).text_size(px(metrics.body * 0.85)).child(say("signal_card.inputs", &[])));
-            let mut list = column().rounded(px(metrics.card + 4.)).border_1().border_color(theme.border);
+            body = body.child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .opacity(0.6)
+                    .text_size(px(metrics.body * 0.85))
+                    .child(say("signal_card.inputs", &[])),
+            );
+            let mut list = column()
+                .rounded(px(metrics.card + 4.))
+                .border_1()
+                .border_color(theme.border);
             for (name, ty, required, doc) in fields {
                 list = list.child(
                     column()
@@ -1396,18 +1812,35 @@ fn card_view(shell: &mut Shell, surface: &str, metrics: Metrics, theme: &Theme, 
                         .child(
                             row()
                                 .gap(px(8.))
-                                .child(div().font_family(mono.clone()).font_weight(FontWeight::BOLD).child(name.clone()))
+                                .child(
+                                    div()
+                                        .font_family(mono.clone())
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(name.clone()),
+                                )
                                 .child(div().font_family(mono.clone()).child(ty.clone()))
-                                .when(*required, |el| el.child(div().opacity(0.6).child(say("signal_card.required", &[])))),
+                                .when(*required, |el| {
+                                    el.child(
+                                        div().opacity(0.6).child(say("signal_card.required", &[])),
+                                    )
+                                }),
                         )
-                        .when(!doc.is_empty(), |el| el.child(div().opacity(0.75).child(doc.clone()))),
+                        .when(!doc.is_empty(), |el| {
+                            el.child(div().opacity(0.75).child(doc.clone()))
+                        }),
                 );
             }
             body = body.child(list);
         }
     }
     if !card.places.is_empty() {
-        body = body.child(div().font_weight(FontWeight::BOLD).opacity(0.6).text_size(px(metrics.body * 0.85)).child(say("signal.locations", &[])));
+        body = body.child(
+            div()
+                .font_weight(FontWeight::BOLD)
+                .opacity(0.6)
+                .text_size(px(metrics.body * 0.85))
+                .child(say("signal.locations", &[])),
+        );
         let mut locs = column().gap(px(2.));
         for (i, place) in card.places.iter().filter(|p| !p.as_it_was).enumerate() {
             let (s, index) = (surface.to_owned(), place.index);
@@ -1430,7 +1863,11 @@ fn card_view(shell: &mut Shell, surface: &str, metrics: Metrics, theme: &Theme, 
                         cx.notify();
                     })),
             );
-            if card.places.iter().any(|p| p.as_it_was && p.index == place.index) {
+            if card
+                .places
+                .iter()
+                .any(|p| p.as_it_was && p.index == place.index)
+            {
                 let s = surface.to_owned();
                 line = line.child(
                     flat(SharedString::from(format!("was:{i}")))
@@ -1446,7 +1883,12 @@ fn card_view(shell: &mut Shell, surface: &str, metrics: Metrics, theme: &Theme, 
         }
         body = body.child(locs);
         if let Some(read) = &card.read_from {
-            body = body.child(div().text_size(px(metrics.caption)).opacity(0.6).child(read.clone()));
+            body = body.child(
+                div()
+                    .text_size(px(metrics.caption))
+                    .opacity(0.6)
+                    .child(read.clone()),
+            );
         }
     }
     let found = running(&card.run_names, cx);
@@ -1475,7 +1917,8 @@ fn card_view(shell: &mut Shell, surface: &str, metrics: Metrics, theme: &Theme, 
                 .label(say("signal.show_in_git", &[]))
                 .tooltip(say("signal.show_in_git_tip", &[]))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(r) = current().and_then(|sig| sig.with(|st| st.refs.get(&s).cloned()))
+                    if let Some(r) =
+                        current().and_then(|sig| sig.with(|st| st.refs.get(&s).cloned()))
                         && let Click::Git { rev, sha, folder } = page::git_of(&r)
                     {
                         show_git(this, rev, sha, folder, cx);
@@ -1487,6 +1930,13 @@ fn card_view(shell: &mut Shell, surface: &str, metrics: Metrics, theme: &Theme, 
     column()
         .size_full()
         .child(header)
-        .child(div().id("signal-card").flex_1().min_h_0().overflow_y_scroll().child(body))
+        .child(
+            div()
+                .id("signal-card")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(body),
+        )
         .into_any_element()
 }

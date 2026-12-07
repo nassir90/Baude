@@ -67,7 +67,11 @@ pub fn children(folder: &str) -> Vec<Entry> {
 
 pub fn sort(entries: &mut [Entry]) {
     entries.sort_by(|a, b| {
-        (!a.is_dir, a.name.to_lowercase(), &a.name).cmp(&(!b.is_dir, b.name.to_lowercase(), &b.name))
+        (!a.is_dir, a.name.to_lowercase(), &a.name).cmp(&(
+            !b.is_dir,
+            b.name.to_lowercase(),
+            &b.name,
+        ))
     });
 }
 
@@ -138,7 +142,9 @@ pub fn ignored(paths: &[String]) -> BTreeSet<String> {
         if !tops.contains(&top) {
             tops.push(top.clone());
         }
-        let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned());
+        let name = Path::new(path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
         let Some(name) = name else { continue };
         let rel = Path::new(&real)
             .join(&name)
@@ -398,8 +404,12 @@ pub fn file_icon(name: &str) -> &'static str {
         (_, "application/pdf") => "x-office-document-symbolic",
         (
             _,
-            "application/zip" | "application/x-tar" | "application/gzip" | "application/x-7z-compressed"
-            | "application/x-bzip2" | "application/x-xz",
+            "application/zip"
+            | "application/x-tar"
+            | "application/gzip"
+            | "application/x-7z-compressed"
+            | "application/x-bzip2"
+            | "application/x-xz",
         ) => "package-x-generic-symbolic",
         _ => "text-x-generic-symbolic",
     }
@@ -497,7 +507,11 @@ impl Copy {
 
 /// A setting as settings.json has it now (what the Python app and this share).
 pub fn setting(key: &str) -> Option<serde_json::Value> {
-    crate::state::Settings::load_default().ok()?.0.get(key).cloned()
+    crate::state::Settings::load_default()
+        .ok()?
+        .0
+        .get(key)
+        .cloned()
 }
 
 /// A setting kept in settings.json, over what's there now.
@@ -512,7 +526,10 @@ pub fn set_setting(key: &str, value: serde_json::Value) {
 
 /// The path, joined.
 pub fn join(folder: &str, name: &str) -> String {
-    PathBuf::from(folder).join(name).to_string_lossy().into_owned()
+    PathBuf::from(folder)
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[cfg(test)]
@@ -529,7 +546,12 @@ mod tests {
 
     #[test]
     fn folders_first_then_by_name() {
-        let mut v = vec![e("b.txt", false), e("Zed", true), e("a", true), e("A.txt", false)];
+        let mut v = vec![
+            e("b.txt", false),
+            e("Zed", true),
+            e("a", true),
+            e("A.txt", false),
+        ];
         sort(&mut v);
         let names: Vec<_> = v.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["a", "Zed", "A.txt", "b.txt"]);
@@ -537,21 +559,31 @@ mod tests {
 
     #[test]
     fn justified_rows_fill_the_width() {
-        let files: Vec<_> = (0..7).map(|i| (e(&format!("{i}.png"), false), 1.5, true)).collect();
+        let files: Vec<_> = (0..7)
+            .map(|i| (e(&format!("{i}.png"), false), 1.5, true))
+            .collect();
         let rows = justify(&[e("sub", true)], &files, 400.);
         assert!(matches!(rows[0], GalleryRow::Folders(_)));
         for row in &rows[1..rows.len() - 1] {
-            let GalleryRow::Tiles(tiles) = row else { panic!() };
-            let w: f32 = tiles.iter().map(|t| t.width).sum::<f32>() + GAP * (tiles.len() - 1) as f32;
+            let GalleryRow::Tiles(tiles) = row else {
+                panic!()
+            };
+            let w: f32 =
+                tiles.iter().map(|t| t.width).sum::<f32>() + GAP * (tiles.len() - 1) as f32;
             assert!((w - 400.).abs() < 0.5, "{w}");
             assert!(tiles[0].height <= ROW + 0.01);
         }
-        let GalleryRow::Tiles(last) = rows.last().unwrap() else { panic!() };
+        let GalleryRow::Tiles(last) = rows.last().unwrap() else {
+            panic!()
+        };
         assert!(last.iter().all(|t| t.height == ROW));
-        let n: usize = rows[1..].iter().map(|r| match r {
-            GalleryRow::Tiles(t) => t.len(),
-            _ => 0,
-        }).sum();
+        let n: usize = rows[1..]
+            .iter()
+            .map(|r| match r {
+                GalleryRow::Tiles(t) => t.len(),
+                _ => 0,
+            })
+            .sum();
         assert_eq!(n, 7);
     }
 
@@ -561,8 +593,16 @@ mod tests {
         let mut list = |f: &str| match f {
             "/r" => vec![e("a", true), e("z.txt", false)],
             "/r/a" => vec![
-                Entry { path: "/r/a/x".into(), name: "x".into(), is_dir: false },
-                Entry { path: "/r/a/y".into(), name: "y".into(), is_dir: false },
+                Entry {
+                    path: "/r/a/x".into(),
+                    name: "x".into(),
+                    is_dir: false,
+                },
+                Entry {
+                    path: "/r/a/y".into(),
+                    name: "y".into(),
+                    is_dir: false,
+                },
             ],
             _ => vec![],
         };

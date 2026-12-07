@@ -82,7 +82,11 @@ pub fn kinds() -> Vec<(&'static str, String, String)> {
         ("symbol", "lookup.code_symbol", "lookup.code_symbols"),
         ("config", "lookup.config_key", "lookup.config_keys"),
         ("service", "lookup.service", "lookup.services"),
-        ("k8s", "lookup.kubernetes_object", "lookup.kubernetes_objects"),
+        (
+            "k8s",
+            "lookup.kubernetes_object",
+            "lookup.kubernetes_objects",
+        ),
         ("package", "lookup.package", "lookup.packages"),
         ("cli", "common.command", "lookup.commands"),
         ("external", "lookup.external_tool", "lookup.external_tools"),
@@ -187,7 +191,11 @@ impl Ref {
         let c = self.counts();
         let said: Vec<String> = ["secret source", "set", "read"]
             .iter()
-            .filter_map(|r| c.iter().find(|(role, _)| role == r).map(|(_, n)| format!("{n} {r}")))
+            .filter_map(|r| {
+                c.iter()
+                    .find(|(role, _)| role == r)
+                    .map(|(_, n)| format!("{n} {r}"))
+            })
             .collect();
         if said.is_empty() {
             say("lookup.env_var_mentioned", &[])
@@ -205,7 +213,10 @@ impl Ref {
             "stale" => {
                 let t = say("lookup.stale", &[]);
                 let mut c = t.chars();
-                let first = c.next().map(|f| f.to_lowercase().to_string()).unwrap_or_default();
+                let first = c
+                    .next()
+                    .map(|f| f.to_lowercase().to_string())
+                    .unwrap_or_default();
                 return format!("Stale: {first}{}", c.as_str());
             }
             _ => {}
@@ -218,10 +229,17 @@ impl Ref {
             return if self.flag("pick") {
                 say(
                     "lookup.matches_pick",
-                    &[("n", count.into()), ("pick", s(d, "pick").into()), ("why", self.reason.clone().into())],
+                    &[
+                        ("n", count.into()),
+                        ("pick", s(d, "pick").into()),
+                        ("why", self.reason.clone().into()),
+                    ],
                 )
             } else {
-                say("lookup.matches", &[("n", count.into()), ("why", self.reason.clone().into())])
+                say(
+                    "lookup.matches",
+                    &[("n", count.into()), ("why", self.reason.clone().into())],
+                )
             };
         }
         match self.kind.as_str() {
@@ -234,22 +252,44 @@ impl Ref {
                     n(d, "removed")
                 );
             }
-            "branch" => return format!("{} ({})", s(d, "subject"), date(d.get("date").and_then(Value::as_str))),
+            "branch" => {
+                return format!(
+                    "{} ({})",
+                    s(d, "subject"),
+                    date(d.get("date").and_then(Value::as_str))
+                );
+            }
             "pr" => {
                 let state = if s(d, "state").is_empty() {
                     say("lookup.on_github", &[])
                 } else {
                     s(d, "state").to_owned()
                 };
-                return format!("#{} {} ({state})", d.get("number").map(|v| v.to_string()).unwrap_or_default(), s(d, "title"))
-                    .replace("  ", " ");
+                return format!(
+                    "#{} {} ({state})",
+                    d.get("number").map(|v| v.to_string()).unwrap_or_default(),
+                    s(d, "title")
+                )
+                .replace("  ", " ");
             }
-            "env" => return say("lookup.env_var_counts", &[("counts", self.env_counts().into())]),
+            "env" => {
+                return say(
+                    "lookup.env_var_counts",
+                    &[("counts", self.env_counts().into())],
+                );
+            }
             "tool" => {
                 let inputs = d.get("input").and_then(Value::as_array).map_or(0, Vec::len);
-                let name = if s(d, "tool").is_empty() { &self.canonical } else { s(d, "tool") };
+                let name = if s(d, "tool").is_empty() {
+                    &self.canonical
+                } else {
+                    s(d, "tool")
+                };
                 let head = if inputs > 0 {
-                    say("lookup.tool_inputs", &[("name", name.into()), ("n", inputs.into())])
+                    say(
+                        "lookup.tool_inputs",
+                        &[("name", name.into()), ("n", inputs.into())],
+                    )
                 } else {
                     say("lookup.tool_named", &[("name", name.into())])
                 };
@@ -272,8 +312,10 @@ impl Ref {
             _ => {}
         }
         let note = s(d, "note");
-        if matches!(self.kind.as_str(), "service" | "k8s" | "package" | "cli" | "external")
-            || (!note.is_empty() && self.locations.is_empty())
+        if matches!(
+            self.kind.as_str(),
+            "service" | "k8s" | "package" | "cli" | "external"
+        ) || (!note.is_empty() && self.locations.is_empty())
         {
             let where_ = self.locations.first().map(|l| {
                 let path = if l.path.starts_with('/') {
@@ -281,27 +323,47 @@ impl Ref {
                 } else {
                     l.path.clone()
                 };
-                format!(" ({path}{})", l.line.map(|n| format!(":{n}")).unwrap_or_default())
+                format!(
+                    " ({path}{})",
+                    l.line.map(|n| format!(":{n}")).unwrap_or_default()
+                )
             });
-            let head = if note.is_empty() { kind_word(&self.kind) } else { note.to_owned() };
+            let head = if note.is_empty() {
+                kind_word(&self.kind)
+            } else {
+                note.to_owned()
+            };
             return head + &where_.unwrap_or_default();
         }
-        if matches!(self.kind.as_str(), "constant" | "route" | "symbol" | "config")
-            && let Some(l) = self.locations.first()
+        if matches!(
+            self.kind.as_str(),
+            "constant" | "route" | "symbol" | "config"
+        ) && let Some(l) = self.locations.first()
         {
             let where_ = format!(
                 "{}{}{}",
                 l.path,
                 l.line.map(|n| format!(":{n}")).unwrap_or_default(),
-                l.note.as_deref().filter(|n| !n.is_empty()).map(|n| format!(" ({n})")).unwrap_or_default()
+                l.note
+                    .as_deref()
+                    .filter(|n| !n.is_empty())
+                    .map(|n| format!(" ({n})"))
+                    .unwrap_or_default()
             );
             let role = capitalise(&l.role);
             return match &l.rev {
                 Some(rev) => say(
                     "lookup.located_on",
-                    &[("role", role.into()), ("where", where_.into()), ("rev", rev.clone().into())],
+                    &[
+                        ("role", role.into()),
+                        ("where", where_.into()),
+                        ("rev", rev.clone().into()),
+                    ],
                 ),
-                None => say("lookup.located", &[("role", role.into()), ("where", where_.into())]),
+                None => say(
+                    "lookup.located",
+                    &[("role", role.into()), ("where", where_.into())],
+                ),
             };
         }
         self.canonical.clone()
@@ -329,12 +391,20 @@ impl Ref {
     pub fn status_text(&self) -> String {
         match self.status.as_str() {
             "pending" => return say("lookup.looking_it_up", &[]),
-            "not_found" => return say("signal.status_not_found", &[("reason", self.reason.clone().into())]),
+            "not_found" => {
+                return say(
+                    "signal.status_not_found",
+                    &[("reason", self.reason.clone().into())],
+                );
+            }
             "stale" => return say("signal.status_stale", &[]),
             "ambiguous" => {
                 return say(
                     "signal.status_matches",
-                    &[("n", self.locations.len().into()), ("why", self.reason.clone().into())],
+                    &[
+                        ("n", self.locations.len().into()),
+                        ("why", self.reason.clone().into()),
+                    ],
                 );
             }
             _ => {}
@@ -344,11 +414,17 @@ impl Ref {
                 .written_at
                 .map(|w| crate::side_panel::signal::ago(w).replace(" ago", ""))
                 .unwrap_or_default();
-            format!(" Looked up {late} after the message was written, so the line is the one there now.")
+            format!(
+                " Looked up {late} after the message was written, so the line is the one there now."
+            )
         } else {
             String::new()
         };
-        let said = if self.kind == "env" { self.line() } else { self.summary() };
+        let said = if self.kind == "env" {
+            self.line()
+        } else {
+            self.summary()
+        };
         let stop = if said.ends_with(['.', ')']) { "" } else { "." };
         format!("{said}{stop}{note}")
     }
@@ -360,7 +436,11 @@ impl Ref {
             return None;
         }
         if let Some(live) = self.data.get("db").and_then(Value::as_object) {
-            if live.get("table").and_then(Value::as_str).is_none_or(str::is_empty) {
+            if live
+                .get("table")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+            {
                 return Some(say("databases.database", &[]));
             }
             return Some(if s(live, "engine") == "ArangoDB" {
@@ -375,7 +455,10 @@ impl Ref {
             .map(|l| l.role.as_str())
             .filter(|r| *r != "used")
             .collect();
-        if self.kind == "symbol" && !roles.is_empty() && roles.iter().all(|r| *r == "table" || *r == "column") {
+        if self.kind == "symbol"
+            && !roles.is_empty()
+            && roles.iter().all(|r| *r == "table" || *r == "column")
+        {
             return Some(if roles.iter().all(|r| *r == "column") {
                 say("signal.database_column", &[])
             } else {
@@ -417,20 +500,45 @@ impl Ref {
 
     /// Its logo before a link (ref_icon): a database's for a table, a folder's, a pull request's by where it stands.
     pub fn icon(&self) -> Option<&'static str> {
-        icon(&self.kind, &self.data, &self.locations.iter().map(|l| l.role.as_str()).collect::<Vec<_>>())
+        icon(
+            &self.kind,
+            &self.data,
+            &self
+                .locations
+                .iter()
+                .map(|l| l.role.as_str())
+                .collect::<Vec<_>>(),
+        )
     }
 
     /// The names it could be running under in a cluster (ref_run_names).
     pub fn run_names(&self) -> Vec<String> {
-        if !matches!(self.status.as_str(), "resolved" | "ambiguous") || self.flag("context") || self.flag("db") {
+        if !matches!(self.status.as_str(), "resolved" | "ambiguous")
+            || self.flag("context")
+            || self.flag("db")
+        {
             return Vec::new();
         }
-        const WORKLOADS: &[&str] = &["Deployment", "StatefulSet", "DaemonSet", "CronJob", "Job", "ReplicaSet", "Pod", "Rollout", "Service"];
+        const WORKLOADS: &[&str] = &[
+            "Deployment",
+            "StatefulSet",
+            "DaemonSet",
+            "CronJob",
+            "Job",
+            "ReplicaSet",
+            "Pod",
+            "Rollout",
+            "Service",
+        ];
         if self.kind == "k8s" && !WORKLOADS.contains(&self.str("kind")) {
             return Vec::new();
         }
         let mut names: Vec<String> = if matches!(self.kind.as_str(), "k8s" | "service") {
-            vec![self.str("name").to_owned(), self.surface.clone(), self.canonical.clone()]
+            vec![
+                self.str("name").to_owned(),
+                self.surface.clone(),
+                self.canonical.clone(),
+            ]
         } else {
             Vec::new()
         };
@@ -454,10 +562,16 @@ impl Ref {
 pub fn icon(kind: &str, data: &Map<String, Value>, roles: &[&str]) -> Option<&'static str> {
     let live = data.get("db").and_then(Value::as_object);
     if kind == "pr" && !s(data, "state").is_empty() {
-        let issue = data.get("issue").is_some_and(|v| v.as_bool().unwrap_or(true) && !v.is_null());
+        let issue = data
+            .get("issue")
+            .is_some_and(|v| v.as_bool().unwrap_or(true) && !v.is_null());
         let state = s(data, "state").to_lowercase();
         return Some(if issue {
-            if state == "closed" { "issue_closed" } else { "issue" }
+            if state == "closed" {
+                "issue_closed"
+            } else {
+                "issue"
+            }
         } else {
             match state.as_str() {
                 "merged" => "pr_merged",
@@ -467,7 +581,11 @@ pub fn icon(kind: &str, data: &Map<String, Value>, roles: &[&str]) -> Option<&'s
         });
     }
     if live.is_some() || roles.iter().any(|r| *r == "table" || *r == "column") {
-        return Some(if live.is_some_and(|l| s(l, "engine") == "ArangoDB") { "arango" } else { "db" });
+        return Some(if live.is_some_and(|l| s(l, "engine") == "ArangoDB") {
+            "arango"
+        } else {
+            "db"
+        });
     }
     Some(match kind {
         "file" => {
@@ -513,7 +631,11 @@ mod tests {
         f.locations.push(Loc::new("file", "src/app.py", None));
         assert_eq!(f.line(), "src");
         let mut e = Ref::new("X_Y", "env", "resolved");
-        e.locations = vec![Loc::new("set", "a", Some(1)), Loc::new("read", "b", Some(2)), Loc::new("set", "c", None)];
+        e.locations = vec![
+            Loc::new("set", "a", Some(1)),
+            Loc::new("read", "b", Some(2)),
+            Loc::new("set", "c", None),
+        ];
         assert_eq!(e.line(), "2 set, 1 read");
         assert!(e.status_text().starts_with("2 set, 1 read"));
     }

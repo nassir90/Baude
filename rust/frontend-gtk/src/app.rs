@@ -1521,7 +1521,10 @@ fn snapshot_popovers(window: &adw::ApplicationWindow, shot: &gtk::Snapshot) {
             let (w, h) = (pop.width() as f32, pop.height() as f32);
             // (where it points, if it's told: a spot in a label, as a Signal link's popover is; else its parent's foot)
             let (cx, bottom) = match pop.pointing_to() {
-                (true, r) => (at.x() + r.x() as f32 + r.width() as f32 / 2., at.y() + (r.y() + r.height()) as f32),
+                (true, r) => (
+                    at.x() + r.x() as f32 + r.width() as f32 / 2.,
+                    at.y() + (r.y() + r.height()) as f32,
+                ),
                 _ => (at.x() + at.width() / 2., at.y() + at.height()),
             };
             let x = (cx - w / 2.).max(0.);

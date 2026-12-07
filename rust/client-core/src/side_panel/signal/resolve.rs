@@ -14,11 +14,15 @@ use super::{
     names,
     refs::{Loc, Ref},
 };
-use crate::side_panel::files::{git_out, git};
+use crate::side_panel::files::{git, git_out};
 
 /// The code files a code name is looked for in (REF_CODE_PATHS).
-const CODE_PATHS: &[&str] = &["*.py", "*.pyi", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.rs", "*.go", "*.sql"];
-const CODE_EXT: &[&str] = &[".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".go"];
+const CODE_PATHS: &[&str] = &[
+    "*.py", "*.pyi", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.rs", "*.go", "*.sql",
+];
+const CODE_EXT: &[&str] = &[
+    ".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".go",
+];
 /// The most of a file read (BLOB_LIMIT).
 pub const BLOB_LIMIT: usize = 4 << 20;
 
@@ -47,7 +51,9 @@ pub fn github_repo(top: &str) -> Option<String> {
 
 pub fn is_test(path: &str) -> bool {
     let base = path.rsplit('/').next().unwrap_or(path);
-    ["/tests/", "/test/", "/__tests__/"].iter().any(|d| format!("/{path}").contains(d))
+    ["/tests/", "/test/", "/__tests__/"]
+        .iter()
+        .any(|d| format!("/{path}").contains(d))
         || base.starts_with("test_")
         || base.contains(".test.")
         || base.contains(".spec.")
@@ -73,11 +79,14 @@ impl Repo {
     fn files(&mut self) -> &(Vec<String>, Vec<String>, HashMap<String, Vec<String>>) {
         if self.files.is_none() {
             let list: Vec<String> = if self.top.is_some() {
-                git_out(&self.root, &["ls-files", "--cached", "--others", "--exclude-standard"])
-                    .unwrap_or_default()
-                    .lines()
-                    .map(str::to_owned)
-                    .collect()
+                git_out(
+                    &self.root,
+                    &["ls-files", "--cached", "--others", "--exclude-standard"],
+                )
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect()
             } else {
                 walk(&self.root, 10_000)
             };
@@ -116,7 +125,12 @@ impl Repo {
         } else {
             cmd.args(paths);
         }
-        cmd.args([":(exclude)*.lock", ":(exclude)*-lock.json", ":(exclude)*.min.js", ":(exclude).baude"]);
+        cmd.args([
+            ":(exclude)*.lock",
+            ":(exclude)*-lock.json",
+            ":(exclude)*.min.js",
+            ":(exclude).baude",
+        ]);
         let Ok(out) = cmd.output() else {
             return Vec::new();
         };
@@ -149,10 +163,18 @@ impl Repo {
     // ---------------------------------------------------------------------------------------------- resolvers --
 
     /// A name's lookup by its kind (_resolve).
-    pub fn resolve(&mut self, surface: &str, kind: &str, touched: &[String], agents: &Agents) -> Ref {
+    pub fn resolve(
+        &mut self,
+        surface: &str,
+        kind: &str,
+        touched: &[String],
+        agents: &Agents,
+    ) -> Ref {
         let mut r = match kind {
             "commit" => self.commit(surface),
-            "branch" => self.branch(surface).unwrap_or_else(|| self.file(surface, touched)),
+            "branch" => self
+                .branch(surface)
+                .unwrap_or_else(|| self.file(surface, touched)),
             "pr" => self.pr(surface),
             "env" | "constant" => self.name(surface),
             "route" => self.route(surface),
@@ -161,8 +183,14 @@ impl Repo {
             "k8s" => {
                 let r = self.kube(surface);
                 if r.status == "not_found" && surface.contains('/') {
-                    let other = self.branch(surface).unwrap_or_else(|| self.file(surface, touched));
-                    if other.status != "not_found" { other } else { r }
+                    let other = self
+                        .branch(surface)
+                        .unwrap_or_else(|| self.file(surface, touched));
+                    if other.status != "not_found" {
+                        other
+                    } else {
+                        r
+                    }
                 } else {
                     r
                 }
@@ -212,17 +240,26 @@ impl Repo {
                 dirs.iter().filter(|d| ends(d)).cloned().collect()
             } else if want.contains('/') {
                 let f: Vec<String> = files.iter().filter(|f| ends(f)).cloned().collect();
-                if f.is_empty() { dirs.iter().filter(|d| ends(d)).cloned().collect() } else { f }
+                if f.is_empty() {
+                    dirs.iter().filter(|d| ends(d)).cloned().collect()
+                } else {
+                    f
+                }
             } else {
                 let f = by_name.get(&want).cloned().unwrap_or_default();
                 if f.is_empty() {
-                    dirs.iter().filter(|d| d.rsplit('/').next() == Some(want.as_str())).cloned().collect()
+                    dirs.iter()
+                        .filter(|d| d.rsplit('/').next() == Some(want.as_str()))
+                        .cloned()
+                        .collect()
                 } else {
                     f
                 }
             }
         };
-        hits.retain(|h| Path::new(&root).join(h).exists() || h.starts_with('/') && Path::new(h).exists());
+        hits.retain(|h| {
+            Path::new(&root).join(h).exists() || h.starts_with('/') && Path::new(h).exists()
+        });
         hits.sort_by_key(|h| (h.len(), h.clone()));
         if hits.len() > 1 {
             let mine: Vec<String> = hits
@@ -234,7 +271,9 @@ impl Repo {
                 hits = mine;
             }
         }
-        if hits.len() > 1 && let Some(n) = line {
+        if hits.len() > 1
+            && let Some(n) = line
+        {
             let long: Vec<String> = hits
                 .iter()
                 .filter(|h| self.text(h).lines().count() as i64 >= n)
@@ -264,7 +303,11 @@ impl Repo {
             .collect();
         if hits.len() == 1 {
             let mut r = Ref::new(surface, "file", "resolved");
-            r.canonical = format!("{}{}", hits[0], line.map(|n| format!(":{n}")).unwrap_or_default());
+            r.canonical = format!(
+                "{}{}",
+                hits[0],
+                line.map(|n| format!(":{n}")).unwrap_or_default()
+            );
             r.locations = locs;
             return r;
         }
@@ -281,12 +324,30 @@ impl Repo {
             r.reason = "this folder isn't in a git repository".into();
             return r;
         };
-        let want = span.as_ref().map_or(surface.to_owned(), |(_, to)| to.clone());
-        let sha = git_out(&top, &["rev-parse", "--verify", "--quiet", &format!("{want}^{{commit}}")]).unwrap_or_default();
+        let want = span
+            .as_ref()
+            .map_or(surface.to_owned(), |(_, to)| to.clone());
+        let sha = git_out(
+            &top,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{want}^{{commit}}"),
+            ],
+        )
+        .unwrap_or_default();
         let base = match &span {
-            Some((from, _)) if !sha.is_empty() => {
-                git_out(&top, &["rev-parse", "--verify", "--quiet", &format!("{from}^{{commit}}")]).unwrap_or_default()
-            }
+            Some((from, _)) if !sha.is_empty() => git_out(
+                &top,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{from}^{{commit}}"),
+                ],
+            )
+            .unwrap_or_default(),
             _ => String::new(),
         };
         if sha.is_empty() || (span.is_some() && base.is_empty()) {
@@ -294,7 +355,16 @@ impl Repo {
             r.reason = "no commit with this hash in this repository or the others this chat worked in (it may be another kind of hash)".into();
             return r;
         }
-        let info = git_out(&top, &["show", "-s", "--format=%H%x00%an%x00%aI%x00%cI%x00%s%x00%P", &sha]).unwrap_or_default();
+        let info = git_out(
+            &top,
+            &[
+                "show",
+                "-s",
+                "--format=%H%x00%an%x00%aI%x00%cI%x00%s%x00%P",
+                &sha,
+            ],
+        )
+        .unwrap_or_default();
         let mut f: Vec<&str> = info.split('\0').collect();
         f.resize(6, "");
         let (full, author, adate, cdate, subject, parents) = (f[0], f[1], f[2], f[3], f[4], f[5]);
@@ -306,16 +376,32 @@ impl Repo {
             git_out(&top, &["show", "--shortstat", "--format=", &sha])
         }
         .unwrap_or_default();
-        let num = |pat: &str| rx(pat).captures(&stat).and_then(|c| c[1].parse::<i64>().ok()).unwrap_or(0);
+        let num = |pat: &str| {
+            rx(pat)
+                .captures(&stat)
+                .and_then(|c| c[1].parse::<i64>().ok())
+                .unwrap_or(0)
+        };
         let refs: Vec<String> = git_out(
             &top,
-            &["for-each-ref", "--contains", &sha, "--format=%(refname)", "refs/heads", "refs/remotes"],
+            &[
+                "for-each-ref",
+                "--contains",
+                &sha,
+                "--format=%(refname)",
+                "refs/heads",
+                "refs/remotes",
+            ],
         )
         .unwrap_or_default()
         .split_whitespace()
         .map(str::to_owned)
         .collect();
-        let branches: Vec<String> = refs.iter().filter_map(|r| r.strip_prefix("refs/heads/")).map(str::to_owned).collect();
+        let branches: Vec<String> = refs
+            .iter()
+            .filter_map(|r| r.strip_prefix("refs/heads/"))
+            .map(str::to_owned)
+            .collect();
         let remotes: Vec<String> = refs
             .iter()
             .filter_map(|r| r.strip_prefix("refs/remotes/"))
@@ -331,8 +417,14 @@ impl Repo {
         data.insert("files".into(), json!(num(r"(\d+) files? changed")));
         data.insert("added".into(), json!(num(r"(\d+) insertions?")));
         data.insert("removed".into(), json!(num(r"(\d+) deletions?")));
-        data.insert("branches".into(), json!(branches.iter().take(12).collect::<Vec<_>>()));
-        data.insert("remotes".into(), json!(remotes.iter().take(12).collect::<Vec<_>>()));
+        data.insert(
+            "branches".into(),
+            json!(branches.iter().take(12).collect::<Vec<_>>()),
+        );
+        data.insert(
+            "remotes".into(),
+            json!(remotes.iter().take(12).collect::<Vec<_>>()),
+        );
         data.insert("pushed".into(), json!(!remotes.is_empty()));
         if span.is_some() {
             let count = git_out(&top, &["rev-list", "--count", &format!("{base}..{sha}")])
@@ -353,8 +445,19 @@ impl Repo {
         }
         if refs.is_empty() {
             data.insert("rewritten".into(), json!(true));
-            let log = git_out(&top, &["log", "--all", "-F", &format!("--grep={subject}"), "--format=%H%x00%s", "-n", "50"])
-                .unwrap_or_default();
+            let log = git_out(
+                &top,
+                &[
+                    "log",
+                    "--all",
+                    "-F",
+                    &format!("--grep={subject}"),
+                    "--format=%H%x00%s",
+                    "-n",
+                    "50",
+                ],
+            )
+            .unwrap_or_default();
             for row in log.lines() {
                 let (c, s) = row.split_once('\0').unwrap_or((row, ""));
                 if s == subject && c != full {
@@ -364,34 +467,71 @@ impl Repo {
             }
         }
         let mut r = Ref::new(surface, "commit", "resolved");
-        r.canonical = if span.is_some() { format!("{base}..{full}") } else { full.to_owned() };
+        r.canonical = if span.is_some() {
+            format!("{base}..{full}")
+        } else {
+            full.to_owned()
+        };
         r.data = data;
         r
     }
 
     pub fn branch(&mut self, surface: &str) -> Option<Ref> {
         let top = self.top.clone()?;
-        let (git_ref, sha) = [format!("refs/heads/{surface}"), format!("refs/remotes/{surface}")]
-            .into_iter()
-            .find_map(|r| git_out(&top, &["rev-parse", "--verify", "--quiet", &r]).filter(|s| !s.is_empty()).map(|s| (r, s)))?;
+        let (git_ref, sha) = [
+            format!("refs/heads/{surface}"),
+            format!("refs/remotes/{surface}"),
+        ]
+        .into_iter()
+        .find_map(|r| {
+            git_out(&top, &["rev-parse", "--verify", "--quiet", &r])
+                .filter(|s| !s.is_empty())
+                .map(|s| (r, s))
+        })?;
         let remote = git_ref.starts_with("refs/remotes/");
-        let name = if remote { surface.split_once('/').map_or(surface, |(_, n)| n) } else { surface }.to_owned();
-        let log = git_out(&top, &["log", "-1", "--format=%H%x00%s%x00%cI", &git_ref]).unwrap_or_default();
+        let name = if remote {
+            surface.split_once('/').map_or(surface, |(_, n)| n)
+        } else {
+            surface
+        }
+        .to_owned();
+        let log =
+            git_out(&top, &["log", "-1", "--format=%H%x00%s%x00%cI", &git_ref]).unwrap_or_default();
         let mut f: Vec<&str> = log.split('\0').collect();
         f.resize(3, "");
         let upstream = if remote {
             String::new()
         } else {
-            git_out(&top, &["rev-parse", "--abbrev-ref", &format!("{surface}@{{upstream}}")]).unwrap_or_default()
+            git_out(
+                &top,
+                &[
+                    "rev-parse",
+                    "--abbrev-ref",
+                    &format!("{surface}@{{upstream}}"),
+                ],
+            )
+            .unwrap_or_default()
         };
         let base = if upstream.is_empty() {
-            git_out(&top, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).unwrap_or_default()
+            git_out(
+                &top,
+                &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+            )
+            .unwrap_or_default()
         } else {
             upstream.clone()
         };
         let pushed = remote
-            || git_out(&top, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{name}")])
-                .is_some_and(|s| !s.is_empty());
+            || git_out(
+                &top,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/remotes/origin/{name}"),
+                ],
+            )
+            .is_some_and(|s| !s.is_empty());
         let mut data = Map::new();
         for (k, v) in [
             ("ref", git_ref.as_str()),
@@ -406,8 +546,20 @@ impl Repo {
         }
         data.insert("pushed".into(), json!(pushed));
         if !base.is_empty() && base != surface {
-            let counts = git_out(&top, &["rev-list", "--left-right", "--count", &format!("{base}...{git_ref}")]).unwrap_or_default();
-            let c: Vec<i64> = counts.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+            let counts = git_out(
+                &top,
+                &[
+                    "rev-list",
+                    "--left-right",
+                    "--count",
+                    &format!("{base}...{git_ref}"),
+                ],
+            )
+            .unwrap_or_default();
+            let c: Vec<i64> = counts
+                .split_whitespace()
+                .filter_map(|n| n.parse().ok())
+                .collect();
             if c.len() == 2 {
                 data.insert("behind".into(), json!(c[0]));
                 data.insert("ahead".into(), json!(c[1]));
@@ -416,7 +568,10 @@ impl Repo {
         if let Some(gh) = &self.github
             && pushed
         {
-            data.insert("url".into(), json!(format!("https://github.com/{gh}/tree/{name}")));
+            data.insert(
+                "url".into(),
+                json!(format!("https://github.com/{gh}/tree/{name}")),
+            );
         }
         let mut r = Ref::new(surface, "branch", "resolved");
         r.canonical = git_ref;
@@ -442,7 +597,10 @@ impl Repo {
         r.canonical = format!("{repo}#{n}");
         r.data.insert("number".into(), json!(n));
         r.data.insert("repo".into(), json!(repo));
-        r.data.insert("url".into(), json!(format!("https://github.com/{repo}/pull/{n}")));
+        r.data.insert(
+            "url".into(),
+            json!(format!("https://github.com/{repo}/pull/{n}")),
+        );
         r
     }
 
@@ -451,7 +609,14 @@ impl Repo {
         if self.prefixes.is_none() {
             let re = rx(r#"env_prefix\s*=\s*["']([A-Za-z0-9_]+)["']"#);
             let found = self
-                .grep(&["-E", r#"env_prefix[[:space:]]*=[[:space:]]*["'][A-Za-z0-9_]+["']"#], &["*.py"], 3000)
+                .grep(
+                    &[
+                        "-E",
+                        r#"env_prefix[[:space:]]*=[[:space:]]*["'][A-Za-z0-9_]+["']"#,
+                    ],
+                    &["*.py"],
+                    3000,
+                )
                 .into_iter()
                 .filter_map(|(p, _, t)| re.captures(&t).map(|c| (p, c[1].to_owned())))
                 .collect();
@@ -471,12 +636,18 @@ impl Repo {
             })
             .collect();
         for (path, prefix) in self.env_prefixes() {
-            if name.to_uppercase().starts_with(&prefix.to_uppercase()) && name.len() > prefix.len() {
+            if name.to_uppercase().starts_with(&prefix.to_uppercase()) && name.len() > prefix.len()
+            {
                 let field = name[prefix.len()..].to_lowercase();
                 let re = rx(&format!(r"^\s*{}\s*[:=]", regex::escape(&field)));
                 for (i, line) in self.text(&path).lines().enumerate() {
                     if re.is_match(line) {
-                        hits.push((path.clone(), i as i64 + 1, "read", format!("settings field {field} (env_prefix {prefix})")));
+                        hits.push((
+                            path.clone(),
+                            i as i64 + 1,
+                            "read",
+                            format!("settings field {field} (env_prefix {prefix})"),
+                        ));
                     }
                 }
             }
@@ -500,7 +671,9 @@ impl Repo {
         let mut locs: Vec<Loc> = Vec::new();
         let mut taken: BTreeMap<&str, usize> = BTreeMap::new();
         for (p, n, role, note) in hits {
-            if locs.iter().any(|l| l.path == p && l.line == Some(n)) || taken.get(role).copied().unwrap_or(0) >= cap(role) {
+            if locs.iter().any(|l| l.path == p && l.line == Some(n))
+                || taken.get(role).copied().unwrap_or(0) >= cap(role)
+            {
                 continue;
             }
             *taken.entry(role).or_default() += 1;
@@ -508,7 +681,10 @@ impl Repo {
             l.resolver = Some("grep".into());
             locs.push(l);
         }
-        if locs.iter().any(|l| ["secret source", "set", "read"].contains(&l.role.as_str())) {
+        if locs
+            .iter()
+            .any(|l| ["secret source", "set", "read"].contains(&l.role.as_str()))
+        {
             let mut r = Ref::new(name, "env", "resolved");
             r.locations = locs;
             return r;
@@ -516,13 +692,18 @@ impl Repo {
         let defs: Vec<&Loc> = locs.iter().filter(|l| l.role == "defined").collect();
         if !defs.is_empty() {
             let mut r = Ref::new(name, "constant", "resolved");
-            r.canonical = if defs.len() == 1 { format!("{}::{name}", defs[0].path) } else { name.to_owned() };
+            r.canonical = if defs.len() == 1 {
+                format!("{}::{name}", defs[0].path)
+            } else {
+                name.to_owned()
+            };
             r.locations = locs;
             return r;
         }
         let mut r = Ref::new(name, "env", "not_found");
         if !locs.is_empty() {
-            r.reason = format!("only mentioned ({total} places): nothing sets, reads or defines it");
+            r.reason =
+                format!("only mentioned ({total} places): nothing sets, reads or defines it");
             r.locations = locs;
         } else {
             r.reason = format!("not in any file in {}", self.base_name());
@@ -533,7 +714,9 @@ impl Repo {
     /// A code name: its definitions (def, class, function, const, a field, a table or column) (_symbol, without a
     /// language server).
     pub fn symbol(&mut self, surface: &str, touched: &[String]) -> Ref {
-        let name = rx(r"\[[^\]]*\]").replace_all(&rx(r"\([^()]*\)$").replace(surface, ""), "").into_owned();
+        let name = rx(r"\[[^\]]*\]")
+            .replace_all(&rx(r"\([^()]*\)$").replace(surface, ""), "")
+            .into_owned();
         let parts: Vec<&str> = name.split('.').collect();
         let last = parts.last().copied().unwrap_or("").to_owned();
         if last.is_empty() || names::span(surface).is_some() {
@@ -545,13 +728,23 @@ impl Repo {
             .filter_map(|(p, n, t)| def_role(p, t, &last).map(|r| (p.clone(), *n, r)))
             .collect();
         if surface.ends_with(')') {
-            defs.retain(|d| ["function", "method", "class", "variable", "re-export"].contains(&d.2));
+            defs.retain(|d| {
+                ["function", "method", "class", "variable", "re-export"].contains(&d.2)
+            });
         }
         let non_test: Vec<_> = defs.iter().filter(|d| !is_test(&d.0)).cloned().collect();
         if !non_test.is_empty() {
             defs = non_test;
         }
-        let stem = |p: &str| p.rsplit('/').next().unwrap_or(p).split('.').next().unwrap_or("").to_owned();
+        let stem = |p: &str| {
+            p.rsplit('/')
+                .next()
+                .unwrap_or(p)
+                .split('.')
+                .next()
+                .unwrap_or("")
+                .to_owned()
+        };
         let loc = |p: &str, n: i64, role: &str, note: &str| {
             let mut l = Loc::new(role, p, Some(n)).note(note);
             l.resolver = Some("grep".into());
@@ -563,7 +756,9 @@ impl Repo {
             let mine: Vec<Loc> = defs
                 .iter()
                 .filter(|(p, n, _)| {
-                    stem(p) == owner || p.rsplit('/').nth(1) == Some(owner) || self.in_class(p, *n, owner)
+                    stem(p) == owner
+                        || p.rsplit('/').nth(1) == Some(owner)
+                        || self.in_class(p, *n, owner)
                 })
                 .map(|(p, n, r)| loc(p, *n, r, ""))
                 .collect();
@@ -578,15 +773,25 @@ impl Repo {
             if !used.is_empty() {
                 let mut r = Ref::new(surface, "symbol", "resolved");
                 r.canonical = name.clone();
-                r.locations = used.iter().take(8).map(|(p, n)| loc(p, *n, "used", "")).collect();
+                r.locations = used
+                    .iter()
+                    .take(8)
+                    .map(|(p, n)| loc(p, *n, "used", ""))
+                    .collect();
                 return r;
             }
             let mut r = Ref::new(surface, "symbol", "not_found");
-            r.reason = format!("no module {owner} defines {last}, and {name} isn't used in any code file");
+            r.reason =
+                format!("no module {owner} defines {last}, and {name} isn't used in any code file");
             return r;
         }
         if !defs.is_empty() {
-            return symbol_ref(surface, &name, defs.iter().map(|(p, n, r)| loc(p, *n, r, "")).collect(), touched);
+            return symbol_ref(
+                surface,
+                &name,
+                defs.iter().map(|(p, n, r)| loc(p, *n, r, "")).collect(),
+                touched,
+            );
         }
         // (a module or package of that name)
         let (files, dirs, _) = self.files();
@@ -594,7 +799,11 @@ impl Repo {
             .iter()
             .filter(|f| CODE_EXT.iter().any(|e| f.ends_with(e)) && stem(f) == last)
             .map(|f| Loc::new("module", f, None))
-            .chain(dirs.iter().filter(|d| d.rsplit('/').next() == Some(last.as_str())).map(|d| Loc::new("folder", d, None)))
+            .chain(
+                dirs.iter()
+                    .filter(|d| d.rsplit('/').next() == Some(last.as_str()))
+                    .map(|d| Loc::new("folder", d, None)),
+            )
             .collect();
         if !mods.is_empty() {
             return symbol_ref(surface, &name, mods, touched);
@@ -603,11 +812,18 @@ impl Repo {
             return conf;
         }
         let mut r = Ref::new(surface, "symbol", "not_found");
-        r.locations = words.iter().take(8).map(|(p, n, _)| loc(p, *n, "used", "")).collect();
+        r.locations = words
+            .iter()
+            .take(8)
+            .map(|(p, n, _)| loc(p, *n, "used", ""))
+            .collect();
         r.reason = if words.is_empty() {
             "not in any code file".into()
         } else {
-            format!("used in {} places but defined in no code file (a JSON field, a config key?)", words.len())
+            format!(
+                "used in {} places but defined in no code file (a JSON field, a config key?)",
+                words.len()
+            )
         };
         r
     }
@@ -620,7 +836,10 @@ impl Repo {
             return false;
         };
         let mut indent = at.len() - at.trim_start().len();
-        let class = rx(&format!(r"^\s*(?:export\s+)?(?:pub\s+)?(?:class|struct|impl|interface)\s+{}\b", regex::escape(owner)));
+        let class = rx(&format!(
+            r"^\s*(?:export\s+)?(?:pub\s+)?(?:class|struct|impl|interface)\s+{}\b",
+            regex::escape(owner)
+        ));
         for line in lines[..(n - 1) as usize].iter().rev() {
             if line.trim().is_empty() {
                 continue;
@@ -648,8 +867,20 @@ impl Repo {
             r.reason = "this code isn't written anywhere in the repository".into();
             return r;
         }
-        let locs: Vec<Loc> = hits.iter().take(12).map(|(p, n, _)| Loc::new("code", p, Some(*n))).collect();
-        let mut r = Ref::new(surface, "symbol", if locs.len() == 1 { "resolved" } else { "ambiguous" });
+        let locs: Vec<Loc> = hits
+            .iter()
+            .take(12)
+            .map(|(p, n, _)| Loc::new("code", p, Some(*n)))
+            .collect();
+        let mut r = Ref::new(
+            surface,
+            "symbol",
+            if locs.len() == 1 {
+                "resolved"
+            } else {
+                "ambiguous"
+            },
+        );
         if locs.len() > 1 {
             r.reason = format!("written in {} places", hits.len());
         }
@@ -664,23 +895,45 @@ impl Repo {
         }
         let prefix_re = rx(r#"prefix\s*=\s*[rf]?["']([^"']*)["']"#);
         let mut routers: HashMap<String, Vec<(i64, String, String)>> = HashMap::new();
-        for (path, n, t) in self.grep(&["-E", r"[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*APIRouter\("], &["*.py"], 3000) {
+        for (path, n, t) in self.grep(
+            &[
+                "-E",
+                r"[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*APIRouter\(",
+            ],
+            &["*.py"],
+            3000,
+        ) {
             if let Some(c) = rx(r"([A-Za-z_]\w*)\s*=\s*APIRouter\(").captures(&t) {
-                let p = prefix_re.captures(&t).map(|p| p[1].to_owned()).unwrap_or_default();
-                routers.entry(path).or_default().push((n, c[1].to_owned(), p));
+                let p = prefix_re
+                    .captures(&t)
+                    .map(|p| p[1].to_owned())
+                    .unwrap_or_default();
+                routers
+                    .entry(path)
+                    .or_default()
+                    .push((n, c[1].to_owned(), p));
             }
         }
         let mut includes: Vec<(String, String)> = Vec::new();
         for (_, _, t) in self.grep(&["-E", r"include_router\("], &["*.py"], 3000) {
             if let Some(c) = rx(r"include_router\(\s*([\w.]+)").captures(&t) {
-                let p = prefix_re.captures(&t).map(|p| p[1].to_owned()).unwrap_or_default();
+                let p = prefix_re
+                    .captures(&t)
+                    .map(|p| p[1].to_owned())
+                    .unwrap_or_default();
                 includes.push((c[1].to_owned(), p));
             }
         }
         let verbs = "get|post|put|patch|delete|head|options|api_route|websocket";
-        let deco = rx(&format!(r#"@(\w+)\.({verbs})\(\s*(?:path\s*=\s*)?[rf]?["']([^"']*)["']"#));
+        let deco = rx(&format!(
+            r#"@(\w+)\.({verbs})\(\s*(?:path\s*=\s*)?[rf]?["']([^"']*)["']"#
+        ));
         let mut out = Vec::new();
-        for (path, n, t) in self.grep(&["-E", &format!(r"@[A-Za-z_][A-Za-z0-9_]*\.({verbs})\(")], &["*.py"], 3000) {
+        for (path, n, t) in self.grep(
+            &["-E", &format!(r"@[A-Za-z_][A-Za-z0-9_]*\.({verbs})\(")],
+            &["*.py"],
+            3000,
+        ) {
             let Some(c) = deco.captures(&t) else { continue };
             let (var, verb, route) = (c[1].to_owned(), c[2].to_owned(), c[3].to_owned());
             let methods = if verb == "api_route" {
@@ -693,14 +946,29 @@ impl Repo {
             };
             let own = routers
                 .get(&path)
-                .and_then(|rs| rs.iter().filter(|r| r.1 == var && r.0 < n).next_back().or_else(|| rs.iter().find(|r| r.1 == var)))
+                .and_then(|rs| {
+                    rs.iter()
+                        .filter(|r| r.1 == var && r.0 < n)
+                        .next_back()
+                        .or_else(|| rs.iter().find(|r| r.1 == var))
+                })
                 .map(|r| r.2.clone())
                 .unwrap_or_default();
-            let stem = path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".py").to_owned();
+            let stem = path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&path)
+                .trim_end_matches(".py")
+                .to_owned();
             let mut prefixes: Vec<String> = includes
                 .iter()
                 .filter(|(token, _)| {
-                    [format!("{stem}.{var}"), format!("{stem}_router"), format!("{stem}_{var}")].contains(token)
+                    [
+                        format!("{stem}.{var}"),
+                        format!("{stem}_router"),
+                        format!("{stem}_{var}"),
+                    ]
+                    .contains(token)
                         || (var != "router" && *token == var)
                 })
                 .map(|(_, p)| p.clone())
@@ -713,12 +981,30 @@ impl Repo {
                 .lines()
                 .skip(n as usize)
                 .take(15)
-                .find_map(|l| rx(r"^\s*(?:async\s+)?def\s+(\w+)").captures(l).map(|c| c[1].to_owned()))
+                .find_map(|l| {
+                    rx(r"^\s*(?:async\s+)?def\s+(\w+)")
+                        .captures(l)
+                        .map(|c| c[1].to_owned())
+                })
                 .unwrap_or_default();
             for inc in prefixes {
-                let full = rx(r"/{2,}").replace_all(&format!("{inc}{own}{route}"), "/").into_owned();
+                let full = rx(r"/{2,}")
+                    .replace_all(&format!("{inc}{own}{route}"), "/")
+                    .into_owned();
                 for m in &methods {
-                    out.push((path.clone(), n, vec![m.clone(), if full.is_empty() { "/".into() } else { full.clone() }], fn_name.clone()));
+                    out.push((
+                        path.clone(),
+                        n,
+                        vec![
+                            m.clone(),
+                            if full.is_empty() {
+                                "/".into()
+                            } else {
+                                full.clone()
+                            },
+                        ],
+                        fn_name.clone(),
+                    ));
                 }
             }
         }
@@ -730,28 +1016,54 @@ impl Repo {
     pub fn route(&mut self, surface: &str) -> Ref {
         let t = names::key(surface);
         let (method, path) = match t.split_once(' ') {
-            Some((m, p)) if names::METHODS.split('|').any(|x| x == m) => (Some(m.to_owned()), p.to_owned()),
+            Some((m, p)) if names::METHODS.split('|').any(|x| x == m) => {
+                (Some(m.to_owned()), p.to_owned())
+            }
             _ => (None, t.clone()),
         };
-        let path = path.trim_start_matches("…").trim_start_matches("...").to_owned();
-        let tail = path.trim_end_matches("…").trim_end_matches("...").to_owned();
+        let path = path
+            .trim_start_matches("…")
+            .trim_start_matches("...")
+            .to_owned();
+        let tail = path
+            .trim_end_matches("…")
+            .trim_end_matches("...")
+            .to_owned();
         let hits: Vec<Loc> = self
             .routes()
             .into_iter()
             .filter(|(_, _, mp, _)| method.as_ref().is_none_or(|m| *m == mp[0]))
-            .filter(|(_, _, mp, _)| mp[1] == path || mp[1].ends_with(&path) || (path.ends_with('…') && mp[1].starts_with(&tail)))
+            .filter(|(_, _, mp, _)| {
+                mp[1] == path
+                    || mp[1].ends_with(&path)
+                    || (path.ends_with('…') && mp[1].starts_with(&tail))
+            })
             .map(|(p, n, mp, f)| {
-                let mut l = Loc::new("handler", &p, Some(n)).note(&if f.is_empty() { format!("{} {}", mp[0], mp[1]) } else { format!("{f}: {} {}", mp[0], mp[1]) });
+                let mut l = Loc::new("handler", &p, Some(n)).note(&if f.is_empty() {
+                    format!("{} {}", mp[0], mp[1])
+                } else {
+                    format!("{f}: {} {}", mp[0], mp[1])
+                });
                 l.resolver = Some("routes".into());
                 l
             })
             .collect();
         if hits.is_empty() {
             let mut r = Ref::new(surface, "route", "not_found");
-            r.reason = "no handler for this route (FastAPI routers, OpenAPI files, nginx locations)".into();
+            r.reason =
+                "no handler for this route (FastAPI routers, OpenAPI files, nginx locations)"
+                    .into();
             return r;
         }
-        let mut r = Ref::new(surface, "route", if hits.len() == 1 { "resolved" } else { "ambiguous" });
+        let mut r = Ref::new(
+            surface,
+            "route",
+            if hits.len() == 1 {
+                "resolved"
+            } else {
+                "ambiguous"
+            },
+        );
         if hits.len() > 1 {
             r.reason = format!("{} handlers match", hits.len());
         }
@@ -763,34 +1075,70 @@ impl Repo {
     pub fn cli(&mut self, surface: &str) -> Ref {
         match names::command(surface) {
             Some(("file", f)) | Some(("module", f)) => {
-                let path = if surface.contains(" -m ") { format!("{}.py", f.replace('.', "/")) } else { f };
+                let path = if surface.contains(" -m ") {
+                    format!("{}.py", f.replace('.', "/"))
+                } else {
+                    f
+                };
                 let mut r = self.file(&path, &[]);
                 r.kind = "cli".into();
                 r.surface = surface.to_owned();
                 r
             }
             Some(("flag", flag)) => {
-                let hits = self.grep(&["-F", "-e", &format!("\"{flag}\""), "-e", &format!("'{flag}'")], &[], 50);
+                let hits = self.grep(
+                    &[
+                        "-F",
+                        "-e",
+                        &format!("\"{flag}\""),
+                        "-e",
+                        &format!("'{flag}'"),
+                    ],
+                    &[],
+                    50,
+                );
                 if hits.is_empty() {
                     let mut r = Ref::new(surface, "cli", "not_found");
                     r.reason = format!("no code defines {flag}");
                     return r;
                 }
-                let mut r = Ref::new(surface, "cli", if hits.len() == 1 { "resolved" } else { "ambiguous" });
+                let mut r = Ref::new(
+                    surface,
+                    "cli",
+                    if hits.len() == 1 {
+                        "resolved"
+                    } else {
+                        "ambiguous"
+                    },
+                );
                 if hits.len() > 1 {
                     r.reason = format!("{} places define {flag}", hits.len());
                 }
-                r.locations = hits.iter().take(12).map(|(p, n, _)| Loc::new("flag", p, Some(*n))).collect();
+                r.locations = hits
+                    .iter()
+                    .take(12)
+                    .map(|(p, n, _)| Loc::new("flag", p, Some(*n)))
+                    .collect();
                 r
             }
             _ => {
                 // (an npm script: npm run x, the scripts in package.json)
-                if let Some(c) = rx(r"^(?:npm|pnpm|yarn)\s+(?:run\s+)?([\w:.-]+)$").captures(&names::key(surface)) {
+                if let Some(c) = rx(r"^(?:npm|pnpm|yarn)\s+(?:run\s+)?([\w:.-]+)$")
+                    .captures(&names::key(surface))
+                {
                     let script = c[1].to_owned();
-                    let hits = self.grep(&["-F", "-e", &format!("\"{script}\":")], &["package.json", "*/package.json"], 20);
+                    let hits = self.grep(
+                        &["-F", "-e", &format!("\"{script}\":")],
+                        &["package.json", "*/package.json"],
+                        20,
+                    );
                     if !hits.is_empty() {
                         let mut r = Ref::new(surface, "cli", "resolved");
-                        r.locations = hits.iter().take(4).map(|(p, n, _)| Loc::new("script", p, Some(*n))).collect();
+                        r.locations = hits
+                            .iter()
+                            .take(4)
+                            .map(|(p, n, _)| Loc::new("script", p, Some(*n)))
+                            .collect();
                         return r;
                     }
                 }
@@ -816,7 +1164,10 @@ impl Repo {
             .cloned()
             .collect();
         let kind_re = rx(r"^kind:\s*(\w+)");
-        let name_re = rx(&format!(r"^\s+name:\s*['\x22]?{}['\x22]?\s*$", regex::escape(&name)));
+        let name_re = rx(&format!(
+            r"^\s+name:\s*['\x22]?{}['\x22]?\s*$",
+            regex::escape(&name)
+        ));
         let mut hits = Vec::new();
         for f in files.iter().take(4000) {
             let text = self.text(f);
@@ -851,7 +1202,8 @@ impl Repo {
                 let svc = rx(&format!(r"^  {}:\s*$", regex::escape(&name)));
                 if let Some(i) = text.lines().position(|l| svc.is_match(l)) {
                     let mut r = Ref::new(surface, "service", "resolved");
-                    r.locations.push(Loc::new("compose service", f, Some(i as i64 + 1)));
+                    r.locations
+                        .push(Loc::new("compose service", f, Some(i as i64 + 1)));
                     return r;
                 }
             }
@@ -863,13 +1215,25 @@ impl Repo {
             );
             return r;
         }
-        let mut r = Ref::new(surface, "k8s", if hits.len() == 1 { "resolved" } else { "ambiguous" });
+        let mut r = Ref::new(
+            surface,
+            "k8s",
+            if hits.len() == 1 {
+                "resolved"
+            } else {
+                "ambiguous"
+            },
+        );
         r.data.insert("kind".into(), json!(hits[0].2));
         r.data.insert("name".into(), json!(name));
         if hits.len() > 1 {
             r.reason = format!("{} manifests define it", hits.len());
         }
-        r.locations = hits.iter().take(12).map(|(p, n, k)| Loc::new(k, p, Some(*n))).collect();
+        r.locations = hits
+            .iter()
+            .take(12)
+            .map(|(p, n, k)| Loc::new(k, p, Some(*n)))
+            .collect();
         r
     }
 
@@ -885,7 +1249,11 @@ impl Repo {
             return None;
         }
         let last = *keys.last()?;
-        let hits = self.grep(&["-E", &format!(r"^[[:space:]]*{last}:")], &["*.yaml", "*.yml"], 400);
+        let hits = self.grep(
+            &["-E", &format!(r"^[[:space:]]*{last}:")],
+            &["*.yaml", "*.yml"],
+            400,
+        );
         let mut locs = Vec::new();
         for (p, n, _) in hits {
             let text = self.text(&p);
@@ -896,7 +1264,15 @@ impl Repo {
         if locs.is_empty() {
             return None;
         }
-        let mut r = Ref::new(surface, "config", if locs.len() == 1 { "resolved" } else { "ambiguous" });
+        let mut r = Ref::new(
+            surface,
+            "config",
+            if locs.len() == 1 {
+                "resolved"
+            } else {
+                "ambiguous"
+            },
+        );
         if locs.len() > 1 {
             r.reason = format!("{} files set it", locs.len());
         }
@@ -911,7 +1287,15 @@ fn yaml_path_at(text: &str, n: usize) -> String {
     let Some(line) = lines.get(n.wrapping_sub(1)) else {
         return String::new();
     };
-    let key_of = |l: &str| l.trim_start().trim_start_matches("- ").split(':').next().unwrap_or("").trim().to_owned();
+    let key_of = |l: &str| {
+        l.trim_start()
+            .trim_start_matches("- ")
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_owned()
+    };
     let mut path = vec![key_of(line)];
     let mut indent = line.len() - line.trim_start().len();
     for l in lines[..n - 1].iter().rev() {
@@ -935,7 +1319,15 @@ fn yaml_path_at(text: &str, n: usize) -> String {
 fn symbol_ref(surface: &str, name: &str, mut locs: Vec<Loc>, touched: &[String]) -> Ref {
     locs.sort_by_key(|l| !touched.iter().any(|t| t.ends_with(&format!("/{}", l.path))));
     let defs: Vec<&Loc> = locs.iter().filter(|l| l.role != "used").collect();
-    let mut r = Ref::new(surface, "symbol", if defs.len() <= 1 { "resolved" } else { "ambiguous" });
+    let mut r = Ref::new(
+        surface,
+        "symbol",
+        if defs.len() <= 1 {
+            "resolved"
+        } else {
+            "ambiguous"
+        },
+    );
     r.canonical = match defs.first() {
         Some(d) if defs.len() == 1 => format!("{}::{name}", d.path),
         _ => name.to_owned(),
@@ -955,7 +1347,9 @@ pub fn name_role(path: &str, text: &str, name: &str) -> &'static str {
     if path.to_lowercase().contains("doppler") {
         return "secret source";
     }
-    if (base.starts_with(".env") || base.ends_with(".env")) && rx(&format!(r"^\s*(export\s+)?{n}\s*=")).is_match(text) {
+    if (base.starts_with(".env") || base.ends_with(".env"))
+        && rx(&format!(r"^\s*(export\s+)?{n}\s*=")).is_match(text)
+    {
         return "set";
     }
     if (base.ends_with(".yaml") || base.ends_with(".yml"))
@@ -964,12 +1358,18 @@ pub fn name_role(path: &str, text: &str, name: &str) -> &'static str {
     {
         return "set";
     }
-    if (base.starts_with("dockerfile") || base.ends_with(".dockerfile") || base.ends_with(".containerfile"))
+    if (base.starts_with("dockerfile")
+        || base.ends_with(".dockerfile")
+        || base.ends_with(".containerfile"))
         && rx(&format!(r"^\s*(ENV|ARG)\s+{n}\b")).is_match(text)
     {
         return "set";
     }
-    if [".sh", ".bash", ".zsh", ".envrc"].iter().any(|e| base.ends_with(e)) && rx(&format!(r"^\s*(export\s+)?{n}=")).is_match(text) {
+    if [".sh", ".bash", ".zsh", ".envrc"]
+        .iter()
+        .any(|e| base.ends_with(e))
+        && rx(&format!(r"^\s*(export\s+)?{n}=")).is_match(text)
+    {
         return "set";
     }
     if rx(&format!(
@@ -996,14 +1396,20 @@ pub fn name_role(path: &str, text: &str, name: &str) -> &'static str {
 pub fn def_role(path: &str, text: &str, name: &str) -> Option<&'static str> {
     let n = regex::escape(name);
     let m = |p: &str| rx(p).is_match(text);
-    if m(&format!(r#"(?i)(create_table\(|__tablename__\s*=|CREATE\s+TABLE\s+(IF NOT EXISTS\s+)?)\s*["']?{n}\b"#)) {
+    if m(&format!(
+        r#"(?i)(create_table\(|__tablename__\s*=|CREATE\s+TABLE\s+(IF NOT EXISTS\s+)?)\s*["']?{n}\b"#
+    )) {
         return Some("table");
     }
     if m(&format!(r#"(Column|ForeignKey)\(\s*["']{n}["']"#)) {
         return Some("column");
     }
     if m(&format!(r"^\s*(async\s+)?def\s+{n}\s*\(")) {
-        return Some(if text.starts_with([' ', '\t']) { "method" } else { "function" });
+        return Some(if text.starts_with([' ', '\t']) {
+            "method"
+        } else {
+            "function"
+        });
     }
     if m(&format!(r"^\s*class\s+{n}\b")) || m(&format!(r"\b(class|struct|trait)\s+{n}\b")) {
         return Some("class");
@@ -1014,13 +1420,17 @@ pub fn def_role(path: &str, text: &str, name: &str) -> Option<&'static str> {
     if m(&format!(r"\b(function|fn|func)\s+(\([^)]*\)\s*)?{n}\b")) {
         return Some("function");
     }
-    if m(&format!(r"^(export\s+)?(const|let|var)\s+{n}\b")) || m(&format!(r"^{n}\s*(:[^=]*)?=[^=]")) {
+    if m(&format!(r"^(export\s+)?(const|let|var)\s+{n}\b")) || m(&format!(r"^{n}\s*(:[^=]*)?=[^=]"))
+    {
         return Some("variable");
     }
     if m(&format!(r"self\.{n}\s*(:[^=]*)?=[^=]")) {
         return Some("attribute");
     }
-    if m(&format!(r"^\s+(readonly\s+|public\s+|private\s+)?{n}\??\s*:")) && !path.ends_with(".sql") {
+    if m(&format!(
+        r"^\s+(readonly\s+|public\s+|private\s+)?{n}\??\s*:"
+    )) && !path.ends_with(".sql")
+    {
         return Some("field");
     }
     None
@@ -1028,14 +1438,30 @@ pub fn def_role(path: &str, text: &str, name: &str) -> Option<&'static str> {
 
 /// A folder's files outside git, breadth first, up to most.
 fn walk(root: &str, most: usize) -> Vec<String> {
-    const SKIP: &[&str] = &["node_modules", "__pycache__", "target", "build", "dist", "venv", "vendor", ".git", ".baude"];
+    const SKIP: &[&str] = &[
+        "node_modules",
+        "__pycache__",
+        "target",
+        "build",
+        "dist",
+        "venv",
+        "vendor",
+        ".git",
+        ".baude",
+    ];
     let mut out = Vec::new();
     let mut queue = std::collections::VecDeque::from([String::new()]);
     while let Some(rel) = queue.pop_front() {
-        let Ok(read) = std::fs::read_dir(Path::new(root).join(&rel)) else { continue };
+        let Ok(read) = std::fs::read_dir(Path::new(root).join(&rel)) else {
+            continue;
+        };
         for e in read.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+            let path = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 if !SKIP.contains(&name.as_str()) {
                     queue.push_back(path);
@@ -1056,7 +1482,11 @@ fn walk(root: &str, most: usize) -> Vec<String> {
 /// Claude Code's tools as Signal describes them, with no schema fetched (its catalogue's built-ins).
 pub fn tool(surface: &str) -> Ref {
     let name = surface.trim_end_matches(" tool").to_owned();
-    let name = if name == "Task" { "Agent".to_owned() } else { name };
+    let name = if name == "Task" {
+        "Agent".to_owned()
+    } else {
+        name
+    };
     let known = tool_catalog().is_some_and(|(t, _, _)| t.contains_key(&name));
     if !known && !names::TOOL_NAMES.contains(&name.as_str()) && !name.starts_with("mcp__") {
         let mut r = Ref::new(surface, "tool", "not_found");
@@ -1077,7 +1507,10 @@ pub fn tool(surface: &str) -> Ref {
         return r;
     }
     let (desc, asks) = match name.as_str() {
-        "Agent" => ("Launches a subagent to handle a task on its own, in its own context; only its final message comes back", false),
+        "Agent" => (
+            "Launches a subagent to handle a task on its own, in its own context; only its final message comes back",
+            false,
+        ),
         "Bash" => ("Runs a shell command", true),
         "Read" => ("Reads a file", false),
         "Write" => ("Writes a file", true),
@@ -1115,15 +1548,24 @@ impl Agents {
             out.agents.insert((*name).into(), d);
         }
         let home = std::env::var("HOME").unwrap_or_default();
-        let claude = std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_else(|_| format!("{home}/.claude"));
+        let claude =
+            std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_else(|_| format!("{home}/.claude"));
         for base in [format!("{root}/.claude"), claude] {
             if let Ok(read) = std::fs::read_dir(format!("{base}/agents")) {
                 for e in read.flatten() {
                     let p = e.path();
                     if p.extension().is_some_and(|x| x == "md") {
                         let front = frontmatter(&p);
-                        let name = front.get("name").and_then(Value::as_str).map(str::to_owned)
-                            .unwrap_or_else(|| p.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+                        let name = front
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| {
+                                p.file_stem()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned()
+                            });
                         let mut d = front;
                         d.insert("path".into(), json!(p.to_string_lossy()));
                         out.agents.entry(name).or_insert(d);
@@ -1136,7 +1578,9 @@ impl Agents {
                     if p.exists() {
                         let mut d = frontmatter(&p);
                         d.insert("path".into(), json!(p.to_string_lossy()));
-                        out.skills.entry(e.file_name().to_string_lossy().into_owned()).or_insert(d);
+                        out.skills
+                            .entry(e.file_name().to_string_lossy().into_owned())
+                            .or_insert(d);
                     }
                 }
             }
@@ -1154,10 +1598,21 @@ impl Agents {
 
     /// A subagent type's or skill's card (_definition).
     pub fn definition(&self, surface: &str, kind: &str) -> Ref {
-        let found = if kind == "subagent" { self.agents.get(surface) } else { self.skills.get(surface) };
+        let found = if kind == "subagent" {
+            self.agents.get(surface)
+        } else {
+            self.skills.get(surface)
+        };
         let Some(d) = found else {
             let mut r = Ref::new(surface, kind, "not_found");
-            r.reason = format!("no {} by this name here", if kind == "subagent" { "subagent type" } else { "skill" });
+            r.reason = format!(
+                "no {} by this name here",
+                if kind == "subagent" {
+                    "subagent type"
+                } else {
+                    "skill"
+                }
+            );
             return r;
         };
         let mut r = Ref::new(surface, kind, "resolved");
@@ -1172,7 +1627,9 @@ impl Agents {
 /// A markdown file's YAML frontmatter as flat strings.
 fn frontmatter(path: &Path) -> Map<String, Value> {
     let mut out = Map::new();
-    let Ok(text) = std::fs::read_to_string(path) else { return out };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return out;
+    };
     let mut lines = text.lines();
     if lines.next() != Some("---") {
         return out;
@@ -1195,12 +1652,27 @@ mod tests {
     #[test]
     fn roles() {
         assert_eq!(name_role("a/.env", "SVC_X=1", "SVC_X"), "set");
-        assert_eq!(name_role("a/b.py", "x = os.environ[\"SVC_X\"]", "SVC_X"), "read");
-        assert_eq!(name_role("a/b.py", "STALE_AFTER = 600", "STALE_AFTER"), "defined");
-        assert_eq!(name_role("compose.yaml", "      SVC_X: ${SVC_X}", "SVC_X"), "set");
+        assert_eq!(
+            name_role("a/b.py", "x = os.environ[\"SVC_X\"]", "SVC_X"),
+            "read"
+        );
+        assert_eq!(
+            name_role("a/b.py", "STALE_AFTER = 600", "STALE_AFTER"),
+            "defined"
+        );
+        assert_eq!(
+            name_role("compose.yaml", "      SVC_X: ${SVC_X}", "SVC_X"),
+            "set"
+        );
         assert_eq!(def_role("a.py", "def tick():", "tick"), Some("function"));
-        assert_eq!(def_role("a.py", "    def claim(self):", "claim"), Some("method"));
-        assert_eq!(def_role("a.py", "class JobQueue:", "JobQueue"), Some("class"));
+        assert_eq!(
+            def_role("a.py", "    def claim(self):", "claim"),
+            Some("method")
+        );
+        assert_eq!(
+            def_role("a.py", "class JobQueue:", "JobQueue"),
+            Some("class")
+        );
         assert_eq!(def_role("a.py", "tick()", "tick"), None);
     }
 
@@ -1218,7 +1690,9 @@ pub fn tool_dir() -> std::path::PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share"))
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share")
+        })
         .join("baude/tool-schemas")
 }
 
@@ -1231,7 +1705,9 @@ pub fn claude_version() -> Option<String> {
             .stdin(std::process::Stdio::null())
             .output()
             .ok()?;
-        rx(r"\b\d+\.\d+\.\d+\b").find(&String::from_utf8_lossy(&out.stdout)).map(|m| m.as_str().to_owned())
+        rx(r"\b\d+\.\d+\.\d+\b")
+            .find(&String::from_utf8_lossy(&out.stdout))
+            .map(|m| m.as_str().to_owned())
     });
     VERSION.clone()
 }
@@ -1264,7 +1740,8 @@ fn ts_fields(body: &str) -> Vec<Value> {
                 i += 1;
                 text.push('\n');
                 text.push_str(lines[i]);
-                depth += lines[i].matches('{').count() as i64 - lines[i].matches('}').count() as i64;
+                depth +=
+                    lines[i].matches('{').count() as i64 - lines[i].matches('}').count() as i64;
             }
             let typ = rx(r"\s+")
                 .replace_all(&rx(r"(?s)/\*\*.*?\*/").replace_all(&text, ""), " ")
@@ -1290,7 +1767,11 @@ fn parse_sdk(text: &str) -> BTreeMap<String, Map<String, Value>> {
         .map(|c| {
             let m = c.get(0).unwrap();
             let iface = c.get(1).is_some();
-            (m.start(), c.get(1).or(c.get(2)).unwrap().as_str().to_owned(), iface)
+            (
+                m.start(),
+                c.get(1).or(c.get(2)).unwrap().as_str().to_owned(),
+                iface,
+            )
         })
         .collect();
     let mut tools: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
@@ -1299,7 +1780,8 @@ fn parse_sdk(text: &str) -> BTreeMap<String, Map<String, Value>> {
         let end = starts.get(k + 1).map_or(text.len(), |s| s.0);
         let chunk = next_doc.replace(&text[*at..end], "").trim_end().to_owned();
         for (suffix, key) in [("Input", "input"), ("Output", "output")] {
-            if !name.ends_with(suffix) || name == "ToolInputSchemas" || name == "ToolOutputSchemas" {
+            if !name.ends_with(suffix) || name == "ToolInputSchemas" || name == "ToolOutputSchemas"
+            {
                 continue;
             }
             let base = &name[..name.len() - suffix.len()];
@@ -1313,7 +1795,8 @@ fn parse_sdk(text: &str) -> BTreeMap<String, Map<String, Value>> {
                 other => other,
             };
             let entry = tools.entry(tool.to_owned()).or_default();
-            if key == "input" && *iface
+            if key == "input"
+                && *iface
                 && let (Some(a), Some(b)) = (chunk.find('{'), chunk.rfind('}'))
             {
                 entry.insert("input".into(), Value::Array(ts_fields(&chunk[a + 1..b])));
@@ -1330,9 +1813,16 @@ fn parse_docs(text: &str) -> BTreeMap<String, Map<String, Value>> {
     let mut out = BTreeMap::new();
     for c in row.captures_iter(text) {
         let desc = c[2].to_owned();
-        let anchor = rx(r"\(#([\w-]+)\)").captures(&desc).map(|a| a[1].to_owned());
-        let desc = rx(r"\[([^\]]+)\]\([^)]*\)").replace_all(&desc, "$1").into_owned();
-        let desc = rx(r"\s*See [^.|]*(behavior|tool)[^.|]*(\.|$)").replace_all(&desc, "").trim().to_owned();
+        let anchor = rx(r"\(#([\w-]+)\)")
+            .captures(&desc)
+            .map(|a| a[1].to_owned());
+        let desc = rx(r"\[([^\]]+)\]\([^)]*\)")
+            .replace_all(&desc, "$1")
+            .into_owned();
+        let desc = rx(r"\s*See [^.|]*(behavior|tool)[^.|]*(\.|$)")
+            .replace_all(&desc, "")
+            .trim()
+            .to_owned();
         let mut m = Map::new();
         m.insert("description".into(), json!(desc));
         m.insert("permission".into(), json!(&c[3] == "Yes"));
@@ -1348,7 +1838,9 @@ fn parse_docs(text: &str) -> BTreeMap<String, Map<String, Value>> {
 /// CLI and SDK versions they're of.
 pub fn tool_catalog() -> Option<(BTreeMap<String, Map<String, Value>>, String, Option<String>)> {
     let root = tool_dir();
-    let mut folder = claude_version().map(|v| root.join(v)).filter(|f| f.is_dir());
+    let mut folder = claude_version()
+        .map(|v| root.join(v))
+        .filter(|f| f.is_dir());
     if folder.is_none() {
         let mut older: Vec<String> = std::fs::read_dir(&root)
             .ok()?
@@ -1356,12 +1848,20 @@ pub fn tool_catalog() -> Option<(BTreeMap<String, Map<String, Value>>, String, O
             .filter(|e| e.path().is_dir())
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        older.sort_by_key(|v| v.split('.').map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>());
+        older.sort_by_key(|v| {
+            v.split('.')
+                .map(|x| x.parse::<u64>().unwrap_or(0))
+                .collect::<Vec<_>>()
+        });
         folder = older.last().map(|v| root.join(v));
     }
     let folder = folder?;
-    let sdk = std::fs::read_to_string(folder.join("sdk-tools.d.ts")).map(|t| parse_sdk(&t)).unwrap_or_default();
-    let docs = std::fs::read_to_string(folder.join("tools-reference.md")).map(|t| parse_docs(&t)).unwrap_or_default();
+    let sdk = std::fs::read_to_string(folder.join("sdk-tools.d.ts"))
+        .map(|t| parse_sdk(&t))
+        .unwrap_or_default();
+    let docs = std::fs::read_to_string(folder.join("tools-reference.md"))
+        .map(|t| parse_docs(&t))
+        .unwrap_or_default();
     let mut tools: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     for name in sdk.keys().chain(docs.keys()) {
         let mut entry = docs.get(name).cloned().unwrap_or_default();
@@ -1369,7 +1869,9 @@ pub fn tool_catalog() -> Option<(BTreeMap<String, Map<String, Value>>, String, O
         entry.insert("source".into(), json!("anthropic"));
         tools.insert(name.clone(), entry);
     }
-    let sdk_version = std::fs::read_to_string(folder.join("sdk-version")).ok().map(|s| s.trim().to_owned());
+    let sdk_version = std::fs::read_to_string(folder.join("sdk-version"))
+        .ok()
+        .map(|s| s.trim().to_owned());
     let cli = folder.file_name()?.to_string_lossy().into_owned();
     (!tools.is_empty()).then_some((tools, cli, sdk_version))
 }
@@ -1379,7 +1881,8 @@ pub fn tool_catalog() -> Option<(BTreeMap<String, Map<String, Value>>, String, O
 pub fn tool_fetch() -> Result<String, String> {
     let cli = claude_version().unwrap_or_else(|| "unknown".into());
     let parts: Vec<&str> = cli.split('.').collect();
-    let version = (parts.len() == 3 && parts[0] == "2" && parts[1] == "1").then(|| format!("0.3.{}", parts[2]));
+    let version = (parts.len() == 3 && parts[0] == "2" && parts[1] == "1")
+        .then(|| format!("0.3.{}", parts[2]));
     let folder = tool_dir().join(&cli);
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let base = "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk";
@@ -1393,7 +1896,10 @@ pub fn tool_fetch() -> Result<String, String> {
     };
     let tgz = folder.join("sdk.tgz");
     let mut sdk = version.clone();
-    if !sdk.as_ref().is_some_and(|v| get(&format!("{base}/-/claude-agent-sdk-{v}.tgz"), &tgz)) {
+    if !sdk
+        .as_ref()
+        .is_some_and(|v| get(&format!("{base}/-/claude-agent-sdk-{v}.tgz"), &tgz))
+    {
         let latest = folder.join("latest.json");
         if !get(&format!("{base}/latest"), &latest) {
             return Err("couldn't fetch the tool schemas: npm's registry didn't answer".into());
@@ -1414,7 +1920,11 @@ pub fn tool_fetch() -> Result<String, String> {
         .arg(&tgz)
         .args(["-C"])
         .arg(&folder)
-        .args(["--strip-components=1", "package/sdk-tools.d.ts", "package/manifest.json"])
+        .args([
+            "--strip-components=1",
+            "package/sdk-tools.d.ts",
+            "package/manifest.json",
+        ])
         .status()
         .is_ok_and(|s| s.success());
     let _ = std::fs::remove_file(&tgz);
@@ -1422,8 +1932,14 @@ pub fn tool_fetch() -> Result<String, String> {
         return Err("couldn't fetch the tool schemas: the package wasn't readable".into());
     }
     let _ = std::fs::write(folder.join("sdk-version"), sdk.clone().unwrap_or_default());
-    get("https://code.claude.com/docs/en/tools-reference.md", &folder.join("tools-reference.md"));
-    Ok(format!("Agent SDK {} and the tools reference", sdk.unwrap_or_default()))
+    get(
+        "https://code.claude.com/docs/en/tools-reference.md",
+        &folder.join("tools-reference.md"),
+    );
+    Ok(format!(
+        "Agent SDK {} and the tools reference",
+        sdk.unwrap_or_default()
+    ))
 }
 
 // ------------------------------------------------------------------- where a name runs (lookupkube.kube_running) --
@@ -1442,11 +1958,17 @@ pub struct Running {
 impl Running {
     /// "<kind> <name> · <context> · <namespace> · <state>".
     pub fn text(&self) -> String {
-        format!("{} {} · {} · {} · {}", self.kind, self.name, self.context, self.namespace, self.state)
+        format!(
+            "{} {} · {} · {} · {}",
+            self.kind, self.name, self.context, self.namespace, self.state
+        )
     }
 
     pub fn tip(&self) -> String {
-        format!("Open it in the Kubernetes view: {}, namespace {}", self.context, self.namespace)
+        format!(
+            "Open it in the Kubernetes view: {}, namespace {}",
+            self.context, self.namespace
+        )
     }
 }
 
@@ -1461,27 +1983,49 @@ pub fn kube_running(names: &[String]) -> Vec<Running> {
             .stderr(std::process::Stdio::null())
             .output()
             .ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     };
-    let Some(config) = run(&["config", "view", "-o", "json"]) else { return Vec::new() };
+    let Some(config) = run(&["config", "view", "-o", "json"]) else {
+        return Vec::new();
+    };
     let config: Value = serde_json::from_str(&config).unwrap_or_default();
     let servers: BTreeMap<String, String> = config["clusters"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|c| Some((c["name"].as_str()?.to_owned(), c["cluster"]["server"].as_str()?.to_owned())))
+        .filter_map(|c| {
+            Some((
+                c["name"].as_str()?.to_owned(),
+                c["cluster"]["server"].as_str()?.to_owned(),
+            ))
+        })
         .collect();
     let local = |server: &str| {
-        let host = server.split("://").nth(1).unwrap_or(server).split(['/', ':']).next().unwrap_or("");
-        matches!(host, "localhost" | "0.0.0.0" | "host.docker.internal" | "kubernetes.docker.internal")
-            || host.ends_with(".localhost")
+        let host = server
+            .split("://")
+            .nth(1)
+            .unwrap_or(server)
+            .split(['/', ':'])
+            .next()
+            .unwrap_or("");
+        matches!(
+            host,
+            "localhost" | "0.0.0.0" | "host.docker.internal" | "kubernetes.docker.internal"
+        ) || host.ends_with(".localhost")
             || host.starts_with("127.")
     };
     let contexts: Vec<String> = config["contexts"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|c| c["context"]["cluster"].as_str().and_then(|n| servers.get(n)).is_some_and(|s| local(s)))
+        .filter(|c| {
+            c["context"]["cluster"]
+                .as_str()
+                .and_then(|n| servers.get(n))
+                .is_some_and(|s| local(s))
+        })
         .filter_map(|c| c["name"].as_str().map(str::to_owned))
         .collect();
     const RUNS: &[(&str, &str)] = &[
@@ -1493,7 +2037,14 @@ pub fn kube_running(names: &[String]) -> Vec<Running> {
     let mut out = Vec::new();
     for context in contexts {
         for (kind, path) in RUNS {
-            let Some(list) = run(&["--context", &context, "get", "--raw", path, "--request-timeout=5s"]) else {
+            let Some(list) = run(&[
+                "--context",
+                &context,
+                "get",
+                "--raw",
+                path,
+                "--request-timeout=5s",
+            ]) else {
                 continue;
             };
             let list: Value = serde_json::from_str(&list).unwrap_or_default();
@@ -1510,14 +2061,26 @@ pub fn kube_running(names: &[String]) -> Vec<Running> {
                     }
                 } else {
                     let (want, ready) = if *kind == "DaemonSet" {
-                        (o["status"]["desiredNumberScheduled"].as_i64().unwrap_or(0), o["status"]["numberReady"].as_i64().unwrap_or(0))
+                        (
+                            o["status"]["desiredNumberScheduled"].as_i64().unwrap_or(0),
+                            o["status"]["numberReady"].as_i64().unwrap_or(0),
+                        )
                     } else {
-                        (o["spec"]["replicas"].as_i64().unwrap_or(1), o["status"]["readyReplicas"].as_i64().unwrap_or(0))
+                        (
+                            o["spec"]["replicas"].as_i64().unwrap_or(1),
+                            o["status"]["readyReplicas"].as_i64().unwrap_or(0),
+                        )
                     };
                     if want == 0 {
                         (crate::copy::say("lookup.kube_scaled_to_0", &[]), false)
                     } else {
-                        (crate::copy::say("lookup.kube_ready", &[("ready", ready.into()), ("want", want.into())]), ready >= want)
+                        (
+                            crate::copy::say(
+                                "lookup.kube_ready",
+                                &[("ready", ready.into()), ("want", want.into())],
+                            ),
+                            ready >= want,
+                        )
                     }
                 };
                 out.push(Running {

@@ -52,7 +52,10 @@ pub fn thumbnail(path: &str, px: u32, done: impl FnOnce(gdk::Texture) + 'static)
 }
 
 /// value(): what a thread worked out, on the main loop.
-fn off_main<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + 'static) {
+fn off_main<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(T) + 'static,
+) {
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let _ = tx.send(work());
@@ -275,11 +278,13 @@ impl View {
             }
         });
         let weak = Rc::downgrade(&this.0);
-        grid_scroll.hadjustment().connect_page_size_notify(move |_| {
-            if let Some(inner) = weak.upgrade() {
-                View(inner).relayout_soon();
-            }
-        });
+        grid_scroll
+            .hadjustment()
+            .connect_page_size_notify(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    View(inner).relayout_soon();
+                }
+            });
         this
     }
 
@@ -383,7 +388,10 @@ impl View {
 
     fn selected(&self) -> Option<String> {
         let sel = self.0.selection.borrow();
-        let row = sel.as_ref()?.selected_item().and_downcast::<gtk::TreeListRow>()?;
+        let row = sel
+            .as_ref()?
+            .selected_item()
+            .and_downcast::<gtk::TreeListRow>()?;
         row.item()
             .and_downcast::<gtk::StringObject>()
             .map(|s| s.string().to_string())
@@ -400,8 +408,10 @@ impl View {
                 dirs.insert(e.path.clone(), e.is_dir);
             }
         }
-        let objects: Vec<gtk::StringObject> =
-            entries.iter().map(|e| gtk::StringObject::new(&e.path)).collect();
+        let objects: Vec<gtk::StringObject> = entries
+            .iter()
+            .map(|e| gtk::StringObject::new(&e.path))
+            .collect();
         store.extend_from_slice(&objects);
         let paths: Vec<String> = entries.into_iter().map(|e| e.path).collect();
         if !paths.is_empty() {
@@ -446,7 +456,10 @@ impl View {
         let top = self.children_model(root);
         let tree = gtk::TreeListModel::new(top, false, false, move |item| {
             let inner = weak.upgrade()?;
-            let path = item.downcast_ref::<gtk::StringObject>()?.string().to_string();
+            let path = item
+                .downcast_ref::<gtk::StringObject>()?
+                .string()
+                .to_string();
             if !inner.dirs.borrow().get(&path).copied().unwrap_or(false) {
                 return None;
             }
@@ -625,9 +638,15 @@ impl View {
             }),
         ));
         let p = path.clone();
-        items.push((Copy::file_manager(), Box::new(move || core::launch(&p, true))));
+        items.push((
+            Copy::file_manager(),
+            Box::new(move || core::launch(&p, true)),
+        ));
         for (label, action) in items {
-            let button = gtk::Button::builder().label(&label).css_classes(["flat"]).build();
+            let button = gtk::Button::builder()
+                .label(&label)
+                .css_classes(["flat"])
+                .build();
             if let Some(l) = button.child().and_downcast::<gtk::Label>() {
                 l.set_xalign(0.);
             }
@@ -649,7 +668,9 @@ impl View {
     }
 
     pub fn toast(&self, text: &str) {
-        self.0.toasts.add_toast(adw::Toast::builder().title(text).timeout(3).build());
+        self.0
+            .toasts
+            .add_toast(adw::Toast::builder().title(text).timeout(3).build());
     }
 
     fn read_again(&self) {
@@ -747,9 +768,10 @@ impl View {
     }
 
     fn gallery_up(&self) {
-        let (Some(folder), Some(root)) =
-            (self.0.gallery.borrow().clone(), self.0.root.borrow().clone())
-        else {
+        let (Some(folder), Some(root)) = (
+            self.0.gallery.borrow().clone(),
+            self.0.root.borrow().clone(),
+        ) else {
             return;
         };
         if folder.trim_end_matches('/') != root.trim_end_matches('/') {
@@ -899,7 +921,8 @@ impl View {
         let view = &self.0.view;
         let height = view.height() as f32;
         // (the rows in sight, by place: their row, their widget's bounds and their icon's)
-        let mut shown: HashMap<u32, (gtk::TreeListRow, graphene::Rect, graphene::Rect)> = HashMap::new();
+        let mut shown: HashMap<u32, (gtk::TreeListRow, graphene::Rect, graphene::Rect)> =
+            HashMap::new();
         let mut step = 0f32;
         let mut child = view.first_child();
         while let Some(w) = child {
@@ -916,7 +939,8 @@ impl View {
                 continue;
             };
             if w.is_drawable() && wb.y() < height && wb.y() + wb.height() > 0. {
-                if step == 0. && row.depth() > 0
+                if step == 0.
+                    && row.depth() > 0
                     && let Some(kb) = exp.child().and_then(|c| c.compute_bounds(&exp))
                 {
                     step = kb.x() / row.depth() as f32;
@@ -929,7 +953,10 @@ impl View {
         }
         let first = *shown.keys().min().unwrap();
         let last = *shown.keys().max().unwrap();
-        let top = shown.values().map(|(_, wb, _)| wb.y()).fold(f32::MAX, f32::min);
+        let top = shown
+            .values()
+            .map(|(_, wb, _)| wb.y())
+            .fold(f32::MAX, f32::min);
         let bottom = shown
             .values()
             .map(|(_, wb, _)| wb.y() + wb.height())
@@ -966,7 +993,10 @@ impl View {
             let (x, y) = if let Some((_, _, pb)) = shown.get(pos) {
                 (pb.x() + LINE_X, pb.y() + pb.height() + 1.)
             } else {
-                (ub.x() - (depth - p.depth()) as f32 * step + LINE_X, top - 1.)
+                (
+                    ub.x() - (depth - p.depth()) as f32 * step + LINE_X,
+                    top - 1.,
+                )
             };
             let (x, y) = (x.round(), y.round());
             if let Some((_, _, cb)) = shown.get(&(end as u32)) {
@@ -1102,9 +1132,12 @@ pub fn lightbox(widget: &impl IsA<gtk::Widget>, paths: Vec<String>, at: usize) {
     toolbar.add_top_bar(&adw::HeaderBar::new());
     toolbar.set_content(Some(&column));
     let window = widget.root().and_downcast::<gtk::Window>();
-    let (w, h) = window
-        .as_ref()
-        .map_or((900, 700), |w| ((w.width() as f64 * 0.9) as i32, (w.height() as f64 * 0.9) as i32));
+    let (w, h) = window.as_ref().map_or((900, 700), |w| {
+        (
+            (w.width() as f64 * 0.9) as i32,
+            (w.height() as f64 * 0.9) as i32,
+        )
+    });
     let dialog = adw::Dialog::builder()
         .child(&toolbar)
         .content_width(w)
@@ -1148,7 +1181,10 @@ impl PanelPage for View {
             .and_then(|i| self.0.chats.borrow().get(i).cloned())
             .unwrap_or_default();
         *self.0.gallery.borrow_mut() = None;
-        let root = kept.root.clone().unwrap_or_else(|| core::root_for_chat(&cwd));
+        let root = kept
+            .root
+            .clone()
+            .unwrap_or_else(|| core::root_for_chat(&cwd));
         *self.0.root.borrow_mut() = None;
         self.set_root(&root, &kept.open);
         if let Some(p) = &kept.selected

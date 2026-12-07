@@ -35,7 +35,11 @@ pub struct Link {
 pub fn message_key(md: &str) -> String {
     use sha1::{Digest, Sha1};
     let digest = Sha1::digest(md.as_bytes());
-    digest.iter().map(|b| format!("{b:02x}")).collect::<String>()[..16].to_owned()
+    digest
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()[..16]
+        .to_owned()
 }
 
 /// A Signal link's address for a name in a reply.
@@ -69,17 +73,29 @@ pub fn decode(uri: &str) -> Option<(String, Option<String>)> {
         out.push(bytes[i]);
         i += 1;
     }
-    Some((String::from_utf8_lossy(&out).into_owned(), (!message.is_empty()).then(|| message.to_owned())))
+    Some((
+        String::from_utf8_lossy(&out).into_owned(),
+        (!message.is_empty()).then(|| message.to_owned()),
+    ))
 }
 
 /// How text's name is linked, if it is (ref_link): a git name Signal knows exactly; else one shown before it's found
 /// (backticked, or strong), or found; never a cloud provider's, a plain word, nor code that isn't in the repository.
-pub fn link_for(state: &State, text: &str, backticked: bool) -> Option<(Look, String, Option<&'static str>, String)> {
+pub fn link_for(
+    state: &State,
+    text: &str,
+    backticked: bool,
+) -> Option<(Look, String, Option<&'static str>, String)> {
     link_in(state, text, backticked, None)
 }
 
 /// link_for in a reply (message: its hash): what the reader decided the name is there comes first (ref_decision_markup).
-pub fn link_in(state: &State, text: &str, backticked: bool, message: Option<&str>) -> Option<(Look, String, Option<&'static str>, String)> {
+pub fn link_in(
+    state: &State,
+    text: &str,
+    backticked: bool,
+    message: Option<&str>,
+) -> Option<(Look, String, Option<&'static str>, String)> {
     let key = names::key(text);
     if names::cloud_provider(&key) {
         return None;
@@ -87,7 +103,9 @@ pub fn link_in(state: &State, text: &str, backticked: bool, message: Option<&str
     if backticked && regex::Regex::new(r"^#\d+$").unwrap().is_match(&key) {
         return None;
     }
-    let exact = state.refs.get(&key).is_some_and(|r| matches!(r.kind.as_str(), "commit" | "branch" | "pr") && r.status == "resolved");
+    let exact = state.refs.get(&key).is_some_and(|r| {
+        matches!(r.kind.as_str(), "commit" | "branch" | "pr") && r.status == "resolved"
+    });
     if !exact && let Some(dec) = message.and_then(|m| state.reader.decision(m, &key)) {
         return decided(&key, dec);
     }
@@ -100,7 +118,10 @@ pub fn link_in(state: &State, text: &str, backticked: bool, message: Option<&str
         if r.flag("plain") {
             return None;
         }
-        if !r.found() && names::quiet(&r.surface) && !(r.kind == "k8s" && state.strong.contains(&r.surface)) {
+        if !r.found()
+            && names::quiet(&r.surface)
+            && !(r.kind == "k8s" && state.strong.contains(&r.surface))
+        {
             return None;
         }
     }
@@ -109,7 +130,10 @@ pub fn link_in(state: &State, text: &str, backticked: bool, message: Option<&str
 
 /// A name as the reader placed it in a reply: where it is, or (not in the code) grey with why, an outside tool with
 /// its logo; nothing if it's plain English there.
-fn decided(surface: &str, d: &super::reader::Decision) -> Option<(Look, String, Option<&'static str>, String)> {
+fn decided(
+    surface: &str,
+    d: &super::reader::Decision,
+) -> Option<(Look, String, Option<&'static str>, String)> {
     let why = |w: Option<&str>| match w {
         Some("proposed") => crate::copy::say("references.proposed", &[]),
         Some("external") => crate::copy::say("references.external", &[]),
@@ -119,7 +143,11 @@ fn decided(surface: &str, d: &super::reader::Decision) -> Option<(Look, String, 
     match d.verdict.as_str() {
         "plain" => None,
         "not_in_code" => {
-            let title = [Some(why(d.why.as_deref())), d.note.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            let title = [Some(why(d.why.as_deref())), d.note.clone()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
             if d.why.as_deref() == Some("external") {
                 Some((Look::Found, title, Some("external"), surface.to_owned()))
             } else {
@@ -127,10 +155,23 @@ fn decided(surface: &str, d: &super::reader::Decision) -> Option<(Look, String, 
             }
         }
         _ => {
-            let at = format!("{}{}", d.path.clone().unwrap_or_default(), d.line.map(|n| format!(":{n}")).unwrap_or_default());
-            let title = [d.note.clone(), Some(at)].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            let at = format!(
+                "{}{}",
+                d.path.clone().unwrap_or_default(),
+                d.line.map(|n| format!(":{n}")).unwrap_or_default()
+            );
+            let title = [d.note.clone(), Some(at)]
+                .into_iter()
+                .flatten()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
             let role = d.role.clone().unwrap_or_default();
-            let icon = super::refs::icon(d.kind.as_deref().unwrap_or("symbol"), &Default::default(), &[role.as_str()]);
+            let icon = super::refs::icon(
+                d.kind.as_deref().unwrap_or("symbol"),
+                &Default::default(),
+                &[role.as_str()],
+            );
             Some((Look::Found, title, icon, surface.to_owned()))
         }
     }
@@ -144,8 +185,17 @@ fn look(r: &Ref) -> (Look, String, Option<&'static str>, String) {
         "ambiguous" => Look::Several(r.locations.len()),
         _ => Look::Found,
     };
-    let title = if r.status == "pending" { crate::copy::say("lookup.looking_it_up", &[]) } else { r.summary() };
-    (l, title, if r.found() { r.icon() } else { None }, r.surface.clone())
+    let title = if r.status == "pending" {
+        crate::copy::say("lookup.looking_it_up", &[])
+    } else {
+        r.summary()
+    };
+    (
+        l,
+        title,
+        if r.found() { r.icon() } else { None },
+        r.surface.clone(),
+    )
 }
 
 /// The names linked in a reply (markdownview._inline's Signal part): code spans as a whole, and in its prose the
@@ -171,7 +221,9 @@ pub fn links(state: &State, md: &str) -> Vec<Link> {
             let here = start + pos;
             let len = if code { part.len() + 2 } else { part.len() };
             if code {
-                if let Some((look, title, icon, surface)) = link_in(state, &part, true, Some(&message)) {
+                if let Some((look, title, icon, surface)) =
+                    link_in(state, &part, true, Some(&message))
+                {
                     out.push(Link {
                         start: here,
                         end: here + len,
@@ -192,15 +244,29 @@ pub fn links(state: &State, md: &str) -> Vec<Link> {
                     .map(|m| (m.start(), m.end(), m.as_str().to_owned()))
                     .collect();
                 found.extend(names::plain_spans(&part));
-                for k in state.refs.keys().filter(|k| k.contains(' ') || names::catalogue_shaped(k)) {
+                for k in state
+                    .refs
+                    .keys()
+                    .filter(|k| k.contains(' ') || names::catalogue_shaped(k))
+                {
                     for (i, _) in part.match_indices(k.as_str()) {
                         found.push((i, i + k.len(), k.clone()));
                     }
                 }
                 // (and the names the reader linked in this reply's prose: "the job runner")
-                let decided: std::collections::BTreeSet<&String> = state.reader.decisions.values().map(|d| &d.surface).collect();
+                let decided: std::collections::BTreeSet<&String> = state
+                    .reader
+                    .decisions
+                    .values()
+                    .map(|d| &d.surface)
+                    .collect();
                 for k in decided {
-                    if k.len() >= 3 && state.reader.decision(&message, k).is_some_and(|d| d.verdict != "plain") {
+                    if k.len() >= 3
+                        && state
+                            .reader
+                            .decision(&message, k)
+                            .is_some_and(|d| d.verdict != "plain")
+                    {
                         for (i, _) in part.match_indices(k.as_str()) {
                             found.push((i, i + k.len(), k.clone()));
                         }
@@ -208,13 +274,17 @@ pub fn links(state: &State, md: &str) -> Vec<Link> {
                 }
                 found.sort_by_key(|(s, e, _)| (*s, std::cmp::Reverse(*e)));
                 for (s, e, name) in found {
-                    if skip.iter().any(|(a, b)| s < *b && e > *a) || taken.iter().any(|(a, b)| s < *b && e > *a) {
+                    if skip.iter().any(|(a, b)| s < *b && e > *a)
+                        || taken.iter().any(|(a, b)| s < *b && e > *a)
+                    {
                         continue;
                     }
                     if !word_edges(&part, s, e) {
                         continue;
                     }
-                    if let Some((look, title, icon, surface)) = link_in(state, &name, false, Some(&message)) {
+                    if let Some((look, title, icon, surface)) =
+                        link_in(state, &name, false, Some(&message))
+                    {
                         taken.push((s, e));
                         out.push(Link {
                             start: here + s,
@@ -282,13 +352,21 @@ mod tests {
     fn state() -> State {
         let mut st = State::default();
         let mut found = Ref::new("STALE_AFTER", "constant", "resolved");
-        found.locations.push(super::super::Loc::new("defined", "loop.py", Some(11)));
+        found
+            .locations
+            .push(super::super::Loc::new("defined", "loop.py", Some(11)));
         st.refs.insert("STALE_AFTER".into(), found);
         let mut missing = Ref::new("SVC_PREVIEW_PORT", "env", "not_found");
         missing.reason = "not in any file".into();
         st.refs.insert("SVC_PREVIEW_PORT".into(), missing);
-        st.refs.insert("Cloudflare".into(), Ref::new("Cloudflare", "external", "resolved"));
-        st.refs.insert("SVC_RUNNER_KEY".into(), Ref::new("SVC_RUNNER_KEY", "env", "pending"));
+        st.refs.insert(
+            "Cloudflare".into(),
+            Ref::new("Cloudflare", "external", "resolved"),
+        );
+        st.refs.insert(
+            "SVC_RUNNER_KEY".into(),
+            Ref::new("SVC_RUNNER_KEY", "env", "pending"),
+        );
         st
     }
 
@@ -300,7 +378,10 @@ mod tests {
         let names: Vec<_> = found.iter().map(|l| (l.surface.as_str(), l.look)).collect();
         assert_eq!(
             names,
-            vec![("STALE_AFTER", Look::Found), ("SVC_PREVIEW_PORT", Look::NotFound)]
+            vec![
+                ("STALE_AFTER", Look::Found),
+                ("SVC_PREVIEW_PORT", Look::NotFound)
+            ]
         );
         assert_eq!(&md[found[0].start..found[0].end], "`STALE_AFTER`");
         let out = linked_markdown(md, &found);

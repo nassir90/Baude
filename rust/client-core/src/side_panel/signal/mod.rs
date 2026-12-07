@@ -63,7 +63,12 @@ pub fn chat_switches(chat: Option<&str>) -> (bool, bool) {
             .get(id)?
             .as_array()
             .filter(|a| a.len() == 2)
-            .map(|a| (a[0].as_bool().unwrap_or(false), a[1].as_bool().unwrap_or(true)))
+            .map(|a| {
+                (
+                    a[0].as_bool().unwrap_or(false),
+                    a[1].as_bool().unwrap_or(true),
+                )
+            })
     });
     kept.unwrap_or((false, true))
 }
@@ -146,7 +151,12 @@ impl Signal {
     /// what's known drawn) if it's new and halted.
     pub fn for_folder(folder: &str, halted: bool) -> Arc<Signal> {
         let place = glossary::place(folder);
-        let key = format!("{}\u{1}{}\u{1}{}", place.store.display(), place.checkout, place.scope);
+        let key = format!(
+            "{}\u{1}{}\u{1}{}",
+            place.store.display(),
+            place.checkout,
+            place.scope
+        );
         let mut all = SIGNALS.lock().unwrap();
         if let Some(found) = all.get(&key) {
             return found.clone();
@@ -217,18 +227,27 @@ impl Signal {
 
     /// Look up the names in a reply (Signal.queue): new ones show as pending at once. look false (Signal not
     /// activated for the chat): only what's known is drawn, and the names found here aren't kept.
-    pub fn queue(&self, text: &str, mention: Mention, touched: Vec<String>, look: bool) -> Vec<String> {
+    pub fn queue(
+        &self,
+        text: &str,
+        mention: Mention,
+        touched: Vec<String>,
+        look: bool,
+    ) -> Vec<String> {
         let mut hints = BTreeMap::new();
         let agents = self.agents.agent_names();
         let skills = self.agents.skill_names();
         let mut cands = names::candidates(text, &agents, &skills, &mut hints);
         let catalogued = |n: &str| -> Option<&'static str> {
             let st = self.state.lock().unwrap();
-            st.refs.get(n).filter(|r| r.found() && matches!(r.kind.as_str(), "file" | "branch" | "k8s")).map(|r| match r.kind.as_str() {
-                "file" => "file",
-                "branch" => "branch",
-                _ => "k8s",
-            })
+            st.refs
+                .get(n)
+                .filter(|r| r.found() && matches!(r.kind.as_str(), "file" | "branch" | "k8s"))
+                .map(|r| match r.kind.as_str() {
+                    "file" => "file",
+                    "branch" => "branch",
+                    _ => "k8s",
+                })
         };
         for (s, c) in names::catalogue_hits(text, &catalogued) {
             cands.entry(s).or_insert(c);
@@ -335,10 +354,17 @@ impl Signal {
         self.update(|st| {
             st.halted = true;
             if st.waiting > 0 {
-                stopped.push(format!("{} {} waiting", st.waiting, if st.waiting == 1 { "reply" } else { "replies" }));
+                stopped.push(format!(
+                    "{} {} waiting",
+                    st.waiting,
+                    if st.waiting == 1 { "reply" } else { "replies" }
+                ));
             }
             if let Some((_, a, b)) = reading {
-                stopped.push(format!("{}'s reading (replies {a} to {b})", refs::capitalise(&st.reader.model)));
+                stopped.push(format!(
+                    "{}'s reading (replies {a} to {b})",
+                    refs::capitalise(&st.reader.model)
+                ));
             }
             st.reader.stopped = true;
             st.reader.part = None;
@@ -346,7 +372,11 @@ impl Signal {
             st.activity = None;
             let entry = format!(
                 "Turned off{}",
-                if stopped.is_empty() { String::new() } else { format!(": stopped {}", stopped.join(", ")) }
+                if stopped.is_empty() {
+                    String::new()
+                } else {
+                    format!(": stopped {}", stopped.join(", "))
+                }
             );
             st.log.push((now(), entry));
         });
@@ -355,7 +385,9 @@ impl Signal {
 
     /// Whether it's working: a lookup, or replies waiting (ref_busy).
     pub fn busy(&self) -> bool {
-        self.with(|s| s.activity.is_some() || s.waiting > 0 || (!s.halted && s.reader.part.is_some()))
+        self.with(|s| {
+            s.activity.is_some() || s.waiting > 0 || (!s.halted && s.reader.part.is_some())
+        })
     }
 
     /// One line on what it's doing: the Signal page's, and the header button's tooltip (status_text).
@@ -364,14 +396,32 @@ impl Signal {
             if s.halted {
                 return say("common.not_running", &[]);
             }
-            let now = s.activity.clone().unwrap_or_else(|| if s.waiting > 0 { "Waiting to start".into() } else { String::new() });
+            let now = s.activity.clone().unwrap_or_else(|| {
+                if s.waiting > 0 {
+                    "Waiting to start".into()
+                } else {
+                    String::new()
+                }
+            });
             let more = if s.waiting > 0 {
-                format!("{} {} waiting", s.waiting, if s.waiting == 1 { "reply" } else { "replies" })
+                format!(
+                    "{} {} waiting",
+                    s.waiting,
+                    if s.waiting == 1 { "reply" } else { "replies" }
+                )
             } else {
                 String::new()
             };
-            let read = format!("{} {} read", s.read, if s.read == 1 { "reply" } else { "replies" });
-            [now, more, read].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")
+            let read = format!(
+                "{} {} read",
+                s.read,
+                if s.read == 1 { "reply" } else { "replies" }
+            );
+            [now, more, read]
+                .into_iter()
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ")
         })
     }
 
@@ -382,7 +432,11 @@ impl Signal {
 
     /// A location opened where it is now: moved, it's anchored again; lost, the name's marked stale. None if lost.
     pub fn open_location(&self, surface: &str, index: usize) -> Option<(String, Option<i64>)> {
-        let loc = self.with(|s| s.refs.get(surface).and_then(|r| r.locations.get(index).cloned()))?;
+        let loc = self.with(|s| {
+            s.refs
+                .get(surface)
+                .and_then(|r| r.locations.get(index).cloned())
+        })?;
         let (full, line, how) = self.locate(&loc);
         match how {
             "lost" => {
@@ -391,7 +445,11 @@ impl Signal {
             }
             "moved" => {
                 self.update(|st| {
-                    if let Some(l) = st.refs.get_mut(surface).and_then(|r| r.locations.get_mut(index)) {
+                    if let Some(l) = st
+                        .refs
+                        .get_mut(surface)
+                        .and_then(|r| r.locations.get_mut(index))
+                    {
                         l.line = line;
                     }
                 });
@@ -431,7 +489,9 @@ fn anchor(root: &str, loc: &mut Loc) {
     loc.state = Some("committed".into());
     let Some(line) = loc.line else { return };
     let full = Path::new(root).join(&loc.path);
-    let Ok(bytes) = std::fs::read(&full) else { return };
+    let Ok(bytes) = std::fs::read(&full) else {
+        return;
+    };
     let text = String::from_utf8_lossy(&bytes[..bytes.len().min(resolve::BLOB_LIMIT)]).into_owned();
     let lines: Vec<&str> = text.lines().collect();
     let start = (line - 3).max(1) as usize;
@@ -447,10 +507,23 @@ pub fn locate(root: &str, loc: &Loc) -> (String, Option<i64>, &'static str) {
     let full = if loc.path.starts_with('/') {
         loc.path.clone()
     } else {
-        Path::new(root).join(&loc.path).to_string_lossy().into_owned()
+        Path::new(root)
+            .join(&loc.path)
+            .to_string_lossy()
+            .into_owned()
     };
-    let (Some(line), Some(snippet), Some(start)) = (loc.line, loc.snippet.as_ref(), loc.snippet_start) else {
-        return (full.clone(), loc.line, if Path::new(&full).exists() { "same" } else { "lost" });
+    let (Some(line), Some(snippet), Some(start)) =
+        (loc.line, loc.snippet.as_ref(), loc.snippet_start)
+    else {
+        return (
+            full.clone(),
+            loc.line,
+            if Path::new(&full).exists() {
+                "same"
+            } else {
+                "lost"
+            },
+        );
     };
     let Some(want) = snippet.lines().nth((line - start) as usize) else {
         return (full, Some(line), "same");
@@ -459,7 +532,10 @@ pub fn locate(root: &str, loc: &Loc) -> (String, Option<i64>, &'static str) {
         return (full, Some(line), "lost");
     };
     let lines: Vec<&str> = text.lines().collect();
-    if lines.get((line - 1) as usize).is_some_and(|l| l.trim() == want.trim()) {
+    if lines
+        .get((line - 1) as usize)
+        .is_some_and(|l| l.trim() == want.trim())
+    {
         return (full, Some(line), "same");
     }
     if want.trim().is_empty() {
@@ -478,10 +554,17 @@ pub fn locate(root: &str, loc: &Loc) -> (String, Option<i64>, &'static str) {
 }
 
 /// The worker: the glossary read, names looked up, each kept and posted as it's found (Signal._run).
-fn work(signal: std::sync::Weak<Signal>, folder: String, place: glossary::Place, rx: mpsc::Receiver<Job>) {
+fn work(
+    signal: std::sync::Weak<Signal>,
+    folder: String,
+    place: glossary::Place,
+    rx: mpsc::Receiver<Job>,
+) {
     let mut glossary = glossary::Glossary::new(place);
     while let Ok(job) = rx.recv() {
-        let Some(signal) = signal.upgrade() else { return };
+        let Some(signal) = signal.upgrade() else {
+            return;
+        };
         match job {
             Job::Load => {
                 let halted = signal.halted();
@@ -493,13 +576,19 @@ fn work(signal: std::sync::Weak<Signal>, folder: String, place: glossary::Place,
                 let n = known.len();
                 signal.update(|st| {
                     for r in known {
-                        let keep = st.refs.get(&r.surface).is_some_and(|old| old.status == "pending" && !halted);
+                        let keep = st
+                            .refs
+                            .get(&r.surface)
+                            .is_some_and(|old| old.status == "pending" && !halted);
                         if !keep {
                             st.refs.insert(r.surface.clone(), r);
                         }
                     }
                     st.activity = None;
-                    st.log.push((now(), format!("Glossary {}: {n} names known.", glossary.path().display())));
+                    st.log.push((
+                        now(),
+                        format!("Glossary {}: {n} names known.", glossary.path().display()),
+                    ));
                 });
             }
             Job::Stale(surface) => {
@@ -512,7 +601,12 @@ fn work(signal: std::sync::Weak<Signal>, folder: String, place: glossary::Place,
                     glossary.save(&r, false, None);
                 }
             }
-            Job::Resolve { names, mention, touched, keep } => {
+            Job::Resolve {
+                names,
+                mention,
+                touched,
+                keep,
+            } => {
                 let mut repo = resolve::Repo::new(&folder);
                 let total = names.len();
                 for (i, (surface, kind, force)) in names.into_iter().enumerate() {
@@ -522,7 +616,9 @@ fn work(signal: std::sync::Weak<Signal>, folder: String, place: glossary::Place,
                     let known = if force || matches!(kind, "tool" | "subagent" | "skill") {
                         None
                     } else {
-                        glossary.load(&surface).filter(|r| r.status != "not_found" && r.status != "pending")
+                        glossary
+                            .load(&surface)
+                            .filter(|r| r.status != "not_found" && r.status != "pending")
                     };
                     let found = match known {
                         Some(r) => r,
@@ -552,7 +648,9 @@ fn work(signal: std::sync::Weak<Signal>, folder: String, place: glossary::Place,
                         glossary.save(
                             &found,
                             true,
-                            mention.as_ref().map(|m| (m.session.as_str(), m.message.as_str(), m.written_at)),
+                            mention
+                                .as_ref()
+                                .map(|m| (m.session.as_str(), m.message.as_str(), m.written_at)),
                         );
                     }
                     let entry = format!(
@@ -600,8 +698,15 @@ mod tests {
         let mut loc = Loc::new("function", "a.py", Some(3));
         anchor(&root, &mut loc);
         assert_eq!(locate(&root, &loc).2, "same");
-        std::fs::write(dir.path().join("a.py"), "x\nnew\ny\ndef tick():\n    pass\n").unwrap();
-        assert_eq!(locate(&root, &loc), (format!("{root}/a.py"), Some(4), "moved"));
+        std::fs::write(
+            dir.path().join("a.py"),
+            "x\nnew\ny\ndef tick():\n    pass\n",
+        )
+        .unwrap();
+        assert_eq!(
+            locate(&root, &loc),
+            (format!("{root}/a.py"), Some(4), "moved")
+        );
         std::fs::write(dir.path().join("a.py"), "x\ny\n").unwrap();
         assert_eq!(locate(&root, &loc).2, "lost");
     }
@@ -621,12 +726,20 @@ pub struct Options {
 
 pub fn options() -> Options {
     let get = |k: &str| files::setting(k);
-    let model = get("signal_model").and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "sonnet".into());
+    let model = get("signal_model")
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "sonnet".into());
     Options {
         model: refs::capitalise(&model),
-        reader: get("signal_reader").and_then(|v| v.as_bool()).unwrap_or(true),
-        lsp: get("signal_lsp").and_then(|v| v.as_bool()).unwrap_or_else(lsp_installed),
-        tools: get("signal_tool_schemas").and_then(|v| v.as_bool()).unwrap_or(false),
+        reader: get("signal_reader")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+        lsp: get("signal_lsp")
+            .and_then(|v| v.as_bool())
+            .unwrap_or_else(lsp_installed),
+        tools: get("signal_tool_schemas")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
     }
 }
 
@@ -647,7 +760,9 @@ pub fn set_option(which: &str, on: bool) {
 pub fn lsp_installed() -> bool {
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path).any(|d| {
-        ["pyright-langserver", "typescript-language-server"].iter().any(|exe| d.join(exe).is_file())
+        ["pyright-langserver", "typescript-language-server"]
+            .iter()
+            .any(|exe| d.join(exe).is_file())
     })
 }
 
@@ -659,7 +774,11 @@ pub fn button_state(signal: Option<&Signal>, on: bool, links: bool) -> (String, 
     };
     let running = on && !signal.halted();
     let busy = running && signal.busy();
-    let hidden = if links { "" } else { "\nIts links are hidden (Show links)" };
+    let hidden = if links {
+        ""
+    } else {
+        "\nIts links are hidden (Show links)"
+    };
     let mut css = Vec::new();
     if busy {
         css.push("ref-working");
@@ -672,9 +791,15 @@ pub fn button_state(signal: Option<&Signal>, on: bool, links: bool) -> (String, 
     let tip = if !running {
         say("signal_menu.tip_links", &[])
     } else if busy {
-        format!("Signal is working: {}.{hidden}\nClick to stop it (Activate Signal)", signal.status_text())
+        format!(
+            "Signal is working: {}.{hidden}\nClick to stop it (Activate Signal)",
+            signal.status_text()
+        )
     } else {
-        format!("Signal is on: {}.{hidden}\nClick for its switches", signal.status_text())
+        format!(
+            "Signal is on: {}.{hidden}\nClick for its switches",
+            signal.status_text()
+        )
     };
     (tip, css)
 }
@@ -689,7 +814,11 @@ pub fn switched_toast(on: bool, links: bool, stopped: &[String]) -> String {
     } else {
         format!(
             "Signal stopped looking things up{}; its links stay",
-            if stopped.is_empty() { String::new() } else { format!(" ({})", stopped.join(", ")) }
+            if stopped.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", stopped.join(", "))
+            }
         )
     }
 }

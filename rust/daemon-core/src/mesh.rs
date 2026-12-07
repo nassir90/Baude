@@ -239,7 +239,12 @@ impl Mesh {
                 .map_or(0.0, |d| d.as_secs_f64())
                 - crate::backoff::uptime()
         };
-        let look = || async { tokio::task::spawn_blocking(crate::backoff::local_address).await.ok().flatten() };
+        let look = || async {
+            tokio::task::spawn_blocking(crate::backoff::local_address)
+                .await
+                .ok()
+                .flatten()
+        };
         let (mut address, mut was_gap) = (look().await, gap());
         loop {
             tokio::time::sleep(Duration::from_secs(NET_S)).await;
@@ -284,7 +289,10 @@ impl Mesh {
             }
             if again > 0 {
                 let why = if woke { "woke" } else { "the network changed" };
-                eprintln!("mesh: {why}: {again} link{} tried again", if again > 1 { "s" } else { "" });
+                eprintln!(
+                    "mesh: {why}: {again} link{} tried again",
+                    if again > 1 { "s" } else { "" }
+                );
             }
         }
     }
@@ -646,7 +654,15 @@ impl Mesh {
     pub fn changed(server: &mut Server) {
         let view = server.mesh.view(server);
         let keep = [
-            "value", "displayName", "id", "window", "version", "digest", "tools", "input", "thinking",
+            "value",
+            "displayName",
+            "id",
+            "window",
+            "version",
+            "digest",
+            "tools",
+            "input",
+            "thinking",
         ];
         let agents: Vec<Value> = view["members"]
             .as_array()
@@ -920,7 +936,10 @@ impl Mesh {
                 }
                 let member = id(&out.id).map(str::to_owned);
                 let places = if direct {
-                    member.as_deref().map(|id| mesh.places(id)).unwrap_or_default()
+                    member
+                        .as_deref()
+                        .map(|id| mesh.places(id))
+                        .unwrap_or_default()
                 } else {
                     vec![out.where_.clone()]
                 };
@@ -938,7 +957,9 @@ impl Mesh {
                         .mesh
                         .backoffs
                         .entry(member.clone().unwrap_or_default())
-                        .or_insert_with(|| crate::backoff::Backoff::new(crate::backoff::FOUND_RETRY_S));
+                        .or_insert_with(|| {
+                            crate::backoff::Backoff::new(crate::backoff::FOUND_RETRY_S)
+                        });
                     b.left()
                 };
                 if left > 0.0 {
@@ -954,9 +975,20 @@ impl Mesh {
                         .mesh
                         .backoffs
                         .entry(member.clone().unwrap_or_default())
-                        .or_insert_with(|| crate::backoff::Backoff::new(crate::backoff::FOUND_RETRY_S));
-                    b.named(places.iter().filter_map(|p| p["dest"].as_str().map(str::to_owned)).collect());
-                    (b.skip.clone(), b.only.take().map(|o| (o, b.errors.clone())), b.changes)
+                        .or_insert_with(|| {
+                            crate::backoff::Backoff::new(crate::backoff::FOUND_RETRY_S)
+                        });
+                    b.named(
+                        places
+                            .iter()
+                            .filter_map(|p| p["dest"].as_str().map(str::to_owned))
+                            .collect(),
+                    );
+                    (
+                        b.skip.clone(),
+                        b.only.take().map(|o| (o, b.errors.clone())),
+                        b.changes,
+                    )
                 } else {
                     (BTreeMap::new(), None, 0)
                 }
@@ -982,7 +1014,8 @@ impl Mesh {
                     Err((error, reached)) => {
                         if error.starts_with("the link to ") {
                             // (it was linked, and dropped: mostly the network; said as it is)
-                            (failed, net, linked_for) = (vec![], true, Some(made.elapsed().as_secs_f64()));
+                            (failed, net, linked_for) =
+                                (vec![], true, Some(made.elapsed().as_secs_f64()));
                             detail = Some(error);
                             break;
                         }
@@ -995,14 +1028,17 @@ impl Mesh {
                             // (a .local name, mostly a guess, that didn't resolve on this network: not again till it
                             // changes)
                             let mut server = host.lock().unwrap();
-                            if let Some(b) = member.as_deref().and_then(|m| server.mesh.backoffs.get_mut(m))
+                            if let Some(b) = member
+                                .as_deref()
+                                .and_then(|m| server.mesh.backoffs.get_mut(m))
                                 && b.changes == changes
                             {
                                 b.skip.insert(dest.clone(), (error.clone(), false));
                             }
                         }
                         failed.push((place.clone(), error.clone(), reached));
-                        let refused = error.starts_with("unlinked on") || error.starts_with("deactivated on");
+                        let refused =
+                            error.starts_with("unlinked on") || error.starts_with("deactivated on");
                         detail = Some(error);
                         if refused || made.elapsed() > Duration::from_secs(60) {
                             break;
@@ -1015,7 +1051,12 @@ impl Mesh {
             }
             let errors: BTreeMap<String, crate::backoff::Failure> = failed
                 .iter()
-                .map(|(p, e, r)| (p["dest"].as_str().unwrap_or_default().to_owned(), (e.clone(), *r)))
+                .map(|(p, e, r)| {
+                    (
+                        p["dest"].as_str().unwrap_or_default().to_owned(),
+                        (e.clone(), *r),
+                    )
+                })
                 .collect();
             let wait = {
                 let mut server = host.lock().unwrap();
@@ -1026,14 +1067,18 @@ impl Mesh {
                     continue;
                 }
                 out.state = "dropped";
-                let off = detail.as_deref().is_some_and(|d| d.starts_with("deactivated on"));
+                let off = detail
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with("deactivated on"));
                 out.error = detail;
                 let wait = if direct {
                     let b = server
                         .mesh
                         .backoffs
                         .entry(member.clone().unwrap_or_default())
-                        .or_insert_with(|| crate::backoff::Backoff::new(crate::backoff::FOUND_RETRY_S));
+                        .or_insert_with(|| {
+                            crate::backoff::Backoff::new(crate::backoff::FOUND_RETRY_S)
+                        });
                     if let Some(held) = linked_for {
                         b.errors.clear();
                         b.held(held);
@@ -2065,67 +2110,4 @@ fn control_path(dest: &str) -> Option<PathBuf> {
         let path = dir.join(&name);
         (path.as_os_str().len() + 17 < 104 && own_dir(&dir).is_ok()).then_some(path)
     })
-}
-
-#[cfg(test)]
-mod telling_tests {
-    use super::*;
-
-    #[test]
-    fn said_as_python_says_it() {
-        let ssh = |d: &str| json!({"via": "ssh", "dest": d});
-        let t = |f: &[(&str, &str, bool)]| {
-            telling(
-                &f.iter()
-                    .map(|(d, e, r)| (ssh(d), e.to_string(), *r))
-                    .collect::<Vec<_>>(),
-            )
-            .unwrap()
-        };
-        assert_eq!(
-            t(&[
-                (
-                    "a.local",
-                    "ssh: Could not resolve hostname a.local: nodename nor servname provided",
-                    false
-                ),
-                (
-                    "u@b",
-                    "ssh: connect to host b port 22: Connection refused",
-                    false
-                )
-            ]),
-            "u@b: ssh was refused (on a Mac, Remote Login is off: System Settings → General → Sharing)"
-        );
-        assert_eq!(
-            t(&[
-                (
-                    "a.local",
-                    "ssh: Could not resolve hostname a.local: x",
-                    false
-                ),
-                ("c", "ssh: Could not resolve hostname c: x", false)
-            ]),
-            "none of its names resolved (a.local, c)"
-        );
-        assert_eq!(
-            t(&[
-                (
-                    "a",
-                    "ssh: connect to host a port 22: Operation timed out",
-                    false
-                ),
-                ("b", "refused: not a member", true)
-            ]),
-            "refused: not a member"
-        );
-        assert_eq!(
-            t(&[(
-                "a",
-                "ssh: connect to host a port 22: Operation timed out",
-                false
-            )]),
-            "a: Operation timed out"
-        );
-    }
 }

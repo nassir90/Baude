@@ -69,7 +69,11 @@ pub fn run(args: &[String]) -> Option<i32> {
         while let Some(arg) = rest.next() {
             match arg.as_str() {
                 "--cwd" => cwd = rest.next().cloned(),
-                "--only" => only = rest.next().map(|o| o.split(',').map(str::to_owned).collect()),
+                "--only" => {
+                    only = rest
+                        .next()
+                        .map(|o| o.split(',').map(str::to_owned).collect())
+                }
                 _ => {
                     eprintln!("baude-headless tools: unrecognized argument: {arg}");
                     return Some(2);

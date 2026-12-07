@@ -44,7 +44,6 @@ static NUMBERS: AtomicU32 = AtomicU32::new(0x8000_0000);
 pub(crate) struct Start {
     sid: String,
     member: String,
-    inner: String,
     cwd: PathBuf,
     env: HashMap<String, String>,
     servers: BTreeMap<String, Value>,
@@ -119,7 +118,6 @@ pub(crate) fn start(
         sid: session.session_id().to_owned(),
         pi: (program == "pi").then(|| sid.clone()),
         member,
-        inner,
         cwd,
         env,
         servers,
@@ -173,7 +171,12 @@ fn head(path: &Path) -> Option<Value> {
     let text = fs::read(path).ok()?;
     let first = text.split(|b| *b == b'\n').next().unwrap_or_default();
     let first = String::from_utf8_lossy(first);
-    let head: Value = serde_json::from_str(if first.trim().is_empty() { "{}" } else { &first }).ok()?;
+    let head: Value = serde_json::from_str(if first.trim().is_empty() {
+        "{}"
+    } else {
+        &first
+    })
+    .ok()?;
     (head["type"] == "session").then_some(head)
 }
 
@@ -201,7 +204,11 @@ fn pi_root() -> PathBuf {
 
 /// (pi run here, on this machine, as it's started) No run elsewhere writes to a session's file from now on.
 pub(crate) fn release(sid: &str) {
-    if let Some(one) = PI_SESSIONS.lock().unwrap().get_mut(&(pi_root(), sid.to_owned())) {
+    if let Some(one) = PI_SESSIONS
+        .lock()
+        .unwrap()
+        .get_mut(&(pi_root(), sid.to_owned()))
+    {
         one.owner = None;
     }
 }
@@ -258,7 +265,9 @@ impl PiSession {
             .filter(|r| !r.trim().is_empty())
             .map(str::to_owned)
             .collect();
-        self.stamp = head(&path).map(|h| h["timestamp"].clone()).unwrap_or_default();
+        self.stamp = head(&path)
+            .map(|h| h["timestamp"].clone())
+            .unwrap_or_default();
         self.path = Some(path);
     }
 
@@ -300,7 +309,13 @@ impl PiSession {
             fs::create_dir_all(&self.root)?;
             if appending {
                 let mut f = fs::OpenOptions::new().append(true).open(&path)?;
-                std::io::Write::write_all(&mut f, new.iter().map(|n| format!("{n}\n")).collect::<String>().as_bytes())?;
+                std::io::Write::write_all(
+                    &mut f,
+                    new.iter()
+                        .map(|n| format!("{n}\n"))
+                        .collect::<String>()
+                        .as_bytes(),
+                )?;
             } else {
                 let mut head = header.clone();
                 head["cwd"] = json!(self.cwd);
@@ -360,8 +375,12 @@ fn pack(root: &Path, ids: &[String]) -> Option<serde_json::Map<String, Value>> {
             if !path.is_file() || path.is_symlink() {
                 continue;
             }
-            let Ok(rel) = path.strip_prefix(root) else { continue };
-            let Ok(meta) = fs::metadata(&path) else { continue };
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
             size += meta.len();
             if size > SESSIONS_MAX {
                 return None;
@@ -384,8 +403,10 @@ pub(crate) fn spawn(start: Start, events: mpsc::UnboundedSender<Event>) -> Agent
     let key = NUMBERS.fetch_add(1, Ordering::Relaxed);
     let (input, commands) = mpsc::unbounded_channel();
     // (initialize, as ClaudeProc.control says it: its first)
-    let _ = input.send(Input::Message(json!({"type": "control_request", "request_id": "baude_1",
-        "request": {"subtype": "initialize", "hooks": null}})));
+    let _ = input.send(Input::Message(
+        json!({"type": "control_request", "request_id": "baude_1",
+        "request": {"subtype": "initialize", "hooks": null}}),
+    ));
     tokio::spawn(run(start, key, events, commands));
     Agent::proxied(key, input)
 }
@@ -402,7 +423,9 @@ struct Run {
 
 impl Run {
     fn emit(&self, msg: Value) {
-        let _ = self.events.send(Event::Message(self.start.sid.clone(), self.key, msg));
+        let _ = self
+            .events
+            .send(Event::Message(self.start.sid.clone(), self.key, msg));
     }
 
     /// A note in the chat; warn: one shown over its reply too.
@@ -439,14 +462,18 @@ impl Run {
                     )
                 } else {
                     let mut c = n.chars();
-                    let name = c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str());
+                    let name = c.next().map_or(String::new(), |f| {
+                        f.to_uppercase().collect::<String>() + c.as_str()
+                    });
                     say("agent_proxy.server_tools", &[("name", json!(name))])
                 }
             })
             .collect();
         let said = which.join(" and ");
         let mut c = said.chars();
-        let tools = c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str());
+        let tools = c.next().map_or(String::new(), |f| {
+            f.to_uppercase().collect::<String>() + c.as_str()
+        });
         self.say(
             say(
                 "agent_proxy.tools_missing",
@@ -457,16 +484,25 @@ impl Run {
     }
 
     /// One of its MCP servers started here for it (conn: its number there), its lines carried both ways.
-    fn open(&mut self, conn: &Value, name: &Value, back: &mpsc::UnboundedSender<(i64, Option<String>)>) {
+    fn open(
+        &mut self,
+        conn: &Value,
+        name: &Value,
+        back: &mpsc::UnboundedSender<(i64, Option<String>)>,
+    ) {
         let (Some(conn), Some(server)) = (
             conn.as_i64(),
-            name.as_str().and_then(|n| self.start.servers.get(n)).cloned(),
+            name.as_str()
+                .and_then(|n| self.start.servers.get(n))
+                .cloned(),
         ) else {
             self.to_mesh.push(json!({"op": "mcp_close", "conn": conn}));
             return;
         };
         let name = name.as_str().unwrap().to_owned();
-        let command = server["command"].as_str().map_or_else(|| server["command"].to_string(), str::to_owned);
+        let command = server["command"]
+            .as_str()
+            .map_or_else(|| server["command"].to_string(), str::to_owned);
         let args: Vec<String> = server["args"]
             .as_array()
             .into_iter()
@@ -491,7 +527,13 @@ impl Run {
                 self.say(
                     say(
                         "agent_proxy.tools_not_started",
-                        &[("name", json!(name)), ("why", json!(crate::state::os_text(&e, Some(Path::new(&command)))))],
+                        &[
+                            ("name", json!(name)),
+                            (
+                                "why",
+                                json!(crate::state::os_text(&e, Some(Path::new(&command)))),
+                            ),
+                        ],
                     ),
                     false,
                 );
@@ -552,7 +594,10 @@ impl Run {
 }
 
 /// The next message that isn't a ping, if one comes within wait.
-async fn next_frame<R: tokio::io::AsyncRead + Unpin>(r: &mut LineReader<BufReader<R>>, wait: Duration) -> Option<Value> {
+async fn next_frame<R: tokio::io::AsyncRead + Unpin>(
+    r: &mut LineReader<BufReader<R>>,
+    wait: Duration,
+) -> Option<Value> {
     timeout(wait, async {
         while let Ok(Some(f)) = r.read().await {
             if f["op"] != "ping" {
@@ -570,7 +615,14 @@ async fn next_frame<R: tokio::io::AsyncRead + Unpin>(r: &mut LineReader<BufReade
 pub(crate) async fn reach(
     socket: &Path,
     member: &str,
-) -> Result<(LineReader<BufReader<tokio::net::unix::OwnedReadHalf>>, tokio::net::unix::OwnedWriteHalf, Value), String> {
+) -> Result<
+    (
+        LineReader<BufReader<tokio::net::unix::OwnedReadHalf>>,
+        tokio::net::unix::OwnedWriteHalf,
+        Value,
+    ),
+    String,
+> {
     crate::state::own_socket(socket).map_err(|e| e.to_string())?;
     let stream = UnixStream::connect(socket)
         .await
@@ -584,16 +636,27 @@ pub(crate) async fn reach(
     let reply = next_frame(&mut r, Duration::from_secs(constants::OPEN_S as u64 + 5)).await;
     if reply.as_ref().is_none_or(|r| r["op"] != "relayed") {
         let s = reply.as_ref().map(said).unwrap_or_default();
-        return Err(if s.is_empty() { "the host process here didn't answer".into() } else { s });
+        return Err(if s.is_empty() {
+            "the host process here didn't answer".into()
+        } else {
+            s
+        });
     }
-    write_line(&mut w, &json!({"op": "hello", "client": "tool", "version": constants::VERSION}))
-        .await
-        .map_err(|e| e.to_string())?;
+    write_line(
+        &mut w,
+        &json!({"op": "hello", "client": "tool", "version": constants::VERSION}),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let reply = next_frame(&mut r, Duration::from_secs(10)).await;
     let Some(reply) = reply.filter(|r| r["op"] == "hello") else {
         return Err(format!("{member} isn't a Baude host"));
     };
-    let info = if reply["server"].is_object() { reply["server"].clone() } else { json!({}) };
+    let info = if reply["server"].is_object() {
+        reply["server"].clone()
+    } else {
+        json!({})
+    };
     Ok((r, w, info))
 }
 
@@ -642,11 +705,16 @@ async fn run(
             one.path.clone()
         };
         let shipped = match &path {
-            Some(p) => pack(&pi_root(), &[p.file_name().unwrap().to_string_lossy().into_owned()]),
+            Some(p) => pack(
+                &pi_root(),
+                &[p.file_name().unwrap().to_string_lossy().into_owned()],
+            ),
             None => Some(serde_json::Map::new()),
         };
         match shipped {
-            Some(s) if path.is_none() || !s.is_empty() => me.start.ask_for["sessions"] = Value::Object(s),
+            Some(s) if path.is_none() || !s.is_empty() => {
+                me.start.ask_for["sessions"] = Value::Object(s)
+            }
             _ => {
                 me.say(say("agent_proxy.pi_too_big", &[]), false);
                 return end(&mut me, Some(1), None).await;
@@ -677,7 +745,13 @@ async fn run(
     let (mut r, mut w, info) = match reached {
         Ok(got) => got,
         Err(why) => {
-            me.say(say("agent_proxy.unreachable", &[("host", json!(short)), ("why", json!(why))]), false);
+            me.say(
+                say(
+                    "agent_proxy.unreachable",
+                    &[("host", json!(short)), ("why", json!(why))],
+                ),
+                false,
+            );
             return end(&mut me, Some(1), None).await;
         }
     };
@@ -685,9 +759,22 @@ async fn run(
     let _ = write_line(&mut w, &me.start.ask_for).await;
     let reply = next_frame(&mut r, Duration::from_secs(constants::OPEN_S as u64 + 60)).await;
     if reply.as_ref().is_none_or(|r| r["op"] != "agent_started") {
-        let s = reply.as_ref().map(crate::tools::client::said).unwrap_or_default();
-        let why = if s.is_empty() { say("agent_proxy.no_answer", &[]) } else { s };
-        me.say(say("agent_proxy.didnt_run", &[("host", json!(host)), ("why", json!(why))]), false);
+        let s = reply
+            .as_ref()
+            .map(crate::tools::client::said)
+            .unwrap_or_default();
+        let why = if s.is_empty() {
+            say("agent_proxy.no_answer", &[])
+        } else {
+            s
+        };
+        me.say(
+            say(
+                "agent_proxy.didnt_run",
+                &[("host", json!(host)), ("why", json!(why))],
+            ),
+            false,
+        );
         return end(&mut me, Some(1), None).await;
     }
     for msg in waiting {

@@ -208,9 +208,7 @@ pub(crate) fn can_run(server: &Server, model: &Value) -> bool {
                 })
         }
         // (one Ollama or an endpoint serves, with pi here; else one of this machine's providers' models)
-        _ => model
-            .as_str()
-            .is_some_and(crate::agentproxy::can_run_here),
+        _ => model.as_str().is_some_and(crate::agentproxy::can_run_here),
     }
 }
 
@@ -1224,6 +1222,14 @@ fn save_draft(
 /// and read on from where it was.
 static LINKED: std::sync::Mutex<BTreeMap<String, (PathBuf, u64, BTreeSet<PathBuf>)>> =
     std::sync::Mutex::new(BTreeMap::new());
+
+/// What linked_files kept for chats that are gone, let go of (Python's went with its Session).
+pub(crate) fn forget_linked(sessions: &BTreeMap<String, Session>) {
+    LINKED
+        .lock()
+        .unwrap()
+        .retain(|sid, _| sessions.contains_key(sid));
+}
 
 /// Absolute normalized paths linked or named in a chat's transcript (path), read on from where it was last.
 fn linked_files(sid: &str, path: &Path, cwd: Option<&str>) -> BTreeSet<PathBuf> {
@@ -2508,7 +2514,11 @@ fn peek_cached(
             },
         );
     }
-    let out = peek(peeks, browser, checkout, python);
+    // (as Python's try/finally: the entry let go of even if peek panics, then the panic goes on)
+    let peeked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        peek(peeks, browser, checkout, python)
+    }));
+    let out = peeked.as_ref().map_or_else(|_| json!({}), Clone::clone);
     let mut server = host.lock().unwrap();
     server.peeked.insert(
         sid.to_owned(),
@@ -2522,6 +2532,10 @@ fn peek_cached(
     server
         .peeked
         .retain(|_, v| v.at.elapsed() <= Duration::from_secs(60));
+    drop(server);
+    if let Err(panic) = peeked {
+        std::panic::resume_unwind(panic);
+    }
     out
 }
 
@@ -2737,30 +2751,60 @@ fn wait_or_send(server: &mut Server, session: &mut Session) {
 }
 
 /// Each chat's queue that waited for its subscription sent, now it's back (enabled again, or its window reset): as at
-/// a turn's end, where no turn's going (hostqueue.send_ready, each look).
-pub(crate) fn send_ready(server: &mut Server) {
-    let ids: Vec<String> = server
-        .sessions
-        .iter()
-        .filter(|(_, s)| {
-            s.meta["queue_paused"] == true
-                && queued(s)
-                && !s.busy
-                && s.deleting.is_none()
-                && !s.queue_left
-        })
-        .map(|(id, _)| id.clone())
-        .collect();
-    for id in ids {
-        let Some(mut s) = server.sessions.remove(&id) else {
-            continue;
-        };
-        if !queue_paused(&server.dir, &s) {
-            s.meta.as_object_mut().unwrap().shift_remove("queue_paused");
-            let _ = send_queue(server, &mut s);
-        }
-        server.sessions.insert(id, s);
+/// a turn's end, where no turn's going (hostqueue.send_ready, each look). Which subscriptions are back is read (the
+/// accounts file, the exhaustion cache) off the lock.
+pub(crate) fn send_ready(host: &crate::server::Host) {
+    static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    fn waiting(s: &Session) -> bool {
+        s.meta["queue_paused"] == true
+            && queued(s)
+            && !s.busy
+            && s.deleting.is_none()
+            && !s.queue_left
     }
+    let (dir, asked) = {
+        let server = host.lock().unwrap();
+        let asked: Vec<(String, Option<String>, Value)> = server
+            .sessions
+            .iter()
+            .filter(|(_, s)| waiting(s))
+            .map(|(id, s)| {
+                (
+                    id.clone(),
+                    crate::accounts::subscription(&s.meta),
+                    s.meta["model"].clone(),
+                )
+            })
+            .collect();
+        (server.dir.clone(), asked)
+    };
+    if asked.is_empty() {
+        return;
+    }
+    let host = host.clone();
+    crate::server::off_lock(&LOOKING, move || {
+        let back: Vec<String> = asked
+            .into_iter()
+            .filter(|(_, key, model)| {
+                key.as_deref().is_none_or(|key| {
+                    !baude_accounts::disabled(key)
+                        && crate::hostresume::exhausted(&dir, key, model).is_none()
+                })
+            })
+            .map(|(id, _, _)| id)
+            .collect();
+        let mut server = host.lock().unwrap();
+        for id in back {
+            let Some(mut s) = server.sessions.remove(&id) else {
+                continue;
+            };
+            if waiting(&s) {
+                s.meta.as_object_mut().unwrap().shift_remove("queue_paused");
+                let _ = send_queue(&mut server, &mut s);
+            }
+            server.sessions.insert(id, s);
+        }
+    });
 }
 
 /// Each chat's queue a restart cut short sent now, as at a turn's end, where no turn's going (hostqueue.send_left).

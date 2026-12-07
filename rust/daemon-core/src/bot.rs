@@ -223,10 +223,22 @@ pub(crate) fn not_a_bot(msg: &Value) -> Value {
     error(msg, "ValueError: not a Bot")
 }
 
-pub(crate) fn docs_key(
+/// Each Bot's docs folder (docs_key's, listed under the lock).
+pub(crate) fn docs_dirs(
     dir: &Path,
     sessions: &std::collections::BTreeMap<String, Session>,
-) -> String {
+) -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<_> = sessions
+        .values()
+        .filter(|s| s.meta["bot"].is_object())
+        .map(|s| bot_dir(dir, &s.meta).join("docs"))
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+/// Bots' docs as written last, in a word (their files' times and sizes): another once one's written. Off the lock.
+pub(crate) fn docs_key(dirs: &[std::path::PathBuf]) -> String {
     fn walk(hash: &mut sha1_smol::Sha1, root: &Path) {
         let mut files: Vec<_> = fs::read_dir(root).into_iter().flatten().flatten().collect();
         files.sort_by_key(|file| file.file_name());
@@ -247,17 +259,53 @@ pub(crate) fn docs_key(
             }
         }
     }
-    let mut dirs: Vec<_> = sessions
-        .values()
-        .filter(|s| s.meta["bot"].is_object())
-        .map(|s| bot_dir(dir, &s.meta).join("docs"))
-        .collect();
-    dirs.sort();
     let mut hash = sha1_smol::Sha1::new();
     for dir in dirs {
-        walk(&mut hash, &dir);
+        walk(&mut hash, dir);
     }
     hash.digest().to_string()[..12].to_owned()
+}
+
+/// Each Bot's memory as last read off the lock (look_memories), by its Home's path: (its time and size, its text). A
+/// chat's start reads it from here while its Home's time and size are still these (one stat under the lock).
+static MEMORIES: std::sync::Mutex<
+    Option<std::collections::HashMap<std::path::PathBuf, (i128, u64, String)>>,
+> = std::sync::Mutex::new(None);
+/// Bot folders whose docs folder's been made and their memory folded into Home (docs_folder) since the host started.
+static SETTLED: std::sync::Mutex<Option<std::collections::HashSet<std::path::PathBuf>>> =
+    std::sync::Mutex::new(None);
+
+fn stat_key(st: &fs::Metadata) -> (i128, u64) {
+    (
+        i128::from(st.mtime()) * 1_000_000_000 + i128::from(st.mtime_nsec()),
+        st.len(),
+    )
+}
+
+/// Each Bot's Home read again where it's changed (dirs: docs_dirs'), off the lock: what memory_of gives a chat's start.
+pub(crate) fn look_memories(dirs: &[std::path::PathBuf]) {
+    let mut read = std::collections::HashMap::new();
+    for docs in dirs {
+        let path = docs.join(crate::docs::MEMORY);
+        let Ok(st) = fs::metadata(&path) else {
+            continue;
+        };
+        let (at, size) = stat_key(&st);
+        let had = MEMORIES
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|m| m.get(&path).cloned());
+        let entry = match had {
+            Some(e) if e.0 == at && e.1 == size => e,
+            _ => match fs::read(&path).ok().and_then(|b| String::from_utf8(b).ok()) {
+                Some(text) => (at, size, text),
+                None => continue,
+            },
+        };
+        read.insert(path, entry);
+    }
+    *MEMORIES.lock().unwrap() = Some(read);
 }
 
 /// Bytes of a Bot's memory put in what its agent's told (an argument, 128 KiB at most on Linux; the rest it reads in
@@ -425,10 +473,42 @@ pub(crate) fn bot_system(name: &str, memory_path: &Path, memory: &str) -> String
     )
 }
 
-/// A Bot's memory as its agent's told it: its Home's path and text (bot_memory's, read: "" if there's none).
+/// A Bot's memory as its agent's told it: its Home's path and text (bot_memory's, read: "" if there's none). Its docs
+/// folder's made once (docs_folder) and its Home's text taken from what look_memories read off the lock while it's
+/// unchanged since: read here only if it's changed since the last look.
 fn memory_of(server: &Server, meta: &Value) -> Result<(std::path::PathBuf, String), String> {
-    let docs = crate::docs::docs_folder(&bot_dir(&server.dir, meta))?;
+    let folder = bot_dir(&server.dir, meta);
+    let mut docs = folder.join("docs");
+    let settled = SETTLED
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|s| s.contains(&folder))
+        && docs.symlink_metadata().is_ok_and(|st| st.is_dir());
+    if !settled {
+        docs = crate::docs::docs_folder(&folder)?;
+        SETTLED
+            .lock()
+            .unwrap()
+            .get_or_insert_default()
+            .insert(folder);
+    }
     let path = docs.join(crate::docs::MEMORY);
+    let st = match fs::metadata(&path) {
+        Ok(st) => st,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((path, String::new())),
+        Err(e) => return Err(crate::state::os_text(&e, Some(&path))),
+    };
+    let (at, size) = stat_key(&st);
+    if let Some((_, _, text)) = MEMORIES
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(&path))
+        .filter(|e| e.0 == at && e.1 == size)
+    {
+        return Ok((path, text.clone()));
+    }
     let text = match fs::read(&path) {
         Ok(bytes) => String::from_utf8(bytes).map_err(|e| e.to_string())?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -655,10 +735,18 @@ pub(crate) async fn prefetch(host: &crate::server::Host, msg: &Value) {
         if s.process.as_ref().is_some_and(|p| !p.stopping) {
             return;
         }
-        let bot = if s.meta["bot"].is_object() { parent_bot(&server, s) } else { bot_of(&server, s) };
+        let bot = if s.meta["bot"].is_object() {
+            parent_bot(&server, s)
+        } else {
+            bot_of(&server, s)
+        };
         let Some(bot) = bot.filter(|b| {
-            b["id"].as_str().is_some_and(|id| !server.sessions.contains_key(id))
-                && b["host"].as_str().is_some_and(|h| !h.is_empty() && h != server.id())
+            b["id"]
+                .as_str()
+                .is_some_and(|id| !server.sessions.contains_key(id))
+                && b["host"]
+                    .as_str()
+                    .is_some_and(|h| !h.is_empty() && h != server.id())
         }) else {
             return;
         };

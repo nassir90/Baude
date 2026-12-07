@@ -29,6 +29,28 @@ use crate::{
 pub(crate) type Sender = mpsc::UnboundedSender<Value>;
 pub(crate) type Host = Arc<Mutex<Server>>;
 
+/// work run on a blocking thread, off the host's lock, unless the last one asked for with the same flag is still
+/// going (then nothing: the next look asks again). The flag's let go even if the work panics.
+pub(crate) fn off_lock(
+    going: &'static std::sync::atomic::AtomicBool,
+    work: impl FnOnce() + Send + 'static,
+) {
+    struct Done(&'static std::sync::atomic::AtomicBool);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    if going.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let done = Done(going);
+    tokio::task::spawn_blocking(move || {
+        let _done = done;
+        work();
+    });
+}
+
 const SILENT: Duration = Duration::from_secs(constants::SILENT_S as u64);
 pub(crate) const PING: Duration = Duration::from_secs(constants::PING_S as u64);
 
@@ -369,6 +391,7 @@ impl Server {
             return;
         }
         self.expire_drafts();
+        sessions::forget_linked(&self.sessions);
         if counted_since() {
             self.info_dirty = true;
         }
@@ -379,8 +402,6 @@ impl Server {
         }
         sessions::rename_overdue(self);
         crate::bot::archive_children(self);
-        sessions::send_ready(self);
-        crate::notes::look(self);
         if self.inbox.woken || crate::inbox::due(self) {
             crate::inbox::deliver(self);
         }
@@ -984,8 +1005,6 @@ pub(crate) fn behind(checkout: &Path, commit: Option<&str>, newest: Option<&str>
         .get(&key)
         .is_some_and(|at| Instant::now() >= *at);
     if !counts.counted.contains_key(&key) || due {
-        counts.retry.remove(&key);
-        counts.counted.insert(key.clone(), None);
         if counts.queue.is_none()
             && let Ok(rt) = tokio::runtime::Handle::try_current()
         {
@@ -993,9 +1012,13 @@ pub(crate) fn behind(checkout: &Path, commit: Option<&str>, newest: Option<&str>
             rt.spawn(count_behind(rx));
             counts.queue = Some(tx);
         }
-        if let Some(queue) = &counts.queue {
-            let _ = queue.send((checkout.to_owned(), key.0.clone(), key.1.clone()));
-        }
+        // (asked from a thread with no runtime before the counter's started: not counted yet, asked again next time)
+        let Some(queue) = &counts.queue else {
+            return None;
+        };
+        let _ = queue.send((checkout.to_owned(), key.0.clone(), key.1.clone()));
+        counts.retry.remove(&key);
+        counts.counted.insert(key.clone(), None);
     }
     counts.counted[&key]
 }
@@ -1269,16 +1292,17 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let (mut listener, mut inode) = bind(&options.socket)?;
     crate::agenttools::set_socket(&options.socket);
     {
+        // (each Bot's folder by its name, its memory its docs' Home: before anyone's told the host's up, as Python's
+        // Server does as it's made)
+        crate::bot::settle(&mut local.lock().unwrap());
+    }
+    {
         let server = local.lock().unwrap();
         println!(
             "{}",
             json!({"socket":options.socket,"id":server.id(),"group":server.identity["group"]})
         );
         io::stdout().flush()?;
-    }
-    {
-        // (each Bot's folder by its name, its memory its docs' Home)
-        crate::bot::settle(&mut local.lock().unwrap());
     }
     Mesh::start(&local);
     crate::hostsetup::start(&local, &options.socket);
@@ -1312,6 +1336,8 @@ pub async fn serve(options: Options) -> io::Result<bool> {
             _ = watch.tick() => {
                 rebind(&options.socket, &mut listener, &mut inode);
                 local.lock().unwrap().tick();
+                sessions::send_ready(&local);
+                crate::notes::look(&local);
                 Mesh::discover(&local);
             }
         }

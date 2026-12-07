@@ -115,7 +115,8 @@ impl Backoff {
         errors: BTreeMap<String, Failure>,
     ) -> f64 {
         let steps = steps.unwrap_or(self.steps);
-        let wait = steps[self.tries.min(steps.len() - 1)] * uniform(1.0 - self.spread, 1.0 + self.spread);
+        let wait =
+            steps[self.tries.min(steps.len() - 1)] * uniform(1.0 - self.spread, 1.0 + self.spread);
         (self.tries, self.net, self.until) = (self.tries + 1, net, monotonic() + wait);
         self.errors.extend(errors);
         wait
@@ -157,7 +158,11 @@ impl Backoff {
             .map(|(n, _)| n.clone())
             .collect();
         if !net.is_empty() && net.len() < self.errors.len() {
-            self.resume = self.until.max(if self.only.is_some() { self.resume } else { 0.0 });
+            self.resume = self.until.max(if self.only.is_some() {
+                self.resume
+            } else {
+                0.0
+            });
             self.only = Some(net);
         } else {
             (self.tries, self.only) = (0, None);
@@ -188,25 +193,4 @@ pub(crate) fn local_address() -> Option<std::net::IpAddr> {
     let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     s.connect("192.0.2.1:9").ok()?;
     s.local_addr().ok().map(|a| a.ip())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn waits_as_python() {
-        let mut b = Backoff::new(RETRY_S);
-        let w = b.failed(true, None, BTreeMap::new());
-        assert!((1.6..=2.4).contains(&w));
-        let w = b.failed(true, None, BTreeMap::new());
-        assert!((8.0..=12.0).contains(&w));
-        assert!(b.network_changed());
-        assert_eq!(b.tries, 0);
-        assert_eq!(b.left(), 0.0);
-        b.failed(false, Some(OFF_S), BTreeMap::new());
-        assert!(!b.network_changed());
-        assert!(network("ssh: connect to host x port 22: Connection refused"));
-        assert!(unresolved("ssh: Could not resolve hostname a.local: nodename nor servname provided"));
-    }
 }

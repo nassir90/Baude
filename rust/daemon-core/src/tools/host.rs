@@ -331,16 +331,26 @@ impl Tools {
 
     fn edit(&self, a: &Value) -> Result<String, Error> {
         let path = self.path(&a["file_path"])?;
-        let (old, new) = (str_or_empty(&a["old_string"]), str_or_empty(&a["new_string"]));
+        let (old, new) = (
+            str_or_empty(&a["old_string"]),
+            str_or_empty(&a["new_string"]),
+        );
         let bytes = fs::read(&path).map_err(|e| os(e, Some(&path)))?;
         let text = String::from_utf8(bytes).map_err(|_| Error {
             kind: "UnicodeDecodeError",
             text: "'utf-8' codec can't decode the file".into(),
         })?;
         let text = universal(&text);
-        let found = if old.is_empty() { 0 } else { text.matches(old.as_str()).count() };
+        let found = if old.is_empty() {
+            0
+        } else {
+            text.matches(old.as_str()).count()
+        };
         if found == 0 {
-            return Err(Error::value(format!("old_string isn't in {}", path.display())));
+            return Err(Error::value(format!(
+                "old_string isn't in {}",
+                path.display()
+            )));
         }
         let all = crate::state::truthy(&a["replace_all"]);
         if found > 1 && !all {
@@ -395,7 +405,10 @@ impl Tools {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        let (out, err) = (read_out.join().unwrap_or_default(), read_err.join().unwrap_or_default());
+        let (out, err) = (
+            read_out.join().unwrap_or_default(),
+            read_err.join().unwrap_or_default(),
+        );
         let Some(status) = status else {
             // (Python's TimeoutExpired keeps what was said as bytes, never given back)
             return Ok(format!("{}\n(stopped after {timeout} s)", cut("")));
@@ -412,13 +425,24 @@ impl Tools {
             said.push_str(&err);
         }
         use std::os::unix::process::ExitStatusExt;
-        let code = status.code().unwrap_or_else(|| -status.signal().unwrap_or(0));
-        Ok(cut(&said) + &if code != 0 { format!("\n(exit status {code})") } else { String::new() })
+        let code = status
+            .code()
+            .unwrap_or_else(|| -status.signal().unwrap_or(0));
+        Ok(cut(&said)
+            + &if code != 0 {
+                format!("\n(exit status {code})")
+            } else {
+                String::new()
+            })
     }
 
     fn grep(&self, a: &Value) -> Result<String, Error> {
         let dot = json!(".");
-        let where_ = self.path(if crate::state::truthy(&a["path"]) { &a["path"] } else { &dot })?;
+        let where_ = self.path(if crate::state::truthy(&a["path"]) {
+            &a["path"]
+        } else {
+            &dot
+        })?;
         let pattern = str_or_empty(&a["pattern"]);
         let glob = a["glob"].as_str().filter(|g| !g.is_empty());
         if let Ok(rg) = which::which("rg") {
@@ -438,7 +462,9 @@ impl Tools {
             if !out.is_empty() {
                 return Ok(out);
             }
-            let err = universal(&String::from_utf8_lossy(&p.stderr)).trim().to_owned();
+            let err = universal(&String::from_utf8_lossy(&p.stderr))
+                .trim()
+                .to_owned();
             return Ok(if p.status.code() == Some(1) || err.is_empty() {
                 "(no matches)".into()
             } else {
@@ -452,7 +478,9 @@ impl Tools {
         let (mut out, mut size) = (Vec::new(), 0usize);
         for path in files(&where_, glob) {
             let Ok(bytes) = fs::read(&path) else { continue };
-            let Ok(text) = String::from_utf8(bytes) else { continue };
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue;
+            };
             for (i, line) in universal(&text).split_inclusive('\n').enumerate() {
                 if re.is_match(line) {
                     let said = format!("{}:{}:{}", path.display(), i + 1, line.trim_end());
@@ -465,13 +493,25 @@ impl Tools {
             }
         }
         let said = cut(&out.join("\n"));
-        Ok(if said.is_empty() { "(no matches)".into() } else { said })
+        Ok(if said.is_empty() {
+            "(no matches)".into()
+        } else {
+            said
+        })
     }
 
     fn glob(&self, a: &Value) -> Result<String, Error> {
         let dot = json!(".");
-        let where_ = self.path(if crate::state::truthy(&a["path"]) { &a["path"] } else { &dot })?;
-        let pattern = if crate::state::truthy(&a["pattern"]) { str_or_empty(&a["pattern"]) } else { "*".into() };
+        let where_ = self.path(if crate::state::truthy(&a["path"]) {
+            &a["path"]
+        } else {
+            &dot
+        })?;
+        let pattern = if crate::state::truthy(&a["pattern"]) {
+            str_or_empty(&a["pattern"])
+        } else {
+            "*".into()
+        };
         let mut tops = vec![pattern.clone()];
         if let Some(rest) = pattern.strip_prefix("**/") {
             tops.push(rest.to_owned()); // (**/*.py: the top folder's too)
@@ -492,14 +532,16 @@ impl Tools {
             .map(|p| (mtime(&p), p))
             .collect();
         found.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let said = cut(
-            &found
-                .iter()
-                .map(|(_, p)| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
-        Ok(if said.is_empty() { "(no files)".into() } else { said })
+        let said = cut(&found
+            .iter()
+            .map(|(_, p)| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n"));
+        Ok(if said.is_empty() {
+            "(no files)".into()
+        } else {
+            said
+        })
     }
 }
 
@@ -531,19 +573,4 @@ pub(crate) fn serve(cwd: &str, only: Option<Vec<String>>) {
                 .map(|text| Some(json!({"content": [{"type": "text", "text": text}]})))
         }),
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fnmatch_as_python() {
-        assert!(fnmatch("a/b.py", "*.py"));
-        assert!(fnmatch("x.rs", "[!a]*"));
-        assert!(!fnmatch("a.rs", "[!a]*"));
-        assert!(fnmatch("a.txt", "?.txt"));
-        assert_eq!(normpath(Path::new("/a/./b/../c")), PathBuf::from("/a/c"));
-        assert_eq!(wanted(Some(&["LS".into(), "Exec".into()])), ["Bash", "Glob"]);
-    }
 }

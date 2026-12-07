@@ -526,7 +526,7 @@ impl Shell {
             // (one line, cut short to an ellipsis when the button's too narrow for it: the narrow policy's titles; the
             // buttons share the row)
             let share = ((panel_width - 28.) / pages.len().max(1) as f32).max(32.);
-            let fitted = fit(window, &name, metrics.caption * 0.88, share - 8.);
+            let fitted = fit(window, &name, metrics.caption * 0.88, share - 4.);
             let line = || div().whitespace_nowrap().child(fitted.clone());
             let face: AnyElement = match kind {
                 Some("shelf") => {

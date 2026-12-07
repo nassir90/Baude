@@ -1499,7 +1499,10 @@ mod tests {
 
     #[test]
     fn submit_address_wakes_idle_browser() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let _guard = rt.enter();
         let net = Network::start(crate::network::NetworkOptions::default()).unwrap();
         let (mut pane, _rx) = Pane::new(rt.handle().clone(), net, false);

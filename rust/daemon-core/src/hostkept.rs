@@ -13,7 +13,7 @@ use crate::{server::Server, state::Session};
 pub(crate) struct Kept {
     queued: Vec<(Value, String, u64)>,
     writing: Option<String>,
-    told: Vec<(Value, String, u64)>,
+    pub(crate) told: Vec<(Value, String, u64)>,
 }
 
 /// A record kept in a chat's host-kept transcript (kind: user or assistant; said: a message of its user's, its uuid

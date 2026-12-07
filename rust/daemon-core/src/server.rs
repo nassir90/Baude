@@ -375,6 +375,7 @@ impl Server {
             crate::inbox::question_closed(self, &sid, &rid, false);
         }
         sessions::rename_overdue(self);
+        crate::bot::archive_children(self);
         sessions::send_ready(self);
         crate::notes::look(self);
         if self.inbox.woken || crate::inbox::due(self) {

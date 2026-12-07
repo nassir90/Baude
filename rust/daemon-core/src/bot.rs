@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::{
     server::{Server, error, reply},
-    state::{Session, bot_dir, mkdir, now, shorten, tidy, write_atomic, write_strict},
+    state::{Session, bot_dir, mkdir, now, shorten, tidy, truthy, write_atomic, write_strict},
 };
 
 pub(crate) fn set(server: &Server, session: &mut Session, msg: &Value) -> Result<Value, String> {
@@ -538,5 +538,96 @@ pub(crate) fn browser_as(server: &Server, session: &Session) -> Value {
     match bot_of(server, session) {
         Some(bot) => json!({"id": bot["id"], "name": bot["name"]}),
         None => json!({"id": "chats", "name": "Chats"}),
+    }
+}
+
+/// A finished Bot child's time to be talked to again before it's archived (Python's BOT_CHILD_ARCHIVE_S).
+const CHILD_ARCHIVE_S: f64 = 600.0;
+
+/// Is a chat doing anything: at a turn, asking, running a command, a background task or a subagent, running a task of
+/// its Bot's, or a chat it started that is (Python's at_work, BaudeInternal#466, #522)?
+pub(crate) fn at_work(server: &Server, session: &Session, depth: usize) -> bool {
+    if session.busy
+        || !session.asks.is_empty()
+        || !session.running_commands().is_empty()
+        || !session.track.running_tasks().is_empty()
+        || crate::tasks::running_for(server, session.session_id())
+    {
+        return true;
+    }
+    depth < 4
+        && server.sessions.values().any(|c| {
+            c.meta["spawned_by"].as_str() == Some(session.session_id())
+                && !truthy(&c.meta["archived"])
+                && at_work(server, c, depth + 1)
+        })
+}
+
+/// A Bot child's first finished turn starts its archive clock, unless another message follows it (followed); one at
+/// work (at_work) is held off the clock till it isn't (archive_children).
+pub(crate) fn child_finished(server: &mut Server, session: &mut Session, followed: bool) {
+    let m = &session.meta;
+    if !truthy(&m["spawned_by"])
+        || !truthy(&m["bot_of"])
+        || truthy(&m["bot"])
+        || followed
+        || truthy(&m["bot_child_reused"])
+        || truthy(&m["archived"])
+        || truthy(&m["resume_at"])
+    {
+        return;
+    }
+    session.meta["bot_child_done"] = json!(true);
+    if !at_work(server, session, 0) {
+        session.meta["bot_child_archive_at"] = json!(now() + CHILD_ARCHIVE_S);
+    }
+    let _ = session.save(&server.dir);
+    server.dirty = true;
+}
+
+/// Finished Bot children, ten minutes after they were last at work (at_work): their clock is off while they are, so
+/// they aren't shown fading meanwhile. One written in by its user, or spoken to, is kept (Python's
+/// archive_bot_children).
+pub(crate) fn archive_children(server: &mut Server) {
+    let now = now();
+    let looked: Vec<(String, bool)> = server
+        .sessions
+        .values()
+        .filter(|s| {
+            let m = &s.meta;
+            !(truthy(&m["archived"])
+                || truthy(&m["bot_child_reused"])
+                || truthy(&m["bot"])
+                || m["bot_child_archive_at"].is_null() && !truthy(&m["bot_child_done"]))
+        })
+        .map(|s| (s.session_id().to_owned(), at_work(server, s, 0)))
+        .collect();
+    for (sid, working) in looked {
+        let dir = server.dir.clone();
+        let Some(s) = server.sessions.get_mut(&sid) else {
+            continue;
+        };
+        let due = s.meta["bot_child_archive_at"].as_f64();
+        let has_due = !s.meta["bot_child_archive_at"].is_null();
+        if working {
+            if has_due {
+                s.meta.as_object_mut().unwrap().shift_remove("bot_child_archive_at");
+                s.meta["bot_child_done"] = json!(true);
+                let _ = s.save(&dir);
+                server.dirty = true;
+            }
+        } else if !has_due {
+            s.meta["bot_child_archive_at"] = json!(now + CHILD_ARCHIVE_S);
+            let _ = s.save(&dir);
+            server.dirty = true;
+        } else if due.is_some_and(|due| due <= now) {
+            s.meta["archived"] = json!(true);
+            s.meta.as_object_mut().unwrap().shift_remove("bot_child_archive_at");
+            if let Some(proc) = &mut s.process {
+                proc.stop(false, false);
+            }
+            let _ = s.save(&dir);
+            server.dirty = true;
+        }
     }
 }

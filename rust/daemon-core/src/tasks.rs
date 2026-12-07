@@ -3393,6 +3393,11 @@ fn answer(server: &mut Server, s: &Session, msg: &Value) -> Result<(&'static str
     Ok(("task_answered", out))
 }
 
+/// Is a run of a task going for the chat sid (its Bot's, or one it ran)?
+pub(crate) fn running_for(server: &Server, sid: &str) -> bool {
+    server.tasks.running.values().any(|r| r.sid == sid)
+}
+
 /// Is an ask of one of the Bot sid's tasks waiting on it (sent, or to be sent once it's idle)?
 pub(crate) fn asking(server: &Server, sid: &str) -> bool {
     server.tasks.waiting.get(sid).is_some_and(|w| !w.is_empty()) || server.tasks.turns.contains(sid)

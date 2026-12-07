@@ -347,6 +347,8 @@ pub(crate) struct Session {
     pub queue_held: bool,
     /// Its queue kept past a turn a revert stopped (hostqueue's queue_left): sent at the next turn's end or a send-now.
     pub queue_left: bool,
+    /// Its agent sent a follow-up at the turn going on (not one the host keeps): one more turn of its own to come.
+    pub sent_at_turn: bool,
     /// A remote Bot's Home.md, fetched for its child before its agent starts (prefetch_bot_memory).
     pub remote_bot_memory: Option<String>,
     /// At its browser's tools now (Emission's: what its browser glows for), and whose call's begun (None: its own,

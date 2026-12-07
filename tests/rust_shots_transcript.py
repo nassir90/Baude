@@ -21,14 +21,34 @@ SCENES = {
     "transcript-open": (CARDS, "top", True),
     "transcript-more": (MORE, "top", False),
     "transcript-more-end": (MORE, "end", False),
+    # (a file opened as code beside the chat: Python's 38b-code-view sample, at its claim())
+    "transcript-code": (CARDS, "code", False),
 }
 
 TOUR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rust", "frontend-gtk", "scenes",
                     "transcript_tour.py")
 
 
+def code_file(proj):
+    """The code scene's file in proj (scenes_chat.CODE_SCENE_SOURCE, read out of its scene) and its claim()'s line;
+    BAUDE_SCENE_CODE says them to the Rust app."""
+    import ast
+    here = os.path.dirname(os.path.abspath(__file__))
+    tree = ast.parse(open(os.path.join(here, "scenes_chat.py")).read())
+    src = next(n.value.value for n in tree.body if isinstance(n, ast.Assign)
+               and any(getattr(t, "id", "") == "CODE_SCENE_SOURCE" for t in n.targets))
+    path = os.path.join(proj, "svc", "queue.py")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(src)
+    line = next(i for i, text in enumerate(src.splitlines(), 1) if "def claim" in text)
+    os.environ["BAUDE_SCENE_CODE"] = f"{path}:{line}"
+    return path, line
+
+
 def fixtures(proj, record, write_chat):
     """The two chats, from the tour's turns (and the files its replies link to, in proj)."""
+    code_file(proj)
     out = os.path.join(proj, ".transcript-tour.json")
     subprocess.run([sys.executable, TOUR, proj, out], check=True)
     with open(out) as f:
@@ -52,6 +72,11 @@ def python_scene(win, name, pump):
     from gi.repository import Gtk
     import widgets
     _chat, where, opened = SCENES[name]
+    if where == "code":
+        path, _, line = os.environ["BAUDE_SCENE_CODE"].rpartition(":")
+        win.show_code(path, int(line))
+        pump(1.5)
+        return
     if opened:
         for w in list(widgets.walk(win.chat.transcript)):
             if isinstance(w, Gtk.ToggleButton) and w.has_css_class("tool-toggle"):

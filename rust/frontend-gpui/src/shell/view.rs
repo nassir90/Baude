@@ -911,51 +911,8 @@ impl Shell {
         );
         let history = Rc::clone(&self.history);
         let rows = Rc::clone(&self.rows);
-        let entity = cx.entity().downgrade();
         let accent = theme.ring;
-        let chat = self.current().cloned();
-        let folder = chat
-            .as_ref()
-            .and_then(|c| c.cwd.clone().flatten())
-            .map(std::path::PathBuf::from);
-        let mine = self
-            .view
-            .selected_chat
-            .as_ref()
-            .is_none_or(|item| self.frame.local.as_deref() == Some(item.host.as_str()));
-        let ctx = super::transcript::Ctx {
-            paths: client_core::transcript::Paths {
-                base: folder.clone(),
-                home: if mine {
-                    self.home.clone().map(std::path::PathBuf::from)
-                } else {
-                    None
-                },
-                // (another host's paths: not looked for here, so not made links)
-                remote: (!mine).then(|| std::sync::Arc::new(|_: &str| false) as _),
-            },
-            repo: folder
-                .filter(|_| mine)
-                .and_then(|f| client_core::transcript::links::repo_of(&f)),
-            open: Rc::clone(&self.opened),
-            act: Rc::new(move |act, window, cx| {
-                let _ = entity.update(cx, |this, cx| this.act(act, window, cx));
-            }),
-            look: super::transcript::Look::of(
-                &self.package,
-                &theme,
-                f32::from(window.viewport_size().height) - metrics.bar - 120.,
-            ),
-            claude: chat
-                .as_ref()
-                .and_then(|c| c.model.clone().flatten())
-                .is_none_or(|m| client_core::models::program(&m) == "claude"),
-            artifacts: Rc::new(history.artifacts.clone()),
-            focus: self.transcript_focus.clone(),
-            // (every chat's messages can be reverted, but not one only read here: windowdrafts.can_revert)
-            can_revert: chat.is_some(),
-            row: 0,
-        };
+        let ctx = self.transcript_ctx(f32::from(window.viewport_size().height) - metrics.bar - 120., cx);
         let queue_ctx = ctx.clone();
         let transcript = list(self.list.clone(), move |index, _window, _cx| {
             let ctx = super::transcript::Ctx {
@@ -1298,4 +1255,57 @@ pub(super) fn menu_button(
         .w_full()
         .justify_start()
         .when(selected, |button| button.selected(true))
+}
+
+impl Shell {
+    /// What the transcript's parts are drawn with (and a code tab's): its chat's paths, what's open, what a click does,
+    /// the look. code_max: a code block's most height.
+    pub(super) fn transcript_ctx(&self, code_max: f32, cx: &mut Context<Self>) -> super::transcript::Ctx {
+        let theme = cx.theme().clone();
+        let history = Rc::clone(&self.history);
+        let entity = cx.entity().downgrade();
+        let chat = self.current().cloned();
+        let folder = chat
+            .as_ref()
+            .and_then(|c| c.cwd.clone().flatten())
+            .map(std::path::PathBuf::from);
+        let mine = self
+            .view
+            .selected_chat
+            .as_ref()
+            .is_none_or(|item| self.frame.local.as_deref() == Some(item.host.as_str()));
+        super::transcript::Ctx {
+            paths: client_core::transcript::Paths {
+                base: folder.clone(),
+                home: if mine {
+                    self.home.clone().map(std::path::PathBuf::from)
+                } else {
+                    None
+                },
+                // (another host's paths: not looked for here, so not made links)
+                remote: (!mine).then(|| std::sync::Arc::new(|_: &str| false) as _),
+            },
+            repo: folder
+                .filter(|_| mine)
+                .and_then(|f| client_core::transcript::links::repo_of(&f)),
+            open: Rc::clone(&self.opened),
+            act: Rc::new(move |act, window, cx| {
+                let _ = entity.update(cx, |this, cx| this.act(act, window, cx));
+            }),
+            look: super::transcript::Look::of(
+                &self.package,
+                &theme,
+                code_max,
+            ),
+            claude: chat
+                .as_ref()
+                .and_then(|c| c.model.clone().flatten())
+                .is_none_or(|m| client_core::models::program(&m) == "claude"),
+            artifacts: Rc::new(history.artifacts.clone()),
+            focus: self.transcript_focus.clone(),
+            // (every chat's messages can be reverted, but not one only read here: windowdrafts.can_revert)
+            can_revert: chat.is_some(),
+            row: 0,
+        }
+    }
 }

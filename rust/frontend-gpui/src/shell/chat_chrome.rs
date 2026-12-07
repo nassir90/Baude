@@ -190,7 +190,7 @@ impl Chrome {
             .unwrap_or_default()
     }
 
-    fn save(&self, changes: serde_json::Map<String, Value>) -> Option<String> {
+    pub(super) fn save(&self, changes: serde_json::Map<String, Value>) -> Option<String> {
         self.settings
             .as_ref()
             .and_then(|s| s.update(changes).err())
@@ -718,7 +718,32 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // (a code tab shown: its find, its Esc, its zoom)
+        if matches!(shortcut, Shortcut::Find | Shortcut::Escape | Shortcut::ZoomIn | Shortcut::ZoomOut | Shortcut::ZoomReset)
+            && self.code_key(shortcut, window, cx)
+        {
+            return true;
+        }
         match shortcut {
+            Shortcut::CloseTab => {
+                let key = self.chrome.tabs.selected.clone();
+                self.close_tab(Some(&key), cx)
+            }
+            Shortcut::Back | Shortcut::Forward => {
+                let went = if shortcut == Shortcut::Back { self.chrome.tabs.back() } else { self.chrome.tabs.forward() };
+                match went {
+                    client_core::tabs::Went::Nothing => false,
+                    client_core::tabs::Went::Shown(key) => {
+                        let line = self.chrome.tabs.place().and_then(|p| p.line);
+                        self.code_went(&key, line);
+                        true
+                    }
+                    client_core::tabs::Went::Reopen(_) => {
+                        self.chrome.tabs.gone();
+                        true
+                    }
+                }
+            }
             Shortcut::Escape => {
                 if super::glossary::is_open() {
                     self.close_glossary(cx);
@@ -779,6 +804,17 @@ impl Shell {
             }
             _ => false,
         }
+    }
+
+    /// A tab's ×, or Ctrl+W on the tab shown: closed unless pinned (a code tab's page let go). Whether it closed.
+    fn close_tab(&mut self, key: Option<&str>, cx: &mut Context<Self>) -> bool {
+        let Some(key) = key else { return false };
+        let closed = self.chrome.tabs.close(key).is_some();
+        if closed {
+            super::transcript::code_closed(key);
+            cx.notify();
+        }
+        closed
     }
 
     /// Ctrl+scroll over the chat: its zoom (60 px a step on a touchpad).
@@ -939,6 +975,12 @@ impl Shell {
                 )
         });
         let tabs = self.chrome.tabs.bar_shown().then(|| self.tab_bar(cx));
+        // (a code tab shown: its page in the chat's place)
+        let ctx = self.transcript_ctx(600., cx);
+        let body = match self.code_page(&ctx, cx) {
+            Some(code) => div().flex().flex_col().flex_1().min_h_0().child(code),
+            None => body,
+        };
         let main = if self.chrome.tiles.tiled() {
             self.tiled(body, cx)
         } else {
@@ -977,7 +1019,26 @@ impl Shell {
                     .px(px(10.))
                     .rounded(px(6.))
                     .when(current, |el| el.bg(theme.foreground.opacity(0.1)))
+                    .gap(px(6.))
+                    .tooltip({
+                        let tip: SharedString = tab.tooltip.clone().into();
+                        move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                    })
                     .child(tab.title.clone())
+                    .when(!tab.pinned, |el| {
+                        let key = tab.key.clone();
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("tab-close:{}", tab.key)))
+                                .rounded(px(4.))
+                                .hover(|el| el.bg(theme.foreground.opacity(0.1)))
+                                .child(gpui::svg().path("adwaita/window-close-symbolic.svg").size(px(14.)).text_color(theme.foreground))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.close_tab(Some(&key), cx);
+                                })),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.chrome.tabs.show(&key, None);
                         cx.notify();

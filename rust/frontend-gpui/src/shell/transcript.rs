@@ -35,6 +35,8 @@ use gpui::{
 use gpui_component::{Disableable, Sizable};
 
 mod ask_card;
+mod code_view;
+pub(crate) use code_view::closed as code_closed;
 #[allow(unused_imports)]
 pub use ask_card::{reply_bar, replying, set_replying};
 
@@ -69,6 +71,8 @@ pub struct Look {
     pub palette: Vec<(&'static str, Hsla)>,
     /// What the transcript's drawn on (a cut ask's body fades into it).
     pub bg: Hsla,
+    /// The window's bars' grey (a code tab's bar).
+    pub frame: Hsla,
 }
 
 impl Look {
@@ -116,6 +120,7 @@ impl Look {
                 .map(|c| (c, color(&format!("accent.{c}"), theme.primary)))
                 .collect(),
             bg: color("baude.inside", theme.background),
+            frame: color("baude.frame", theme.title_bar),
         }
     }
 }
@@ -2732,6 +2737,7 @@ impl super::Shell {
     /// What a click in the transcript asked, done.
     pub(super) fn act(&mut self, act: Act, window: &mut Window, cx: &mut gpui::Context<Self>) {
         match act {
+            Act::Open(Link::File { path, line }) if self.open_code(&path, line, cx) => {}
             Act::Open(link) => match &link {
                 Link::Web(url)
                 | Link::Artifact(url)
@@ -3089,6 +3095,13 @@ impl super::Shell {
     /// A transcript scene's state, once settled (BAUDE_SCENE, as GTK's scenes' --scroll 0 and --open): at the
     /// chat's top (transcript-top, -more), everything open there too (transcript-open); else at its end.
     pub(super) fn transcript_scene(&mut self, name: &str, cx: &mut gpui::Context<Self>) {
+        // (a file opened as code: BAUDE_SCENE_CODE's path:line)
+        if name == "transcript-code"
+            && let Ok(at) = std::env::var("BAUDE_SCENE_CODE")
+            && let Some((path, line)) = at.rsplit_once(':')
+        {
+            self.open_code(path, line.parse().ok(), cx);
+        }
         if name == "transcript-open" {
             OPEN_ALL.set(true);
             self.retake_rows();

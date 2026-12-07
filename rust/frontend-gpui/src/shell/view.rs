@@ -159,6 +159,7 @@ impl Render for Shell {
         let header = self.header(&skin, metrics, cx);
         let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
         self.show_scene(metrics, window);
+        self.shared_seen(cx);
         let body = match self.view.main {
             MainPage::Chat => self.chat(&skin, metrics, window, cx).into_any_element(),
             MainPage::Inbox => self.inbox_view(&skin, metrics, window, cx),
@@ -306,6 +307,8 @@ impl Shell {
                             .text_color(theme.muted_foreground)
                             .child(waiting.to_string()),
                     )
+                    // (the asks' dot beside their count, as a waiting chat's)
+                    .child(div().mr(px(4.)).size(px(8.)).rounded_full().bg(theme.warning))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.show_main(page, cx)))
                 .into_any_element()
@@ -454,13 +457,17 @@ impl Shell {
         } else {
             theme.foreground
         };
-        let meta = self.view.main == MainPage::Meta;
-        let title = if meta {
-            client_core::meta::NAME.to_owned()
-        } else {
-            self.current()
+        // (a page other than a chat: its own title, and none of a chat's controls)
+        let chat_page = self.view.main == MainPage::Chat;
+        let title = match self.view.main {
+            MainPage::Chat => self
+                .current()
                 .map(desktop::chat_title)
-                .unwrap_or_else(|| say("sidebar.new_session", &[]))
+                .unwrap_or_else(|| say("sidebar.new_session", &[])),
+            MainPage::Feedback => self.feedback_title(),
+            MainPage::Meta => say("meta_settings.title", &[]),
+            MainPage::Shared => say("shared_docs.title", &[]),
+            MainPage::Inbox => say("inbox.title", &[]),
         };
         let title: String = if title.chars().count() > 48 {
             title.chars().take(47).chain(['…']).collect()
@@ -557,72 +564,70 @@ impl Shell {
         let right = row()
             .gap(px(4.))
             .pr(px(4.))
-            // (Meta's page: no chat's model, effort or mode)
-            .when(!meta, |el| {
-                el.when(selected.is_some_and(|m| m.fast) || fast, |el| {
-                    el.child(
-                        flat("fast")
-                            .tooltip(say("chat_header.fast_tip", &[]))
-                            .child(tinted(
-                                "baude/baude-fast-symbolic.svg",
-                                if fast { theme.warning } else { ink },
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.setting(ChatSetting::Fast(!fast), cx)
-                            })),
-                    )
-                })
-                .child(hang(
-                    flat("model")
-                        .tooltip(say("common.model", &[]))
-                        .child(
-                            row()
-                                .gap(px(6.))
-                                .text_color(ink)
-                                .when(!model_name.is_empty(), |el| {
-                                    el.child(tinted("baude/baude-claude-symbolic.svg", ink))
-                                })
-                                .child(model_name)
-                                .child(tinted("adwaita/pan-down-symbolic.svg", ink)),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_menu(Menu::Model, cx);
-                            if this.menu == Some(Menu::Model) {
-                                this.model_search.update(cx, |input, cx| {
-                                    input.set_value("", window, cx);
-                                    input.focus(window, cx);
-                                });
-                            }
+            .when(chat_page && (selected.is_some_and(|m| m.fast) || fast), |el| {
+                el.child(
+                    flat("fast")
+                        .tooltip(say("chat_header.fast_tip", &[]))
+                        .child(tinted(
+                            "baude/baude-fast-symbolic.svg",
+                            if fast { theme.warning } else { ink },
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.setting(ChatSetting::Fast(!fast), cx)
                         })),
-                    menu_for(Menu::Model),
-                    true,
-                ))
-                .child(hang(
-                    dropdown(
-                        "effort",
-                        effort
-                            .as_deref()
-                            .map(chat::effort_label)
-                            .unwrap_or_else(|| say("meta_settings.effort", &[])),
-                        has_efforts,
+                )
+            })
+            .when(chat_page, |el| el
+            .child(hang(
+                flat("model")
+                    .tooltip(say("common.model", &[]))
+                    .child(
+                        row()
+                            .gap(px(6.))
+                            .text_color(ink)
+                            .when(!model_name.is_empty(), |el| {
+                                el.child(tinted("baude/baude-claude-symbolic.svg", ink))
+                            })
+                            .child(model_name)
+                            .child(tinted("adwaita/pan-down-symbolic.svg", ink)),
                     )
-                    .tooltip(say("chat_header.effort_tip", &[]))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if has_efforts {
-                            this.toggle_menu(Menu::Effort, cx)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_menu(Menu::Model, cx);
+                        if this.menu == Some(Menu::Model) {
+                            this.model_search.update(cx, |input, cx| {
+                                input.set_value("", window, cx);
+                                input.focus(window, cx);
+                            });
                         }
                     })),
-                    menu_for(Menu::Effort),
-                    true,
-                ))
-                .child(hang(
-                    dropdown("mode", mode_label, true)
-                        .tooltip(say("chat_header.mode_tip", &[]))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Mode, cx))),
-                    menu_for(Menu::Mode),
-                    true,
-                ))
-            })
+                menu_for(Menu::Model),
+                true,
+            ))
+            .child(hang(
+                dropdown(
+                    "effort",
+                    effort
+                        .as_deref()
+                        .map(chat::effort_label)
+                        .unwrap_or_else(|| say("meta_settings.effort", &[])),
+                    has_efforts,
+                )
+                .tooltip(say("chat_header.effort_tip", &[]))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if has_efforts {
+                        this.toggle_menu(Menu::Effort, cx)
+                    }
+                })),
+                menu_for(Menu::Effort),
+                true,
+            ))
+            .child(hang(
+                dropdown("mode", mode_label, true)
+                    .tooltip(say("chat_header.mode_tip", &[]))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Mode, cx))),
+                menu_for(Menu::Mode),
+                true,
+            )))
             .child(
                 flat("panel-toggle")
                     .tooltip(say("side_panel.toggle_tip", &[]))
@@ -1950,6 +1955,24 @@ pub(super) fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::The
 
 /// A short id for a piece of text (element ids for code boxes and their copy buttons).
 /// Text as Markdown, as the chat draws it (its code blocks with their language and a copy button).
+/// A heading whose words start with a # ("### #128 Add…") kept whole: escaped, as the markdown parser drops it.
+fn heading_hashes(text: &str) -> String {
+    if !text.contains("# #") {
+        return text.to_owned();
+    }
+    text.split_inclusive('\n')
+        .map(|line| {
+            let marks = line.len() - line.trim_start_matches('#').len();
+            match line[marks..].strip_prefix(' ') {
+                Some(rest) if (1..=6).contains(&marks) && rest.starts_with('#') => {
+                    format!("{} \\{rest}", &line[..marks])
+                }
+                _ => line.to_owned(),
+            }
+        })
+        .collect()
+}
+
 pub(super) fn markdown_view(
     id: impl Into<gpui::ElementId>,
     text: &str,
@@ -1963,13 +1986,13 @@ pub(super) fn markdown_view(
     let dim = theme.muted_foreground;
     let mut style = TextViewStyle::default()
         .paragraph_gap(gpui::rems(0.35))
-        .heading_font_size(move |level, _| {
-            px(match level {
-                1 => 22.,
-                2 => 18.,
-                3 => 16.,
-                _ => 15.,
-            })
+        // (as the Python view sizes them, .md-h1 and .md-h2: the text's size from ### on, bold)
+        .heading_font_size(move |level, base| {
+            base * match level {
+                1 => 1.44,
+                2 => 1.2,
+                _ => 1.,
+            }
         });
     style.is_dark = dark;
     if dark {
@@ -1977,7 +2000,7 @@ pub(super) fn markdown_view(
     }
     let mut refinement = gpui::StyleRefinement::default();
     refinement.background = Some(code_bg.into());
-    TextView::markdown(id, text.to_owned(), window, cx)
+    TextView::markdown(id, heading_hashes(text), window, cx)
         .selectable(true)
         .style(style.code_block(refinement))
         .code_block_actions(move |block, _, _| {

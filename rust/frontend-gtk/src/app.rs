@@ -1837,8 +1837,8 @@ impl Shell {
                 quiet_since = Some(std::time::Instant::now());
             }
             if shell.pictures.fetching() > 0 {
-                // (pictures still on their way: drawn half a second after the last comes)
-                quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
+                // (pictures still on their way: drawn once the last has come and had time to draw, as a change has)
+                quiet_since = Some(std::time::Instant::now());
             }
             let settled = quiet_since.is_some_and(|at| at.elapsed() > Duration::from_millis(1500));
             if start.elapsed() < Duration::from_secs(30)

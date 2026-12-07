@@ -40,7 +40,7 @@ export BAUDE_SSH=false BAUDE_CLAUDE=$root/tests/fake_claude.py FAKE_CLAUDE_LOG=$
 export FAKE_CLAUDE_SESSION_IDS=1 FAKE_CLAUDE_TRANSCRIPTS=1
 export BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_KEEP_FILING=0
 export GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1 GTK_A11Y=none
-export GSK_RENDERER=ngl LIBGL_ALWAYS_SOFTWARE=1
+export GSK_RENDERER=${SCENE_GSK:-gl} LIBGL_ALWAYS_SOFTWARE=1
 export VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/lvp_icd.json}
 export BAUDE_SCENE_INJECT=$sandbox/inject
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME/baude" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR"
@@ -68,6 +68,28 @@ for name, ring in (("1-before.png", None), ("1-after.png", (53, 132, 228))):
     im.save(os.path.join(sys.argv[3], name))
 PY
 export BAUDE_GH=$sandbox/fake-gh FAKE_GH_STATE=$sandbox/fake-gh.json FAKE_GH_SIGNED_IN=1
+# the Shared notebook, as its host keeps it (state_dir/shared/docs): Home and two pages
+mkdir -p "$XDG_STATE_HOME/baude/shared/docs/Projects"
+cat >"$XDG_STATE_HOME/baude/shared/docs/Home.md" <<'MD'
+# Shared
+
+What every agent on every host is told of. Keep it short: link pages for the detail.
+
+- **Releases** go out from `main` on Tuesdays; see [[Projects:Releases]].
+- Ask before touching anything under `infra/`.
+MD
+cat >"$XDG_STATE_HOME/baude/shared/docs/Projects/Releases.md" <<'MD'
+# Releases
+
+1. Tag `main` as `vX.Y`.
+2. Run the release task on lab-mac and wait for its ask.
+3. Post the notes in #releases.
+MD
+cat >"$XDG_STATE_HOME/baude/shared/docs/Style.md" <<'MD'
+# Style
+
+Plain words, short sentences. Say what happened, not that something "went".
+MD
 
 display=:$((90 + RANDOM % 400))
 setsid Xvfb "$display" -screen 0 1700x1100x24 -nolisten tcp >/dev/null 2>&1 &
@@ -87,10 +109,8 @@ gpui_shot() {  # out.png [args]
     rm -f "$ready"
     BAUDE_READY_FILE=$ready setsid "$gpui_bin" "$@" >"${png%.png}.log" 2>&1 &
     local pid=$!
-    for _ in $(seq 600); do [ -f "$ready" ] && break; kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-    sleep 3
-    python3 -c 'import os, sys; from PIL import ImageGrab; w, h = map(int, sys.argv[2].split("x")); \
-ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).crop((0, 0, w, h)).save(sys.argv[1])' "$png" "$size" || true
+    # (nudged to draw: an idle Xvfb sends GPUI no event, so it never draws past its first frame)
+    python3 "$here/gpui_grab.py" "$png" "$size" "$ready" "$pid" 4 || true
     kill -TERM -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     rm -f "$ready"
@@ -178,6 +198,7 @@ SCENE_LIST=(
     "feedback-working|feedback|feedback:select:11"
     "feedback-all|feedback|feedback:all feedback:select:7"
     "feedback-merge|feedback|feedback:merge"
+    "shared-docs|shared|"
 )
 
 run_scenes() {  # theme
@@ -194,7 +215,7 @@ run_scenes() {  # theme
 }
 
 package=
-run_scenes default
+[ -z "${NO_DEFAULT:-}" ] && run_scenes default  # (NO_DEFAULT: only the theme packages given)
 for package in "${packages[@]}"; do
     name=$(basename "$package" .baudetheme)
     run_scenes "${name%%-*}"

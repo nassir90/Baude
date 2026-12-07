@@ -19,6 +19,7 @@ pub mod meta;
 pub mod network;
 pub mod notify;
 pub mod pictures;
+pub mod shared;
 pub mod state;
 pub mod toolnames;
 pub mod when;

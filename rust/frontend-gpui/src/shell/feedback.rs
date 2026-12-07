@@ -103,6 +103,12 @@ fn pill(status: Status, metrics: Metrics, theme: &gpui_component::Theme) -> impl
 }
 
 impl Shell {
+    /// The page's title in the header: "Feedback", or with how many fixes wait for review.
+    pub(super) fn feedback_title(&self) -> String {
+        self.feedback.page.title()
+    }
+
+
     /// Shown: what was read last time at once, the notes followed on disk, read again; every minute (15 s while a
     /// round's running) while it stays shown. Hidden: the notes let go of.
     fn feedback_shown(&mut self, cx: &mut Context<Self>) {

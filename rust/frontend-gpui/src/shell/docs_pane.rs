@@ -1275,7 +1275,7 @@ impl Render for DocsPane {
                 }
                 let mut label = div().truncate().child(short_page(name).to_owned());
                 if !file {
-                    label = label.text_color(theme.muted_foreground).italic();
+                    label = label.text_color(theme.muted_foreground);
                 }
                 if let Some(kind) = &mark
                     && matches!(kind.as_str(), "added" | "edited" | "moved" | "removed")

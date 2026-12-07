@@ -418,6 +418,7 @@ impl Shell {
         if frame.slide.is_some() {
             window.request_animation_frame();
         } else if !open {
+            browser::visible(self, false, cx);
             return None;
         }
         let drawn = frame.drawn(open, now);
@@ -657,6 +658,7 @@ impl Shell {
             }
             _ => switcher.into_any_element(),
         };
+        browser::visible(self, shown == Page::Browser, cx);
         let body = match shown {
             Page::Memory => memory::render(self, skin, metrics, window, cx),
             Page::Browser => browser::render(self, skin, metrics, window, cx),

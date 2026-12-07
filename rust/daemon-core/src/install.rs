@@ -8,8 +8,8 @@
 //! - follows "checkout": the binary built in a Baude checkout (rust/target/release/baude-daemon). Updates are the
 //!   checkout's: fetched and fast-forwarded (or only followed), built, restarted onto (selfupdate.rs).
 //! - follows "release": a copy of a released binary in the data folder. Updates are the newest `rust-v*` pre-release
-//!   of nassir90/Baude: its daemon tarball for this target, downloaded, tried (`--version`), put in place,
-//!   restarted onto (release.rs).
+//!   of nassir90/Baude: its daemon tarball for this target, downloaded, checked, tried (`--version`, `serve`), put
+//!   in place with the one it replaces kept, restarted onto (release.rs).
 //!
 //! Subcommands only Python's baude-headless has (list, models, link, mesh, tools, mcp-relay…) go on to a checkout's
 //! baude_headless.py from the launcher, when there's one.
@@ -62,6 +62,15 @@ pub fn bins() -> PathBuf {
 /// The daemon's own folder: a released binary, install.json, Python's launcher kept while this one's installed.
 pub fn folder() -> PathBuf {
     xdg("XDG_DATA_HOME", ".local/share").join("baude/daemon")
+}
+
+/// install.json written.
+pub(crate) fn write_info(info: &Value) -> io::Result<()> {
+    write_atomic(
+        &folder().join("install.json"),
+        serde_json::to_string_pretty(info).unwrap().as_bytes(),
+        0o644,
+    )
 }
 
 /// install.json, if the Rust daemon's installed here.
@@ -261,11 +270,7 @@ pub fn install(args: &[String]) -> io::Result<String> {
         "release": installed().and_then(|i| i["release"].as_str().map(str::to_owned)).or(RELEASE.map(str::to_owned)),
         "target": TARGET,
     });
-    write_atomic(
-        &dir.join("install.json"),
-        serde_json::to_string_pretty(&info).unwrap().as_bytes(),
-        0o644,
-    )?;
+    write_info(&info)?;
     said.push(format!(
         "updates follow the {}{}",
         follow,

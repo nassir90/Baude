@@ -55,7 +55,7 @@ mod phones;
 mod procs;
 mod providers;
 mod proxied;
-mod release;
+pub mod release;
 mod reports;
 mod rotate;
 mod search;

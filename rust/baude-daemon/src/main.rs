@@ -48,7 +48,8 @@ async fn run() -> io::Result<()> {
             println!(
                 "baude-daemon {} ({}, {})",
                 daemon_core::install::RELEASE.unwrap_or(env!("CARGO_PKG_VERSION")),
-                daemon_core::install::COMMIT.map_or("a checkout's build", |c| &c[..12.min(c.len())]),
+                daemon_core::install::COMMIT
+                    .map_or("a checkout's build", |c| &c[..12.min(c.len())]),
                 daemon_core::install::TARGET,
             );
             return Ok(());
@@ -111,9 +112,23 @@ async fn run() -> io::Result<()> {
             Some(exe) => exe,
             None => env::current_exe()?,
         };
-        return Err(std::process::Command::new(exe)
+        let failed = std::process::Command::new(&exe)
             .args(env::args_os().skip(1))
-            .exec());
+            .exec();
+        // (a release that won't start after all: the one it replaced put back and started)
+        if daemon_core::restart_exe().is_some()
+            && daemon_core::install::follows_release()
+            && let Some(back) = daemon_core::release::roll_back()
+        {
+            eprintln!(
+                "baude-daemon: couldn't start {} ({failed}): rolled back to the binary it replaced",
+                exe.display()
+            );
+            return Err(std::process::Command::new(back)
+                .args(env::args_os().skip(1))
+                .exec());
+        }
+        return Err(failed);
     }
     Ok(())
 }
@@ -121,13 +136,20 @@ async fn run() -> io::Result<()> {
 /// `quit`: this machine's host process stopped (its sessions kept), as Python's baude-headless quit does.
 async fn quit() -> io::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let Ok(mut stream) = tokio::net::UnixStream::connect(runtime_dir().join("host.sock")).await else {
+    let Ok(mut stream) = tokio::net::UnixStream::connect(runtime_dir().join("host.sock")).await
+    else {
         println!("no host process is running here");
         return Ok(());
     };
-    stream.write_all(b"{\"op\": \"quit\", \"req\": 1}\n").await?;
+    stream
+        .write_all(b"{\"op\": \"quit\", \"req\": 1}\n")
+        .await?;
     let mut line = String::new();
-    let _ = tokio::time::timeout(Duration::from_secs(10), BufReader::new(stream).read_line(&mut line)).await;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(10),
+        BufReader::new(stream).read_line(&mut line),
+    )
+    .await;
     Ok(())
 }
 

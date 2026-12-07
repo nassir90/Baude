@@ -1,7 +1,10 @@
 //! Updates from releases, for a daemon installed to follow them (install.rs: follows "release"): the newest
 //! `rust-v0.1.N` release of nassir90/Baude (BAUDE_RELEASES: another releases API address, a test's) with a daemon
-//! tarball for this target, downloaded, unpacked, tried (it must run `--version`), then put in place of the installed
-//! binary for the restart to start. A release that won't run is never tried again.
+//! tarball for this target, downloaded, checked against its SHA-256 (the asset's digest GitHub reports, else the
+//! release's `<tarball>.sha256`), unpacked, tried (it must run `--version`, then `serve` in a sandbox till it listens),
+//! then put in place of the installed binary for the restart to start, the one it replaces kept beside it
+//! (baude-daemon.previous) to roll back to. A release that won't run, or doesn't match its checksum, is never tried
+//! again.
 
 use std::{
     collections::BTreeSet,
@@ -43,8 +46,17 @@ fn agent() -> ureq::Agent {
         .new_agent()
 }
 
-/// The newest release with a daemon for this target: (its version, its tarball's address).
-fn newest() -> Option<(String, String)> {
+/// A release's daemon for this target: its version, its tarball's address, the SHA-256 it should have (hex) if the
+/// release says, else where its `.sha256` is.
+struct Found {
+    version: String,
+    url: String,
+    sha256: Option<String>,
+    sha256_url: Option<String>,
+}
+
+/// The newest release with a daemon for this target.
+fn newest() -> Option<Found> {
     let url = std::env::var("BAUDE_RELEASES")
         .ok()
         .filter(|u| !u.is_empty())
@@ -60,25 +72,93 @@ fn newest() -> Option<(String, String)> {
                 .as_array()?
                 .iter()
                 .find(|a| a["name"] == name.as_str())?;
+            let sha256 = asset["digest"]
+                .as_str()
+                .and_then(|d| d.strip_prefix("sha256:"))
+                .map(str::to_ascii_lowercase);
+            let sha256_url = r["assets"]
+                .as_array()?
+                .iter()
+                .find(|a| a["name"] == format!("{name}.sha256").as_str())
+                .and_then(|a| a["browser_download_url"].as_str().map(str::to_owned));
             Some((
                 version(&v)?,
-                v,
-                asset["browser_download_url"].as_str()?.to_owned(),
+                Found {
+                    version: v,
+                    url: asset["browser_download_url"].as_str()?.to_owned(),
+                    sha256,
+                    sha256_url,
+                },
             ))
         })
-        .max_by_key(|(n, _, _)| *n)
-        .map(|(_, v, u)| (v, u))
+        .max_by_key(|(n, _)| *n)
+        .map(|(_, found)| found)
 }
 
-/// Download, unpack and try it: the binary, in folder/new-<version>/, if it runs.
-fn fetch(version: &str, url: &str, folder: &Path) -> Option<PathBuf> {
+/// The SHA-256 a release says its tarball has: the asset's digest, else the first word of its `.sha256`.
+fn expected_sha256(found: &Found) -> Option<String> {
+    if let Some(sum) = &found.sha256 {
+        return Some(sum.clone());
+    }
+    let text = agent()
+        .get(found.sha256_url.as_deref()?)
+        .call()
+        .ok()?
+        .body_mut()
+        .read_to_string()
+        .ok()?;
+    let sum = text.split_whitespace().next()?.to_ascii_lowercase();
+    (sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit())).then_some(sum)
+}
+
+fn sha256_of(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = vec![0; 1 << 16];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        context.update(&buf[..n]);
+    }
+    Ok(hex::encode(context.finish()))
+}
+
+/// What became of a release fetched: its binary, in folder/new-<version>/, if it's what the release says and runs.
+enum Fetched {
+    Ready(PathBuf),
+    /// Not what the release says, or it won't run: never tried again.
+    Broken,
+    /// Couldn't be downloaded now (or has no checksum yet): tried again at the next look.
+    NotNow,
+}
+
+/// Download, check, unpack and try it.
+fn fetch(found: &Found, folder: &Path) -> Fetched {
+    let version = &found.version;
     let dir = folder.join(format!("new-{version}"));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).ok()?;
+    if std::fs::create_dir_all(&dir).is_err() {
+        return Fetched::NotNow;
+    }
+    let Some(want) = expected_sha256(found) else {
+        return Fetched::NotNow;
+    };
     let tarball = dir.join("daemon.tar.gz");
-    let mut body = agent().get(url).call().ok()?.into_body();
-    let mut file = std::fs::File::create(&tarball).ok()?;
-    std::io::copy(&mut body.as_reader(), &mut file).ok()?;
+    let downloaded = (|| {
+        let mut body = agent().get(&found.url).call().ok()?.into_body();
+        let mut file = std::fs::File::create(&tarball).ok()?;
+        std::io::copy(&mut body.as_reader(), &mut file).ok()?;
+        file.sync_all().ok()
+    })();
+    if downloaded.is_none() {
+        return Fetched::NotNow;
+    }
+    if sha256_of(&tarball).ok().as_deref() != Some(want.as_str()) {
+        return Fetched::Broken;
+    }
     let unpacked = Command::new("tar")
         .arg("-xzf")
         .arg(&tarball)
@@ -88,15 +168,82 @@ fn fetch(version: &str, url: &str, folder: &Path) -> Option<PathBuf> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .ok()?
-        .success();
+        .is_ok_and(|s| s.success());
     let exe = dir
         .join(format!("baude-daemon-{version}-{}", install::TARGET))
         .join("baude-daemon");
-    if !unpacked || !exe.is_file() {
-        return None;
+    if unpacked && exe.is_file() && runs(&exe) && serves(&exe, &dir) {
+        Fetched::Ready(exe)
+    } else {
+        Fetched::Broken
     }
-    runs(&exe).then_some(exe)
+}
+
+/// Does it serve: `serve` in a sandbox (its own HOME, XDG folders, state and socket in dir/try, no ssh) listening on
+/// its socket within 20 s? Stopped either way.
+fn serves(exe: &Path, dir: &Path) -> bool {
+    let sandbox = dir.join("try");
+    let socket = sandbox.join("s");
+    if std::fs::create_dir_all(sandbox.join("run")).is_err() {
+        return false;
+    }
+    let Ok(mut child) = Command::new(exe)
+        .arg("serve")
+        .arg("--state")
+        .arg(sandbox.join("state"))
+        .arg("--socket")
+        .arg(&socket)
+        .args(["--idle-minutes", "1", "--no-advertise"])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", &sandbox)
+        .env("XDG_CONFIG_HOME", sandbox.join("config"))
+        .env("XDG_DATA_HOME", sandbox.join("data"))
+        .env("XDG_STATE_HOME", sandbox.join("state-home"))
+        .env("XDG_RUNTIME_DIR", sandbox.join("run"))
+        .env("BAUDE_SSH", "false")
+        .current_dir(&sandbox)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let mut ok = false;
+    for _ in 0..200 {
+        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+            ok = true;
+            break;
+        }
+        if !matches!(child.try_wait(), Ok(None)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&sandbox);
+    ok
+}
+
+/// The binary an update replaced, kept to roll back to.
+pub fn previous() -> PathBuf {
+    install::folder().join("baude-daemon.previous")
+}
+
+/// The update rolled back: the binary it replaced put back in place (and install.json's release with it), if it was
+/// kept: what to start instead.
+pub fn roll_back() -> Option<PathBuf> {
+    let folder = install::folder();
+    let kept = previous();
+    let to = folder.join("baude-daemon");
+    install::put(&kept, &to).ok()?;
+    if let Some(mut info) = install::installed() {
+        info["release"] = info["previous_release"].take();
+        let _ = install::write_info(&info);
+    }
+    Some(to)
 }
 
 /// Does it run (`--version`, in 10 s)?
@@ -125,9 +272,10 @@ fn runs(exe: &Path) -> bool {
 /// One look: (the release to restart onto, its binary put in place), or (None, why) as selfupdate::check says it:
 /// "broken" if the newest won't run, (None, None) if there's nothing newer (or releases can't be read now).
 pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
-    let Some((newest, url)) = newest() else {
+    let Some(found) = newest() else {
         return (None, None);
     };
+    let newest = found.version.clone();
     let have = installed();
     if have.as_deref().and_then(version) >= version(&newest) {
         return (None, None);
@@ -136,21 +284,28 @@ pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
         return (None, Some("broken"));
     }
     let folder = install::folder();
-    let Some(exe) = fetch(&newest, &url, &folder) else {
-        BROKEN.lock().unwrap().insert(newest);
-        return (None, Some("broken"));
+    let exe = match fetch(&found, &folder) {
+        Fetched::Ready(exe) => exe,
+        Fetched::Broken => {
+            let _ = std::fs::remove_dir_all(folder.join(format!("new-{newest}")));
+            BROKEN.lock().unwrap().insert(newest);
+            return (None, Some("broken"));
+        }
+        Fetched::NotNow => return (None, None),
     };
     let to = folder.join("baude-daemon");
+    // (the one it replaces kept, to roll back to)
+    if to.is_file() && install::put(&to, &previous()).is_err() {
+        return (None, None);
+    }
     if install::put(&exe, &to).is_err() {
         return (None, None);
     }
     let _ = std::fs::remove_dir_all(folder.join(format!("new-{newest}")));
     if let Some(mut info) = install::installed() {
+        info["previous_release"] = info["release"].take();
         info["release"] = Value::String(newest.clone());
-        let _ = std::fs::write(
-            folder.join("install.json"),
-            serde_json::to_string_pretty(&info).unwrap(),
-        );
+        let _ = install::write_info(&info);
     }
     crate::selfupdate::set_restart_exe(to);
     (Some(format!("rust-v{newest}")), None)
@@ -158,7 +313,179 @@ pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
 
 #[cfg(test)]
 mod tests {
-    use super::version;
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        os::unix::fs::PermissionsExt,
+    };
+
+    /// A releases API and its assets, served from 127.0.0.1 (path -> body) till the test ends.
+    fn serve_files(files: std::collections::HashMap<String, Vec<u8>>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) <= 2 {
+                        break;
+                    }
+                }
+                let (status, body) = match files.get(&path) {
+                    Some(b) => ("200 OK", b.clone()),
+                    None => ("404 Not Found", vec![]),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&body);
+            }
+        });
+        at
+    }
+
+    /// A release's tarball of a stand-in daemon: `--version` exits 0; `serve` listens on its --socket if `serves`.
+    fn tarball(dir: &Path, version: &str, serves: bool) -> Vec<u8> {
+        let name = format!("baude-daemon-{version}-{}", install::TARGET);
+        let inner = dir.join(version).join(&name);
+        std::fs::create_dir_all(&inner).unwrap();
+        let listen = if serves {
+            "python3 -c 'import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); time.sleep(30)' \"$sock\""
+        } else {
+            "exit 3"
+        };
+        let script = format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo {version}; exit 0; }}\n\
+             while [ $# -gt 0 ]; do [ \"$1\" = --socket ] && sock=$2; shift; done\n{listen}\n"
+        );
+        let exe = inner.join("baude-daemon");
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = dir.join(format!("{version}.tar.gz"));
+        assert!(
+            Command::new("tar")
+                .arg("-czf")
+                .arg(&out)
+                .arg("-C")
+                .arg(dir.join(version))
+                .arg(&name)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::read(out).unwrap()
+    }
+
+    fn release(at: &str, version: &str, digest: Option<String>) -> Value {
+        let name = format!("baude-daemon-{version}-{}.tar.gz", install::TARGET);
+        serde_json::json!({"tag_name": format!("rust-v{version}"), "draft": false, "assets": [
+            {"name": name, "browser_download_url": format!("{at}/{name}"), "digest": digest}
+        ]})
+    }
+
+    /// An update's tarball checked against its release's SHA-256 and tried with `serve` before it replaces the
+    /// installed binary; the one it replaced kept and put back by roll_back. One test: it sets XDG_DATA_HOME and
+    /// BAUDE_RELEASES for the process.
+    #[test]
+    fn updates_are_checked_tried_and_rolled_back() {
+        let tmp = tempfile::Builder::new()
+            .prefix("rel")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let data = tmp.path().join("d");
+        // SAFETY: only this test reads these two variables.
+        unsafe {
+            std::env::set_var("XDG_DATA_HOME", &data);
+        }
+        let folder = install::folder();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("baude-daemon"), "old").unwrap();
+        install::write_info(&serde_json::json!({"follows": "release", "release": "0.1.1"}))
+            .unwrap();
+
+        let good = tarball(tmp.path(), "0.1.4", true);
+        let tampered = tarball(tmp.path(), "0.1.3", true);
+        let dead = tarball(tmp.path(), "0.1.2", false);
+        let sha = |b: &[u8]| hex::encode(ring::digest::digest(&ring::digest::SHA256, b));
+        let mut files = std::collections::HashMap::new();
+        let name = |v: &str| format!("/baude-daemon-{v}-{}.tar.gz", install::TARGET);
+        files.insert(name("0.1.2"), dead.clone());
+        files.insert(name("0.1.3"), tampered.clone());
+        files.insert(name("0.1.4"), good.clone());
+        files.insert(
+            format!("{}.sha256", name("0.1.4")),
+            format!("{}  x\n", sha(&good)).into_bytes(),
+        );
+        let at = serve_files(files.clone());
+        let list = |releases: Vec<Value>| serde_json::to_vec(&releases).unwrap();
+
+        // (a release that won't serve: broken, nothing replaced)
+        let mut files2 = files.clone();
+        files2.insert(
+            "/r".into(),
+            list(vec![release(
+                &at,
+                "0.1.2",
+                Some(format!("sha256:{}", sha(&dead))),
+            )]),
+        );
+        let at2 = serve_files(files2);
+        unsafe { std::env::set_var("BAUDE_RELEASES", format!("{at2}/r")) };
+        assert_eq!(check(), (None, Some("broken")));
+        assert_eq!(std::fs::read(folder.join("baude-daemon")).unwrap(), b"old");
+
+        // (one whose tarball isn't what its digest says: broken)
+        let mut files3 = files.clone();
+        files3.insert(
+            "/r".into(),
+            list(vec![release(
+                &at,
+                "0.1.3",
+                Some(format!("sha256:{}", sha(&good))),
+            )]),
+        );
+        let at3 = serve_files(files3);
+        unsafe { std::env::set_var("BAUDE_RELEASES", format!("{at3}/r")) };
+        assert_eq!(check(), (None, Some("broken")));
+        assert_eq!(std::fs::read(folder.join("baude-daemon")).unwrap(), b"old");
+
+        // (a good one, its checksum in its .sha256: put in place, the old one kept, then rolled back to)
+        let mut good_release = release(&at, "0.1.4", None);
+        good_release["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "name": format!("baude-daemon-0.1.4-{}.tar.gz.sha256", install::TARGET),
+                "browser_download_url": format!("{at}{}.sha256", name("0.1.4")),
+            }));
+        let mut files4 = files.clone();
+        files4.insert("/r".into(), list(vec![good_release]));
+        let at4 = serve_files(files4);
+        unsafe { std::env::set_var("BAUDE_RELEASES", format!("{at4}/r")) };
+        assert_eq!(check(), (Some("rust-v0.1.4".into()), None));
+        assert_ne!(std::fs::read(folder.join("baude-daemon")).unwrap(), b"old");
+        assert_eq!(std::fs::read(previous()).unwrap(), b"old");
+        let info = install::installed().unwrap();
+        assert_eq!(
+            (&info["release"], &info["previous_release"]),
+            (&serde_json::json!("0.1.4"), &serde_json::json!("0.1.1"))
+        );
+        assert_eq!(roll_back(), Some(folder.join("baude-daemon")));
+        assert_eq!(std::fs::read(folder.join("baude-daemon")).unwrap(), b"old");
+        assert_eq!(install::installed().unwrap()["release"], "0.1.1");
+        unsafe {
+            std::env::remove_var("BAUDE_RELEASES");
+            std::env::remove_var("XDG_DATA_HOME");
+        }
+    }
 
     #[test]
     fn versions_order_by_number() {

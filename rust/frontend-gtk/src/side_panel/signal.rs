@@ -120,8 +120,10 @@ pub fn window(shell: &Rc<Shell>) {
             }
             _ => {
                 if let Some(name) = ask.strip_prefix("signal-pop:") {
-                    if !scene_popover(shell, name) {
-                        with(|w| w.queued.remove(&format!("\u{1}{ask}")));
+                    // (open till the shot: a reply drawn again takes its popover with it, so it's opened again)
+                    with(|w| w.queued.remove(&format!("\u{1}{ask}")));
+                    if with(|w| w.popover.as_ref().is_none_or(|p| !p.is_visible())) {
+                        scene_popover(shell, name);
                     }
                 } else if let Some(name) = ask.strip_prefix("signal-stale:") {
                     let found = signal().is_some_and(|s| s.with(|st| st.refs.get(name).is_some_and(|r| r.found())));
@@ -141,8 +143,10 @@ pub fn window(shell: &Rc<Shell>) {
 pub fn settling(shell: &Rc<Shell>) -> bool {
     let Some(signal) = signal() else { return false };
     let pending = shell.scene.iter().any(|a| {
-        (a.starts_with("signal-pop:") || a.starts_with("signal-stale:") || a == "signal-menu")
-            && !with(|w| w.queued.contains(&format!("\u{1}{a}")))
+        if a.starts_with("signal-pop:") {
+            return with(|w| w.popover.as_ref().is_none_or(|p| !p.is_visible()));
+        }
+        (a.starts_with("signal-stale:") || a == "signal-menu") && !with(|w| w.queued.contains(&format!("\u{1}{a}")))
     });
     let card = shell
         .scene
@@ -323,8 +327,7 @@ pub fn header(shell: &Rc<Shell>) {
     };
     let show = row(&say("signal_menu.show_links", &[]), &say("signal_menu.show_links_detail", &[]));
     let run = row(&say("signal_menu.activate", &[]), &say("signal_menu.activate_detail", &[]));
-    show.set_widget_name("signal-show");
-    run.set_widget_name("signal-run");
+    SWITCHES.with(|sw| *sw.borrow_mut() = Some((show.clone(), run.clone())));
     pop.set_child(Some(&column));
     shell.signal_btn.set_popover(Some(&pop));
     shell.signal_btn.set_sensitive(true);
@@ -347,6 +350,8 @@ pub fn header(shell: &Rc<Shell>) {
 
 thread_local! {
     static SYNCING: Cell<bool> = const { Cell::new(false) };
+    /// The header popover's two switches: Show links, Activate Signal.
+    static SWITCHES: RefCell<Option<(gtk::Switch, gtk::Switch)>> = const { RefCell::new(None) };
 }
 
 fn sync_header(shell: &Rc<Shell>) {
@@ -361,13 +366,10 @@ fn sync_header(shell: &Rc<Shell>) {
             btn.remove_css_class(class);
         }
     }
-    if let Some(pop) = btn.popover() {
+    if let Some((show, run)) = SWITCHES.with(|sw| sw.borrow().clone()) {
         SYNCING.set(true);
-        for (name, value) in [("signal-show", links), ("signal-run", on)] {
-            if let Some(sw) = super::expand::find_named(&pop.clone().upcast(), name).and_downcast::<gtk::Switch>() {
-                sw.set_active(value);
-            }
-        }
+        show.set_active(links);
+        run.set_active(on);
         SYNCING.set(false);
     }
     shell.panel.pages.signal.sync_master(on);
@@ -727,29 +729,20 @@ fn names_popover_of(shell: &Rc<Shell>, signal: &Arc<Signal>, card: page::Card, a
             let name = gtk::Label::builder()
                 .label(&place.name)
                 .xalign(0.)
-                .width_chars(18)
                 .max_width_chars(28)
                 .ellipsize(gtk::pango::EllipsizeMode::Middle)
                 .tooltip_text(&place.name)
                 .build();
-            let kind = gtk::Label::builder()
-                .label(&place.kind)
-                .xalign(0.)
-                .width_chars(10)
-                .max_width_chars(14)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .css_classes(["dim-label"])
-                .build();
+            let what = [place.kind.as_str(), place.where_.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
             let where_ = gtk::Label::builder()
-                .label(&place.where_)
+                .label(&what)
                 .xalign(0.)
                 .hexpand(true)
-                .ellipsize(gtk::pango::EllipsizeMode::Start)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
                 .tooltip_text(&place.full)
-                .css_classes(["dim-label"])
+                .css_classes(["dim-label", "caption"])
                 .build();
             row.append(&name);
-            row.append(&kind);
             row.append(&where_);
             let item = gtk::ListBoxRow::builder().child(&row).activatable(true).build();
             item.set_widget_name(&format!("{}:{}", place.index, place.as_it_was));
@@ -787,8 +780,37 @@ fn names_popover_of(shell: &Rc<Shell>, signal: &Arc<Signal>, card: page::Card, a
             show_ref(&shell, &n2);
         }
     });
+    running_rows(&column, card.run_names.clone());
     pop.set_child(Some(&column));
     popup(&pop, anchor);
+}
+
+/// Where a name runs in your local clusters, added to column once it's known (kube_running_rows): a dim Running
+/// heading and a row per workload; nothing if it runs nowhere or kubectl isn't here.
+fn running_rows(column: &gtk::Box, names: Vec<String>) {
+    if names.is_empty() {
+        return;
+    }
+    let holder = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).visible(false).build();
+    column.append(&holder);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(core::resolve::kube_running(&names));
+    });
+    glib::spawn_future_local(async move {
+        let Ok(found) = rx.await else { return };
+        if found.is_empty() || holder.root().is_none() {
+            return;
+        }
+        holder.append(&gtk::Label::builder().label(say("signal.running", &[])).xalign(0.).css_classes(["ref-kind"]).build());
+        for r in found {
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            line.append(&gtk::Label::builder().label("●").css_classes([if r.ok { "success" } else { "warning" }]).build());
+            line.append(&gtk::Label::builder().label(r.text()).xalign(0.).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::Middle).build());
+            holder.append(&gtk::Button::builder().child(&line).tooltip_text(r.tip()).css_classes(["flat", "ref-loc"]).build());
+        }
+        holder.set_visible(true);
+    });
 }
 
 /// A place opened where it is now (open_location): lost, it's marked stale and said; As it was, the version read
@@ -1330,6 +1352,7 @@ impl View {
                 body.append(&l);
             }
         }
+        running_rows(body, card.run_names.clone());
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let refresh = gtk::Button::builder()
             .label(say("signal.refresh", &[]))

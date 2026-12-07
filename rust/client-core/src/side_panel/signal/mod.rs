@@ -264,11 +264,11 @@ impl Signal {
                     }
                 }
             }
-            if look && !halted && !todo.is_empty() {
-                st.waiting += 1;
+            if look && !halted {
+                st.waiting += 1; // (each reply looked at is one read, its names known already or not)
             }
         });
-        if !todo.is_empty() {
+        if !todo.is_empty() || (look && !halted) {
             self.update(|st| st.looked.extend(todo.iter().map(|(s, _, _)| s.clone())));
             self.post(Job::Resolve {
                 names: todo,

@@ -1425,3 +1425,111 @@ pub fn tool_fetch() -> Result<String, String> {
     get("https://code.claude.com/docs/en/tools-reference.md", &folder.join("tools-reference.md"));
     Ok(format!("Agent SDK {} and the tools reference", sdk.unwrap_or_default()))
 }
+
+// ------------------------------------------------------------------- where a name runs (lookupkube.kube_running) --
+
+/// A workload running in one of your local clusters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Running {
+    pub context: String,
+    pub namespace: String,
+    pub kind: String,
+    pub name: String,
+    pub state: String,
+    pub ok: bool,
+}
+
+impl Running {
+    /// "<kind> <name> · <context> · <namespace> · <state>".
+    pub fn text(&self) -> String {
+        format!("{} {} · {} · {} · {}", self.kind, self.name, self.context, self.namespace, self.state)
+    }
+
+    pub fn tip(&self) -> String {
+        format!("Open it in the Kubernetes view: {}, namespace {}", self.context, self.namespace)
+    }
+}
+
+/// Where workloads called one of names run in your local clusters (a context whose API server is on this machine,
+/// never a remote one; only reads: kubectl get --raw); nothing without kubectl. Blocking: call off the main loop.
+pub fn kube_running(names: &[String]) -> Vec<Running> {
+    let kubectl = std::env::var("BAUDE_KUBECTL").unwrap_or_else(|_| "kubectl".into());
+    let run = |args: &[&str]| -> Option<String> {
+        let out = std::process::Command::new(&kubectl)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let Some(config) = run(&["config", "view", "-o", "json"]) else { return Vec::new() };
+    let config: Value = serde_json::from_str(&config).unwrap_or_default();
+    let servers: BTreeMap<String, String> = config["clusters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| Some((c["name"].as_str()?.to_owned(), c["cluster"]["server"].as_str()?.to_owned())))
+        .collect();
+    let local = |server: &str| {
+        let host = server.split("://").nth(1).unwrap_or(server).split(['/', ':']).next().unwrap_or("");
+        matches!(host, "localhost" | "0.0.0.0" | "host.docker.internal" | "kubernetes.docker.internal")
+            || host.ends_with(".localhost")
+            || host.starts_with("127.")
+    };
+    let contexts: Vec<String> = config["contexts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["context"]["cluster"].as_str().and_then(|n| servers.get(n)).is_some_and(|s| local(s)))
+        .filter_map(|c| c["name"].as_str().map(str::to_owned))
+        .collect();
+    const RUNS: &[(&str, &str)] = &[
+        ("Deployment", "/apis/apps/v1/deployments"),
+        ("StatefulSet", "/apis/apps/v1/statefulsets"),
+        ("DaemonSet", "/apis/apps/v1/daemonsets"),
+        ("CronJob", "/apis/batch/v1/cronjobs"),
+    ];
+    let mut out = Vec::new();
+    for context in contexts {
+        for (kind, path) in RUNS {
+            let Some(list) = run(&["--context", &context, "get", "--raw", path, "--request-timeout=5s"]) else {
+                continue;
+            };
+            let list: Value = serde_json::from_str(&list).unwrap_or_default();
+            for o in list["items"].as_array().into_iter().flatten() {
+                let name = o["metadata"]["name"].as_str().unwrap_or("").to_owned();
+                if !names.contains(&name) {
+                    continue;
+                }
+                let (state, ok) = if *kind == "CronJob" {
+                    if o["spec"]["suspend"].as_bool() == Some(true) {
+                        (crate::copy::say("lookup.kube_suspended", &[]), false)
+                    } else {
+                        (crate::copy::say("lookup.kube_not_run_yet", &[]), true)
+                    }
+                } else {
+                    let (want, ready) = if *kind == "DaemonSet" {
+                        (o["status"]["desiredNumberScheduled"].as_i64().unwrap_or(0), o["status"]["numberReady"].as_i64().unwrap_or(0))
+                    } else {
+                        (o["spec"]["replicas"].as_i64().unwrap_or(1), o["status"]["readyReplicas"].as_i64().unwrap_or(0))
+                    };
+                    if want == 0 {
+                        (crate::copy::say("lookup.kube_scaled_to_0", &[]), false)
+                    } else {
+                        (crate::copy::say("lookup.kube_ready", &[("ready", ready.into()), ("want", want.into())]), ready >= want)
+                    }
+                };
+                out.push(Running {
+                    context: context.clone(),
+                    namespace: o["metadata"]["namespace"].as_str().unwrap_or("").to_owned(),
+                    kind: (*kind).to_owned(),
+                    name,
+                    state,
+                    ok,
+                });
+            }
+        }
+    }
+    out
+}

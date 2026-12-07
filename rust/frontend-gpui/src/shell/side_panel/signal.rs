@@ -76,6 +76,8 @@ struct Win {
     message: Option<String>,
     /// The reader's page open.
     reading: bool,
+    /// Where names run in your local clusters, as last asked (kube_running), by their run names.
+    running: std::collections::HashMap<Vec<String>, Option<Vec<core::resolve::Running>>>,
     /// The pointer's last place over a reply (where a popover points).
     pointer: Point<Pixels>,
     names_seen: usize,
@@ -183,7 +185,8 @@ pub fn window(shell: &mut Shell, cx: &mut Context<Shell>) {
                     }
                     ready
                 } else {
-                    true
+                    // (the page's own asks, signal-reader-open: the page marks them done)
+                    false
                 }
             }
         };
@@ -916,9 +919,16 @@ fn names_popover_of(shell: &mut Shell, signal: &Arc<Signal>, card: page::Card, c
                     .when(was, |el| el.opacity(0.6))
                     .hover(|el| el.bg(theme.foreground.opacity(0.06)))
                     .child(svg().path(link_icon(place.icon)).size(px(16.)).text_color(theme.foreground))
-                    .child(div().w(px(150.)).truncate().child(place.name.clone()))
-                    .child(div().w(px(90.)).truncate().text_color(theme.muted_foreground).child(place.kind.clone()))
-                    .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(place.where_.clone()))
+                    .child(div().flex_none().max_w(px(220.)).truncate().child(place.name.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground)
+                            .child([place.kind.as_str(), place.where_.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         with(|w| w.pop = None);
                         open_place(this, &s, index, was);
@@ -928,6 +938,10 @@ fn names_popover_of(shell: &mut Shell, signal: &Arc<Signal>, card: page::Card, c
         }
         body = body.child(table);
     }
+    let found = running(&card.run_names, cx);
+    if let Some(rows) = running_view(found, &theme, 15.) {
+        body = body.child(rows);
+    }
     Some(
         body.on_mouse_down_out(cx.listener(|_, _, _, cx| {
             with(|w| w.pop = None);
@@ -935,6 +949,50 @@ fn names_popover_of(shell: &mut Shell, signal: &Arc<Signal>, card: page::Card, c
         }))
         .into_any_element(),
     )
+}
+
+/// Where a name runs, if it's known: else asked (off the main loop), the window drawn again once it is.
+fn running(names: &[String], cx: &mut Context<Shell>) -> Vec<core::resolve::Running> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let key = names.to_vec();
+    if let Some(found) = with(|w| w.running.get(&key).cloned()) {
+        return found.unwrap_or_default();
+    }
+    with(|w| w.running.insert(key.clone(), None));
+    cx.spawn(async move |weak, cx| {
+        let k = key.clone();
+        let found = cx.background_executor().spawn(async move { core::resolve::kube_running(&k) }).await;
+        with(|w| w.running.insert(key, Some(found)));
+        let _ = weak.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
+    Vec::new()
+}
+
+/// Its Running heading and rows (kube_running_rows).
+fn running_view(found: Vec<core::resolve::Running>, theme: &Theme, body: f32) -> Option<AnyElement> {
+    if found.is_empty() {
+        return None;
+    }
+    let mut col = column().gap(px(2.)).child(
+        div().text_size(px(body * 0.85)).font_weight(FontWeight::BOLD).opacity(0.6).child(say("signal.running", &[])),
+    );
+    for (i, r) in found.into_iter().enumerate() {
+        let tip = r.tip();
+        col = col.child(
+            row()
+                .id(SharedString::from(format!("running:{i}")))
+                .gap(px(6.))
+                .px(px(6.))
+                .min_h(px(24.))
+                .child(div().text_color(if r.ok { theme.success } else { theme.warning }).child("●"))
+                .child(div().flex_1().min_w_0().truncate().child(r.text()))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+        );
+    }
+    Some(col.into_any_element())
 }
 
 /// A link logo's asset path (schema/icons/links).
@@ -1390,6 +1448,10 @@ fn card_view(shell: &mut Shell, surface: &str, metrics: Metrics, theme: &Theme, 
         if let Some(read) = &card.read_from {
             body = body.child(div().text_size(px(metrics.caption)).opacity(0.6).child(read.clone()));
         }
+    }
+    let found = running(&card.run_names, cx);
+    if let Some(rows) = running_view(found, theme, metrics.body) {
+        body = body.child(rows);
     }
     let s = surface.to_owned();
     let mut actions = row().gap(px(6.)).child(

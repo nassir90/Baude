@@ -60,12 +60,11 @@ fn host_git(cwd: &str, args: &[&str], timeout: u64, limit: usize) -> Result<Stri
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| crate::state::os_text(&e, Some(Path::new("git"))))?;
-    let pid = child.id() as i32;
+    let pid = child.id();
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         if done_rx.recv_timeout(Duration::from_secs(timeout)).is_err() {
-            // SAFETY: kill(2) of our own child, not yet reaped (the waiter tells this thread first).
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+            crate::platform::kill_pid(pid);
         }
     });
     let mut stdout = child.stdout.take().expect("piped");

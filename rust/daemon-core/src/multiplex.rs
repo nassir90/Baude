@@ -3,11 +3,13 @@
 //! Python, if it isn't running) for a new one. Each such process listens on a Unix socket of its own (its pid's), for
 //! a line of JSON each, its answer a line of JSON; a terminal's id is its process's pid and its number there.
 
-use std::os::unix::process::CommandExt as _;
+#[cfg(unix)]
 use std::{
-    fs,
-    io::{self, BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
+};
+use std::{
+    fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -59,6 +61,7 @@ fn say(e: &io::Error) -> String {
 }
 
 /// A line of JSON to a process listening at path, its answer read: the same as Python's socket ask.
+#[cfg(unix)]
 pub(crate) fn line_call(
     path: &Path,
     msg: &Value,
@@ -93,6 +96,17 @@ pub(crate) fn line_call(
         }));
     }
     Ok(got)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn line_call(
+    _path: &Path,
+    _msg: &Value,
+    _timeout: Duration,
+    _gone: &str,
+    _what: &str,
+) -> Result<Value, Failed> {
+    Err(Failed::Os("Multiplex isn't on Windows yet".into()))
 }
 
 fn timed(e: &io::Error) -> String {
@@ -150,7 +164,14 @@ pub(crate) fn call(
     checkout: &Path,
     python: &str,
 ) -> Result<Value, String> {
-    let op = msg["op"].as_str().unwrap_or_default();
+    #[cfg(not(unix))]
+    {
+        let _ = (msg, bot, checkout, python);
+        return Err("Multiplex isn't on Windows yet".into());
+    }
+    #[cfg(unix)]
+    {
+        let op = msg["op"].as_str().unwrap_or_default();
     if !OPS.contains(&op) || !msg["op"].is_string() {
         return Err(format!(
             "multiplex takes {}, not {}",
@@ -207,6 +228,7 @@ pub(crate) fn call(
         )),
         other => other.map_err(Failed::said),
     }
+    }
 }
 
 /// A new terminal in Multiplex's window here, started (and shown) if none's running: what it said.
@@ -233,8 +255,8 @@ fn opened(msg: &Value, checkout: &Path, python: &str) -> Result<Value, Failed> {
         .current_dir(checkout)
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| Failed::Os(say(&e)))?)
-        .stderr(log)
-        .process_group(0);
+        .stderr(log);
+    crate::platform::detach_std(&mut command);
     if let Some(dir) = std::env::var_os("BAUDE_RUNTIME_DIR").filter(|d| !d.is_empty()) {
         command.env("BAUDE_RUNTIME_DIR", crate::state::real(Path::new(&dir)));
     }

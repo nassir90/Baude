@@ -21,7 +21,6 @@
 use std::{
     env, fs,
     io::{self, Write},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -169,7 +168,7 @@ fn write_atomic(path: &Path, text: &[u8], mode: u32) -> io::Result<()> {
         f.write_all(text)?;
         f.sync_all()?;
     }
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+    crate::platform::set_mode(&tmp, mode)?;
     fs::rename(&tmp, path)
 }
 
@@ -178,7 +177,7 @@ pub(crate) fn put(from: &Path, to: &Path) -> io::Result<()> {
     let tmp = to.with_extension(format!("new{}", std::process::id()));
     fs::create_dir_all(to.parent().unwrap())?;
     fs::copy(from, &tmp)?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
+    crate::platform::set_mode(&tmp, 0o755)?;
     fs::rename(&tmp, to)
 }
 
@@ -187,6 +186,20 @@ pub(crate) fn put(from: &Path, to: &Path) -> io::Result<()> {
 /// updates to compare with; without it, following the site, the one install.json had for it, else 0 (the feed's
 /// taken at the first look).
 pub fn install(args: &[String]) -> io::Result<String> {
+    #[cfg(not(unix))]
+    {
+        let _ = args;
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "baude-daemon install isn't on Windows yet",
+        ));
+    }
+    #[cfg(unix)]
+    install_unix(args)
+}
+
+#[cfg(unix)]
+fn install_unix(args: &[String]) -> io::Result<String> {
     let (mut follow, mut given, mut force, mut code) = (None, None, false, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
@@ -347,6 +360,19 @@ pub fn install(args: &[String]) -> io::Result<String> {
 /// `baude-daemon uninstall`: Python's launcher put back (the one install kept, else `baude_headless.py install` in
 /// the checkout), install.json gone. The released binary is left in the data folder.
 pub fn uninstall() -> io::Result<String> {
+    #[cfg(not(unix))]
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "baude-daemon uninstall isn't on Windows yet",
+        ));
+    }
+    #[cfg(unix)]
+    uninstall_unix()
+}
+
+#[cfg(unix)]
+fn uninstall_unix() -> io::Result<String> {
     let path = bins().join(NAME);
     let mut said = vec![];
     match fs::read_to_string(&path) {

@@ -374,7 +374,7 @@ fn read_disposable(home: &str, timeout: Duration) -> Option<Vec<baude_accounts::
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    crate::platform::detach_std(&mut cmd);
     let found = (|| {
         let mut child = cmd.spawn().ok()?;
         let pid = child.id();
@@ -429,13 +429,14 @@ fn read_disposable(home: &str, timeout: Duration) -> Option<Vec<baude_accounts::
             }
             None
         })();
-        unsafe { libc::kill(-(pid as i32), libc::SIGTERM) };
+        crate::platform::terminate_group(pid);
         let until = Instant::now() + Duration::from_secs(2);
         while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
             std::thread::sleep(Duration::from_millis(20));
         }
         if matches!(child.try_wait(), Ok(None)) {
-            unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+            crate::platform::kill_group(pid);
+            let _ = child.kill();
             let _ = child.wait();
         }
         result

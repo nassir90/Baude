@@ -794,7 +794,7 @@ impl OneOff {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        crate::platform::detach_std(&mut cmd);
         if let Some(env) = environment(&Default::default(), profile)? {
             cmd.env_clear().envs(env);
         }
@@ -869,11 +869,7 @@ impl OneOff {
                         .unwrap_or(json!({})));
                 }
                 Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    let code = self.child.wait().ok().and_then(|s| {
-                        s.code().or_else(|| {
-                            std::os::unix::process::ExitStatusExt::signal(&s).map(|n| -n)
-                        })
-                    });
+                    let code = self.child.wait().ok().and_then(crate::platform::exit_code);
                     return Err(Fail::Exited(code));
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err(Fail::Timeout),
@@ -895,8 +891,8 @@ impl OneOff {
 impl Drop for OneOff {
     fn drop(&mut self) {
         self.stdin = None;
-        let pid = self.child.id() as i32;
-        unsafe { libc::kill(-pid, libc::SIGTERM) };
+        let pid = self.child.id();
+        crate::platform::terminate_group(pid);
         let until = Instant::now() + Duration::from_secs(2);
         while Instant::now() < until {
             if let Ok(Some(_)) = self.child.try_wait() {
@@ -904,7 +900,8 @@ impl Drop for OneOff {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        crate::platform::kill_group(pid);
+        let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }

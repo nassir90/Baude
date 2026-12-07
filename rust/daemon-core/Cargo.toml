@@ -24,7 +24,7 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 glob = "0.3"
 hex = "0.4"
-libc = "0.2"
+dirs = "5"
 memchr = "2"
 memmap2 = "0.9"
 regex = "1"
@@ -39,6 +39,9 @@ url = "2"
 which = "6"
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

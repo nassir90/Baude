@@ -1342,7 +1342,13 @@ fn read_file(server: &Server, conn: u64, msg: &Value) -> Option<Value> {
         }
         let read = || -> io::Result<Value> {
             if resolved.is_dir() {
+                #[cfg(unix)]
                 return Err(io::Error::from_raw_os_error(libc::EISDIR));
+                #[cfg(not(unix))]
+                return Err(io::Error::new(
+                    io::ErrorKind::IsADirectory,
+                    "Is a directory",
+                ));
             }
             let mut file = File::open(&resolved)?;
             let size = file.metadata()?.len();
@@ -2598,6 +2604,7 @@ fn peek(peeks: &BTreeMap<String, Value>, browser: &Value, checkout: &Path, pytho
 }
 
 /// The first frame an Emission sends a watcher ({jpeg, w, h}), waited for PEEK_WAIT at most.
+#[cfg(unix)]
 fn watch_frame(path: &Path) -> Option<Value> {
     use std::io::{BufRead, BufReader, Write};
     let end = Instant::now() + PEEK_WAIT;
@@ -2631,6 +2638,11 @@ fn watch_frame(path: &Path) -> Option<Value> {
             return Some(frame);
         }
     }
+    None
+}
+
+#[cfg(not(unix))]
+fn watch_frame(_path: &Path) -> Option<Value> {
     None
 }
 

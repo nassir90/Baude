@@ -4,12 +4,15 @@
 //! and the edits proposed to their pages, kept by the host (edits.json: edits.rs). The notes and edit ops run one at
 //! a time, in the order asked, off the host's lock (Python's _notes thread).
 
+#[cfg(unix)]
+use std::{
+    io::{Read, Write},
+    os::unix::net::UnixStream,
+    time::Duration,
+};
 use std::{
     fs,
-    io::{Read, Write},
-    os::unix::{fs::MetadataExt, net::UnixStream},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 use serde_json::{Map, Value, json};
@@ -146,13 +149,7 @@ fn books(saved: &Value) -> Vec<Value> {
 /// records.json as written last (when, how big); "" with none.
 fn file_key() -> String {
     fs::metadata(records_dir().join("records.json"))
-        .map(|st| {
-            format!(
-                "{}:{}",
-                st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128,
-                st.len()
-            )
-        })
+        .map(|st| format!("{}:{}", crate::platform::mtime_ns(&st), st.len()))
         .unwrap_or_default()
 }
 
@@ -170,13 +167,7 @@ fn stamp() -> String {
 /// edits.json as written last, in a word.
 fn edits_stamp() -> String {
     fs::metadata(records_dir().join("edits.json"))
-        .map(|st| {
-            format!(
-                "{}:{}",
-                st.mtime() as i128 * 1_000_000_000 + st.mtime_nsec() as i128,
-                st.len()
-            )
-        })
+        .map(|st| format!("{}:{}", crate::platform::mtime_ns(&st), st.len()))
         .unwrap_or_default()
 }
 
@@ -475,6 +466,7 @@ fn apply(notebooks: &mut Vec<Value>, changes: &[Value]) -> Vec<Value> {
 }
 
 /// The changes handed to the Record running here: Some(whether it took them), None if none's running.
+#[cfg(unix)]
 fn hand_over(changes: &Value) -> Option<bool> {
     let mut c = UnixStream::connect(data_dir().join("record.sock")).ok()?;
     let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
@@ -484,6 +476,12 @@ fn hand_over(changes: &Value) -> Option<bool> {
     let mut said = [0u8; 64];
     let n = c.read(&mut said).ok()?;
     Some(baude_wire::py::strip(&String::from_utf8_lossy(&said[..n])) == "notes")
+}
+
+#[cfg(not(unix))]
+fn hand_over(_changes: &Value) -> Option<bool> {
+    // Record's live handover socket (record.sock) isn't on Windows yet: write records.json directly.
+    None
 }
 
 /// records.json copied to backups/records-<time>.json first, as Record's Store does.
@@ -522,17 +520,15 @@ fn backup(path: &Path) {
 
 /// time.strftime("%Y%m%d-%H%M%S"), in local time.
 fn local_time() -> String {
-    let now = now() as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&now, &mut tm) };
+    let z = crate::platform::local_zoned(now() as i64);
     format!(
         "{:04}{:02}{:02}-{:02}{:02}{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec
+        z.year(),
+        z.month(),
+        z.day(),
+        z.hour(),
+        z.minute(),
+        z.second()
     )
 }
 

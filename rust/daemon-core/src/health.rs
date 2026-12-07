@@ -138,12 +138,18 @@ fn rss(pids: &[u32]) -> Value {
     }
 }
 
+#[cfg(unix)]
 fn disk_free(dir: &Path) -> Option<u64> {
     let path = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).ok()?;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: path is NUL-terminated and st is a valid out-pointer.
     (unsafe { libc::statvfs(path.as_ptr(), &mut st) } == 0)
         .then(|| st.f_bavail as u64 * st.f_frsize as u64)
+}
+
+#[cfg(not(unix))]
+fn disk_free(_dir: &Path) -> Option<u64> {
+    None
 }
 
 /// (total bytes, macOS's pressure level, Linux's PSI some avg10), each None if it can't be told.
@@ -176,7 +182,7 @@ fn machine_memory() -> (Option<u64>, Option<&'static str>, Option<f64>) {
     (total, pressure, None)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn machine_memory() -> (Option<u64>, Option<&'static str>, Option<f64>) {
     let total = fs::read_to_string("/proc/meminfo").ok().and_then(|info| {
         info.lines()
@@ -195,6 +201,11 @@ fn machine_memory() -> (Option<u64>, Option<&'static str>, Option<f64>) {
                 .ok()
         });
     (total, None, stall)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn machine_memory() -> (Option<u64>, Option<&'static str>, Option<f64>) {
+    (None, None, None)
 }
 
 /// Did the system kill pid for memory, from about since on (macOS: a JetsamEvent report naming it; Linux: the

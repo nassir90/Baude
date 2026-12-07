@@ -89,23 +89,17 @@ pub(crate) fn missing(path: &str) -> Gone {
 
 /// git in root, as selfupdate.git runs it: what it printed, stripped, or None if it failed.
 fn git(root: &str, args: &[&str], timeout: u64) -> Option<String> {
-    let out = procs::run(
-        Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("SSH_ASKPASS_REQUIRE", "never")
-            .env("GCM_INTERACTIVE", "never")
-            .process_group(0),
-        None,
-        Some(Duration::from_secs(timeout)),
-    )
-    .ok()?;
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(root)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("GCM_INTERACTIVE", "never");
+    crate::platform::detach_std(&mut cmd);
+    let out = procs::run(&mut cmd, None, Some(Duration::from_secs(timeout))).ok()?;
     (out.returncode() == 0).then(|| py::strip(&String::from_utf8_lossy(&out.stdout)).to_owned())
 }
-
-use std::os::unix::process::CommandExt;
 
 /// The branch the chat was on in the worktree at top, as its transcript last says (Claude Code's gitBranch).
 fn transcript_branch(transcript: Option<&Path>, top: &str) -> Option<String> {

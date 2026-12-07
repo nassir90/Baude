@@ -1774,6 +1774,33 @@ impl History {
         changed
     }
 
+    /// Each ask the chat's calls made, as its host's Inbox has it now (inboxview.AskInChat): an ask_user or
+    /// revise_ask call's while it waits (or stopped), drawn in the call's place; an AskUserQuestion's its host made of
+    /// it (BaudeInternal#477), in its form's. One gone from the Inbox (answered) leaves its call Answered in the
+    /// Inbox. host: the chat's host's key; after set_asks (an AskUserQuestion's request). Whether anything changed.
+    pub fn set_inbox(&mut self, app: &crate::state::AppState, host: &str, session: &str) -> bool {
+        let mut changed = false;
+        for item in &mut self.items {
+            let Item::Tool(call) = item else { continue };
+            let found = if let Some(id) = &call.ask {
+                crate::ask_card::made(app, host, id)
+            } else if call.base() == "AskUserQuestion"
+                && let Some(request) = &call.asking
+            {
+                crate::ask_card::question(app, host, session, request)
+            } else {
+                None
+            };
+            let seen = call.inbox_seen || (found.is_some() && call.ask.is_some());
+            if call.inbox != found || call.inbox_seen != seen {
+                call.inbox = found;
+                call.inbox_seen = seen;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Where a message (yours or another's) is in the items, by its uuid.
     fn turn_at(&self, uuid: &str) -> Option<usize> {
         self.items.iter().position(|i| match i {
@@ -1883,6 +1910,46 @@ fn stream(blocks: &mut Vec<Value>, event: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ask_takes_its_calls_place_till_its_answered() {
+        use baude_wire::types::{Where, WhereVia};
+        let mut app = crate::state::AppState::default();
+        let address = Where {
+            via: WhereVia::Local,
+            dest: None,
+            host: None,
+            path: None,
+            strict: None,
+        };
+        let mut remote =
+            crate::hosts::Remote::new(0, "h".into(), address, crate::hosts::FoundBy::Local);
+        remote.alias = Some("fixture-host".into());
+        let ask = |status: &str| {
+            serde_json::from_value::<baude_wire::types::InboxAsk>(
+                json!({"id": "a1", "session": "s1", "at": 1.0,
+                "status": status, "versions": [{"at": 1.0, "body": "Ship it?", "pictures": [],
+                "buttons": [{"label": "Yes"}], "form": []}]}),
+            )
+            .unwrap()
+        };
+        remote.state.inbox.push(ask("waiting"));
+        app.hosts.remotes.insert("h".into(), remote);
+        let mut h = History::default();
+        let mut call = ToolCall::new("t1", "mcp__chat__ask_user");
+        call.ask = Some("a1".into());
+        h.items.push(Item::Tool(call));
+        assert!(h.set_inbox(&app, "h", "s1"));
+        let shown = |h: &History| match &h.items[0] {
+            Item::Tool(c) => (c.inbox.as_ref().map(|s| s.title()), c.inbox_seen),
+            _ => unreachable!(),
+        };
+        assert_eq!(shown(&h), (Some("Ship it?".into()), true));
+        assert!(!h.set_inbox(&app, "h", "s1"));
+        app.hosts.remotes.get_mut("h").unwrap().state.inbox[0] = ask("answered");
+        assert!(h.set_inbox(&app, "h", "s1"));
+        assert_eq!(shown(&h), (None, true));
+    }
 
     fn page(offset: u64, rows: &[Value]) -> crate::state::TranscriptChunk {
         let mut bytes = Vec::new();

@@ -54,7 +54,10 @@ impl Status {
 
 /// Whether a chat's turn is running (working, or asking).
 pub fn busy(chat: &Session) -> bool {
-    matches!(chat.state, Some(SessionState::Working | SessionState::Waiting))
+    matches!(
+        chat.state,
+        Some(SessionState::Working | SessionState::Waiting)
+    )
 }
 
 /// What the bar's read from, besides the network.
@@ -79,9 +82,9 @@ pub fn read(app: &AppState, facts: Facts) -> (Status, bool) {
     let chat = item.and_then(|item| app.session(item));
     let remote = facts.host.and_then(|host| app.hosts.remotes.get(host));
     let ended = item.and_then(|item| serde_json::to_value(remote?.turn_ended.get(&item.id)?).ok());
-    let usage = facts.usage.or_else(|| {
-        chat.and_then(|c| serde_json::to_value(c.context.clone().flatten()?).ok())
-    });
+    let usage = facts
+        .usage
+        .or_else(|| chat.and_then(|c| serde_json::to_value(c.context.clone().flatten()?).ok()));
     // (the window its model has before its session says: as its provider lists it, else as its last session said)
     let model = chat
         .and_then(|c| c.model.clone().flatten())

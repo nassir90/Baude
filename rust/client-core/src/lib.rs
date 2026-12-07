@@ -1,5 +1,6 @@
 //! Desktop protocol client and shared application and view state.
 
+pub mod ask_card;
 pub mod banners;
 pub mod chat;
 pub mod chat_chrome;

@@ -877,8 +877,9 @@ impl ModelMenu {
         self.providers
             .iter()
             .flat_map(|(host, list)| {
-                list.iter()
-                    .map(move |(key, name)| (key.clone(), cut_middle(&format!("{host} / {name}"), 24)))
+                list.iter().map(move |(key, name)| {
+                    (key.clone(), cut_middle(&format!("{host} / {name}"), 24))
+                })
             })
             .collect()
     }

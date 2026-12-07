@@ -48,7 +48,9 @@ pub fn read(
     options: &ChatOptions,
     pending: Option<&str>,
 ) -> Header {
-    let title = item.and_then(|item| app.session(item)).map(desktop::chat_title);
+    let title = item
+        .and_then(|item| app.session(item))
+        .map(desktop::chat_title);
     let models = host
         .map(|host| HostModels::read(app, host))
         .unwrap_or_default();
@@ -98,21 +100,23 @@ pub struct Picked {
 /// A pick (was: the model the chat has; busy: a turn's running; listed: the models its agent listed, for names).
 pub fn pick(pick: Pick, was: Option<&str>, busy: bool, listed: &[Value]) -> Picked {
     match pick {
-        Pick::Model(value) | Pick::Provider(value) => match model_change(was, &value, busy, false) {
-            ModelChange::Same => Picked::default(),
-            ModelChange::AfterTurn => Picked {
-                after_turn: Some(value),
-                ..Default::default()
-            },
-            change => Picked {
-                note: Some(model_note(
-                    &model_name(&value, listed),
-                    change == ModelChange::NewConversation,
-                )),
-                setting: Some(ChatSetting::Model(value)),
-                after_turn: None,
-            },
-        },
+        Pick::Model(value) | Pick::Provider(value) => {
+            match model_change(was, &value, busy, false) {
+                ModelChange::Same => Picked::default(),
+                ModelChange::AfterTurn => Picked {
+                    after_turn: Some(value),
+                    ..Default::default()
+                },
+                change => Picked {
+                    note: Some(model_note(
+                        &model_name(&value, listed),
+                        change == ModelChange::NewConversation,
+                    )),
+                    setting: Some(ChatSetting::Model(value)),
+                    after_turn: None,
+                },
+            }
+        }
         Pick::Effort(level) => Picked {
             note: Some(effort_note(&level)),
             setting: Some(ChatSetting::Effort(level)),

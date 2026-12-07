@@ -851,6 +851,11 @@ pub struct ToolCall {
     pub failure: Option<String>,
     /// A mesh call's chat as the hosts here list it (History::set_meshes), and where it is.
     pub listed: Option<(crate::state::HostItem, super::mesh::Listed)>,
+    /// The Inbox ask it made (an ask_user call's), or its host made of it (an AskUserQuestion's), while it waits:
+    /// drawn in the call's place, or its form's (History::set_asks).
+    pub inbox: Option<crate::ask_card::Shown>,
+    /// Its ask was shown, and is out of the Inbox now (answered): the call's own card, Answered in the Inbox.
+    pub inbox_seen: bool,
 }
 
 impl ToolCall {

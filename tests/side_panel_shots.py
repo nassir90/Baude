@@ -223,7 +223,7 @@ def gtk_shot(binary, scene, setup, scheme, theme_pkg, path):
     args = [binary, "--snapshot", path] + rust_args("gtk", scene, setup, scheme, theme_pkg)
     try:
         out = subprocess.run(args, capture_output=True, timeout=120, env=dict(os.environ, GSK_RENDERER="gl"))
-    # (gl, not ngl: ngl draws a stale first frame where software GL is broken, as on naza-cache)
+    # (gl, not ngl: ngl draws a stale first frame where software GL is broken, as on some Linux hosts)
     except subprocess.TimeoutExpired:
         return "timed out"
     if not os.path.exists(path):

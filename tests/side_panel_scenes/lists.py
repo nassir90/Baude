@@ -94,7 +94,7 @@ def write(cwd, sid, recs):
 
 
 LONG = [
-    ("J=gen_79fd3c530feb4fd29bbb9a; D=/home/naza/projects/demo-app/.local/widget-bench/v7-smoke-2/$J; while docker "
+    ("J=gen_79fd3c530feb4fd29bbb9a; D=/home/dev/projects/demo-app/.local/widget-bench/v7-smoke-2/$J; while docker "
      "exec demo-app-runner-1 test -d /var/lib/runner/$J 2>/dev/null; do docker exec demo-app-runner-1 sh -c "
      "\"cd /var/lib/runner/$J && tar cf - --exclude=node_modules workspace\" > $D/snap.tar.tmp; sleep 30; done"),
     "until [ $(docker exec demo-postgres psql -tAc 'select count(*) from installs') -ge 8 ]; do sleep 10; done",

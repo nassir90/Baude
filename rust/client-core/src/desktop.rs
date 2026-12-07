@@ -15,7 +15,7 @@ use crate::{
 /// One group of the sessions sidebar, as `SessionSidebar.groups` lists them: Bots first with no heading, Claude
 /// Desktop's chats, then each folder (the window's own first, then by when each was last used), a folder on another
 /// host with that host's name, and Archived last.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SidebarGroup {
     pub key: String,
     pub title: String,
@@ -30,7 +30,7 @@ pub struct SidebarGroup {
     pub start_in: Option<(String, String)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SidebarRow {
     pub host: String,
     pub chat: Session,
@@ -182,6 +182,7 @@ pub fn sidebar_groups(
     let mut archived: Vec<SidebarRow> = Vec::new();
     let mut bots: Vec<Vec<SidebarRow>> = Vec::new();
     let mut latest: BTreeMap<String, f64> = BTreeMap::new();
+    let assigned = &view.chat_groups;
     for (key, remote) in &app.hosts.remotes {
         if !view.sidebar_hosts.is_empty() && !view.sidebar_hosts.contains(key) {
             continue;
@@ -220,13 +221,9 @@ pub fn sidebar_groups(
             dead,
         };
         for chat in chats.iter().copied().filter(|chat| parent(chat).is_none()) {
-            let group = chat
-                .group
-                .as_ref()
-                .and_then(Option::as_deref)
-                .or(host_group)
-                .unwrap_or("");
-            if !view.sidebar_groups.is_empty() && !view.sidebar_groups.contains(group) {
+            // (Baude's own groups: the one it's put in, Desktop, or the one it was started in: groups::chat_group)
+            let group = crate::groups::chat_group(chat, host_group, assigned);
+            if !view.sidebar_groups.is_empty() && !view.sidebar_groups.contains(&group) {
                 continue;
             }
             let folder = chat.cwd.as_ref().and_then(Option::as_deref);
@@ -355,6 +352,104 @@ pub fn sidebar_groups(
     groups
 }
 
+/// The synthetic session id used for an unsaved new-chat or Bot-child draft row in the sidebar.
+pub const DRAFT_ID: &str = "";
+
+/// An unsaved new chat (or Bot child draft) shown in the sidebar once typed into or attached (B-136, P775).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftRow {
+    pub host: String,
+    pub cwd: String,
+    pub title: String,
+    pub spawned_by: Option<String>,
+}
+
+/// Insert an unsaved draft into `groups`: under its parent (e.g. a Bot, without bumping it: P775) if `spawned_by`
+/// is present and listed, else at the top of its folder's group (B-136).
+pub fn insert_draft(
+    groups: &mut Vec<SidebarGroup>,
+    draft: &DraftRow,
+    home: Option<&str>,
+    local_host: Option<&str>,
+    host_label: Option<&str>,
+) {
+    let title = draft
+        .title
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| l.trim().chars().take(60).collect::<String>())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| say("sidebar.new_session", &[]));
+    let session: Session = serde_json::from_value(serde_json::json!({
+        "id": "",
+        "title": title,
+        "cwd": draft.cwd,
+        "draft": true,
+        "spawned_by": draft.spawned_by,
+    }))
+    .expect("valid draft session");
+    if let Some(parent_id) = &draft.spawned_by {
+        for group in groups.iter_mut() {
+            if let Some(pos) = group.rows.iter().position(|r| r.chat.id == *parent_id) {
+                let depth = group.rows[pos].depth + 1;
+                group.rows.insert(
+                    pos + 1,
+                    SidebarRow {
+                        host: draft.host.clone(),
+                        chat: session,
+                        depth,
+                        dot: Dot::Inactive,
+                        dead: false,
+                    },
+                );
+                return;
+            }
+        }
+    }
+    let own = local_host.is_none_or(|h| h == draft.host);
+    let (folder_key, mut group_title, tooltip) = folder_group(Some(&draft.cwd), home);
+    let group_key = if own {
+        folder_key.clone()
+    } else {
+        if let Some(label) = host_label
+            && folder_key != "scratch"
+        {
+            group_title = say(
+                "sidebar.folder_on_host",
+                &[("folder", group_title.into()), ("host", label.into())],
+            );
+        }
+        format!("remote:{}:{folder_key}", draft.host)
+    };
+    let row = SidebarRow {
+        host: draft.host.clone(),
+        chat: session,
+        depth: 0,
+        dot: Dot::Inactive,
+        dead: false,
+    };
+    if let Some(group) = groups.iter_mut().find(|g| g.key == group_key) {
+        group.rows.insert(0, row);
+    } else {
+        let at = groups
+            .iter()
+            .position(|g| !g.bots && g.key != "desktop")
+            .unwrap_or(groups.len());
+        groups.insert(
+            at,
+            SidebarGroup {
+                key: group_key,
+                title: group_title,
+                tooltip,
+                rows: vec![row],
+                bots: false,
+                current: own,
+                start_in: (!draft.cwd.is_empty()).then(|| (draft.host.clone(), folder_key)),
+            },
+        );
+    }
+}
+
 impl AppState {
     pub fn session(&self, item: &HostItem) -> Option<&Session> {
         let host = self.hosts.remotes.get(&item.host)?;
@@ -413,5 +508,53 @@ mod tests {
         assert_eq!(picks.iter().collect::<Vec<_>>(), ["b"]);
         pick_filter(&mut picks, "b", false);
         assert!(picks.is_empty());
+    }
+}
+
+/// Which of the 14 avatar colours (schema/tokens avatar.1 … avatar.14) a name is drawn in, as Adw.Avatar picks
+/// it: GLib's string hash of the name, modulo 14, plus one.
+pub fn avatar_colour(name: &str) -> usize {
+    // (g_str_hash: djb2 over the bytes, each as a signed char)
+    let hash = name.bytes().fold(5381u32, |h, b| {
+        h.wrapping_mul(33).wrapping_add(b as i8 as i32 as u32)
+    });
+    (hash % 14) as usize + 1
+}
+
+/// A name's initials as Adw.Avatar shows them: the first letter of its first word, and of its last when it has
+/// more than one, upper case.
+pub fn initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let first = |w: &str| {
+        w.chars()
+            .next()
+            .map(|c| c.to_uppercase().collect::<String>())
+            .unwrap_or_default()
+    };
+    match words.as_slice() {
+        [] => String::new(),
+        [one] => first(one),
+        [one, .., last] => first(one) + &first(last),
+    }
+}
+
+impl crate::connection::Client {
+    /// A Bot's picture as its host keeps it (a PNG), or None when it has none.
+    pub async fn bot_picture(
+        &self,
+        session: &str,
+    ) -> Result<Option<Vec<u8>>, crate::connection::Error> {
+        use base64::Engine;
+        let reply = self
+            .call::<_, baude_wire::types::BotPictureReply>(&serde_json::from_value::<
+                baude_wire::types::BotPicture,
+            >(
+                serde_json::json!({"op": "bot_picture", "session": session}),
+            )?)
+            .await?;
+        Ok(reply
+            .picture
+            .flatten()
+            .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok()))
     }
 }

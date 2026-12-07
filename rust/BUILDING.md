@@ -128,3 +128,50 @@ gain code.
 [GPUI Linux build prerequisites]: https://github.com/zed-industries/zed/blob/main/docs/src/development/linux.md
 
 [published theme index]: https://mpts.ie/apps/baude/themes.json
+
+## Switching a host to the Rust daemon, and back
+
+A host's host process is what `~/.local/bin/baude-headless` starts: ssh runs `baude-headless connect` there, and
+Baude's desktop app starts it when none is running (`baudelib/hosts.py`). `baude_headless.py install` writes that
+command for the Python daemon. `baude-daemon install` writes it for the Rust one, and keeps Python's to put back.
+
+From a checkout, so updates follow the checkout (fetched and fast-forwarded, or only followed when Baude's own
+updater moves it, then built and restarted onto, as Python's restarts onto what it imports):
+
+```sh
+cd rust && cargo build --release -p baude-daemon --features integrations
+target/release/baude-daemon install          # follows this checkout
+baude-headless quit                          # the running host process goes; the next start is the Rust one
+```
+
+The binary has to be in the checkout's own `rust/target` (not a `CARGO_TARGET_DIR` elsewhere) for `install` to see
+which checkout it follows; `--follow checkout` says so outright.
+
+From a release, so updates follow the releases (the newest `rust-v0.1.N` with a daemon for this machine, looked at
+every 30 minutes when auto-update is on, tried with `--version`, then put in place and restarted onto):
+
+```sh
+tar xzf baude-daemon-0.1.N-<target>.tar.gz
+baude-daemon-0.1.N-<target>/baude-daemon install --follow release --checkout ~/projects/Baude
+baude-headless quit
+```
+
+`install --follow release` copies the binary to `~/.local/share/baude/daemon/` and records what it did in
+`install.json` there. `--checkout DIR` names a Baude checkout for what the Rust daemon still runs from one: the
+subcommands only Python's `baude-headless` has (`list`, `models`, `link`, `mesh`, `tools`, `mcp-relay` and the
+rest go on to its `baude_headless.py`), and the Python parts of tasks and agent runs. Without one, those say they
+need a checkout.
+
+Switching back:
+
+```sh
+baude-daemon uninstall        # Python's baude-headless put back (or written again by baude_headless.py install)
+baude-headless quit
+```
+
+Neither command stops a running host process: its sessions are kept either way, as a quit always keeps them, and
+the next head or ssh connection starts whichever is installed. Both daemons keep the same state folder
+(`~/.local/share/baude/server`), socket and lock, so the chats, Bots, tasks and settings carry over both ways.
+
+Auto-update is off unless it's asked for, as Python's is: `--auto-update`, or Settings → Auto restart on update in
+this machine's Baude. `BAUDE_UPDATE=0` turns it off. A head's Update (☰ → Mesh) asks for one look now.

@@ -147,6 +147,20 @@ pub fn scan(path: &Path) -> Option<Session> {
     .ok()
 }
 
+/// The chat with this id in projects_dir, as its transcript says it (transcripts.find_session), if it's there.
+pub fn find(session: &str) -> Option<Session> {
+    if session.is_empty() || session.contains('/') {
+        return None;
+    }
+    let name = format!("{session}.jsonl");
+    fs::read_dir(projects_dir()?)
+        .ok()?
+        .flatten()
+        .map(|folder| folder.path().join(&name))
+        .find(|path| path.is_file())
+        .and_then(|path| scan(&path))
+}
+
 /// Every chat in projects_dir, newest first. Unchanged files aren't read again.
 pub fn list() -> Vec<Session> {
     static SEEN: Mutex<BTreeMap<PathBuf, (SystemTime, u64, Option<Session>)>> =
@@ -222,7 +236,7 @@ mod tests {
         let chat = scan(&path).unwrap();
         assert_eq!(chat.title.flatten().as_deref(), Some("list the files"));
         assert_eq!(chat.cwd.flatten().as_deref(), Some("/w/app"));
-        assert_eq!(chat.prompts, Some(1));
+        assert_eq!(chat.prompts, Some(1.into()));
         assert_eq!(
             chat.said.flatten().and_then(|n| n.as_f64()),
             epoch("2026-12-06T10:00:00Z")

@@ -1,0 +1,28 @@
+[package]
+name = "baude-web"
+description = "Baude for the Web: the browser client, signed in to a Baude server."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Only for the browser: natively (cargo build --workspace) the crate is empty.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+client-core.workspace = true
+baude-theme.workspace = true
+leptos = { version = "0.8", features = ["csr"] }
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+gloo-net = { version = "0.6", default-features = false, features = ["http", "json", "websocket"] }
+futures-util = "0.3"
+futures-channel = "0.3"
+pulldown-cmark = { version = "0.13", default-features = false }
+web-sys = { version = "0.3", features = ["Window", "Location", "Document", "HtmlElement", "HtmlHeadElement", "Element", "Navigator", "Node", "Clipboard", "Blob", "BlobPropertyBag", "Url", "File", "FileList", "DataTransfer", "ClipboardEvent", "HtmlTextAreaElement", "HtmlInputElement", "MediaQueryList", "KeyboardEvent", "MouseEvent", "Storage"] }
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+send_wrapper = "0.6"

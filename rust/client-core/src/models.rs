@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeSet, sync::OnceLock};
 
-use regex::Regex;
+use regex_lite::Regex;
 use serde_json::{Value, json};
 
 use crate::state::AppState;
@@ -97,8 +97,7 @@ impl ModelChoices {
         choices
     }
 
-    /// Every model the hosts offer, preferred's first: each one's claude (its initialize, else the catalog it last
-    /// heard) and its other providers'.
+    /// Every model offered across the connected hosts, preferred host first.
     pub fn offered(app: &AppState, preferred: Option<&str>) -> Self {
         let remotes = &app.hosts.remotes;
         let hosts = preferred.and_then(|id| remotes.get(id)).into_iter().chain(
@@ -157,6 +156,7 @@ impl ModelChoices {
 struct Families {
     families: Vec<(String, Regex)>,
     programs: Vec<(String, String)>,
+    names: Vec<(Regex, String)>,
 }
 
 fn families() -> &'static Families {
@@ -174,6 +174,16 @@ fn families() -> &'static Families {
                 Some((f["icon"].as_str()?.to_owned(), pattern))
             })
             .collect();
+        let names = doc["families"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|f| f["names"].as_array().into_iter().flatten())
+            .filter_map(|n| {
+                let pattern = Regex::new(&format!("^(?i:{})$", n["match"].as_str()?)).ok()?;
+                Some((pattern, n["as"].as_str()?.to_owned()))
+            })
+            .collect();
         let programs = doc["programs"]
             .as_array()
             .into_iter()
@@ -185,12 +195,75 @@ fn families() -> &'static Families {
                 ))
             })
             .collect();
-        Families { families, programs }
+        Families {
+            families,
+            programs,
+            names,
+        }
     })
 }
 
-/// The program a model runs on as its value says (models.model_program, without the scan for MLX's downloads).
-fn program(value: &str) -> &'static str {
+/// A model's id as it reads as a name where no host lists it (models.id_name):
+/// `claude-opus-5-5` -> `"Opus 5.5"`, `gpt-5.4-codex` -> `"GPT 5.4 codex"`.
+pub fn id_name(value: &str) -> Option<String> {
+    let all = families();
+    let (re, template) = all.names.iter().find(|(re, _)| re.is_match(value))?;
+    let caps = re.captures(value)?;
+    let mut out = String::with_capacity(template.len() + 16);
+    let mut rest = template.as_str();
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        rest = &rest[open + 1..];
+        if let Some(close) = rest.find('}')
+            && let Ok(n) = rest[..close].parse::<usize>()
+        {
+            if let Some(m) = caps.get(n) {
+                let cleaned: String = m
+                    .as_str()
+                    .chars()
+                    .map(|c| if c == '-' || c == '_' { ' ' } else { c })
+                    .collect();
+                let mut chars = cleaned.chars();
+                if let Some(first) = chars.next() {
+                    for up in first.to_uppercase() {
+                        out.push(up);
+                    }
+                    out.push_str(chars.as_str());
+                }
+            }
+            rest = &rest[close + 1..];
+        } else {
+            out.push('{');
+        }
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// A model's display name (providers.model_name): from `listed` if present, else `id_name`, else stripped prefix.
+pub fn display_name(value: &str, listed: Option<&ModelChoices>) -> String {
+    if let Some(choice) = listed.and_then(|l| l.find(Some(value)))
+        && !choice.label.is_empty()
+    {
+        return choice.label.clone();
+    }
+    if let Some(rest) = value.strip_prefix("ollama/") {
+        return rest.to_owned();
+    }
+    if let Some(rest) = value.strip_prefix("openai/")
+        && let Some((_, model)) = rest.split_once('/')
+    {
+        return model.to_owned();
+    }
+    id_name(value).unwrap_or_else(|| value.to_owned())
+}
+
+/// The program a model runs on (model_menus.program: one reading for the header and the transcript).
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::model_menus::program;
+
+#[cfg(target_arch = "wasm32")]
+pub fn program(value: &str) -> &'static str {
     if value.starts_with("codex/") {
         "codex"
     } else if value.starts_with("antigravity/") {

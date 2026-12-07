@@ -19,7 +19,7 @@ impl Style {
     pub fn new(path: Option<&Path>, dark: bool) -> Result<Self, Box<dyn std::error::Error>> {
         let display = gdk::Display::default().ok_or("no display to draw on")?;
         let app = gtk::CssProvider::new();
-        app.load_from_string(&css_template(include_str!("baude.css"))?);
+        app.load_from_string(&(css_template(include_str!("baude.css"))? + &ask_colours()?));
         gtk::style_context_add_provider_for_display(
             &display,
             &app,
@@ -53,6 +53,11 @@ impl Style {
         Ok(style)
     }
 
+    /// The theme drawn now.
+    pub fn theme(&self) -> std::cell::Ref<'_, Theme> {
+        self.theme.borrow()
+    }
+
     pub fn scheme(scheme: adw::ColorScheme) {
         adw::StyleManager::default().set_color_scheme(scheme);
     }
@@ -72,4 +77,31 @@ impl Style {
 
 fn apply(theme: &Theme, provider: &gtk::CssProvider, dark: bool) {
     provider.load_from_string(&theme.gtk_stylesheet(if dark { Mode::Dark } else { Mode::Light }));
+}
+
+/// An ask's buttons in the accent palette's colours (inboxview.css: schema/tokens accent.*, as hex: GTK's CSS has no
+/// name for them), yellow's text dark.
+fn ask_colours() -> Result<String, Box<dyn std::error::Error>> {
+    let theme = Theme::from_files("Default", None, None)?;
+    let mut out = String::new();
+    for c in ["blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate"] {
+        let hex = theme.color(Mode::Light, &format!("accent.{c}")).ok_or_else(|| format!("no colour accent.{c}"))?.css();
+        let text = if c == "yellow" { "rgba(0, 0, 0, 0.8)" } else { "white" };
+        out.push_str(&format!(
+            "button.ask-{c} {{ background-color: {hex}; color: {text}; }}\n\
+             button.ask-{c}:hover {{ background-image: image(alpha(currentColor, 0.1)); }}\n\
+             button.ask-{c}:active {{ background-image: image(alpha(black, 0.12)); }}\n"
+        ));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_stylesheet_names_every_token_and_the_ask_colours() {
+        baude_theme::css_template(include_str!("baude.css")).unwrap();
+        let colours = super::ask_colours().unwrap();
+        assert!(colours.contains("button.ask-blue { background-color: #3584e4; color: white; }"), "{colours}");
+    }
 }

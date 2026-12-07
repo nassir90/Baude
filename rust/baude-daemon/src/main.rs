@@ -1,9 +1,202 @@
 //! Baude host daemon entry point.
 
-fn main() -> std::process::ExitCode {
-    eprintln!(
-        "Baude Rust daemon is under development (wire version {}).",
-        daemon_core::wire::constants::VERSION
-    );
-    std::process::ExitCode::FAILURE
+use std::{
+    env, io, os::unix::process::CommandExt, path::PathBuf, process::ExitCode, time::Duration,
+};
+
+use daemon_core::{Options, connect, runtime_dir, serve};
+
+fn main() -> ExitCode {
+    // (a chat's tool servers: chat-tools, mesh-tools, emission-tools, multiplex-tools; no runtime, no daemon)
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(code) = daemon_core::tools::run(&args) {
+        return ExitCode::from(code as u8);
+    }
+    if let Some(path) = daemon_core::widened_path() {
+        // SAFETY: no other thread is running yet; the runtime starts below.
+        unsafe { env::set_var("PATH", path) };
+    }
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .and_then(|runtime| runtime.block_on(run()));
+    if let Err(error) = result {
+        eprintln!("baude-headless: {error}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+async fn run() -> io::Result<()> {
+    let mut args = env::args().skip(1).peekable();
+    // (as Python's baude-headless takes them: `[--auto-update] connect`, for ssh)
+    let mut auto_update = false;
+    if args.peek().is_some_and(|s| s == "--auto-update") {
+        let mut rest = env::args().skip(2);
+        if rest.next().is_some_and(|s| s == "connect") {
+            args.next();
+            auto_update = true;
+        }
+    }
+    match args.peek().map(String::as_str) {
+        Some("socket") => {
+            println!("{}", runtime_dir().join("host.sock").display());
+            return Ok(());
+        }
+        Some("connect") => {
+            rolled_back(false)?;
+            return connect(&runtime_dir().join("host.sock"), auto_update).await;
+        }
+        Some("--version") => {
+            println!(
+                "baude-daemon {} ({}, {})",
+                daemon_core::install::RELEASE.unwrap_or(env!("CARGO_PKG_VERSION")),
+                daemon_core::install::COMMIT
+                    .map_or("a checkout's build", |c| &c[..12.min(c.len())]),
+                daemon_core::install::TARGET,
+            );
+            return Ok(());
+        }
+        Some("install") => {
+            let rest: Vec<String> = args.skip(1).collect();
+            println!("{}", daemon_core::install::install(&rest)?);
+            return Ok(());
+        }
+        Some("uninstall") => {
+            println!("{}", daemon_core::install::uninstall()?);
+            return Ok(());
+        }
+        Some("quit") => return quit().await,
+        Some("serve") => {
+            args.next();
+        }
+        _ => {}
+    }
+    rolled_back(true)?;
+    let mut options = Options::default();
+    while let Some(arg) = args.next() {
+        let (flag, inline) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(a, b)| (a, Some(b)));
+        let mut value = || {
+            inline
+                .map(str::to_owned)
+                .or_else(|| args.next())
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, format!("{flag} needs a value"))
+                })
+        };
+        match flag {
+            "--state" => options.state = PathBuf::from(value()?),
+            "--socket" => options.socket = PathBuf::from(value()?),
+            "--name" => options.name = Some(value()?),
+            "--group" => options.group = Some(value()?),
+            "--idle-minutes" => options.idle = duration(&value()?, 60.0)?,
+            "--exit-after-hours" => options.exit = duration(&value()?, 3600.0)?,
+            "--auto-update" => options.auto_update = true,
+            "--follow-checkout" => options.follow_checkout = true,
+            "--no-menu-bar" | "--advertise" | "--no-advertise" => {}
+            "--help" | "-h" => {
+                println!(
+                    "Usage: baude-daemon [serve|socket|connect|quit|install|uninstall|--version] [--state DIR] [--socket PATH] [--name NAME] [--group NAME] [--idle-minutes N] [--exit-after-hours N]"
+                );
+                return Ok(());
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("unrecognized argument: {arg}"),
+                ));
+            }
+        }
+    }
+    if serve(options).await? {
+        // (the binary an update built, else this one: daemon_core::restart_exe)
+        let exe = match daemon_core::restart_exe() {
+            Some(exe) => exe,
+            None => env::current_exe()?,
+        };
+        let failed = std::process::Command::new(&exe)
+            .args(env::args_os().skip(1))
+            .exec();
+        // (a release that won't start after all: the one it replaced put back and started)
+        if daemon_core::restart_exe().is_some()
+            && daemon_core::install::follows_release()
+            && let Some(back) = daemon_core::release::roll_back()
+        {
+            eprintln!(
+                "baude-daemon: couldn't start {} ({failed}): rolled back to the binary it replaced",
+                exe.display()
+            );
+            return Err(std::process::Command::new(back)
+                .args(env::args_os().skip(1))
+                .exec());
+        }
+        return Err(failed);
+    }
+    Ok(())
+}
+
+/// An update that didn't stay up rolled back at this start (daemon_core::release::at_start): the binary it replaced
+/// started in this one's place, with these arguments. Otherwise nothing.
+fn rolled_back(serving: bool) -> io::Result<()> {
+    match daemon_core::release::at_start(serving) {
+        Some(back) => Err(std::process::Command::new(back)
+            .args(env::args_os().skip(1))
+            .exec()),
+        None => Ok(()),
+    }
+}
+
+/// `quit`: this machine's host process stopped (its sessions kept), as Python's baude-headless quit does.
+async fn quit() -> io::Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let Ok(mut stream) = tokio::net::UnixStream::connect(runtime_dir().join("host.sock")).await
+    else {
+        println!("no host process is running here");
+        return Ok(());
+    };
+    stream
+        .write_all(b"{\"op\": \"quit\", \"req\": 1}\n")
+        .await?;
+    // (its reply to req 1, or the connection closed as it stops; what it sends first, its hello, passed over)
+    let mut lines = BufReader::new(stream).lines();
+    let answer = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if msg["req"] == 1 {
+                return Some(msg);
+            }
+        }
+        None
+    })
+    .await;
+    match answer {
+        Ok(Some(msg)) if msg["op"] == "error" || !msg["error"].is_null() => {
+            let said = msg["error"].as_str().unwrap_or("it refused");
+            eprintln!("the host process here didn't stop: {said}");
+            std::process::exit(1);
+        }
+        Ok(_) => println!("the host process here is stopping (its chats are kept)"),
+        Err(_) => {
+            eprintln!("asked the host process here to stop: it didn't answer in 10 s");
+            std::process::exit(1);
+        }
+    }
+    Ok(())
+}
+
+fn duration(value: &str, unit: f64) -> io::Result<Duration> {
+    value
+        .parse::<f64>()
+        .ok()
+        .and_then(|n| Duration::try_from_secs_f64(n * unit).ok())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid duration: {value}"),
+            )
+        })
 }

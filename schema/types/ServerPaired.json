@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A Baude server's answer to a host that paired: its id there, and the token it dials in with from now on (kept by the host; the server keeps only its hash).",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "token": {
+      "type": "string"
+    }
+  },
+  "required": ["id", "token"],
+  "additionalProperties": false
+}

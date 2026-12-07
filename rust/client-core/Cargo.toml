@@ -7,22 +7,60 @@ publish.workspace = true
 
 [dependencies]
 baude-wire.workspace = true
-tokio = { workspace = true, features = ["macros", "process", "sync", "time"] }
+baude-tokens.workspace = true
+tokio = { version = "1", default-features = false, features = ["macros", "sync"] }
 serde.workspace = true
 serde_json.workspace = true
 backon.workspace = true
 thiserror.workspace = true
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "v5"] }
 base64 = "0.22"
 futures-util = { version = "0.3", features = ["sink"] }
+sha1 = "0.11"
+regex-lite = "0.1"
+web-time = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+jiff = "0.2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 etcetera = "0.11"
-jiff = "0.2"
 notify = "9"
 notify-debouncer-mini = "0.8"
 tempfile = "3"
-sha1 = "0.11"
 regex = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
+notify-rust = { version = "4", default-features = false, features = ["d"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"] }
+tree-sitter = "0.25"
+tree-sitter-python = "0.23"
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts"] }
+# (the side panel's pages: Signal's glossary and lookups, Files' thumbnails, the Git page's pictures, Memory's diffs)
+rusqlite.workspace = true
+imagesize = "0.13"
+mime_guess = "2"
+md5 = { package = "md-5", version = "0.10" }
+png = "0.17"
+shell-words = "1"
+lsp-types = "0.97"
+ureq = "3"
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+similar = "3"
+fancy-regex = "0.21.0"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+uuid = { version = "1", features = ["v4", "js"] }
+js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
+gloo-timers = { version = "0.3", features = ["futures"] }
+gloo-net = { version = "0.6", default-features = false, features = ["websocket"] }
+web-sys = { version = "0.3", features = ["Location", "Window"] }

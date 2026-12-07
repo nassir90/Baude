@@ -5,14 +5,21 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+# The macOS .app (cargo-packager, run by rust/packaging/package.sh).
+[package.metadata.packager]
+product-name = "Baude GPUI"
+identifier = "ie.mpts.baude.gpui"
+formats = ["app"]
+
 [features]
-gpui = ["dep:gpui", "dep:gpui-component", "dep:serde_json", "dep:tokio", "dep:image", "dep:gpui-component-assets", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:futures", "dep:baude-scene"]
+gpui = ["baude-theme/presents", "dep:gpui", "dep:gpui-component", "dep:serde_json", "dep:tokio", "dep:image", "dep:gpui-component-assets", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:allsorts", "dep:fontdb", "dep:futures", "dep:baude-scene", "dep:x11rb", "dep:include_dir", "dep:pulldown-cmark"]
 runtime-shaders = ["gpui", "gpui/runtime_shaders"]
 
 [dependencies]
 baude-theme.workspace = true
 baude-scene = { workspace = true, optional = true }
 futures = { version = "0.3", optional = true }
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 client-core.workspace = true
 gpui = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
@@ -23,3 +30,9 @@ serde_json = { workspace = true, optional = true }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"], optional = true }
 jiff = { version = "0.2", optional = true }
 resvg = { version = "0.45", default-features = false, optional = true }
+include_dir = { version = "0.7", optional = true }
+allsorts = { version = "0.17", default-features = false, features = ["flate2_rust"], optional = true }
+fontdb = { version = "0.23", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", optional = true }

@@ -425,3 +425,27 @@ headerbar .title.baude-title { padding-left: 0; padding-right: 0; font-weight: i
 .composer-box.side-question-ask { background-color: alpha(currentColor, 0.1); }
 .side-question-ask textview, .side-question-ask textview > text, .side-question-ask .composer-head {
   background-color: transparent; }
+
+/* An Inbox ask as a card (inboxview.css; its buttons' colours: style.rs's ask_colours): in its chat drawn as a tool call
+   is, the inside's colour in it and the rule's border (inboxview.AskInChat); the call it takes the place of borderless */
+.ask-card { padding: 14px 16px 16px 16px; }
+.ask-in-chat > .ask-card { background: none; box-shadow: none; border: 1px solid @baude_rule; border-radius: {radius.card}; }
+.tool-card.ask-call { border: none; padding: 0; }
+.ask-card .ask-reply { min-height: 24px; padding: 2px 8px; opacity: 0.78; }
+.ask-gone { opacity: 0.55; }
+.ask-picture { border-radius: 12px; }
+.ask-picture-frame { border-radius: 12px; border: 1px solid alpha(currentColor, 0.12); }
+.ask-preview { border-radius: 10px; border: 1px solid alpha(currentColor, 0.12); }
+.ask-number { min-width: 20px; min-height: 20px; padding: 0; border-radius: 99px; font-size: 0.85em;
+    font-weight: bold; background-color: alpha(black, 0.6); color: white; }
+.ask-preview-more { background-color: alpha(black, 0.5); color: white; font-weight: bold; font-size: 1.2em; }
+.ask-picture-frame picture:hover { filter: brightness(0.94); }
+button.picture-press { padding: 8px 12px; font-weight: bold; }
+.ask-proposal { padding: 8px 12px; border-radius: 10px; background-color: alpha(@accent_bg_color, 0.1); }
+splitbutton.ask-dismiss > separator { opacity: 0; min-width: 0; }
+.ask-comment { padding: 10px 14px; border-radius: 14px; background-color: alpha(@accent_bg_color, 0.14); }
+button.ask-suggested { outline: 2px solid alpha(@accent_color, 0.8); outline-offset: 1px; }
+.reply-bar { padding: 0 4px 0 8px; }
+.reply-bar image { opacity: 0.55; }
+.reply-bar .reply-subject { font-weight: 500; opacity: 0.82; }
+.reply-bar .reply-off { min-height: 20px; min-width: 20px; padding: 0; opacity: 0.55; }

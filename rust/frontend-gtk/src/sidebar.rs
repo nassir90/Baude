@@ -33,7 +33,7 @@ pub struct Sidebar {
     inbox_count: gtk::Label,
     meta_row: gtk::Button,
     shared_row: gtk::Button,
-    search: gtk::SearchEntry,
+    pub search: gtk::SearchEntry,
     hosts_menu: gtk::MenuButton,
     groups_menu: gtk::MenuButton,
     list: gtk::ListBox,
@@ -212,7 +212,12 @@ impl Sidebar {
                     .map(|item| item.as_ref().clone())
             };
             if let Some(item) = item {
-                shell.open(item);
+                if item.id == desktop::DRAFT_ID {
+                    shell.show_main("chat");
+                    shell.chat.input.grab_focus();
+                } else {
+                    shell.open(item);
+                }
             }
         });
     }
@@ -223,6 +228,14 @@ impl Sidebar {
         if let Some(at) = self.new_hosts.borrow().iter().position(|key| key == host) {
             self.new_host.set_selected(at as u32);
         }
+    }
+
+    pub fn groups_menu(&self) -> &gtk::MenuButton {
+        &self.groups_menu
+    }
+
+    pub fn list(&self) -> &gtk::ListBox {
+        &self.list
     }
 
     pub fn new_host(&self) -> Option<String> {
@@ -313,7 +326,13 @@ impl Sidebar {
                     (remote.key.clone(), name, remote.mine())
                 })
                 .collect();
-            (hosts, app.hosts.groups())
+            // (the groups known: settings' made and assigned ones, and the hosts' and chats': #541)
+            let settings = shell.settings().current();
+            let chats = app.hosts.remotes.values().flat_map(|r| {
+                let g = r.info.as_ref().and_then(|i| i.group.as_deref());
+                r.chats.iter().map(move |c| (c, g))
+            });
+            (hosts, client_core::groups::known_groups(&settings, chats))
         });
         let view = shell.view.borrow();
         let label = |picked: &BTreeSet<String>, names: &BTreeMap<String, String>, all: &str| {
@@ -336,7 +355,7 @@ impl Sidebar {
             &host_names,
             &say("subscriptions.all_hosts", &[]),
         ));
-        let group_names: BTreeMap<_, _> = groups.iter().map(|g| (g.clone(), g.clone())).collect();
+        let group_names: BTreeMap<_, _> = groups.iter().cloned().collect();
         self.groups_menu.set_label(&label(
             &view.sidebar_groups,
             &group_names,
@@ -377,7 +396,7 @@ impl Sidebar {
         )));
         let group_items = groups
             .into_iter()
-            .map(|group| (group.clone(), group, "folder-symbolic"))
+            .map(|(key, label)| (key, label, "folder-symbolic"))
             .collect();
         self.groups_menu.set_popover(Some(&filter_popover(
             shell,
@@ -389,13 +408,68 @@ impl Sidebar {
 
     /// The chats, grouped: folder headings (the window's folder's in the accent), each chat a row with its dot.
     pub fn fill(&self, shell: &Rc<Shell>) {
+        // (not rebuilt under a row's open menu: #160)
+        if shell.chrome.menu_open.get() {
+            return;
+        }
+        let by = client_core::groups::GroupBy::from_settings(&shell.settings().current());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
         let here = shell.here_folder();
         let view = shell.view.borrow();
         let folded = self.folded.borrow().clone();
         let searching = !view.sidebar_query.trim().is_empty();
+        let disk = shell.disk.borrow();
+        let draft_row = if shell.has_new_draft() {
+            let host = shell
+                .sidebar
+                .new_host()
+                .or_else(|| shell.here())
+                .unwrap_or_default();
+            let draft = shell.agent_draft.borrow().clone();
+            let cwd = draft
+                .as_ref()
+                .and_then(|d| d.cwd.clone())
+                .unwrap_or_else(|| shell.cwd.borrow().to_string_lossy().into_owned());
+            let title = shell
+                .draft()
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .map(|l| l.trim().to_owned())
+                .unwrap_or_else(|| say("sidebar.new_session", &[]));
+            Some(desktop::DraftRow {
+                host,
+                title,
+                cwd,
+                spawned_by: draft.map(|d| d.parent),
+            })
+        } else {
+            None
+        };
+        let mention_lit = shell.mention_lit.borrow().clone();
         let rows: Vec<Built> = shell.network.read(|app| {
+            let mut groups = client_core::groups::regroup(
+                desktop::sidebar_groups(app, &view, here.as_ref(), &disk),
+                by,
+                now,
+            );
+            if let Some(draft) = draft_row.as_ref() {
+                let home = app
+                    .hosts
+                    .remotes
+                    .get(&draft.host)
+                    .and_then(|r| r.info.as_ref()?.home.as_deref());
+                let local_host = app.hosts.here_alive().map(|r| r.key.as_str());
+                let host_label = app
+                    .hosts
+                    .remotes
+                    .get(&draft.host)
+                    .map(|r| r.label().unwrap_or(&r.key));
+                desktop::insert_draft(&mut groups, draft, home, local_host, host_label);
+            }
             let mut built = Vec::new();
-            for group in desktop::sidebar_groups(app, &view, here.as_ref(), &[]) {
+            for group in groups {
                 let shut = folded.contains(&group.key) && !searching;
                 if !group.bots {
                     built.push(Built::Header {
@@ -411,10 +485,20 @@ impl Sidebar {
                     continue;
                 }
                 for row in group.rows {
+                    let item = row.item();
+                    let is_bot = group.bots && row.depth == 0;
+                    let has_pic = is_bot
+                        && shell
+                            .bot_pictures
+                            .borrow()
+                            .get(&(item.host.clone(), item.id.clone()))
+                            .is_some_and(Option::is_some);
                     built.push(Built::Chat {
-                        item: row.item(),
+                        lit: mention_lit.as_ref() == Some(&item),
+                        item,
                         title: desktop::chat_title(&row.chat),
-                        bot: group.bots && row.depth == 0,
+                        bot: is_bot,
+                        has_pic,
                         depth: row.depth,
                         dot: row.dot,
                         dead: row.dead,
@@ -424,6 +508,7 @@ impl Sidebar {
             }
             built
         });
+        drop(disk);
         let selected = view.selected_chat.clone();
         drop(view);
         if !shell_changed(shell, "sidebar", (&rows, &selected)) {
@@ -501,20 +586,28 @@ impl Sidebar {
                     item,
                     title,
                     bot,
+                    has_pic: _,
+                    lit,
                     depth,
                     dot,
                     dead,
                     tooltip,
                 } => {
                     let row = if bot {
-                        bot_row(&title, dot)
+                        let pic = shell.bot_picture_texture(&item.host, &item.id);
+                        bot_row(&title, dot, pic.as_ref())
                     } else {
                         chat_row(&title, depth, dot, dead)
                     };
+                    if lit {
+                        row.add_css_class("ref-lit");
+                    }
                     if !tooltip.is_empty() {
                         row.set_tooltip_text(Some(&format!("{title}\n{tooltip}")));
                     }
-                    if selected.as_ref() == Some(&item) {
+                    if selected.as_ref() == Some(&item)
+                        || (selected.is_none() && item.id == desktop::DRAFT_ID)
+                    {
                         current = Some(row.clone());
                     }
                     unsafe { row.set_data("item", item) };
@@ -560,6 +653,8 @@ enum Built {
         item: HostItem,
         title: String,
         bot: bool,
+        has_pic: bool,
+        lit: bool,
         depth: usize,
         dot: Dot,
         dead: bool,
@@ -648,7 +743,7 @@ fn status_dot(dot: Dot) -> gtk::Image {
     image.set_tooltip_text(Some(&match dot {
         Dot::Working => say("common.working", &[]),
         Dot::Waiting => say("asks.waiting", &[]),
-        Dot::Done => "Finished — waiting for input".into(),
+        Dot::Done => say("sidebar.finished", &[]),
         Dot::Inactive => "Inactive".into(),
     }));
     image
@@ -689,7 +784,7 @@ fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool) -> gtk::ListBoxRow 
 }
 
 /// A Bot: twice a chat's height, its picture (its initials till it has one) and its name (SessionSidebar.bot_row).
-fn bot_row(name: &str, dot: Dot) -> gtk::ListBoxRow {
+fn bot_row(name: &str, dot: Dot, picture: Option<&gtk::gdk::Texture>) -> gtk::ListBoxRow {
     let line = gtk::Box::builder()
         .spacing(px("gap.avatar-gap"))
         .margin_start(px("rows.bot-start"))
@@ -701,6 +796,9 @@ fn bot_row(name: &str, dot: Dot) -> gtk::ListBoxRow {
         .show_initials(true)
         .valign(gtk::Align::Center)
         .build();
+    if let Some(tex) = picture {
+        avatar.set_custom_image(Some(tex));
+    }
     let frame = gtk::Overlay::builder()
         .child(&avatar)
         .css_classes(["picture-frame"])
@@ -754,6 +852,9 @@ fn filter_popover(
         .activate_on_single_click(false)
         .css_classes(["model-list"])
         .build();
+    let popover = gtk::Popover::builder()
+        .css_classes(["model-palette"])
+        .build();
     let picked = {
         let view = shell.view.borrow();
         if hosts {
@@ -780,6 +881,9 @@ fn filter_popover(
         );
         let row = gtk::ListBoxRow::builder().child(&line).build();
         list.append(&row);
+        if !hosts {
+            crate::chrome_menus::group_row_menu(shell, &row, &key, &popover);
+        }
         if picked.contains(&key) {
             list.select_row(Some(&row));
         }
@@ -810,6 +914,9 @@ fn filter_popover(
             } else {
                 &shell.sidebar.groups_menu
             };
+            if !hosts {
+                crate::chrome_menus::groups_picked(&shell);
+            }
             if !additive {
                 menu.popdown();
             }
@@ -833,8 +940,9 @@ fn filter_popover(
         }
     });
     content.append(&list);
-    gtk::Popover::builder()
-        .child(&content)
-        .css_classes(["model-palette"])
-        .build()
+    if !hosts {
+        content.append(&crate::chrome_menus::groups_extra(shell, &popover));
+    }
+    popover.set_child(Some(&content));
+    popover
 }

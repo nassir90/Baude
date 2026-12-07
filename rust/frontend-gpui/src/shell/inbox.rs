@@ -663,10 +663,11 @@ impl Shell {
                                 .w_full()
                                 .id(SharedString::from(format!("gallery-words-{i}-{j}")))
                                 .cursor_pointer()
-                                .child(div().w_full().truncate().font_weight(FontWeight::BOLD).child(shaded(&t.title, &filter.query, &theme)))
+                                // (a width of their own: truncated text keeps the width it was first measured at, which here was none)
+                                .child(div().w(px(GALLERY_TILE)).truncate().font_weight(FontWeight::BOLD).child(shaded(&t.title, &filter.query, &theme)))
                                 .child(
                                     div()
-                                        .w_full()
+                                        .w(px(GALLERY_TILE))
                                         .truncate()
                                         .text_size(px(metrics.caption))
                                         .text_color(theme.muted_foreground)

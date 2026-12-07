@@ -611,6 +611,8 @@ impl Shell {
         });
         let mut pictures = self.pictures.changes();
         let weak = Rc::downgrade(self);
+        // (those that came while the window was being made drawn at once: subscribing takes them as seen)
+        pictures.mark_changed();
         glib::spawn_future_local(async move {
             while pictures.changed().await.is_ok() {
                 let Some(shell) = weak.upgrade() else { break };

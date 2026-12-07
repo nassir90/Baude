@@ -1955,6 +1955,67 @@ pub(super) fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::The
 
 /// A short id for a piece of text (element ids for code boxes and their copy buttons).
 /// Text as Markdown, as the chat draws it (its code blocks with their language and a copy button).
+/// A list's items as lines of one paragraph, each with its marker (Python's: • at the top level, ◦ one in, alternating;
+/// an ordered one's number), indented by depth: gpui-component's TextView draws a list of more than one item with its
+/// markers and none of their words. Fenced code left as it is.
+fn flat_lists(text: &str) -> String {
+    let mut out: Vec<String> = vec![];
+    let mut fenced = false;
+    let mut in_list = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+        }
+        let indent = line.len() - trimmed.len();
+        let item = (!fenced).then(|| {
+            let (marker, rest) = trimmed.split_once(' ')?;
+            let ordered = marker.len() > 1
+                && marker[..marker.len() - 1].bytes().all(|b| b.is_ascii_digit())
+                && marker.ends_with(['.', ')']);
+            (matches!(marker, "-" | "*" | "+") || ordered).then(|| (marker, rest.trim_start(), ordered))
+        });
+        match item.flatten() {
+            Some((marker, rest, ordered)) => {
+                let depth = indent / 2;
+                let mark = if ordered {
+                    format!("{}\\{}", &marker[..marker.len() - 1], &marker[marker.len() - 1..])
+                } else if depth % 2 == 0 {
+                    "•".to_owned()
+                } else {
+                    "◦".to_owned()
+                };
+                if in_list && let Some(last) = out.last_mut() {
+                    last.push('\\'); // (a hard break: the next item on a line of its own)
+                } else if !in_list && out.last().is_some_and(|l| !l.trim().is_empty()) {
+                    out.push(String::new()); // (its own paragraph, not the end of the one before)
+                }
+                out.push(format!("{}{mark} {rest}", "\u{2003}".repeat(depth)));
+                in_list = true;
+            }
+            None if in_list && !line.trim().is_empty() && indent > 0 => {
+                // (an item's words carried on to a line of their own)
+                if let Some(last) = out.last_mut() {
+                    last.push(' ');
+                    last.push_str(trimmed);
+                }
+            }
+            None => {
+                if in_list && !line.trim().is_empty() {
+                    out.push(String::new());
+                }
+                in_list = false;
+                out.push(line.to_owned());
+            }
+        }
+    }
+    let mut flat = out.join("\n");
+    if text.ends_with('\n') {
+        flat.push('\n');
+    }
+    flat
+}
+
 /// A heading whose words start with a # ("### #128 Add…") kept whole: escaped, as the markdown parser drops it.
 fn heading_hashes(text: &str) -> String {
     if !text.contains("# #") {
@@ -2000,7 +2061,7 @@ pub(super) fn markdown_view(
     }
     let mut refinement = gpui::StyleRefinement::default();
     refinement.background = Some(code_bg.into());
-    TextView::markdown(id, heading_hashes(text), window, cx)
+    TextView::markdown(id, flat_lists(&heading_hashes(text)), window, cx)
         .selectable(true)
         .style(style.code_block(refinement))
         .code_block_actions(move |block, _, _| {
@@ -2037,4 +2098,18 @@ pub(super) fn fxhash(text: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
     hasher.finish()
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::flat_lists;
+
+    #[test]
+    fn lists_flattened() {
+        let text = "Routes:\n- `/` new\n- `/cart` free\n  over £30\n  - inner\n1. one\n\nAfter\n```\n- kept\n```\n";
+        assert_eq!(
+            flat_lists(text),
+            "Routes:\n\n• `/` new\\\n• `/cart` free over £30\\\n\u{2003}◦ inner\\\n1\\. one\n\nAfter\n```\n- kept\n```\n"
+        );
+    }
 }

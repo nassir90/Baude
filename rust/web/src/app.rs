@@ -6,6 +6,7 @@ use std::rc::Rc;
 use client_core::{
     connection::Identity,
     network::Network,
+    rt,
     state::{AppState, ViewState},
 };
 use leptos::{prelude::*, task::spawn_local};
@@ -78,8 +79,9 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
     let network = Network::in_browser(Identity::default());
     let (revision, set_revision) = signal(0u64);
     // (a burst of host frames is drawn once, at the next frame: one revision per animation frame at most)
+    // (both stop with the window: signed out, nothing of this one's network is left reaching hosts)
     let mut changes = network.changes();
-    spawn_local(async move {
+    let redraw = rt::spawn(async move {
         while changes.changed().await.is_ok() {
             next_frame().await;
             let now = *changes.borrow_and_update();
@@ -88,9 +90,10 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
     });
     let signed_out = Rc::new(on_signed_out.clone());
     let follow = network.clone();
-    spawn_local(async move {
+    let hosts = rt::spawn(async move {
         server::follow_hosts(follow, move || signed_out()).await;
     });
+    on_cleanup(move || drop((redraw, hosts)));
     let shell = Shell {
         network,
         revision,

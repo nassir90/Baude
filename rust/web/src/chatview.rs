@@ -102,8 +102,11 @@ fn Run(run: usize, blocks: RwSignal<Vec<Drawn>>) -> impl IntoView {
             blocks[start..(start + RUN).min(blocks.len())].to_vec()
         })
     });
+    // (a run of its own box, so the browser lays out and paints only the runs in view)
     view! {
-        <For each=move || part.get() key=|drawn| drawn.0 children=|drawn| draw_block(&drawn.1)/>
+        <div class="run">
+            <For each=move || part.get() key=|drawn| drawn.0 children=|drawn| draw_block(&drawn.1)/>
+        </div>
     }
 }
 
@@ -132,17 +135,27 @@ fn take_in(
     }
     let history = &kept.history;
     // Blocks that had settled keep their keys (and their DOM) unless the transcript was read again from the start.
+    // A tool call still waiting on its result isn't settled: its result fills it in later, so it's drawn again then.
+    let waiting = kept
+        .drawn
+        .iter()
+        .position(|Drawn(_, block)| matches!(block.as_ref(), ChatBlock::Tool(tool) if tool.output.is_none()))
+        .unwrap_or(usize::MAX);
     let keep = if history.rebuilds != kept.rebuilds {
         0
     } else {
-        kept.settled.min(history.settled()).min(kept.drawn.len())
+        kept.settled
+            .min(history.settled())
+            .min(kept.drawn.len())
+            .min(waiting)
     };
     kept.rebuilds = history.rebuilds;
     kept.settled = history.settled();
     kept.drawn.truncate(keep);
     for block in &history.blocks[keep..] {
         kept.next_key += 1;
-        kept.drawn.push(Drawn(kept.next_key, Arc::new(block.clone())));
+        kept.drawn
+            .push(Drawn(kept.next_key, Arc::new(block.clone())));
     }
     true
 }

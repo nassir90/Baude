@@ -31,8 +31,6 @@ pub const REFUSED: u16 = 4000;
 
 struct Dialled {
     control: mpsc::Sender<String>,
-    /// Set when the host is unpaired: every connection spliced to it ends.
-    cut: watch::Sender<bool>,
     since: f64,
     /// Tells this control socket from the one that replaced it.
     serial: u64,
@@ -46,6 +44,8 @@ struct Waiting {
 #[derive(Default)]
 struct Inner {
     dialled: HashMap<String, Dialled>,
+    /// Set when a host is unpaired: every connection spliced to it ends, whichever control socket it came through.
+    cuts: HashMap<String, watch::Sender<bool>>,
     waiting: HashMap<String, Waiting>,
     serial: u64,
 }
@@ -111,7 +111,6 @@ impl Relay {
                 host.id.clone(),
                 Dialled {
                     control,
-                    cut: watch::channel(false).0,
                     since: now(),
                     serial,
                 },
@@ -160,8 +159,15 @@ impl Relay {
         }
     }
 
-    /// An app's connection to one of its account's hosts, spliced to a fresh stream from the host.
-    pub async fn connect(self: Arc<Self>, account: String, host: String, mut socket: WebSocket) {
+    /// An app's connection to one of its account's hosts, spliced to a fresh stream from the host, for as long
+    /// as its sign-in (token) lasts.
+    pub async fn connect(
+        self: Arc<Self>,
+        account: String,
+        token: String,
+        host: String,
+        mut socket: WebSocket,
+    ) {
         let Some(host) = self.store.host(&account, &host) else {
             let _ = socket.send(close(&copy::say("server.host_unknown"))).await;
             return;
@@ -170,10 +176,15 @@ impl Relay {
         let (tx, rx) = oneshot::channel();
         let dialled = {
             let mut inner = self.inner.lock().unwrap();
+            let cut = inner
+                .cuts
+                .entry(host.id.clone())
+                .or_insert_with(|| watch::channel(false).0)
+                .subscribe();
             let control = inner
                 .dialled
                 .get(&host.id)
-                .map(|d| (d.control.clone(), d.cut.subscribe()));
+                .map(|d| (d.control.clone(), cut));
             if control.is_some() {
                 inner.waiting.insert(
                     stream.clone(),
@@ -201,7 +212,13 @@ impl Relay {
         };
         self.inner.lock().unwrap().waiting.remove(&stream);
         match other {
-            Some(other) => splice(socket, other, cut).await,
+            Some(other) => {
+                let store = Arc::clone(&self.store);
+                splice(socket, other, cut, move || {
+                    store.signed_in(&token).is_some()
+                })
+                .await
+            }
             None => {
                 let _ = socket.send(close(&copy::say("server.host_slow"))).await;
             }
@@ -220,9 +237,12 @@ impl Relay {
 
     /// The host gone from the relay at once, its control socket closed.
     pub fn drop_host(&self, id: &str) {
-        if let Some(dialled) = self.inner.lock().unwrap().dialled.remove(id) {
-            dialled.cut.send_replace(true);
+        let mut inner = self.inner.lock().unwrap();
+        inner.dialled.remove(id);
+        if let Some(cut) = inner.cuts.remove(id) {
+            cut.send_replace(true);
         }
+        drop(inner);
         self.changed();
     }
 }
@@ -239,8 +259,16 @@ pub fn close(reason: &str) -> Message {
     }))
 }
 
-/// Text passed both ways until either end closes; the close, with its reason, is passed on too.
-async fn splice(a: WebSocket, b: WebSocket, mut cut: watch::Receiver<bool>) {
+/// Text passed both ways until either end closes, the host is unpaired (cut), or the sign-in it was opened under
+/// ends (signed_in, asked every PING_S: signed out, expired, its password changed, its account removed); the close,
+/// with its reason, is passed on too.
+async fn splice(
+    a: WebSocket,
+    b: WebSocket,
+    mut cut: watch::Receiver<bool>,
+    signed_in: impl Fn() -> bool,
+) {
+    let mut check = tokio::time::interval(Duration::from_secs(constants::PING_S as u64));
     let (mut a_tx, mut a_rx) = a.split();
     let (mut b_tx, mut b_rx) = b.split();
     let forward = |message: Message| match message {
@@ -249,6 +277,13 @@ async fn splice(a: WebSocket, b: WebSocket, mut cut: watch::Receiver<bool>) {
     };
     loop {
         tokio::select! {
+            _ = check.tick() => {
+                if !signed_in() {
+                    let _ = a_tx.send(close(&copy::say("server.signed_out"))).await;
+                    let _ = b_tx.send(Message::Close(None)).await;
+                    break;
+                }
+            }
             Ok(()) = cut.changed() => {
                 if !*cut.borrow_and_update() {
                     continue;

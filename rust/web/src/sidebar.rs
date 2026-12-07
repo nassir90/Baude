@@ -66,7 +66,11 @@ fn Group(group: SidebarGroup) -> impl IntoView {
         let key = key.clone();
         Memo::new(move |_| {
             groups.with(|groups| {
-                groups.iter().find(|group| group.key == key).map(|group| group.rows.clone()).unwrap_or_default()
+                groups
+                    .iter()
+                    .find(|group| group.key == key)
+                    .map(|group| group.rows.clone())
+                    .unwrap_or_default()
             })
         })
     };

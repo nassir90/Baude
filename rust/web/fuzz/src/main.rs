@@ -146,7 +146,10 @@ async fn axe_source(cache: &Path) -> Result<String, String> {
     }
     let source = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
     use sha2::{Digest, Sha256};
-    let digest: String = Sha256::digest(source.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let digest: String = Sha256::digest(source.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     if !digest.starts_with(AXE_SHA256) {
         let _ = std::fs::remove_file(&file);
         return Err(format!(
@@ -162,9 +165,21 @@ async fn main() -> ExitCode {
     let mut args = std::env::args().skip(1).peekable();
     if args.peek().map(String::as_str) == Some("fixtures") {
         // The fixture chats alone, for desktop_shots.py to open in the Python desktop.
-        let dir = args.nth(1).map(PathBuf::from).unwrap_or_else(|| "web-fixtures".into());
-        let made = rig::write_chats(&dir.join("claude-config"), &dir.join("home"), &dir.join("kept"), 1500);
-        return if made.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        let dir = args
+            .nth(1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "web-fixtures".into());
+        let made = rig::write_chats(
+            &dir.join("claude-config"),
+            &dir.join("home"),
+            &dir.join("kept"),
+            1500,
+        );
+        return if made.is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
     }
     let mut out = PathBuf::from("web-shots");
     let mut long_turns = 1500;
@@ -319,8 +334,15 @@ async fn main() -> ExitCode {
                 report.push(json!({"walk": walk.name, "long_chat_messages": expected, "drawn_ms": took.as_millis(), "scroll_frame_ms": frames}));
                 // Streaming in: a turn of the host's claude streaming STEPS (a message and a Bash call each) into
                 // the open long chat, sent from the composer; how long until the last is drawn, and the frames meanwhile.
-                let count = "document.querySelectorAll('.chat-column .message').length";
-                let before = chrome.eval(count).await.unwrap_or_default().as_u64().unwrap_or(0);
+                // (counted from the last run alone: a selector over every message would cost the page more than it
+                // measures)
+                let count = "((r) => (r.length - 1) * 64 + (r.length ? r[r.length - 1].childElementCount : 0))(document.querySelector('.chat-column').children)";
+                let before = chrome
+                    .eval(count)
+                    .await
+                    .unwrap_or_default()
+                    .as_u64()
+                    .unwrap_or(0);
                 let _ = chrome.eval("(() => { window.__frames = []; let last = performance.now();
                     const tick = now => { window.__frames.push(now - last); last = now; if (window.__frames.length < 100000) requestAnimationFrame(tick); };
                     requestAnimationFrame(tick); return true; })()").await;
@@ -334,28 +356,96 @@ async fn main() -> ExitCode {
                 }
                 let _ = chrome.eval("document.querySelectorAll('.chat-column .message').forEach((e, i) => e.dataset.at = i)").await;
                 let held = chrome.eval(anchor).await.unwrap_or_default();
+                if let Ok(rate) = std::env::var("BAUDE_FUZZ_CPU_THROTTLE") {
+                    let _ = chrome
+                        .call(
+                            "Emulation.setCPUThrottlingRate",
+                            json!({"rate": rate.parse::<f64>().unwrap_or(1.0)}),
+                        )
+                        .await;
+                }
+                let profiling = std::env::var("BAUDE_FUZZ_PROFILE").is_ok() && !dark && !mobile;
+                if profiling {
+                    let _ = chrome.call("Profiler.enable", json!({})).await;
+                    let _ = chrome
+                        .call("Profiler.setSamplingInterval", json!({"interval": 200}))
+                        .await;
+                    let _ = chrome.call("Profiler.start", json!({})).await;
+                }
                 let streamed = std::time::Instant::now();
                 let _ = chrome.eval("(() => { const t = document.querySelector('.composer textarea'); t.value = 'STEPS';
                     t.dispatchEvent(new Event('input', {bubbles: true})); document.querySelector('.composer .send').click(); return true; })()").await;
                 let caught_up = chrome
-                    .wait_longer(&format!("{count} >= {}", before + 2 * rig::STEPS as u64), "the streamed steps", 1600)
+                    .wait_longer(
+                        &format!("{count} >= {}", before + 2 * rig::STEPS as u64),
+                        "the streamed steps",
+                        1600,
+                    )
                     .await;
                 let took = streamed.elapsed();
+                if profiling && let Ok(profile) = chrome.call("Profiler.stop", json!({})).await {
+                    // Self time by function, the heaviest first.
+                    let nodes = profile["profile"]["nodes"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut hits: std::collections::HashMap<String, u64> = Default::default();
+                    for node in &nodes {
+                        let name = node["callFrame"]["functionName"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_owned();
+                        let name = if name.is_empty() {
+                            node["callFrame"]["url"].as_str().unwrap_or("?").to_owned()
+                        } else {
+                            name
+                        };
+                        *hits.entry(name).or_default() += node["hitCount"].as_u64().unwrap_or(0);
+                    }
+                    let mut hits: Vec<_> = hits.into_iter().collect();
+                    hits.sort_by(|a, b| b.1.cmp(&a.1));
+                    let top: Vec<String> = hits
+                        .iter()
+                        .take(40)
+                        .map(|(n, h)| format!("{h:6} {n}"))
+                        .collect();
+                    std::fs::write(out.join("profile.txt"), top.join("\n")).ok();
+                }
+                let _ = chrome
+                    .call("Emulation.setCPUThrottlingRate", json!({"rate": 1}))
+                    .await;
                 let stream_frames = chrome
                     .eval("(() => { const t = window.__frames.slice(1).sort((a, b) => a - b); window.__frames = [1e9];
                         return {frames: t.length, median: t[t.length >> 1], p95: t[Math.floor(t.length * 0.95)], worst: t[t.length - 1]}; })()")
                     .await
                     .unwrap_or_default();
+                if caught_up.is_ok()
+                    && let Err(error) = chrome
+                        .wait_for(
+                            "!document.querySelector('.chat-column .spinner')",
+                            "every tool card's output",
+                        )
+                        .await
+                {
+                    walk.failures
+                        .push(format!("streaming {}: {error}", walk.name));
+                }
                 let now = chrome.eval(anchor).await.unwrap_or_default();
                 let at_end = chrome
                     .eval("(() => { const s = document.querySelector('.chat-scroll'); return Math.abs(s.scrollTop) < 4; })()")
                     .await
                     .unwrap_or_default();
                 if dark && now != held {
-                    walk.failures.push(format!("streaming {}: the message in view moved from {held} to {now}", walk.name));
+                    walk.failures.push(format!(
+                        "streaming {}: the message in view moved from {held} to {now}",
+                        walk.name
+                    ));
                 }
                 if !dark && at_end != json!(true) {
-                    walk.failures.push(format!("streaming {}: the chat didn't stay at its end", walk.name));
+                    walk.failures.push(format!(
+                        "streaming {}: the chat didn't stay at its end",
+                        walk.name
+                    ));
                 }
                 if walk.step("streaming", caught_up).await {
                     report.push(json!({"walk": walk.name, "streamed_steps": rig::STEPS, "all_drawn_ms": took.as_millis(), "frame_ms_while_streaming": stream_frames}));
@@ -365,6 +455,38 @@ async fn main() -> ExitCode {
             }
             walk.fuzz("fuzz", 40).await;
             walk.shot("after-fuzz").await;
+            // Signed out and in again: the window that went leaves nothing behind to sign the new one out.
+            let _ = chrome.eval("(() => { document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+                const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim() == 'Sign out'); if (b) b.click(); return !!b; })()").await;
+            let again = chrome
+                .wait_for(
+                    "!!document.querySelector('form.sign-in-card')",
+                    "the sign-in after signing out",
+                )
+                .await;
+            if walk.step("sign out", again).await {
+                let _ = chrome.eval(&sign_in).await;
+                let back = chrome
+                    .wait_for(
+                        "document.querySelectorAll('.chat-row').length >= 4",
+                        "the chats after signing in again",
+                    )
+                    .await;
+                if walk.step("sign in again", back).await {
+                    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                    let still = chrome
+                        .eval("!document.querySelector('form.sign-in-card')")
+                        .await
+                        .unwrap_or_default();
+                    if still != json!(true) {
+                        walk.failures.push(format!(
+                            "sign in again {}: signed out again by itself",
+                            walk.name
+                        ));
+                    }
+                }
+            }
+            walk.problems("sign out and in");
             failures.extend(walk.failures);
         }
     }

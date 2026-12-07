@@ -660,6 +660,40 @@ pub fn find(app: &AppState, key: &HostItem) -> Option<AskItem> {
         .find(|a| a.host == key.host && a.ask.id == key.id)
 }
 
+/// What of the Inbox a restart puts back (baudewindow.inbox_state, put_inbox): whether its page was shown, the asks open
+/// in its tabs and the one shown.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Kept {
+    pub shown: bool,
+    pub asks: Vec<HostItem>,
+    pub ask: Option<HostItem>,
+}
+
+impl Kept {
+    /// A window's, None if its Inbox wasn't opened.
+    pub fn of(view: &crate::state::ViewState) -> Option<Self> {
+        let shown = view.main == crate::state::MainPage::Inbox;
+        (view.inbox_open || shown || !view.inbox_tabs.is_empty()).then(|| Self {
+            shown,
+            asks: view.inbox_tabs.clone(),
+            ask: view.selected_ask.clone().filter(|a| view.inbox_tabs.contains(a)),
+        })
+    }
+
+    /// Put back in view, once the hosts have said their asks: those still there opened again, the one shown shown,
+    /// the page shown if it was.
+    pub fn put(&self, view: &mut crate::state::ViewState, app: &AppState) {
+        view.inbox_open = true;
+        for ask in self.asks.iter().filter(|a| find(app, a).is_some()) {
+            view.open_ask(ask.clone());
+        }
+        view.selected_ask = self.ask.clone().filter(|a| view.inbox_tabs.contains(a));
+        if self.shown {
+            view.main = crate::state::MainPage::Inbox;
+        }
+    }
+}
+
 /// The calls that ask the person something, whose asks are shown in the chat as the Inbox shows them.
 pub const ASKS_PERSON: [&str; 2] = ["mcp__chat__ask_user", "mcp__chat__revise_ask"];
 
@@ -1338,6 +1372,23 @@ mod tests {
             "pictures": [{"name": "a.png", "mime": "image/png", "size": 1}],
             "buttons": [{"label": "A", "picture": "a.png"}, {"label": "B"}], "form": []}))
         .unwrap()
+    }
+
+    #[test]
+    fn kept_inbox() {
+        let mut view = crate::state::ViewState::default();
+        assert_eq!(Kept::of(&view), None);
+        let a = HostItem { host: "h".into(), id: "a".into() };
+        view.main = crate::state::MainPage::Inbox;
+        view.open_ask(a.clone());
+        view.selected_ask = Some(a.clone());
+        let kept = Kept::of(&view).unwrap();
+        assert_eq!(kept, Kept { shown: true, asks: vec![a.clone()], ask: Some(a) });
+        // (an ask no longer there isn't opened again)
+        let mut fresh = crate::state::ViewState::default();
+        kept.put(&mut fresh, &AppState::default());
+        assert!(fresh.inbox_tabs.is_empty() && fresh.selected_ask.is_none());
+        assert_eq!(fresh.main, crate::state::MainPage::Inbox);
     }
 
     #[test]

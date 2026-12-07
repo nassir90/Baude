@@ -100,6 +100,7 @@ pub(crate) struct Server {
     pub models: Value,
     pub inbox: crate::inbox::Inbox,
     pub shared: crate::shared::Shared,
+    pub notes: crate::notes::Notes,
     pub updated: BTreeMap<String, Instant>,
     shutdown: Option<oneshot::Sender<()>>,
     idle: Duration,
@@ -229,7 +230,7 @@ impl Server {
             "home": home(), "pid": std::process::id(), "checkout": self.checkout, "init": self.identity["init"],
             "commit": self.commit, "made": self.made, "heads": self.heads(),
             "update": null, "restart": self.restart_state(), "providers": [], "mesh": mesh,
-            "notes": format!(":{}", crate::bot::docs_key(&self.dir, &self.sessions)), "edits": "", "front": [], "health": self.health.state(),
+            "notes": self.notes.seen, "edits": self.notes.edits_seen, "front": [], "health": self.health.state(),
             "usage_alerts": [],
             "telemetry": {
                 "on": true, "line_profiler": false, "line_profiling": false, "trace_memory": false, "machine": true,
@@ -340,6 +341,7 @@ impl Server {
             crate::inbox::question_closed(self, &sid, &rid, false);
         }
         sessions::rename_overdue(self);
+        crate::notes::look(self);
         if self.inbox.woken || crate::inbox::due(self) {
             crate::inbox::deliver(self);
         }
@@ -658,6 +660,10 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
                 Dispatch::Continue
             };
         }
+        _ if crate::notes::OPS.contains(&op) => {
+            crate::notes::op(host, &mut server, conn, &msg);
+            None
+        }
         "bot_docs" | "memory" if msg["session"] == crate::shared::SESSION => {
             Some(crate::shared::op(&mut server, conn, &msg))
         }
@@ -853,6 +859,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         sessions,
         inbox,
         shared: crate::shared::Shared::default(),
+        notes: crate::notes::Notes::new(),
         checkout,
         dir: options.state.clone(),
         identity,

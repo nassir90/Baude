@@ -22,7 +22,7 @@ const MARGIN: i32 = 22;
 /// A list item's text in from the margin: LIST_PAD, then INDENT a level (markdownview.INDENT_STEP).
 const LIST_PAD: i32 = 6;
 const INDENT: i32 = 18;
-const MARKER_COL: i32 = 16;
+const MARKER_COL: i32 = 20;
 /// Headings' space above and below, at an 11px text (scaled to the text's size), and the deeper ones' grey.
 const HEADING_SPACE: [(i32, i32); 6] = [(20, 6), (18, 6), (16, 4), (14, 4), (12, 4), (12, 4)];
 const HEADING_INK: [f32; 6] = [1., 1., 0.82, 0.7, 0.7, 0.6];
@@ -212,13 +212,13 @@ impl PageEditor {
         add(t);
         let t = tag("pre");
         t.set_family(Some("monospace"));
-        t.set_left_margin(34);
+        t.set_left_margin(34 - MARGIN);
         t.set_right_margin(34);
         t.set_scale(0.9);
         t.set_paragraph_background(Some("rgba(128,128,128,0.10)"));
         add(t);
         let t = tag("quote");
-        t.set_left_margin(MARGIN + 3 + 10);
+        t.set_left_margin(3 + 10);
         t.set_foreground(Some("rgba(128,128,128,1)"));
         add(t);
         let t = tag("link");
@@ -240,7 +240,7 @@ impl PageEditor {
         t.set_foreground(Some("rgba(0,0,0,0.002)"));
         add(t);
         let t = tag("spaced");
-        t.set_letter_spacing(12 * pango::SCALE);
+        t.set_letter_spacing(16 * pango::SCALE);
         add(t);
         let t = tag("number");
         t.set_weight(700);
@@ -260,7 +260,8 @@ impl PageEditor {
         add(t);
         for level in 0..=8 {
             let t = tag(&format!("item{level}"));
-            let base = MARGIN + LIST_PAD + INDENT * level;
+            // (past the view's own margin, which GTK adds to a tag's)
+            let base = LIST_PAD + INDENT * level;
             // (its marker at the margin, its text MARKER_COL + 6 in, a long one wrapping under its text)
             t.set_left_margin(base + MARKER_COL + 6);
             t.set_indent(-(MARKER_COL + 6));
@@ -467,7 +468,10 @@ impl PageEditor {
         if scroll
             && let Some(s) = current.and_then(|i| self.shown.borrow().get(i).map(|s| s.a.clone()))
         {
-            self.view.scroll_to_mark(&s, 0.1, true, 0., 0.3);
+            // (once it's laid out, and only as far as brings it into view: scrolled before that, the view lost its
+            // place and showed nothing)
+            let view = self.view.clone();
+            glib::idle_add_local_once(move || view.scroll_mark_onscreen(&s));
         }
     }
 
@@ -584,8 +588,11 @@ impl PageEditor {
                 _ => {}
             }
             for (range, kind) in &look.spans {
-                // (a bulleted item's own marker and spaces: done above)
-                if *kind == Look::Hidden && matches!(look.kind, LineKind::Item { bullet: true, .. }) {
+                // (a bulleted item's own marker and spaces: done above; a link's brackets in it, as anywhere)
+                if *kind == Look::Hidden
+                    && matches!(look.kind, LineKind::Item { bullet: true, .. })
+                    && range.start <= line.len() - line.trim_start().len()
+                {
                     continue;
                 }
                 let name = match kind {

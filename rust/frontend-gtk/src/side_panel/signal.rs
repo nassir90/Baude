@@ -141,6 +141,7 @@ pub fn window(shell: &Rc<Shell>) {
 /// Whether Signal's still settling what the scenes asked (a shot waits): looking names up, or a card or popover
 /// asked for not open yet.
 pub fn settling(shell: &Rc<Shell>) -> bool {
+    window(shell); // (what's asked tried again as the shot waits: nothing else asks once all's quiet)
     let Some(signal) = signal() else { return false };
     let pending = shell.scene.iter().any(|a| {
         if a.starts_with("signal-pop:") {
@@ -153,7 +154,22 @@ pub fn settling(shell: &Rc<Shell>) -> bool {
         .iter()
         .filter_map(|a| a.strip_prefix("signal-card:"))
         .any(|n| !shell.panel.pages.signal.showing(n));
-    signal.busy() || pending || card
+    if std::env::var_os("BAUDE_SIGNAL_DEBUG").is_some() {
+        let (activity, waiting, part) = signal.with(|s| (s.activity.clone(), s.waiting, s.reader.part));
+        eprintln!("signal settling: busy={} activity={activity:?} waiting={waiting} part={part:?} pending={pending} card={card} popover={:?}",
+            signal.busy(), with(|w| w.popover.as_ref().map(|p| (p.is_visible(), p.is_mapped(), p.parent().is_some(), p.width(), p.height()))));
+    }
+    // (ready, then drawn: what just opened laid out and shown before the shot)
+    thread_local! {
+        static READY_AT: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+    }
+    if signal.busy() || pending || card {
+        READY_AT.set(None);
+        return true;
+    }
+    let at = READY_AT.get().unwrap_or_else(std::time::Instant::now);
+    READY_AT.set(Some(at));
+    at.elapsed() < Duration::from_millis(800)
 }
 
 /// A name's link's popover opened, as a click on it would (the scenes' signal-pop): false till its link's drawn.
@@ -179,11 +195,14 @@ fn scene_popover(shell: &Rc<Shell>, name: &str) -> bool {
             open_ref(shell, &signal, name, label);
             return with(|w| w.popover.is_some());
         }
+        // (the reply's labels in reading order: its first link to the name)
+        let mut children = Vec::new();
         let mut child = w.first_child();
         while let Some(c) = child {
             child = c.next_sibling();
-            stack.push(c);
+            children.push(c);
         }
+        stack.extend(children.into_iter().rev());
     }
     false
 }
@@ -619,12 +638,23 @@ fn popup(pop: &gtk::Popover, anchor: &gtk::Label) {
         glib::idle_add_local_once(move || p.unparent());
     });
     with(|w| w.popover = Some(pop.clone()));
-    pop.popup();
+    // (popped once the frame that made it is drawn: a label presents only its own menu as it's allocated, so this
+    // one's presented itself)
+    let pop2 = pop.clone();
+    glib::idle_add_local_once(move || {
+        if pop2.parent().is_some_and(|p| p.is_mapped()) && with(|w| w.popover.as_ref() == Some(&pop2)) {
+            pop2.popup();
+            pop2.present();
+        }
+    });
 }
 
 /// The popover open now, drawn again as Signal's answer comes (a lookup popover's).
 fn refresh_popover() {
     let Some(pop) = with(|w| w.popover.clone()) else { return };
+    if pop.is_visible() {
+        pop.present();
+    }
     if let Some(redraw) = unsafe { pop.data::<Box<dyn Fn()>>("redraw") } {
         unsafe { (redraw.as_ref())() };
     }

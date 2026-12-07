@@ -384,20 +384,35 @@ impl MetaRun {
             self.relayed(&host, session.as_deref(), frame);
         }
         let Some(session) = session else { return };
-        let heard = self.chat.try_with_untracked(|c| c.heard).unwrap_or(0);
-        let frames: Vec<Value> = self.network.read(|app| {
-            app.hosts
-                .remotes
-                .get(&host)
-                .and_then(|r| r.transcripts.get(&session))
-                .map(|t| t.live.get(heard..).unwrap_or_default().to_vec())
-                .unwrap_or_default()
-        });
-        if frames.is_empty() {
+        let (heard, read_cleared) = self
+            .chat
+            .try_with_untracked(|c| (c.heard, c.heard_cleared))
+            .unwrap_or_default();
+        let Some((frames, cleared)) = self.network.read(|app| {
+            let transcript = app.hosts.remotes.get(&host)?.transcripts.get(&session)?;
+            // (emptied since it was read: attached again; what's there now came since)
+            let from = if read_cleared == Some(transcript.cleared) {
+                heard
+            } else {
+                0
+            };
+            Some((
+                transcript.live.get(from..).unwrap_or_default().to_vec(),
+                transcript.cleared,
+            ))
+        }) else {
+            return;
+        };
+        let restarted = read_cleared != Some(cleared);
+        if frames.is_empty() && !restarted {
             return;
         }
         let mut ended = false;
         self.chat.try_update(|c| {
+            if restarted {
+                c.heard = 0;
+                c.heard_cleared = Some(cleared);
+            }
             c.heard += frames.len();
             for frame in &frames {
                 ended |= c.heard(frame);

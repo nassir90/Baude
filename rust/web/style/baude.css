@@ -396,7 +396,7 @@ mark.find-match { background: var(--find-match); color: #1e1e1e; border-radius: 
 .meta-archived { background: color-mix(in srgb, var(--diff-archived) calc(var(--diff-mark-alpha) * 100%), transparent); }
 .meta-edited { background: color-mix(in srgb, var(--diff-edited) calc(var(--diff-mark-alpha) * 100%), transparent); }
 .meta-highlighted { background: color-mix(in srgb, var(--libadwaita-accent_bg_color) calc(var(--diff-mark-alpha) * 100%), transparent); }
-.meta-note { flex: none; }
+.meta-note { flex: none; opacity: 0.9; }
 .message.error { color: var(--libadwaita-error_color); }
 .change-box .tool-header { opacity: 1; white-space: normal; }
 .change-box.undone .change-said { opacity: 0.6; }

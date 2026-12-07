@@ -63,6 +63,24 @@ pub async fn walk(walk: &mut Walk<'_>, mobile: bool) {
     {
         return;
     }
+    // (its card has what the tool gave back, as its result came)
+    let answered = chrome
+        .wait_for(
+            "[...document.querySelectorAll('.meta-page .tool-toggle')].some(t => t.textContent == 'Output')",
+            "the call's output",
+        )
+        .await;
+    if answered.is_err() {
+        let kept = chrome
+            .eval("localStorage.getItem('baude.meta')")
+            .await
+            .unwrap_or_default();
+        walk.step(
+            "meta output",
+            answered.map_err(|e| format!("{e}; Meta kept {kept}")),
+        )
+        .await;
+    }
     if !mobile {
         walk.step(
             "meta highlighted",

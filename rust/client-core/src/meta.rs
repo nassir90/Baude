@@ -69,6 +69,9 @@ pub struct Conversation {
     /// How many of its session's live frames have been read (they're read again from the start after a reload).
     #[serde(skip)]
     pub heard: usize,
+    /// Its session's live frames' clear count when they were read (Transcript::cleared).
+    #[serde(skip)]
+    pub heard_cleared: Option<u64>,
 }
 
 fn trimmed(text: &str, most: usize) -> String {
@@ -145,6 +148,7 @@ impl Conversation {
                 self.host = Some(start.host.clone());
                 self.session = None;
                 self.heard = 0;
+                self.heard_cleared = None;
                 self.started_with = start.with();
                 start.request(&format!("{}\n\n{earlier}{since}{text}", start.index))
             }
@@ -166,6 +170,7 @@ impl Conversation {
         }
         self.session = Some(session);
         self.heard = 0;
+        self.heard_cleared = None;
         true
     }
 

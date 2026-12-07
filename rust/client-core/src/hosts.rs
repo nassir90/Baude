@@ -204,7 +204,7 @@ impl Remote {
         self.state.link = LinkState::Disconnected(reason);
         self.state.attached.clear();
         for transcript in self.state.transcripts.values_mut() {
-            transcript.live.clear();
+            transcript.clear_live();
         }
     }
 }

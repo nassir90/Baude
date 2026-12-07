@@ -174,6 +174,18 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
     };
     provide_context(shell);
     let chat_open = move || view.with(|v| v.selected_chat.is_some() || v.inbox_open || v.meta_open);
+    // (which page the main area shows, so it's made again only when that changes, not on every change of the view)
+    let page = Memo::new(move |_| {
+        view.with(|v| {
+            if v.meta_open {
+                Page::Meta
+            } else if v.inbox_open {
+                Page::Inbox
+            } else {
+                Page::Chat
+            }
+        })
+    });
     view! {
         <div class="baude-window" class:chat-open=chat_open>
             <header class="headerbar baude-frame">
@@ -203,19 +215,23 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
             <main class="window-body">
                 <Sidebar/>
                 <div class="baude-main baude-inside">
-                    {move || {
-                        if view.with(|v| v.meta_open) {
-                            view! { <crate::metaview::MetaPage/> }.into_any()
-                        } else if view.with(|v| v.inbox_open) {
-                            view! { <InboxPage/> }.into_any()
-                        } else {
-                            view! { <ChatPane/> }.into_any()
-                        }
+                    {move || match page.get() {
+                        Page::Meta => view! { <crate::metaview::MetaPage/> }.into_any(),
+                        Page::Inbox => view! { <InboxPage/> }.into_any(),
+                        Page::Chat => view! { <ChatPane/> }.into_any(),
                     }}
                 </div>
             </main>
         </div>
     }
+}
+
+/// What the main area shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Chat,
+    Inbox,
+    Meta,
 }
 
 const VIEW_KEY: &str = "baude.view";

@@ -1553,7 +1553,7 @@ fn run_codex_login(
     fresh: bool,
     method: &'static str,
 ) -> std::io::Result<()> {
-    let exe = crate::deps::program("codex").unwrap_or_else(|| PathBuf::from("codex"));
+    let exe = crate::codex::exe().unwrap_or_else(|| PathBuf::from("codex"));
     let mut cmd = Command::new(&exe);
     cmd.args(["-c", "cli_auth_credentials_store=\"file\"", "login"]);
     if method == "device" {

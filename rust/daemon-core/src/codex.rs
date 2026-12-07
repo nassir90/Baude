@@ -476,6 +476,9 @@ pub(crate) fn mode(mode: Option<&str>) -> &'static str {
 
 /// codex, unless Settings → Dependencies hides it.
 pub(crate) fn exe() -> Option<PathBuf> {
+    if crate::deps::hidden_has("codex") {
+        return None;
+    }
     crate::deps::program("codex")
 }
 

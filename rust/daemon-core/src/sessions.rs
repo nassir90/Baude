@@ -156,7 +156,7 @@ pub(crate) fn program(model: &Value) -> &'static str {
 pub(crate) fn can_run(server: &Server, model: &Value) -> bool {
     match program(model) {
         "claude" => agent::claude().is_some(),
-        "codex" => agent::executable(Path::new("codex")).is_some(),
+        "codex" => crate::codex::exe().is_some(),
         // (agy here isn't every Antigravity model: one it lists, (none listed: agy here gone))
         "antigravity" => {
             crate::antigravity::exe().is_some()

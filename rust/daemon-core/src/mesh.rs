@@ -313,7 +313,6 @@ impl Mesh {
     }
 
     /// The members reached now, nearest first (by hops, then id), as Python's Shared.find walks them.
-    #[allow(dead_code)] // (the ports' that ask members: shared docs, deciders)
     pub(crate) fn nearest(&self, local: &str) -> Vec<String> {
         let mut members: Vec<(usize, String)> =
             self.routes(local).into_iter().map(|(id, (hops, _))| (hops, id)).collect();
@@ -321,8 +320,31 @@ impl Mesh {
         members.into_iter().map(|(_, id)| id).collect()
     }
 
+    /// The deciders of the members reached, as their records say them: [(member id, its name, [decider])], by name.
+    pub(crate) fn member_deciders(&self, local: &str, own: &str) -> Vec<(String, String, Vec<Value>)> {
+        let mut members: Vec<String> = self.routes(local).into_keys().collect();
+        members.sort_by_key(|m| self.name(local, own, m).to_lowercase());
+        members
+            .into_iter()
+            .filter_map(|m| {
+                let info = &self.records.get(&m)?["info"];
+                let decs = crate::deciders::from_record(&info["deciders"]);
+                (!decs.is_empty()).then(|| (m, text(&info["name"]).unwrap_or_default().to_owned(), decs))
+            })
+            .collect()
+    }
+
+    /// A member reached, by its id or its name (any case): its id.
+    pub(crate) fn member_named(&self, local: &str, own: &str, name: &str) -> Option<String> {
+        let routes = self.routes(local);
+        if routes.contains_key(name) {
+            return Some(name.to_owned());
+        }
+        let low = name.to_lowercase();
+        routes.into_keys().find(|m| self.name(local, own, m).to_lowercase() == low)
+    }
+
     /// Are there links made from here (Python's mesh.outs)?
-    #[allow(dead_code)] // (the ports' that ask members: shared docs, deciders)
     pub(crate) fn has_outs(&self) -> bool {
         !self.configured.is_empty()
     }
@@ -560,7 +582,7 @@ impl Mesh {
         let local = server.id().to_owned();
         let mut info = server.hello();
         info["providers"] = json!([]);
-        info["deciders"] = json!([]);
+        info["deciders"] = crate::deciders::published(server);
         info["commit"] = json!(server.commit);
         info["made"] = json!(server.made);
         info["heads"] = json!(server.heads());
@@ -1389,7 +1411,6 @@ impl Mesh {
     /// Requests to member to's host, sent in turn on one tunnel past hello, as Python's mesh.channel and
     /// Shared._ask_all have it: their answers in order (an error answer's text as Err in its place); Err if it can't
     /// be reached, or the tunnel's lost before they're answered.
-    #[allow(dead_code)] // (the ports' that ask members: shared docs, deciders)
     pub(crate) async fn ask_all(
         host: &Host,
         to: &str,

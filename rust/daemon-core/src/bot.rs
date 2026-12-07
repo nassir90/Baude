@@ -1,8 +1,7 @@
 use std::{
     fs, io,
     os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
-    process::Command,
+    path::Path,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -111,7 +110,7 @@ pub(crate) fn set(server: &Server, session: &mut Session, msg: &Value) -> Result
         for key in ["bot_child_done", "bot_child_archive_at"] {
             session.meta.as_object_mut().unwrap().shift_remove(key);
         }
-        docs(&folder).map_err(|e| e.to_string())?;
+        crate::docs::docs_folder(&folder)?;
         let seen = folder.join("memory.seen.md");
         if !seen.exists() {
             write_atomic(&seen, b"").map_err(|e| e.to_string())?;
@@ -143,117 +142,6 @@ pub(crate) fn picture(server: &Server, session: &Session, msg: &Value) -> io::Re
         "bot_picture",
         json!({"session":session.session_id(),"picture":picture}),
     ))
-}
-
-pub(crate) fn memory(server: &Server, session: &Session, msg: &Value) -> io::Result<Value> {
-    let folder = bot_dir(&server.dir, &session.meta);
-    let path = docs(&folder)?;
-    let seen_path = folder.join("memory.seen.md");
-    let mtime = |path: &Path| {
-        fs::metadata(path)
-            .ok()
-            .map(|st| i128::from(st.mtime()) * 1_000_000_000 + i128::from(st.mtime_nsec()))
-    };
-    let mut stale = false;
-    if let Some(text) = msg["text"].as_str() {
-        stale = msg
-            .get("base_mtime")
-            .is_some_and(|base| *base != json!(mtime(&path)));
-        if !stale {
-            write_strict(&path, text.as_bytes(), None)?;
-            if let Some(seen) = msg["seen"].as_str() {
-                write_strict(&seen_path, seen.as_bytes(), None)?;
-            }
-        }
-    }
-    let text = fs::read_to_string(&path)?;
-    let seen = match fs::read_to_string(&seen_path) {
-        Ok(seen) => seen,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            write_atomic(&seen_path, text.as_bytes())?;
-            text.clone()
-        }
-        Err(error) => return Err(error),
-    };
-    let mut fields = json!({"session":session.session_id(),"text":text,"seen":seen,"mtime":mtime(&path),"path":path});
-    if stale {
-        fields["error"] = json!("the Bot changed its memory since it was read");
-        Ok(reply(msg, "error", fields))
-    } else {
-        version(&folder)?;
-        Ok(reply(msg, "memory", fields))
-    }
-}
-
-fn docs(folder: &Path) -> io::Result<PathBuf> {
-    let docs = folder.join("docs");
-    if docs.symlink_metadata().is_ok_and(|st| st.is_symlink()) {
-        return Err(io::Error::other("Bot docs cannot be a link"));
-    }
-    mkdir(&docs)?;
-    let home = docs.join("Home.md");
-    if home.symlink_metadata().is_ok_and(|st| st.is_symlink()) {
-        return Err(io::Error::other("Bot memory cannot be a link"));
-    }
-    for old in [docs.join("memory.md"), folder.join("memory.md")] {
-        if old.symlink_metadata().is_ok_and(|st| st.is_file()) {
-            let mut merged = fs::read_to_string(&home).unwrap_or_default();
-            if !merged.trim().is_empty() {
-                merged.push_str("\n\n");
-            }
-            merged.push_str(&fs::read_to_string(&old)?);
-            write_atomic(&home, merged.as_bytes())?;
-            fs::remove_file(old)?;
-        }
-    }
-    if !home.exists() {
-        write_atomic(&home, b"")?;
-    }
-    Ok(home)
-}
-
-fn version(folder: &Path) -> io::Result<()> {
-    let git = |args: &[&str]| {
-        Command::new("git")
-            .arg("-C")
-            .arg(folder)
-            .args(args)
-            .output()
-    };
-    let check = |args: &[&str]| {
-        let output = git(args)?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(io::Error::other(
-                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            ))
-        }
-    };
-    if !folder.join(".git").exists() {
-        check(&["init", "-q"])?;
-    }
-    check(&["add", "-A", "--", "docs"])?;
-    match git(&["diff", "--cached", "--quiet", "--", "docs"])?
-        .status
-        .code()
-    {
-        Some(0) => Ok(()),
-        Some(1) => check(&[
-            "-c",
-            "user.name=Baude",
-            "-c",
-            "user.email=baude@localhost",
-            "commit",
-            "-q",
-            "-m",
-            "Update Bot docs",
-            "--only",
-            "--",
-            "docs",
-        ]),
-        _ => Err(io::Error::other("could not check Bot docs")),
-    }
 }
 
 pub(crate) fn recover(dir: &Path, session: &mut Session) -> io::Result<()> {

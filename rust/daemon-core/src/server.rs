@@ -98,6 +98,11 @@ pub(crate) struct Server {
     pub next: u64,
     pub checkout: PathBuf,
     pub models: Value,
+    pub inbox: crate::inbox::Inbox,
+    pub shared: crate::shared::Shared,
+    pub notes: crate::notes::Notes,
+    pub usage_alerts: crate::usagealerts::UsageAlerts,
+    pub deciders: std::sync::Arc<crate::deciders::Deciders>,
     pub updated: BTreeMap<String, Instant>,
     /// A Bot's tasks, the terminals here, Bots' browsers on phones and Emission panes watching (BaudeInternal#602).
     pub tasks: crate::tasks::Tasks,
@@ -232,8 +237,8 @@ impl Server {
             "home": home(), "pid": std::process::id(), "checkout": self.checkout, "init": self.identity["init"],
             "commit": self.commit, "made": self.made, "heads": self.heads(),
             "update": null, "restart": self.restart_state(), "providers": [], "mesh": mesh,
-            "notes": format!(":{}", crate::bot::docs_key(&self.dir, &self.sessions)), "edits": "", "front": [], "health": self.health.state(),
-            "usage_alerts": [],
+            "notes": self.notes.seen, "edits": self.notes.edits_seen, "front": [], "health": self.health.state(),
+            "usage_alerts": self.usage_alerts.items,
             "telemetry": {
                 "on": true, "line_profiler": false, "line_profiling": false, "trace_memory": false, "machine": true,
                 "profiling": [
@@ -340,8 +345,16 @@ impl Server {
             return;
         }
         self.expire_drafts();
-        self.dirty |= sessions::resolve_asks(&mut self.sessions);
+        let mut closed = Vec::new();
+        self.dirty |= sessions::resolve_asks(&mut self.sessions, &mut closed);
+        for (sid, rid) in closed {
+            crate::inbox::question_closed(self, &sid, &rid, false);
+        }
         sessions::rename_overdue(self);
+        crate::notes::look(self);
+        if self.inbox.woken || crate::inbox::due(self) {
+            crate::inbox::deliver(self);
+        }
         if self.restart_requested && self.restart_holds.is_empty() && self.blockers().is_empty() {
             self.halt(true);
             return;
@@ -638,7 +651,16 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         | "access_set" => Some("access_write"),
         "start" => Some("spawn"),
         "read_file" => Some("manage_read"),
-        "access" => Some("access_read"),
+        "access" | "usage_alert_dismiss" => Some("access_read"),
+        // (the Inbox's, notes', feedback's and deciders' ops, chatless: checked as they come, as Python's are)
+        "notes" if msg["action"] == "write" => Some("manage_write"),
+        "notes" | "edits" => Some("manage_read"),
+        "edit_propose" | "edit_revise" | "edit_withdraw" | "edit_decide" | "edit_adopt" => Some("manage_write"),
+        "feedback" => Some("access_write"),
+        "deciders" if matches!(msg["what"].as_str(), Some("add" | "remove" | "test")) => Some("access_write"),
+        "deciders" | "decide" => Some("providers"),
+        "fixes" if matches!(msg["what"].as_str(), Some("list" | "shot")) => Some("access_read"),
+        "fixes" => Some("access_write"),
         _ => None,
     };
     if let Some(cap) = cap.filter(|cap| !server.allowed(conn, cap, None)) {
@@ -748,6 +770,44 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 Dispatch::Continue
             };
         }
+        "usage_alert_dismiss" => Some(crate::usagealerts::dismiss(&mut server, &msg)),
+        "search_chats" => crate::search::op(host, &server, conn, &msg),
+        "autofix" => {
+            let session = text(&msg["session"]).and_then(|sid| server.sessions.get(sid));
+            let cap = if msg["on"].is_null() { "manage_read" } else { "manage_write" };
+            if session.is_some_and(|s| !server.allowed(conn, cap, Some(s))) {
+                Some(deny(&msg, cap))
+            } else {
+                crate::autofix::op(host, &server, conn, &msg)
+            }
+        }
+        "deciders" => {
+            crate::deciders::op(host, &server, conn, &msg);
+            None
+        }
+        "decide" => {
+            crate::deciders::decide(host, conn, &msg);
+            None
+        }
+        "fixes" => {
+            crate::fixes::fixes(host, conn, &msg, &server.checkout);
+            None
+        }
+        "feedback" => {
+            let name = server.name().to_owned();
+            crate::fixes::feedback(host, conn, &msg, &server.checkout, &server.dir, &name);
+            None
+        }
+        _ if crate::notes::OPS.contains(&op) => {
+            crate::notes::op(host, &mut server, conn, &msg);
+            None
+        }
+        "bot_docs" | "memory" if msg["session"] == crate::shared::SESSION => {
+            Some(crate::shared::op(&mut server, conn, &msg))
+        }
+        _ if crate::inbox::OPS.contains(&op) || op == "draft_save" && !msg["ask"].is_null() => {
+            crate::inbox::op(host, &mut server, conn, &msg)
+        }
         "terminal" | "terminal_in" | "terminal_resize" | "terminal_close" | "terminals" => {
             crate::terminal::take(&mut server, conn, &msg).map(|bad| error(&msg, bad))
         }
@@ -770,6 +830,10 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
     };
     if let Some(result) = result {
         server.send(conn, result);
+    }
+    if server.inbox.woken {
+        // (an Inbox answer to tell its chat: at once, as Python's woken watch does)
+        crate::inbox::deliver(&mut server);
     }
     Dispatch::Continue
 }
@@ -986,11 +1050,19 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .join("mesh-endpoints.json");
+    let mut sessions = load_sessions(&options.state);
+    crate::rotate::settle(&options.state, &mut sessions);
+    let inbox = crate::inbox::Inbox::load(&options.state, &sessions);
     let local = Arc::new(Mutex::new(Server {
         health: crate::health::Health::start(&options.state, &[]),
         mesh: Mesh::load(&options.state)?,
         access: Access::load(&options.state),
-        sessions: load_sessions(&options.state),
+        sessions,
+        inbox,
+        shared: crate::shared::Shared::default(),
+        notes: crate::notes::Notes::new(),
+        usage_alerts: crate::usagealerts::UsageAlerts::load(&options.state),
+        deciders: crate::deciders::Deciders::load(&options.state),
         checkout,
         dir: options.state.clone(),
         identity,
@@ -1042,6 +1114,8 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         }
     }
     Mesh::start(&local);
+    crate::shared::start(&local);
+    crate::autofix::start(&local);
     crate::tasks::start(&local, &options.socket);
     tokio::spawn(watch_health(local.clone()));
     let mut connections = tokio::task::JoinSet::new();

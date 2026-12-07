@@ -278,3 +278,12 @@ pub(crate) fn note(path: &str, branch: &str) -> Value {
     );
     json!({"type": "_note", "text": format!("worktree {name} was removed: made again from its branch {branch}")})
 }
+
+/// The error a request whose chat's folder is gone is answered with: what to do, said as it is, and why and where.
+pub(crate) fn refused(msg: &Value, gone: &Gone) -> Value {
+    crate::server::reply(
+        msg,
+        "error",
+        json!({"error": gone.said, "plain": true, "gone": {"why": gone.why, "folder": gone.folder}}),
+    )
+}

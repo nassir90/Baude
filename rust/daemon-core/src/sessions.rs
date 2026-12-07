@@ -45,34 +45,10 @@ fn failure(msg: &Value, issue: Failure) -> Value {
             format!("{}: {}", os_error_name(&issue), os_text(&issue, None)),
         ),
         Failure::Reply(value) => value,
-        Failure::Gone(gone) => reply(
-            msg,
-            "error",
-            json!({"error": gone.said, "plain": true, "gone": {"why": gone.why, "folder": gone.folder}}),
-        ),
+        Failure::Gone(gone) => crate::worktree::refused(msg, &gone),
     }
 }
 
-/// A session's worktree that's gone made again from its branch before its claude starts there, those watching it,
-/// and conn, told so (serverrun.restore_folder). Gone if it can't be.
-fn restore_folder(server: &mut Server, conn: u64, session: &Session) -> Result<(), Failure> {
-    let Some(cwd) = text(&session.meta["cwd"]).filter(|c| !Path::new(c).is_dir()) else { return Ok(()) };
-    let cwd = cwd.to_owned();
-    let transcript = session.transcript(&server.dir);
-    let Some(branch) = crate::worktree::restore(&cwd, transcript.as_deref()).map_err(Failure::Gone)? else {
-        return Ok(());
-    };
-    eprintln!("baude-server: made {cwd} again, on {branch}, for {}", session.session_id());
-    let note = json!({"op": "claude", "session": session.session_id(), "msg": crate::worktree::note(&cwd, &branch)});
-    let mut told: Vec<u64> = session.viewers.iter().filter(|(_, live)| **live).map(|(c, _)| *c).collect();
-    if !told.contains(&conn) {
-        told.push(conn);
-    }
-    for c in told {
-        server.send(c, note.clone());
-    }
-    Ok(())
-}
 
 /// The ops Python's serverrun.handle takes to its chats' path (after manage_refused), so one with no session is
 /// answered "no session None" there. in/close/kill/mcp/mcp_close/mcp_line are an agent run's or a relay's only on
@@ -1195,7 +1171,6 @@ fn input(
                 taken.push(json!(given));
                 taken.drain(..taken.len().saturating_sub(64));
             }
-            restore_folder(server, conn, session)?;
             ensure(server, session)?;
             if given.is_some() {
                 session.meta["taken"] = json!(taken);
@@ -1340,8 +1315,7 @@ fn input(
             session.save(&server.dir)?;
             if kind == "rewind_conversation" {
                 session.queue_held = session.busy;
-                restore_folder(server, conn, session)?;
-                ensure(server, session)?;
+                    ensure(server, session)?;
             }
             if kind == "get_context_usage" && session.meta["context_usage"].is_object() {
                 // What it last said, categories too: the listing has its count only.

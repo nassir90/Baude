@@ -79,12 +79,17 @@ fn managed_folder(server: &crate::server::Server, conn: u64, path: &Value) -> bo
         return false;
     };
     let resolved = real(&path);
-    server.sessions.values().any(|s| {
+    let own = server.sessions.values().any(|s| {
         text(&s.meta["cwd"]).is_some_and(|cwd| {
             let folder = real(Path::new(cwd));
             resolved.starts_with(&folder)
         }) && server.allowed(conn, "manage_read", Some(s))
-    })
+    });
+    // (Claude Desktop's chats listed here too: judged by the host's own rule, as a chat with none of its own)
+    own || server.allowed(conn, "manage_read", None)
+        && crate::desktopchats::folders(|cli| server.sessions.contains_key(cli))
+            .iter()
+            .any(|cwd| resolved.starts_with(real(Path::new(cwd))))
 }
 
 /// An op of this module's, taken: checked, then answered on a blocking thread (or refused at once).

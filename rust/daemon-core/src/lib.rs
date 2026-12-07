@@ -6,6 +6,7 @@ mod agenttools;
 mod atomic;
 mod bot;
 mod deps;
+mod desktopchats;
 mod drafts;
 #[allow(dead_code)] // (till the Inbox and tasks ports use them)
 mod forms;

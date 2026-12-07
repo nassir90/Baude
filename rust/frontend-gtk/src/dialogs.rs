@@ -842,22 +842,42 @@ pub fn apply_read_only(shell: &Rc<Shell>) {
     }
 }
 
-/// ☰ → Open in Record: Record started beside Baude on this chat's transcript (a running one handed it).
+/// ☰ → Open in Record: the Record running here handed this chat, else started on it (one gone as it started said).
 pub fn open_record(shell: &Rc<Shell>) {
-    let root = prefs::checkout();
-    let mut command = std::process::Command::new("python3");
-    command.arg(root.join("record.py"));
-    if let Some(item) = shell.view.borrow().selected_chat.clone()
-        && let Some(path) = shell.network.read(|app| {
+    let chat = shell.view.borrow().selected_chat.clone().and_then(|item| {
+        shell.network.read(|app| {
             let r = app.hosts.remotes.get(&item.host)?;
             r.mine().then_some(())?;
             let s = r.chats.iter().find(|c| c.id == item.id)?;
             serde_json::to_value(s).ok()?["path"].as_str().map(str::to_owned)
         })
-    {
-        command.args(["--chat", &path]);
+    });
+    let chat = chat.filter(|p| std::path::Path::new(p).exists());
+    if client_core::record_launch::hand_over(chat.as_deref()).is_some() {
+        return;
     }
-    let _ = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    match client_core::record_launch::start(chat.as_deref()) {
+        Err(why) => toast(&shell.window, &why),
+        Ok(child) => {
+            let child = Rc::new(RefCell::new(child));
+            let weak = Rc::downgrade(shell);
+            let started = std::time::Instant::now();
+            glib::timeout_add_local(Duration::from_millis(500), move || {
+                let gone = child.borrow_mut().try_wait().ok().flatten().is_some();
+                if gone {
+                    if let (Some(said), Some(shell)) = (client_core::record_launch::died(&mut child.borrow_mut()), weak.upgrade()) {
+                        toast(&shell.window, &said);
+                    }
+                    return glib::ControlFlow::Break;
+                }
+                if started.elapsed().as_secs() < client_core::record_launch::RECORD_DIED_S {
+                    glib::ControlFlow::Continue
+                } else {
+                    glib::ControlFlow::Break
+                }
+            });
+        }
+    }
 }
 
 /// Promote… / Bot Settings… for a chat on a host (sidebarmenu.ask_bot).

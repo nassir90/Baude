@@ -23,6 +23,7 @@ pub mod meta_settings;
 pub mod models;
 pub mod network;
 pub mod prefs;
+pub mod record_launch;
 pub mod restart;
 pub mod state;
 pub mod subscriptions;

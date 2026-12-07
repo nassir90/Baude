@@ -483,19 +483,36 @@ impl Shell {
         Some(transcript_report::report(&head, entries, most))
     }
 
-    pub(super) fn open_record(&mut self) {
-        let mut command = std::process::Command::new("python3");
-        command.arg(prefs::checkout().join("record.py"));
-        if let Some(item) = self.view.selected_chat.clone()
-            && let Some(path) = self.network.read(|app| {
+    /// ☰ → Open in Record: the Record running here handed this chat, else started on it (one gone as it started said).
+    pub(super) fn open_record(&mut self, cx: &mut Context<Self>) {
+        let chat = self.view.selected_chat.clone().and_then(|item| {
+            self.network.read(|app| {
                 let r = app.hosts.remotes.get(&item.host)?;
                 r.mine().then_some(())?;
                 serde_json::to_value(r.chats.iter().find(|c| c.id == item.id)?).ok()?["path"].as_str().map(str::to_owned)
             })
-        {
-            command.args(["--chat", &path]);
+        });
+        let chat = chat.filter(|p| std::path::Path::new(p).exists());
+        if client_core::record_launch::hand_over(chat.as_deref()).is_some() {
+            return;
         }
-        let _ = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+        match client_core::record_launch::start(chat.as_deref()) {
+            Err(why) => self.toast(why, cx),
+            Ok(mut child) => {
+                cx.spawn(async move |weak, cx| {
+                    for _ in 0..client_core::record_launch::RECORD_DIED_S * 2 {
+                        cx.background_executor().timer(Duration::from_millis(500)).await;
+                        if child.try_wait().ok().flatten().is_some() {
+                            if let Some(said) = client_core::record_launch::died(&mut child) {
+                                let _ = weak.update(cx, |this, cx| this.toast(said, cx));
+                            }
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+        }
     }
 
     /// Whether the open chat is read-only: chosen, or archived (☰'s item checked and greyed).

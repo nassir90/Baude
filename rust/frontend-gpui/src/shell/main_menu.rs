@@ -136,7 +136,7 @@ impl Shell {
 
     fn main_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            Action::Record => self.open_record(),
+            Action::Record => self.open_record(cx),
             Action::CopyTranscript => self.copy_transcript(cx),
             Action::ReadOnly => self.toggle_read_only(cx),
             Action::Maximise => self.maximise(cx),

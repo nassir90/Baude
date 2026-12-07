@@ -495,7 +495,7 @@ pub(crate) fn memory_reply(server: &Server, msg: &Value, meta: &Value) -> Value 
     }
 }
 
-fn senders_path(dir: &Path, sid: &str) -> PathBuf {
+pub(crate) fn senders_path(dir: &Path, sid: &str) -> PathBuf {
     dir.join("senders").join(format!("{sid}.json"))
 }
 
@@ -559,6 +559,7 @@ fn session_request(
                 .entry(conn)
                 .and_modify(|live| *live |= msg["live"] == true)
                 .or_insert(msg["live"] == true);
+            crate::autofix::held(server, session, conn);
             reply(
                 msg,
                 "attached",
@@ -881,6 +882,7 @@ fn session_request(
             }
         }
         "bot_picture" => bot::picture(server, session, msg)?,
+        "rotate" => crate::rotate::op(server, session, msg),
         "memory" => {
             if !session.meta["bot"].is_object() {
                 bot::not_a_bot(msg)
@@ -1259,6 +1261,7 @@ fn input(
             }
             reuse(session);
             session.busy = true;
+            session.turn_began = Some(now());
             session.meta["said"] = json!(now());
             session.save(&server.dir)?;
             server.dirty = true;
@@ -1540,6 +1543,9 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 if matches!(kind.as_str(), "assistant" | "stream_event")
                     && msg["parent_tool_use_id"].is_null()
                 {
+                    if !session.busy {
+                        session.turn_began = Some(now());
+                    }
                     session.busy = true;
                 }
                 if kind == "assistant" && msg["parent_tool_use_id"].is_null() {
@@ -1548,6 +1554,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 }
                 server.dirty |= session.track.follow(&msg);
                 if kind == "result" {
+                    crate::autofix::turn_over(&mut session, now());
                     session.busy = false;
                     crate::inbox::turn_over(server, &session, &msg);
                     asks_gone(server, &mut session);

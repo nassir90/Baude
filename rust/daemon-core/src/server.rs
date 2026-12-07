@@ -102,6 +102,7 @@ pub(crate) struct Server {
     pub shared: crate::shared::Shared,
     pub notes: crate::notes::Notes,
     pub usage_alerts: crate::usagealerts::UsageAlerts,
+    pub deciders: std::sync::Arc<crate::deciders::Deciders>,
     pub updated: BTreeMap<String, Instant>,
     shutdown: Option<oneshot::Sender<()>>,
     idle: Duration,
@@ -671,6 +672,24 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
             };
         }
         "usage_alert_dismiss" => Some(crate::usagealerts::dismiss(&mut server, &msg)),
+        "search_chats" => crate::search::op(host, &server, conn, &msg),
+        "autofix" => {
+            let session = text(&msg["session"]).and_then(|sid| server.sessions.get(sid));
+            let cap = if msg["on"].is_null() { "manage_read" } else { "manage_write" };
+            if session.is_some_and(|s| !server.allowed(conn, cap, Some(s))) {
+                Some(deny(&msg, cap))
+            } else {
+                crate::autofix::op(host, &server, conn, &msg)
+            }
+        }
+        "deciders" => {
+            crate::deciders::op(host, &server, conn, &msg);
+            None
+        }
+        "decide" => {
+            crate::deciders::decide(host, conn, &msg);
+            None
+        }
         "fixes" => {
             crate::fixes::fixes(host, conn, &msg, &server.checkout);
             None
@@ -870,7 +889,8 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .join("mesh-endpoints.json");
-    let sessions = load_sessions(&options.state);
+    let mut sessions = load_sessions(&options.state);
+    crate::rotate::settle(&options.state, &mut sessions);
     let inbox = crate::inbox::Inbox::load(&options.state, &sessions);
     let local = Arc::new(Mutex::new(Server {
         health: crate::health::Health::start(&options.state, &[]),
@@ -881,6 +901,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         shared: crate::shared::Shared::default(),
         notes: crate::notes::Notes::new(),
         usage_alerts: crate::usagealerts::UsageAlerts::load(&options.state),
+        deciders: crate::deciders::Deciders::load(&options.state),
         checkout,
         dir: options.state.clone(),
         identity,
@@ -928,6 +949,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     }
     Mesh::start(&local);
     crate::shared::start(&local);
+    crate::autofix::start(&local);
     tokio::spawn(watch_health(local.clone()));
     let mut connections = tokio::task::JoinSet::new();
     let mut watch = interval(Duration::from_millis(500));

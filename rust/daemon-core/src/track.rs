@@ -236,6 +236,11 @@ impl Track {
             .collect()
     }
 
+    /// The subagents running in the background, by id.
+    pub fn background_agents(&self) -> Vec<String> {
+        self.background_agents.iter().cloned().collect()
+    }
+
     pub fn is_tracking(&self) -> bool {
         !(self.calls.is_empty()
             && self.tasks.is_empty()

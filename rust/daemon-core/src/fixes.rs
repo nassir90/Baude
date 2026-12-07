@@ -69,7 +69,7 @@ fn fixes_home() -> PathBuf {
     data_dir(&["baude", "fixes"])
 }
 
-fn gh_path() -> Option<PathBuf> {
+pub(crate) fn gh_path() -> Option<PathBuf> {
     if let Some(gh) = std::env::var_os("BAUDE_GH") {
         return (!gh.is_empty()).then(|| PathBuf::from(gh));
     }
@@ -78,20 +78,32 @@ fn gh_path() -> Option<PathBuf> {
     })
 }
 
+/// gh's Dep (deps.info's), as it's said with an error for want of it.
+pub(crate) fn gh_dep() -> Value {
+    let fix = gh_fix();
+    json!({"dep": "gh", "name": "GitHub CLI", "where": "host", "present": false, "fix": fix.is_empty().then_some(None).unwrap_or(Some(fix)),
+           "link": "https://cli.github.com", "group": "deps.git_github", "check": false, "ready": null})
+}
+
+/// The command that installs gh here (schema/deps/gh.json's), or "" where there's none.
+fn gh_fix() -> &'static str {
+    if cfg!(target_os = "macos") {
+        return "brew install gh";
+    }
+    let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let id = release.lines().find_map(|l| l.strip_prefix("ID=")).unwrap_or_default().trim_matches('"').to_owned();
+    match id.as_str() {
+        "fedora" | "rhel" | "centos" => "sudo dnf install gh",
+        "arch" | "manjaro" | "endeavouros" => "sudo pacman -S github-cli",
+        "debian" | "ubuntu" | "linuxmint" | "pop" => "sudo apt install gh",
+        _ => "",
+    }
+}
+
 /// What's said with no gh for feature (deps.say's words for it; the deps port, #603/#604, will say it in one place).
-fn gh_missing(feature: &str) -> String {
+pub(crate) fn gh_missing(feature: &str) -> String {
     let name = say(feature, &[]).trim_end_matches('…').to_owned();
-    let distro = || {
-        let release = fs::read_to_string("/etc/os-release").unwrap_or_default();
-        let id = release.lines().find_map(|l| l.strip_prefix("ID=")).unwrap_or_default().trim_matches('"').to_owned();
-        match id.as_str() {
-            "fedora" | "rhel" | "centos" => "sudo dnf install gh",
-            "arch" | "manjaro" | "endeavouros" => "sudo pacman -S github-cli",
-            "debian" | "ubuntu" | "linuxmint" | "pop" => "sudo apt install gh",
-            _ => "",
-        }
-    };
-    let fix = if cfg!(target_os = "macos") { "brew install gh" } else { distro() };
+    let fix = gh_fix();
     if fix.is_empty() {
         return say("deps.needs_link", &[("feature", json!(name)), ("dep", json!("GitHub CLI")), ("link", json!("https://cli.github.com"))]);
     }
@@ -129,7 +141,7 @@ fn gh(args: &[&str], body: Option<&str>, timeout: u64, feature: &str) -> (bool, 
 }
 
 /// The child's output, or the error Python's subprocess.run gives once its timeout's past (the child killed).
-fn wait_output(mut child: std::process::Child, timeout: Duration) -> Result<std::process::Output, String> {
+pub(crate) fn wait_output(mut child: std::process::Child, timeout: Duration) -> Result<std::process::Output, String> {
     use std::io::Read;
     let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
     let reader = std::thread::spawn(move || {
@@ -293,35 +305,7 @@ fn running_here(key: &Value) -> bool {
 }
 
 fn epoch(iso: &Value) -> f64 {
-    let Some(iso) = iso.as_str() else { return 0.0 };
-    // (ISO 8601 with Z or an offset, as GitHub writes it)
-    let iso = iso.replace('Z', "+00:00");
-    chrono_like(&iso).unwrap_or(0.0)
-}
-
-/// datetime.fromisoformat(...).timestamp() for GitHub's YYYY-MM-DDTHH:MM:SS[.fff]+HH:MM.
-fn chrono_like(iso: &str) -> Option<f64> {
-    let (date, rest) = iso.split_once('T')?;
-    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
-    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
-    let (time, offset) = match rest.rfind(['+', '-']) {
-        Some(i) if i >= 8 => (&rest[..i], &rest[i..]),
-        _ => (rest, "+00:00"),
-    };
-    let mut t = time.split(':');
-    let (hh, mm) = (t.next()?.parse::<i64>().ok()?, t.next()?.parse::<i64>().ok()?);
-    let ss: f64 = t.next().unwrap_or("0").parse().ok()?;
-    let sign = if offset.starts_with('-') { -1 } else { 1 };
-    let mut o = offset[1..].split(':');
-    let off = sign * (o.next()?.parse::<i64>().ok()? * 3600 + o.next().unwrap_or("0").parse::<i64>().ok()? * 60);
-    // days from civil (Howard Hinnant's)
-    let y2 = if m <= 2 { y - 1 } else { y };
-    let era = y2.div_euclid(400);
-    let yoe = y2 - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some((days * 86400 + hh * 3600 + mm * 60 - off) as f64 + ss)
+    crate::search::ref_epoch(iso).unwrap_or(0.0)
 }
 
 fn parse_mark(body: &str) -> Option<Value> {

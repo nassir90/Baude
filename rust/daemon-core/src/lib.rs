@@ -3,7 +3,9 @@
 mod access;
 mod agent;
 mod atomic;
+mod autofix;
 mod bot;
+mod deciders;
 mod difflib;
 mod docs;
 mod drafts;
@@ -15,6 +17,8 @@ mod imagehead;
 mod inbox;
 mod mesh;
 mod notes;
+mod rotate;
+mod search;
 mod server;
 mod sessions;
 mod shared;

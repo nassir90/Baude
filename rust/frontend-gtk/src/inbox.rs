@@ -1174,21 +1174,34 @@ fn peeked(pics: &gtk::Box, reply: &Value) {
         .as_str()
         .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok());
     let tex = jpeg.as_deref().and_then(|bytes| crate::media::still_texture(bytes, pics.scale_factor()));
-    let page = pics.first_child().and_downcast::<gtk::Picture>();
+    let page = pics
+        .first_child()
+        .and_downcast::<crate::layout::Layout>()
+        .and_then(|holder| holder.first_child())
+        .and_downcast::<gtk::Picture>();
     let page = match (page, &tex) {
         (Some(p), _) => Some(p),
         (None, Some(tex)) => {
+            // (held at PEEK_W wide, its shape's height, PEEK_H at most: a picture alone asks for its texture's size)
             let w = PEEK_W as i32;
-            let h = (w as f32 * tex.height() as f32 / tex.width().max(1) as f32).round() as i32;
+            let h = ((w as f32 * tex.height() as f32 / tex.width().max(1) as f32).round() as i32).min(PEEK_H as i32);
             let p = gtk::Picture::builder()
                 .can_shrink(true)
                 .content_fit(gtk::ContentFit::Cover)
-                .width_request(w)
-                .height_request(h)
                 .css_classes(["running-peek"])
                 .tooltip_text(say("inbox.peek_browser", &[]))
                 .build();
-            pics.prepend(&p);
+            let holder = crate::layout::Layout::new(
+                move |_, orientation, _| if orientation == gtk::Orientation::Horizontal { (w, w) } else { (h, h) },
+                |layout, width, height| {
+                    for child in layout.children() {
+                        crate::layout::place(&child, 0, 0, width, height);
+                    }
+                },
+            );
+            holder.set_valign(gtk::Align::Start);
+            holder.add(&p);
+            pics.prepend(&holder);
             Some(p)
         }
         (None, None) => None,
@@ -1196,6 +1209,9 @@ fn peeked(pics: &gtk::Box, reply: &Value) {
     if let Some(p) = page {
         p.set_paintable(tex.as_ref());
         p.set_visible(tex.is_some());
+        if let Some(holder) = p.parent() {
+            holder.set_visible(tex.is_some());
+        }
     }
     let term: Vec<String> = reply["terminal"]
         .as_array()

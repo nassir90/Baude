@@ -24,8 +24,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px,
 };
 use gpui_component::{
-    ActiveTheme, Selectable, Sizable,
-    button::Button,
+    ActiveTheme, Sizable,
     input::{Input, InputEvent, InputState},
 };
 use serde_json::{Value, json};
@@ -528,25 +527,28 @@ impl Shell {
             .child(hang(bots_button, bots_menu, false))
             .child(hang(hosts_button, hosts_menu, false))
             .child(div().flex_1())
-            .child(
+            // (as Python's linked toggle buttons: a grey pair, the one picked darker)
+            .child({
+                let fg = theme.foreground;
+                let half = move |id: &'static str, label: String, on: bool, view: &'static str, cx: &mut Context<Self>| {
+                    div()
+                        .id(id)
+                        .px(px(10.))
+                        .py(px(4.))
+                        .text_size(px(metrics.caption + 0.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .cursor_pointer()
+                        .bg(fg.opacity(if on { 0.16 } else { 0.06 }))
+                        .hover(move |s| s.bg(fg.opacity(if on { 0.18 } else { 0.1 })))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| this.save_setting("inbox_view", json!(view), cx)))
+                };
                 row()
-                    .child(
-                        Button::new("inbox-view-asks")
-                            .small()
-                            .label(say("inbox.view_asks", &[]))
-                            .selected(!pictures_on)
-                            .on_click(cx.listener(|this, _, _, cx| this.save_setting("inbox_view", json!("asks"), cx))),
-                    )
-                    .child(
-                        Button::new("inbox-view-pictures")
-                            .small()
-                            .label(say("inbox.view_pictures", &[]))
-                            .selected(pictures_on)
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.save_setting("inbox_view", json!("pictures"), cx)),
-                            ),
-                    ),
-            )
+                    .rounded(px(6.))
+                    .overflow_hidden()
+                    .child(half("inbox-view-asks", say("inbox.view_asks", &[]), !pictures_on, "asks", cx))
+                    .child(half("inbox-view-pictures", say("inbox.view_pictures", &[]), pictures_on, "pictures", cx))
+            })
             .into_any_element()
     }
 

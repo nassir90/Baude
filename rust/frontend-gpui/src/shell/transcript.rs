@@ -8,7 +8,7 @@ use std::{
     cell::RefCell,
     collections::HashSet,
     ops::Range,
-    rc::{Rc, Weak},
+    rc::Rc,
     sync::Arc,
 };
 
@@ -452,6 +452,10 @@ impl Element for SelText {
             });
         }
         if select::first_this_frame() {
+            // (a drag held at the chat's top or bottom: scrolled on, frame by frame)
+            if select::edge_scroll(window.mouse_position()) {
+                window.request_animation_frame();
+            }
             // (once a frame: the drag taken on across the paragraphs, off them to the nearest)
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                 if phase.bubble() && e.pressed_button == Some(MouseButton::Left) && select::drag_to(e.position) {
@@ -2937,6 +2941,57 @@ impl super::Shell {
 
     /// The boxes the chat's asks' cards need, made before the rows are drawn (they need the window), a model's answer
     /// put in them, and the Bots there are.
+    /// An open compaction summary's heading pinned over the chat while it's read (chatparts.SummaryPin): shown while
+    /// the row at the chat's top is an open summary scrolled past its heading; a click folds it, its mark at the top.
+    pub(super) fn summary_pin(&self, cx: &mut gpui::Context<Self>) -> Option<AnyElement> {
+        use gpui_component::ActiveTheme;
+        let top = self.list.logical_scroll_top();
+        let row = self.rows.get(top.item_ix)?;
+        // (its summary's item, and how far down the row its heading is: under a compaction's mark, or at its top)
+        let (index, heading) = row.items().iter().find_map(|&i| match self.history.items.get(i)? {
+            Item::Compact { summary: Some(_), .. } => Some((i, 40.)),
+            Item::LoneSummary(_) => Some((i, 8.)),
+            _ => None,
+        })?;
+        let key = format!("summary:{index}");
+        if !(OPEN_ALL.get() || self.opened.borrow().contains(&key)) || f32::from(top.offset_in_item) < heading {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let row_ix = top.item_ix;
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .px(px(18.))
+                .pt(px(2.))
+                .pb(px(4.))
+                .bg(theme.list)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    row_box()
+                        .id("summary-pin")
+                        .gap(px(2.))
+                        .px(px(4.))
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|el| el.bg(theme.foreground.opacity(0.06)))
+                        .child(icon("adwaita/pan-down-symbolic.svg").text_color(theme.foreground).opacity(0.75))
+                        .child(div().opacity(0.8).child(say("compaction.summary", &[])))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.act(Act::Toggle(key.clone(), row_ix), window, cx);
+                            this.list.scroll_to(gpui::ListOffset { item_ix: row_ix, offset_in_item: px(0.) });
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn prepare_asks(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
         let shown: Vec<client_core::ask_card::Shown> =
             self.history.tool_calls().filter_map(|c| c.inbox.clone()).collect();

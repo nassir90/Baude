@@ -1010,7 +1010,17 @@ impl Shell {
                     .children(greeting)
                     .into_any_element()
             } else {
-                transcript.into_any_element()
+                // (an open summary's heading pinned over it while it's read)
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(transcript)
+                    .children(self.summary_pin(cx))
+                    .into_any_element()
             })
             .children(queue)
             .child(
@@ -1262,7 +1272,7 @@ impl Shell {
     /// the look. code_max: a code block's most height.
     pub(super) fn transcript_ctx(&self, code_max: f32, cx: &mut Context<Self>) -> super::transcript::Ctx {
         // (a frame of the chat: its paragraphs' places for a selection across them taken again)
-        super::transcript::begin_selection_frame();
+        super::transcript::begin_selection_frame(&self.list);
         let theme = cx.theme().clone();
         let history = Rc::clone(&self.history);
         let entity = cx.entity().downgrade();

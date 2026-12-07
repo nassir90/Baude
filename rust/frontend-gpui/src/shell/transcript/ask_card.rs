@@ -565,7 +565,7 @@ fn buttons_row(shown: &Shown, ctx: &Ctx, suggested: Option<usize>, live: bool) -
                     .child(label())
                     .into_any_element()
             } else if badge.is_some() || wide {
-                use gpui_component::button::{Button, ButtonVariants};
+                use gpui_component::{Sizable, button::{Button, ButtonVariants}};
                 let mut btn = Button::new(SharedString::from(format!("ask/{id}/{name}/{i}"))).small().child(label());
                 if matches!(b.look, ButtonLook::Primary) {
                     btn = btn.primary();

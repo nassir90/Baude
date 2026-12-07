@@ -48,13 +48,43 @@ thread_local! {
     static ROWS: RefCell<HashMap<usize, (u64, Vec<ElementId>)>> = RefCell::new(HashMap::new());
     /// This frame's pieces, in the order they were painted, and the frame.
     static PIECES: RefCell<(u64, Vec<Piece>)> = const { RefCell::new((0, Vec::new())) };
+    /// The chat's list, scrolled at its edges under a drag.
+    static LIST: RefCell<Option<gpui::ListState>> = const { RefCell::new(None) };
     /// The frame the drag's listeners were last put in.
     static HEARD: Cell<u64> = const { Cell::new(u64::MAX) };
 }
 
-/// A frame of the chat begun (its pieces painted again).
-pub fn begin_frame() {
+/// A frame of the chat begun (its pieces painted again), its list (scrolled at its edges under a drag).
+pub fn begin_frame(list: &gpui::ListState) {
     FRAME.set(FRAME.get() + 1);
+    LIST.with_borrow_mut(|l| {
+        if l.is_none() {
+            *l = Some(list.clone());
+        }
+    });
+}
+
+/// While a drag across is at the chat's top or bottom, or past it: the chat scrolled a frame's worth, faster the
+/// further (ChatSelection._tick), and the selection taken on. Whether it scrolled (another frame's wanted).
+pub fn edge_scroll(pointer: Point<Pixels>) -> bool {
+    let dragging = ACROSS.with_borrow(|a| a.as_ref().is_some_and(|a| a.dragging && a.focus.0 != a.anchor.0 && a.anchor.0.0 < CODE_ROWS));
+    if !dragging {
+        return false;
+    }
+    let Some(list) = LIST.with_borrow(Clone::clone) else { return false };
+    let view = list.viewport_bounds();
+    let step = sel::scroll_step(f32::from(pointer.y - view.top()), f32::from(view.size.height));
+    if step == 0.0 {
+        return false;
+    }
+    let before = list.logical_scroll_top();
+    list.scroll_by(px(step));
+    let after = list.logical_scroll_top();
+    let moved = before.item_ix != after.item_ix || before.offset_in_item != after.offset_in_item;
+    if moved {
+        drag_to(pointer);
+    }
+    moved
 }
 
 /// Another chat: nothing selected, nothing kept.

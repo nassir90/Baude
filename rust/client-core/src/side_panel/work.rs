@@ -51,6 +51,8 @@ pub struct Task {
     pub summary: Option<String>,
     /// Told of by the transcript, which no live event will end.
     pub from_file: bool,
+    /// Its usage as its agent told it (task_progress, task_notification, its note), not worked out from its file.
+    pub told_usage: bool,
 }
 
 impl Task {
@@ -83,7 +85,8 @@ impl Task {
             self.activity = text("activity");
         }
         let usage = &fields["usage"];
-        if usage.is_object() {
+        if usage.as_object().is_some_and(|u| !u.is_empty()) {
+            self.told_usage = true;
             let n = |key: &str| usage[key].as_u64();
             self.usage = Usage {
                 tool_uses: n("tool_uses").unwrap_or(self.usage.tool_uses),
@@ -768,6 +771,52 @@ impl Subagents {
         out
     }
 
+    /// What a subagent's own transcript says it's done (its file: the Agent call tool_use_id is of, else agent-<task
+    /// id>.jsonl): its tool calls, the tokens its last reply had in play (input, cache and output, as the CLI's
+    /// total_tokens counts them), and the time from its first message to its last.
+    pub fn usage(&self, tool_use_id: &str, task_id: Option<&str>) -> Usage {
+        let mut usage = Usage::default();
+        let Some(bytes) = self.file_of(tool_use_id, task_id) else {
+            return usage;
+        };
+        let (mut first, mut last) = (None::<i64>, None::<i64>);
+        for line in bytes.split(|b| *b == b'\n') {
+            let Ok(frame) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            if let Some(at) = frame["timestamp"]
+                .as_str()
+                .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+            {
+                let ms = at.as_millisecond();
+                first = Some(first.map_or(ms, |f| f.min(ms)));
+                last = Some(last.map_or(ms, |l| l.max(ms)));
+            }
+            if frame["type"] != "assistant" {
+                continue;
+            }
+            let message = &frame["message"];
+            usage.tool_uses += message["content"].as_array().map_or(0, |c| {
+                c.iter().filter(|b| b["type"] == "tool_use").count() as u64
+            });
+            let u = &message["usage"];
+            if u.is_object() {
+                let n = |k: &str| u[k].as_u64().unwrap_or(0);
+                let total = n("input_tokens")
+                    + n("cache_creation_input_tokens")
+                    + n("cache_read_input_tokens")
+                    + n("output_tokens");
+                if total > 0 {
+                    usage.total_tokens = total;
+                }
+            }
+        }
+        if let (Some(first), Some(last)) = (first, last) {
+            usage.duration_ms = (last - first).max(0) as u64;
+        }
+        usage
+    }
+
     /// The calls made in each subagent (the Agent call's id each file is of: its calls' parents), for nesting.
     pub fn parents(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
@@ -804,6 +853,16 @@ impl Subagents {
 impl Work {
     /// What the subagents' files say of who started whom, taken in (a finished chat's nested subagents).
     pub fn take_subagents(&mut self, files: &Subagents) {
+        // (each subagent's numbers, where its stream and notes didn't give them: from its own transcript)
+        for task in self.tasks.iter_mut().filter(|t| t.is_agent()) {
+            let id = task
+                .tool_use_id
+                .clone()
+                .unwrap_or_else(|| task.task_id.clone());
+            if !task.told_usage {
+                task.usage = files.usage(&id, Some(&task.task_id));
+            }
+        }
         for (id, parent) in files.parents() {
             self.parents.entry(id).or_insert(parent);
         }
@@ -1013,7 +1072,10 @@ mod tests {
             true,
         );
         let lines = [
-            json!({"type": "assistant", "message": {"content": [
+            json!({"type": "user", "timestamp": "2026-12-07T10:00:00.000Z", "message": {"content": "go"}}),
+            json!({"type": "assistant", "timestamp": "2026-12-07T10:00:00.900Z", "message": {
+                "usage": {"input_tokens": 9000, "cache_read_input_tokens": 8000, "output_tokens": 1000},
+                "content": [
                 {"type": "tool_use", "id": "toolu_in", "name": "Agent", "input": {"description": "Inner"}}]}}),
             json!({"type": "user", "message": {"content": [
                 {"type": "tool_result", "tool_use_id": "toolu_in", "content": "28"}]}}),
@@ -1042,6 +1104,15 @@ mod tests {
             ]
         );
         assert!(!files.transcript("toolu_out", None).chunks.is_empty());
+        let outer = work.agent("toolu_out").unwrap();
+        assert_eq!(
+            outer.usage,
+            Usage {
+                tool_uses: 1,
+                total_tokens: 18000,
+                duration_ms: 900
+            }
+        );
     }
 
     #[test]

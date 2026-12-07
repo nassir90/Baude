@@ -449,17 +449,30 @@ impl Server {
     /// A file's symbols (RefCode.symbols): (name, kind, 1-based line, character, the names of the symbols around it).
     pub fn symbols(&self, full: &Path, lang: &str) -> Vec<(String, i64, i64, u32, Vec<String>)> {
         self.open(full, lang);
-        let Some(uri) = uri(full) else { return Vec::new() };
-        let Some(result) =
-            self.request("textDocument/documentSymbol", json!({"textDocument": {"uri": uri.as_str()}}), Duration::from_secs(20))
-        else {
+        let Some(uri) = uri(full) else {
+            return Vec::new();
+        };
+        let Some(result) = self.request(
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": uri.as_str()}}),
+            Duration::from_secs(20),
+        ) else {
             return Vec::new();
         };
         let mut out = Vec::new();
-        fn walk(items: &Value, parents: &[String], out: &mut Vec<(String, i64, i64, u32, Vec<String>)>) {
+        fn walk(
+            items: &Value,
+            parents: &[String],
+            out: &mut Vec<(String, i64, i64, u32, Vec<String>)>,
+        ) {
             for s in items.as_array().into_iter().flatten() {
-                let Some(name) = s["name"].as_str() else { continue };
-                let at = s.get("selectionRange").or(s.get("range")).or(s.get("location").and_then(|l| l.get("range")));
+                let Some(name) = s["name"].as_str() else {
+                    continue;
+                };
+                let at = s
+                    .get("selectionRange")
+                    .or(s.get("range"))
+                    .or(s.get("location").and_then(|l| l.get("range")));
                 let start = at.map(|a| &a["start"]);
                 let around = match s["containerName"].as_str() {
                     Some(c) if s.get("location").is_some() && !c.is_empty() => vec![c.to_owned()],
@@ -484,9 +497,19 @@ impl Server {
     /// The symbols named exactly name in the project (RefCode.workspace): (absolute path, 1-based line).
     pub fn workspace(&self, full: &Path, lang: &str, name: &str) -> Vec<(String, i64)> {
         self.open(full, lang);
-        let ask = || self.request("workspace/symbol", json!({"query": name}), Duration::from_secs(20));
+        let ask = || {
+            self.request(
+                "workspace/symbol",
+                json!({"query": name}),
+                Duration::from_secs(20),
+            )
+        };
         let mut result = ask();
-        if result.as_ref().and_then(Value::as_array).is_none_or(Vec::is_empty) {
+        if result
+            .as_ref()
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+        {
             self.settle();
             result = ask();
         }
@@ -498,7 +521,10 @@ impl Server {
             .filter(|s| s["name"].as_str() == Some(name))
             .filter_map(|s| {
                 let loc = &s["location"];
-                Some((path_of(loc["uri"].as_str()?)?, loc["range"]["start"]["line"].as_i64()? + 1))
+                Some((
+                    path_of(loc["uri"].as_str()?)?,
+                    loc["range"]["start"]["line"].as_i64()? + 1,
+                ))
             })
             .collect()
     }
@@ -659,12 +685,18 @@ impl Signal {
         let parts: Vec<&str> = name.split('.').collect();
         let mut how = "where the code uses it";
         // (Class.member.member: each member in its class, on through its type: _lsp_chain)
-        if found.is_empty() && outside.is_empty() && parts.len() >= 2 && parts[0].starts_with(|c: char| c.is_ascii_uppercase()) {
+        if found.is_empty()
+            && outside.is_empty()
+            && parts.len() >= 2
+            && parts[0].starts_with(|c: char| c.is_ascii_uppercase())
+        {
             found = self.lsp_chain(repo, &parts);
             how = "through the members of the first name's class";
         }
         // (a name the patterns found no definition of: a symbol of that name in the project of a file that uses it)
-        if found.is_empty() && outside.is_empty() && parts.len() == 1
+        if found.is_empty()
+            && outside.is_empty()
+            && parts.len() == 1
             && let Some((path, _, _)) = used.first()
             && let Some((lang, id)) = language(path)
             && let Some(server) = self.server(lang)
@@ -753,7 +785,11 @@ impl Signal {
     /// of each member but the last (textDocument/typeDefinition: its class) to look in next. The last member's places.
     fn lsp_chain(&self, repo: &mut Repo, parts: &[&str]) -> Vec<(String, i64)> {
         let heads: Vec<String> = repo
-            .grep(&["-w", "-F", "-e", parts[0]], &["*.py", "*.pyi", "*.ts", "*.tsx"], 5000)
+            .grep(
+                &["-w", "-F", "-e", parts[0]],
+                &["*.py", "*.pyi", "*.ts", "*.tsx"],
+                5000,
+            )
             .into_iter()
             .filter(|(p, _, t)| matches!(resolve::def_role(p, t, parts[0]), Some("class" | "type")))
             .map(|(p, _, _)| p)
@@ -763,14 +799,20 @@ impl Signal {
             let mut path = head.clone();
             let mut cls = parts[0].to_owned();
             for (i, part) in parts.iter().enumerate().skip(1) {
-                let Some((lang, id)) = language(&path) else { break };
-                let Some(server) = self.server(lang) else { break };
+                let Some((lang, id)) = language(&path) else {
+                    break;
+                };
+                let Some(server) = self.server(lang) else {
+                    break;
+                };
                 let full = Path::new(&self.root).join(&path);
                 let member = server
                     .symbols(&full, id)
                     .into_iter()
                     .find(|(s, _, _, _, around)| s == part && around.last() == Some(&cls));
-                let Some((_, _, line, ch, _)) = member else { break };
+                let Some((_, _, line, ch, _)) = member else {
+                    break;
+                };
                 if i == parts.len() - 1 {
                     if !out.contains(&(path.clone(), line)) {
                         out.push((path.clone(), line));
@@ -778,18 +820,34 @@ impl Signal {
                     break;
                 }
                 let types: Vec<String> = server
-                    .definitions(&full, (line - 1) as u32, ch, id, "textDocument/typeDefinition")
+                    .definitions(
+                        &full,
+                        (line - 1) as u32,
+                        ch,
+                        id,
+                        "textDocument/typeDefinition",
+                    )
                     .into_iter()
                     .filter_map(|(p, n)| self.lsp_place(&p).ok().map(|rel| (rel, n)))
                     .map(|(rel, n)| format!("{rel}\u{1}{n}"))
                     .collect();
-                let Some((next, n)) = types.first().and_then(|t| t.split_once('\u{1}')) else { break };
+                let Some((next, n)) = types.first().and_then(|t| t.split_once('\u{1}')) else {
+                    break;
+                };
                 let n: i64 = n.parse().unwrap_or(0);
                 path = next.to_owned();
                 let full = Path::new(&self.root).join(&path);
-                let Some((lang, id)) = language(&path) else { break };
-                let Some(server) = self.server(lang) else { break };
-                match server.symbols(&full, id).into_iter().find(|(_, _, l, _, _)| *l == n) {
+                let Some((lang, id)) = language(&path) else {
+                    break;
+                };
+                let Some(server) = self.server(lang) else {
+                    break;
+                };
+                match server
+                    .symbols(&full, id)
+                    .into_iter()
+                    .find(|(_, _, l, _, _)| *l == n)
+                {
                     Some((name, ..)) => cls = name,
                     None => break,
                 }

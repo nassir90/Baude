@@ -417,7 +417,7 @@ mark.find-match { background: var(--find-match); color: #1e1e1e; border-radius: 
 .working-dots[hidden] { display: none; }
 .working-dots span[aria-hidden] { animation: pulse 1.2s ease-in-out infinite; letter-spacing: 2px; }
 @media (prefers-reduced-motion: reduce) { .working-dots span[aria-hidden] { animation: none; } }
-.context-meter { position: relative; min-width: 110px; height: 18px; border-radius: 9px; overflow: hidden;
+.context-meter { position: relative; min-width: 110px; height: 16px; border-radius: 8px; overflow: hidden;
     background: var(--baude-raised); font-size: var(--font-caption); display: grid; place-items: center; }
 .context-fill { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, currentColor 18%, transparent); }
 .context-meter.filling .context-fill { background: color-mix(in srgb, var(--accent-yellow) 45%, transparent); }

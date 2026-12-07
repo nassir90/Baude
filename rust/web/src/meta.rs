@@ -24,6 +24,9 @@ use serde_json::{Map, Value, json};
 /// The app, as Meta's told it's in.
 const APP: &str = "Baude for the Web";
 const KEY: &str = "baude.meta";
+/// Past conversations, Rotated away: the newest PAST kept (baudemeta.PAST_KEEP).
+const PAST_KEY: &str = "baude.meta.past";
+const PAST: usize = 20;
 /// Messages and actions kept (baudemeta.META_KEEP).
 const KEEP: usize = 400;
 
@@ -328,6 +331,22 @@ impl MetaRun {
 
     /// A new conversation (Rotate): its session on its host stopped.
     pub fn rotate(&self) {
+        // (the conversation that goes is kept, the newest PAST of them, as a Bot's past ones are)
+        if let Some(lines) = self.chat.try_with_untracked(|c| c.lines.clone())
+            && !lines.is_empty()
+            && let Some(storage) = storage()
+        {
+            let mut past: Vec<Value> = storage
+                .get_item(PAST_KEY)
+                .ok()
+                .flatten()
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_default();
+            past.push(json!({"lines": lines, "at": client_core::rt::now()}));
+            let cut = past.len().saturating_sub(PAST);
+            past.drain(..cut);
+            let _ = storage.set_item(PAST_KEY, &Value::Array(past).to_string());
+        }
         if let Some(Some((host, stop))) = self.chat.try_update(Conversation::rotate)
             && let Some(client) = self.network.client(&host)
         {

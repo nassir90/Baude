@@ -126,30 +126,41 @@ fn Window(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
         view,
         revision,
     ));
-    // (Ctrl+M, Control on a Mac too: Meta shown, its box focused; again, where you were)
+    // (Ctrl+M, Control on a Mac too: Meta shown, its box focused; again, back where you were: the page and the focus)
+    let before = StoredValue::new_local(None::<(bool, Option<web_sys::HtmlElement>)>);
     let keys = window_event_listener(leptos::ev::keydown, move |e| {
-        if e.ctrl_key() && !e.meta_key() && !e.alt_key() && e.key().eq_ignore_ascii_case("m") {
-            e.prevent_default();
-            let showing = view.with_untracked(|v| v.meta_open);
+        if !(e.ctrl_key() && !e.meta_key() && !e.alt_key() && e.key().eq_ignore_ascii_case("m")) {
+            return;
+        }
+        e.prevent_default();
+        if view.with_untracked(|v| v.meta_open) {
+            let was = before.try_update_value(Option::take).flatten();
+            let inbox = was.as_ref().is_some_and(|(inbox, _)| *inbox);
             view.update(|v| {
-                if showing {
-                    v.meta_open = false
-                } else {
-                    v.show_meta()
-                }
+                v.meta_open = false;
+                v.inbox_open = inbox;
             });
-            if !showing {
-                request_animation_frame(|| {
-                    if let Some(area) = document()
-                        .query_selector(".meta-page textarea")
-                        .ok()
-                        .flatten()
-                    {
-                        let _ = area.unchecked_into::<web_sys::HtmlElement>().focus();
-                    }
+            if let Some((_, Some(focus))) = was {
+                request_animation_frame(move || {
+                    let _ = focus.focus();
                 });
             }
+            return;
         }
+        let focus = document()
+            .active_element()
+            .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+        before.set_value(Some((view.with_untracked(|v| v.inbox_open), focus)));
+        view.update(|v| v.show_meta());
+        request_animation_frame(|| {
+            if let Some(area) = document()
+                .query_selector(".meta-page textarea")
+                .ok()
+                .flatten()
+            {
+                let _ = area.unchecked_into::<web_sys::HtmlElement>().focus();
+            }
+        });
     });
     on_cleanup(move || keys.remove());
     // (kept as it changes, so a reload puts the window back as it was: the Inbox, its tabs, the chat open)
@@ -244,7 +255,7 @@ fn storage() -> Option<web_sys::Storage> {
 /// The window's view forgotten: signed out, the next account starts afresh.
 pub fn forget_view() {
     if let Some(storage) = storage() {
-        for key in [VIEW_KEY, SETTINGS_KEY, "baude.meta"] {
+        for key in [VIEW_KEY, SETTINGS_KEY, "baude.meta", "baude.meta.past"] {
             let _ = storage.remove_item(key);
         }
     }

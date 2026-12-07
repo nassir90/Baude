@@ -186,6 +186,37 @@ pub async fn walk(walk: &mut Walk<'_>, mobile: bool) {
             .await,
     )
     .await;
+    // Ctrl+M from the Inbox: Meta, its box focused; again: the Inbox back.
+    let ctrl_m = "window.dispatchEvent(new KeyboardEvent('keydown', {key: 'm', ctrlKey: true, bubbles: true}))";
+    let _ = chrome
+        .eval("[...document.querySelectorAll('.sidebar-action')].find(b => b.textContent.includes('Inbox'))?.click()")
+        .await;
+    let _ = chrome
+        .wait_for(
+            "!!document.querySelector('.inbox-page, .inbox-list')",
+            "the Inbox",
+        )
+        .await;
+    let _ = chrome.eval(ctrl_m).await;
+    let shown = chrome
+        .wait_for(
+            "document.activeElement === document.querySelector('.meta-page textarea')",
+            "Meta's box focused by Ctrl+M",
+        )
+        .await;
+    if walk.step("ctrl+m", shown).await {
+        let _ = chrome.eval(ctrl_m).await;
+        walk.step(
+            "ctrl+m again",
+            chrome
+                .wait_for(
+                    "!document.querySelector('.meta-page') && !!document.querySelector('.inbox-list')",
+                    "the Inbox back after Ctrl+M again",
+                )
+                .await,
+        )
+        .await;
+    }
     if mobile {
         let _ = chrome
             .eval("document.querySelector('.headerbar .start button')?.click()")

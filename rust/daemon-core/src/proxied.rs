@@ -831,13 +831,17 @@ async fn run(
         );
         return end(&mut me, Some(1), None).await;
     }
+    // (a stop while it was started: its grace from now, as a stop's after)
+    let stopped = waiting.iter().any(|m| m["op"] == "close");
     for msg in waiting {
         let _ = write_line(&mut w, &msg).await;
     }
     let (back, mut backs) = mpsc::unbounded_channel::<(i64, Option<String>)>();
     let mut ping = tokio::time::interval(Duration::from_secs(constants::PING_S as u64));
     ping.tick().await;
-    let mut deadline: Option<(Instant, bool)> = None; // (when it's killed (true), or given up on (false))
+    // (when it's killed (true), or given up on (false))
+    let mut deadline: Option<(Instant, bool)> =
+        stopped.then(|| (Instant::now() + Duration::from_secs(GRACE_S), true));
     let code: Option<i32>;
     loop {
         for msg in std::mem::take(&mut me.to_mesh) {

@@ -243,8 +243,8 @@ impl Composer {
             .visible(false)
             .build();
         let composer = Rc::new(Self {
-            slash: PickList::new(view.upcast_ref()),
-            refs: PickList::new(view.upcast_ref()),
+            slash: PickList::new(card.upcast_ref(), true),
+            refs: PickList::new(card.upcast_ref(), false),
             root,
             queue_box,
             card,
@@ -304,6 +304,14 @@ impl Composer {
 
     /// text put in the box by the app, not typed; the caret where given, else at its end.
     pub fn put(&self, text: &str, caret: Option<(usize, usize)>) {
+        // ("- " drawn as a bullet in what's put in too, as ComposerMarkdown does on any change)
+        let bullets = Change {
+            edits: text::make_bullets(text),
+            select: None,
+        };
+        let shown = bullets.apply(text);
+        let caret = caret.map(|(a, b)| (bullets.map(a), bullets.map(b)));
+        let text = shown.as_str();
         self.putting.set(true);
         self.undoing.set(true);
         self.buffer.begin_irreversible_action();

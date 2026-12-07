@@ -218,12 +218,9 @@ impl BoxState {
             let rows: Vec<ListRow> = found
                 .iter()
                 .map(|c| ListRow {
-                    icon: None,
-                    name: if c.argument_hint.is_empty() {
-                        format!("/{}", c.name)
-                    } else {
-                        format!("/{} {}", c.name, c.argument_hint)
-                    },
+                    // (Claude Code's own: its logo; else a command line's: links' cli)
+                    icon: Some(if c.builtin { "claude" } else { "cli" }.to_owned()),
+                    name: format!("/{}", c.name),
                     about: slash::about(c),
                     tip: None,
                     faint: false,

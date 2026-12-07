@@ -29,7 +29,10 @@ const INSET: f32 = 4.;
 
 /// A themed icon's asset path by its GTK name (baude-… are Baude's own, the rest Adwaita's).
 fn icon_path(name: &str) -> SharedString {
-    if name.starts_with("baude-") {
+    if !name.ends_with("-symbolic") {
+        // (a link's logo: schema/icons/links)
+        format!("links/{name}.svg").into()
+    } else if name.starts_with("baude-") {
         format!("baude/{name}.svg").into()
     } else {
         format!("adwaita/{name}.svg").into()

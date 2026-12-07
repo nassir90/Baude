@@ -244,6 +244,8 @@ pub struct ChatAsked {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatSettings {
     pub models: Vec<Value>,
+    /// Claude's commands and skills (initialize's commands: the / list's).
+    pub commands: Vec<Value>,
     pub mode: Option<String>,
     pub effort: Option<String>,
     pub model: Option<String>,
@@ -274,6 +276,10 @@ impl ChatAsked {
         ChatSettings {
             models: init
                 .and_then(|r| r["models"].as_array())
+                .cloned()
+                .unwrap_or_default(),
+            commands: init
+                .and_then(|r| r["commands"].as_array())
                 .cloned()
                 .unwrap_or_default(),
             mode: text(init.map(|r| &r["current_permission_mode"])),

@@ -338,6 +338,7 @@ fn Section(
 /// A usage alert: its sign, its words, and Dismiss, its only button.
 #[component]
 fn WarningRow(warning: Warning) -> impl IntoView {
+    let network = shell().network;
     let alert = warning.alert.clone();
     let window = if alert.window == "five_hour" {
         "usage_alerts.five_hour"
@@ -368,7 +369,7 @@ fn WarningRow(warning: Warning) -> impl IntoView {
     let line = words.join(" · ");
     let dismiss = move |_| {
         let (host, alert) = (warning.host.clone(), warning.alert.clone());
-        if let Some(client) = shell().network.client(&host) {
+        if let Some(client) = network.client(&host) {
             spawn_local(async move {
                 let _ = client.usage_alert_dismiss(&alert).await;
             });
@@ -394,7 +395,9 @@ fn ChatRow(row: ChatRef, pending: bool) -> impl IntoView {
         id: row.chat.id.clone(),
     };
     let title = client_core::desktop::chat_title(&row.chat);
-    let client = move || shell().network.client(&item.host);
+    let network = shell().network;
+    let view = shell().view;
+    let client = move || network.client(&item.host);
     let session = row.chat.id.clone();
     let answers = row.permission.clone().map(|ask| ask.request_id).map(|request| {
         let (allow_client, deny_client) = (client.clone(), client.clone());
@@ -449,7 +452,7 @@ fn ChatRow(row: ChatRef, pending: bool) -> impl IntoView {
                 <button type="button" class="row-button" on:click=open>
                     {face}
                     <span class="row-title">
-                        <Shaded text=title query=Signal::derive(move || shell().view.with(|v| v.inbox_query.clone()))/>
+                        <Shaded text=title query=Signal::derive(move || view.with(|v| v.inbox_query.clone()))/>
                     </span>
                     {(!row.tag.is_empty()).then(|| view! { <span class="row-tag">{row.tag.clone()}</span> })}
                     {model}
@@ -614,6 +617,7 @@ fn Gallery(inbox: Memo<inbox::Inbox>) -> impl IntoView {
 /// or Withdrawn.
 #[component]
 fn Said(ask: AskRef) -> impl IntoView {
+    let network = shell().network;
     let answer = ask.ask.answer.clone().flatten();
     let queued = ask
         .ask
@@ -642,7 +646,7 @@ fn Said(ask: AskRef) -> impl IntoView {
                     <span class="dim-label caption">{say("inbox.comment_pending", &[])}</span>
                     <button type="button" class="flat" on:click=move |_| {
                         let (id, comment) = (id.clone(), c.id.clone());
-                        if let Some(client) = shell().network.client(&host) {
+                        if let Some(client) = network.client(&host) {
                             spawn_local(async move { let _ = client.inbox_send_now(&id, &comment).await; });
                         }
                     }>{say("inbox.send_comment_now", &[])}</button>

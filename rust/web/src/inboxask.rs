@@ -37,8 +37,10 @@ fn act(
     n: Option<i64>,
 ) -> impl Fn(Action) + Clone + use<> {
     let (host, id) = (ask.host.clone(), ask.ask.id.clone());
+    // (the network taken now: a click's handler, or a future, may run where the page's context isn't)
+    let network = shell().network;
     move |what| {
-        let Some(client) = shell().network.client(&host) else {
+        let Some(client) = network.client(&host) else {
             return;
         };
         let (id, values) = (id.clone(), values.get_untracked());
@@ -413,11 +415,11 @@ pub fn AskPage(ask: AskRef) -> impl IntoView {
 fn AskBox(ask: AskRef, to: String) -> impl IntoView {
     let tip = say("inbox.send_to", &[("bot", to.into())]);
     let (host_of, key_of) = (ask.host.clone(), ask.ask.id.clone());
+    let network = shell().network;
     let send: crate::composerview::OnSend = std::sync::Arc::new(move |words, files| {
-        let (host, id) = (ask.host.clone(), ask.ask.id.clone());
+        let (host, id, network) = (ask.host.clone(), ask.ask.id.clone(), network.clone());
         Box::pin(async move {
-            let client = shell()
-                .network
+            let client = network
                 .client(&host)
                 .ok_or_else(|| say("server.host_offline", &[]))?;
             client

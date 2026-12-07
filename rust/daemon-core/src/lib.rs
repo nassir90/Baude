@@ -56,6 +56,7 @@ mod notes;
 pub mod oneshot;
 mod ownwatch;
 mod phones;
+pub mod piclaude;
 mod procs;
 mod providers;
 mod proxied;

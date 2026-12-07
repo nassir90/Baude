@@ -462,10 +462,10 @@ impl Sidebar {
         let selected = view.selected_chat.clone();
         drop(view);
         // (Meta's changes not yet kept, marked as it marks them: added, removed, moved, archived; lit under its card)
-        let marks: BTreeMap<String, String> = shell
+        let marks: BTreeMap<String, (String, String)> = shell
             .meta
             .core()
-            .and_then(|c| c.try_borrow().ok().map(|c| c.chat_marks().into_iter().map(|(k, m)| (k, m.how)).collect()))
+            .and_then(|c| c.try_borrow().ok().map(|c| c.chat_marks().into_iter().map(|(k, m)| (k, (m.how, m.note))).collect()))
             .unwrap_or_default();
         let lit = self.lit.borrow().clone();
         if !shell_changed(shell, "sidebar", (&rows, &selected, &marks, &lit)) {
@@ -559,10 +559,32 @@ impl Sidebar {
                     if selected.as_ref() == Some(&item) {
                         current = Some(row.clone());
                     }
-                    if let Some(how) = marks.get(&item.id) {
-                        row.add_css_class(&format!("meta-mark-{how}"));
-                        if lit.contains(&item.id) {
-                            row.add_css_class("meta-lit");
+                    // (metalook.mark_row: the name highlighted behind its text only, its note after it)
+                    if let Some((how, note)) = marks.get(&item.id)
+                        && let Some(line) = row.child().and_downcast::<gtk::Box>()
+                    {
+                        let mut child = line.first_child();
+                        while let Some(w) = child {
+                            if let Some(label) = w.downcast_ref::<gtk::Label>() {
+                                label.set_hexpand(false);
+                                label.add_css_class(&format!("mark-{how}"));
+                                if lit.contains(&item.id) {
+                                    label.add_css_class("mark-lit");
+                                }
+                                break;
+                            }
+                            child = w.next_sibling();
+                        }
+                        if !note.is_empty() {
+                            line.append(
+                                &gtk::Label::builder()
+                                    .label(note)
+                                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                                    .max_width_chars(12)
+                                    .valign(gtk::Align::Center)
+                                    .css_classes(["meta-note"])
+                                    .build(),
+                            );
                         }
                     }
                     unsafe { row.set_data("item", item) };

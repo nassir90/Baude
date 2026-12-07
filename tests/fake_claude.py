@@ -1158,7 +1158,7 @@ def main():
                     "Signal reader" in system_prompt():
                 reader(text)
                 continue
-            if "--no-session-persistence" in sys.argv:  # a /btw side question: a short answer, no tools
+            if "--no-session-persistence" in sys.argv and "--disable-slash-commands" not in sys.argv:  # a /btw side question: a short answer, no tools (Meta and Signal's reader keep nothing too, but take no slash commands)
                 question = text.split("\n\n")[-1]
                 say(f"Side answer ({'forked from ' + arg('--resume') if '--fork-session' in sys.argv else 'no context'})"
                     f" to: {question}", f"btw{turns}")

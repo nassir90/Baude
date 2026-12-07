@@ -68,6 +68,8 @@ pub(super) struct MetaState {
     before: Option<MainPage>,
     /// The sidebar's chats Meta changed (till they're kept), and those lit under the card the pointer's over.
     pub(super) marks: BTreeMap<String, String>,
+    /// Their notes (the group a chat went to), after their names.
+    pub(super) notes: BTreeMap<String, String>,
     pub(super) lit: BTreeSet<String>,
 }
 
@@ -110,6 +112,7 @@ impl MetaState {
             refs_at: 0,
             before: None,
             marks: BTreeMap::new(),
+            notes: BTreeMap::new(),
             lit: BTreeSet::new(),
         }
     }
@@ -242,7 +245,9 @@ impl Shell {
             match e {
                 Effect::Redraw | Effect::RedrawLive => draw = true,
                 Effect::MarksChanged => {
-                    self.meta.marks = core.borrow().chat_marks().into_iter().map(|(k, m)| (k, m.how)).collect();
+                    let marks = core.borrow().chat_marks();
+                    self.meta.notes = marks.iter().map(|(k, m)| (k.clone(), m.note.clone())).collect();
+                    self.meta.marks = marks.into_iter().map(|(k, m)| (k, m.how)).collect();
                     draw = true;
                 }
                 Effect::Light { keys, on } => {
@@ -427,7 +432,6 @@ impl Shell {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(metrics.chat_max))
                             .bg(theme.background)
                             .rounded(px(metrics.card))
                             .shadow_lg()
@@ -454,7 +458,8 @@ impl Shell {
                     .justify_center()
                     .px(px(metrics.chat_h))
                     .py(px(5.))
-                    .child(div().w_full().max_w(px(metrics.chat_max)).child(item))
+                    // (as wide as the page: metachat.MetaChat has no clamp)
+                    .child(div().w_full().child(item))
             }))
             .child(div().h(px(12.)));
         let conversation = div().relative().flex_1().min_h_0().flex().flex_col().child(scroller).children(pinned);
@@ -606,7 +611,7 @@ impl Shell {
                 .bg(theme.popover)
                 .shadow_lg()
                 .children(self.meta.refs.iter().enumerate().map(|(i, it)| {
-                    let icon = format!("adwaita/{}.svg", it.icon.as_deref().unwrap_or("mail-attachment-symbolic"));
+                    let icon = icon_path(it.icon.as_deref().unwrap_or("mail-attachment-symbolic"));
                     row()
                         .id(("meta-ref", i))
                         .gap(px(8.))
@@ -702,10 +707,26 @@ impl Shell {
             markdown(&format!("meta-user-{mi}"), text, theme.mode.is_dark(), window, cx)
         } else {
             let color: Hsla = gpui::rgb(0x2f8f72).into();
-            let highlights: Vec<_> = refs
+            // (drawn without their @s, as the Python app's bubble has them)
+            let mut shown = String::new();
+            let mut spans = Vec::new();
+            let mut from = 0;
+            for (_, s, e) in refs.iter() {
+                if *e > text.len() || s >= e || *s < from {
+                    continue;
+                }
+                shown.push_str(&text[from..*s]);
+                let s2 = if text[*s..].starts_with('@') { s + 1 } else { *s };
+                let at = shown.len();
+                shown.push_str(&text[s2..*e]);
+                spans.push((at, shown.len()));
+                from = *e;
+            }
+            shown.push_str(&text[from..]);
+            let text = &shown;
+            let highlights: Vec<_> = spans
                 .iter()
-                .filter(|(_, s, e)| *e <= text.len() && s < e)
-                .map(|(_, s, e)| {
+                .map(|(s, e)| {
                     (*s..*e, HighlightStyle {
                         color: Some(color),
                         background_color: Some(color.opacity(0.14)),
@@ -921,9 +942,8 @@ impl Shell {
                 }))
         };
         let mut line = row().gap(px(6.)).min_w_0().child(div().font_weight(FontWeight::BOLD).child(t.title.clone()));
-        if t.hunks.is_empty()
-            && let Some((word, _, _)) = &t.input
-        {
+        // (an edit's Input: its hunks, old on red and new on green, rather than its arguments)
+        if let Some((word, _, _)) = &t.input {
             line = line.child(toggle(1, word, cx));
         }
         if let Some((word, _)) = &t.output {
@@ -952,9 +972,10 @@ impl Shell {
             .border_color(if failed { theme.danger } else { theme.border })
             .rounded(px(metrics.card))
             .child(line);
-        if !t.hunks.is_empty() {
+        if !t.hunks.is_empty() && disclosed.contains(&(mi, bi, 1)) {
             card = card.child(hunks(&t.hunks, undone, &self.package, theme.mode.is_dark(), metrics, &theme));
         } else if let Some((_, text, _)) = &t.input
+            && t.hunks.is_empty()
             && disclosed.contains(&(mi, bi, 1))
         {
             card = card.child(code_box(text, metrics, &theme));
@@ -1382,7 +1403,7 @@ fn list_row(
         .px(px(12.))
         .py(px(7.))
         .hover(|s| s.bg(theme.foreground.opacity(0.04)))
-        .children(icon.map(|i| svg().path(SharedString::from(format!("adwaita/{i}.svg"))).size(px(16.)).text_color(theme.foreground)))
+        .children(icon.map(|i| svg().path(SharedString::from(icon_path(&i))).size(px(16.)).text_color(theme.foreground)))
         .child(
             column()
                 .min_w_0()
@@ -1458,4 +1479,9 @@ fn hunks(list: &[Hunk], dim: bool, package: &baude_theme::Theme, dark: bool, met
             b
         }))
         .into_any_element()
+}
+
+/// An icon's asset: Baude's own (baude-…) in baude/, the rest Adwaita's.
+fn icon_path(name: &str) -> String {
+    if name.starts_with("baude-") { format!("baude/{name}.svg") } else { format!("adwaita/{name}.svg") }
 }

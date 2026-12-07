@@ -112,8 +112,8 @@ impl MetaPage {
             .build();
         let clamp = adw::Clamp::builder()
             .child(&transcript)
-            .maximum_size(px("gap.chat-max"))
-            .tightening_threshold(px("gap.chat-tighten"))
+            // (Meta's conversation is as wide as its page: metachat.MetaChat has no clamp)
+            .maximum_size(100_000)
             .build();
         let viewport = gtk::Viewport::builder()
             .child(&clamp)
@@ -614,6 +614,8 @@ impl MetaPage {
             let mut from = 0;
             for (_, start, end) in refs {
                 markup.push_str(&glib::markup_escape_text(&text[from..*start]));
+                // (drawn without its @, as the Python app's bubble has it)
+                let start = &if text[*start..].starts_with('@') { start + 1 } else { *start };
                 markup.push_str(&format!(
                     "<span foreground=\"{}\" background=\"#2f8f7224\" weight=\"bold\">{}</span>",
                     client_core::meta::REF_COLOR,
@@ -863,8 +865,10 @@ impl MetaPage {
         line.append(&header);
         grid.attach(&line, 0, 0, 1, 1);
         card.append(&grid);
+        // (an edit's Input: its hunks, old on red and new on green, rather than its arguments)
         if let Some(h) = self.hunks(&t.hunks, t.batch.undone && !t.batch.is_empty()) {
-            grid.attach(&h, 0, 1, 1, 1);
+            let word = t.input.as_ref().map_or_else(|| say("meta.input", &[]), |(w, _, _)| w.clone());
+            disclosure(&toggles, &grid, 1, &word, h.upcast());
         } else if let Some((word, text, lang)) = &t.input {
             disclosure(&toggles, &grid, 1, word, code_block(lang, text).upcast());
         }

@@ -140,7 +140,8 @@ pub fn action_row(
                 .flex_1()
                 .min_w_0()
                 .gap(px(2.))
-                .when(!title.is_empty(), |c| c.child(div().truncate().child(title)))
+                // (a long title wraps, as a libadwaita row's does)
+                .when(!title.is_empty(), |c| c.child(div().whitespace_normal().child(title)))
                 .children(subtitle.map(|s| div().text_size(px(13.)).text_color(look.dim).child(s))),
         )
         .children(suffix)
@@ -301,7 +302,7 @@ pub fn header(start: Vec<AnyElement>, title: AnyElement, end: Vec<AnyElement>) -
         .gap(px(6.))
         .flex_shrink_0()
         .child(row().flex_1().gap(px(6.)).children(start))
-        .child(title)
+        .child(div().flex_shrink_0().child(title))
         .child(row().flex_1().justify_end().gap(px(6.)).children(end))
 }
 

@@ -646,16 +646,19 @@ impl Signal {
         } else {
             &["package.json", "tsconfig.json"]
         };
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         let mut dir = root.join(path);
         while dir.pop() && dir.starts_with(root) {
-            if markers.iter().any(|m| dir.join(m).is_file()) {
+            // (never the home folder, whatever's in it)
+            if home.as_deref() != Some(dir.as_path())
+                && markers.iter().any(|m| dir.join(m).is_file())
+            {
                 return Some(dir.display().to_string());
             }
             if dir == root {
                 break;
             }
         }
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         (root.join(".git").exists() && home.as_deref() != Some(root) && root != Path::new("/"))
             .then(|| self.root.clone())
     }

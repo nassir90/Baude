@@ -114,7 +114,7 @@ impl Repo {
     /// folder or / (every file under them read); its lines read as they come and the search stopped at limit, or
     /// after GREP_MOST, so a big folder neither holds the caller nor fills memory.
     pub fn grep(&self, args: &[&str], paths: &[&str], limit: usize) -> Vec<(String, i64, String)> {
-        use std::io::BufRead;
+        use std::io::BufRead as _;
         const GREP_MOST: std::time::Duration = std::time::Duration::from_secs(5);
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
         if self.top.is_none()
@@ -149,22 +149,41 @@ impl Repo {
         else {
             return Vec::new();
         };
-        let started = std::time::Instant::now();
         let mut out = Vec::new();
-        if let Some(stdout) = child.stdout.take() {
-            for line in std::io::BufReader::new(stdout)
-                .lines()
-                .map_while(Result::ok)
-            {
+        if limit == 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return out;
+        }
+        // (a watchdog stops it after GREP_MOST even while it says nothing, as reading waits on it)
+        let stdout = child.stdout.take();
+        let child = std::sync::Arc::new(std::sync::Mutex::new(child));
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let watched = child.clone();
+        std::thread::spawn(move || {
+            if done_rx.recv_timeout(GREP_MOST).is_err() {
+                let _ = watched.lock().unwrap().kill();
+            }
+        });
+        if let Some(stdout) = stdout {
+            let mut reader = std::io::BufReader::new(stdout);
+            let mut raw = Vec::new();
+            // (bytes, read as text lossily: a line that isn't UTF-8 doesn't end the search)
+            while matches!(reader.read_until(b'\n', &mut raw), Ok(n) if n > 0) {
+                let line = String::from_utf8_lossy(&raw);
+                let line = line.trim_end_matches(['\n', '\r']);
                 let mut parts = line.splitn(3, ':');
                 if let (Some(path), Some(Ok(n))) = (parts.next(), parts.next().map(str::parse)) {
                     out.push((path.to_owned(), n, parts.next().unwrap_or("").to_owned()));
                 }
-                if out.len() >= limit || started.elapsed() > GREP_MOST {
+                raw.clear();
+                if out.len() >= limit {
                     break;
                 }
             }
         }
+        let _ = done_tx.send(());
+        let mut child = child.lock().unwrap();
         let _ = child.kill();
         let _ = child.wait();
         out

@@ -13,11 +13,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use baude_wire::types as wire;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
     server::{Host, Server, reply},
-    state::{Session, now, text, truthy},
+    state::{Session, encode, now, text},
     wording::say,
 };
 
@@ -161,8 +163,200 @@ fn github_repo(top: &Path) -> Option<String> {
     (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
 }
 
-/// The open pull request of the branch checked out in cwd: {repo, number, url, title, branch}.
-fn find(cwd: &Path) -> Result<Value, GhFailed> {
+/// What Auto-fix keeps in a chat's file: the pull request it follows, and what it's seen and is to send of it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Kept {
+    pub repo: String,
+    pub number: i64,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Its checks failing now, each "name head".
+    #[serde(default)]
+    failing: Vec<String>,
+    #[serde(default)]
+    conflict: bool,
+    /// Comments told or its chat's own: "kind:id".
+    #[serde(default)]
+    seen: Vec<String>,
+    /// What's found and still to send its chat.
+    #[serde(default)]
+    waiting: Vec<Found>,
+    /// Its chat's turns (began, ended): its own comments are those made in one.
+    #[serde(default)]
+    turns: Vec<(f64, f64)>,
+    /// When it was turned on (what's older isn't news).
+    #[serde(default)]
+    since: f64,
+    #[serde(default)]
+    fails: i64,
+    #[serde(default)]
+    signed_out: i64,
+    /// When its pull request's read next.
+    #[serde(default)]
+    next: f64,
+    /// When what's waiting is tried again, after it couldn't be sent.
+    #[serde(default)]
+    retry: f64,
+}
+
+/// Something new on a pull request for its chat.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum Found {
+    Check {
+        name: String,
+        url: String,
+    },
+    Conflict {
+        base: String,
+    },
+    Comment {
+        id: String,
+        who: String,
+        url: String,
+        /// Its body (a trusted author's only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        /// A review's state ("changes requested").
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<String>,
+        /// Not a member's: said, not asked about.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        outside: bool,
+    },
+}
+
+impl Found {
+    fn kind(&self) -> &'static str {
+        match self {
+            Found::Check { .. } => "check",
+            Found::Conflict { .. } => "conflict",
+            Found::Comment { .. } => "comment",
+        }
+    }
+
+    fn outside(&self) -> bool {
+        matches!(self, Found::Comment { outside: true, .. })
+    }
+}
+
+/// A list read item by item: those of its items that are what it holds (null or not a list: none).
+fn each<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+    let raw: Option<Vec<Value>> = Deserialize::deserialize(d).unwrap_or(None);
+    Ok(raw.unwrap_or_default().into_iter().filter_map(|x| serde_json::from_value(x).ok()).collect())
+}
+
+/// An id GitHub gives as a number or a text.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum GhId {
+    Number(i64),
+    Text(String),
+}
+
+impl std::fmt::Display for GhId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GhId::Number(n) => write!(f, "{n}"),
+            GhId::Text(t) => f.write_str(t),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct GhUser {
+    #[serde(default)]
+    login: String,
+}
+
+/// A pull request as `gh pr list` lists it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GhPr {
+    number: i64,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    head_repository_owner: Option<GhUser>,
+}
+
+/// A pull request as `gh pr view --json VIEW` gives it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GhView {
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    mergeable: Option<String>,
+    #[serde(default)]
+    base_ref_name: Option<String>,
+    #[serde(default)]
+    head_ref_oid: Option<String>,
+    #[serde(default, deserialize_with = "each")]
+    status_check_rollup: Vec<GhCheck>,
+    #[serde(default, deserialize_with = "each")]
+    comments: Vec<GhComment>,
+    #[serde(default, deserialize_with = "each")]
+    reviews: Vec<GhComment>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GhCheck {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    context: Option<String>,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    details_url: Option<String>,
+    #[serde(default)]
+    target_url: Option<String>,
+}
+
+/// A comment or review (`gh pr view`'s), or a line's comment (the REST API's, snake_case).
+#[derive(Debug, Deserialize)]
+struct GhComment {
+    id: GhId,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default, alias = "createdAt", alias = "submittedAt", alias = "created_at")]
+    at: Option<String>,
+    #[serde(default, alias = "html_url")]
+    url: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default, alias = "user")]
+    author: Option<GhUser>,
+    #[serde(default, alias = "authorAssociation", alias = "author_association")]
+    association: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+}
+
+fn filled(v: &Option<String>) -> Option<&str> {
+    v.as_deref().filter(|v| !v.is_empty())
+}
+
+/// The open pull request of the branch checked out in cwd.
+fn find(cwd: &Path) -> Result<Kept, GhFailed> {
     let top = git(cwd, &["rev-parse", "--show-toplevel"]);
     if top.is_empty() {
         return Err(GhFailed::Other(say("host_errors.not_a_repo", &[])));
@@ -174,319 +368,195 @@ fn find(cwd: &Path) -> Result<Value, GhFailed> {
         return Err(GhFailed::Other(say("autofix.no_branch", &[])));
     }
     let got = gh(
-        &[
-            "pr",
-            "list",
-            "--repo",
-            &repo,
-            "--head",
-            &branch,
-            "--state",
-            "open",
-            "--limit",
-            "30",
-            "--json",
-            "number,title,url,headRepositoryOwner",
-        ],
+        &["pr", "list", "--repo", &repo, "--head", &branch, "--state", "open", "--limit", "30", "--json", "number,title,url,headRepositoryOwner"],
         30,
     )?;
+    let prs: Vec<GhPr> = got.as_array().into_iter().flatten().filter_map(|p| serde_json::from_value(p.clone()).ok()).collect();
     let owner = repo.split('/').next().unwrap_or_default().to_lowercase();
-    let p = got.as_array().into_iter().flatten().find(|p| {
-        p.is_object()
-            && crate::text::str_of(&p["headRepositoryOwner"]["login"]).to_lowercase() == owner
-            && truthy(&p["headRepositoryOwner"]["login"])
-    });
-    let Some(p) = p else {
-        return Err(GhFailed::Other(say(
-            "autofix.no_pr",
-            &[("branch", json!(branch))],
-        )));
+    let Some(p) = prs.into_iter().find(|p| {
+        p.head_repository_owner.as_ref().is_some_and(|o| !o.login.is_empty() && o.login.to_lowercase() == owner)
+    }) else {
+        return Err(GhFailed::Other(say("autofix.no_pr", &[("branch", json!(branch))])));
     };
-    let title: String = if truthy(&p["title"]) {
-        crate::text::str_of(&p["title"])
-    } else {
-        String::new()
-    }
-    .chars()
-    .take(300)
-    .collect();
-    Ok(
-        json!({"repo": repo, "number": p["number"].as_i64().unwrap_or(0),
-              "url": if truthy(&p["url"]) { crate::text::str_of(&p["url"]) } else { String::new() },
-              "title": title, "branch": branch}),
-    )
-}
-
-/// What heads are told of it (the wire's AutoFix), or null while it's off.
-pub(crate) fn listing(af: &Value) -> Value {
-    if !truthy(af) {
-        return Value::Null;
-    }
-    json!({"repo": af["repo"], "number": af["number"], "url": text(&af["url"]).unwrap_or_default(),
-           "title": text(&af["title"]).unwrap_or_default(), "error": af["error"]})
-}
-
-/// GitHub's time (2026-11-25T10:00:00Z) as an epoch.
-fn when(stamp: &Value) -> Option<f64> {
-    let s = stamp.as_str()?;
-    if s.len() != 20 || !s.ends_with('Z') {
-        return None;
-    }
-    crate::search::ref_epoch(stamp)
-}
-
-fn mine(at: Option<f64>, turns: &[Value]) -> bool {
-    at.is_some_and(|at| {
-        turns.iter().any(|t| {
-            let (a, b) = (
-                t[0].as_f64().unwrap_or(f64::NAN),
-                t[1].as_f64().unwrap_or(f64::NAN),
-            );
-            a - PAD <= at && at <= b + PAD
-        })
+    Ok(Kept {
+        repo,
+        number: p.number,
+        url: p.url.unwrap_or_default(),
+        title: p.title.unwrap_or_default().chars().take(300).collect(),
+        branch,
+        ..Default::default()
     })
 }
 
-fn upper(v: &Value) -> String {
-    if truthy(v) {
-        crate::text::str_of(v).to_uppercase()
-    } else {
-        String::new()
+/// What heads are told of it (the wire's AutofixPull).
+pub(crate) fn listing(af: &Kept) -> wire::AutofixPull {
+    wire::AutofixPull {
+        repo: af.repo.clone(),
+        number: af.number.into(),
+        url: Some(af.url.clone()),
+        title: Some(af.title.clone()),
+        error: Some(af.error.clone()),
     }
 }
 
+/// GitHub's time (2026-11-25T10:00:00Z) as an epoch.
+fn when(stamp: Option<&str>) -> Option<f64> {
+    let s = stamp?;
+    if s.len() != 20 || !s.ends_with('Z') {
+        return None;
+    }
+    crate::search::ref_epoch(&json!(s))
+}
+
+fn mine(at: Option<f64>, turns: &[(f64, f64)]) -> bool {
+    at.is_some_and(|at| turns.iter().any(|(a, b)| a - PAD <= at && at <= b + PAD))
+}
+
+fn upper(v: &Option<String>) -> String {
+    v.as_deref().unwrap_or_default().to_uppercase()
+}
+
 /// af after a read: (af as it's kept now, or None once merged or closed; what's new on it).
-fn look(
-    af: &Value,
-    view: &Value,
-    lines: &[Value],
-    at_now: f64,
-    me: Option<&str>,
-    began: Option<f64>,
-) -> (Option<Value>, Vec<Value>) {
-    if matches!(upper(&view["state"]).as_str(), "MERGED" | "CLOSED") {
+fn look(af: &Kept, view: &GhView, lines: &[GhComment], at_now: f64, me: Option<&str>, began: Option<f64>) -> (Option<Kept>, Vec<Found>) {
+    if matches!(upper(&view.state).as_str(), "MERGED" | "CLOSED") {
         return (None, Vec::new());
     }
     let mut found = Vec::new();
-    let mut failing: Vec<Value> = Vec::new();
-    let was_failing = af["failing"].as_array().cloned().unwrap_or_default();
-    for c in view["statusCheckRollup"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|c| c.is_object())
-    {
-        let name = [&c["name"], &c["context"]]
-            .into_iter()
-            .find(|v| truthy(v))
-            .map_or("?".into(), crate::text::str_of);
-        let failed = FAILED.contains(
-            &upper(if truthy(&c["conclusion"]) {
-                &c["conclusion"]
-            } else {
-                &c["state"]
-            })
-            .as_str(),
-        );
-        let url = [&c["detailsUrl"], &c["targetUrl"]]
-            .into_iter()
-            .find(|v| truthy(v))
-            .map_or(String::new(), crate::text::str_of);
-        let head = if truthy(&view["headRefOid"]) {
-            crate::text::str_of(&view["headRefOid"])
-        } else {
-            url.clone()
-        };
-        let key = json!(format!("{name} {head}"));
+    let mut failing: Vec<String> = Vec::new();
+    for c in &view.status_check_rollup {
+        let name = filled(&c.name).or(filled(&c.context)).unwrap_or("?").to_owned();
+        let failed = FAILED.contains(&upper(if filled(&c.conclusion).is_some() { &c.conclusion } else { &c.state }).as_str());
+        let url = filled(&c.details_url).or(filled(&c.target_url)).unwrap_or_default().to_owned();
+        let head = filled(&view.head_ref_oid).map_or_else(|| url.clone(), str::to_owned);
+        let key = format!("{name} {head}");
         if failed && !failing.contains(&key) {
             failing.push(key.clone());
-            if !was_failing.contains(&key) {
-                found.push(json!({"kind": "check", "name": name, "url": url}));
+            if !af.failing.contains(&key) {
+                found.push(Found::Check { name, url });
             }
         }
     }
-    let conflict = upper(&view["mergeable"]) == "CONFLICTING";
-    if conflict && !truthy(&af["conflict"]) {
-        found.push(
-            json!({"kind": "conflict", "base": text(&view["baseRefName"]).unwrap_or_default()}),
-        );
+    let conflict = upper(&view.mergeable) == "CONFLICTING";
+    if conflict && !af.conflict {
+        found.push(Found::Conflict { base: view.base_ref_name.clone().unwrap_or_default() });
     }
-    let mut seen: BTreeSet<String> = af["seen"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| s.as_str().map(str::to_owned))
+    let mut seen: BTreeSet<String> = af.seen.iter().cloned().collect();
+    let mut said: Vec<String> = Vec::new();
+    let held: Vec<&str> = af
+        .waiting
+        .iter()
+        .filter_map(|f| match f {
+            Found::Comment { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
         .collect();
-    let mut said: Vec<Value> = Vec::new();
-    let waiting: Vec<Value> = af["waiting"].as_array().cloned().unwrap_or_default();
-    let held: Vec<&Value> = waiting.iter().map(|f| &f["id"]).collect();
-    let mut turns: Vec<Value> = af["turns"].as_array().cloned().unwrap_or_default();
+    let mut turns = af.turns.clone();
     if let Some(began) = began {
-        turns.push(json!([began, at_now + 60.0]));
+        turns.push((began, at_now + 60.0));
     }
-    let since = af["since"].as_f64().unwrap_or(0.0);
-    let mut comments: Vec<(&str, &Value, &Value, &Value)> = Vec::new();
-    for c in view["comments"].as_array().into_iter().flatten() {
-        comments.push(("comment", c, &c["createdAt"], &c["url"]));
-    }
-    for c in view["reviews"].as_array().into_iter().flatten() {
-        comments.push(("review", c, &c["submittedAt"], &c["url"]));
-    }
-    for c in lines {
-        comments.push(("line", c, &c["created_at"], &c["html_url"]));
-    }
-    for (kind, c, stamp, url) in comments {
-        if !c.is_object() || c["id"].is_null() {
+    let comments = view
+        .comments
+        .iter()
+        .map(|c| ("comment", c))
+        .chain(view.reviews.iter().map(|c| ("review", c)))
+        .chain(lines.iter().map(|c| ("line", c)));
+    for (kind, c) in comments {
+        let cid = format!("{kind}:{}", c.id);
+        let at = when(c.at.as_deref());
+        if seen.contains(&cid) || held.contains(&cid.as_str()) || at.is_none_or(|at| at < af.since - PAD) {
             continue;
         }
-        let cid = format!("{kind}:{}", crate::text::str_of(&c["id"]));
-        let at = when(stamp);
-        if seen.contains(&cid)
-            || held.contains(&&json!(cid))
-            || at.is_none_or(|at| at < since - PAD)
-        {
-            continue;
-        }
-        let body = str::trim(c["body"].as_str().unwrap_or_default()).to_owned();
-        let state = upper(&c["state"]);
+        let body = c.body.as_deref().unwrap_or_default().trim().to_owned();
+        let state = upper(&c.state);
         if kind == "review" && body.is_empty() && state != "CHANGES_REQUESTED" {
             continue;
         }
-        let author = if truthy(&c["author"]) {
-            &c["author"]
-        } else {
-            &c["user"]
-        };
-        let who = if truthy(&author["login"]) {
-            crate::text::str_of(&author["login"])
-        } else {
-            "?".into()
-        };
+        let who = c.author.as_ref().map(|a| a.login.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| "?".into());
         if me.is_some_and(|me| !me.is_empty() && who == me) && mine(at, &turns) {
             seen.insert(cid.clone());
-            said.push(json!(cid));
+            said.push(cid);
             continue;
         }
-        let mut item = json!({"kind": "comment", "id": cid, "who": who, "url": if truthy(url) { crate::text::str_of(url) } else { String::new() }});
-        let association = upper(if truthy(&c["authorAssociation"]) {
-            &c["authorAssociation"]
-        } else {
-            &c["author_association"]
+        let trusted = TRUSTED.contains(&upper(&c.association).as_str());
+        found.push(Found::Comment {
+            id: cid,
+            who,
+            url: c.url.clone().unwrap_or_default(),
+            body: trusted.then(|| body.chars().take(BODY_MAX).collect()),
+            path: c.path.clone().filter(|p| trusted && kind == "line" && !p.is_empty()),
+            state: (trusted && kind == "review").then(|| state.to_lowercase().replace('_', " ")),
+            outside: !trusted,
         });
-        if TRUSTED.contains(&association.as_str()) {
-            item["body"] = json!(body.chars().take(BODY_MAX).collect::<String>());
-            if kind == "line" && truthy(&c["path"]) {
-                item["path"] = c["path"].clone();
-            }
-            if kind == "review" {
-                item["state"] = json!(state.to_lowercase().replace('_', " "));
-            }
-        } else {
-            item["outside"] = json!(true);
-        }
-        found.push(item);
     }
-    let mut all_seen: Vec<Value> = af["seen"].as_array().cloned().unwrap_or_default();
-    all_seen.extend(said);
-    let skip = all_seen.len().saturating_sub(SEEN_KEPT);
     let mut kept = af.clone();
-    kept["failing"] = json!(failing);
-    kept["conflict"] = json!(conflict);
-    kept["seen"] = json!(all_seen[skip..]);
-    let title = [&view["title"], &af["title"]]
-        .into_iter()
-        .find(|v| truthy(v))
-        .map_or(String::new(), crate::text::str_of);
-    kept["title"] = json!(title.chars().take(300).collect::<String>());
-    kept["url"] = if truthy(&view["url"]) {
-        view["url"].clone()
-    } else {
-        af["url"].clone()
-    };
-    kept["error"] = Value::Null;
-    kept["fails"] = json!(0);
-    kept["signed_out"] = json!(0);
-    kept["next"] = serde_json::Value::from(at_now + every());
-    if !found.is_empty() {
-        let mut all = waiting;
-        all.extend(found.iter().cloned());
-        kept["waiting"] = json!(all);
-    }
+    kept.seen.extend(said);
+    let skip = kept.seen.len().saturating_sub(SEEN_KEPT);
+    kept.seen.drain(..skip);
+    kept.failing = failing;
+    kept.conflict = conflict;
+    kept.title = filled(&view.title).map_or_else(|| af.title.clone(), str::to_owned).chars().take(300).collect();
+    kept.url = filled(&view.url).map_or_else(|| af.url.clone(), str::to_owned);
+    kept.error = None;
+    kept.fails = 0;
+    kept.signed_out = 0;
+    kept.next = at_now + every();
+    kept.waiting.extend(found.iter().cloned());
     (Some(kept), found)
 }
 
 /// The message the chat's sent: what needs fixing on its pull request.
-fn told(af: &Value, found: &[Value]) -> String {
-    let asks: Vec<&Value> = found.iter().filter(|f| !truthy(&f["outside"])).collect();
-    let at = [
-        ("number", af["number"].clone()),
-        ("repo", af["repo"].clone()),
-    ];
-    let mut lines = vec![
-        say(
-            if asks.is_empty() {
-                "autofix.about"
-            } else {
-                "autofix.intro"
-            },
-            &at,
-        ),
-        String::new(),
-    ];
+fn told(af: &Kept, found: &[Found]) -> String {
+    let asks: Vec<&Found> = found.iter().filter(|f| !f.outside()).collect();
+    let at = [("number", json!(af.number)), ("repo", json!(af.repo))];
+    let mut lines = vec![say(if asks.is_empty() { "autofix.about" } else { "autofix.intro" }, &at), String::new()];
     for f in found {
-        if f["kind"] == "check" {
-            let name = ("name", f["name"].clone());
-            lines.push(format!(
-                "- {}",
-                if truthy(&f["url"]) {
-                    say("autofix.failing_at", &[name, ("url", f["url"].clone())])
-                } else {
-                    say("autofix.failing", &[name])
-                }
-            ));
-        } else if f["kind"] == "conflict" {
-            let base = if truthy(&f["base"]) {
-                f["base"].clone()
-            } else {
-                json!("main")
-            };
-            lines.push(format!("- {}", say("autofix.conflict", &[("base", base)])));
+        match f {
+            Found::Check { name, url } => {
+                let name = ("name", json!(name));
+                lines.push(format!(
+                    "- {}",
+                    if url.is_empty() {
+                        say("autofix.failing", &[name])
+                    } else {
+                        say("autofix.failing_at", &[name, ("url", json!(url))])
+                    }
+                ));
+            }
+            Found::Conflict { base } => {
+                let base = if base.is_empty() { "main" } else { base };
+                lines.push(format!("- {}", say("autofix.conflict", &[("base", json!(base))])));
+            }
+            Found::Comment { .. } => {}
         }
     }
     for f in &asks {
-        if f["kind"] != "comment" {
+        let Found::Comment { who, url, body, path, state, .. } = f else {
             continue;
-        }
-        let who = ("who", f["who"].clone());
-        let head = if truthy(&f["state"]) {
-            say("autofix.review", &[who, ("state", f["state"].clone())])
-        } else if truthy(&f["path"]) {
-            say("autofix.comment_on", &[who, ("path", f["path"].clone())])
+        };
+        let who = ("who", json!(who));
+        let head = if let Some(state) = state.as_deref().filter(|s| !s.is_empty()) {
+            say("autofix.review", &[who, ("state", json!(state))])
+        } else if let Some(path) = path.as_deref().filter(|p| !p.is_empty()) {
+            say("autofix.comment_on", &[who, ("path", json!(path))])
         } else {
             say("autofix.comment", &[who])
         };
-        let url = if truthy(&f["url"]) {
-            format!(" {}", crate::text::str_of(&f["url"]))
-        } else {
-            String::new()
-        };
+        let url = if url.is_empty() { String::new() } else { format!(" {url}") };
         lines.extend([String::new(), head + &url]);
-        lines.extend(
-            crate::text::splitlines(f["body"].as_str().unwrap_or_default())
-                .into_iter()
-                .map(|l| format!("> {l}")),
-        );
+        lines.extend(crate::text::splitlines(body.as_deref().unwrap_or_default()).into_iter().map(|l| format!("> {l}")));
     }
-    let outside: Vec<&Value> = found.iter().filter(|f| truthy(&f["outside"])).collect();
+    let outside: Vec<&str> = found
+        .iter()
+        .filter_map(|f| match f {
+            Found::Comment { who, outside: true, .. } => Some(who.as_str()),
+            _ => None,
+        })
+        .collect();
     if !outside.is_empty() {
         if lines.last().is_some_and(|l| !l.is_empty()) {
             lines.push(String::new());
         }
-        lines.extend(
-            outside
-                .iter()
-                .map(|f| format!("- {}", say("autofix.outside", &[("who", f["who"].clone())]))),
-        );
+        lines.extend(outside.iter().map(|who| format!("- {}", say("autofix.outside", &[("who", json!(who))]))));
     }
     if !asks.is_empty() {
         lines.extend([String::new(), say("autofix.ask", &[])]);
@@ -499,17 +569,12 @@ pub(crate) fn turn_over(session: &mut Session, at_now: f64) {
     let Some(began) = session.turn_began else {
         return;
     };
-    let Some(af) = session.meta.autofix.as_mut().filter(|af| truthy(af)) else {
+    let Some(af) = session.meta.autofix.as_mut() else {
         return;
     };
-    let mut turns = af["turns"].as_array().cloned().unwrap_or_default();
-    let skip = turns.len().saturating_sub(TURNS_KEPT - 1);
-    turns.drain(..skip);
-    turns.push(json!([
-        serde_json::Value::from(began),
-        serde_json::Value::from(at_now)
-    ]));
-    af["turns"] = json!(turns);
+    let skip = af.turns.len().saturating_sub(TURNS_KEPT - 1);
+    af.turns.drain(..skip);
+    af.turns.push((began, at_now));
 }
 
 fn sender(server: &Server) -> Value {
@@ -537,50 +602,45 @@ pub(crate) fn held(server: &Server, session: &mut Session, conn: u64) {
         return;
     }
     let _ = session.save(&server.dir);
-    HELD.lock().unwrap().push((
-        Instant::now() + Duration::from_millis(500),
-        conn,
-        session.session_id().to_owned(),
-        said,
-    ));
+    HELD.lock().unwrap().push((Instant::now() + Duration::from_millis(500), conn, session.session_id().to_owned(), said));
 }
 
 /// What's waiting for the chat sent it, as a message from Auto-fix.
 fn send(server: &mut Server, sid: &str) {
-    let Some(af) = server.sessions.get(sid).map(|s| s.meta.autofix.clone().unwrap_or_default()) else {
+    let Some(af) = server.sessions.get(sid).and_then(|s| s.meta.autofix.clone()) else {
         return;
     };
-    let found = af["waiting"].as_array().cloned().unwrap_or_default();
-    if found.is_empty() {
+    if af.waiting.is_empty() {
         return;
     }
     let message = json!({"type": "user", "uuid": uuid::Uuid::new_v4().to_string(),
-                         "message": {"role": "user", "content": told(&af, &found)}});
+                         "message": {"role": "user", "content": told(&af, &af.waiting)}});
     let from = sender(server);
     let sent = crate::sessions::take_input(server, sid, message, from);
     let Some(session) = server.sessions.get_mut(sid) else {
         return;
     };
-    let Some(af) = session.meta.autofix.as_mut().filter(|af| truthy(af)) else {
+    let Some(af) = session.meta.autofix.as_mut() else {
         return;
     };
     if let Err(e) = sent {
-        af["error"] = json!(e);
-        af["retry"] = serde_json::Value::from(now() + AGAIN);
         eprintln!("baude-server: auto-fix of {sid} couldn't be sent: {e}");
+        af.error = Some(e);
+        af.retry = now() + AGAIN;
         return;
     }
-    let mut seen = af["seen"].as_array().cloned().unwrap_or_default();
-    seen.extend(
-        found
-            .iter()
-            .filter(|f| truthy(&f["id"]))
-            .map(|f| f["id"].clone()),
-    );
-    let skip = seen.len().saturating_sub(SEEN_KEPT);
-    af["seen"] = json!(seen[skip..]);
-    af["waiting"] = json!([]);
-    af["retry"] = json!(0);
+    let told: Vec<String> = af
+        .waiting
+        .drain(..)
+        .filter_map(|f| match f {
+            Found::Comment { id, .. } => Some(id),
+            _ => None,
+        })
+        .collect();
+    af.seen.extend(told);
+    let skip = af.seen.len().saturating_sub(SEEN_KEPT);
+    af.seen.drain(..skip);
+    af.retry = 0.0;
     let _ = session.save(&server.dir);
 }
 
@@ -594,23 +654,20 @@ fn due(host: &Host, server: &mut Server) {
         let Some(s) = server.sessions.get(&sid) else {
             continue;
         };
-        let af = s.meta.autofix.clone().unwrap_or_default();
-        if !truthy(&af)
-            || s.deleting.is_some()
-            || s.meta.archived
-            || s.meta.desktop
-        {
+        let Some(af) = s.meta.autofix.clone() else {
+            continue;
+        };
+        if s.deleting.is_some() || s.meta.archived || s.meta.desktop {
             continue;
         }
-        let waiting = af["waiting"].as_array().is_some_and(|w| !w.is_empty());
-        if waiting && !s.busy && af["retry"].as_f64().unwrap_or(0.0) <= at_now {
+        if !af.waiting.is_empty() && !s.busy && af.retry <= at_now {
             send(server, &sid);
         }
         let mut reading = READING.lock().unwrap();
         if reading.contains(&sid) {
             continue;
         }
-        if af["next"].as_f64().unwrap_or(0.0) <= at_now {
+        if af.next <= at_now {
             reading.insert(sid.clone());
             reads.push((sid, af));
         }
@@ -622,25 +679,17 @@ fn due(host: &Host, server: &mut Server) {
 }
 
 /// A chat's pull request read, and what's new on it kept to send (sent at once, if the chat's between turns).
-fn read(host: &Host, sid: &str, af: &Value) {
-    let number = crate::text::str_of(&af["number"]);
-    let repo = text(&af["repo"]).unwrap_or_default().to_owned();
+fn read(host: &Host, sid: &str, af: &Kept) {
+    let number = af.number.to_string();
+    let repo = af.repo.clone();
     let got = (|| {
         let me = login()?;
-        let view = gh(
-            &["pr", "view", &number, "--repo", &repo, "--json", VIEW],
-            30,
-        )?;
-        let lines = gh(
-            &[
-                "api",
-                &format!(
-                    "repos/{repo}/pulls/{number}/comments?per_page=100&sort=created&direction=desc"
-                ),
-            ],
-            30,
-        )?;
-        Ok::<_, GhFailed>((me, view, lines.as_array().cloned().unwrap_or_default()))
+        let view = gh(&["pr", "view", &number, "--repo", &repo, "--json", VIEW], 30)?;
+        let lines = gh(&["api", &format!("repos/{repo}/pulls/{number}/comments?per_page=100&sort=created&direction=desc")], 30)?;
+        let view: GhView = serde_json::from_value(view).unwrap_or_default();
+        let lines: Vec<GhComment> =
+            lines.as_array().into_iter().flatten().filter_map(|c| serde_json::from_value(c.clone()).ok()).collect();
+        Ok::<_, GhFailed>((me, view, lines))
     })();
     let mut server = host.lock().unwrap();
     READING.lock().unwrap().remove(sid);
@@ -648,69 +697,49 @@ fn read(host: &Host, sid: &str, af: &Value) {
     let Some(mut session) = server.sessions.remove(sid) else {
         return;
     };
-    let have = session.meta.autofix.clone().unwrap_or_default();
-    if session.deleting.is_some()
-        || !truthy(&have)
-        || (have["repo"].clone(), have["number"].clone())
-            != (af["repo"].clone(), af["number"].clone())
-    {
+    let Some(have) = session.meta.autofix.clone().filter(|h| (&h.repo, h.number) == (&af.repo, af.number)) else {
+        server.sessions.insert(sid.to_owned(), session);
+        return;
+    };
+    if session.deleting.is_some() {
         server.sessions.insert(sid.to_owned(), session);
         return;
     }
     let mut send_now = false;
     match got {
         Err(e) => {
-            let fails = have["fails"].as_i64().unwrap_or(0) + 1;
-            let signed_out = if matches!(e, GhFailed::SignedOut(_)) {
-                have["signed_out"].as_i64().unwrap_or(0) + 1
-            } else {
-                0
-            };
+            let fails = have.fails + 1;
+            let signed_out = if matches!(e, GhFailed::SignedOut(_)) { have.signed_out + 1 } else { 0 };
             eprintln!("baude-server: auto-fix of {sid}: {}", e.said());
             if signed_out >= STOP_AFTER {
-                session.meta.autofix = Default::default();
-                note(
-                    &server,
-                    &mut session,
-                    &say("autofix.stopped", &[("why", json!(e.said()))]),
-                );
+                session.meta.autofix = None;
+                note(&server, &mut session, &say("autofix.stopped", &[("why", json!(e.said()))]));
             } else {
-                let mut kept = have.clone();
-                kept["error"] = json!(e.said());
-                kept["fails"] = json!(fails);
-                kept["signed_out"] = json!(signed_out);
-                kept["next"] = serde_json::Value::from(
-                    at_now + (AGAIN * 2f64.powi(fails as i32 - 1)).min(AGAIN_MAX),
-                );
-                session.meta.autofix = Some(kept).filter(truthy);
+                session.meta.autofix = Some(Kept {
+                    error: Some(e.said().to_owned()),
+                    fails,
+                    signed_out,
+                    next: at_now + (AGAIN * 2f64.powi(fails as i32 - 1)).min(AGAIN_MAX),
+                    ..have.clone()
+                });
             }
         }
         Ok((me, view, lines)) => {
-            let began = if session.busy {
-                session.turn_began
-            } else {
-                None
-            };
+            let began = if session.busy { session.turn_began } else { None };
             let (kept, found) = look(&have, &view, &lines, at_now, Some(&me), began);
             match kept {
                 None => {
-                    session.meta.autofix = Default::default();
+                    session.meta.autofix = None;
                     eprintln!(
                         "baude-server: auto-fix of {sid}: #{number} is {}, off",
-                        crate::text::str_of(&view["state"]).to_lowercase()
+                        view.state.as_deref().unwrap_or_default().to_lowercase()
                     );
                 }
                 Some(kept) => {
-                    session.meta.autofix = Some(kept).filter(truthy);
+                    session.meta.autofix = Some(kept);
                     if !found.is_empty() {
-                        let kinds: Vec<String> = found
-                            .iter()
-                            .map(|f| crate::text::str_of(&f["kind"]))
-                            .collect();
-                        eprintln!(
-                            "baude-server: auto-fix of {sid}: new on #{number}: {}",
-                            kinds.join(", ")
-                        );
+                        let kinds: Vec<&str> = found.iter().map(Found::kind).collect();
+                        eprintln!("baude-server: auto-fix of {sid}: new on #{number}: {}", kinds.join(", "));
                         send_now = !session.busy;
                     }
                 }
@@ -718,7 +747,7 @@ fn read(host: &Host, sid: &str, af: &Value) {
         }
     }
     let _ = session.save(&server.dir);
-    let changed = listing(session.meta.autofix.as_ref().unwrap_or(&Value::Null)) != listing(&have);
+    let changed = session.meta.autofix.as_ref().map(listing) != Some(listing(&have));
     server.sessions.insert(sid.to_owned(), session);
     if send_now {
         send(&mut server, sid);
@@ -755,81 +784,93 @@ pub(crate) fn start(host: &Host) {
 
 /// autofix {session, on?}: a chat's Auto-fix turned on or off, or as it is; on a thread of its own, as git and gh take
 /// a while.
-pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option<Value> {
-    let sid = text(&msg["session"]).unwrap_or_default().to_owned();
-    let on = msg["on"].clone();
-    let fail = |e: String| Some(reply(msg, "error", json!({"error": e, "plain": true})));
-    let Some(session) = server.sessions.get(&sid) else {
-        return fail(format!("no session {sid}"));
+pub(crate) fn op(host: &Host, server: &Server, conn: u64, a: &wire::Autofix) -> Option<Value> {
+    let sid = a.session.clone();
+    let on = a.on;
+    let req = Some(a.req.clone().flatten());
+    let asked = json!({"req": a.req});
+    let fail = move |e: String, missing: Option<Value>| {
+        let mut out = json!({"error": e, "plain": true});
+        if let Some(m) = missing {
+            out["missing"] = m;
+        }
+        reply(&asked, "error", out)
     };
-    if on != json!(false) && session.meta.desktop {
-        return fail(say("autofix.not_desktop", &[]));
+    let Some(session) = server.sessions.get(&sid) else {
+        return Some(fail(format!("no session {sid}"), None));
+    };
+    if on != Some(false) && session.meta.desktop {
+        return Some(fail(say("autofix.not_desktop", &[]), None));
     }
-    let cwd = Some(session.meta.cwd.as_str()).filter(|c| !c.is_empty()).unwrap_or_default().to_owned();
-    let (host, msg) = (host.clone(), msg.clone());
+    let cwd = session.meta.cwd.clone();
+    let host = host.clone();
     tokio::task::spawn_blocking(move || {
-        let pr = if on == json!(true) {
-            Some(find(Path::new(&cwd)))
-        } else {
-            None
-        };
+        let pr = (on == Some(true)).then(|| find(Path::new(&cwd)));
         let mut guard = host.lock().unwrap();
         let server = &mut *guard;
         let answer = match pr {
-            Some(Err(GhFailed::Missing(dep, e))) => reply(
-                &msg,
-                "error",
-                json!({"error": e, "plain": true, "missing": dep}),
-            ),
-            Some(Err(e)) => reply(&msg, "error", json!({"error": e.said(), "plain": true})),
-            pr => match server
-                .sessions
-                .get_mut(&sid)
-                .filter(|s| s.deleting.is_none())
-            {
-                None => reply(
-                    &msg,
-                    "error",
-                    json!({"error": format!("no session {sid}"), "plain": true}),
-                ),
+            Some(Err(GhFailed::Missing(dep, e))) => fail(e, Some(dep)),
+            Some(Err(e)) => fail(e.said().to_owned(), None),
+            pr => match server.sessions.get_mut(&sid).filter(|s| s.deleting.is_none()) {
+                None => fail(format!("no session {sid}"), None),
                 Some(s) => {
-                    let af = s.meta.autofix.as_ref().unwrap_or(&Value::Null);
                     if let Some(Ok(pr)) = pr {
-                        if !(truthy(af) && af["repo"] == pr["repo"] && af["number"] == pr["number"])
-                        {
-                            let at = serde_json::Value::from(now());
-                            let mut started = pr.clone();
-                            for (k, v) in [
-                                ("since", at.clone()),
-                                ("next", at),
-                                ("failing", json!([])),
-                                ("conflict", json!(false)),
-                                ("seen", json!([])),
-                                ("turns", json!([])),
-                                ("waiting", json!([])),
-                                ("error", Value::Null),
-                            ] {
-                                started[k] = v;
-                            }
-                            s.meta.autofix = Some(started).filter(truthy);
+                        let same = s.meta.autofix.as_ref().is_some_and(|af| (&af.repo, af.number) == (&pr.repo, pr.number));
+                        if !same {
+                            let at = now();
+                            s.meta.autofix = Some(Kept { since: at, next: at, ..pr });
                         }
-                    } else if on == json!(false) {
-                        s.meta.autofix = Default::default();
+                    } else if on == Some(false) {
+                        s.meta.autofix = None;
                     }
-                    let listed = listing(s.meta.autofix.as_ref().unwrap_or(&Value::Null));
-                    if !on.is_null() {
+                    let listed = s.meta.autofix.as_ref().map(listing);
+                    if on.is_some() {
                         let _ = s.save(&server.dir);
                         server.dirty = true;
                     }
-                    reply(
-                        &msg,
-                        "autofix",
-                        json!({"session": msg["session"], "autofix": listed}),
-                    )
+                    encode(wire::AutofixReply { req, session: sid.clone(), autofix: Some(listed), ..Default::default() })
                 }
             },
         };
         server.send(conn, answer);
     });
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A read of a pull request: a failing check, a conflict, a member's review and an outsider's comment are news;
+    /// the chat's own comment, made in its turn, and what's been seen aren't; a check still failing isn't twice.
+    #[test]
+    fn whats_new_on_a_pull_request() {
+        let af = Kept { repo: "o/r".into(), number: 7, since: 0.0, seen: vec!["comment:1".into()], ..Default::default() };
+        let view: GhView = serde_json::from_value(json!({
+            "state": "OPEN", "mergeable": "CONFLICTING", "baseRefName": "main", "headRefOid": "abc",
+            "statusCheckRollup": [{"name": "ci", "conclusion": "FAILURE", "detailsUrl": "u"}, {"context": "ok", "state": "SUCCESS"}],
+            "comments": [
+                {"id": 1, "body": "seen", "createdAt": "2026-11-25T10:00:00Z", "author": {"login": "x"}},
+                {"id": 2, "body": "mine", "createdAt": "2026-11-25T10:00:00Z", "author": {"login": "me"}},
+                {"id": 3, "body": "hey", "createdAt": "2026-11-25T10:00:00Z", "author": {"login": "stranger"}, "authorAssociation": "NONE"}
+            ],
+            "reviews": [{"id": "r", "body": "", "state": "CHANGES_REQUESTED", "submittedAt": "2026-11-25T10:00:00Z",
+                         "author": {"login": "boss"}, "authorAssociation": "OWNER"}]
+        }))
+        .unwrap();
+        let at = crate::search::ref_epoch(&json!("2026-11-25T10:00:00Z")).unwrap();
+        let (kept, found) = look(&af, &view, &[], at + 10.0, Some("me"), Some(at - 5.0));
+        let kinds: Vec<&str> = found.iter().map(Found::kind).collect();
+        assert_eq!(kinds, ["check", "conflict", "comment", "comment"]);
+        assert!(found.iter().any(|f| matches!(f, Found::Comment { who, outside: true, body: None, .. } if who == "stranger")));
+        assert!(found.iter().any(|f| matches!(f, Found::Comment { state: Some(s), .. } if s == "changes requested")));
+        let kept = kept.unwrap();
+        assert!(kept.seen.contains(&"comment:2".to_owned()));
+        assert_eq!(kept.failing, ["ci abc"]);
+        let (_, again) = look(&kept, &view, &[], at + 20.0, Some("me"), None);
+        assert!(again.iter().all(|f| !matches!(f, Found::Check { .. } | Found::Conflict { .. })));
+        let said = told(&kept, &found);
+        assert!(said.contains("ci") && said.contains("boss") && said.contains("stranger"));
+        assert_eq!(serde_json::from_value::<Kept>(json!(kept)).unwrap(), kept);
+    }
 }

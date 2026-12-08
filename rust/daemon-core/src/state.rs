@@ -582,7 +582,7 @@ impl Session {
                 ),
             })),
             rotated: Some(bot_name.and(meta.rotated).map(number)),
-            autofix: Some(meta.autofix.as_ref().and_then(|af| from_json(crate::autofix::listing(af)))),
+            autofix: Some(meta.autofix.as_ref().map(crate::autofix::listing)),
             peeks: Some(if working { from_json(self.this_turns_peeks().into_keys().collect::<Vec<_>>()) } else { vec![] }),
             doing: Some(if working {
                 from_json(

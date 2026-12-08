@@ -162,7 +162,7 @@ pub(crate) struct SessionMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed: Option<Resumed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub autofix: Option<Value>, // (typed as autofix.rs moves onto its own types: BaudeInternal#618)
+    pub autofix: Option<crate::autofix::Kept>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autofix_note: Option<String>,
     /// Who may see and use it, past the host's own rules.

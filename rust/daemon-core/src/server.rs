@@ -949,7 +949,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             if session.is_some_and(|s| !server.allowed(conn, cap, Some(s))) {
                 Some(deny(&msg, cap))
             } else {
-                crate::autofix::op(host, &server, conn, &msg)
+                crate::autofix::op(host, &server, conn, autofix)
             }
         }
         Request::Deciders(_) => {

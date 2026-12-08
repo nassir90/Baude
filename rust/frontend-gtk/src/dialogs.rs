@@ -17,9 +17,8 @@ use client_core::{
 use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
-use serde_json::Value;
 
-use crate::{app::Shell, settings::tokio_ask};
+use crate::{app::Shell, settings::tokio_call};
 
 thread_local! {
     /// The window's toast overlay and top overlay (install): toasts, the capture bar, the accent's fade.
@@ -2294,16 +2293,10 @@ thread_local! {
 pub fn telemetry_look(shell: &Rc<Shell>) {
     let Some(here) = shell.here() else { return };
     let (on, pid) = shell.network.read(|app| {
-        let info = app
-            .hosts
-            .remotes
-            .get(&here)
-            .and_then(|r| r.info.as_ref())
-            .and_then(|i| serde_json::to_value(i).ok());
-        let info = info.unwrap_or(Value::Null);
+        let info = app.hosts.remotes.get(&here).and_then(|r| r.info.as_ref());
         (
-            info["telemetry"]["on"].as_bool() == Some(true),
-            info["pid"].as_i64(),
+            info.and_then(|i| i.telemetry.as_ref()).is_some_and(|t| t.on),
+            info.and_then(|i| i.pid.as_ref()).and_then(client_core::wire::Integer::as_i64),
         )
     });
     let chat = shell.view.borrow().selected_chat.clone().and_then(|item| {
@@ -2326,8 +2319,9 @@ pub fn telemetry_look(shell: &Rc<Shell>) {
     let Some(msg) = msg else { return };
     let client = shell.network.client(&here);
     glib::spawn_future_local(async move {
-        let reply = tokio_ask(client, msg.clone()).await;
-        if reply["op"] != "telemetry_kept" {
+        let reply =
+            tokio_call::<_, client_core::wire::types::TelemetryKept>(client, msg.clone()).await;
+        if reply.is_err() {
             RECORDER.with(|r| r.borrow_mut().give_back(&msg));
         }
     });

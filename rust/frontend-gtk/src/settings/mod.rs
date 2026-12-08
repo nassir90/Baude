@@ -572,12 +572,6 @@ pub async fn tokio_call<
     task.await.unwrap_or_else(|e| Err(e.to_string()))
 }
 
-pub async fn tokio_ask(client: Option<client_core::connection::Client>, msg: Value) -> Value {
-    let task = tokio::spawn(host_ask::ask(client, msg));
-    task.await
-        .unwrap_or_else(|e| host_ask::error(e.to_string()))
-}
-
 /// Meta's group: Model, Provider, Effort, Run commands, Code mode (meta.settings_group).
 fn meta_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()

@@ -49,6 +49,19 @@ pub fn models_from_init(
         .unwrap_or_default()
 }
 
+/// Extract typed model descriptors from a host's `Info.models` (open JSON objects in schema `Info.json`).
+pub fn models_from_info(info: &baude_wire::types::Info) -> Vec<RawModel> {
+    info.models
+        .iter()
+        .flatten()
+        .filter_map(|m| {
+            serde_json::to_value(m)
+                .ok()
+                .and_then(|v| serde_json::from_value::<RawModel>(v).ok())
+        })
+        .collect()
+}
+
 /// A model a chat can run on, as claude's initialize lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ModelChoice {

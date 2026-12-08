@@ -158,7 +158,7 @@ pub struct AccountForm {
     pub card: Option<SignInCard>,
     pub sign_in: Option<Arc<tokio::sync::Mutex<client_core::subscriptions::SignIn>>>,
     pub code: Entity<InputState>,
-    pub account: Option<Value>,
+    pub account: Option<client_core::wire::types::Account>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -194,7 +194,7 @@ pub struct AccessHost {
 
 pub struct DepsHost {
     pub host: HostChoice,
-    pub reply: Option<Value>,
+    pub reply: Option<Result<client_core::wire::types::DepsReply, String>>,
 }
 
 pub struct Area {
@@ -208,7 +208,7 @@ pub struct Area {
     pub subs_listed: Option<Instant>,
     pub deps: Vec<DepsHost>,
     pub deps_asked: Option<Instant>,
-    pub deciders: Option<Value>,
+    pub deciders: Option<Result<client_core::wire::types::DecidersReply, String>>,
     pub decider_name: Option<Entity<InputState>>,
     pub decider_url: Option<Entity<InputState>>,
     pub telemetry: Telemetry,
@@ -329,16 +329,11 @@ impl Shell {
             return;
         };
         let (on, pid) = self.network.read(|app| {
-            let info = app
-                .hosts
-                .remotes
-                .get(&here)
-                .and_then(|r| r.info.as_ref())
-                .and_then(|i| serde_json::to_value(i).ok())
-                .unwrap_or(Value::Null);
+            let info = app.hosts.remotes.get(&here).and_then(|r| r.info.as_ref());
             (
-                info["telemetry"]["on"].as_bool() == Some(true),
-                info["pid"].as_i64(),
+                info.and_then(|i| i.telemetry.as_ref()).is_some_and(|t| t.on),
+                info.and_then(|i| i.pid.as_ref())
+                    .and_then(client_core::wire::Integer::as_i64),
             )
         });
         let chat = self.view.selected_chat.clone().and_then(|item| {
@@ -363,11 +358,16 @@ impl Shell {
             return;
         };
         let m = msg.clone();
-        self.ask_host(&here, msg, cx, move |this, reply, _| {
-            if reply["op"] != "telemetry_kept" {
-                this.area.recorder.give_back(&m);
-            }
-        });
+        self.call_host::<_, client_core::wire::types::TelemetryKept>(
+            &here,
+            msg,
+            cx,
+            move |this, reply, _| {
+                if reply.is_err() {
+                    this.area.recorder.give_back(&m);
+                }
+            },
+        );
     }
 
     /// One change kept in settings.json.
@@ -433,28 +433,6 @@ impl Shell {
             .spawn(async move { host_ask::call::<Q, R>(client, &request).await });
         cx.spawn(async move |weak, cx| {
             let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
-            let _ = weak.update(cx, |this, cx| {
-                then(this, reply, cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// msg asked of a host (its Network key); then(this, reply) on the window's thread.
-    pub(super) fn ask_host(
-        &mut self,
-        remote: &str,
-        msg: Value,
-        cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Value, &mut Context<Self>) + 'static,
-    ) {
-        let client = self.client_for(remote);
-        let task = self.runtime.spawn(host_ask::ask(client, msg));
-        cx.spawn(async move |weak, cx| {
-            let reply = task
-                .await
-                .unwrap_or_else(|e| host_ask::error(e.to_string()));
             let _ = weak.update(cx, |this, cx| {
                 then(this, reply, cx);
                 cx.notify();

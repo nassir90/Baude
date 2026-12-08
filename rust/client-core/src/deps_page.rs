@@ -2,15 +2,22 @@
 //! picked, what its features and its machine's apps need and whether it's there, a group for each thing that needs
 //! them, as its deps op says them; then the first host's Deciders. Asked again each time the page is shown.
 
-use serde_json::{Value, json};
+use baude_wire::types::{
+    Decider, Deciders, DecidersOp, DecidersReply, DecidersWhat, Dep, DepWhere, Deps, DepsOp,
+    DepsReply,
+};
 
 use crate::copy::{has, say};
 
 /// How long an answer counts as current: a page shown again after it asks again.
 pub const ASKED_S: u64 = 2;
 
-pub fn deps_msg() -> Value {
-    json!({"op": "deps"})
+pub fn deps_msg() -> Deps {
+    Deps {
+        op: DepsOp::Value,
+        req: None,
+        trace: None,
+    }
 }
 
 /// A dependency's row: its name, then what's said of it while it's there (Installed, Signed in, Running…), or the
@@ -23,23 +30,32 @@ pub enum DepEnd {
     Nothing,
 }
 
-pub fn dep_end(dep: &Value) -> DepEnd {
-    if dep["present"].as_bool() == Some(true) {
+pub fn dep_end(dep: &Dep) -> DepEnd {
+    let ready = dep.ready.as_ref().and_then(Option::as_deref);
+    if dep.present {
         return DepEnd::Said(
-            dep["ready"]
-                .as_str()
+            ready
                 .map(str::to_owned)
                 .unwrap_or_else(|| say("deps.installed", &[])),
         );
     }
-    if let Some(fix) = dep["fix"].as_str().filter(|f| !f.is_empty()) {
+    if let Some(fix) = dep
+        .fix
+        .as_ref()
+        .and_then(Option::as_deref)
+        .filter(|f| !f.is_empty())
+    {
         return DepEnd::Fix(fix.to_owned());
     }
-    if let Some(ready) = dep["ready"].as_str() {
+    if let Some(ready) = ready {
         return DepEnd::Said(ready.to_owned());
     }
-    if let Some(link) = dep["link"].as_str().filter(|l| !l.is_empty())
-        && dep["check"].as_bool() != Some(true)
+    if let Some(link) = dep
+        .link
+        .as_ref()
+        .and_then(Option::as_deref)
+        .filter(|l| !l.is_empty())
+        && dep.check != Some(true)
     {
         return DepEnd::Link(link.to_owned());
     }
@@ -47,9 +63,9 @@ pub fn dep_end(dep: &Value) -> DepEnd {
 }
 
 /// Copy's toast: what to do next (the app's own: then Restart).
-pub fn copied(dep: &Value) -> String {
+pub fn copied(dep: &Dep) -> String {
     say(
-        if dep["where"] == "app" {
+        if dep.r#where == Some(DepWhere::App) {
             "deps.copied_restart"
         } else {
             "deps.copied"
@@ -70,9 +86,9 @@ pub fn feature_name(feature: &str) -> String {
 
 /// What a feature without dep shows as its heading: "Kubernetes needs kubectl", or "Git isn't installed" where the
 /// feature's name is in the dependency's.
-pub fn title(dep: &Value, feature: &str) -> String {
+pub fn title(dep: &Dep, feature: &str) -> String {
     let name = feature_name(feature);
-    let dep_name = dep["name"].as_str().unwrap_or_default();
+    let dep_name = dep.name.as_str();
     if dep_name.to_lowercase().contains(&name.to_lowercase()) {
         say("deps.not_installed", &[("dep", dep_name.into())])
     } else {
@@ -85,13 +101,18 @@ pub fn title(dep: &Value, feature: &str) -> String {
 
 /// A deps answer's dependencies by what needs them: [(its group's title, [dep])], in the order listed. The app's own
 /// (where "app") are this process's to say: kept only from this machine's host, which shares its machine.
-pub fn grouped(reply: &Value, here: bool) -> Vec<(String, Vec<Value>)> {
-    let mut out: Vec<(String, Vec<Value>)> = vec![];
-    for dep in reply["deps"].as_array().into_iter().flatten() {
-        if dep["where"] == "app" && !here {
+pub fn grouped(reply: &DepsReply, here: bool) -> Vec<(String, Vec<Dep>)> {
+    let mut out: Vec<(String, Vec<Dep>)> = vec![];
+    for dep in reply.deps.iter().flatten() {
+        if dep.r#where == Some(DepWhere::App) && !here {
             continue;
         }
-        let key = dep["group"].as_str().unwrap_or_default().to_owned();
+        let key = dep
+            .group
+            .as_ref()
+            .and_then(Option::as_deref)
+            .unwrap_or_default()
+            .to_owned();
         match out.iter_mut().find(|(k, _)| *k == key) {
             Some((_, list)) => list.push(dep.clone()),
             None => out.push((key, vec![dep.clone()])),
@@ -105,42 +126,85 @@ pub fn grouped(reply: &Value, here: bool) -> Vec<(String, Vec<Value>)> {
         .collect()
 }
 
-pub fn deciders_msg() -> Value {
-    json!({"op": "deciders"})
+pub fn deciders_msg() -> Deciders {
+    Deciders {
+        op: DecidersOp::Value,
+        req: None,
+        trace: None,
+        what: None,
+        name: None,
+        url: None,
+        id: None,
+    }
 }
 
-pub fn decider_test(id: &str) -> Value {
-    json!({"op": "deciders", "what": "test", "id": id})
+pub fn decider_test(id: &str) -> Deciders {
+    Deciders {
+        op: DecidersOp::Value,
+        req: None,
+        trace: None,
+        what: Some(DecidersWhat::Test),
+        name: None,
+        url: None,
+        id: Some(id.to_owned()),
+    }
 }
 
-pub fn decider_remove(id: &str) -> Value {
-    json!({"op": "deciders", "what": "remove", "id": id})
+pub fn decider_remove(id: &str) -> Deciders {
+    Deciders {
+        op: DecidersOp::Value,
+        req: None,
+        trace: None,
+        what: Some(DecidersWhat::Remove),
+        name: None,
+        url: None,
+        id: Some(id.to_owned()),
+    }
 }
 
-pub fn decider_add(name: &str, url: &str) -> Value {
-    json!({"op": "deciders", "what": "add", "name": name, "url": url})
+pub fn decider_add(name: &str, url: &str) -> Deciders {
+    Deciders {
+        op: DecidersOp::Value,
+        req: None,
+        trace: None,
+        what: Some(DecidersWhat::Add),
+        name: Some(name.to_owned()),
+        url: Some(url.to_owned()),
+        id: None,
+    }
 }
 
 /// The deciders a deciders answer lists (this host's own).
-pub fn deciders(reply: &Value) -> Vec<Value> {
-    reply["deciders"]
-        .as_array()
-        .into_iter()
+pub fn deciders(reply: &DecidersReply) -> Vec<Decider> {
+    reply
+        .deciders
+        .iter()
         .flatten()
-        .filter(|d| d["host"].is_null())
+        .filter(|d| d.host.as_ref().and_then(Option::as_ref).is_none())
         .cloned()
         .collect()
 }
 
 /// What a decider's row says of it: Running at its URL, or why it isn't answering.
-pub fn decider_status(d: &Value) -> String {
-    if d["reachable"].as_bool() == Some(true) {
+pub fn decider_status(d: &Decider) -> String {
+    if d.reachable == Some(true) {
         return say(
             "deciders.running",
-            &[("url", d["url"].as_str().unwrap_or_default().into())],
+            &[(
+                "url",
+                d.url
+                    .as_ref()
+                    .and_then(Option::as_deref)
+                    .unwrap_or_default()
+                    .into(),
+            )],
         );
     }
-    let why = d["error"].as_str().unwrap_or_default();
+    let why = d
+        .error
+        .as_ref()
+        .and_then(Option::as_deref)
+        .unwrap_or_default();
     let mut chars = why.chars();
     chars
         .next()

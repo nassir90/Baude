@@ -3,7 +3,12 @@
 //! pills, Everybody an accent pill, none Nobody), each change sent at once (access_set); the host's Host Groups,
 //! usable in rules as group:<name>. A chat's own Agent Management rules go before its host's (Same as Host first).
 
-use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+use baude_wire::types::{
+    Access, AccessChat, AccessOp, AccessReply, AccessRule, AccessRuleWho, AccessRules, AccessSet,
+    AccessSetCapability, AccessSetOp, AccessSetReply, AccessState,
+};
 
 use crate::copy::say;
 
@@ -65,6 +70,75 @@ pub fn rules_of(cap: &str) -> Vec<String> {
     }
 }
 
+/// Map a rule's wire name to its typed `AccessSetCapability` variant.
+pub fn wire_capability(rule: &str) -> Option<AccessSetCapability> {
+    Some(match rule {
+        "shell" => AccessSetCapability::Shell,
+        "browser_read" => AccessSetCapability::BrowserRead,
+        "browser_write" => AccessSetCapability::BrowserWrite,
+        "providers" => AccessSetCapability::Providers,
+        "model_files" => AccessSetCapability::ModelFiles,
+        "spawn" => AccessSetCapability::Spawn,
+        "manage_read" => AccessSetCapability::ManageRead,
+        "manage_write" => AccessSetCapability::ManageWrite,
+        "kube_read" => AccessSetCapability::KubeRead,
+        "kube_write" => AccessSetCapability::KubeWrite,
+        "docker_read" => AccessSetCapability::DockerRead,
+        "docker_write" => AccessSetCapability::DockerWrite,
+        "databases" => AccessSetCapability::Databases,
+        "subscriptions_read" => AccessSetCapability::SubscriptionsRead,
+        "subscriptions_write" => AccessSetCapability::SubscriptionsWrite,
+        "access_read" => AccessSetCapability::AccessRead,
+        "access_write" => AccessSetCapability::AccessWrite,
+        _ => return None,
+    })
+}
+
+fn rule_in_rules<'a>(rules: &'a AccessRules, name: &str) -> Option<&'a AccessRule> {
+    Some(match name {
+        "shell" => &rules.shell,
+        "browser_read" => &rules.browser_read,
+        "browser_write" => &rules.browser_write,
+        "providers" => &rules.providers,
+        "model_files" => &rules.model_files,
+        "spawn" => &rules.spawn,
+        "manage_read" => &rules.manage_read,
+        "manage_write" => &rules.manage_write,
+        "kube_read" => &rules.kube_read,
+        "kube_write" => &rules.kube_write,
+        "docker_read" => &rules.docker_read,
+        "docker_write" => &rules.docker_write,
+        "databases" => &rules.databases,
+        "subscriptions_read" => &rules.subscriptions_read,
+        "subscriptions_write" => &rules.subscriptions_write,
+        "access_read" => &rules.access_read,
+        "access_write" => &rules.access_write,
+        _ => return None,
+    })
+}
+
+fn chat_rule<'a>(chat: &'a AccessChat, name: &str) -> Option<&'a AccessRule> {
+    match name {
+        "manage_read" => chat.manage_read.as_ref(),
+        "manage_write" => chat.manage_write.as_ref(),
+        _ => None,
+    }
+}
+
+fn everybody_rule() -> AccessRule {
+    AccessRule {
+        who: AccessRuleWho::Everybody,
+        members: None,
+    }
+}
+
+fn nobody_rule() -> AccessRule {
+    AccessRule {
+        who: AccessRuleWho::Nobody,
+        members: None,
+    }
+}
+
 /// A capability's name as every app says it.
 pub fn named(cap: &str) -> String {
     let key = match cap {
@@ -92,38 +166,36 @@ pub fn side(rule: &str) -> String {
 
 /// A rule as its field's pills: [EVERYBODY] for everybody, [] for nobody, the members' ids for chosen; a chat's
 /// Same as Host (None): [SAME].
-pub fn keys_of(rule: Option<&Value>, chat: bool) -> Vec<String> {
-    let Some(rule) = rule.filter(|r| !r.is_null()) else {
+pub fn keys_of(rule: Option<&AccessRule>, chat: bool) -> Vec<String> {
+    let Some(rule) = rule else {
         return if chat {
             vec![SAME.into()]
         } else {
             vec![EVERYBODY.into()]
         };
     };
-    match rule["who"].as_str().unwrap_or("everybody") {
-        "everybody" => vec![EVERYBODY.into()],
-        "chosen" => rule["members"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| m.as_str().map(str::to_owned))
-            .collect(),
-        _ => vec![],
+    match rule.who {
+        AccessRuleWho::Everybody => vec![EVERYBODY.into()],
+        AccessRuleWho::Chosen => rule.members.clone().unwrap_or_default(),
+        AccessRuleWho::Nobody => vec![],
     }
 }
 
-/// The rule for a field's pills: None (null) for Same as Host.
-pub fn rule_of(keys: &[String]) -> Value {
+/// The rule for a field's pills: None for Same as Host.
+pub fn rule_of(keys: &[String]) -> Option<AccessRule> {
     if keys.iter().any(|k| k == SAME) {
-        return Value::Null;
+        return None;
     }
     if keys.iter().any(|k| k == EVERYBODY) {
-        return json!({"who": "everybody"});
+        return Some(everybody_rule());
     }
     if keys.is_empty() {
-        json!({"who": "nobody"})
+        Some(nobody_rule())
     } else {
-        json!({"who": "chosen", "members": keys})
+        Some(AccessRule {
+            who: AccessRuleWho::Chosen,
+            members: Some(keys.to_vec()),
+        })
     }
 }
 
@@ -187,141 +259,169 @@ pub fn offered(
     first.into_iter().chain(rest).collect()
 }
 
-pub fn access_msg() -> Value {
-    json!({"op": "access"})
+pub fn access_msg() -> Access {
+    Access {
+        op: AccessOp::Value,
+        req: None,
+        trace: None,
+        session: None,
+    }
 }
 
-pub fn set_msg(rule_name: &str, rule: Value) -> Value {
-    json!({"op": "access_set", "capability": rule_name, "rule": rule})
+pub fn set_msg(rule_name: &str, rule: Option<AccessRule>) -> AccessSet {
+    AccessSet {
+        op: AccessSetOp::Value,
+        req: None,
+        trace: None,
+        capability: Some(wire_capability(rule_name)),
+        session: None,
+        rule: Some(rule),
+        groups: None,
+    }
 }
 
-pub fn groups_msg(groups: &serde_json::Map<String, Value>) -> Value {
-    json!({"op": "access_set", "groups": groups})
+pub fn groups_msg(groups: BTreeMap<String, Vec<String>>) -> AccessSet {
+    AccessSet {
+        op: AccessSetOp::Value,
+        req: None,
+        trace: None,
+        capability: None,
+        session: None,
+        rule: None,
+        groups: Some(groups),
+    }
 }
 
-pub fn chat_msg(session: &str) -> Value {
-    json!({"op": "access", "session": session})
+pub fn chat_msg(session: &str) -> Access {
+    Access {
+        op: AccessOp::Value,
+        req: None,
+        trace: None,
+        session: Some(Some(session.to_owned())),
+    }
 }
 
-pub fn chat_set_msg(session: &str, rule_name: &str, rule: Value) -> Value {
-    json!({"op": "access_set", "session": session, "capability": rule_name, "rule": rule})
+pub fn chat_set_msg(session: &str, rule_name: &str, rule: Option<AccessRule>) -> AccessSet {
+    AccessSet {
+        op: AccessSetOp::Value,
+        req: None,
+        trace: None,
+        capability: Some(wire_capability(rule_name)),
+        session: Some(Some(session.to_owned())),
+        rule: Some(rule),
+        groups: None,
+    }
 }
 
 /// A rule letting in only those both a and b do.
-pub fn narrower(a: &Value, b: &Value) -> Value {
-    if a["who"] == "everybody" || b["who"] == "nobody" {
+pub fn narrower(a: &AccessRule, b: &AccessRule) -> AccessRule {
+    if a.who == AccessRuleWho::Everybody || b.who == AccessRuleWho::Nobody {
         return b.clone();
     }
-    if b["who"] == "everybody" || a["who"] == "nobody" {
+    if b.who == AccessRuleWho::Everybody || a.who == AccessRuleWho::Nobody {
         return a.clone();
     }
-    let bm: Vec<&Value> = b["members"]
-        .as_array()
-        .map(|m| m.iter().collect())
-        .unwrap_or_default();
-    let both: Vec<Value> = a["members"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let bm = b.members.as_deref().unwrap_or_default();
+    let both: Vec<String> = a
+        .members
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
         .filter(|m| bm.contains(m))
         .cloned()
         .collect();
     if both.is_empty() {
-        json!({"who": "nobody"})
+        nobody_rule()
     } else {
-        json!({"who": "chosen", "members": both})
+        AccessRule {
+            who: AccessRuleWho::Chosen,
+            members: Some(both),
+        }
     }
 }
 
 /// An access answer as the page draws it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct State {
-    pub rules: serde_json::Map<String, Value>,
+    pub rules: AccessRules,
     /// The hosts (members) the host can name, then its groups as members (group:<name>).
     pub members: Vec<(String, String)>,
     /// Just the hosts, for the groups' editor.
     pub hosts: Vec<(String, String)>,
-    pub groups: serde_json::Map<String, Value>,
+    pub groups: BTreeMap<String, Vec<String>>,
     pub editable: bool,
     /// A chat's own rules, where asked of a chat.
-    pub chat: Option<serde_json::Map<String, Value>>,
+    pub chat: Option<AccessChat>,
 }
 
-/// An access (or access_set) answer; Err with what to say where it's refused.
-pub fn state_of(reply: &Value) -> Result<State, String> {
-    if reply["op"] != "access" && reply["op"] != "access_set" || reply.get("state").is_none() {
-        return Err(reply["error"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| crate::host_ask::said(reply)));
-    }
-    let state = &reply["state"];
-    let groups = state["groups"].as_object().cloned().unwrap_or_default();
-    let hosts: Vec<(String, String)> = state["members"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| {
-            let id = m["id"].as_str()?;
-            (!id.starts_with(GROUP))
-                .then(|| (id.to_owned(), m["name"].as_str().unwrap_or(id).to_owned()))
-        })
+/// Build page state from the wire `AccessState` and optional `AccessChat`.
+pub fn state_from_wire(state: &AccessState, chat: Option<&AccessChat>) -> State {
+    let groups = state.groups.clone().unwrap_or_default();
+    let hosts: Vec<(String, String)> = state
+        .members
+        .iter()
+        .filter(|m| !m.id.starts_with(GROUP))
+        .map(|m| (m.id.clone(), m.name.clone()))
         .collect();
     let mut members = hosts.clone();
     members.extend(groups.keys().map(|n| (format!("{GROUP}{n}"), n.clone())));
-    Ok(State {
-        rules: state["rules"].as_object().cloned().unwrap_or_default(),
+    State {
+        rules: state.rules.clone(),
         members,
         hosts,
         groups,
-        editable: state["editable"].as_bool().unwrap_or(true),
-        chat: reply["chat"].as_object().cloned(),
-    })
+        editable: state.editable,
+        chat: chat.cloned(),
+    }
+}
+
+pub fn state_from_access(reply: &AccessReply) -> State {
+    state_from_wire(&reply.state, reply.chat.as_ref().and_then(Option::as_ref))
+}
+
+pub fn state_from_set(reply: &AccessSetReply) -> State {
+    state_from_wire(&reply.state, reply.chat.as_ref().and_then(Option::as_ref))
 }
 
 impl State {
-    /// Whether the host has all of a capability's rules (older code: the row's hidden).
+    /// Whether the host has all of a capability's rules.
     pub fn has(&self, cap: &str) -> bool {
         rules_of(cap)
             .iter()
-            .all(|r| self.rules.get(r).is_some_and(|v| !v.is_null()))
+            .all(|r| rule_in_rules(&self.rules, r).is_some())
     }
 
     /// A rule's field's pills: the host's (or, for a chat, its own, Same as Host where it has none; its write within
     /// its read).
     pub fn keys(&self, rule: &str, chat: bool) -> Vec<String> {
         if !chat {
-            return keys_of(self.rules.get(rule), false);
+            return keys_of(rule_in_rules(&self.rules, rule), false);
         }
-        let own = self.chat.clone().unwrap_or_default();
-        if !own.contains_key(rule) || own[rule].is_null() {
+        let Some(own) = self.chat.as_ref() else {
             return keys_of(None, true);
-        }
-        let host_read = self
-            .rules
-            .get("manage_read")
-            .cloned()
-            .unwrap_or(json!({"who": "everybody"}));
+        };
+        let Some(own_rule) = chat_rule(own, rule) else {
+            return keys_of(None, true);
+        };
         let read = own
-            .get("manage_read")
-            .filter(|v| !v.is_null())
-            .cloned()
-            .unwrap_or(host_read);
+            .manage_read
+            .as_ref()
+            .unwrap_or(&self.rules.manage_read);
         let checked = if rule == "manage_write" {
-            narrower(&own[rule], &read)
+            narrower(own_rule, read)
         } else {
-            read
+            read.clone()
         };
         keys_of(Some(&checked), true)
     }
 
     /// A group's row's subtitle: its hosts' names, or Nobody.
     pub fn group_line(&self, name: &str) -> String {
-        let members: Vec<String> = self.groups[name]
-            .as_array()
+        let members: Vec<String> = self
+            .groups
+            .get(name)
             .into_iter()
             .flatten()
-            .filter_map(|m| m.as_str())
             .map(|m| pill_name(m, &self.hosts))
             .collect();
         if members.is_empty() {
@@ -334,17 +434,17 @@ impl State {
 
 /// The groups after an edit: name's removed (or renamed), the new one (save) with these hosts.
 pub fn edited_groups(
-    groups: &serde_json::Map<String, Value>,
+    groups: &BTreeMap<String, Vec<String>>,
     old: Option<&str>,
     save: Option<(&str, Vec<String>)>,
-) -> serde_json::Map<String, Value> {
-    let mut out: serde_json::Map<String, Value> = groups
+) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = groups
         .iter()
         .filter(|(k, _)| Some(k.as_str()) != old)
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     if let Some((name, hosts)) = save {
-        out.insert(name.to_owned(), json!(hosts));
+        out.insert(name.to_owned(), hosts);
     }
     out
 }
@@ -367,9 +467,15 @@ mod tests {
     fn fields_take_pills_as_mail_does() {
         let keys = add(&[EVERYBODY.into()], "m1");
         assert_eq!(keys, vec!["m1"]);
-        assert_eq!(rule_of(&keys), json!({"who": "chosen", "members": ["m1"]}));
-        assert_eq!(rule_of(&remove(&keys, "m1")), json!({"who": "nobody"}));
-        assert_eq!(rule_of(&add(&keys, EVERYBODY)), json!({"who": "everybody"}));
+        assert_eq!(
+            rule_of(&keys),
+            Some(AccessRule {
+                who: AccessRuleWho::Chosen,
+                members: Some(vec!["m1".into()]),
+            })
+        );
+        assert_eq!(rule_of(&remove(&keys, "m1")), Some(nobody_rule()));
+        assert_eq!(rule_of(&add(&keys, EVERYBODY)), Some(everybody_rule()));
         assert_eq!(capabilities().len(), 11);
         assert!(split("kube") && !split("shell"));
     }

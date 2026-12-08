@@ -8,7 +8,7 @@ use std::{sync::Arc, time::Duration};
 use client_core::{
     access_rules as ar, bot_settings,
     copy::say,
-    feedback, host_ask, host_filter, mesh_versions, prefs, restart,
+    feedback, host_filter, mesh_versions, prefs, restart,
     subscriptions::{self as subs, AddWords, SignIn, SignInCard, SignInEvent, Source},
     transcript_report,
 };
@@ -1170,9 +1170,14 @@ impl Shell {
             title: title.to_owned(),
             state: None,
         });
-        self.ask_host(host, ar::chat_msg(session), cx, |this, reply, cx| {
-            this.chat_access_took(reply, cx)
-        });
+        self.call_host::<_, client_core::wire::types::AccessReply>(
+            host,
+            ar::chat_msg(session),
+            cx,
+            |this, reply, cx| {
+                this.chat_access_took(reply.map(|r| ar::state_from_access(&r)), cx)
+            },
+        );
         cx.notify();
     }
 
@@ -1363,7 +1368,7 @@ impl Shell {
         host: &host_filter::HostChoice,
         kind: FormKind,
         provider: &str,
-        account: Option<Value>,
+        account: Option<client_core::wire::types::Account>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1376,9 +1381,8 @@ impl Shell {
         let words = subs::add_words(provider, claude_cli);
         let name_text = account
             .as_ref()
-            .and_then(|a| a["name"].as_str())
-            .unwrap_or_default()
-            .to_owned();
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
         let name = self.input(
             &say("subscriptions.name_hint", &[]),
             if kind == FormKind::Rename {
@@ -1441,9 +1445,8 @@ impl Shell {
         let account_name = form
             .account
             .as_ref()
-            .and_then(|a| a["name"].as_str())
-            .unwrap_or_default()
-            .to_owned();
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
         let (heading, button) = match form.kind {
             FormKind::Add => (words.heading.clone(), words.button(form.source).to_owned()),
             FormKind::Rename => (
@@ -1620,7 +1623,7 @@ impl Shell {
                             cx.listener(move |this, _, window, cx| {
                                 let text = c.read(cx).value().trim().to_owned();
                                 c.update(cx, |s, cx| s.set_value("", window, cx));
-                                this.sign_in_send(json!({"what": "code", "code": text}), cx);
+                                this.sign_in_code(text, cx);
                                 if let Some(Overlay::AccountForm(f)) = this.area.overlays.last_mut()
                                     && let Some(card) = f.card.as_mut()
                                 {
@@ -1676,8 +1679,7 @@ impl Shell {
                             if let Some(a) = &f.account {
                                 msg = subs::sign_in_again_msg(a);
                             }
-                            msg["method"] = "device".into();
-                            this.start_sign_in(msg, cx);
+                            this.start_sign_in(subs::as_device(msg), cx);
                         }
                     })),
             );
@@ -1713,9 +1715,8 @@ impl Shell {
         );
         let id = account
             .as_ref()
-            .and_then(|a| a["id"].as_str())
-            .unwrap_or_default()
-            .to_owned();
+            .map(|a| a.id.clone())
+            .unwrap_or_default();
         let msg = match kind {
             FormKind::Add if name.is_empty() => return,
             FormKind::Add if source == Source::Login => {
@@ -1739,24 +1740,34 @@ impl Shell {
             f.status = None;
         }
         let hk = host.key.clone();
-        self.ask_host(&host.remote, msg, cx, move |this, reply, _| {
-            this.subs_took(&hk, &reply);
-            match host_ask::failed(&reply) {
-                Some(e) => {
-                    if let Some(Overlay::AccountForm(f)) = this.area.overlays.last_mut() {
-                        f.busy = false;
-                        f.status = Some(e.to_owned());
+        self.call_host::<_, client_core::wire::types::AccountsReply>(
+            &host.remote,
+            msg,
+            cx,
+            move |this, reply, _| {
+                this.subs_took(&hk, reply.as_ref().map_err(String::as_str));
+                let failed = reply
+                    .as_ref()
+                    .err()
+                    .map(String::as_str)
+                    .or_else(|| reply.as_ref().ok().and_then(|r| r.error.as_deref()));
+                match failed {
+                    Some(e) => {
+                        if let Some(Overlay::AccountForm(f)) = this.area.overlays.last_mut() {
+                            f.busy = false;
+                            f.status = Some(e.to_owned());
+                        }
+                    }
+                    None => {
+                        this.area.overlays.pop();
                     }
                 }
-                None => {
-                    this.area.overlays.pop();
-                }
-            }
-        });
+            },
+        );
     }
 
     /// A sign-in started on its own connection to the form's host; its card drawn as the host says it goes.
-    fn start_sign_in(&mut self, msg: Value, cx: &mut Context<Self>) {
+    fn start_sign_in(&mut self, msg: client_core::wire::types::Accounts, cx: &mut Context<Self>) {
         let Some(Overlay::AccountForm(form)) = self.area.overlays.last_mut() else {
             return;
         };
@@ -1764,14 +1775,17 @@ impl Shell {
             || form
                 .account
                 .as_ref()
-                .is_some_and(|a| a["provider"] == "codex");
+                .is_some_and(|a| a.provider == client_core::wire::types::AccountProvider::Codex);
         let signing = if form.provider == "antigravity" {
             "subscriptions.antigravity_signing_in"
         } else {
             "sign_in.signing_in"
         };
         form.card = Some(if codex {
-            SignInCard::codex(form.host.local(), msg["method"] == "device")
+            SignInCard::codex(
+                form.host.local(),
+                msg.method == Some(client_core::wire::types::AccountsMethod::Device),
+            )
         } else {
             SignInCard::code(signing)
         });
@@ -1801,14 +1815,15 @@ impl Shell {
                         }
                         Ok(Err(e)) => {
                             if let Some(card) = f.card.as_mut() {
-                                card.ended(&host_ask::error(e));
+                                card.ended(Err(&e));
                             }
                             cx.notify();
                             false
                         }
                         Err(e) => {
+                            let e = e.to_string();
                             if let Some(card) = f.card.as_mut() {
-                                card.ended(&host_ask::error(e.to_string()));
+                                card.ended(Err(&e));
                             }
                             false
                         }
@@ -1838,7 +1853,7 @@ impl Shell {
                                 card.pasted(&m);
                             }
                             SignInEvent::End(reply) => {
-                                close = card.ended(&reply);
+                                close = card.ended(reply.as_ref().map_err(String::as_str));
                                 f.sign_in = None;
                                 end = true;
                                 reply_taken = Some(reply);
@@ -1848,7 +1863,7 @@ impl Shell {
                             cx.open_url(&url);
                         }
                         if let Some(reply) = reply_taken {
-                            this.subs_took(&hk, &reply);
+                            this.subs_took(&hk, reply.as_ref().map_err(String::as_str));
                         }
                         if close {
                             this.area.overlays.pop();
@@ -1866,14 +1881,14 @@ impl Shell {
         cx.notify();
     }
 
-    fn sign_in_send(&mut self, msg: Value, cx: &mut Context<Self>) {
+    fn sign_in_code(&mut self, code: String, cx: &mut Context<Self>) {
         let Some(Overlay::AccountForm(f)) = self.area.overlays.last() else {
             return;
         };
         let Some(s) = f.sign_in.clone() else { return };
         let _ = self
             .runtime
-            .spawn(async move { s.lock().await.send(msg).await });
+            .spawn(async move { s.lock().await.code(&code).await });
         cx.notify();
     }
 
@@ -1931,16 +1946,21 @@ impl Shell {
                     data["remote"].as_str().unwrap_or_default().to_owned(),
                     data["id"].as_str().unwrap_or_default().to_owned(),
                 );
-                self.ask_host(
+                self.call_host::<_, client_core::wire::types::AccountsReply>(
                     &remote,
                     subs::remove_msg(&aid),
                     cx,
                     move |this, reply, cx| {
-                        if let Some(e) = host_ask::failed(&reply) {
+                        if let Some(e) = reply
+                            .as_ref()
+                            .err()
+                            .map(String::as_str)
+                            .or_else(|| reply.as_ref().ok().and_then(|r| r.error.as_deref()))
+                        {
                             let e = e.to_owned();
                             this.toast(e, cx);
                         }
-                        this.subs_took(&hk, &reply);
+                        this.subs_took(&hk, reply.as_ref().map_err(String::as_str));
                     },
                 );
             }

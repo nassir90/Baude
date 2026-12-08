@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use serde_json::Value;
+use baude_wire::types::{AccountsReply, CallbackPage};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -19,10 +19,13 @@ use tokio::{
 
 use crate::copy::say;
 
-type Waiters = Arc<Mutex<HashMap<i64, oneshot::Sender<Value>>>>;
+/// Result of a relayed Codex callback: the page to return, or an error string.
+pub type CallbackResult = Result<CallbackPage, String>;
+
+type Waiters = Arc<Mutex<HashMap<i64, oneshot::Sender<CallbackResult>>>>;
 
 /// A request the browser made: its path, and where its page goes once the sign-in answers.
-pub type Asked = (String, oneshot::Sender<Value>);
+pub type Asked = (String, oneshot::Sender<CallbackResult>);
 
 pub struct Relay {
     task: JoinHandle<()>,
@@ -54,16 +57,23 @@ impl Relay {
     }
 
     /// The page for callback cb goes to waiter when it comes.
-    pub fn wait(&self, cb: i64, waiter: oneshot::Sender<Value>) {
+    pub fn wait(&self, cb: i64, waiter: oneshot::Sender<CallbackResult>) {
         self.waiters.lock().unwrap().insert(cb, waiter);
     }
 
     /// A callback's answer (its cb carried back), to the request that asked it.
-    pub fn answer(&self, m: &Value) {
-        if let Some(cb) = m["cb"].as_i64()
+    pub fn answer(&self, reply: &AccountsReply) {
+        if let Some(cb) = reply.cb.as_ref().and_then(baude_wire::Integer::as_i64)
             && let Some(waiter) = self.waiters.lock().unwrap().remove(&cb)
         {
-            let _ = waiter.send(m.clone());
+            let res = match &reply.page {
+                Some(page) => Ok(page.clone()),
+                None => Err(reply
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| say("host_status.no_answer", &[]))),
+            };
+            let _ = waiter.send(res);
         }
     }
 }
@@ -108,24 +118,25 @@ async fn one(mut peer: TcpStream, port: u16, asked: mpsc::UnboundedSender<Asked>
         let why = say("host_status.connection_dropped", &[]);
         return answer(&mut peer, 502, "text/plain", &why, None).await;
     }
-    let Ok(Ok(m)) = tokio::time::timeout(Duration::from_secs(150), rx).await else {
+    let Ok(Ok(res)) = tokio::time::timeout(Duration::from_secs(150), rx).await else {
         let why = say("host_status.no_answer", &[]);
         return answer(&mut peer, 504, "text/plain", &why, None).await;
     };
-    let page = &m["page"];
-    if page.is_null() {
-        let why = m["error"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| say("host_status.no_answer", &[]));
-        return answer(&mut peer, 502, "text/plain", &why, None).await;
-    }
+    let page = match res {
+        Ok(page) => page,
+        Err(why) => return answer(&mut peer, 502, "text/plain", &why, None).await,
+    };
+    let status = page
+        .status
+        .as_i64()
+        .and_then(|s| u16::try_from(s).ok())
+        .unwrap_or(200);
     answer(
         &mut peer,
-        page["status"].as_u64().unwrap_or(200) as u16,
-        page["type"].as_str().unwrap_or("text/html; charset=utf-8"),
-        page["body"].as_str().unwrap_or_default(),
-        page["location"].as_str(),
+        status,
+        page.r#type.as_deref().unwrap_or("text/html; charset=utf-8"),
+        &page.body,
+        page.location.as_deref(),
     )
     .await;
 }

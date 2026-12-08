@@ -9,12 +9,13 @@ use client_core::{
     host_filter,
     main_menu::{self, Action, Section, UsageRow, UsageTarget},
     prefs::GeneralSettings,
+    wire::types::AccountsReply,
 };
 use gtk::{gio, glib};
 use gtk4 as gtk;
 use libadwaita::prelude::*;
 
-use crate::{app::Shell, settings::tokio_ask};
+use crate::{app::Shell, settings::tokio_call};
 
 /// A view over the window opened on a host (None: the active one): Kubernetes, Docker, Databases, Terminal,
 /// Browser. The pages that own them register here.
@@ -407,9 +408,8 @@ impl UsageView {
                     .chats
                     .iter()
                     .find(|c| c.id == item.id)?;
-                let v = serde_json::to_value(s).ok()?;
-                let model = v["model"].as_str().unwrap_or_default().to_owned();
-                let provider = match client_core::models::program(&model) {
+                let model = s.model.as_ref().and_then(Option::as_deref).unwrap_or_default();
+                let provider = match client_core::models::program(model) {
                     "codex" => "codex",
                     "antigravity" => "antigravity",
                     _ => "claude",
@@ -417,7 +417,11 @@ impl UsageView {
                 Some(UsageTarget {
                     host: item.host.clone(),
                     provider: provider.into(),
-                    account: v["account"].as_str().map(str::to_owned),
+                    account: s
+                        .account
+                        .as_ref()
+                        .and_then(Option::as_ref)
+                        .map(|a| a.id.clone()),
                 })
             });
             if found.is_some() {
@@ -458,22 +462,24 @@ impl UsageView {
         let client = shell.network.client(&target.host);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let reply = tokio_ask(client.clone(), client_core::subscriptions::list_msg()).await;
+            let reply =
+                tokio_call::<_, AccountsReply>(client.clone(), client_core::subscriptions::list_msg())
+                    .await;
             let Some(view) = weak.upgrade() else { return };
             if view.ticket.get() != ticket {
                 return;
             }
-            let row = main_menu::listed(&target, &reply);
+            let row = main_menu::listed(&target, reply.as_ref().map_err(String::as_str));
             view.show(&row);
             if let UsageRow::Shown {
                 read: Some(read), ..
             } = row
             {
-                let reply = tokio_ask(client, read).await;
+                let reply = tokio_call::<_, AccountsReply>(client, read).await;
                 if let Some(view) = weak.upgrade()
                     && view.ticket.get() == ticket
                 {
-                    let lines = main_menu::read(&reply);
+                    let lines = main_menu::read(reply.as_ref().map_err(String::as_str));
                     view.bars_from(&lines, false);
                 }
             }

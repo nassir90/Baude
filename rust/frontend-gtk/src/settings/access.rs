@@ -8,19 +8,18 @@ use adw::prelude::*;
 use client_core::{
     access_rules::{self as ar, State},
     copy::say,
-    host_ask,
     host_filter::HostChoice,
+    wire::types::{AccessReply, AccessRule, AccessSet, AccessSetReply},
 };
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
-use serde_json::Value;
 
-use super::{HostsFilter, tokio_ask, wide_page};
+use super::{HostsFilter, tokio_call, wide_page};
 use crate::app::Shell;
 
 /// Where a field's changes go: send(rule name, rule) → the host's answer.
-type Send = Rc<dyn Fn(String, Value, Box<dyn FnOnce(Value)>)>;
+type Send = Rc<dyn Fn(String, Option<AccessRule>, Box<dyn FnOnce(Result<State, String>)>)>;
 
 /// One rule's field, as an email's To.
 struct Field {
@@ -38,7 +37,7 @@ struct Field {
     open: std::cell::Cell<bool>,
     last: RefCell<Option<State>>,
     send: Send,
-    done: RefCell<Option<Rc<dyn Fn(Value)>>>,
+    done: RefCell<Option<Rc<dyn Fn(Result<State, String>)>>>,
 }
 
 impl Field {
@@ -514,7 +513,7 @@ impl RuleRow {
             let weak = Rc::downgrade(&this);
             *f.done.borrow_mut() = Some(Rc::new(move |reply| {
                 if let Some(r) = weak.upgrade() {
-                    r.answered(&reply);
+                    r.answered(reply);
                 }
             }));
         }
@@ -523,8 +522,8 @@ impl RuleRow {
 
     /// The host's answer to access or access_set: each rule as it has it (all of a capability's or the row hidden);
     /// an error said in a toast, the fields as they were.
-    fn answered(&self, reply: &Value) {
-        match ar::state_of(reply) {
+    fn answered(&self, reply: Result<State, String>) {
+        match reply {
             Err(why) => {
                 crate::dialogs::toast(&self.row, &ar::failed(&why));
                 for f in &self.fields {
@@ -639,7 +638,10 @@ impl HostAccess {
         let send: Send = Rc::new(move |rule, value, done| {
             let client = client.clone();
             glib::spawn_future_local(async move {
-                done(tokio_ask(client, ar::set_msg(&rule, value)).await);
+                let res = tokio_call::<_, AccessSetReply>(client, ar::set_msg(&rule, value))
+                    .await
+                    .map(|r| ar::state_from_set(&r));
+                done(res);
             });
         });
         let rows: Vec<Rc<RuleRow>> = ar::capabilities()
@@ -665,37 +667,54 @@ impl HostAccess {
             state: RefCell::default(),
             error: RefCell::default(),
         });
-        this.ask(ar::access_msg());
+        this.load();
         this
     }
 
-    fn ask(self: &Rc<Self>, msg: Value) {
+    fn load(self: &Rc<Self>) {
         let Some(shell) = self.shell.upgrade() else {
             return;
         };
         let client = shell.network.client(&self.host.remote);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let reply = tokio_ask(client, msg).await;
+            let res = tokio_call::<_, AccessReply>(client, ar::access_msg())
+                .await
+                .map(|r| ar::state_from_access(&r));
             if let Some(s) = weak.upgrade() {
-                s.took(&reply);
+                s.took(res);
             }
         });
     }
 
-    fn took(self: &Rc<Self>, reply: &Value) {
+    fn ask_set(self: &Rc<Self>, msg: AccessSet) {
+        let Some(shell) = self.shell.upgrade() else {
+            return;
+        };
+        let client = shell.network.client(&self.host.remote);
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let res = tokio_call::<_, AccessSetReply>(client, msg)
+                .await
+                .map(|r| ar::state_from_set(&r));
+            if let Some(s) = weak.upgrade() {
+                s.took(res);
+            }
+        });
+    }
+
+    fn took(self: &Rc<Self>, reply: Result<State, String>) {
         if self.group.parent().is_none() {
             return;
         }
-        match ar::state_of(reply) {
+        match reply {
             Err(why) => {
-                if self.state.borrow().is_some() && reply.get("op").is_some() {
+                if self.state.borrow().is_some() {
                     crate::dialogs::toast(&self.group, &ar::failed(&why));
                     return;
                 }
-                let text = host_ask::failed(reply).map(str::to_owned).unwrap_or(why);
                 let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&text).as_str())
+                    .title(glib::markup_escape_text(&why).as_str())
                     .sensitive(false)
                     .build();
                 self.group.add(&row);
@@ -767,12 +786,7 @@ impl HostAccess {
         rows.append(&entry);
         let current: Vec<String> = name
             .and_then(|n| state.groups.get(n))
-            .and_then(Value::as_array)
-            .map(|m| {
-                m.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
+            .cloned()
             .unwrap_or_default();
         let mut checks = vec![];
         for (id, host) in &state.hosts {
@@ -815,7 +829,7 @@ impl HostAccess {
             let text = entry.text().trim().to_owned();
             let save = (response == "save").then(|| (text.as_str(), picked));
             let groups = ar::edited_groups(&state.groups, old.as_deref(), save);
-            s.ask(ar::groups_msg(&groups));
+            s.ask_set(ar::groups_msg(groups));
         });
         if let Some(shell) = self.shell.upgrade() {
             dialog.present(Some(&shell.window));
@@ -832,7 +846,10 @@ pub fn chat_dialog(shell: &Rc<Shell>, host: &str, session: &str, title: &str) {
     let send: Send = Rc::new(move |rule, value, done| {
         let (client, session) = (send_client.clone(), session_send.clone());
         glib::spawn_future_local(async move {
-            done(tokio_ask(client, ar::chat_set_msg(&session, &rule, value)).await);
+            let res = tokio_call::<_, AccessSetReply>(client, ar::chat_set_msg(&session, &rule, value))
+                .await
+                .map(|r| ar::state_from_set(&r));
+            done(res);
         });
     });
     let group = adw::PreferencesGroup::new();
@@ -849,9 +866,11 @@ pub fn chat_dialog(shell: &Rc<Shell>, host: &str, session: &str, title: &str) {
     let session = session.to_owned();
     let weak = Rc::downgrade(&rules);
     glib::spawn_future_local(async move {
-        let reply = tokio_ask(client, ar::chat_msg(&session)).await;
+        let res = tokio_call::<_, AccessReply>(client, ar::chat_msg(&session))
+            .await
+            .map(|r| ar::state_from_access(&r));
         if let Some(rules) = weak.upgrade() {
-            rules.answered(&reply);
+            rules.answered(res);
         }
     });
     unsafe {

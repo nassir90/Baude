@@ -3,7 +3,8 @@
 //! picked, or every one, is all), the pick kept in settings.json under the page's key ("subscription_hosts",
 //! "deps_hosts", "access_hosts"). With nothing kept: the host picked beside New session.
 
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::Value; // settings.json holds free-form user/theme preference entries.
 
 use crate::{
     copy::say,
@@ -68,6 +69,14 @@ pub enum Picked {
     Keys(Vec<String>),
 }
 
+/// On-disk encoding of a host filter pick in settings.json: `"all"` or a list of host keys.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredPick {
+    Word(String),
+    Keys(Vec<String>),
+}
+
 impl Picked {
     pub fn has(&self, key: &str) -> bool {
         match self {
@@ -75,9 +84,17 @@ impl Picked {
             Picked::Keys(keys) => keys.iter().any(|k| k == key),
         }
     }
+
+    /// Encode this pick for `settings.json` (`"all"` or a JSON array of host keys).
+    pub fn to_setting(&self) -> Value {
+        let stored = match self {
+            Picked::All => StoredPick::Word("all".into()),
+            Picked::Keys(keys) => StoredPick::Keys(keys.clone()),
+        };
+        serde_json::to_value(stored).unwrap_or(Value::Null)
+    }
 }
 
-/// The pick kept under setting (None kept: default_key alone, or every host with every_first).
 /// The filter's key for the host picked beside New session (new_host): "local" where it's this machine (here) or
 /// none's picked.
 pub fn default_key(new_host: Option<&str>, here: Option<&str>) -> String {
@@ -87,15 +104,16 @@ pub fn default_key(new_host: Option<&str>, here: Option<&str>) -> String {
     }
 }
 
+/// The pick kept under setting (None kept: default_key alone, or every host with every_first).
 pub fn picked(settings: &Settings, setting: &str, default_key: &str, every_first: bool) -> Picked {
-    match settings.0.get(setting) {
-        Some(Value::String(s)) if s == "all" => Picked::All,
-        Some(Value::Array(keys)) if keys.is_empty() => Picked::All,
-        Some(Value::Array(keys)) => Picked::Keys(
-            keys.iter()
-                .filter_map(|k| k.as_str().map(str::to_owned))
-                .collect(),
-        ),
+    match settings
+        .0
+        .get(setting)
+        .and_then(|v| serde_json::from_value::<StoredPick>(v.clone()).ok())
+    {
+        Some(StoredPick::Word(s)) if s == "all" => Picked::All,
+        Some(StoredPick::Keys(keys)) if keys.is_empty() => Picked::All,
+        Some(StoredPick::Keys(keys)) => Picked::Keys(keys),
         _ if every_first => Picked::All,
         _ => Picked::Keys(vec![default_key.to_owned()]),
     }
@@ -110,10 +128,10 @@ pub fn shown(hosts: &[HostChoice], picked: &Picked) -> Vec<HostChoice> {
         .collect()
 }
 
-/// A click on key (additive: with Shift, Ctrl or ⌘): what to keep under the setting.
-pub fn click(hosts: &[HostChoice], picked: &Picked, key: &str, additive: bool) -> Value {
+/// A click on key (additive: with Shift, Ctrl or ⌘): the resulting pick.
+pub fn click_pick(hosts: &[HostChoice], picked: &Picked, key: &str, additive: bool) -> Picked {
     if !additive {
-        return Value::Array(vec![Value::String(key.to_owned())]);
+        return Picked::Keys(vec![key.to_owned()]);
     }
     let mut now: Vec<String> = match picked {
         Picked::All => vec![],
@@ -126,16 +144,21 @@ pub fn click(hosts: &[HostChoice], picked: &Picked, key: &str, additive: bool) -
     }
     let every = hosts.iter().all(|h| now.contains(&h.key));
     if now.is_empty() || every {
-        Value::String("all".into())
+        Picked::All
     } else {
-        Value::Array(
+        Picked::Keys(
             hosts
                 .iter()
                 .filter(|h| now.contains(&h.key))
-                .map(|h| Value::String(h.key.clone()))
+                .map(|h| h.key.clone())
                 .collect(),
         )
     }
+}
+
+/// A click on key (additive: with Shift, Ctrl or ⌘): what to keep under the setting.
+pub fn click(hosts: &[HostChoice], picked: &Picked, key: &str, additive: bool) -> Value {
+    click_pick(hosts, picked, key, additive).to_setting()
 }
 
 /// The button's label: "All hosts", or the names picked.
@@ -190,14 +213,14 @@ mod tests {
     fn clicks_pick_as_branches_do() {
         let hosts = hosts();
         let one = Picked::Keys(vec!["local".into()]);
-        assert_eq!(click(&hosts, &one, "a", false), serde_json::json!(["a"]));
+        assert_eq!(click_pick(&hosts, &one, "a", false), Picked::Keys(vec!["a".into()]));
         assert_eq!(
-            click(&hosts, &one, "a", true),
-            serde_json::json!(["local", "a"])
+            click_pick(&hosts, &one, "a", true),
+            Picked::Keys(vec!["local".into(), "a".into()])
         );
-        assert_eq!(click(&hosts, &one, "local", true), serde_json::json!("all"));
+        assert_eq!(click_pick(&hosts, &one, "local", true), Picked::All);
         let two = Picked::Keys(vec!["local".into(), "a".into()]);
-        assert_eq!(click(&hosts, &two, "b", true), serde_json::json!("all"));
+        assert_eq!(click_pick(&hosts, &two, "b", true), Picked::All);
         assert_eq!(menu_order(&hosts, &two).1, Some(2));
     }
 }

@@ -5,98 +5,221 @@
 //! doesn't know is kept as it was.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
-use serde_json::{Map, Value, json};
+use baude_notesync::{Book, Change};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use super::{BACKUP_EVERY_S, BACKUPS, HOME, base_name, data_dir, pages};
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// One message in a notebook's conversation with Record.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConversationMessage {
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
+    /// Unknown legacy fields in a `records.json` conversation message, preserved verbatim.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+/// One entry of a pre-diary glossary notebook (`[{term, meaning}]`).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct GlossaryEntry {
+    #[serde(default)]
+    pub term: String,
+    #[serde(default)]
+    pub meaning: String,
+}
+
 /// A notebook: its pages ({name: Markdown}), and what else records.json has for it (its conversation…), kept.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Notebook {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub pages: BTreeMap<String, String>,
     /// Made with New and nothing done with it since: dropped when left blank.
+    #[serde(default, skip_serializing_if = "is_false")]
     pub fresh: bool,
     /// Another host's name, for one of its notebooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// The page tab shown in the window for this notebook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+    /// The page tabs open in the window for this notebook.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<f64>,
+    #[serde(default)]
+    pub messages: Vec<ConversationMessage>,
+    /// Unknown fields in a `records.json` notebook entry, preserved verbatim for cross-version compatibility.
+    #[serde(flatten)]
     pub rest: Map<String, Value>,
+}
+
+#[derive(Default, Deserialize)]
+struct RawNotebook {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    pages: Option<BTreeMap<String, Option<String>>>,
+    #[serde(default)]
+    glossary: Option<Vec<GlossaryEntry>>,
+    #[serde(default)]
+    chat: Option<OpenChat>,
+    #[serde(default)]
+    fresh: bool,
+    #[serde(default)]
+    host: Option<String>,
+    #[serde(default)]
+    page: Option<String>,
+    #[serde(default)]
+    open: Vec<String>,
+    #[serde(default)]
+    created: Option<f64>,
+    #[serde(default)]
+    messages: Vec<ConversationMessage>,
+    /// Unknown fields in a `records.json` notebook entry, preserved verbatim.
+    #[serde(flatten)]
+    rest: Map<String, Value>,
+}
+
+impl RawNotebook {
+    fn into_notebook(self) -> (Notebook, Option<OpenChat>) {
+        let pages = match self.pages {
+            Some(p) => p
+                .into_iter()
+                .map(|(k, v)| (k, v.unwrap_or_default()))
+                .collect(),
+            // (a glossary from before the diary: its terms, as Home's list)
+            None => [(
+                HOME.to_string(),
+                glossary_page(self.glossary.as_deref().unwrap_or(&[])),
+            )]
+            .into(),
+        };
+        let chat = self.chat.filter(|c| !c.path.is_empty());
+        (
+            Notebook {
+                id: self.id,
+                name: self.name,
+                pages,
+                fresh: self.fresh,
+                host: self.host,
+                page: self.page,
+                open: self.open,
+                created: self.created,
+                messages: self.messages,
+                rest: self.rest,
+            },
+            chat,
+        )
+    }
+}
+
+struct NotebookMeta {
+    fresh: bool,
+    host: Option<String>,
+    page: Option<String>,
+    open: Vec<String>,
+    created: Option<f64>,
+    messages: Vec<ConversationMessage>,
 }
 
 impl Notebook {
     pub fn new(name: &str) -> Self {
-        let mut rest = Map::new();
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs_f64();
-        rest.insert("created".into(), json!(now));
-        rest.insert("messages".into(), json!([]));
         Self {
             id: uuid::Uuid::new_v4().simple().to_string()[..12].into(),
             name: name.into(),
             pages: [(HOME.to_string(), String::new())].into(),
             fresh: true,
             host: None,
-            rest,
+            page: None,
+            open: Vec::new(),
+            created: Some(now),
+            messages: Vec::new(),
+            rest: Map::new(),
         }
     }
 
-    fn from_value(v: &Value) -> Option<Self> {
-        let mut rest = v.as_object()?.clone();
-        let id = rest
-            .remove("id")
-            .and_then(|v| v.as_str().map(String::from))
-            .unwrap_or_default();
-        let name = rest
-            .remove("name")
-            .and_then(|v| v.as_str().map(String::from))
-            .unwrap_or_default();
-        let fresh = rest
-            .remove("fresh")
-            .is_some_and(|v| v.as_bool() == Some(true));
-        let host = rest
-            .remove("host")
-            .and_then(|v| v.as_str().map(String::from));
-        let pages = match rest.remove("pages") {
-            Some(Value::Object(p)) => p
-                .into_iter()
-                .map(|(k, v)| (k, v.as_str().unwrap_or_default().to_string()))
-                .collect(),
-            // (a glossary from before the diary: its terms, as Home's list)
-            _ => [(
-                HOME.to_string(),
-                glossary_page(rest.remove("glossary").as_ref()),
-            )]
-            .into(),
-        };
-        Some(Self {
-            id,
-            name,
-            pages,
-            fresh,
-            host,
-            rest,
-        })
+    fn to_book(&self) -> (Book, NotebookMeta) {
+        (
+            Book {
+                id: self.id.clone(),
+                name: self.name.clone(),
+                pages: Some(self.pages.clone()),
+                rest: self.rest.clone(),
+            },
+            NotebookMeta {
+                fresh: self.fresh,
+                host: self.host.clone(),
+                page: self.page.clone(),
+                open: self.open.clone(),
+                created: self.created,
+                messages: self.messages.clone(),
+            },
+        )
     }
 
-    fn to_value(&self) -> Value {
-        let mut out = self.rest.clone();
-        out.insert("id".into(), json!(self.id));
-        out.insert("name".into(), json!(self.name));
-        out.insert("pages".into(), json!(self.pages));
-        if self.fresh {
-            out.insert("fresh".into(), json!(true));
+    fn from_book(mut book: Book, meta: Option<NotebookMeta>) -> Self {
+        let pages = book.pages.unwrap_or_default();
+        match meta {
+            Some(m) => Self {
+                id: book.id,
+                name: book.name,
+                pages,
+                fresh: m.fresh,
+                host: m.host,
+                page: m.page,
+                open: m.open,
+                created: m.created,
+                messages: m.messages,
+                rest: book.rest,
+            },
+            None => {
+                let created = book.rest.remove("created").and_then(|v| v.as_f64());
+                let messages = book
+                    .rest
+                    .remove("messages")
+                    .and_then(|v| serde_json::from_value::<Vec<ConversationMessage>>(v).ok())
+                    .unwrap_or_default();
+                Self {
+                    id: book.id,
+                    name: book.name,
+                    pages,
+                    fresh: false,
+                    host: None,
+                    page: None,
+                    open: Vec::new(),
+                    created,
+                    messages,
+                    rest: book.rest,
+                }
+            }
         }
-        if let Some(host) = &self.host {
-            out.insert("host".into(), json!(host));
-        }
-        Value::Object(out)
     }
 
     /// Its name as shown: Untitled when blank.
@@ -111,13 +234,7 @@ impl Notebook {
 
     /// Made with New and nothing done with it since: not named, nothing written or asked.
     pub fn is_blank(&self) -> bool {
-        self.fresh
-            && self.pages.values().all(|t| t.trim().is_empty())
-            && self
-                .rest
-                .get("messages")
-                .and_then(Value::as_array)
-                .is_none_or(|m| m.is_empty())
+        self.fresh && self.pages.values().all(|t| t.trim().is_empty()) && self.messages.is_empty()
     }
 
     pub fn page_names(&self) -> Vec<String> {
@@ -188,21 +305,10 @@ impl pages::Paged for Notebook {
 }
 
 /// The terms of an old glossary ([{term, meaning}]) as a page: a list, those not understood yet under To learn.
-pub fn glossary_page(entries: Option<&Value>) -> String {
-    let entries: Vec<(String, String)> = entries
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|g| {
-            let s = |k: &str| {
-                g.get(k)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string()
-            };
-            (s("term"), s("meaning"))
-        })
+pub fn glossary_page(entries: &[GlossaryEntry]) -> String {
+    let entries: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|g| (g.term.trim(), g.meaning.trim()))
         .filter(|(t, _)| !t.is_empty())
         .collect();
     let known: Vec<String> = entries
@@ -226,31 +332,71 @@ pub fn glossary_page(entries: Option<&Value>) -> String {
 }
 
 /// A chat open in a tab: its transcript, title and folder.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpenChat {
+    #[serde(default)]
     pub path: String,
+    #[serde(default)]
     pub title: String,
+    #[serde(default)]
     pub cwd: String,
 }
 
-impl OpenChat {
-    fn from_value(v: &Value) -> Option<Self> {
-        let s = |k: &str| {
-            v.get(k)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string()
-        };
-        let path = s("path");
-        (!path.is_empty()).then(|| Self {
-            path,
-            title: s("title"),
-            cwd: s("cwd"),
-        })
-    }
-    fn to_value(&self) -> Value {
-        json!({"path": self.path, "title": self.title, "cwd": self.cwd})
-    }
+#[derive(Default, Deserialize)]
+struct RawStoreFile {
+    #[serde(default)]
+    records: Vec<RawNotebook>,
+    #[serde(default)]
+    open: Option<String>,
+    #[serde(default)]
+    full_width: Option<bool>,
+    #[serde(default)]
+    zoom: Option<f64>,
+    #[serde(default)]
+    reading: Option<OpenChat>,
+    #[serde(default)]
+    chats: Vec<OpenChat>,
+    #[serde(default)]
+    pages_folded: bool,
+    #[serde(default)]
+    books_folded: bool,
+    #[serde(default)]
+    books_tab: Option<String>,
+    #[serde(default)]
+    markup: Option<String>,
+    #[serde(default)]
+    books_width: Option<f64>,
+    #[serde(default)]
+    backup_all: bool,
+    #[serde(default)]
+    spell_check: Option<bool>,
+    #[serde(default)]
+    host: Option<String>,
+    /// Unknown top-level fields in `records.json` (Meta's conversation, other hosts' moves…), preserved verbatim.
+    #[serde(flatten)]
+    rest: Map<String, Value>,
+}
+
+#[derive(Serialize)]
+struct StoreFileWrite<'a> {
+    records: &'a [Notebook],
+    notes: &'static str,
+    full_width: bool,
+    zoom: f64,
+    reading: &'a Option<OpenChat>,
+    chats: &'a [OpenChat],
+    pages_folded: bool,
+    books_folded: bool,
+    books_tab: &'a str,
+    markup: &'a str,
+    books_width: Option<f64>,
+    backup_all: bool,
+    spell_check: bool,
+    host: &'a str,
+    open: &'a Option<String>,
+    /// Unknown top-level fields in `records.json`, written back verbatim.
+    #[serde(flatten)]
+    rest: &'a Map<String, Value>,
 }
 
 /// The notes' formatting shown: the caret's line's, none, or all but links'.
@@ -263,7 +409,8 @@ pub const MARKUP_MODES: [(&str, &str); 3] = [
 pub struct Store {
     pub path: PathBuf,
     pub notebooks: Vec<Notebook>,
-    /// The notebook open, by id (kept in the window state: "open").
+    /// The notebook open in the window, by id.
+    pub open: Option<String>,
     pub full_width: bool,
     pub markup: String,
     pub zoom: f64,
@@ -275,9 +422,10 @@ pub struct Store {
     pub books_width: Option<f64>,
     pub backup_all: bool,
     pub spell_check: bool,
+    pub host: String,
     /// Saved since the backup zip was made.
     pub unzipped: bool,
-    /// The rest of records.json, kept as it was (Meta's conversation, another host's moves…).
+    /// Unknown top-level fields in `records.json` (Meta's conversation, another host's moves…), preserved verbatim.
     rest: Map<String, Value>,
     mirrored: BTreeMap<PathBuf, String>,
 }
@@ -290,10 +438,9 @@ impl Store {
 
     pub fn at(path: PathBuf) -> Self {
         let bytes = fs::read(&path).ok();
-        let saved: Option<Map<String, Value>> = bytes
+        let saved: Option<RawStoreFile> = bytes
             .as_ref()
-            .and_then(|b| serde_json::from_slice(b).ok())
-            .and_then(|v: Value| v.as_object().cloned());
+            .and_then(|b| serde_json::from_slice(b).ok());
         if bytes.is_some() && saved.is_none() {
             // (there but unreadable: kept aside, never saved over)
             let aside = path.with_extension(format!(
@@ -308,63 +455,56 @@ impl Store {
             );
         }
         let new = saved.is_none();
-        let mut rest = saved.unwrap_or_default();
-        let take = |rest: &mut Map<String, Value>, k: &str| rest.remove(k).unwrap_or(Value::Null);
-        let notebooks: Vec<Notebook> = take(&mut rest, "records")
-            .as_array()
+        let mut raw = saved.unwrap_or_default();
+        raw.rest.remove("notes");
+        let mut reading = raw.reading.filter(|c| !c.path.is_empty());
+        let mut chats: Vec<OpenChat> = raw
+            .chats
             .into_iter()
-            .flatten()
-            .filter_map(Notebook::from_value)
+            .filter(|c| !c.path.is_empty())
             .collect();
-        let reading = OpenChat::from_value(&take(&mut rest, "reading"));
-        let mut chats: Vec<OpenChat> = take(&mut rest, "chats")
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(OpenChat::from_value)
-            .collect();
-        let mut reading = reading;
+        let mut notebooks = Vec::with_capacity(raw.records.len());
         // (notebooks from when each had a chat: the first one's the chat read, a tab of its own; a notebook has none)
-        let mut notebooks: Vec<Notebook> = notebooks;
-        for n in &mut notebooks {
-            if let Some(chat) = n.rest.remove("chat")
-                && reading.is_none()
+        for rec in raw.records {
+            let (notebook, legacy_chat) = rec.into_notebook();
+            if reading.is_none()
+                && let Some(chat) = legacy_chat
             {
-                reading = OpenChat::from_value(&chat);
+                reading = Some(chat);
             }
+            notebooks.push(notebook);
         }
         if chats.is_empty()
             && let Some(r) = &reading
         {
             chats.push(r.clone());
         }
-        let markup = take(&mut rest, "markup")
-            .as_str()
+        let markup = raw
+            .markup
+            .as_deref()
             .filter(|m| MARKUP_MODES.iter().any(|(k, _)| k == m))
             .unwrap_or("line")
             .into();
-        let books_tab = take(&mut rest, "books_tab")
-            .as_str()
+        let books_tab = raw
+            .books_tab
+            .as_deref()
             .filter(|t| *t == "bots")
             .unwrap_or("notebooks")
             .into();
-        let flag =
-            |rest: &mut Map<String, Value>, k: &str| take(rest, k).as_bool().unwrap_or(false);
         Self {
+            open: raw.open,
             full_width: if new {
                 true
             } else {
-                flag(&mut rest, "full_width")
+                raw.full_width.unwrap_or(false)
             },
-            zoom: take(&mut rest, "zoom")
-                .as_f64()
-                .filter(|z| *z > 0.0)
-                .unwrap_or(1.0),
-            pages_folded: flag(&mut rest, "pages_folded"),
-            books_folded: flag(&mut rest, "books_folded"),
-            books_width: take(&mut rest, "books_width").as_f64(),
-            backup_all: flag(&mut rest, "backup_all"),
-            spell_check: take(&mut rest, "spell_check").as_bool() != Some(false),
+            zoom: raw.zoom.filter(|z| *z > 0.0).unwrap_or(1.0),
+            pages_folded: raw.pages_folded,
+            books_folded: raw.books_folded,
+            books_width: raw.books_width,
+            backup_all: raw.backup_all,
+            spell_check: raw.spell_check != Some(false),
+            host: raw.host.unwrap_or_else(|| "here".into()),
             path,
             notebooks,
             markup,
@@ -372,7 +512,7 @@ impl Store {
             reading,
             books_tab,
             unzipped: true,
-            rest,
+            rest: raw.rest,
             mirrored: BTreeMap::new(),
         }
     }
@@ -397,63 +537,51 @@ impl Store {
         self.notebooks.retain(|n| n.id != id);
     }
 
-    /// The window's state kept with the notebooks (the open notebook and page, its tabs…), Python's keys untouched.
+    /// Unknown top-level fields kept in records.json (Meta's conversation, other hosts' moves…).
     pub fn extra(&self, key: &str) -> Option<&Value> {
         self.rest.get(key)
     }
 
-    pub fn set_extra(&mut self, key: &str, value: Value) {
-        self.rest.insert(key.into(), value);
+    fn serialize_bytes(&self) -> std::io::Result<Vec<u8>> {
+        serde_json::to_vec_pretty(&StoreFileWrite {
+            records: &self.notebooks,
+            notes: "markdown",
+            full_width: self.full_width,
+            zoom: self.zoom,
+            reading: &self.reading,
+            chats: &self.chats,
+            pages_folded: self.pages_folded,
+            books_folded: self.books_folded,
+            books_tab: &self.books_tab,
+            markup: &self.markup,
+            books_width: self.books_width,
+            backup_all: self.backup_all,
+            spell_check: self.spell_check,
+            host: &self.host,
+            open: &self.open,
+            rest: &self.rest,
+        })
+        .map_err(std::io::Error::other)
     }
 
-    fn to_value(&self) -> Value {
-        let mut out = self.rest.clone();
-        out.insert(
-            "records".into(),
-            Value::Array(self.notebooks.iter().map(Notebook::to_value).collect()),
-        );
-        out.insert("notes".into(), json!("markdown"));
-        out.insert("full_width".into(), json!(self.full_width));
-        out.insert("zoom".into(), json!(self.zoom));
-        out.insert(
-            "reading".into(),
-            self.reading
-                .as_ref()
-                .map_or(Value::Null, OpenChat::to_value),
-        );
-        out.insert(
-            "chats".into(),
-            Value::Array(self.chats.iter().map(OpenChat::to_value).collect()),
-        );
-        out.insert("pages_folded".into(), json!(self.pages_folded));
-        out.insert("books_folded".into(), json!(self.books_folded));
-        out.insert("books_tab".into(), json!(self.books_tab));
-        out.insert("markup".into(), json!(self.markup));
-        out.insert("books_width".into(), json!(self.books_width));
-        out.insert("backup_all".into(), json!(self.backup_all));
-        out.insert("spell_check".into(), json!(self.spell_check));
-        out.entry("host").or_insert(json!("here"));
-        Value::Object(out)
-    }
-
-    /// Written now, whole, in place of the file (the file as it was kept in backups/ first: backup); each page's file
-    /// written too (mirror_pages).
-    /// Another host's changes to these notebooks taken in (baude_notesync's apply: a page changed both here and
+    /// Another host's changes to these notebooks taken in (baude_notesync's apply_changes: a page changed both here and
     /// there keeps both) and saved: whether they were.
-    pub fn take_changes(&mut self, changes: &Value) -> bool {
-        let Some(list) = changes.as_array() else {
-            return false;
-        };
-        let mut books: Vec<Value> = self.notebooks.iter().map(Notebook::to_value).collect();
-        baude_notesync::apply(&mut books, list);
-        // (all of them or none: a notebook that wouldn't read back isn't dropped)
-        let Some(taken) = books
-            .iter()
-            .map(Notebook::from_value)
-            .collect::<Option<Vec<_>>>()
-        else {
-            return false;
-        };
+    pub fn take_changes(&mut self, changes: &[Change]) -> bool {
+        let mut meta_by_id: HashMap<String, NotebookMeta> = HashMap::new();
+        let mut books: Vec<Book> = Vec::with_capacity(self.notebooks.len());
+        for n in &self.notebooks {
+            let (book, meta) = n.to_book();
+            meta_by_id.insert(book.id.clone(), meta);
+            books.push(book);
+        }
+        baude_notesync::apply_changes(&mut books, changes);
+        let taken: Vec<Notebook> = books
+            .into_iter()
+            .map(|b| {
+                let meta = meta_by_id.remove(&b.id);
+                Notebook::from_book(b, meta)
+            })
+            .collect();
         let was = std::mem::replace(&mut self.notebooks, taken);
         if self.save().is_err() {
             self.notebooks = was;
@@ -462,9 +590,11 @@ impl Store {
         true
     }
 
+    /// Written now, whole, in place of the file (the file as it was kept in backups/ first: backup); each page's file
+    /// written too (mirror_pages).
     pub fn save(&mut self) -> std::io::Result<()> {
         self.backup(false);
-        let text = serde_json::to_vec_pretty(&self.to_value())?;
+        let text = self.serialize_bytes()?;
         write_whole(&self.path, &text, None)?;
         self.unzipped = true;
         self.mirror_pages();
@@ -599,10 +729,13 @@ mod tests {
         assert_eq!(n.pages["Home"], "hi [[Plans:Ideas]]");
         n.write_page_check();
         store.backup(true);
-        fs::write(&path, serde_json::to_vec(&store.to_value()).unwrap()).unwrap();
+        fs::write(&path, store.serialize_bytes().unwrap()).unwrap();
         let back = Store::at(path);
-        assert_eq!(back.extra("meta"), Some(&json!({"messages": [1]})));
-        assert_eq!(back.notebooks[0].rest["messages"][0]["text"], "q");
+        assert_eq!(
+            back.extra("meta").map(ToString::to_string).as_deref(),
+            Some(r#"{"messages":[1]}"#)
+        );
+        assert_eq!(back.notebooks[0].messages[0].text, "q");
         fs::write(dir.path().join("old.json"), r#"{"records": [{"id": "a", "name": "S", "chat": {"path": "/c.jsonl", "title": "J", "cwd": "/r"},
             "glossary": [{"term": "function", "meaning": "a recipe"}, {"term": "JSON", "meaning": ""}]}]}"#).unwrap();
         let old = Store::at(dir.path().join("old.json"));

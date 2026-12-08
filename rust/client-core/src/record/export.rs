@@ -10,7 +10,6 @@ use std::{
 };
 
 use regex::Regex;
-use serde_json::Value;
 
 use super::{
     noun,
@@ -32,19 +31,19 @@ pub fn conversation_text(notebook: &Notebook) -> String {
         }
     };
     notebook
-        .rest
-        .get("messages")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+        .messages
+        .iter()
         .map(|m| {
-            let s = |k: &str| m.get(k).and_then(Value::as_str).unwrap_or_default();
-            let who = if s("role") == "user" {
+            let who = if m.role == "user" {
                 "You".to_string()
             } else {
                 noun(false)
             };
-            format!("**{who}:**\n\n{}{}", quoted(s("quote")), s("text"))
+            format!(
+                "**{who}:**\n\n{}{}",
+                quoted(m.quote.as_deref().unwrap_or("")),
+                m.text
+            )
         })
         .collect::<Vec<_>>()
         .join("\n\n")
@@ -189,10 +188,12 @@ mod tests {
         let mut n = Notebook::new("Plans");
         n.pages.insert("Home".into(), "hello".into());
         n.pages.insert("Ideas:Later".into(), "  ".into());
-        n.rest.insert(
-            "messages".into(),
-            serde_json::json!([{"role": "user", "text": "q", "quote": "a\nb"}]),
-        );
+        n.messages.push(super::super::store::ConversationMessage {
+            role: "user".into(),
+            text: "q".into(),
+            quote: Some("a\nb".into()),
+            rest: Default::default(),
+        });
         let bytes = zip_bytes(&[n], false).unwrap();
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
         let names: Vec<String> = (0..z.len())

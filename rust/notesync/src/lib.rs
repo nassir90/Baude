@@ -278,24 +278,6 @@ pub fn apply_changes(notebooks: &mut Vec<Book>, changes: &[Change]) -> Vec<Strin
     done
 }
 
-/// Changes as JSON (Record's listener, until it reads them as Changes): whether they're ones apply takes.
-pub fn changes_ok(changes: &Value) -> bool {
-    serde_json::from_value::<Vec<Change>>(changes.clone()).is_ok_and(|c| ok(&c))
-}
-
-/// apply_changes, on notebooks and changes as JSON (Record's store, until it keeps Books).
-pub fn apply(notebooks: &mut Vec<Value>, changes: &[Value]) -> Vec<Value> {
-    let Ok(changes) = changes.iter().cloned().map(serde_json::from_value).collect::<Result<Vec<Change>, _>>() else {
-        return Vec::new();
-    };
-    let Ok(mut books) = notebooks.iter().cloned().map(serde_json::from_value).collect::<Result<Vec<Book>, _>>() else {
-        return Vec::new();
-    };
-    let done = apply_changes(&mut books, &changes);
-    *notebooks = books.into_iter().map(|b| serde_json::to_value(b).expect("a notebook encodes")).collect();
-    done.into_iter().map(Value::String).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,19 +294,58 @@ mod tests {
 
     #[test]
     fn changes_are_checked_and_applied() {
-        let changes = json!([{"id": "a", "pages": {"Home": "new home", "Old": null}, "was": {"Home": "home"}},
-                             {"id": "b", "new": true, "name": "Fresh"}, {"id": "c", "drop": true}]);
-        assert!(changes_ok(&changes));
-        assert!(!changes_ok(&json!([{"id": ""}])));
-        let mut books = vec![
-            json!({"id": "a", "name": "A", "pages": {"Home": "home", "Old": "x"}}),
-            json!({"id": "c", "name": "C", "pages": {}}),
+        let changes = vec![
+            Change {
+                id: "a".into(),
+                pages: Some(Some(BTreeMap::from([
+                    ("Home".into(), Some("new home".into())),
+                    ("Old".into(), None),
+                ]))),
+                was: Some(Some(BTreeMap::from([("Home".into(), "home".into())]))),
+                ..Default::default()
+            },
+            Change {
+                id: "b".into(),
+                new: Some(Some(true)),
+                name: Some(Some("Fresh".into())),
+                ..Default::default()
+            },
+            Change {
+                id: "c".into(),
+                drop: Some(Some(true)),
+                ..Default::default()
+            },
         ];
-        let done = apply(&mut books, changes.as_array().unwrap());
-        assert_eq!(done, vec![json!("a"), json!("b"), json!("c")]);
-        assert_eq!(books[0]["name"], "Fresh");
-        let a = books.iter().find(|b| b["id"] == "a").unwrap();
-        assert_eq!(a["pages"], json!({"Home": "new home"}));
-        assert!(books.iter().all(|b| b["id"] != "c"));
+        assert!(ok(&changes));
+        assert!(!ok(&[Change {
+            id: String::new(),
+            ..Default::default()
+        }]));
+        let mut books = vec![
+            Book {
+                id: "a".into(),
+                name: "A".into(),
+                pages: Some(BTreeMap::from([
+                    ("Home".into(), "home".into()),
+                    ("Old".into(), "x".into()),
+                ])),
+                rest: Map::new(),
+            },
+            Book {
+                id: "c".into(),
+                name: "C".into(),
+                pages: Some(BTreeMap::new()),
+                rest: Map::new(),
+            },
+        ];
+        let done = apply_changes(&mut books, &changes);
+        assert_eq!(done, vec!["a", "b", "c"]);
+        assert_eq!(books[0].name, "Fresh");
+        let a = books.iter().find(|b| b.id == "a").unwrap();
+        assert_eq!(
+            a.pages(),
+            &BTreeMap::from([("Home".into(), "new home".into())])
+        );
+        assert!(books.iter().all(|b| b.id != "c"));
     }
 }

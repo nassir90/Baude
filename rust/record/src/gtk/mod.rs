@@ -630,9 +630,8 @@ impl Win {
             .or_else(|| {
                 me.store
                     .borrow()
-                    .extra("open")
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
+                    .open
+                    .clone()
                     .filter(|id| me.store.borrow().find(id).is_some())
             })
             .or(first)
@@ -701,12 +700,7 @@ impl Win {
             Request::Notes { changes, taken } => {
                 self.save_now(); // (what's typed here first, so a page changed both ways keeps both)
                 let ok = self.store.borrow_mut().take_changes(&changes);
-                let open = self
-                    .store
-                    .borrow()
-                    .extra("open")
-                    .and_then(|v| v.as_str())
-                    .map(String::from);
+                let open = self.store.borrow().open.clone();
                 self.fill_sidebar();
                 self.show(
                     open.as_deref()
@@ -901,9 +895,7 @@ impl Win {
             });
         }
         *self.current.borrow_mut() = id.map(String::from);
-        self.store
-            .borrow_mut()
-            .set_extra("open", id.map_or(serde_json::Value::Null, |i| json!(i)));
+        self.store.borrow_mut().open = id.map(String::from);
         self.show_title();
         if changed {
             self.switching.set(true);
@@ -933,21 +925,16 @@ impl Win {
                 .find(id)
                 .map(|n| {
                     let shown = n
-                        .rest
-                        .get("page")
-                        .and_then(|v| v.as_str())
+                        .page
+                        .as_deref()
                         .filter(|p| n.pages.contains_key(*p))
                         .unwrap_or(HOME)
                         .to_string();
                     let open: Vec<String> = n
-                        .rest
-                        .get("open")
-                        .and_then(|v| v.as_array())
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|v| v.as_str())
-                        .filter(|p| n.pages.contains_key(*p) && *p != shown)
-                        .map(String::from)
+                        .open
+                        .iter()
+                        .filter(|p| n.pages.contains_key(*p) && p.as_str() != shown)
+                        .cloned()
                         .collect();
                     (open, shown)
                 })
@@ -1549,7 +1536,7 @@ impl Win {
             if let Some(id) = id
                 && let Some(n) = self.store.borrow_mut().find_mut(&id)
             {
-                n.rest.insert("page".into(), json!(page));
+                n.page = Some(page);
             }
             self.fill_pages();
             self.save_soon();
@@ -1594,7 +1581,7 @@ impl Win {
         let id = self.current.borrow().clone();
         let mut store = self.store.borrow_mut();
         if let Some(n) = id.and_then(|id| store.find_mut(&id)) {
-            n.rest.insert("open".into(), json!(pages));
+            n.open = pages;
         }
         store.chats = chats;
         drop(store);

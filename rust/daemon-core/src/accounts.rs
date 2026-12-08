@@ -24,7 +24,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     server::{Host, Sender, Server},
-    state::{encode, from_json, now, number, os_text},
+    state::{encode, now, number, os_text},
     wording,
 };
 
@@ -913,7 +913,7 @@ fn failed(why: impl Into<String>) -> Said {
 fn with_state(host: &Host, out: Said) -> Said {
     let missing: BTreeMap<String, wire::Dep> = ["codex", "antigravity"]
         .into_iter()
-        .filter_map(|p| crate::deps::missing(p).map(|dep| (p.to_owned(), from_json(dep))))
+        .filter_map(|p| crate::deps::missing(p).map(|dep| (p.to_owned(), dep)))
         .collect();
     let ag_cli = !missing.contains_key("antigravity") && crate::providers::antigravity_cli_signed_in(host);
     let ag_pending = !missing.contains_key("antigravity") && crate::providers::antigravity_cli_pending(host);

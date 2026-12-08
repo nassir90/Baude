@@ -79,11 +79,11 @@ pub(crate) fn handle(
         "deps" => {
             // (on a blocking task of its own, as Ollama's asked and gh run)
             later(tx, msg, |msg| {
-                Ok(reply(
-                    msg,
-                    "deps",
-                    serde_json::json!({"deps": crate::deps::report()}),
-                ))
+                Ok(crate::state::encode(baude_wire::types::DepsReply {
+                    req: serde_json::from_value(msg["req"].clone()).ok(),
+                    deps: Some(crate::deps::report()),
+                    ..Default::default()
+                }))
             });
             None
         }

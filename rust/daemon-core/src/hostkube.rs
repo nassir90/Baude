@@ -891,7 +891,7 @@ pub(crate) fn answer(_host: &Host, msg: &Value) -> Answer {
         return Ok(Value::Object(out));
     }
     if let Some(missing) = deps::missing("kubectl") {
-        out.insert("missing".into(), missing);
+        out.insert("missing".into(), json!(missing));
         return Ok(Value::Object(out));
     }
     let what = what.as_str().unwrap_or_default();

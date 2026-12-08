@@ -486,7 +486,7 @@ pub(crate) fn git(host: &Host, msg: &Value) -> Answer {
         if what == "page" {
             out["folder"] = json!(cwd);
         }
-        out["missing"] = missing;
+        out["missing"] = json!(missing);
         return Ok(out);
     }
     if what == "page" {

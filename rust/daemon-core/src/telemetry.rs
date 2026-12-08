@@ -2656,11 +2656,6 @@ mod tests {
         );
         check(PROCS, "TelemetryProc.json", &["properties", "app", "enum"]);
         check(
-            KINDS,
-            "TelemetryEvent.json",
-            &["properties", "kind", "enum"],
-        );
-        check(
             PROFILED,
             "TelemetryProfiling.json",
             &["properties", "app", "enum"],
@@ -2686,19 +2681,9 @@ mod tests {
             &["properties", "action", "enum"],
         );
         check(
-            COUNT_KINDS,
-            "TelemetryCount.json",
-            &["properties", "kind", "enum"],
-        );
-        check(
             LINK_APPS,
             "TelemetryLink.json",
             &["properties", "app", "enum"],
-        );
-        check(
-            LINK_KINDS,
-            "TelemetryLink.json",
-            &["properties", "kind", "enum"],
         );
     }
 

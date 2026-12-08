@@ -13,6 +13,8 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
     signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey},
 };
+use baude_wire::types::{self as wire, Where, WhereVia};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader},
@@ -49,7 +51,7 @@ pub(crate) struct Mesh {
     seq: u128,
     links: BTreeMap<u64, Link>,
     configured: BTreeMap<u64, Outgoing>,
-    found: Vec<Value>,
+    found: Vec<Found>,
     /// Members that refused a link straight from here (unlinked or deactivated this host), this run: not tried again
     /// till they're activated here.
     refused: BTreeSet<String>,
@@ -101,10 +103,56 @@ enum End {
     Passed(u64, Tunnel),
 }
 
+/// A link made from here, as links.json keeps it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct KeptLink {
+    #[serde(rename = "where")]
+    where_: Where,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    active: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+/// A member linked to straight before, remembered (found): its names to dial it by, when it was last near.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Found {
+    id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    seen: f64,
+    #[serde(default)]
+    names: Vec<String>,
+}
+
+/// links.json: the links made from here, the members switched off or unlinked here, and those found.
+#[derive(Default, Deserialize)]
+struct LinksFile {
+    #[serde(default)]
+    links: Vec<Value>,
+    #[serde(default)]
+    inactive: Vec<String>,
+    #[serde(default)]
+    found: Vec<Found>,
+    #[serde(default)]
+    unlinked: Vec<String>,
+}
+
 struct Outgoing {
-    where_: Value,
-    id: Value,
-    name: Value,
+    where_: Where,
+    id: Option<String>,
+    name: Option<String>,
     active: bool,
     state: &'static str,
     error: Option<String>,
@@ -116,12 +164,11 @@ struct Outgoing {
 }
 
 impl Outgoing {
-    fn new(where_: Value, saved: &Value) -> Self {
-        let active = saved["active"] != false;
+    fn new(where_: Where, id: Option<String>, name: Option<String>, active: bool) -> Self {
         Self {
             where_,
-            id: saved["id"].clone(),
-            name: saved["name"].clone(),
+            id,
+            name,
             active,
             state: if active { "connecting" } else { "inactive" },
             error: None,
@@ -132,16 +179,19 @@ impl Outgoing {
         }
     }
 
-    fn keep(&self) -> Value {
-        let mut keep = json!({"where":self.where_,"id":self.id,"name":self.name});
-        if !self.active {
-            keep["active"] = json!(false);
-        }
-        keep
+    fn keep(&self) -> KeptLink {
+        KeptLink { where_: self.where_.clone(), id: self.id.clone(), name: self.name.clone(), active: self.active }
     }
 
-    fn view(&self) -> Value {
-        json!({"where":self.where_,"id":self.id,"name":self.name,"state":self.state,"error":self.error,"active":self.active})
+    fn view(&self) -> wire::OutLink {
+        wire::OutLink {
+            r#where: Some(self.where_.clone()),
+            id: Some(self.id.clone()),
+            name: Some(self.name.clone()),
+            state: crate::state::from_json(self.state),
+            error: Some(self.error.clone()),
+            active: Some(self.active),
+        }
     }
 }
 
@@ -174,24 +224,18 @@ impl Mesh {
                 Some((member.clone(), valid_key(key)?.to_owned()))
             })
             .collect();
-        let saved = read_json(&dir.join("links.json")).unwrap_or(Value::Null);
-        let set = |name| {
-            saved[name]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(id)
-                .map(str::to_owned)
-                .collect()
-        };
-        let configured = saved["links"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|link| {
-                let place = place(&link["where"])?;
-                Some(Outgoing::new(place, link))
-            })
+        let saved: LinksFile = fs::read(dir.join("links.json"))
+            .ok()
+            .and_then(|text| serde_json::from_slice(&text).ok())
+            .unwrap_or_default();
+        let set = |ids: &[String]| ids.iter().filter(|m| crate::state::is_id(m)).cloned().collect();
+        // (each read alone: one that isn't a link, or goes nowhere this host can dial, left out)
+        let configured = saved
+            .links
+            .iter()
+            .filter_map(|link| serde_json::from_value::<KeptLink>(link.clone()).ok())
+            .filter(|link| dialable(&link.where_))
+            .map(|link| Outgoing::new(link.where_, link.id, link.name, link.active))
             .enumerate()
             .map(|(index, out)| (index as u64, out))
             .collect();
@@ -204,14 +248,14 @@ impl Mesh {
                 .map(|name| format!("{name}.local")),
             pins,
             configured,
-            inactive: set("inactive"),
-            unlinked: set("unlinked"),
+            inactive: set(&saved.inactive),
+            unlinked: set(&saved.unlinked),
             nonces: BTreeMap::new(),
             records: BTreeMap::new(),
             lost: BTreeMap::new(),
             seq: timestamp(),
             links: BTreeMap::new(),
-            found: saved["found"].as_array().cloned().unwrap_or_default(),
+            found: saved.found,
             refused: BTreeSet::new(),
             proxy: None,
             backoffs: BTreeMap::new(),
@@ -288,7 +332,7 @@ impl Mesh {
                 .configured
                 .values()
                 .filter(|o| o.direct && o.state != "linked" && o.state != "waiting")
-                .filter_map(|o| id(&o.id).map(str::to_owned))
+                .filter_map(|o| o.id.as_deref().filter(|m| crate::state::is_id(m)).map(str::to_owned))
                 .collect();
             let mut now_due = BTreeSet::new();
             for (m, b) in mesh.backoffs.iter_mut() {
@@ -298,7 +342,7 @@ impl Mesh {
             }
             for out in mesh.configured.values_mut() {
                 let now = if out.direct {
-                    id(&out.id).is_some_and(|m| now_due.contains(m))
+                    out.id.as_deref().filter(|m| crate::state::is_id(m)).is_some_and(|m| now_due.contains(m))
                 } else {
                     out.state == "dropped" && out.backoff.network_changed()
                 };
@@ -329,10 +373,10 @@ impl Mesh {
         let at = now();
         let mut old = false;
         mesh.found.retain_mut(|r| {
-            let seen = r["seen"].as_f64().unwrap_or_default();
-            let near = id(&r["id"]).is_some_and(|m| routes.contains_key(m));
+            let seen = r.seen;
+            let near = routes.contains_key(&r.id);
             if near && at - seen > 3600.0 {
-                r["seen"] = json!(at);
+                r.seen = at;
                 old = true;
             } else if !near && at - seen > KEEP_FOUND_S {
                 old = true;
@@ -345,7 +389,7 @@ impl Mesh {
         }
         let mesh = &server.mesh;
         for (&token, out) in &mesh.configured {
-            if out.direct && id(&out.id).is_none_or(|m| !mesh.wants(&local, m, Some(token))) {
+            if out.direct && out.id.as_deref().filter(|m| crate::state::is_id(m)).is_none_or(|m| !mesh.wants(&local, m, Some(token))) {
                 out.wake.notify_one();
             }
         }
@@ -366,8 +410,7 @@ impl Mesh {
         member != local
             && (self.records.contains_key(member)
                 || self.found.iter().any(|r| {
-                    r["id"] == member
-                        && now() - r["seen"].as_f64().unwrap_or_default() <= KEEP_FOUND_S
+                    r.id == member && now() - r.seen <= KEEP_FOUND_S
                 }))
             && !self.inactive.contains(member)
             && !self.unlinked.contains(member)
@@ -379,7 +422,7 @@ impl Mesh {
             && !self
                 .configured
                 .iter()
-                .any(|(t, out)| Some(*t) != except && out.id == member)
+                .any(|(t, out)| Some(*t) != except && out.id.as_deref() == Some(member))
     }
 
     pub fn discover(host: &Host) {
@@ -398,9 +441,8 @@ impl Mesh {
         candidates.extend(
             mesh.found
                 .iter()
-                .filter(|r| now() - r["seen"].as_f64().unwrap_or_default() <= KEEP_FOUND_S)
-                .filter_map(|r| id(&r["id"]))
-                .map(str::to_owned),
+                .filter(|r| now() - r.seen <= KEEP_FOUND_S)
+                .map(|r| r.id.clone()),
         );
         let starts: Vec<_> = candidates
             .into_iter()
@@ -416,7 +458,7 @@ impl Mesh {
             .collect();
         for (member, name, where_) in starts {
             let token = server.token();
-            let mut out = Outgoing::new(where_, &json!({"id":member,"name":name}));
+            let mut out = Outgoing::new(where_, Some(member.clone()), Some(name), true);
             out.direct = true;
             out.state = "waiting";
             server.mesh.configured.insert(token, out);
@@ -431,7 +473,7 @@ impl Mesh {
         }
     }
 
-    fn places(&self, member: &str) -> Vec<Value> {
+    fn places(&self, member: &str) -> Vec<Where> {
         let info = self
             .records
             .get(member)
@@ -440,16 +482,14 @@ impl Mesh {
         if info["dial"] == false {
             return Vec::new();
         }
-        let remembered = self.found.iter().find(|r| r["id"] == member);
+        let remembered = self.found.iter().find(|r| r.id == member);
         let name = text(&info["name"]);
         let local = name
             .filter(|name| !name.contains('.'))
             .map(|name| format!("{name}.local"));
         let names = remembered
-            .and_then(|r| r["names"].as_array())
             .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
+            .flat_map(|r| r.names.iter().map(String::as_str))
             .chain(
                 [
                     text(&info["bonjour"]),
@@ -463,7 +503,7 @@ impl Mesh {
         let mut seen = BTreeSet::new();
         names
             .filter(|name| valid_dest(name) && !name.contains('@') && seen.insert(*name))
-            .map(|name| json!({"via":"ssh","dest":name,"strict":true}))
+            .map(|name| Where { via: WhereVia::Ssh, dest: Some(name.to_owned()), strict: Some(true), ..Default::default() })
             .collect()
     }
 
@@ -627,8 +667,8 @@ impl Mesh {
             .or_else(|| {
                 self.found
                     .iter()
-                    .find(|r| r["id"] == member)
-                    .and_then(|r| text(&r["name"]))
+                    .find(|r| r.id == member)
+                    .and_then(|r| r.name.as_deref().filter(|n| !n.is_empty()))
             })
             .or_else(|| {
                 self.links
@@ -889,7 +929,8 @@ impl Mesh {
         let mut server = host.lock().unwrap();
         let dir = server.dir.clone();
         let op = msg["op"].as_str().unwrap_or_default();
-        let where_ = place(&msg["where"]);
+        // (link's and unlink's where, as the request gives it: a place this host can dial, or none)
+        let where_ = serde_json::from_value::<Where>(msg["where"].clone()).ok().filter(dialable);
         if op == "link" {
             let Some(where_) = where_ else {
                 return error(
@@ -914,7 +955,7 @@ impl Mesh {
                 server
                     .mesh
                     .configured
-                    .insert(token, Outgoing::new(where_, &Value::Null));
+                    .insert(token, Outgoing::new(where_, None, None, true));
                 if let Err(issue) = server.mesh.save(&dir) {
                     server.mesh.configured.remove(&token);
                     return error(msg, issue.to_string());
@@ -933,13 +974,13 @@ impl Mesh {
             .iter()
             .filter(|(_, out)| {
                 where_.as_ref().is_some_and(|where_| *where_ == out.where_)
-                    || member.is_some() && out.id.as_str() == member
+                    || member.is_some() && out.id.as_deref() == member
             })
             .map(|(&token, _)| token)
             .collect();
         let mut members: BTreeSet<_> = matched
             .iter()
-            .filter_map(|token| id(&mesh.configured[token].id))
+            .filter_map(|token| mesh.configured[token].id.as_deref().filter(|m| crate::state::is_id(m)))
             .map(str::to_owned)
             .collect();
         members.extend(member.map(str::to_owned));
@@ -961,7 +1002,7 @@ impl Mesh {
                         }
                     }
                     mesh.found
-                        .retain(|r| !id(&r["id"]).is_some_and(|id| members.contains(id)));
+                        .retain(|r| !members.contains(&r.id));
                     mesh.pins.retain(|id, _| !members.contains(id));
                     let _ = write_json(&dir.join("mesh-pins.json"), &json!(mesh.pins));
                 }
@@ -1087,13 +1128,13 @@ impl Mesh {
                 let local = server.id().to_owned();
                 let mesh = &mut server.mesh;
                 let out = &mesh.configured[&token];
-                if direct && id(&out.id).is_none_or(|m| !mesh.wants(&local, m, Some(token))) {
+                if direct && out.id.as_deref().filter(|m| crate::state::is_id(m)).is_none_or(|m| !mesh.wants(&local, m, Some(token))) {
                     mesh.configured.remove(&token);
                     server.info_dirty = true;
                     Self::changed(&mut server);
                     return;
                 }
-                let member = id(&out.id).map(str::to_owned);
+                let member = out.id.as_deref().filter(|m| crate::state::is_id(m)).map(str::to_owned);
                 let places = if direct {
                     member
                         .as_deref()
@@ -1140,7 +1181,7 @@ impl Mesh {
                     b.named(
                         places
                             .iter()
-                            .filter_map(|p| p["dest"].as_str().map(str::to_owned))
+                            .filter_map(|p| p.dest.clone())
                             .collect(),
                     );
                     (
@@ -1155,7 +1196,7 @@ impl Mesh {
             let (mut detail, mut failed) = (None, Vec::new());
             let (mut net, mut linked_for) = (false, None);
             for place in &places {
-                let dest = place["dest"].as_str().unwrap_or_default().to_owned();
+                let dest = place.dest.clone().unwrap_or_default();
                 let kept = skip.get(&dest).cloned().or_else(|| {
                     only.as_ref()
                         .filter(|(o, _)| !o.contains(&dest))
@@ -1229,7 +1270,7 @@ impl Mesh {
                 .iter()
                 .map(|(p, e, r)| {
                     (
-                        p["dest"].as_str().unwrap_or_default().to_owned(),
+                        p.dest.clone().unwrap_or_default(),
                         (e.clone(), *r),
                     )
                 })
@@ -1283,16 +1324,13 @@ impl Mesh {
     async fn dial_once(
         host: &Host,
         token: u64,
-        place: &Value,
+        place: &Where,
         direct: bool,
     ) -> Result<(), (String, bool)> {
         let mut transport = Transport::open(place).await.map_err(|e| (e, false))?;
         let mut input = LineReader::new(BufReader::new(transport.read));
-        let remote = if place["via"] == "unix" {
-            place["path"].as_str().unwrap()
-        } else {
-            place["dest"].as_str().unwrap()
-        };
+        let remote = if place.via == WhereVia::Unix { place.path.as_deref() } else { place.dest.as_deref() };
+        let remote = remote.unwrap_or_default();
         let hello = json!({"op":"hello","version":constants::VERSION,"client":"host"});
         let hello = async {
             write_line(&mut transport.write, &hello).await.ok()?;
@@ -1318,7 +1356,7 @@ impl Mesh {
     async fn joined(
         host: &Host,
         token: u64,
-        place: &Value,
+        place: &Where,
         direct: bool,
         mut write: Box<dyn AsyncWrite + Unpin + Send>,
         mut input: LineReader<BufReader<Box<dyn AsyncRead + Unpin + Send>>>,
@@ -1339,7 +1377,7 @@ impl Mesh {
                     .mesh
                     .configured
                     .get(&token)
-                    .is_some_and(|out| out.id == member)
+                    .is_some_and(|out| out.id.as_deref() == Some(member))
             {
                 return Err(format!(
                     "another host, {}, is there",
@@ -1348,8 +1386,8 @@ impl Mesh {
             }
             if server.mesh.inactive.contains(member) {
                 if let Some(out) = server.mesh.configured.get_mut(&token) {
-                    out.id = peer["id"].clone();
-                    out.name = peer["name"].clone();
+                    out.id = peer["id"].as_str().map(str::to_owned);
+                    out.name = peer["name"].as_str().map(str::to_owned);
                     out.active = false;
                     out.state = "inactive";
                     let _ = server.mesh.save(&dir);
@@ -1389,8 +1427,8 @@ impl Mesh {
             }
             let out = server.mesh.configured.get_mut(&token).unwrap();
             out.where_ = place.clone();
-            out.id = peer["id"].clone();
-            out.name = peer["name"].clone();
+            out.id = peer["id"].as_str().map(str::to_owned);
+            out.name = peer["name"].as_str().map(str::to_owned);
             out.error = None;
             out.state = "linked";
             server.mesh.unlinked.remove(peer["id"].as_str().unwrap());
@@ -1445,7 +1483,7 @@ impl Mesh {
             if straight {
                 let names = configured
                     .and_then(|key| server.mesh.configured.get(&key))
-                    .and_then(|out| text(&out.where_["dest"]))
+                    .and_then(|out| out.where_.dest.as_deref().filter(|d| !d.is_empty()))
                     .into_iter()
                     .chain(
                         [text(&peer["bonjour"]), text(&peer["host"])]
@@ -1455,8 +1493,13 @@ impl Mesh {
                     .filter(|name| valid_dest(name) && !name.contains('@'))
                     .take(4)
                     .collect::<Vec<_>>();
-                let saved = json!({"id":id,"name":peer["name"],"seen":now(),"names":names});
-                server.mesh.found.retain(|r| r["id"] != id);
+                let saved = Found {
+                    id: id.to_owned(),
+                    name: peer["name"].as_str().map(str::to_owned),
+                    seen: now(),
+                    names: names.into_iter().map(str::to_owned).collect(),
+                };
+                server.mesh.found.retain(|r| r.id != id);
                 server.mesh.found.push(saved);
                 let _ = server.mesh.save(&server.dir);
             }
@@ -2083,11 +2126,12 @@ pub(crate) fn valid_dest(dest: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.@%:[]+-".contains(&c))
 }
 
-fn place(where_: &Value) -> Option<Value> {
-    match where_["via"].as_str()? {
-        "unix" if where_["path"].is_string() => Some(where_.clone()),
-        "ssh" if where_["dest"].as_str().is_some_and(valid_dest) => Some(where_.clone()),
-        _ => None,
+/// Whether where is a place a link can be made to from here: a socket's path, or an ssh destination.
+fn dialable(where_: &Where) -> bool {
+    match where_.via {
+        WhereVia::Unix => where_.path.is_some(),
+        WhereVia::Ssh => where_.dest.as_deref().is_some_and(valid_dest),
+        _ => false,
     }
 }
 
@@ -2121,10 +2165,10 @@ static SSH_SAID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
 use crate::backoff::unresolved;
 
 /// Where a host process is, as people say it: user@host, through the mesh, or local (Python's wire.said_where).
-pub(crate) fn said_where(place: &Value) -> String {
-    match place["via"].as_str() {
-        Some("mesh") => say("senders.through_mesh", &[]),
-        Some("ssh") => place["dest"].as_str().unwrap_or_default().to_owned(),
+pub(crate) fn said_where(place: &Where) -> String {
+    match place.via {
+        WhereVia::Mesh => say("senders.through_mesh", &[]),
+        WhereVia::Ssh => place.dest.clone().unwrap_or_default(),
         _ => say("senders.local", &[]),
     }
 }
@@ -2132,7 +2176,7 @@ pub(crate) fn said_where(place: &Value) -> String {
 /// Of a pass's failures ((place, error, reached), in the order tried; reached: a host process answered, and turned
 /// it down), the error that says most of why there's no link: a host's own word; else a name that resolved and
 /// answered (refused, keys, timed out); else that none resolved. Said with the name it was (Python's mesh.telling).
-fn telling(failed: &[(Value, String, bool)]) -> Option<String> {
+fn telling(failed: &[(Where, String, bool)]) -> Option<String> {
     if failed.is_empty() {
         return None;
     }
@@ -2196,8 +2240,8 @@ pub(crate) struct Transport {
 }
 
 impl Transport {
-    pub(crate) async fn open(place: &Value) -> Result<Self, String> {
-        if let Some(path) = place["path"].as_str().filter(|_| place["via"] == "unix") {
+    pub(crate) async fn open(place: &Where) -> Result<Self, String> {
+        if let Some(path) = place.path.as_deref().filter(|_| place.via == WhereVia::Unix) {
             own_socket(Path::new(path)).map_err(|e| e.to_string())?;
             let stream = crate::platform::connect_local(Path::new(path))
                 .await
@@ -2209,8 +2253,9 @@ impl Transport {
                 ssh: None,
             });
         }
-        let dest = place["dest"]
-            .as_str()
+        let dest = place
+            .dest
+            .as_deref()
             .filter(|dest| valid_dest(dest))
             .ok_or_else(|| "nowhere ssh can go".to_owned())?;
         let exe = env::var_os("BAUDE_SSH")
@@ -2235,7 +2280,7 @@ impl Transport {
         } else {
             ssh.args(["-o", "ControlMaster=no", "-o", "ControlPath=none"]);
         }
-        if place["strict"] == true {
+        if place.strict == Some(true) {
             ssh.args(["-o", "StrictHostKeyChecking=yes"]);
         }
         ssh.args(["--", dest, &format!("{} connect", constants::HOST_COMMAND)])
@@ -2293,4 +2338,27 @@ fn control_path(dest: &str) -> Option<PathBuf> {
 fn control_path(_dest: &str) -> Option<PathBuf> {
     // OpenSSH on Windows doesn't support ControlMaster Unix sockets.
     None
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::*;
+
+    /// This machine's links.json reads as typed links, and what's kept of them is what it said.
+    #[test]
+    fn kept_links_load_and_save_what_they_said() {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let Ok(text) = fs::read(Path::new(&home).join(".local/share/baude/server/links.json")) else {
+            return;
+        };
+        let was: Value = serde_json::from_slice(&text).unwrap();
+        let file: LinksFile = serde_json::from_value(was.clone()).unwrap();
+        let links: Vec<KeptLink> =
+            file.links.iter().map(|l| serde_json::from_value(l.clone()).unwrap()).collect();
+        assert_eq!(json!(links), was["links"]);
+        assert_eq!(json!(file.found).as_array().map(Vec::len), was["found"].as_array().map(Vec::len));
+        assert!(links.iter().all(|l| dialable(&l.where_)));
+    }
 }

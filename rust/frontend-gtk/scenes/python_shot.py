@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""The Python app's side of a scene (scenes.sh runs it in the sandbox, against the same host process as the Rust
+app's): Baude started on a chat, or on a new one, its window drawn to a PNG once it's settled (as tests/screenshots.py's
+render_widget draws it), then closed.
+
+    python_shot.py BAUDE_CHECKOUT OUT.png --size WxH [--session ID] [--cwd DIR] [--panel] [--dark]
+                   [--theme PACKAGE] [--scroll FRACTION]
+"""
+import argparse
+import json
+import os
+import sys
+import tempfile
+
+ap = argparse.ArgumentParser()
+ap.add_argument("root")
+ap.add_argument("out")
+ap.add_argument("--size", required=True)
+ap.add_argument("--session")
+ap.add_argument("--cwd", default=os.path.expanduser("~"))
+ap.add_argument("--panel", action="store_true")
+ap.add_argument("--dark", action="store_true")
+ap.add_argument("--theme")
+ap.add_argument("--scroll", type=float)
+args = ap.parse_args()
+width, height = map(int, args.size.split("x"))
+sys.path.insert(0, args.root)
+
+import widgets  # noqa: E402
+from baudelib import themes  # noqa: E402
+
+settings = {"sidebar": True, "collapsed_folders": ["archived"], "zoom": 1.0}
+settings["theme"] = themes.install_package(args.theme) if args.theme else None
+widgets.save_settings(**settings)
+state = {"size": [width, height], "panel": args.panel, "cwd": args.cwd}
+if args.session:
+    state.update(session_id=args.session, remote=True)
+restore = os.path.join(tempfile.mkdtemp(), "restore.json")
+with open(restore, "w") as f:
+    json.dump({"windows": [state]}, f)
+sys.argv = [os.path.join(args.root, "baude.py"), "--cwd", args.cwd, "--restore", restore]
+
+import baude  # noqa: E402
+from gi.repository import Adw, GLib, Gtk  # noqa: E402
+
+ticks = {"n": 0}
+
+
+def shoot():
+    ticks["n"] += 1
+    if ticks["n"] == 1:
+        Adw.StyleManager.get_default().set_color_scheme(
+            Adw.ColorScheme.FORCE_DARK if args.dark else Adw.ColorScheme.FORCE_LIGHT)
+    wins = [w for w in Gtk.Window.list_toplevels() if isinstance(w, baude.BaudeWindow)]
+    if not wins or ticks["n"] < 80:  # (8 s: listed, attached, its transcript read and drawn)
+        return True
+    win = wins[0]
+    if args.scroll is not None and ticks["n"] == 80:
+        adj = win.chat.scroller.get_vadjustment()
+        adj.set_value((adj.get_upper() - adj.get_page_size()) * args.scroll)
+        return True
+    if args.scroll is not None and ticks["n"] < 95:
+        return True
+    paintable = Gtk.WidgetPaintable.new(win)
+    snap = Gtk.Snapshot()
+    paintable.snapshot(snap, win.get_width(), win.get_height())
+    win.get_native().get_renderer().render_texture(snap.to_node(), None).save_to_png(args.out)
+    win.get_application().quit()
+    return False
+
+
+GLib.timeout_add(100, shoot)
+sys.exit(baude.main())

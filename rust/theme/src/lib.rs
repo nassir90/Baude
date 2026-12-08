@@ -8,7 +8,7 @@ use std::path::Path;
 
 pub use baude_tokens as tokens;
 pub use package::{Artwork, Font, Image, Manifest, Scene, Skin, ThreeSlice, WireCompatibility};
-pub use palette::{Color, Palette};
+pub use palette::{Color, Palette, css_template};
 
 const MAX_TEXT: u64 = 256 * 1024;
 

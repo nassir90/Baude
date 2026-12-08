@@ -68,6 +68,13 @@ impl Artwork {
         self.files.get(path).map(AsRef::as_ref)
     }
 
+    /// Package paths have already been validated during loading.
+    pub fn assets(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.as_ref()))
+    }
+
     pub fn font(&self, role: &str) -> Option<&Font> {
         let path = self
             .skin

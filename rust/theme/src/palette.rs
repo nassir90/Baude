@@ -332,3 +332,110 @@ fn resolve_alias<'a>(
     }
     Ok(rgba)
 }
+
+/// A CSS template with each `{group.token}` in it the token's CSS value, as `baudelib.tokens.css` makes it:
+/// libadwaita's colours by name (`@view_bg_color`), other colours as their GTK extension writes them, dimensions and
+/// durations with their unit, numbers and weights as they are. Read from the resolver's default context.
+pub fn css_template(template: &str) -> Result<String, Error> {
+    let builtin = document("baude.resolver.json")?;
+    let mut tree = Value::Object(Map::new());
+    for source in sources(&builtin, Mode::Light)? {
+        if let Some(path) = source.get("$ref").and_then(Value::as_str) {
+            merge(&mut tree, &document(path)?);
+        } else {
+            merge(&mut tree, source);
+        }
+    }
+    let flat = flatten(&tree);
+    substitute(template, &|path| css_value(&flat, path, 0))
+}
+
+/// `{a.b}` references in text replaced by what value gives for each path. A brace that isn't a dotted path is left.
+fn substitute(text: &str, value: &dyn Fn(&str) -> Result<String, Error>) -> Result<String, Error> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let path = after.find('}').map(|end| &after[..end]).filter(|path| {
+            path.contains('.')
+                && path.split('.').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                })
+        });
+        match path {
+            Some(path) => {
+                out.push_str(&value(path)?);
+                rest = &after[path.len() + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn css_value(
+    flat: &BTreeMap<String, Token<'_>>,
+    path: &str,
+    depth: usize,
+) -> Result<String, Error> {
+    if depth > 16 {
+        return Err(invalid(format!("token alias cycle at {path}")));
+    }
+    let token = flat
+        .get(path)
+        .ok_or_else(|| invalid(format!("no token {path}")))?;
+    let alias = token
+        .value
+        .as_str()
+        .and_then(|v| v.strip_prefix('{')?.strip_suffix('}'));
+    match token.kind {
+        Some("color") => {
+            if let Some(name) = path.strip_prefix("libadwaita.") {
+                Ok(format!("@{name}"))
+            } else if let Some(target) = alias {
+                css_value(flat, target, depth + 1)
+            } else if let Some(made) = token.gtk {
+                substitute(made, &|inner| css_value(flat, inner, depth + 1))
+            } else {
+                Err(invalid(format!("{path}: no colour GTK's CSS can name")))
+            }
+        }
+        _ if alias.is_some() => css_value(flat, alias.unwrap(), depth + 1),
+        Some("dimension" | "duration") => Ok(format!(
+            "{}{}",
+            token.value["value"],
+            token.value["unit"].as_str().unwrap_or_default()
+        )),
+        Some("number" | "fontWeight") => Ok(token
+            .value
+            .as_str()
+            .map_or_else(|| token.value.to_string(), str::to_owned)),
+        kind => Err(invalid(format!(
+            "{path}: a {} isn't put in CSS",
+            kind.unwrap_or("token without a type")
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod css_template_tests {
+    #[test]
+    fn resolves_colours_dimensions_and_leaves_other_braces() {
+        let css =
+            super::css_template(".a { color: {baude.frame}; border-radius: {radius.card}; } .b {}")
+                .unwrap();
+        assert!(
+            !css.contains("{baude.frame}") && !css.contains("{radius.card}"),
+            "{css}"
+        );
+        assert!(css.ends_with(".b {}"), "{css}");
+    }
+}

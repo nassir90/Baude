@@ -550,6 +550,21 @@ impl Client {
         Ok(replies)
     }
 
+    /// One correlated response for operations shared by desktop renderers.
+    pub(crate) async fn exchange(&self, request: Value, expected: &str) -> Result<Value, Error> {
+        time::timeout(REQUEST_TIMEOUT, async {
+            let mut replies = self.request(request).await?;
+            let reply = replies.recv().await?;
+            if reply["op"] == expected {
+                Ok(reply)
+            } else {
+                Err(refusal(&reply))
+            }
+        })
+        .await
+        .map_err(|_| Error::Timeout)?
+    }
+
     /// A single request/reply pair, checked against the generated protocol types.
     pub async fn call<Q: Message, R: Message>(&self, request: &Q) -> Result<R, Error> {
         if Q::KIND != Kind::Request || R::KIND != Kind::Reply {

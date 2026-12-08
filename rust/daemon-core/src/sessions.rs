@@ -142,9 +142,7 @@ pub(crate) fn program(model: Option<&str>) -> &'static str {
 pub(crate) fn can_run(server: &Server, model: &Value) -> bool {
     // (another member's, run there: while it's in the mesh)
     if let Some((member, _)) = crate::models::proxied(model.as_str()) {
-        return server.mesh.view(server)["members"]
-            .as_array()
-            .is_some_and(|ms| ms.iter().any(|m| m["id"] == member.as_str()));
+        return server.mesh.view(server).members.iter().flatten().any(|m| m.id == member);
     }
     match program(model.as_str()) {
         // (Claude's: always, as server.py's has it: one with no claude here starts, and its turn says what's missing)

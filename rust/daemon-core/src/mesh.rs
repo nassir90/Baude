@@ -46,7 +46,7 @@ pub(crate) struct Mesh {
     inactive: BTreeSet<String>,
     unlinked: BTreeSet<String>,
     nonces: BTreeMap<String, f64>,
-    records: BTreeMap<String, Value>,
+    records: BTreeMap<String, Record>,
     lost: BTreeMap<String, Instant>,
     seq: u128,
     links: BTreeMap<u64, Link>,
@@ -101,6 +101,43 @@ impl Tunnel {
 enum End {
     Here(Sender, String),
     Passed(u64, Tunnel),
+}
+
+/// A member's record, as the mesh passes it on: what it says of itself, the members it's linked to, and its
+/// sequence (a newer one replaces it).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Record {
+    pub id: String,
+    pub seq: baude_wire::Integer,
+    pub info: wire::MemberInfo,
+    #[serde(default)]
+    pub links: Vec<String>,
+}
+
+/// What a member says of itself (cleaned JSON: a hello, its providers, deciders and heads) as the wire's MemberInfo:
+/// each of its lists read item by item, one that isn't what its list holds left out rather than the member with it.
+fn member_info(info: &Value) -> Option<wire::MemberInfo> {
+    fn each<T: serde::de::DeserializeOwned>(list: &Value) -> Option<Vec<T>> {
+        Some(list.as_array()?.iter().filter_map(|x| serde_json::from_value(x.clone()).ok()).collect())
+    }
+    let mut base = info.clone();
+    for list in ["providers", "deciders", "heads"] {
+        base.as_object_mut()?.shift_remove(list);
+    }
+    let mut out: wire::MemberInfo = serde_json::from_value(base).ok()?;
+    out.providers = each(&info["providers"]);
+    out.deciders = each(&info["deciders"]);
+    out.heads = each(&info["heads"]);
+    Some(out)
+}
+
+/// A record's sequence as a number (a timestamp's, wider than 64 bits).
+fn seq_of(seq: &baude_wire::Integer) -> u128 {
+    seq.as_number().as_str().parse().unwrap_or(0)
+}
+
+fn seq_said(seq: u128) -> baude_wire::Integer {
+    serde_json::from_str(&seq.to_string()).unwrap_or_default()
 }
 
 /// A link made from here, as links.json keeps it.
@@ -474,16 +511,16 @@ impl Mesh {
     }
 
     fn places(&self, member: &str) -> Vec<Where> {
-        let info = self
-            .records
-            .get(member)
-            .map(|record| &record["info"])
-            .unwrap_or(&Value::Null);
-        if info["dial"] == false {
+        let none = wire::MemberInfo::default();
+        let info = self.records.get(member).map_or(&none, |record| &record.info);
+        if info.dial == Some(false) {
             return Vec::new();
         }
         let remembered = self.found.iter().find(|r| r.id == member);
-        let name = text(&info["name"]);
+        fn filled(t: &Option<String>) -> Option<&str> {
+            t.as_deref().filter(|t| !t.is_empty())
+        }
+        let name = filled(&info.name);
         let local = name
             .filter(|name| !name.contains('.'))
             .map(|name| format!("{name}.local"));
@@ -492,8 +529,8 @@ impl Mesh {
             .flat_map(|r| r.names.iter().map(String::as_str))
             .chain(
                 [
-                    text(&info["bonjour"]),
-                    text(&info["host"]),
+                    filled(&info.bonjour),
+                    filled(&info.host),
                     name,
                     local.as_deref(),
                 ]
@@ -529,10 +566,9 @@ impl Mesh {
         members
             .into_iter()
             .filter_map(|m| {
-                let info = &self.records.get(&m)?["info"];
-                let decs = crate::deciders::from_record(&info["deciders"]);
-                (!decs.is_empty())
-                    .then(|| (m, text(&info["name"]).unwrap_or_default().to_owned(), decs))
+                let info = &self.records.get(&m)?.info;
+                let decs = crate::deciders::from_record(&json!(info.deciders));
+                (!decs.is_empty()).then(|| (m, info.name.clone().unwrap_or_default(), decs))
             })
             .collect()
     }
@@ -616,21 +652,11 @@ impl Mesh {
             let Some(record) = self.records.get(at) else {
                 continue;
             };
-            for next in record["links"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(id)
-            {
+            for next in record.links.iter().map(String::as_str).filter(|m| crate::state::is_id(m)) {
                 if next == this || routes.contains_key(next) || self.inactive.contains(next) {
                     continue;
                 }
-                if self
-                    .records
-                    .get(next)
-                    .and_then(|record| record["links"].as_array())
-                    .is_some_and(|links| links.iter().any(|id| id == at))
-                {
+                if self.records.get(next).is_some_and(|record| record.links.iter().any(|id| id == at)) {
                     routes.insert(next.to_owned(), (hops + 1, link));
                     queue.push_back((next, hops + 1, link));
                 }
@@ -663,7 +689,7 @@ impl Mesh {
         }
         self.records
             .get(member)
-            .and_then(|record| text(&record["info"]["name"]))
+            .and_then(|record| record.info.name.as_deref().filter(|n| !n.is_empty()))
             .or_else(|| {
                 self.found
                     .iter()
@@ -680,95 +706,107 @@ impl Mesh {
             .unwrap_or_else(|| shorten(member, 8))
     }
 
-    pub fn view(&self, server: &Server) -> Value {
+    pub fn view(&self, server: &Server) -> wire::MeshView {
         let routes = self.routes(server.id());
-        let mut members = Vec::new();
         let mut newest = server.made.zip(server.commit.clone());
-        let mut older = |info: &Value| {
-            if let (Some(made), Some(commit)) =
-                (info["made"].as_i64(), mesh_commit(&info["commit"]))
+        let mut older = |made: Option<i64>, commit: Option<&str>| {
+            if let (Some(made), Some(commit)) = (made, commit.filter(|c| crate::server::is_commit(c)))
                 && newest.as_ref().is_none_or(|(t, _)| made > *t)
             {
                 newest = Some((made, commit.to_owned()));
             }
         };
+        let made = |m: &Option<Option<baude_wire::Integer>>| m.clone().flatten().and_then(|m| m.as_i64());
         // Include app commits published as part of each reachable host record.
         for member in std::iter::once(server.id()).chain(routes.keys().map(String::as_str)) {
             if let Some(record) = self.records.get(member) {
-                older(&record["info"]);
-                for head in record["info"]["heads"].as_array().into_iter().flatten() {
-                    older(head);
+                let info = &record.info;
+                older(made(&info.made), info.commit.clone().flatten().as_deref());
+                for head in info.heads.iter().flatten() {
+                    older(made(&head.made), head.commit.clone().flatten().as_deref());
                 }
             }
         }
         let newest = newest.map(|(_, commit)| commit);
-        for (id, (hops, token)) in &routes {
-            let link = &self.links[token];
-            let mut info = self
-                .records
-                .get(id)
-                .map(|record| record["info"].clone())
-                .unwrap_or_else(|| {
-                    let mut peer = link.peer.clone();
-                    peer["providers"] = json!([]);
-                    peer
-                });
-            info["hops"] = json!(hops);
-            info["through"] = if *hops > 1 {
-                link.peer["name"].clone()
-            } else {
-                Value::Null
-            };
-            info["behind"] = json!(behind(
-                &server.checkout,
-                info["commit"].as_str(),
-                newest.as_deref()
-            ));
-            if let Some(heads) = info["heads"].as_array_mut() {
-                for head in heads.iter_mut().filter(|head| head.is_object()) {
-                    head["behind"] = json!(behind(
-                        &server.checkout,
-                        mesh_commit(&head["commit"]),
-                        newest.as_deref()
-                    ));
+        let behind_by = |commit: Option<&str>| {
+            Some(behind(&server.checkout, commit, newest.as_deref()).map(|n| (n as i64).into()))
+        };
+        let mut members: Vec<wire::Member> = routes
+            .iter()
+            .map(|(id, (hops, token))| {
+                let link = &self.links[token];
+                // (a member reached with no record yet: what its link said of it, with no providers)
+                let info: wire::MemberInfo = self.records.get(id).map_or_else(
+                    || wire::MemberInfo { providers: Some(vec![]), ..crate::state::from_json(&link.peer) },
+                    |record| record.info.clone(),
+                );
+                let commit = info.commit.clone().flatten();
+                let heads = info
+                    .heads
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|head| {
+                        let commit = head.commit.clone().flatten();
+                        wire::Head { behind: behind_by(commit.as_deref().filter(|c| crate::server::is_commit(c))), ..head }
+                    })
+                    .collect();
+                wire::Member {
+                    id: info.id,
+                    name: info.name,
+                    group: info.group,
+                    host: info.host,
+                    version: info.version,
+                    bonjour: info.bonjour,
+                    dial: info.dial,
+                    key: info.key,
+                    providers: info.providers,
+                    hops: Some((*hops as i64).into()),
+                    through: Some((*hops > 1).then(|| link.peer["name"].as_str().map(str::to_owned)).flatten()),
+                    commit: info.commit,
+                    made: info.made,
+                    heads: Some(heads),
+                    behind: behind_by(commit.as_deref()),
+                    deciders: info.deciders,
                 }
-            } else {
-                info["heads"] = json!([]);
-            }
-            members.push(info);
-        }
-        members.sort_by_key(|member| {
+            })
+            .collect();
+        members.sort_by_key(|m| {
             (
-                member["hops"].as_u64(),
-                member["name"].as_str().unwrap_or_default().to_lowercase(),
+                m.hops.as_ref().and_then(baude_wire::Integer::as_i64),
+                m.name.clone().unwrap_or_default().to_lowercase(),
             )
         });
-        let gone: Vec<_> = self
+        let gone = self
             .records
             .iter()
-            .filter(|(id, _)| {
-                *id != server.id() && !routes.contains_key(*id) && !self.inactive.contains(*id)
-            })
-            .map(|(id, rec)| json!({"id":id,"name":rec["info"]["name"]}))
+            .filter(|(id, _)| *id != server.id() && !routes.contains_key(*id) && !self.inactive.contains(*id))
+            .map(|(id, rec)| wire::Gone { id: Some(id.clone()), name: rec.info.name.clone() })
             .collect();
-        let links = self
-            .configured
-            .values()
-            .filter(|out| !out.direct)
-            .map(Outgoing::view)
-            .collect::<Vec<_>>();
+        let links = self.configured.values().filter(|out| !out.direct).map(Outgoing::view).collect();
         let found = self
             .configured
             .values()
             .filter(|out| out.direct)
-            .map(|out| json!({"id":out.id,"name":out.name,"state":out.state,"error":out.error}))
-            .collect::<Vec<_>>();
+            .map(|out| wire::FoundLink {
+                id: out.id.clone(),
+                name: Some(out.name.clone()),
+                state: crate::state::from_json(out.state),
+                error: Some(out.error.clone()),
+            })
+            .collect();
         let proxy = match &self.proxy {
-            Some(Some(p)) => json!({"url": p.url, "key": p.key}),
-            _ => Value::Null,
+            Some(Some(p)) => Some(wire::Proxy { url: Some(p.url.clone()), key: Some(p.key.clone()) }),
+            _ => None,
         };
-        json!({"members":members,"links":links,
-            "found":found,"proxy":proxy,"inactive":self.inactive,"gone":gone,"newest":newest})
+        wire::MeshView {
+            members: Some(members),
+            links: Some(links),
+            found: Some(found),
+            proxy: Some(proxy),
+            inactive: Some(self.inactive.iter().cloned().collect()),
+            gone: Some(gone),
+            newest: Some(newest),
+        }
     }
 
     /// The mesh has changed (Python's Mesh.changed): what runs here told of other members' providers, if that's news:
@@ -776,17 +814,9 @@ impl Mesh {
     /// (agentproxy).
     pub fn changed(server: &mut Server) {
         let mut view = server.mesh.view(server);
-        let reached: Vec<String> = view["members"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| id(&m["id"]).map(str::to_owned))
-            .collect();
-        let wanted = view["members"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|m| m["providers"].as_array().is_some_and(|p| !p.is_empty()));
+        let reached: Vec<String> =
+            view.members.iter().flatten().map(|m| m.id.clone()).filter(|m| crate::state::is_id(m)).collect();
+        let wanted = view.members.iter().flatten().any(|m| m.providers.as_ref().is_some_and(|p| !p.is_empty()));
         if server.mesh.proxy.is_none() && wanted && tokio::runtime::Handle::try_current().is_ok() {
             let started = crate::meshproxy::Proxy::start(server.setup.socket.clone());
             if let Err(e) = &started {
@@ -798,7 +828,7 @@ impl Mesh {
         if let Some(Some(p)) = &server.mesh.proxy {
             p.reached(reached);
         }
-        let proxy = view["proxy"].clone();
+        let proxy = json!(view.proxy.clone().flatten());
         let keep = [
             "value",
             "displayName",
@@ -810,7 +840,9 @@ impl Mesh {
             "input",
             "thinking",
         ];
-        let agents: Vec<Value> = view["members"]
+        // (the endpoints file other programs read: its JSON written from the members' providers)
+        let members = json!(view.members.clone().unwrap_or_default());
+        let agents: Vec<Value> = members
             .as_array()
             .into_iter()
             .flatten()
@@ -843,7 +875,7 @@ impl Mesh {
         let endpoints: Vec<Value> = if proxy.is_null() {
             vec![]
         } else {
-            view["members"]
+            members
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -907,16 +939,21 @@ impl Mesh {
 
     pub fn publish(server: &mut Server) {
         let local = server.id().to_owned();
+        // (what this host says of itself: its hello, its providers, deciders and heads as the mesh passes them on)
         let mut info = server.hello();
         info["providers"] = crate::hostsetup::providers_published(server);
         info["deciders"] = crate::deciders::published(server);
         info["commit"] = json!(server.commit);
         info["made"] = json!(server.made);
         info["heads"] = json!(server.heads());
+        let Some(info) = member_info(&info) else {
+            eprintln!("mesh: this host's own record isn't one: {info}");
+            return;
+        };
         let mesh = &mut server.mesh;
         mesh.seq = mesh.seq.saturating_add(1).max(timestamp());
-        let neighbors: Vec<_> = mesh.peers().keys().copied().collect();
-        let record = json!({"id":local,"seq":mesh.seq,"info":info,"links":neighbors});
+        let neighbors: Vec<String> = mesh.peers().keys().map(|m| (*m).to_owned()).collect();
+        let record = Record { id: local.clone(), seq: seq_said(mesh.seq), info, links: neighbors };
         mesh.records.insert(local.clone(), record.clone());
         for link in mesh.links.values() {
             let _ = link.send.send(json!({"op":"mesh","records":[record]}));
@@ -1476,7 +1513,7 @@ impl Mesh {
                 .mesh
                 .records
                 .values()
-                .filter(|record| record["id"] != server.id())
+                .filter(|record| record.id != server.id())
                 .cloned()
                 .collect();
             let _ = send_frames.send(json!({"op":"mesh","records":others}));
@@ -1621,9 +1658,7 @@ impl Mesh {
                 .mesh
                 .records
                 .get(member)
-                .and_then(|r| r["seq"].as_number())
-                .and_then(|n| n.as_str().parse::<u128>().ok())
-                .is_some_and(|previous| previous >= seq)
+                .is_some_and(|r| seq_of(&r.seq) >= seq)
             {
                 continue;
             }
@@ -1639,15 +1674,20 @@ impl Mesh {
             }
             info["commit"] = json!(mesh_commit(&raw["info"]["commit"]));
             info["made"] = json!(raw["info"]["made"].as_u64().filter(|n| *n > 0));
-            let peers: BTreeSet<_> = raw["links"]
+            let peers: BTreeSet<String> = raw["links"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .take(256)
                 .filter_map(id)
+                .map(str::to_owned)
                 .collect();
             let _ = server.mesh.pin(&server.dir, &info);
-            let record = json!({"id":member,"seq":seq,"info":info,"links":peers});
+            // (another member's info, as cleaned above from what it sent: the wire's MemberInfo)
+            let Some(info) = member_info(&info) else {
+                continue;
+            };
+            let record = Record { id: member.to_owned(), seq: seq_said(seq), info, links: peers.into_iter().collect() };
             server
                 .mesh
                 .records

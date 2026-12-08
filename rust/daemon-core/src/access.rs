@@ -150,14 +150,13 @@ pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Value {
     let view = server.mesh.view(server);
     let mut members = Vec::new();
     let mut listed = BTreeSet::from([server.id().to_owned()]);
-    for member in ["members", "gone"]
-        .iter()
-        .flat_map(|key| view[*key].as_array().into_iter().flatten())
-    {
-        if let Some(id) = id(&member["id"])
-            && listed.insert(id.to_owned())
+    let reached = view.members.iter().flatten().map(|m| (Some(m.id.clone()), m.name.clone()));
+    let gone = view.gone.iter().flatten().map(|g| (g.id.clone(), g.name.clone()));
+    for (id, name) in reached.chain(gone) {
+        if let Some(id) = id.filter(|id| crate::state::is_id(id))
+            && listed.insert(id.clone())
         {
-            members.push(json!({"id":id,"name":member["name"]}));
+            members.push(json!({"id": id, "name": name}));
         }
     }
     let extra = server

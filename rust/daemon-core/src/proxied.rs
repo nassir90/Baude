@@ -98,16 +98,16 @@ pub(crate) fn start(
         "servers": servers.keys().collect::<Vec<_>>(), "cwd": cwd});
     // (does its model call tools, as its host says: one that doesn't only talks, its program starting no servers)
     let view = server.mesh.view(server);
-    let calls_tools = view["members"]
-        .as_array()
-        .into_iter()
+    let calls_tools = view
+        .members
+        .iter()
         .flatten()
-        .filter(|m| m["id"] == member.as_str())
-        .flat_map(|m| m["providers"].as_array().into_iter().flatten())
-        .filter(|p| !crate::state::truthy(&p["http"]))
-        .flat_map(|p| p["models"].as_array().into_iter().flatten())
-        .find(|m| m["value"] == inner.as_str())
-        .is_none_or(|m| m["tools"] != false);
+        .filter(|m| m.id == member)
+        .flat_map(|m| m.providers.iter().flatten())
+        .filter(|p| p.http != Some(true))
+        .flat_map(|p| p.models.iter().flatten())
+        .find(|m| m.value == inner)
+        .is_none_or(|m| m.tools != Some(false));
     let mut env: HashMap<String, String> = std::env::vars().collect();
     env.extend(session.environment.clone());
     Some(Start {

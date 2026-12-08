@@ -293,13 +293,13 @@ impl Server {
         info["behind"] = json!(behind(
             &self.checkout,
             self.commit.as_deref(),
-            mesh["newest"].as_str()
+            mesh.newest.clone().flatten().as_deref()
         ));
         for head in info["heads"].as_array_mut().into_iter().flatten() {
             head["behind"] = json!(behind(
                 &self.checkout,
                 head["commit"].as_str(),
-                mesh["newest"].as_str()
+                mesh.newest.clone().flatten().as_deref()
             ));
         }
         info
@@ -1110,11 +1110,12 @@ async fn count_behind(mut asked: mpsc::UnboundedReceiver<(PathBuf, String, Strin
 }
 
 pub(crate) fn mesh_commit(value: &Value) -> Option<&str> {
-    text(value).filter(|s| {
-        (7..=64).contains(&s.len())
-            && s.bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    })
+    value.as_str().filter(|s| is_commit(s))
+}
+
+/// Whether s is a git commit's hash (7 to 64 lowercase hex digits).
+pub(crate) fn is_commit(s: &str) -> bool {
+    (7..=64).contains(&s.len()) && s.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub(crate) async fn serve_channel<R, W>(host: Host, input: R, mut output: W, origin: Option<Origin>)

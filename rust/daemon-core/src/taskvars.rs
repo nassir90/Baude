@@ -196,17 +196,20 @@ fn models(server: &Server) -> Value {
 /// [{value (id), label (name), detail, gone}]: this host, the mesh's members, and those reached lately but not now.
 fn hosts(server: &Server) -> Value {
     let view = server.mesh.view(server);
-    let inactive: Vec<&Value> = view["inactive"].as_array().into_iter().flatten().collect();
+    let inactive = view.inactive.unwrap_or_default();
     let mut out = vec![
         json!({"value": server.id(), "label": server.name(), "detail": say("tasks.this_host", &[])}),
     ];
-    for m in view["members"].as_array().into_iter().flatten() {
-        if text(&m["id"]).is_some() && !inactive.contains(&&m["id"]) {
-            out.push(json!({"value": m["id"], "label": text(&m["name"]).map_or(&m["id"], |_| &m["name"])}));
+    for m in view.members.iter().flatten() {
+        if !m.id.is_empty() && !inactive.contains(&m.id) {
+            let label = m.name.as_deref().filter(|n| !n.is_empty()).unwrap_or(&m.id);
+            out.push(json!({"value": m.id, "label": label}));
         }
     }
-    for m in view["gone"].as_array().into_iter().flatten() {
-        out.push(json!({"value": m["id"], "label": text(&m["name"]).map_or(&m["id"], |_| &m["name"]), "gone": true}));
+    for m in view.gone.iter().flatten() {
+        let id = m.id.as_deref().unwrap_or_default();
+        let label = m.name.as_deref().filter(|n| !n.is_empty()).unwrap_or(id);
+        out.push(json!({"value": id, "label": label, "gone": true}));
     }
     json!({"items": out})
 }

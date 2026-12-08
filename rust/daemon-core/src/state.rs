@@ -479,6 +479,24 @@ impl Session {
         self.meta.model.as_deref().is_some_and(|model| model.contains('/'))
     }
 
+    /// What a scan of its transcript off the host's lock starts from (scanned): where to look, and what's read of it.
+    pub(crate) fn to_scan(&self, dir: &Path) -> ToScan {
+        ToScan { finder: self.transcript_finder(dir), info: self.scan.clone() }
+    }
+
+    /// A scan done off the lock kept: its transcript's path (an agent's, as found) and what's read of it.
+    pub(crate) fn scanned(&mut self, dir: &Path, scanned: Scanned) -> io::Result<()> {
+        if !self.keeps_transcript()
+            && let Some(path) = scanned.path.as_ref()
+            && self.meta.path.as_deref() != path.to_str()
+        {
+            self.meta.path = Some(path.to_string_lossy().into_owned());
+            self.save(dir)?;
+        }
+        self.scan = scanned.info;
+        Ok(())
+    }
+
     pub fn rescan(&mut self, dir: &Path) -> io::Result<()> {
         let path = self.transcript(dir);
         if !self.keeps_transcript()
@@ -803,7 +821,30 @@ fn mtime_ns(st: &fs::Metadata) -> i128 {
     crate::platform::mtime_ns(st)
 }
 
-#[derive(Default)]
+/// A chat's transcript to scan off the host's lock (Session::to_scan).
+pub(crate) struct ToScan {
+    finder: TranscriptFinder,
+    info: TranscriptInfo,
+}
+
+/// What a scan off the lock found (Session::scanned).
+pub(crate) struct Scanned {
+    path: Option<PathBuf>,
+    info: TranscriptInfo,
+}
+
+impl ToScan {
+    /// Its transcript found, and what's new in it read: file I/O, done off the host's lock.
+    pub(crate) fn scan(self) -> Scanned {
+        let path = self.finder.find();
+        let stat = path.as_ref().and_then(|p| fs::metadata(p).ok());
+        let mut info = self.info;
+        info.read(path.as_deref(), stat.as_ref());
+        Scanned { path, info }
+    }
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct TranscriptInfo {
     signature: Option<(u64, u64, u64, i128)>,
     offset: u64,

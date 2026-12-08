@@ -37,15 +37,24 @@ pub(crate) type Host = Arc<crate::ownwatch::ServerLock>;
 /// reading when the next's due, the next skipped.
 fn look(host: &Host) {
     static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let (notes, ready) = {
+    let (notes, ready, to_scan) = {
         let server = host.lock().unwrap();
-        (crate::notes::asked(&server), sessions::ready_asked(&server))
+        // (each chat's transcript found and read off the lock: finding one an agent's moved, or reading one that's
+        // long, took the lock for seconds at a time)
+        let to_scan: Vec<(String, crate::state::ToScan)> = if server.connections.is_empty() {
+            Vec::new()
+        } else {
+            server.sessions.iter().map(|(sid, s)| (sid.clone(), s.to_scan(&server.dir))).collect()
+        };
+        (crate::notes::asked(&server), sessions::ready_asked(&server), to_scan)
     };
     let host = host.clone();
     off_lock(&LOOKING, move || {
         let notes = crate::notes::looked(notes);
         let ready = sessions::ready_back(ready);
-        host.lock().unwrap().tick(notes, ready);
+        let scanned: Vec<(String, crate::state::Scanned)> =
+            to_scan.into_iter().map(|(sid, to)| (sid, to.scan())).collect();
+        host.lock().unwrap().tick(notes, ready, scanned);
     });
 }
 
@@ -413,7 +422,12 @@ impl Server {
     }
 
     /// One look (Python's _look, each WATCH): what was looked at off the lock (look) kept, then the rest under it.
-    fn tick(&mut self, notes: Option<((String, String), String)>, ready: Vec<String>) {
+    fn tick(
+        &mut self,
+        notes: Option<((String, String), String)>,
+        ready: Vec<String>,
+        scanned: Vec<(String, crate::state::Scanned)>,
+    ) {
         if self.stopped {
             return;
         }
@@ -440,8 +454,10 @@ impl Server {
         }
         if !self.connections.is_empty() {
             self.last_connection = Instant::now();
-            for session in self.sessions.values_mut() {
-                let _ = session.rescan(&self.dir);
+            for (sid, scanned) in scanned {
+                if let Some(session) = self.sessions.get_mut(&sid) {
+                    let _ = session.scanned(&self.dir, scanned);
+                }
             }
             let listing = self.listing(true);
             self.dirty |= listing != self.last_sessions;
@@ -874,10 +890,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 // (Python looks at this machine's providers again for a head that's come, and tells the mesh)
                 Mesh::changed(&mut server);
             }
-            let dir = server.dir.clone();
-            for session in server.sessions.values_mut() {
-                let _ = session.rescan(&dir);
-            }
+            // (the chats as last scanned: the look, every second, scans their transcripts off the lock)
             let listing = server.listing(archived);
             server.last_sessions = server.listing(true);
             Some(reply(

@@ -121,8 +121,8 @@ fn mlx(chats: &[Value]) -> Vec<Value> {
     let Some(repo) = st["model"].as_str() else {
         return vec![];
     };
-    let entry = models::mlx_list().into_iter().find(|m| m["repo"] == repo);
-    let value = entry.as_ref().map(|e| e["value"].clone());
+    let entry = models::mlx_list().into_iter().find(|m| m.repo == repo);
+    let value = entry.as_ref().map(|e| e.value.clone());
     let per = mlx_config(repo).and_then(|c| kv_per_token(&c));
     let flight = if st["flight"].is_object() {
         st["flight"].clone()
@@ -131,9 +131,8 @@ fn mlx(chats: &[Value]) -> Vec<Value> {
     };
     let mut on = vec![];
     for c in chats {
-        if let Some(v) = &value
-            && models::truthy(v)
-            && c["model"] == *v
+        if let Some(v) = value.as_deref().filter(|v| !v.is_empty())
+            && c["model"].as_str() == Some(v)
         {
             let f = &flight[crate::text::str_of(&c["pid"])];
             on.push(chat_row(
@@ -148,8 +147,8 @@ fn mlx(chats: &[Value]) -> Vec<Value> {
         }
     }
     vec![
-        json!({"provider": "mlx", "model": value.clone().filter(models::truthy).unwrap_or(json!(repo)),
-        "name": entry.as_ref().map_or_else(|| json!(repo.rsplit('/').next().unwrap_or(repo)), |e| e["displayName"].clone()),
+        json!({"provider": "mlx", "model": value.as_deref().filter(|v| !v.is_empty()).unwrap_or(repo),
+        "name": entry.as_ref().and_then(|e| e.display_name.as_deref()).unwrap_or_else(|| repo.rsplit('/').next().unwrap_or(repo)),
         "bytes": if st["bytes"].is_i64() { st["bytes"].clone() } else { Value::Null }, "vram": null, "chats": on}),
     ]
 }

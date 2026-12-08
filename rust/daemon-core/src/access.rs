@@ -86,7 +86,20 @@ impl Rule {
     }
 
     fn shown(&self) -> wire::AccessRule {
-        crate::state::from_json(self)
+        match self {
+            Rule::Everybody => wire::AccessRule {
+                who: wire::AccessRuleWho::Everybody,
+                members: None,
+            },
+            Rule::Nobody => wire::AccessRule {
+                who: wire::AccessRuleWho::Nobody,
+                members: None,
+            },
+            Rule::Chosen { members } => wire::AccessRule {
+                who: wire::AccessRuleWho::Chosen,
+                members: Some(members.clone()),
+            },
+        }
     }
 }
 
@@ -267,9 +280,41 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Va
             members.push(wire::AccessMember { id: id.clone(), name: shorten(id, 8) });
         }
     }
+    let rule_of = |name: &str| {
+        server
+            .access
+            .rules
+            .get(name)
+            .map(Rule::shown)
+            .unwrap_or_else(|| {
+                if name == "access_write" {
+                    Rule::Nobody.shown()
+                } else {
+                    Rule::Everybody.shown()
+                }
+            })
+    };
     let state = wire::AccessState {
         host: server.name().to_owned(),
-        rules: crate::state::from_json(&server.access.rules),
+        rules: wire::AccessRules {
+            shell: rule_of("shell"),
+            browser_read: rule_of("browser_read"),
+            browser_write: rule_of("browser_write"),
+            providers: rule_of("providers"),
+            model_files: rule_of("model_files"),
+            spawn: rule_of("spawn"),
+            manage_read: rule_of("manage_read"),
+            manage_write: rule_of("manage_write"),
+            kube_read: rule_of("kube_read"),
+            kube_write: rule_of("kube_write"),
+            docker_read: rule_of("docker_read"),
+            docker_write: rule_of("docker_write"),
+            databases: rule_of("databases"),
+            subscriptions_read: rule_of("subscriptions_read"),
+            subscriptions_write: rule_of("subscriptions_write"),
+            access_read: rule_of("access_read"),
+            access_write: rule_of("access_write"),
+        },
         members,
         editable: server.allowed(conn, "access_write", None),
         groups: Some(server.access.groups.clone()),

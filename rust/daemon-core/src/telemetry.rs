@@ -809,7 +809,7 @@ pub(crate) fn counted(rows: &[Value], legacy: &[(String, &str, String, i64, f64)
 }
 
 /// aim.picks: what app's process profiles now, PER of its candidates in turn by the ROTATE_S window now is in.
-fn aim_picks(app: &str, counted: &[Value], now: f64) -> Vec<Value> {
+fn aim_picks(app: &str, counted: &[Value], now: f64) -> Vec<wire::TelemetryPick> {
     let ours = |name: &str| {
         let (module, qual) = name.split_once(':').unwrap_or((name, ""));
         OWN.contains(&module)
@@ -832,7 +832,7 @@ fn aim_picks(app: &str, counted: &[Value], now: f64) -> Vec<Value> {
             );
         }
     }
-    let mut scored: Vec<(f64, Value)> = Vec::new();
+    let mut scored: Vec<(f64, wire::TelemetryPick)> = Vec::new();
     for c in counted {
         let name = c["name"].as_str().unwrap_or("");
         if c["app"] != app
@@ -847,40 +847,56 @@ fn aim_picks(app: &str, counted: &[Value], now: f64) -> Vec<Value> {
         if own <= 0.0 {
             continue;
         }
-        let (mut score, mut most, mut most_w): (f64, Option<Value>, f64) = (own, None, 0.0);
+        let (mut score, mut most, mut most_w): (f64, Option<wire::TelemetryPickWithin>, f64) =
+            (own, None, 0.0);
         for w in list(&c["within"]) {
+            let wkind = w["kind"].as_str().unwrap_or("");
+            let Some(kind) = (match wkind {
+                "part" => Some(wire::TelemetryPickWithinKind::Part),
+                "menu" => Some(wire::TelemetryPickWithinKind::Menu),
+                "op" => Some(wire::TelemetryPickWithinKind::Op),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let wname = w["name"].as_str().unwrap_or("");
+            let wsecs = w["seconds"].as_f64().unwrap_or(0.0);
             let mean = *each
-                .get(&(
-                    w["kind"].as_str().unwrap_or("").into(),
-                    w["name"].as_str().unwrap_or("").into(),
-                ))
+                .get(&(wkind.into(), wname.into()))
                 .unwrap_or(&0.0);
-            let weighted = w["seconds"].as_f64().unwrap_or(0.0) * (mean / WEIGHT_S).min(WEIGHT_MAX);
+            let weighted = wsecs * (mean / WEIGHT_S).min(WEIGHT_MAX);
             score += weighted;
             if most.is_none() || weighted > most_w {
-                let mut m = w.clone();
-                m["each"] = json!(round(mean, 6));
-                most = Some(m);
+                most = Some(wire::TelemetryPickWithin {
+                    kind,
+                    name: wname.to_owned(),
+                    seconds: crate::state::number(wsecs),
+                    each: crate::state::number(round(mean, 6)),
+                });
                 most_w = weighted;
             }
         }
-        let mut pick = json!({"function": name, "count": c["count"], "seconds": round(own, 6)});
-        if let Some(most) = most {
-            pick["within"] = most;
-        }
+        let pick = wire::TelemetryPick {
+            function: name.to_owned(),
+            count: c["count"].as_i64().unwrap_or(0).into(),
+            seconds: crate::state::number(round(own, 6)),
+            from: None,
+            to: None,
+            within: most,
+        };
         scored.push((score, pick));
     }
     scored.sort_by(|a, b| {
         b.0.partial_cmp(&a.0)
             .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.1["function"].as_str().cmp(&b.1["function"].as_str()))
+            .then(a.1.function.cmp(&b.1.function))
     });
-    let mut found: Vec<Value> = scored
+    let mut found: Vec<wire::TelemetryPick> = scored
         .into_iter()
         .take(CANDIDATES)
         .map(|(_, p)| p)
         .collect();
-    found.sort_by(|a, b| a["function"].as_str().cmp(&b["function"].as_str()));
+    found.sort_by(|a, b| a.function.cmp(&b.function));
     if found.is_empty() {
         return found;
     }
@@ -1461,8 +1477,8 @@ struct Inner {
     machine: bool,
     has_lp: bool,
     named: Vec<(String, Vec<String>)>,
-    errors: HashMap<String, Value>,
-    picked: Vec<(String, Vec<Value>)>,
+    errors: HashMap<String, Option<String>>,
+    picked: Vec<(String, Vec<wire::TelemetryPick>)>,
     pids: Vec<(u32, String)>,
     fronts: Vec<(u32, (String, String))>,
     cpu: HashMap<u32, (f64, f64)>,
@@ -1596,11 +1612,7 @@ impl Telemetry {
             .picked
             .iter()
             .find(|(a, _)| a == app)
-            .map(|(_, ps)| {
-                ps.iter()
-                    .filter_map(|p| p["function"].as_str().map(str::to_owned))
-                    .collect()
-            })
+            .map(|(_, ps)| ps.iter().map(|p| p.function.clone()).collect())
             .unwrap_or_default();
         if !picked.is_empty() {
             return picked;
@@ -1613,40 +1625,67 @@ impl Telemetry {
     }
 
     /// As the wire's TelemetryState has it.
-    pub(crate) fn state(&self) -> Value {
+    pub(crate) fn state(&self) -> wire::TelemetryState {
         let inner = self.inner.lock().unwrap();
         Self::state_of(&inner)
     }
 
-    fn state_of(inner: &Inner) -> Value {
-        let profiling: Vec<Value> = PROFILED
+    fn state_of(inner: &Inner) -> wire::TelemetryState {
+        let profiling: Vec<wire::TelemetryProfiling> = PROFILED
             .iter()
             .map(|a| {
+                let app = match *a {
+                    "host" => wire::TelemetryProfilingApp::Host,
+                    "baude" => wire::TelemetryProfilingApp::Baude,
+                    _ => wire::TelemetryProfilingApp::Record,
+                };
                 let named = inner.named.iter().any(|(n, _)| n == a);
                 let picked = if named {
                     vec![]
                 } else {
-                    inner.picked.iter().find(|(n, _)| n == a).map(|(_, p)| p.clone()).unwrap_or_default()
+                    inner
+                        .picked
+                        .iter()
+                        .find(|(n, _)| n == a)
+                        .map(|(_, p)| p.clone())
+                        .unwrap_or_default()
                 };
-                let error = if *a == "host" { Value::Null } else { inner.errors.get(*a).cloned().unwrap_or(Value::Null) };
-                json!({"app": a, "functions": Self::functions(inner, a), "default": !named, "picked": picked, "error": error})
+                let error = if *a == "host" {
+                    None
+                } else {
+                    inner.errors.get(*a).cloned().flatten()
+                };
+                wire::TelemetryProfiling {
+                    app,
+                    functions: Self::functions(inner, a),
+                    default: !named,
+                    error: Some(error),
+                    picked: Some(picked),
+                }
             })
             .collect();
-        json!({"on": inner.on, "line_profiler": inner.has_lp, "line_profiling": inner.profiling,
-               "profiling": profiling, "trace_memory": inner.tracing, "machine": inner.machine})
+        wire::TelemetryState {
+            on: inner.on,
+            line_profiler: inner.has_lp,
+            line_profiling: inner.profiling,
+            trace_memory: Some(inner.tracing),
+            profiling,
+            machine: Some(inner.machine),
+        }
     }
 
     /// The chats in front on this machine now (Info's front).
-    pub(crate) fn front(&self) -> Value {
+    pub(crate) fn front(&self) -> Vec<wire::TelemetryFront> {
         let inner = self.inner.lock().unwrap();
         let mut set: Vec<&(String, String)> = inner.fronts.iter().map(|(_, f)| f).collect();
         set.sort();
         set.dedup();
-        json!(
-            set.into_iter()
-                .map(|(h, s)| json!({"host": h, "session": s}))
-                .collect::<Vec<_>>()
-        )
+        set.into_iter()
+            .map(|(h, s)| wire::TelemetryFront {
+                host: h.clone(),
+                session: s.clone(),
+            })
+            .collect()
     }
 
     /// The pids sampled (the host's, and each app's that's told it).
@@ -1669,15 +1708,16 @@ impl Telemetry {
     /// Each process's picks again from the last day's counts (while line profiling's on): whether they changed.
     fn aim(&self, now: f64) -> bool {
         let rows = counted(&self.rows("counters", now - SINCE_S, now, 0), &[]);
-        let window = json!({"from": round(now - SINCE_S, 3), "to": round(now, 3)});
-        let picked: Vec<(String, Vec<Value>)> = PROFILED
+        let from = crate::state::number(round(now - SINCE_S, 3));
+        let to = crate::state::number(round(now, 3));
+        let picked: Vec<(String, Vec<wire::TelemetryPick>)> = PROFILED
             .iter()
             .map(|a| {
                 let ps = aim_picks(a, &rows, now)
                     .into_iter()
                     .map(|mut p| {
-                        p["from"] = window["from"].clone();
-                        p["to"] = window["to"].clone();
+                        p.from = Some(from.clone());
+                        p.to = Some(to.clone());
                         p
                     })
                     .collect();
@@ -1732,7 +1772,7 @@ impl Telemetry {
     }
 
     /// telemetry_set's: switched and kept, the state returned.
-    pub(crate) fn set(&self, msg: &Value) -> std::io::Result<Value> {
+    pub(crate) fn set(&self, msg: &Value) -> std::io::Result<wire::TelemetryState> {
         let has_lp = crate::deps::missing("line_profiler").is_none();
         let (rerun, aim) = {
             let mut inner = self.inner.lock().unwrap();
@@ -1852,9 +1892,9 @@ impl Telemetry {
             }
         }
         if PROFILED.contains(&app) {
-            let error = told.profile_error.clone().flatten().map_or(Value::Null, Value::String);
+            let error = told.profile_error.clone().flatten();
             let mut inner = self.inner.lock().unwrap();
-            if inner.errors.get(app).unwrap_or(&Value::Null) != &error {
+            if inner.errors.get(app).and_then(|e| e.as_ref()) != error.as_ref() {
                 inner.errors.insert(app.to_owned(), error);
                 changed = true;
             }
@@ -2571,7 +2611,7 @@ impl Telemetry {
         self.inner.lock().unwrap().has_lp = has_lp;
         let mut out = Map::new();
         out.insert("host".into(), json!(host_id));
-        out.insert("state".into(), self.state());
+        out.insert("state".into(), json!(self.state()));
         let mut cut_short = Vec::new();
         for kind in [
             "events", "links", "metrics", "profiles", "counters", "memory",

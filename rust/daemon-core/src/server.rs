@@ -350,6 +350,11 @@ impl Server {
             })
             .collect();
         let (telemetry, front) = crate::hostsetup::info(self);
+        let init = self
+            .identity
+            .get("init")
+            .and_then(Value::as_object)
+            .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
         wire::Info {
             id: self.id().to_owned(),
             name: Some(self.name().to_owned()),
@@ -358,29 +363,29 @@ impl Server {
             version: Some(i64::from(constants::VERSION).into()),
             traces: Some(true),
             // (each model as its program lists it: any JSON it says of the model)
-            models: retype("models", self.listed_models()),
+            models: Some(self.listed_models()),
             host: Some(self.host.clone()),
             home: Some(home().to_string_lossy().into_owned()),
             pid: Some(i64::from(std::process::id()).into()),
             checkout: Some(Some(self.checkout.to_string_lossy().into_owned())),
-            init: Some(retype("init", &self.identity["init"])),
+            init: Some(init),
             commit: Some(self.commit.clone()),
             made: Some(self.made.map(Into::into)),
             behind: behind_by(self.commit.as_deref()),
             heads: Some(heads),
             update: Some(crate::selfupdate::update_state(self)),
             restart: Some(self.restart_state()),
-            providers: retype("providers", crate::hostsetup::providers_here(self)),
+            providers: Some(crate::hostsetup::providers_here(self)),
             mesh: Some(mesh),
             notes: Some(self.notes.seen.clone()),
             edits: Some(self.notes.edits_seen.clone()),
             phone: None,
             ops: None,
-            telemetry: retype("telemetry", telemetry),
-            front: retype("front", front),
+            telemetry: Some(telemetry),
+            front: Some(front),
             health: Some(self.health.state()),
             usage_alerts: Some(self.usage_alerts.items.clone()),
-            tool_names: retype("tool_names", crate::toolnames::table(&self.identity["mcp_servers"])),
+            tool_names: Some(crate::toolnames::table(&self.identity["mcp_servers"])),
         }
     }
 
@@ -395,25 +400,42 @@ impl Server {
             .cloned()
             .chain(crate::codex::models(None))
             .chain(crate::antigravity::models(None))
-            .chain(crate::providers::runnable())
+            .chain(
+                crate::providers::runnable()
+                    .into_iter()
+                    .map(|m| serde_json::to_value(m).unwrap_or(Value::Null)),
+            )
             .collect()
     }
 
     /// Models as hello lists them: Codex's and Antigravity's whole, the rest by value and name.
-    fn listed_models(&self) -> Vec<Value> {
+    fn listed_models(&self) -> Vec<BTreeMap<String, Value>> {
+        let pair = |m: &Value| {
+            let display = text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"]);
+            BTreeMap::from([
+                ("value".into(), m["value"].clone()),
+                ("displayName".into(), display.clone()),
+            ])
+        };
+        let as_map = |v: Value| match v {
+            Value::Object(m) => m.into_iter().collect(),
+            _ => BTreeMap::new(),
+        };
         self.models
             .as_array()
             .into_iter()
             .flatten()
             .filter(|m| !matches!(sessions::program(m["value"].as_str()), "codex" | "antigravity"))
-            .map(|m| json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])}))
+            .map(pair)
             // (Codex's and Antigravity's catalogs whole, as their agents list them: codex.rs, antigravity.rs)
-            .chain(crate::codex::models(None))
-            .chain(crate::antigravity::models(None))
+            .chain(crate::codex::models(None).into_iter().map(as_map))
+            .chain(crate::antigravity::models(None).into_iter().map(as_map))
             // (then this machine's providers' models: Apple's, MLX's, Ollama's, an endpoint's; providers.rs)
-            .chain(crate::providers::runnable().into_iter().map(|m| {
-                json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])})
-            }))
+            .chain(
+                crate::providers::runnable()
+                    .into_iter()
+                    .map(|m| m.listed_pair()),
+            )
             .collect()
     }
 
@@ -703,16 +725,6 @@ impl Server {
             let _ = conn.tx.send(msg.clone());
         }
     }
-}
-
-/// A part of Info a module still builds as JSON, as the wire's type: None, and said in the log, if it isn't one
-/// (BaudeInternal#618: each typed where it's made).
-fn retype<T: serde::de::DeserializeOwned>(what: &str, value: impl serde::Serialize) -> Option<T> {
-    let value = serde_json::to_value(value).ok()?;
-    if value.is_null() {
-        return None;
-    }
-    serde_json::from_value(value).map_err(|e| eprintln!("baude-server: Info's {what} isn't the wire's: {e}")).ok()
 }
 
 /// The capability a connection needs for a request, before it's taken (those of a chat's are its own module's: the

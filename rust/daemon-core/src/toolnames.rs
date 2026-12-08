@@ -1,6 +1,9 @@
 //! A tool's name as every app says it: Claude Code names an MCP server's tool mcp__<server>__<tool>; a host says in
 //! its info's tool_names the titles of Baude's own servers and of those its claude said it has (Python's toolnames).
 
+use std::collections::BTreeMap;
+
+use baude_wire::types as wire;
 use serde_json::{Map, Value, json};
 
 const SERVERS: &[(&str, &str)] = &[
@@ -106,8 +109,8 @@ fn server_title(name: &str) -> String {
 }
 
 /// What a host says of the tools' names: Baude's own servers and the ones its claude said it has.
-pub(crate) fn table(servers: &Value) -> Value {
-    let mut out = Map::new();
+pub(crate) fn table(servers: &Value) -> wire::ToolNames {
+    let mut out = BTreeMap::new();
     for name in servers
         .as_array()
         .into_iter()
@@ -115,17 +118,20 @@ pub(crate) fn table(servers: &Value) -> Value {
         .filter_map(Value::as_str)
     {
         if !name.is_empty() {
-            out.insert(key(name), json!(server_title(name)));
+            out.insert(key(name), server_title(name));
         }
     }
     for (k, title) in SERVERS {
-        out.insert((*k).to_owned(), json!(title));
+        out.insert((*k).to_owned(), (*title).to_owned());
     }
-    let tools: Map<String, Value> = TITLES
+    let tools: BTreeMap<String, String> = TITLES
         .iter()
-        .map(|(s, t, title)| (format!("mcp__{s}__{t}"), json!(title)))
+        .map(|(s, t, title)| (format!("mcp__{s}__{t}"), (*title).to_owned()))
         .collect();
-    json!({"servers": out, "tools": tools})
+    wire::ToolNames {
+        servers: Some(out),
+        tools: Some(tools),
+    }
 }
 
 #[cfg(test)]

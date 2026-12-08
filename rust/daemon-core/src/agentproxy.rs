@@ -72,7 +72,7 @@ pub(crate) fn can_run_here(model: &str) -> bool {
     }
     crate::providers::runnable()
         .iter()
-        .any(|m| m["value"] == model)
+        .any(|m| m.value == model)
 }
 
 fn exe(program: &str) -> Option<PathBuf> {

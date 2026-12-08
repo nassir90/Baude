@@ -114,7 +114,7 @@ pub(crate) struct Connection {
     pub subscribed: bool,
     pub archived: bool,
     pub origin: Option<Origin>,
-    pub head: Option<Value>,
+    pub head: Option<(String, Option<String>)>,
     /// The chat (or a task's Bot) this connection's tools act for: its hello's `as` (Python's conn.acting).
     pub acting: Option<String>,
     /// A task's script's connection: {run, bot} (Python's conn.task), set by the tasks port.
@@ -237,37 +237,27 @@ impl Server {
         info
     }
 
-    pub fn heads(&self) -> Vec<Value> {
-        let seen: BTreeSet<_> = self
+    /// The apps subscribed here (heads on this machine, not through the mesh): each client and commit once, with
+    /// when its commit was made (git here, if it has it).
+    pub fn heads(&self) -> Vec<wire::Head> {
+        let seen: BTreeSet<(&str, Option<&str>)> = self
             .connections
             .values()
             .filter(|conn| conn.subscribed && conn.origin.is_none())
             .filter_map(|conn| conn.head.as_ref())
-            .map(|head| {
-                (
-                    head["client"].as_str().unwrap_or_default(),
-                    head["commit"].as_str(),
-                )
-            })
+            .map(|(client, commit)| (client.as_str(), commit.as_deref()))
             .collect();
         seen.into_iter()
             .map(|(client, commit)| {
                 let made = commit.and_then(|commit| {
-                    output(
-                        "git",
-                        &[
-                            "-C",
-                            self.checkout.to_str()?,
-                            "show",
-                            "-s",
-                            "--format=%ct",
-                            commit,
-                        ],
-                    )?
-                    .parse::<i64>()
-                    .ok()
+                    output("git", &["-C", self.checkout.to_str()?, "show", "-s", "--format=%ct", commit])?.parse::<i64>().ok()
                 });
-                json!({"client": client, "commit": commit, "made": made})
+                wire::Head {
+                    client: client.to_owned(),
+                    commit: Some(commit.map(str::to_owned)),
+                    made: Some(made.map(Into::into)),
+                    behind: None,
+                }
             })
             .collect()
     }
@@ -284,8 +274,8 @@ impl Server {
         let behind_by = |commit: Option<&str>| {
             Some(behind(&self.checkout, commit, newest.as_deref()).map(|n| (n as i64).into()))
         };
-        let heads: Vec<wire::Head> = retype("heads", self.heads()).unwrap_or_default();
-        let heads = heads
+        let heads = self
+            .heads()
             .into_iter()
             .map(|h| {
                 let commit = h.commit.clone().flatten();
@@ -865,7 +855,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             let head = hello.client.as_deref().filter(|c| matches!(*c, "baude" | "record" | "baude-android"));
             if let Some(client) = head.filter(|_| hello.here == Some(true)) {
                 let commit = hello.commit.as_deref().filter(|c| is_commit(c));
-                server.connections.get_mut(&conn).unwrap().head = Some(json!({"client": client, "commit": commit}));
+                server.connections.get_mut(&conn).unwrap().head = Some((client.to_owned(), commit.map(str::to_owned)));
             }
             // (its server: Info, as JSON till info() builds the wire's Info: BaudeInternal#618)
             Some(reply(&msg, "hello", json!({"server":server.info()})))

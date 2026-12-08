@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use baude_wire::types as wire;
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -19,8 +20,8 @@ use crate::{
     hostops::Answer,
     lookup::{fmt_age, full_time, tilde},
     procs,
-    server::{Host, Sender, reply},
-    state::{now, text, truthy},
+    server::{Host, Sender, error, req_of},
+    state::{encode, now, text, truthy},
     wording,
 };
 
@@ -1140,23 +1141,25 @@ pub(crate) fn answer(_host: &Host, msg: &Value) -> Answer {
 /// docker_follow: a container's or a Compose project's log followed on this connection till docker ends or the
 /// connection goes (then docker's told to stop, and killed 3 s on if it lingers). Blocking.
 pub(crate) fn follow(_host: &Host, msg: &Value, tx: &Sender) {
-    let send = |op: &str, fields: Value| tx.send(reply(msg, op, fields)).is_ok();
+    let req = req_of(msg);
+    let send_end = |code: i64, said: Option<String>| {
+        let _ = tx.send(encode(wire::DockerEnd {
+            req: req.clone(),
+            code: Some(code.into()),
+            said,
+            ..Default::default()
+        }));
+    };
     if let Some(bad) = unsafe_field(msg) {
-        send(
-            "docker_end",
-            json!({"code": 1, "said": format!("{bad} can't start with -")}),
-        );
+        send_end(1, Some(format!("{bad} can't start with -")));
         return;
     }
     if msg["what"] != "logs" {
-        send("error", json!({"error": "docker_follow takes logs"}));
+        let _ = tx.send(error(msg, "docker_follow takes logs"));
         return;
     }
     if let Some(missing) = deps::missing("docker") {
-        send(
-            "docker_end",
-            json!({"code": 1, "said": deps::say(&missing, "window.docker")}),
-        );
+        send_end(1, Some(deps::say(&missing, "window.docker")));
         return;
     }
     let page = text(&msg["page"]).unwrap_or_default();
@@ -1186,7 +1189,7 @@ pub(crate) fn follow(_host: &Host, msg: &Value, tx: &Sender) {
     let (mut child, mut reader) = match started {
         Ok(started) => started,
         Err(e) => {
-            send("docker_end", json!({"code": 1, "said": e}));
+            send_end(1, Some(e));
             return;
         }
     };
@@ -1213,7 +1216,11 @@ pub(crate) fn follow(_host: &Host, msg: &Value, tx: &Sender) {
         );
         let text = std::mem::take(&mut *pending.lock().unwrap());
         if !text.is_empty() {
-            send("docker_text", json!({"text": text}));
+            let _ = tx.send(encode(wire::DockerText {
+                req: req.clone(),
+                text: Some(text),
+                ..Default::default()
+            }));
         }
         if finished {
             break;
@@ -1237,5 +1244,5 @@ pub(crate) fn follow(_host: &Host, msg: &Value, tx: &Sender) {
         .ok()
         .and_then(crate::platform::exit_code)
         .unwrap_or(-1);
-    send("docker_end", json!({"code": code}));
+    send_end(i64::from(code), None);
 }

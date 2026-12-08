@@ -1583,7 +1583,7 @@ fn first_asked(root: &str) -> Instant {
         .or_insert_with(Instant::now)
 }
 
-/// catalogue's answer (but op and req), for a folder of one of its sessions' (folders: theirs, real), the items a
+/// catalogue's answer, for a folder of one of its sessions' (folders: theirs, real), the items a
 /// connection may see (kube: its clusters'; dbs: its databases').
 pub(crate) fn answer(
     cwd: &Value,
@@ -1591,24 +1591,27 @@ pub(crate) fn answer(
     folders: &[PathBuf],
     kube_ok: bool,
     dbs_ok: bool,
-) -> Map<String, Value> {
-    let mut out = Map::new();
-    out.insert("cwd".into(), cwd.clone());
+) -> baude_wire::types::CatalogueReply {
+    use baude_wire::types as wire;
+    let cwd_opt = cwd.as_str().map(str::to_owned);
     let path = cwd.as_str().map(crate::state::expand);
     let Some(path) = path.filter(|p| p.is_absolute()) else {
-        out.insert("items".into(), json!([]));
-        out.insert("error".into(), json!(say("host_errors.not_absolute", &[])));
-        return out;
+        return wire::CatalogueReply {
+            cwd: Some(cwd_opt),
+            items: Some(Vec::new()),
+            error: Some(say("host_errors.not_absolute", &[])),
+            ..Default::default()
+        };
     };
     let real = crate::state::real(&path);
     let inside = folders.iter().any(|f| real == *f || real.starts_with(f));
     if !inside || !real.is_dir() {
-        out.insert("items".into(), json!([]));
-        out.insert(
-            "error".into(),
-            json!(say("host_errors.not_session_folder", &[])),
-        );
-        return out;
+        return wire::CatalogueReply {
+            cwd: Some(cwd_opt),
+            items: Some(Vec::new()),
+            error: Some(say("host_errors.not_session_folder", &[])),
+            ..Default::default()
+        };
     }
     let real = real.display().to_string();
     let folder = folder_for(&real);
@@ -1656,12 +1659,17 @@ pub(crate) fn answer(
             it["entry"] = Value::Object(e);
         }
         if (kube_ok || !catalogued_kube(&it)) && (dbs_ok || it["icon"] != "db") {
-            items.push(it);
+            if let Some(obj) = it.as_object() {
+                items.push(obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+            }
         }
     }
-    out.insert("items".into(), json!(items));
-    out.insert("busy".into(), json!(busy()));
-    out
+    wire::CatalogueReply {
+        cwd: Some(cwd_opt),
+        items: Some(items),
+        busy: Some(busy()),
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]

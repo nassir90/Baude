@@ -12,6 +12,8 @@ fn main() {
     let source = Path::new("../../schema");
     let types = documents(source, "types");
     let mut generated = String::new();
+    // (every request's op and type, for the one Request enum a host decodes what it's sent into)
+    let mut requests: Vec<(String, proc_macro2::Ident)> = Vec::new();
     let type_documents: Vec<_> = types
         .iter()
         .map(|(file, _)| {
@@ -32,6 +34,9 @@ fn main() {
         let op = schema["properties"]["op"]["const"].as_str();
         match (parts.as_slice(), op) {
             ([_, kind], Some(op)) => {
+                if *kind == "request" {
+                    requests.push((op.to_owned(), name.clone()));
+                }
                 let kind = match *kind {
                     "request" => quote!(Request),
                     "reply" => quote!(Reply),
@@ -79,7 +84,59 @@ fn main() {
             quote!(#doc pub const #name: #ty = #literal;)
         });
 
+    let variants = requests.iter().map(|(_, name)| quote!(#name(types::#name)));
+    let decodes = requests.iter().map(|(op, name)| {
+        quote!(#op => serde_json::from_value(value).map(Request::#name))
+    });
+    let ops = requests.iter().map(|(op, name)| quote!(Request::#name(_) => #op));
+    let request_enum = quote! {
+        /// Every request a host is sent, decoded once by its op into its own generated type.
+        #[derive(Clone, Debug, PartialEq)]
+        pub enum Request {
+            #(#variants,)*
+        }
+
+        /// Why a line isn't a request this version knows.
+        #[derive(Debug)]
+        pub enum NotARequest {
+            /// It has no op, or its op is no request's.
+            UnknownOp(String),
+            /// Its op is known, but its fields aren't that request's.
+            Invalid { op: String, error: serde_json::Error },
+        }
+
+        impl std::fmt::Display for NotARequest {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                match self {
+                    NotARequest::UnknownOp(op) => write!(f, "no request {op:?}"),
+                    NotARequest::Invalid { op, error } => write!(f, "{op}: {error}"),
+                }
+            }
+        }
+
+        impl Request {
+            /// The request value is, by its op.
+            pub fn decode(value: serde_json::Value) -> Result<Self, NotARequest> {
+                let op = value.get("op").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+                let decoded: Result<Self, serde_json::Error> = match op.as_str() {
+                    #(#decodes,)*
+                    _ => return Err(NotARequest::UnknownOp(op)),
+                };
+                decoded.map_err(|error| NotARequest::Invalid { op, error })
+            }
+
+            /// Its op.
+            pub fn op(&self) -> &'static str {
+                match self {
+                    #(#ops,)*
+                }
+            }
+        }
+    };
+
     let shared_data = quote! {
+        #request_enum
+
         pub mod constants {
             //! Protocol constants from the shared schema.
             #(#constants)*

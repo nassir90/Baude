@@ -312,52 +312,49 @@ pub(crate) fn restart_state(server: &Server) -> Option<wire::RestartState> {
 pub(crate) fn update(host: &Host, server: &Server, tx: Sender, msg: &Value) {
     let (started, root) = (started(server), root(server));
     let (weak, msg) = (std::sync::Arc::downgrade(host), msg.clone());
-    std::thread::Builder::new()
-        .name("update".into())
-        .spawn(move || {
-            let (commit, why) = check(started.as_deref(), &root, false);
-            let Some(commit) = commit else {
-                let key = why.map_or("mesh_versions.update_none".to_owned(), |w| {
-                    format!("mesh_versions.update_{w}")
-                });
-                let _ = tx.send(encode(wire::Error {
-                    req: req_of(&msg),
-                    error: crate::wording::say(&key, &[]),
-                    plain: Some(true),
-                    ..Default::default()
-                }));
-                return;
-            };
-            log(&format!(
-                "update: {}, asked by a head",
-                &commit[..12.min(commit.len())]
-            ));
-            let Some(host) = weak.upgrade() else { return };
-            let mut server = host.lock().unwrap();
-            let state = restart_when_free(&mut server, "head", Some(commit.clone()));
-            let heads: Vec<u64> = server
-                .connections
-                .iter()
-                .filter(|(_, c)| c.origin.is_none() && c.subscribed)
-                .map(|(id, _)| *id)
-                .collect();
-            for c in heads {
-                server.send(
-                    c,
-                    encode(wire::AppsUpdate {
-                        to: commit.clone(),
-                        ..Default::default()
-                    }),
-                );
-            }
-            let _ = tx.send(encode(wire::Updating {
+    tokio::task::spawn_blocking(move || {
+        let (commit, why) = check(started.as_deref(), &root, false);
+        let Some(commit) = commit else {
+            let key = why.map_or("mesh_versions.update_none".to_owned(), |w| {
+                format!("mesh_versions.update_{w}")
+            });
+            let _ = tx.send(encode(wire::Error {
                 req: req_of(&msg),
-                to: commit,
-                restart: Some(state),
+                error: crate::wording::say(&key, &[]),
+                plain: Some(true),
                 ..Default::default()
             }));
-        })
-        .ok();
+            return;
+        };
+        log(&format!(
+            "update: {}, asked by a head",
+            &commit[..12.min(commit.len())]
+        ));
+        let Some(host) = weak.upgrade() else { return };
+        let mut server = host.lock().unwrap();
+        let state = restart_when_free(&mut server, "head", Some(commit.clone()));
+        let heads: Vec<u64> = server
+            .connections
+            .iter()
+            .filter(|(_, c)| c.origin.is_none() && c.subscribed)
+            .map(|(id, _)| *id)
+            .collect();
+        for c in heads {
+            server.send(
+                c,
+                encode(wire::AppsUpdate {
+                    to: commit.clone(),
+                    ..Default::default()
+                }),
+            );
+        }
+        let _ = tx.send(encode(wire::Updating {
+            req: req_of(&msg),
+            to: commit,
+            restart: Some(state),
+            ..Default::default()
+        }));
+    });
 }
 
 /// The host kept up to date (once it's asked for: --auto-update, or Baude's setting): every CHECK_S a look at its
@@ -366,90 +363,102 @@ pub(crate) fn update(host: &Host, server: &Server, tx: Sender, msg: &Value) {
 pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
     started(&host.lock().unwrap());
     let weak = std::sync::Arc::downgrade(host);
-    std::thread::Builder::new()
-        .name("updater".into())
-        .spawn(move || {
-            let (mut ready, mut waited, mut looked): (
-                Option<String>,
-                Option<Vec<wire::Running>>,
-                Option<Instant>,
-            ) = (None, None, None);
-            let mut first = true;
-            loop {
-                // (following the site: a look as it starts, once it's served long enough to be kept (release.rs's
-                // CONFIRM_S), then every hour, as the Android app looks at its feed)
-                let site = crate::install::follows_site();
-                let wait = match (ready.is_some(), site, first) {
-                    (true, _, _) => READY_S,
-                    (false, true, true) => crate::release::CONFIRM_S + 5,
-                    (false, true, false) => crate::release::CHECK_S,
-                    (false, false, _) => CHECK_S,
-                };
-                first = false;
-                std::thread::sleep(Duration::from_secs(wait));
-                let Some(host) = weak.upgrade() else { return };
-                let (started, root) = {
-                    let server = host.lock().unwrap();
-                    if server.stopped {
-                        return;
-                    }
-                    (started(&server), root(&server))
-                };
-                if !host_enabled(asked) {
-                    let mut server = host.lock().unwrap();
-                    if let Some(r) = &ready {
-                        log(&format!(
-                            "update to {} not waited for: updates turned off",
-                            &r[..12.min(r.len())]
-                        ));
-                        drop_restart(&mut server, "update");
-                    }
-                    ready = None;
-                    waited = None;
-                    set_update(&mut server, None);
-                    continue;
+    tokio::spawn(async move {
+        let (mut ready, mut waited, mut looked): (
+            Option<String>,
+            Option<Vec<wire::Running>>,
+            Option<Instant>,
+        ) = (None, None, None);
+        let mut first = true;
+        loop {
+            // (following the site: a look as it starts, once it's served long enough to be kept (release.rs's
+            // CONFIRM_S), then every hour, as the Android app looks at its feed)
+            let site = crate::install::follows_site();
+            let wait = match (ready.is_some(), site, first) {
+                (true, _, _) => READY_S,
+                (false, true, true) => crate::release::CONFIRM_S + 5,
+                (false, true, false) => crate::release::CHECK_S,
+                (false, false, _) => CHECK_S,
+            };
+            first = false;
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            let Some(host) = weak.upgrade() else { return };
+            let (started, root) = {
+                let server = host.lock().unwrap();
+                if server.stopped {
+                    return;
                 }
-                if let Some(r) = ready.clone()
-                    && !crate::install::follows_site()
-                    && looked.is_some_and(|l| l.elapsed().as_secs() >= CHECK_S)
-                    && git(&root, &["rev-parse", "HEAD"], 5).as_deref() != Some(r.as_str())
-                {
+                (started(&server), root(&server))
+            };
+            if !host_enabled(asked) {
+                let mut server = host.lock().unwrap();
+                if let Some(r) = &ready {
+                    log(&format!(
+                        "update to {} not waited for: updates turned off",
+                        &r[..12.min(r.len())]
+                    ));
+                    drop_restart(&mut server, "update");
+                }
+                ready = None;
+                waited = None;
+                set_update(&mut server, None);
+                continue;
+            }
+            if let Some(r) = ready.clone()
+                && !crate::install::follows_site()
+                && looked.is_some_and(|l| l.elapsed().as_secs() >= CHECK_S)
+            {
+                let root_c = root.clone();
+                let head = tokio::task::spawn_blocking(move || git(&root_c, &["rev-parse", "HEAD"], 5))
+                    .await
+                    .ok()
+                    .flatten();
+                if head.as_deref() != Some(r.as_str()) {
                     ready = None; // (moved on since: looked at again)
                     waited = None;
                     let mut server = host.lock().unwrap();
                     drop_restart(&mut server, "update");
                     set_update(&mut server, None);
                 }
-                if ready.is_none() {
-                    let found = check(started.as_deref(), &root, follow).0;
-                    looked = Some(Instant::now());
-                    let Some(r) = found else { continue };
-                    let n = started.as_deref().map_or(0, |s| new_commits(&root, s, &r));
-                    log(&format!(
-                        "update: {}, {n} commit{} after {}",
-                        &r[..12.min(r.len())],
-                        if n != 1 { "s" } else { "" },
-                        started.as_deref().map_or("?", |s| &s[..12.min(s.len())])
-                    ));
-                    restart_when_free(&mut host.lock().unwrap(), "update", Some(r.clone()));
-                    ready = Some(r);
-                }
-                let mut server = host.lock().unwrap();
-                let waiting = running(&server);
-                if Some(&waiting) != waited.as_ref() {
-                    waited = Some(waiting.clone());
-                }
-                let r = ready.clone().unwrap();
-                set_update(
-                    &mut server,
-                    Some(wire::Update {
-                        to: Some(r),
-                        waiting: Some(waiting),
-                    }),
-                );
             }
-        })
-        .ok();
+            if ready.is_none() {
+                let (started_c, root_c) = (started.clone(), root.clone());
+                let found = tokio::task::spawn_blocking(move || check(started_c.as_deref(), &root_c, follow).0)
+                    .await
+                    .ok()
+                    .flatten();
+                looked = Some(Instant::now());
+                let Some(r) = found else { continue };
+                let (started_c, root_c, r_c) = (started.clone(), root.clone(), r.clone());
+                let n = tokio::task::spawn_blocking(move || {
+                    started_c.as_deref().map_or(0, |s| new_commits(&root_c, s, &r_c))
+                })
+                .await
+                .unwrap_or(0);
+                log(&format!(
+                    "update: {}, {n} commit{} after {}",
+                    &r[..12.min(r.len())],
+                    if n != 1 { "s" } else { "" },
+                    started.as_deref().map_or("?", |s| &s[..12.min(s.len())])
+                ));
+                restart_when_free(&mut host.lock().unwrap(), "update", Some(r.clone()));
+                ready = Some(r);
+            }
+            let mut server = host.lock().unwrap();
+            let waiting = running(&server);
+            if Some(&waiting) != waited.as_ref() {
+                waited = Some(waiting.clone());
+            }
+            let r = ready.clone().unwrap();
+            set_update(
+                &mut server,
+                Some(wire::Update {
+                    to: Some(r),
+                    waiting: Some(waiting),
+                }),
+            );
+        }
+    });
 }
 
 /// Every command its sessions' agents are running: [{session, what}].
@@ -461,7 +470,7 @@ fn running(server: &Server) -> Vec<wire::Running> {
             let sid = s.session_id().to_owned();
             s.running_commands().into_iter().map(move |c| wire::Running {
                 session: sid.clone(),
-                what: c["what"].as_str().map(str::to_owned),
+                what: c.what,
             })
         })
         .collect()

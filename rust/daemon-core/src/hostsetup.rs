@@ -283,25 +283,22 @@ pub(crate) fn health_looked(server: &mut Server) {
     crate::usagealerts::look(server);
 }
 
-/// This machine's providers looked at again, on a thread of its own: the mesh told, and heads, if they've changed.
+/// This machine's providers looked at again, off the host's lock: the mesh told, and heads, if they've changed.
 fn refresh_providers(host: &Host) {
     let weak = std::sync::Arc::downgrade(host);
-    std::thread::Builder::new()
-        .name("providers-here".into())
-        .spawn(move || {
-            let found = crate::providers::local_providers();
-            let Some(host) = weak.upgrade() else { return };
-            let mut server = host.lock().unwrap();
-            let published = |ps: &[Value]| ps.iter().map(|p| published(p)).collect::<Vec<_>>();
-            if published(&found) != published(&server.setup.providers) {
-                server.setup.providers = found;
-                server.info_dirty = true;
-                crate::mesh::Mesh::publish(&mut server);
-            } else {
-                server.setup.providers = found;
-            }
-        })
-        .ok();
+    tokio::task::spawn_blocking(move || {
+        let found = crate::providers::local_providers();
+        let Some(host) = weak.upgrade() else { return };
+        let mut server = host.lock().unwrap();
+        let published = |ps: &[Value]| ps.iter().map(|p| published(p)).collect::<Vec<_>>();
+        if published(&found) != published(&server.setup.providers) {
+            server.setup.providers = found;
+            server.info_dirty = true;
+            crate::mesh::Mesh::publish(&mut server);
+        } else {
+            server.setup.providers = found;
+        }
+    });
 }
 
 /// A provider as the mesh is told of it (mesh.py's published): what it is and its models, no address or key.

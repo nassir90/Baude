@@ -32,12 +32,42 @@ use crate::{
 pub(crate) type Sender = mpsc::UnboundedSender<Value>;
 pub(crate) type Host = Arc<crate::ownwatch::ServerLock>;
 
-/// The host's look each WATCH (Python's _look): Bots' docs, records.json and paused queues' subscriptions read off
-/// the lock, then kept and the rest of the look done under it (tick), in that order. One at a time: a look still
-/// reading when the next's due, the next skipped.
+/// Cached commit timestamps (`git show -s --format=%ct`) so Server::heads() never spawns git under the host lock.
+static HEAD_MADE: Mutex<Option<HashMap<(PathBuf, String), Option<i64>>>> = Mutex::new(None);
+
+fn cached_head_made(checkout: &Path, commit: &str) -> Option<Option<i64>> {
+    HEAD_MADE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.get(&(checkout.to_path_buf(), commit.to_owned())).copied())
+}
+
+fn resolve_head_made(checkout: &Path, commits: Vec<String>) -> bool {
+    let mut changed = false;
+    for commit in commits {
+        if cached_head_made(checkout, &commit).is_some() {
+            continue;
+        }
+        let made = checkout.to_str().and_then(|c| {
+            output("git", &["-C", c, "show", "-s", "--format=%ct", &commit])?.parse::<i64>().ok()
+        });
+        HEAD_MADE
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .insert((checkout.to_path_buf(), commit), made);
+        changed = true;
+    }
+    changed
+}
+
+/// The host's look each WATCH (Python's _look): Bots' docs, records.json, paused queues' subscriptions, transcripts,
+/// head git timestamps, and per-session listings are all computed off the host lock, so the lock is only held briefly
+/// to apply state updates and broadcast changes.
 fn look(host: &Host) {
     static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let (notes, ready, to_scan) = {
+    let (notes, ready, to_scan, checkout, uncached_heads) = {
         let server = host.lock().unwrap();
         // (each chat's transcript found and read off the lock: finding one an agent's moved, or reading one that's
         // long, took the lock for seconds at a time)
@@ -46,7 +76,21 @@ fn look(host: &Host) {
         } else {
             server.sessions.iter().map(|(sid, s)| (sid.clone(), s.to_scan(&server.dir))).collect()
         };
-        (crate::notes::asked(&server), sessions::ready_asked(&server), to_scan)
+        let uncached_heads: Vec<String> = server
+            .connections
+            .values()
+            .filter(|conn| conn.subscribed && conn.origin.is_none())
+            .filter_map(|conn| conn.head.as_ref().and_then(|(_, commit)| commit.as_deref()))
+            .filter(|commit| cached_head_made(&server.checkout, commit).is_none())
+            .map(str::to_owned)
+            .collect();
+        (
+            crate::notes::asked(&server),
+            sessions::ready_asked(&server),
+            to_scan,
+            server.checkout.clone(),
+            uncached_heads,
+        )
     };
     let host = host.clone();
     off_lock(&LOOKING, move || {
@@ -54,7 +98,23 @@ fn look(host: &Host) {
         let ready = sessions::ready_back(ready);
         let scanned: Vec<(String, crate::state::Scanned)> =
             to_scan.into_iter().map(|(sid, to)| (sid, to.scan())).collect();
-        host.lock().unwrap().tick(notes, ready, scanned);
+        let heads_resolved = resolve_head_made(&checkout, uncached_heads);
+        let snap = {
+            let mut server = host.lock().unwrap();
+            if heads_resolved {
+                server.info_dirty = true;
+            }
+            server.tick_prepare(notes, ready, scanned)
+        };
+        if let Some((dir, entries)) = snap {
+            let mut listing: Vec<wire::Session> = entries
+                .into_iter()
+                .map(|e| e.into_session(&dir))
+                .collect();
+            let said = |s: &wire::Session| s.said.clone().flatten().and_then(|n| n.as_f64()).unwrap_or(0.0);
+            listing.sort_by(|a, b| said(b).total_cmp(&said(a)));
+            host.lock().unwrap().tick_publish(listing);
+        }
     });
 }
 
@@ -258,9 +318,7 @@ impl Server {
             .collect();
         seen.into_iter()
             .map(|(client, commit)| {
-                let made = commit.and_then(|commit| {
-                    output("git", &["-C", self.checkout.to_str()?, "show", "-s", "--format=%ct", commit])?.parse::<i64>().ok()
-                });
+                let made = commit.and_then(|c| cached_head_made(&self.checkout, c).flatten());
                 wire::Head {
                     client: client.to_owned(),
                     commit: Some(commit.map(str::to_owned)),
@@ -421,15 +479,16 @@ impl Server {
         self.dirty |= count != self.sessions.len();
     }
 
-    /// One look (Python's _look, each WATCH): what was looked at off the lock (look) kept, then the rest under it.
-    fn tick(
+    /// Phase 1 of one look (under a brief lock): apply off-lock scan results, run housekeeping, and snapshot
+    /// lightweight per-session listing inputs so full wire::Session building runs off the lock.
+    fn tick_prepare(
         &mut self,
         notes: Option<((String, String), String)>,
         ready: Vec<String>,
         scanned: Vec<(String, crate::state::Scanned)>,
-    ) {
+    ) -> Option<(PathBuf, Vec<crate::state::ListingSnapshot>)> {
         if self.stopped {
-            return;
+            return None;
         }
         crate::notes::seen(self, notes);
         self.expire_drafts();
@@ -450,8 +509,9 @@ impl Server {
         }
         if self.restart_requested && self.restart_holds.is_empty() && self.blockers().is_empty() {
             self.halt(true);
-            return;
+            return None;
         }
+        let mut snap = None;
         if !self.connections.is_empty() {
             self.last_connection = Instant::now();
             for (sid, scanned) in scanned {
@@ -459,41 +519,15 @@ impl Server {
                     let _ = session.scanned(&self.dir, scanned);
                 }
             }
-            let listing = self.listing(true);
-            self.dirty |= listing != self.last_sessions;
-            if self.dirty || self.info_dirty {
-                let info = self.info();
-                for (&id, conn) in &self.connections {
-                    if !conn.subscribed {
-                        continue;
-                    }
-                    if self.dirty {
-                        let visible = self.listing_for(id, &listing);
-                        let visible: Vec<_> = visible
-                            .into_iter()
-                            .filter(|s| conn.archived || s.archived != Some(true))
-                            .collect();
-                        self.send(
-                            id,
-                            encode(wire::Sessions {
-                                sessions: Some(visible),
-                                server: Some(info.clone()),
-                                ..Default::default()
-                            }),
-                        );
-                    } else if Some(&info) != self.last_info.as_ref() {
-                        self.send(
-                            id,
-                            encode(wire::Sessions {
-                                server: Some(info.clone()),
-                                ..Default::default()
-                            }),
-                        );
-                    }
-                }
-                self.last_info = Some(info);
+            if self.connections.values().any(|c| c.subscribed) {
+                let entries: Vec<crate::state::ListingSnapshot> = self
+                    .sessions
+                    .values()
+                    .filter(|s| !s.meta.ephemeral)
+                    .map(|s| crate::bot::listing_snapshot(self, s))
+                    .collect();
+                snap = Some((self.dir.clone(), entries));
             }
-            self.last_sessions = listing;
         }
         for (sid, session) in &mut self.sessions {
             if !session.busy
@@ -527,7 +561,54 @@ impl Server {
             && !crate::terminal::running(self)
         {
             self.halt(false);
+            return None;
         }
+        if snap.is_none() {
+            self.dirty = false;
+            self.info_dirty = false;
+        }
+        snap
+    }
+
+    /// Phase 2 of one look (under a brief lock): diff the listing built off-lock and broadcast updates.
+    fn tick_publish(&mut self, listing: Vec<wire::Session>) {
+        if self.stopped {
+            return;
+        }
+        self.dirty |= listing != self.last_sessions;
+        if self.dirty || self.info_dirty {
+            let info = self.info();
+            for (&id, conn) in &self.connections {
+                if !conn.subscribed {
+                    continue;
+                }
+                if self.dirty {
+                    let visible = self.listing_for(id, &listing);
+                    let visible: Vec<_> = visible
+                        .into_iter()
+                        .filter(|s| conn.archived || s.archived != Some(true))
+                        .collect();
+                    self.send(
+                        id,
+                        encode(wire::Sessions {
+                            sessions: Some(visible),
+                            server: Some(info.clone()),
+                            ..Default::default()
+                        }),
+                    );
+                } else if Some(&info) != self.last_info.as_ref() {
+                    self.send(
+                        id,
+                        encode(wire::Sessions {
+                            server: Some(info.clone()),
+                            ..Default::default()
+                        }),
+                    );
+                }
+            }
+            self.last_info = Some(info);
+        }
+        self.last_sessions = listing;
         self.dirty = false;
         self.info_dirty = false;
     }
@@ -576,7 +657,7 @@ impl Server {
                     kind: wire::RestartBlockerKind::Chat,
                     session: Some(session.session_id().to_owned()),
                     name,
-                    what: command["what"].as_str().map(str::to_owned),
+                    what: command.what,
                     ..Default::default()
                 })
             })
@@ -1383,10 +1464,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let _lock = lock(&options.state, &host)?;
     // (what a chat's start and can_run read under the server's lock, first looked for off it: deps.rs, providers.rs)
     let _ = tokio::task::spawn_blocking(crate::providers::first_look).await;
-    std::thread::Builder::new()
-        .name("first-look".into())
-        .spawn(crate::deps::look_for_programs)
-        .ok();
+    tokio::task::spawn_blocking(crate::deps::look_for_programs);
     let me = options.state.join("server.json");
     let mut identity = read_json(&me)
         .filter(Value::is_object)

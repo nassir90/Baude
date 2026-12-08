@@ -481,7 +481,16 @@ impl Session {
 
     /// What a scan of its transcript off the host's lock starts from (scanned): where to look, and what's read of it.
     pub(crate) fn to_scan(&self, dir: &Path) -> ToScan {
-        ToScan { finder: self.transcript_finder(dir), info: self.scan.clone() }
+        ToScan {
+            finder: self.transcript_finder(dir),
+            keeps_transcript: self.keeps_transcript(),
+            picture_path: self
+                .meta
+                .bot
+                .is_some()
+                .then(|| bot_dir(dir, &self.meta).join("picture")),
+            info: self.scan.clone(),
+        }
     }
 
     /// A scan done off the lock kept: its transcript's path (an agent's, as found) and what's read of it.
@@ -508,11 +517,26 @@ impl Session {
         }
         let stat = path.as_ref().and_then(|path| fs::metadata(path).ok());
         self.scan.read(path.as_deref(), stat.as_ref());
+        self.scan.transcript_path = path.as_ref().map(|p| p.to_string_lossy().into_owned());
+        self.scan.subagents_mtime = if self.keeps_transcript() {
+            0
+        } else {
+            subagents(path.as_deref())
+                .values()
+                .map(mtime_ns)
+                .max()
+                .unwrap_or(0)
+        };
+        if self.meta.bot.is_some() {
+            self.scan.picture_mtime = fs::metadata(bot_dir(dir, &self.meta).join("picture"))
+                .ok()
+                .map(|st| mtime(&st));
+        }
         Ok(())
     }
 
     /// Bash and PowerShell calls running, oldest first; a call waiting on its own permission ask hasn't started.
-    pub fn running_commands(&self) -> Vec<Value> {
+    pub fn running_commands(&self) -> Vec<wire::Command> {
         let asked: Vec<&Value> = self
             .asks
             .values()
@@ -521,15 +545,82 @@ impl Session {
         self.track.commands(&asked)
     }
 
+    /// The per-session state needed to build a wire::Session, captured under the host lock so the listing assembly and
+    /// cross-module reads (accounts, tasks, hostresume, phones) can happen off the lock.
+    pub(crate) fn listing_snapshot(
+        &self,
+        bot_of: Option<wire::BotOf>,
+        browser: wire::BotRef,
+    ) -> ListingSnapshot {
+        let working = self.busy && self.asks.is_empty();
+        let state = if self.process.is_none() {
+            wire::SessionState::Stopped
+        } else if !self.asks.is_empty() {
+            wire::SessionState::Waiting
+        } else if self.busy {
+            wire::SessionState::Working
+        } else {
+            wire::SessionState::Idle
+        };
+        let peeks = if working {
+            self.this_turns_peeks()
+                .into_keys()
+                .filter_map(|k| match k.as_str() {
+                    "browser" => Some(wire::SessionPeeksItem::Browser),
+                    "terminal" => Some(wire::SessionPeeksItem::Terminal),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let doing = if working {
+            let began = self.turn_began.unwrap_or(0.0);
+            self.doing
+                .iter()
+                .filter_map(|d| {
+                    let at = d["at"].as_f64().unwrap_or(0.0);
+                    (at >= began).then(|| wire::SessionDoingItem {
+                        text: d["text"].as_str().unwrap_or_default().to_owned(),
+                        at: number(at),
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let asks = self
+            .asks
+            .iter()
+            .map(|(rid, msg)| wire::Ask {
+                request_id: rid.clone(),
+                tool: Some(msg["request"]["tool_name"].as_str().map(str::to_owned)),
+                input: Some(match shown(&msg["request"]["input"], 0) {
+                    Value::Object(map) => Some(map.into_iter().collect()),
+                    _ => None,
+                }),
+            })
+            .collect();
+        ListingSnapshot {
+            meta: self.meta.clone(),
+            scan: self.scan.clone(),
+            title: self.title(),
+            state,
+            commands: self.running_commands(),
+            running_tasks: self.track.running_tasks(),
+            peeks,
+            doing,
+            acting: self.acting && working,
+            always_allow: self.allowed.iter().cloned().collect(),
+            asks,
+            bot_of,
+            browser,
+        }
+    }
+
     /// The chat as the wire lists it.
     pub fn listing(&self, dir: &Path) -> wire::Session {
         let meta = &self.meta;
-        let path = if self.keeps_transcript() {
-            self.transcript(dir)
-        } else {
-            meta.path.as_ref().map(PathBuf::from).filter(|path| path.is_file())
-        };
-        let info = &self.scan;
         let bot_name = meta.bot_name();
         let browser = if let Some(profile) = meta.browser_profile.as_deref().filter(|p| !p.is_empty()) {
             wire::BotRef { id: format!("profile:{profile}"), name: Some(Some(profile.to_owned())) }
@@ -540,18 +631,52 @@ impl Session {
         } else {
             wire::BotRef { id: "chats".into(), name: Some(Some("Chats".into())) }
         };
+        self.listing_snapshot(meta.bot_of.clone(), browser)
+            .into_session(dir)
+    }
+}
+
+/// Snapshot of a session's in-memory fields for building a wire::Session off the host lock.
+pub(crate) struct ListingSnapshot {
+    meta: crate::meta::SessionMeta,
+    scan: TranscriptInfo,
+    title: Option<String>,
+    state: wire::SessionState,
+    commands: Vec<wire::Command>,
+    running_tasks: Vec<String>,
+    peeks: Vec<wire::SessionPeeksItem>,
+    doing: Vec<wire::SessionDoingItem>,
+    acting: bool,
+    always_allow: Vec<String>,
+    asks: Vec<wire::Ask>,
+    bot_of: Option<wire::BotOf>,
+    browser: wire::BotRef,
+}
+
+impl ListingSnapshot {
+    /// Assemble the wire::Session off the host lock with zero disk I/O (transcript path, subagent mtime, and bot
+    /// picture mtime are populated during the off-lock transcript scan / rescan).
+    pub(crate) fn into_session(self, dir: &Path) -> wire::Session {
+        let meta = &self.meta;
+        let info = &self.scan;
+        let bot_name = meta.bot_name();
         let context = meta.context_usage.clone().filter(|c| {
-            c.max_tokens.clone().flatten().and_then(|m| m.as_i64()).unwrap_or(0) > 0 || c.show_without_limit == Some(true)
+            c.max_tokens
+                .clone()
+                .flatten()
+                .and_then(|m| m.as_i64())
+                .unwrap_or(0)
+                > 0
+                || c.show_without_limit == Some(true)
         });
         let context = context.map(|c| wire::ContextUsage { categories: None, ..c });
         let (account, account_gone, account_disabled) = crate::accounts::listed(meta);
         let (task_asks, task_runs) = crate::tasks::listed(&meta.id, meta.bot.is_some());
         let (exhausted, resets) = crate::hostresume::listed(dir, meta);
-        let working = self.busy && self.asks.is_empty();
         let born = info.born.map_or(meta.created, |born| born.min(meta.created));
         wire::Session {
             id: meta.id.clone(),
-            title: Some(self.title()),
+            title: Some(self.title),
             cwd: Some(Some(meta.cwd.clone())),
             model: Some(meta.model.clone()),
             fast: Some(meta.fast),
@@ -564,64 +689,40 @@ impl Session {
                 None => meta.created,
             }))),
             updated: Some(Some(number(
-                info.signature.map_or(meta.created, |(_, _, _, time)| time as f64 / 1e9),
+                info.signature
+                    .map_or(meta.created, |(_, _, _, time)| time as f64 / 1e9),
             ))),
             size: Some(info.signature.map_or(0, |(_, _, size, _)| size as i64).into()),
-            state: Some(if self.process.is_none() {
-                wire::SessionState::Stopped
-            } else if !self.asks.is_empty() {
-                wire::SessionState::Waiting
-            } else if self.busy {
-                wire::SessionState::Working
-            } else {
-                wire::SessionState::Idle
-            }),
+            state: Some(self.state),
             prompts: Some((info.prompts as i64).into()),
             cli_id: Some(meta.cli_id.clone()),
-            transcript: Some(path.as_ref().map(|p| p.to_string_lossy().into_owned())),
+            transcript: Some(info.transcript_path.clone()),
             archived: Some(meta.archived),
             draft: Some(meta.draft),
             written: Some(meta.written.map(|w| (w as i64).into())),
-            subagents: Some(number(
-                subagents(path.as_deref().filter(|_| !self.keeps_transcript()))
-                    .values()
-                    .map(mtime_ns)
-                    .max()
-                    .unwrap_or(0) as f64,
-            )),
-            commands: Some(from_json(self.running_commands())),
-            running_tasks: Some(self.track.running_tasks()),
+            subagents: Some(number(info.subagents_mtime as f64)),
+            commands: Some(self.commands),
+            running_tasks: Some(self.running_tasks),
             cut: Some(meta.cut.map(number)),
             bot: Some(bot_name.map(|name| wire::BotListing {
                 name: name.to_owned(),
                 since: Some(meta.bot.as_ref().and_then(|b| b.since).map(number)),
-                picture: Some(
-                    fs::metadata(bot_dir(dir, meta).join("picture")).ok().map(|st| number(mtime(&st))),
-                ),
+                picture: Some(info.picture_mtime.map(number)),
             })),
             rotated: Some(bot_name.and(meta.rotated).map(number)),
             autofix: Some(meta.autofix.as_ref().map(crate::autofix::listing)),
-            peeks: Some(if working { from_json(self.this_turns_peeks().into_keys().collect::<Vec<_>>()) } else { vec![] }),
-            doing: Some(if working {
-                from_json(
-                    self.doing
-                        .iter()
-                        .filter(|d| d["at"].as_f64().unwrap_or(0.0) >= self.turn_began.unwrap_or(0.0))
-                        .collect::<Vec<_>>(),
-                )
-            } else {
-                vec![]
-            }),
-            acting: Some(self.acting && working),
+            peeks: Some(self.peeks),
+            doing: Some(self.doing),
+            acting: Some(self.acting),
             context: Some(context),
             on_phone: Some(crate::phones::on_phone(&meta.id)),
             fork_from: Some(meta.fork_from.clone()),
-            browser: Some(Some(browser)),
-            bot_of: Some(meta.bot_of.clone()),
+            browser: Some(Some(self.browser)),
+            bot_of: Some(self.bot_of),
             spawned_by: Some(meta.spawned_by.clone()),
             bot_child_archive_at: Some(meta.bot_child_archive_at.map(number)),
-            task_runs: Some(from_json(task_runs)),
-            task_asks: Some(from_json(task_asks)),
+            task_runs: Some(task_runs),
+            task_asks: Some(task_asks),
             task_run: Some(meta.task_run.as_ref().map(|t| t.run.clone())),
             desktop: Some(meta.desktop),
             taken_up: None,
@@ -635,17 +736,8 @@ impl Session {
             resume_at: Some(meta.resume_at.map(number)),
             held: Some(meta.held.clone()),
             senders: Some((meta.senders as i64).into()),
-            always_allow: Some(self.allowed.iter().cloned().collect()),
-            asks: Some(
-                self.asks
-                    .iter()
-                    .map(|(rid, msg)| wire::Ask {
-                        request_id: rid.clone(),
-                        tool: Some(msg["request"]["tool_name"].as_str().map(str::to_owned)),
-                        input: Some(from_json(shown(&msg["request"]["input"], 0))),
-                    })
-                    .collect(),
-            ),
+            always_allow: Some(self.always_allow),
+            asks: Some(self.asks),
             ended: Some(meta.ended.clone()),
             seen: Some(meta.seen.clone()),
         }
@@ -750,10 +842,17 @@ pub(crate) fn load_sessions(dir: &Path) -> BTreeMap<String, Session> {
                 .map_err(|e| eprintln!("baude-server: {}: {e}", entry.path().display()))
                 .ok()?;
             let sid = meta.id.clone();
+            let mut scan = TranscriptInfo::default();
+            if meta.bot.is_some() {
+                scan.picture_mtime = fs::metadata(bot_dir(dir, &meta).join("picture"))
+                    .ok()
+                    .map(|st| mtime(&st));
+            }
             Some((
                 sid,
                 Session {
                     meta,
+                    scan,
                     ..Session::default()
                 },
             ))
@@ -813,7 +912,7 @@ pub(crate) fn find_transcript(sid: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-fn mtime(st: &fs::Metadata) -> f64 {
+pub(crate) fn mtime(st: &fs::Metadata) -> f64 {
     crate::platform::mtime(st)
 }
 
@@ -824,6 +923,8 @@ fn mtime_ns(st: &fs::Metadata) -> i128 {
 /// A chat's transcript to scan off the host's lock (Session::to_scan).
 pub(crate) struct ToScan {
     finder: TranscriptFinder,
+    keeps_transcript: bool,
+    picture_path: Option<PathBuf>,
     info: TranscriptInfo,
 }
 
@@ -840,6 +941,21 @@ impl ToScan {
         let stat = path.as_ref().and_then(|p| fs::metadata(p).ok());
         let mut info = self.info;
         info.read(path.as_deref(), stat.as_ref());
+        info.transcript_path = path.as_ref().map(|p| p.to_string_lossy().into_owned());
+        info.subagents_mtime = if self.keeps_transcript {
+            0
+        } else {
+            subagents(path.as_deref())
+                .values()
+                .map(mtime_ns)
+                .max()
+                .unwrap_or(0)
+        };
+        info.picture_mtime = self
+            .picture_path
+            .as_deref()
+            .and_then(|p| fs::metadata(p).ok())
+            .map(|st| mtime(&st));
         Scanned { path, info }
     }
 }
@@ -857,6 +973,9 @@ pub(crate) struct TranscriptInfo {
     prompts: usize,
     born: Option<f64>,
     said: Option<f64>,
+    pub(crate) transcript_path: Option<String>,
+    pub(crate) subagents_mtime: i128,
+    pub(crate) picture_mtime: Option<f64>,
 }
 
 impl TranscriptInfo {

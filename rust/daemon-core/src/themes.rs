@@ -307,14 +307,19 @@ fn site_soon() {
         }
         *at = now();
     }
-    std::thread::Builder::new()
-        .name("themes-site".into())
-        .spawn(|| {
-            if let Err(e) = site_update() {
-                eprintln!("themes: the site: {e}");
-            }
-        })
-        .ok();
+    let work = || {
+        if let Err(e) = site_update() {
+            eprintln!("themes: the site: {e}");
+        }
+    };
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn_blocking(work);
+    } else {
+        std::thread::Builder::new()
+            .name("themes-site".into())
+            .spawn(work)
+            .ok();
+    }
 }
 
 /// A part of name's package (theme_file): {name, offset, size, sha256, data (base64)}.

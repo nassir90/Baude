@@ -14,7 +14,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use baude_wire::constants;
+use baude_wire::{constants, types as wire};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
@@ -486,17 +486,34 @@ impl Mesh {
         result
     }
 
+}
+
+/// What a listed chat's called: its Bot's name, else its title (None for one with neither).
+pub(crate) fn chat_name(s: &wire::Session) -> Option<String> {
+    s.bot
+        .clone()
+        .flatten()
+        .map(|b| b.name)
+        .filter(|n| !n.is_empty())
+        .or_else(|| s.title.clone().flatten().filter(|t| !t.is_empty()))
+}
+
+impl Mesh {
+    /// A typed request of a host's, answered as its reply's type (its error refused).
+    pub fn ask_as<Q: baude_wire::Message, A: serde::de::DeserializeOwned>(&self, place: &Where, q: Q, timeout: f64) -> R<A> {
+        let got = self.request(place, serde_json::to_value(q).map_err(|e| Error::value(e.to_string()))?, timeout)?;
+        serde_json::from_value(got).map_err(|e| Error::value(format!("the host's answer wasn't as expected: {e}")))
+    }
+
     /// A host's chats, archived ones too.
-    pub fn sessions(&self, place: &Where) -> R<Vec<Value>> {
-        let got = self.request(place, json!({"op": "subscribe", "archived": true}), 30.0)?;
-        Ok(field(&got, "sessions")?
-            .as_array()
-            .cloned()
-            .unwrap_or_default())
+    pub fn sessions(&self, place: &Where) -> R<Vec<wire::Session>> {
+        let got: wire::Sessions =
+            self.ask_as(place, wire::Subscribe { archived: Some(true), ..Default::default() }, 30.0)?;
+        Ok(got.sessions.unwrap_or_default())
     }
 
     /// (where, its listing) for a session, on host or wherever it is (bots: a Bot's name too).
-    fn find(&self, session: &str, host: Option<&str>, bots: bool) -> R<(Where, Value)> {
+    fn find(&self, session: &str, host: Option<&str>, bots: bool) -> R<(Where, wire::Session)> {
         let key = session.trim().to_lowercase();
         let mut named = Vec::new();
         for (_, _, place) in self.places(host)? {
@@ -506,13 +523,11 @@ impl Mesh {
                 Err(_) => continue,
             };
             for s in listed {
-                if s["id"] == session {
+                if s.id == session {
                     return Ok((place, s));
                 }
-                if bots
-                    && truthy(&s["bot"])
-                    && or_empty(&s["bot"]["name"]).trim().to_lowercase() == key
-                {
+                let bot = s.bot.clone().flatten();
+                if bots && bot.is_some_and(|b| b.name.trim().to_lowercase() == key) {
                     named.push((place.clone(), s));
                 }
             }
@@ -1053,8 +1068,8 @@ impl Mesh {
         self.sessions(place)
             .ok()?
             .into_iter()
-            .find(|s| s["start_key"] == *key)
-            .map(|s| crate::text::str_of(&s["id"]))
+            .find(|s| key.as_str().is_some_and(|k| s.start_key.clone().flatten().as_deref() == Some(k)))
+            .map(|s| s.id)
     }
 
     /// (where, session id) of the Bot a tool's for.
@@ -1076,7 +1091,7 @@ impl Mesh {
             return Ok((self.local.clone(), me.to_owned()));
         }
         let (place, found) = self.find(sid.unwrap(), text(&a["host"]), true)?;
-        Ok((place, crate::text::str_of(&found["id"])))
+        Ok((place, found.id))
     }
 
     fn bot_docs(&self, a: &Value) -> R<Value> {
@@ -1329,16 +1344,12 @@ impl Mesh {
     fn chats(&self, a: &Value) -> R<Value> {
         let mut out = Vec::new();
         for s in self.sessions(&self.where_(text(&a["host"]))?)? {
-            if !truthy(&s["bot"]) && (truthy(&a["bots"]) || truthy(&s["draft"])) {
+            let bot = s.bot.clone().flatten().map(|b| b.name);
+            if bot.is_none() && (truthy(&a["bots"]) || s.draft == Some(true)) {
                 continue;
             }
-            let bot = if truthy(&s["bot"]) {
-                s["bot"].get("name").cloned().unwrap_or(Value::Null)
-            } else {
-                Value::Null
-            };
-            out.push(json!({"id": s["id"], "title": s.get("title").cloned().unwrap_or(Value::Null), "state": s.get("state").cloned().unwrap_or(Value::Null),
-                "bot": bot, "cwd": s.get("cwd").cloned().unwrap_or(Value::Null), "model": s.get("model").cloned().unwrap_or(Value::Null)}));
+            out.push(json!({"id": s.id, "title": s.title.clone().flatten(), "state": s.state,
+                "bot": bot, "cwd": s.cwd.clone().flatten(), "model": s.model.clone().flatten()}));
         }
         let me = self.me();
         out.sort_by_key(|s| me.is_none_or(|m| s["id"] != m));
@@ -1524,15 +1535,11 @@ impl Mesh {
             return Err(Error::value("that's this chat"));
         }
         let (place, s) = self.find(&session, text(&a["host"]), true)?;
-        if s["id"].as_str() == self.me() {
+        if Some(s.id.as_str()) == self.me() {
             return Err(Error::value("that's this chat"));
         }
         let named = self.named(&place);
-        let title = if truthy(&s["bot"]) && truthy(&s["bot"]["name"]) {
-            s["bot"]["name"].clone()
-        } else {
-            s.get("title").cloned().unwrap_or(Value::Null)
-        };
+        let title = json!(chat_name(&s));
         let wait = a.get("wait").is_none_or(truthy);
         let timeout = if truthy(&a["timeout_s"]) {
             int_or(&a["timeout_s"], WAIT_S)?
@@ -1541,7 +1548,7 @@ impl Mesh {
         };
         let got = self.ask(
             &place,
-            &crate::text::str_of(&s["id"]),
+            &s.id,
             &crate::text::str_of(&field(a, "text")?),
             wait,
             timeout,

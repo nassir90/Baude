@@ -195,15 +195,8 @@ impl Browser {
             && let Ok(sessions) = self.mesh.sessions(&self.mesh.local)
         {
             for s in sessions {
-                if s["id"].as_str() == self.me.as_deref() {
-                    let n = if truthy(&s["bot"]["name"]) {
-                        &s["bot"]["name"]
-                    } else if truthy(&s["title"]) {
-                        &s["title"]
-                    } else {
-                        &json!("Bot")
-                    };
-                    *name = Some(crate::text::str_of(n));
+                if Some(s.id.as_str()) == self.me.as_deref() {
+                    *name = Some(super::mesh::chat_name(&s).unwrap_or_else(|| "Bot".into()));
                     break;
                 }
             }

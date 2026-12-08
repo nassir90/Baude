@@ -93,16 +93,9 @@ pub(crate) fn serve(me: Option<String>, socket: Option<PathBuf>) {
                 let mut kept = name_kept.lock().unwrap();
                 if kept.is_none()
                     && let Ok(sessions) = mesh.sessions(&mesh.local)
-                    && let Some(s) = sessions.into_iter().find(|s| s["id"] == me)
+                    && let Some(s) = sessions.into_iter().find(|s| s.id == me)
                 {
-                    let n = if truthy(&s["bot"]["name"]) {
-                        s["bot"]["name"].clone()
-                    } else if truthy(&s["title"]) {
-                        s["title"].clone()
-                    } else {
-                        json!("Bot")
-                    };
-                    *kept = Some(crate::text::str_of(&n));
+                    *kept = Some(super::mesh::chat_name(&s).unwrap_or_else(|| "Bot".into()));
                 }
                 kept.clone().unwrap_or_else(|| "Bot".into())
             };

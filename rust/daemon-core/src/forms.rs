@@ -45,8 +45,12 @@ pub(crate) fn clean_field(f: &Value) -> Result<Value, String> {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|c| c.is_string() || c.is_number())
-            .map(|c| baude_wire::py::py_str(c).chars().take(80).collect())
+            // (Python's isinstance(c, (str, int, float)): a bool's an int there, said True or False)
+            .filter(|c| c.is_string() || c.is_number() || c.is_boolean())
+            .map(|c| match c {
+                Value::Bool(b) => if *b { "True" } else { "False" }.chars().take(80).collect(),
+                other => baude_wire::py::py_str(other).chars().take(80).collect(),
+            })
             .take(50)
             .collect();
         if choices.is_empty() {

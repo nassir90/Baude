@@ -146,12 +146,12 @@ pub(crate) fn can_run(server: &Server, model: &Value) -> bool {
 }
 
 /// Whether a model's program takes a message mid-turn (Python's PROGRAMS' steers).
-#[allow(dead_code)] // (till the Inbox and tasks ports use it)
+#[allow(dead_code)] // (till the Inbox port uses it)
 pub(crate) fn steers(model: &Value) -> bool {
     program(model) != "apple"
 }
 
-#[allow(dead_code)] // (till the Inbox and tasks ports use it)
+#[allow(dead_code)] // (till the Inbox port uses it)
 fn failure_said(issue: Failure) -> String {
     match issue {
         Failure::Value(detail) => detail,
@@ -350,9 +350,26 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
             return Err(invalid("app_tools require a provider adapter"));
         }
     }
-    if !msg["task_run"].is_null() {
-        return Err(invalid("no such task run here"));
-    }
+    // A task's run's: nested under its Bot, kept in its record, judged as the member that ran it.
+    let came = if msg["task_run"].is_null() {
+        None
+    } else {
+        Some(crate::tasks::from_run(server, &msg["task_run"]).map_err(invalid)?)
+    };
+    let patched;
+    let msg = match &came {
+        Some(c) => {
+            let mut m = msg.clone();
+            m["spawned_by"] = c["sid"].clone();
+            if sent_by(server, conn, &m).is_null() {
+                m["_sender"] = json!({"kind": "host", "name": format!("Task \u{201c}{}\u{201d}", c["name"].as_str().unwrap_or_default()),
+                    "host": server.id(), "host_name": server.name(), "session": c["sid"], "task": c["task"], "run": c["run"]});
+            }
+            patched = m;
+            &patched
+        }
+        None => msg,
+    };
 
     let origin_member = server.connections[&conn].origin.as_ref();
     if origin_member.is_some()
@@ -398,6 +415,12 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
     }
     if let Some(origin) = origin_member {
         meta["started_by"] = json!({"id":origin.member,"verified":origin.verified});
+    } else if let Some(by) = came.as_ref().map(|c| &c["by"]).filter(|b| b.is_object()) {
+        meta["started_by"] = by.clone();
+    }
+    if let Some(c) = &came {
+        meta["task_run"] =
+            json!({"bot": c["sid"], "task": c["task"], "run": c["run"], "name": c["name"]});
     }
     if !ephemeral {
         if let Some(bot_id) = id(&msg["bot_of"]["id"]) {
@@ -450,7 +473,15 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
     }
     let listing = session.listing(&server.dir);
     server.updated.insert(sid.clone(), Instant::now());
-    server.sessions.insert(sid, session);
+    server.sessions.insert(sid.clone(), session);
+    if let Some(c) = &came {
+        crate::tasks::add_chat(
+            server,
+            c["run"].as_str().unwrap_or_default(),
+            c["sid"].as_str().unwrap_or_default(),
+            &sid,
+        );
+    }
     server.dirty = true;
     Ok(reply(
         msg,
@@ -492,9 +523,13 @@ fn session_request(
                 | "chat_size"
                 | "bot_picture"
         );
+    let read = read || crate::tasks::takes(op) && crate::tasks::reads(msg);
     let capability = if read { "manage_read" } else { "manage_write" };
     if !server.allowed(conn, capability, Some(session)) {
         return Ok(Some(deny(msg, capability)));
+    }
+    if crate::tasks::takes(op) {
+        return Ok(Some(crate::tasks::session_op(server, conn, msg, session)));
     }
     let simple = |op| reply(msg, op, json!({"session": sid}));
     let bad = |detail: &str| Ok(Some(error(msg, detail)));
@@ -1555,6 +1590,16 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 );
                 if kind == "result" {
                     ask_context(server, &mut session);
+                    // (its tasks' asks it took: answered; a task's run's chat: its Bot told)
+                    crate::tasks::turn_over(server, &sid, &msg);
+                    let over = if msg["subtype"] == "error_during_execution" {
+                        "stopped"
+                    } else if truthy(&msg["is_error"]) {
+                        "failed"
+                    } else {
+                        "finished"
+                    };
+                    crate::tasks::chat_over(server, &mut session, &msg["result"], over);
                     let held = std::mem::take(&mut session.queue_held);
                     if !held
                         && !server.stopped
@@ -1577,6 +1622,24 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             };
             let stopping = proc.stopping;
             let restarting = proc.restarting;
+            if session.busy && !server.stopped && !restarting {
+                // (a task's run's chat, stopped or gone before its turn's end: its Bot told)
+                let said = if stopping {
+                    json!("stopped")
+                } else {
+                    json!(format!(
+                        "claude exited ({})",
+                        code.map_or_else(|| "None".to_owned(), |c| c.to_string())
+                    ))
+                };
+                crate::tasks::chat_over(
+                    server,
+                    &mut session,
+                    &said,
+                    if stopping { "stopped" } else { "failed" },
+                );
+            }
+            crate::tasks::agent_gone(server, &sid);
             session.process = None;
             session.busy = false;
             // Its claude's gone: what it ran with it; heads told of background tasks only for a restart.
@@ -1880,7 +1943,7 @@ fn said_by(sender: &Value, content: &Value) -> Value {
     json!(blocks)
 }
 
-fn queue(session: &Session) -> Value {
+pub(crate) fn queue(session: &Session) -> Value {
     session
         .meta
         .get("queue")
@@ -1942,7 +2005,7 @@ fn queue_change(
     ))
 }
 
-fn put_queue(
+pub(crate) fn put_queue(
     server: &Server,
     session: &mut Session,
     turns: &[Value],
@@ -2024,6 +2087,9 @@ fn send_queue(server: &mut Server, session: &mut Session) -> io::Result<()> {
             put_queue(server, session, &turns[offset..], None, None)?;
             break;
         }
+        // (a task's asks it held: sent, their waits on, joined in one message or not)
+        let ids: Vec<Value> = run.iter().map(|t| t["id"].clone()).collect();
+        crate::tasks::unqueued(server, session.session_id(), &ids);
         offset += run.len();
     }
     Ok(())

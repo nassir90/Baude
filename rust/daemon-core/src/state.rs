@@ -442,6 +442,7 @@ impl Session {
         } else {
             "claude"
         };
+        let listed = crate::tasks::listed(self.session_id(), truthy(&self.meta["bot"]));
         let mut listing = json!({
             "title": title, "created": info.born.zip(self.meta["created"].as_f64()).map(|(born, created)| json!(born.min(created))).unwrap_or_else(|| self.meta["created"].clone()),
             "said": info.said.or(self.meta["said"].as_f64()).map(|said| json!(said.max(self.meta["said"].as_f64().unwrap_or(0.0)))).unwrap_or_else(|| self.meta["created"].clone()),
@@ -450,8 +451,8 @@ impl Session {
             "state": if self.process.is_none() {"stopped"} else if !self.asks.is_empty() {"waiting"} else if self.busy {"working"} else {"idle"},
             "prompts": info.prompts, "transcript": path,
             "subagents": subagents(path.as_deref().filter(|_| !self.keeps_transcript())).values().map(|st| mtime_ns(st)).max().unwrap_or(0),
-            "commands": self.running_commands(), "running_tasks": self.track.running_tasks(), "task_asks": [], "task_runs": [], "autofix": null, "acting": false,
-            "doing": [], "peeks": [], "on_phone": false, "elsewhere": false, "account": null,
+            "commands": self.running_commands(), "running_tasks": self.track.running_tasks(), "task_asks": listed.0, "task_runs": listed.1, "autofix": null, "acting": false,
+            "doing": [], "peeks": [], "on_phone": crate::phones::on_phone(self.session_id()), "elsewhere": false, "account": null,
             "account_gone": text(&self.meta["profiles"][profile]).is_some(), "account_disabled": false, "account_exhausted": false, "account_resets": null,
             "context": context, "bot": bot_name.map(|name| json!({"name": name, "since": bot["since"], "picture": fs::metadata(bot_dir(dir,&self.meta).join("picture")).ok().map(|st| mtime(&st))})),
             "rotated": if bot_name.is_some() {self.meta["rotated"].clone()} else {Value::Null},

@@ -6,46 +6,112 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
+use baude_wire::types::{
+    Busy, Error as WireError, ErrorCode, Quit, QuitOp, Quitting, Restart, RestartBlockerKind,
+    RestartDo, RestartOp, RestartPending, RestartState as WireRestartState,
+};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
-use crate::{copy::say, state::HostItem};
+use crate::{
+    connection::Client,
+    copy::say,
+    host_ask,
+    state::HostItem,
+};
 
 /// The restart asked of a host: once nothing blocks it ("free"), or "now"; "pause" while Waiting For is open.
-pub fn restart_msg(now: bool) -> Value {
-    json!({"op": "restart", "do": if now {"now"} else {"free"}})
+pub fn restart_msg(now: bool) -> Restart {
+    Restart {
+        op: RestartOp::Value,
+        req: None,
+        trace: None,
+        r#do: if now {
+            RestartDo::Now
+        } else {
+            RestartDo::Free
+        },
+    }
 }
 
-pub fn pause_msg() -> Value {
-    json!({"op": "restart", "do": "pause"})
+pub fn pause_msg() -> Restart {
+    Restart {
+        op: RestartOp::Value,
+        req: None,
+        trace: None,
+        r#do: RestartDo::Pause,
+    }
 }
 
 /// This head's pause let go of (a restart of its own is never asked by it).
-pub fn free_msg() -> Value {
-    json!({"op": "restart", "do": "free"})
+pub fn free_msg() -> Restart {
+    Restart {
+        op: RestartOp::Value,
+        req: None,
+        trace: None,
+        r#do: RestartDo::Free,
+    }
 }
 
 /// A host on older code, which doesn't take restart: asked as it was then.
-pub fn older_msg(now: bool) -> Value {
-    if now {
-        json!({"op": "quit", "restart": true})
-    } else {
-        json!({"op": "quit", "restart": true, "if_idle": true})
+pub fn older_msg(now: bool) -> Quit {
+    Quit {
+        op: QuitOp::Value,
+        req: None,
+        trace: None,
+        if_idle: (!now).then_some(true),
+        restart: Some(true),
     }
 }
 
 /// The wire's "unsupported operation" code: an older host's answer to restart.
-pub const UNSUPPORTED: &str = "unsupported_operation";
+pub const UNSUPPORTED: ErrorCode = ErrorCode::UnsupportedOperation;
+
+/// Typed reply to a `quit` request (either `quitting`, `busy`, or `error`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum QuitReply {
+    Quitting(Quitting),
+    Busy(Busy),
+    Error(Box<WireError>),
+}
+
+/// Send a `quit` request and decode its typed reply (`Quitting`, `Busy`, or `Error`).
+pub async fn send_quit(client: Option<Client>, request: &Quit) -> Result<QuitReply, String> {
+    let Some(client) = client else {
+        return Err(say("host_status.no_answer", &[]));
+    };
+    let answer = tokio::time::timeout(host_ask::ASK_TIMEOUT, async {
+        let mut replies = client.stream(request).await?;
+        let frame = replies.recv().await?;
+        match frame.op.as_str() {
+            "quitting" => Ok(QuitReply::Quitting(frame.decode()?)),
+            "busy" => Ok(QuitReply::Busy(frame.decode()?)),
+            "error" => Ok(QuitReply::Error(Box::new(frame.decode()?))),
+            _ => Err(frame.into_error()),
+        }
+    })
+    .await;
+    match answer {
+        Ok(Ok(reply)) => Ok(reply),
+        Ok(Err(error)) => Err(host_ask::conn_error(error)),
+        Err(_) => Err(say("host_status.no_answer", &[])),
+    }
+}
+
+/// Send a `restart` request and return either `RestartPending`, a typed `WireError`, or transport error text.
+pub async fn send_restart(
+    client: Option<Client>,
+    request: &Restart,
+) -> Result<Result<RestartPending, Box<WireError>>, String> {
+    host_ask::call_or_error::<Restart, RestartPending>(client, request).await
+}
 
 /// What a host's pending restart's toast says (its info's restart), or None; host: its name, said first.
-pub fn said(state: &Value, host: Option<&str>) -> Option<String> {
-    if !state.is_object() {
-        return None;
-    }
-    let said = if state["paused"].as_bool() == Some(true) {
+pub fn said(state: &WireRestartState, host: Option<&str>) -> Option<String> {
+    let said = if state.paused {
         say("hosts.restart_paused", &[])
     } else {
-        let n = state["blockers"].as_array().map_or(0, Vec::len);
+        let n = state.blockers.len();
         say("hosts.restart_waiting", &[("n", n.into())])
     };
     Some(match host {
@@ -75,48 +141,49 @@ pub struct Blocker {
 /// Waiting For's rows: the host's restart's blockers (its info's restart, else what an Update said), then the
 /// app's own (own: what the app restarting stops besides, "running: <command>"…).
 pub fn blockers(
-    state: &Value,
+    state: Option<&WireRestartState>,
     own: &[String],
     host_key: &str,
     chat: impl Fn(&str) -> Option<(String, Option<(String, String, String)>)>,
 ) -> Vec<Blocker> {
     let mut out = vec![];
-    for b in state["blockers"].as_array().into_iter().flatten() {
-        let session = b["session"].as_str().map(str::to_owned);
-        let known = (b["kind"] == "chat")
+    for b in state.into_iter().flat_map(|s| s.blockers.iter()) {
+        let session = b.session.clone();
+        let known = (b.kind == RestartBlockerKind::Chat)
             .then(|| session.as_deref().and_then(&chat))
             .flatten();
         let title = known
             .as_ref()
             .map(|(name, _)| name.clone())
             .filter(|n| !n.is_empty())
-            .or_else(|| b["name"].as_str().map(str::to_owned))
-            .or_else(|| b["what"].as_str().map(str::to_owned))
+            .or_else(|| (!b.name.is_empty()).then(|| b.name.clone()))
+            .or_else(|| b.what.clone())
             .unwrap_or_default();
         let mut tips: Vec<String> = vec![title.clone()];
-        if let Some(what) = b["what"].as_str()
+        if let Some(what) = b.what.as_deref()
             && what != title
         {
             tips.push(what.to_owned());
         }
         let bot = session.as_deref().and_then(&chat).and_then(|(_, bot)| bot);
         let _ = host_key;
+        let waiting = b.waiting == Some(true);
         out.push(Blocker {
             title,
             tip: Some(tips.join("\n")).filter(|t| !t.is_empty()),
-            icon: if b["waiting"].as_bool() == Some(true) {
+            icon: if waiting {
                 "baude-waiting-symbolic"
             } else {
-                match b["kind"].as_str() {
-                    Some("task") => "media-playback-start-symbolic",
-                    Some("agent") => "emblem-system-symbolic",
-                    Some("terminal") => "input-keyboard-symbolic",
-                    _ => "utilities-terminal-symbolic",
+                match b.kind {
+                    RestartBlockerKind::Task => "media-playback-start-symbolic",
+                    RestartBlockerKind::Agent => "emblem-system-symbolic",
+                    RestartBlockerKind::Terminal => "input-keyboard-symbolic",
+                    RestartBlockerKind::Chat => "utilities-terminal-symbolic",
                 }
             },
-            waiting: b["waiting"].as_bool() == Some(true),
+            waiting,
             session,
-            terminal: b["terminal"].as_str().map(str::to_owned),
+            terminal: b.terminal.clone(),
             bot,
         });
     }
@@ -256,25 +323,25 @@ pub fn quit_emissions() {
 pub fn quit_emissions() {}
 
 /// Quit's ask of this machine's host: stop once idle, or now (confirmed).
-pub fn quit_msg(confirmed: bool) -> Value {
-    if confirmed {
-        json!({"op": "quit"})
-    } else {
-        json!({"op": "quit", "if_idle": true})
+pub fn quit_msg(confirmed: bool) -> Quit {
+    Quit {
+        op: QuitOp::Value,
+        req: None,
+        trace: None,
+        if_idle: (!confirmed).then_some(true),
+        restart: None,
     }
 }
 
 /// What a busy answer to quit says it would stop.
-pub fn quit_blockers(reply: &Value, this_machine: &str) -> Vec<String> {
-    let said: Vec<String> = reply["commands"]
-        .as_array()
-        .into_iter()
+pub fn quit_blockers(reply: &Busy, this_machine: &str) -> Vec<String> {
+    let said: Vec<String> = reply
+        .commands
+        .iter()
         .flatten()
         .map(|c| {
-            format!(
-                "{this_machine}'s host process: {}",
-                c["what"].as_str().unwrap_or("a command")
-            )
+            let what = c.what.as_deref().unwrap_or("a command");
+            format!("{this_machine}'s host process: {what}")
         })
         .collect();
     if said.is_empty() {

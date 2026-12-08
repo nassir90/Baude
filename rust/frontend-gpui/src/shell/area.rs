@@ -101,7 +101,7 @@ pub enum Overlay {
     },
     WaitingFor {
         host: Option<String>,
-        initial: Option<Value>,
+        initial: Option<client_core::wire::types::RestartState>,
         own: Vec<String>,
     },
     BotSettings {
@@ -218,7 +218,7 @@ pub struct Area {
     pub access_typing: Option<(String, String)>,
     pub access_text: Option<Entity<InputState>>,
     pub feedback_note: Option<Entity<InputState>>,
-    pub themes: Value,
+    pub themes: Option<client_core::wire::types::ThemesReply>,
     pub scene: Option<(String, Instant)>,
     pub menu_usage: Option<(
         client_core::main_menu::UsageTarget,
@@ -254,7 +254,7 @@ impl Default for Area {
             access_typing: None,
             access_text: None,
             feedback_note: None,
-            themes: Value::Null,
+            themes: None,
             scene: None,
             menu_usage: None,
             maximised: None,
@@ -414,6 +414,31 @@ impl Shell {
 
     pub(super) fn client_for(&self, remote: &str) -> Option<Client> {
         self.network.client(remote)
+    }
+
+    /// Send a typed wire request to a host; `then(this, Result<R, String>)` runs on the window's thread.
+    pub(super) fn call_host<
+        Q: client_core::wire::Message + Send + Sync + 'static,
+        R: client_core::wire::Message + Send + 'static,
+    >(
+        &mut self,
+        remote: &str,
+        request: Q,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<R, String>, &mut Context<Self>) + 'static,
+    ) {
+        let client = self.client_for(remote);
+        let task = self
+            .runtime
+            .spawn(async move { host_ask::call::<Q, R>(client, &request).await });
+        cx.spawn(async move |weak, cx| {
+            let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = weak.update(cx, |this, cx| {
+                then(this, reply, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// msg asked of a host (its Network key); then(this, reply) on the window's thread.

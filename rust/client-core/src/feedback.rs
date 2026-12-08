@@ -15,7 +15,6 @@ use std::{
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 use crate::{copy::say, prefs};
 
@@ -33,7 +32,25 @@ pub const NOTE_PICTURES_BRANCH: &str = "feedback-shots";
 const PRIVATE_FEEDBACK: [(&str, &str); 1] = [("nassir90/Baude", "nassir90/BaudeInternal")];
 
 /// A line of text that was on screen in a capture: where it was, which part of the window, its words.
-pub type Item = Value;
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Item {
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub w: f64,
+    #[serde(default)]
+    pub h: f64,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub area: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<(String, f64, f64)>>,
+}
 
 /// A region marked on a capture: x, y, width, height in the capture's pixels.
 pub type Region = (i32, i32, i32, i32);
@@ -76,30 +93,22 @@ impl Capture {
         );
         let mut out = vec![];
         for it in &self.items {
-            let (x, y, w, h) = (
-                it["x"].as_f64().unwrap_or(0.0),
-                it["y"].as_f64().unwrap_or(0.0),
-                it["w"].as_f64().unwrap_or(0.0),
-                it["h"].as_f64().unwrap_or(0.0),
-            );
+            let (x, y, w, h) = (it.x, it.y, it.w, it.h);
             let middle = y + h / 2.0;
             if !(ry <= middle && middle <= ry + rh) {
                 continue;
             }
-            match it["words"].as_array() {
+            match &it.words {
                 None => {
                     if x < rx + rw && rx < x + w {
-                        out.push(it["text"].as_str().unwrap_or_default().to_owned());
+                        out.push(it.text.clone());
                     }
                 }
                 Some(words) => {
                     let hit: String = words
                         .iter()
-                        .filter(|w| {
-                            w[1].as_f64().unwrap_or(0.0) < rx + rw
-                                && rx < w[2].as_f64().unwrap_or(0.0)
-                        })
-                        .filter_map(|w| w[0].as_str())
+                        .filter(|(_, x0, x1)| *x0 < rx + rw && rx < *x1)
+                        .map(|(word, _, _)| word.as_str())
                         .collect();
                     if !hit.trim().is_empty() {
                         out.push(hit.trim().to_owned());
@@ -114,29 +123,25 @@ impl Capture {
     pub fn page_text(&self) -> String {
         let mut items: Vec<&Item> = self.items.iter().collect();
         let key = |i: &Item| {
-            let top = i["top"].as_array();
+            let top_y = i.top.map_or(i.y, |t| t[0]);
+            let top_x = i.top.map_or(i.x, |t| t[1]);
             (
-                i["area"].as_str().unwrap_or_default().to_owned(),
-                top.and_then(|t| t.first())
-                    .and_then(Value::as_f64)
-                    .unwrap_or(i["y"].as_f64().unwrap_or(0.0)) as i64,
-                top.and_then(|t| t.get(1))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(i["x"].as_f64().unwrap_or(0.0)) as i64,
-                i["y"].as_f64().unwrap_or(0.0) as i64,
-                i["x"].as_f64().unwrap_or(0.0) as i64,
+                i.area.clone(),
+                top_y as i64,
+                top_x as i64,
+                i.y as i64,
+                i.x as i64,
             )
         };
         items.sort_by_key(|i| key(i));
         let mut out = vec![];
         let mut area = None;
         for it in items {
-            let here = it["area"].as_str().unwrap_or_default().to_owned();
-            if area.as_ref() != Some(&here) {
-                out.push(format!("\n## {here}\n"));
-                area = Some(here);
+            if area.as_deref() != Some(it.area.as_str()) {
+                out.push(format!("\n## {}\n", it.area));
+                area = Some(it.area.clone());
             }
-            out.push(it["text"].as_str().unwrap_or_default().to_owned());
+            out.push(it.text.clone());
         }
         out.join("\n").trim().to_owned() + "\n"
     }
@@ -292,13 +297,22 @@ pub fn note_files(draft: &Draft, context: &[String], accent: [f32; 3]) -> Vec<(S
         }
     }
     files.push(("feedback.md".into(), lines.join("\n").into_bytes()));
-    let captures: Vec<Value> = draft
+    #[derive(Serialize)]
+    struct CaptureMeta<'a> {
+        image: String,
+        size: [i32; 2],
+        regions: &'a [Region],
+        text: &'a [Item],
+    }
+    let captures: Vec<CaptureMeta<'_>> = draft
         .captures
         .iter()
         .enumerate()
-        .map(|(i, c)| {
-            json!({"image": format!("capture-{}.png", i + 1), "size": [c.width, c.height],
-                   "regions": c.regions, "text": c.items})
+        .map(|(i, c)| CaptureMeta {
+            image: format!("capture-{}.png", i + 1),
+            size: [c.width, c.height],
+            regions: &c.regions,
+            text: &c.items,
         })
         .collect();
     files.push((
@@ -681,8 +695,16 @@ fn note_pictures_branch(repo: &str) -> bool {
         let readme = base64::engine::general_purpose::STANDARD.encode(
             b"Pictures of notes filed by Baude's Send Feedback, on the feedback-shots branch.\n",
         );
-        let body =
-            json!({"message": "Pictures of Send Feedback's notes", "content": readme}).to_string();
+        #[derive(Serialize)]
+        struct PutReadme<'a> {
+            message: &'a str,
+            content: String,
+        }
+        let body = serde_json::to_string(&PutReadme {
+            message: "Pictures of Send Feedback's notes",
+            content: readme,
+        })
+        .unwrap_or_default();
         gh(
             &[
                 "api",
@@ -744,12 +766,18 @@ pub fn upload_pictures(
     }
     for (n, (name, data)) in pics {
         let path = format!("{mark}/{name}");
-        let body = json!({
-            "message": format!("{mark}: {name}"),
-            "content": base64::engine::general_purpose::STANDARD.encode(data),
-            "branch": NOTE_PICTURES_BRANCH,
+        #[derive(Serialize)]
+        struct PutPicture<'a> {
+            message: String,
+            content: String,
+            branch: &'a str,
+        }
+        let body = serde_json::to_string(&PutPicture {
+            message: format!("{mark}: {name}"),
+            content: base64::engine::general_purpose::STANDARD.encode(data),
+            branch: NOTE_PICTURES_BRANCH,
         })
-        .to_string();
+        .unwrap_or_default();
         let (ok, out) = gh(
             &[
                 "api",
@@ -877,12 +905,29 @@ pub fn file_issue(folder: &Path, repo: &str, again: bool) -> Result<String, Stri
 }
 
 fn file_claimed(folder: &Path, repo: &str, again: bool) -> Result<String, String> {
+    #[derive(Serialize, Deserialize)]
+    struct KeptIssue {
+        url: String,
+        #[serde(default)]
+        number: Option<u64>,
+        #[serde(default)]
+        repo: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct ListedIssue {
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        number: Option<u64>,
+        #[serde(default)]
+        body: String,
+    }
     let kept = folder.join("issue.json");
     if let Ok(bytes) = std::fs::read(&kept)
-        && let Ok(issue) = serde_json::from_slice::<Value>(&bytes)
-        && let Some(url) = issue["url"].as_str()
+        && let Ok(issue) = serde_json::from_slice::<KeptIssue>(&bytes)
+        && !issue.url.is_empty()
     {
-        return Ok(url.to_owned());
+        return Ok(issue.url);
     }
     let name = folder
         .file_name()
@@ -911,30 +956,31 @@ fn file_claimed(folder: &Path, repo: &str, again: bool) -> Result<String, String
             return Err(out);
         }
         let last = format!("{SENT_FROM} `{mark}`");
-        let found: Vec<Value> = serde_json::from_str(&out).unwrap_or_default();
-        if let Some(issue) = found.iter().find(|i| {
-            i["body"]
-                .as_str()
-                .unwrap_or_default()
+        let found: Vec<ListedIssue> = serde_json::from_str(&out).unwrap_or_default();
+        if let Some(issue) = found.into_iter().find(|i| {
+            i.body
                 .trim_end()
                 .rsplit('\n')
                 .next()
                 .is_some_and(|l| l.trim() == last)
         }) {
-            let url = issue["url"].as_str().unwrap_or_default().to_owned();
-            let _ = std::fs::write(
-                &kept,
-                json!({"url": url, "number": issue["number"], "repo": repo}).to_string(),
-            );
-            return Ok(url);
+            let record = KeptIssue {
+                url: issue.url.clone(),
+                number: issue.number,
+                repo: Some(repo.to_owned()),
+            };
+            let _ = std::fs::write(&kept, serde_json::to_string(&record).unwrap_or_default());
+            return Ok(issue.url);
         }
     }
     let md = std::fs::read_to_string(folder.join("feedback.md")).map_err(|e| e.to_string())?;
     let (url, number) = create_issue(&md, repo, &mark, &folder_files(folder))?;
-    let _ = std::fs::write(
-        &kept,
-        json!({"url": url, "number": number, "repo": repo}).to_string(),
-    );
+    let record = KeptIssue {
+        url: url.clone(),
+        number,
+        repo: Some(repo.to_owned()),
+    };
+    let _ = std::fs::write(&kept, serde_json::to_string(&record).unwrap_or_default());
     Ok(url)
 }
 
@@ -1069,8 +1115,15 @@ mod tests {
     #[test]
     fn region_text() {
         let cap = Capture {
-            items: vec![json!({"x": 0, "y": 0, "w": 100, "h": 10, "text": "one two",
-                               "words": [["one ", 0, 40], ["two", 40, 100]]})],
+            items: vec![Item {
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 10.0,
+                text: "one two".into(),
+                words: Some(vec![("one ".into(), 0.0, 40.0), ("two".into(), 40.0, 100.0)]),
+                ..Item::default()
+            }],
             ..Default::default()
         };
         assert_eq!(cap.text_in((0, 0, 30, 10)), vec!["one"]);

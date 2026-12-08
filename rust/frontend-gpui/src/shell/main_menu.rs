@@ -213,13 +213,12 @@ impl Shell {
         if client_core::main_menu::browser_here(action, host.as_deref(), here.as_deref())
             && let Some(here) = here
         {
-            self.ask_host(
+            self.call_host::<_, client_core::wire::types::BrowserOpened>(
                 &here,
                 client_core::host_ask::browser_open_msg(),
                 cx,
                 |this, reply, cx| {
-                    if let Some(e) = client_core::host_ask::failed(&reply) {
-                        let e = e.to_owned();
+                    if let Err(e) = reply {
                         this.toast(e, cx);
                     }
                 },

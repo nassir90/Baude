@@ -49,11 +49,13 @@ fn open_view(shell: &Rc<Shell>, action: Action, host: Option<String>) {
             let client = shell.here().and_then(|k| shell.network.client(&k));
             let weak = Rc::downgrade(shell);
             glib::spawn_future_local(async move {
-                let reply = tokio_ask(client, client_core::host_ask::browser_open_msg()).await;
-                if let (Some(e), Some(shell)) =
-                    (client_core::host_ask::failed(&reply), weak.upgrade())
-                {
-                    crate::dialogs::toast(&shell.window, e);
+                let reply = crate::settings::tokio_call::<
+                    _,
+                    client_core::wire::types::BrowserOpened,
+                >(client, client_core::host_ask::browser_open_msg())
+                .await;
+                if let (Err(e), Some(shell)) = (reply, weak.upgrade()) {
+                    crate::dialogs::toast(&shell.window, &e);
                 }
             });
         }

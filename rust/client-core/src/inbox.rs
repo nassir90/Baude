@@ -569,36 +569,29 @@ pub fn inbox_bots(app: &AppState) -> Vec<String> {
 
 /// What the Inbox asks of an ask's host, and of a chat waiting on the person.
 impl crate::connection::Client {
-    /// One request, and its first answer; a refusal ("error") as the Err it says.
-    pub(crate) async fn ask_host(
-        &self,
-        message: serde_json::Value,
-    ) -> Result<serde_json::Value, crate::connection::Error> {
-        let mut replies = self.request(message).await?;
-        let reply = crate::rt::timeout(std::time::Duration::from_secs(30), replies.recv())
-            .await
-            .map_err(|_| crate::connection::Error::Timeout)??;
-        if reply["op"] == "error" {
-            return Err(crate::connection::Error::Protocol(
-                reply["error"].as_str().unwrap_or("refused").to_owned(),
-            ));
-        }
-        Ok(reply)
-    }
-
     /// A button of the ask pressed, with its form's values, on the version it was shown.
     pub async fn inbox_press(
         &self,
         ask: &str,
         button: usize,
+        // Schema InboxPress.values holds arbitrary dynamic form field values (string/number/bool).
         values: serde_json::Map<String, serde_json::Value>,
         version: Option<i64>,
     ) -> Result<(), crate::connection::Error> {
-        let mut message = serde_json::json!({"op": "inbox_press", "ask": ask, "button": button, "values": values});
-        if let Some(version) = version {
-            message["version"] = version.into();
-        }
-        self.ask_host(message).await.map(drop)
+        use baude_wire::types::{InboxAnswered, InboxPress, InboxPressOp};
+        let _: InboxAnswered = self
+            .call(&InboxPress {
+                op: InboxPressOp::Value,
+                req: None,
+                trace: None,
+                ask: ask.to_owned(),
+                button: (button as i64).into(),
+                values: Some(Some(values.into_iter().collect())),
+                r#as: None,
+                version: version.map(|v| Some(v.into())),
+            })
+            .await?;
+        Ok(())
     }
 
     /// Closed without answering; quiet: its asker isn't told.
@@ -607,16 +600,31 @@ impl crate::connection::Client {
         ask: &str,
         quiet: bool,
     ) -> Result<(), crate::connection::Error> {
-        self.ask_host(serde_json::json!({"op": "inbox_dismiss", "ask": ask, "quiet": quiet}))
-            .await
-            .map(drop)
+        use baude_wire::types::{InboxDismiss, InboxDismissOp, InboxDone};
+        let _: InboxDone = self
+            .call(&InboxDismiss {
+                op: InboxDismissOp::Value,
+                req: None,
+                trace: None,
+                ask: ask.to_owned(),
+                quiet: Some(quiet),
+            })
+            .await?;
+        Ok(())
     }
 
     /// A stopped ask taken out of every Inbox.
     pub async fn inbox_remove(&self, ask: &str) -> Result<(), crate::connection::Error> {
-        self.ask_host(serde_json::json!({"op": "inbox_remove", "ask": ask}))
-            .await
-            .map(drop)
+        use baude_wire::types::{InboxDone, InboxRemove, InboxRemoveOp};
+        let _: InboxDone = self
+            .call(&InboxRemove {
+                op: InboxRemoveOp::Value,
+                req: None,
+                trace: None,
+                ask: ask.to_owned(),
+            })
+            .await?;
+        Ok(())
     }
 
     /// A usage alert dismissed in every app till its window resets.
@@ -624,11 +632,18 @@ impl crate::connection::Client {
         &self,
         alert: &UsageAlert,
     ) -> Result<(), crate::connection::Error> {
-        self.ask_host(serde_json::json!({
-            "op": "usage_alert_dismiss", "key": alert.key, "window": alert.window, "resets": alert.resets,
-        }))
-        .await
-        .map(drop)
+        use baude_wire::types::{Accepted, UsageAlertDismiss, UsageAlertDismissOp};
+        let _: Accepted = self
+            .call(&UsageAlertDismiss {
+                op: UsageAlertDismissOp::Value,
+                req: None,
+                trace: None,
+                key: alert.key.clone(),
+                window: alert.window.clone(),
+                resets: Some(alert.resets.clone()),
+            })
+            .await?;
+        Ok(())
     }
 
     /// A chat's permission answered: allowed, or denied as the desktop denies it.
@@ -638,18 +653,46 @@ impl crate::connection::Client {
         request_id: &str,
         allow: bool,
     ) -> Result<(), crate::connection::Error> {
+        #[derive(serde::Serialize)]
+        struct ControlResponse<'a> {
+            #[serde(rename = "type")]
+            kind: &'static str,
+            response: ControlResponseBody<'a>,
+        }
+        #[derive(serde::Serialize)]
+        struct ControlResponseBody<'a> {
+            subtype: &'static str,
+            request_id: &'a str,
+            response: PermissionOutcome,
+        }
+        #[derive(serde::Serialize)]
+        struct PermissionOutcome {
+            behavior: &'static str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            message: Option<&'static str>,
+        }
         let response = if allow {
-            serde_json::json!({"behavior": "allow"})
+            PermissionOutcome {
+                behavior: "allow",
+                message: None,
+            }
         } else {
-            serde_json::json!({"behavior": "deny", "message": "The user denied this tool use."})
+            PermissionOutcome {
+                behavior: "deny",
+                message: Some("The user denied this tool use."),
+            }
         };
-        self.ask_host(
-            serde_json::json!({"op": "input", "session": session, "msg": {
-                "type": "control_response",
-                "response": {"subtype": "success", "request_id": request_id, "response": response},
-            }}),
+        self.send_agent_msg(
+            session,
+            &ControlResponse {
+                kind: "control_response",
+                response: ControlResponseBody {
+                    subtype: "success",
+                    request_id,
+                    response,
+                },
+            },
         )
         .await
-        .map(drop)
     }
 }

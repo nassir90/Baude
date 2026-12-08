@@ -26,7 +26,7 @@ use gtk4 as gtk;
 use libadwaita as adw;
 
 use crate::{
-    host_ask, page_editor::PageEditor, review_bar::ReviewBar, side_panel::slide::PaneSlide,
+    page_editor::PageEditor, review_bar::ReviewBar, side_panel::slide::PaneSlide,
     widgets::px,
 };
 
@@ -506,7 +506,15 @@ impl DocsPane {
         for ask in asks {
             let weak = Rc::downgrade(self);
             let token = ask.token;
-            host_ask::ask(&network, &ask.host, ask.request, move |reply| {
+            let request = ask.request;
+            let client = network.client(&ask.host);
+            glib::spawn_future_local(async move {
+                let reply = match client {
+                    Some(client) => tokio::spawn(async move { request.send(&client).await })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string())),
+                    None => Err("the server isn't there".into()),
+                };
                 if let Some(pane) = weak.upgrade() {
                     let asks = pane.core.borrow_mut().took(token, reply, Instant::now());
                     pane.send(asks);

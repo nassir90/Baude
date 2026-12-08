@@ -38,30 +38,24 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
     let mut out: Vec<MetaModel> = settings
         .0
         .get("claude_models")
-        .and_then(Value::as_array)
+        .and_then(|v| serde_json::from_value::<Vec<crate::models::RawModel>>(v.clone()).ok())
         .map(|listed| {
             listed
-                .iter()
-                .filter_map(|m| {
-                    let value = m["value"].as_str().filter(|v| *v != "default")?;
-                    let efforts = if m["supportsEffort"].as_bool() == Some(true) {
-                        m["supportedEffortLevels"]
-                            .as_array()
-                            .map(|l| {
-                                l.iter()
-                                    .filter_map(|e| e.as_str().map(str::to_owned))
-                                    .collect()
-                            })
-                            .unwrap_or_default()
+                .into_iter()
+                .filter(|m| !m.value.is_empty() && m.value != "default")
+                .map(|m| {
+                    let efforts = if m.supports_effort == Some(true) {
+                        m.supported_effort_levels.unwrap_or_default()
                     } else {
                         vec![]
                     };
-                    Some(MetaModel {
-                        value: value.to_owned(),
-                        label: m["displayName"].as_str().unwrap_or(value).to_owned(),
+                    let label = m.display_name.unwrap_or_else(|| m.value.clone());
+                    MetaModel {
+                        value: m.value,
+                        label,
                         efforts,
                         provider: None,
-                    })
+                    }
                 })
                 .collect()
         })
@@ -93,20 +87,20 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
         let Some(info) = host.info.as_ref() else {
             continue;
         };
-        let providers = serde_json::to_value(&info.providers).unwrap_or_default();
-        for provider in providers.as_array().into_iter().flatten() {
-            let pid = provider["id"].as_str().unwrap_or_default();
-            let pname = provider["name"].as_str().unwrap_or(pid);
-            for model in provider["models"].as_array().into_iter().flatten() {
-                if model["tools"].as_bool() == Some(false) {
+        for provider in info.providers.iter().flatten() {
+            let pid = provider.id.as_str();
+            let pname = provider.name.as_deref().unwrap_or(pid);
+            for model in provider.models.iter().flatten() {
+                if model.tools == Some(false) {
                     continue;
                 }
-                let Some(value) = model["value"].as_str() else {
-                    continue;
-                };
+                let value = model.value.as_str();
                 out.push(MetaModel {
                     value: value.to_owned(),
-                    label: model["displayName"].as_str().unwrap_or(value).to_owned(),
+                    label: model
+                        .display_name
+                        .clone()
+                        .unwrap_or_else(|| value.to_owned()),
                     efforts: vec![],
                     provider: Some((pid.to_owned(), name.clone(), pname.to_owned())),
                 });

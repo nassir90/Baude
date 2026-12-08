@@ -4,12 +4,17 @@
 //! thread (each earlier version and what was written between, oldest first), the Bots Forward… offers, and what it
 //! asks of its host: a picture, Forward…, Send now, and words written back with what's attached.
 
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use base64::Engine;
-use baude_wire::types::{InboxAskCommentsItem, InboxPicture, InboxVersion};
+use baude_wire::types::{
+    InboxAskCommentsItem, InboxDone, InboxPicture, InboxPictureGet, InboxPictureGetOp,
+    InboxPictureReply, InboxRoute, InboxRouteOp, InboxSay, InboxSayOp, InboxSendNow,
+    InboxSendNowOp, InboxVersion,
+};
 use regex_lite::Regex;
-use serde_json::{Value, json};
+use serde::Deserialize;
 
 use crate::{
     connection::{Client, Error},
@@ -259,9 +264,13 @@ impl Attachment {
         }
     }
 
-    /// Its content block: {type: image|document, source: {type: base64, media_type, data}, title}.
-    pub fn block(&self) -> Value {
-        serde_json::to_value(self.typed_block()).expect("attachment block serializes")
+    /// Its wire map representation for `InboxSay.attachments` (schema items are open objects).
+    fn wire_map(&self) -> BTreeMap<String, serde_json::Value> {
+        // Schema InboxSay.attachments items are open `type: object` content blocks.
+        match serde_json::to_value(self.typed_block()).expect("attachment block serializes") {
+            serde_json::Value::Object(map) => map.into_iter().collect(),
+            _ => unreachable!(),
+        }
     }
 
     /// Is it a kind an ask's box takes: an image, or a PDF?
@@ -282,11 +291,18 @@ impl Client {
         version: usize,
         name: &str,
     ) -> Result<Vec<u8>, Error> {
-        let reply = self
-            .ask_host(json!({"op": "inbox_picture", "ask": ask, "version": version, "name": name}))
+        let reply: InboxPictureReply = self
+            .call(&InboxPictureGet {
+                op: InboxPictureGetOp::Value,
+                req: None,
+                trace: None,
+                ask: ask.to_owned(),
+                version: (version as i64).into(),
+                name: name.to_owned(),
+            })
             .await?;
         base64::engine::general_purpose::STANDARD
-            .decode(reply["data"].as_str().unwrap_or_default())
+            .decode(&reply.data)
             .map_err(|why| Error::Frame(why.to_string()))
     }
 
@@ -300,59 +316,58 @@ impl Client {
         note: &str,
         to: Option<&Client>,
     ) -> Result<(), Error> {
-        let mut message = json!({"op": "inbox_route", "ask": ask, "bot": bot.session});
-        if !note.trim().is_empty() {
-            message["note"] = note.trim().into();
-        }
-        if to.is_some() {
-            message["bot_host"] = bot.host_id.clone().into();
-            message["bot_name"] = bot.name.clone().into();
-        }
-        let reply = self.ask_host(message).await?;
-        match (reply.get("deliver").filter(|d| !d.is_null()), to) {
-            (Some(deliver), Some(to)) => {
-                #[derive(serde::Serialize)]
-                struct DeliverMsg<'a> {
-                    #[serde(rename = "type")]
-                    kind: &'static str,
-                    uuid: String,
-                    message: DeliverBody<'a>,
-                }
-                #[derive(serde::Serialize)]
-                struct DeliverBody<'a> {
-                    role: &'static str,
-                    // `inbox_route` reply `deliver` is an open agent message content payload (string or blocks).
-                    content: &'a Value,
-                }
-                to.send_agent_msg(
-                    &bot.session,
-                    &DeliverMsg {
-                        kind: "user",
-                        uuid: uuid::Uuid::new_v4().to_string(),
-                        message: DeliverBody {
-                            role: "user",
-                            content: deliver,
-                        },
-                    },
-                )
-                .await
-            }
+        let trimmed = note.trim();
+        let reply: InboxDone = self
+            .call(&InboxRoute {
+                op: InboxRouteOp::Value,
+                req: None,
+                trace: None,
+                ask: ask.to_owned(),
+                bot: Some(Some(bot.session.clone())),
+                bot_host: to.map(|_| bot.host_id.clone()),
+                bot_name: to.map(|_| bot.name.clone()),
+                note: (!trimmed.is_empty()).then(|| trimmed.to_owned()),
+                model: None,
+                effort: None,
+            })
+            .await?;
+        match (reply.deliver, to) {
+            (Some(deliver), Some(to)) => to.send_chat(&bot.session, &deliver).await,
             _ => Ok(()),
         }
     }
 
     /// A model's proposed answer put away, the ask sent to nobody (inbox_route with no Bot).
     pub async fn inbox_route_off(&self, ask: &str) -> Result<(), Error> {
-        self.ask_host(json!({"op": "inbox_route", "ask": ask}))
-            .await
-            .map(drop)
+        let _: InboxDone = self
+            .call(&InboxRoute {
+                op: InboxRouteOp::Value,
+                req: None,
+                trace: None,
+                ask: ask.to_owned(),
+                bot: None,
+                bot_host: None,
+                bot_name: None,
+                note: None,
+                model: None,
+                effort: None,
+            })
+            .await?;
+        Ok(())
     }
 
     /// A comment its chat's model hasn't taken yet given to it now (BaudeInternal#509).
     pub async fn inbox_send_now(&self, ask: &str, comment: &str) -> Result<(), Error> {
-        self.ask_host(json!({"op": "inbox_send_now", "ask": ask, "comment": comment}))
-            .await
-            .map(drop)
+        let _: InboxDone = self
+            .call(&InboxSendNow {
+                op: InboxSendNowOp::Value,
+                req: None,
+                trace: None,
+                ask: ask.to_owned(),
+                comment: comment.to_owned(),
+            })
+            .await?;
+        Ok(())
     }
 
     /// Words written to whoever asked, with what's attached.
@@ -362,11 +377,18 @@ impl Client {
         text: &str,
         attachments: &[Attachment],
     ) -> Result<(), Error> {
-        let mut message = json!({"op": "inbox_say", "ask": ask, "text": text});
-        if !attachments.is_empty() {
-            message["attachments"] = attachments.iter().map(Attachment::block).collect();
-        }
-        self.ask_host(message).await.map(drop)
+        let _: InboxDone = self
+            .call(&InboxSay {
+                op: InboxSayOp::Value,
+                req: None,
+                trace: None,
+                ask: ask.to_owned(),
+                text: text.to_owned(),
+                attachments: (!attachments.is_empty())
+                    .then(|| attachments.iter().map(Attachment::wire_map).collect()),
+            })
+            .await?;
+        Ok(())
     }
 }
 
@@ -376,15 +398,24 @@ pub const ASKS_PERSON: [&str; 2] = ["mcp__chat__ask_user", "mcp__chat__revise_as
 
 /// The ask an ask_user or revise_ask call made or put anew: its result's ask id (toolcards.ask_made).
 pub fn ask_made(output: &str) -> Option<String> {
-    let mut got: Value = serde_json::from_str(output).ok()?;
-    if let Some(content) = got.get("content").and_then(Value::as_array) {
-        let text: String = content.iter().filter_map(|c| c["text"].as_str()).collect();
+    #[derive(Deserialize)]
+    struct AskPart {
+        #[serde(default)]
+        text: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct AskEnvelope {
+        #[serde(default)]
+        ask: Option<String>,
+        #[serde(default)]
+        content: Option<Vec<AskPart>>,
+    }
+    let mut got: AskEnvelope = serde_json::from_str(output).ok()?;
+    if let Some(content) = got.content {
+        let text: String = content.into_iter().filter_map(|c| c.text).collect();
         got = serde_json::from_str(&text).ok()?;
     }
-    got["ask"]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
+    got.ask.filter(|id| !id.is_empty())
 }
 
 /// A host's ask while it waits on the person (waiting, or stopped), as the Inbox has it: what a chat shows under the

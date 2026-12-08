@@ -5,7 +5,7 @@
 //! (DocsView::show): a Bot's (its session), or the host's Shared notebook (session "shared": shareddocs.SharedPage).
 //!
 //! The view is a state machine both frontends drive: what it asks of its host comes out as [`Ask`]s, each sent with
-//! Client::request and its first reply handed back to [`DocsView::took`]; [`DocsView::tick`] sends a save that's due.
+//! [`DocsRequest::send`] and its reply handed back to [`DocsView::took`]; [`DocsView::tick`] sends a save that's due.
 //! The frontend draws [`DocsView::tracked`] in its page editor (again when [`DocsView::take_reload`] says so), and
 //! hands back what's written in it ([`DocsView::typed`]).
 
@@ -14,9 +14,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::{Value, json};
+use baude_wire::types::{
+    BotDocs, BotDocsAction, BotDocsOp, BotDocsReply, BotDocsReplyChange, BotDocsReplyOp,
+    Error as WireError, Memory, MemoryOp, MemoryReply, MemoryReplyOp,
+};
 
 use crate::{
+    connection::Client,
     copy::say,
     markdown_page::{self as page, HOME, Tracked},
     review::{Bar, Whole},
@@ -38,11 +42,53 @@ pub struct DocsTarget {
     pub session: String,
 }
 
+/// Typed wire request emitted by [`DocsView`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum DocsRequest {
+    Memory(Memory),
+    BotDocs(BotDocs),
+}
+
+/// Typed wire reply accepted by [`DocsView::took`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum DocsReply {
+    Memory(MemoryReply),
+    BotDocs(BotDocsReply),
+    Error(Box<WireError>),
+}
+
+impl DocsRequest {
+    /// Send this request over a host client and decode its typed reply.
+    pub async fn send(&self, client: &Client) -> Result<DocsReply, String> {
+        let answer = tokio::time::timeout(Duration::from_secs(60), async {
+            match self {
+                Self::Memory(req) => match client.call_or_error::<Memory, MemoryReply>(req).await {
+                    Ok(Ok(reply)) => Ok(DocsReply::Memory(reply)),
+                    Ok(Err(err)) => Ok(DocsReply::Error(err)),
+                    Err(e) => Err(e.to_string()),
+                },
+                Self::BotDocs(req) => {
+                    match client.call_or_error::<BotDocs, BotDocsReply>(req).await {
+                        Ok(Ok(reply)) => Ok(DocsReply::BotDocs(reply)),
+                        Ok(Err(err)) => Ok(DocsReply::Error(err)),
+                        Err(e) => Err(e.to_string()),
+                    }
+                }
+            }
+        })
+        .await;
+        match answer {
+            Ok(res) => res,
+            Err(_) => Err("the server didn't answer".into()),
+        }
+    }
+}
+
 /// A request for its host, and what it's for (handed back with its reply).
 #[derive(Clone, Debug)]
 pub struct Ask {
     pub host: String,
-    pub request: Value,
+    pub request: DocsRequest,
     pub token: Token,
 }
 
@@ -122,19 +168,29 @@ pub struct DocsView {
     marks: BTreeMap<String, String>,
     review_docs: bool,
     listed: bool,
-    doc_base: Option<Value>,
+    doc_base: Option<BotDocsReply>,
     doc_sending: bool,
     doc_save_due: Option<Instant>,
     index: usize,
     toasts: Vec<String>,
 }
 
-fn said(reply: &Value) -> Option<String> {
-    reply["error"]
-        .as_str()
-        .or_else(|| reply["message"].as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+fn change_str(change: Option<BotDocsReplyChange>) -> Option<&'static str> {
+    match change {
+        Some(BotDocsReplyChange::Added) => Some("added"),
+        Some(BotDocsReplyChange::Removed) => Some("removed"),
+        Some(BotDocsReplyChange::Moved) => Some("moved"),
+        Some(BotDocsReplyChange::Edited) => Some("edited"),
+        None => None,
+    }
+}
+
+fn said_error(err: &WireError) -> Option<String> {
+    (!err.error.is_empty()).then(|| err.error.clone())
+}
+
+fn json_number(value: f64) -> Option<serde_json::Number> {
+    serde_json::Number::from_f64(value)
 }
 
 impl DocsView {
@@ -232,7 +288,8 @@ impl DocsView {
         let from = self
             .doc_base
             .as_ref()
-            .and_then(|b| b["from"].as_str().map(str::to_owned));
+            .and_then(|b| b.from.as_ref().and_then(Option::as_deref))
+            .map(str::to_owned);
         Bar::new(
             self.tracked.proposals.len(),
             self.index,
@@ -251,13 +308,19 @@ impl DocsView {
         self.doc
             .as_ref()
             .and(self.doc_base.as_ref())
-            .and_then(|b| Whole::of(b["change"].as_str()))
+            .and_then(|b| Whole::of(change_str(b.change.flatten())))
     }
 
-    fn ask(&self, request: Value, kind: Kind) -> Ask {
+    fn target_session(&self) -> String {
+        self.target
+            .as_ref()
+            .expect("a notebook shown")
+            .session
+            .clone()
+    }
+
+    fn ask(&self, request: DocsRequest, kind: Kind) -> Ask {
         let target = self.target.as_ref().expect("a notebook shown");
-        let mut request = request;
-        request["session"] = json!(target.session);
         Ask {
             host: target.host.clone(),
             request,
@@ -345,12 +408,35 @@ impl DocsView {
     }
 
     fn read_memory(&self) -> Ask {
-        self.ask(json!({"op": "memory"}), Kind::ReadMemory)
+        self.ask(
+            DocsRequest::Memory(Memory {
+                op: MemoryOp::Value,
+                req: None,
+                trace: None,
+                session: self.target_session(),
+                text: None,
+                seen: None,
+                base_mtime: None,
+            }),
+            Kind::ReadMemory,
+        )
     }
 
     fn list(&self, refresh_open: bool) -> Ask {
         self.ask(
-            json!({"op": "bot_docs", "action": "list", "review": true}),
+            DocsRequest::BotDocs(BotDocs {
+                op: BotDocsOp::Value,
+                req: None,
+                trace: None,
+                session: self.target_session(),
+                action: BotDocsAction::List,
+                path: None,
+                text: None,
+                review: Some(true),
+                seen: None,
+                revision: None,
+                decision: None,
+            }),
             Kind::List {
                 review: true,
                 refresh_open,
@@ -428,8 +514,15 @@ impl DocsView {
             });
         }
         self.sending += 1;
-        let mut request = json!({"op": "memory", "text": text, "seen": seen});
-        request["base_mtime"] = json!(base.mtime);
+        let request = DocsRequest::Memory(Memory {
+            op: MemoryOp::Value,
+            req: None,
+            trace: None,
+            session: self.target_session(),
+            text: Some(text),
+            seen: Some(seen.clone()),
+            base_mtime: Some(base.mtime.and_then(json_number)),
+        });
         self.ask(
             request,
             Kind::SaveMemory {
@@ -475,7 +568,7 @@ impl DocsView {
     }
 
     /// A reply to an ask (Err: its host not reached, or gone before it answered: the transport's words).
-    pub fn took(&mut self, token: Token, reply: Result<Value, String>, now: Instant) -> Vec<Ask> {
+    pub fn took(&mut self, token: Token, reply: Result<DocsReply, String>, now: Instant) -> Vec<Ask> {
         let mine = token.round == self.round;
         match token.kind {
             Kind::ReadMemory => {
@@ -487,12 +580,13 @@ impl DocsView {
                         self.reached(false, None);
                         Vec::new()
                     }
-                    Ok(r) if r["op"] == "error" => {
-                        let why = said(&r).unwrap_or_else(|| say("bot_memory.no_reason", &[]));
+                    Ok(DocsReply::Error(err)) => {
+                        let why =
+                            said_error(&err).unwrap_or_else(|| say("bot_memory.no_reason", &[]));
                         self.reached(false, Some(why));
                         Vec::new()
                     }
-                    Ok(r) => {
+                    Ok(DocsReply::Memory(r)) => {
                         if self.dirty || self.save_due.is_some() || self.sending > 0 {
                             self.again = true;
                         } else {
@@ -500,6 +594,7 @@ impl DocsView {
                         }
                         Vec::new()
                     }
+                    Ok(DocsReply::BotDocs(_)) => Vec::new(),
                 }
             }
             Kind::SaveMemory {
@@ -512,47 +607,76 @@ impl DocsView {
                     return Vec::new();
                 }
                 self.sending = self.sending.saturating_sub(1);
-                let r = match reply {
-                    Ok(r) => r,
-                    Err(why) => json!({"op": "error", "error": why}),
-                };
-                let text = r["text"].as_str().unwrap_or("").to_owned();
-                let mtime = r["mtime"].as_f64();
-                if r["op"] == "error" && r.get("text").is_some() && tries > 1 {
-                    let again = Base {
-                        text: base.text,
-                        seen: base.seen,
-                        mtime,
-                        theirs: Some(text),
-                    };
-                    return vec![self.send(again, ours, seen, tries - 1)];
-                }
-                if r["op"] == "error" {
-                    let why = said(&r).unwrap_or_else(|| say("bot_memory.no_reason", &[]));
-                    self.toasts
-                        .push(say("bot_memory.couldnt_save", &[("why", why.into())]));
-                    self.dirty = true;
-                    return Vec::new();
-                }
-                let on = Base {
-                    theirs: (text != ours).then(|| text.clone()),
-                    text: ours,
-                    seen: r["seen"].as_str().unwrap_or(&seen).to_owned(),
-                    mtime,
-                };
-                if self.dirty || self.save_due.is_some() {
-                    self.base = Some(on);
-                    return if self.save_due.is_none() {
-                        self.flush()
-                    } else {
+                match reply {
+                    Ok(DocsReply::Error(err)) => {
+                        if let Some(text) = err.text.clone()
+                            && tries > 1
+                        {
+                            let mtime = err
+                                .mtime
+                                .as_ref()
+                                .and_then(Option::as_ref)
+                                .and_then(serde_json::Number::as_f64);
+                            let again = Base {
+                                text: base.text,
+                                seen: base.seen,
+                                mtime,
+                                theirs: Some(text),
+                            };
+                            return vec![self.send(again, ours, seen, tries - 1)];
+                        }
+                        let why =
+                            said_error(&err).unwrap_or_else(|| say("bot_memory.no_reason", &[]));
+                        self.toasts
+                            .push(say("bot_memory.couldnt_save", &[("why", why.into())]));
+                        self.dirty = true;
                         Vec::new()
-                    };
+                    }
+                    Err(why) => {
+                        let why = if why.is_empty() {
+                            say("bot_memory.no_reason", &[])
+                        } else {
+                            why
+                        };
+                        self.toasts
+                            .push(say("bot_memory.couldnt_save", &[("why", why.into())]));
+                        self.dirty = true;
+                        Vec::new()
+                    }
+                    Ok(DocsReply::Memory(r)) => {
+                        let text = r.text.clone().unwrap_or_default();
+                        let mtime = r
+                            .mtime
+                            .as_ref()
+                            .and_then(Option::as_ref)
+                            .and_then(serde_json::Number::as_f64);
+                        let on = Base {
+                            theirs: (text != ours).then(|| text.clone()),
+                            text: ours,
+                            seen: r
+                                .seen
+                                .as_ref()
+                                .and_then(Option::as_deref)
+                                .unwrap_or(&seen)
+                                .to_owned(),
+                            mtime,
+                        };
+                        if self.dirty || self.save_due.is_some() {
+                            self.base = Some(on);
+                            return if self.save_due.is_none() {
+                                self.flush()
+                            } else {
+                                Vec::new()
+                            };
+                        }
+                        self.take_memory(&r);
+                        if std::mem::take(&mut self.again) {
+                            return vec![self.read_memory()];
+                        }
+                        Vec::new()
+                    }
+                    Ok(DocsReply::BotDocs(_)) => Vec::new(),
                 }
-                self.take_memory(&r);
-                if std::mem::take(&mut self.again) {
-                    return vec![self.read_memory()];
-                }
-                Vec::new()
             }
             Kind::List {
                 review,
@@ -561,16 +685,30 @@ impl DocsView {
                 if !mine {
                     return Vec::new();
                 }
-                let r = reply.unwrap_or(Value::Null);
-                if r["op"] != "bot_docs" && review {
-                    return vec![self.ask(
-                        json!({"op": "bot_docs", "action": "list"}),
-                        Kind::List {
-                            review: false,
-                            refresh_open,
-                        },
-                    )];
-                }
+                let Ok(DocsReply::BotDocs(r)) = reply else {
+                    if review {
+                        return vec![self.ask(
+                            DocsRequest::BotDocs(BotDocs {
+                                op: BotDocsOp::Value,
+                                req: None,
+                                trace: None,
+                                session: self.target_session(),
+                                action: BotDocsAction::List,
+                                path: None,
+                                text: None,
+                                review: None,
+                                seen: None,
+                                revision: None,
+                                decision: None,
+                            }),
+                            Kind::List {
+                                review: false,
+                                refresh_open,
+                            },
+                        )];
+                    }
+                    return Vec::new();
+                };
                 self.listed_reply(&r);
                 if refresh_open
                     && self.doc.is_some()
@@ -591,29 +729,63 @@ impl DocsView {
                     return Vec::new();
                 }
                 match reply {
-                    Ok(r) if r["op"] == "bot_docs" => {
+                    Ok(DocsReply::BotDocs(r)) => {
                         self.doc_read(&page, r, now);
                         Vec::new()
                     }
-                    Ok(r) if review && !self.review_docs && !missing(&r) => vec![self.ask(
-                        json!({"op": "bot_docs", "action": "read", "path": page::page_path(&page)}),
-                        Kind::ReadDoc {
-                            page,
-                            doc_round,
-                            review: false,
-                        },
-                    )],
-                    Ok(r) if missing(&r) => {
+                    Ok(DocsReply::Error(err))
+                        if review && !self.review_docs && !missing_error(&err) =>
+                    {
+                        vec![self.ask(
+                            DocsRequest::BotDocs(BotDocs {
+                                op: BotDocsOp::Value,
+                                req: None,
+                                trace: None,
+                                session: self.target_session(),
+                                action: BotDocsAction::Read,
+                                path: Some(page::page_path(&page)),
+                                text: None,
+                                review: None,
+                                seen: None,
+                                revision: None,
+                                decision: None,
+                            }),
+                            Kind::ReadDoc {
+                                page,
+                                doc_round,
+                                review: false,
+                            },
+                        )]
+                    }
+                    Ok(DocsReply::Error(err)) if missing_error(&err) => {
                         // (nothing written in it yet: empty, made as it's written in)
-                        self.doc_read(&page, json!({"op": "bot_docs", "text": ""}), now);
+                        self.doc_read(
+                            &page,
+                            BotDocsReply {
+                                op: BotDocsReplyOp::Value,
+                                req: None,
+                                session: self.target_session(),
+                                entries: None,
+                                path: None,
+                                text: Some(String::new()),
+                                changes: None,
+                                seen: None,
+                                revision: None,
+                                change: None,
+                                from: None,
+                            },
+                            now,
+                        );
                         Vec::new()
                     }
-                    Ok(r) => {
-                        let why = said(&r).unwrap_or_else(|| say("bot_memory.no_reason", &[]));
+                    Ok(DocsReply::Error(err)) => {
+                        let why =
+                            said_error(&err).unwrap_or_else(|| say("bot_memory.no_reason", &[]));
                         self.toasts
                             .push(say("bot_memory.couldnt_load_doc", &[("why", why.into())]));
                         Vec::new()
                     }
+                    Ok(DocsReply::Memory(_)) => Vec::new(),
                     Err(why) => {
                         self.toasts
                             .push(say("bot_memory.couldnt_load_doc", &[("why", why.into())]));
@@ -622,29 +794,36 @@ impl DocsView {
                 }
             }
             Kind::WriteDoc { page, doc_round } => {
-                let ok = reply.as_ref().is_ok_and(|r| r["op"] == "bot_docs");
                 let mut asks = Vec::new();
-                if mine && doc_round == self.doc_round && self.doc_sending {
-                    self.doc_sending = false;
-                    self.sensitive = true;
-                    if ok {
-                        self.doc_read(&page, reply.clone().unwrap(), now);
-                    } else if reply.as_ref().ok().and_then(said)
-                        == Some(say("host_errors.doc_changed", &[]))
-                    {
-                        asks.push(self.load_doc(&page));
+                match reply {
+                    Ok(DocsReply::BotDocs(r)) => {
+                        if mine && doc_round == self.doc_round && self.doc_sending {
+                            self.doc_sending = false;
+                            self.sensitive = true;
+                            self.doc_read(&page, r, now);
+                        }
+                        if mine {
+                            asks.push(self.list(false));
+                        }
                     }
-                }
-                if !ok {
-                    let why = match &reply {
-                        Ok(r) => said(r).unwrap_or_else(|| say("bot_memory.no_reason", &[])),
-                        Err(why) => why.clone(),
-                    };
-                    self.toasts
-                        .push(say("bot_memory.couldnt_save", &[("why", why.into())]));
-                }
-                if mine && ok {
-                    asks.push(self.list(false));
+                    other => {
+                        let why = match &other {
+                            Ok(DocsReply::Error(err)) => {
+                                said_error(err).unwrap_or_else(|| say("bot_memory.no_reason", &[]))
+                            }
+                            Err(why) => why.clone(),
+                            _ => say("bot_memory.no_reason", &[]),
+                        };
+                        if mine && doc_round == self.doc_round && self.doc_sending {
+                            self.doc_sending = false;
+                            self.sensitive = true;
+                            if why == say("host_errors.doc_changed", &[]) {
+                                asks.push(self.load_doc(&page));
+                            }
+                        }
+                        self.toasts
+                            .push(say("bot_memory.couldnt_save", &[("why", why.into())]));
+                    }
                 }
                 asks
             }
@@ -652,18 +831,24 @@ impl DocsView {
     }
 
     /// The memory as its host has it (a read's, or a save's reply), shown unless it is already.
-    fn take_memory(&mut self, r: &Value) {
+    fn take_memory(&mut self, r: &MemoryReply) {
         self.reached(true, None);
         self.status = None;
-        let text = r["text"].as_str().unwrap_or("").to_owned();
-        let seen = r["seen"]
-            .as_str()
+        let text = r.text.clone().unwrap_or_default();
+        let seen = r
+            .seen
+            .as_ref()
+            .and_then(Option::as_deref)
             .map_or_else(|| text.clone(), str::to_owned);
         self.mark_page(HOME, (seen != text).then_some("edited"));
         self.base = Some(Base {
             text: text.clone(),
             seen: seen.clone(),
-            mtime: r["mtime"].as_f64(),
+            mtime: r
+                .mtime
+                .as_ref()
+                .and_then(Option::as_ref)
+                .and_then(serde_json::Number::as_f64),
             theirs: None,
         });
         if self.doc.is_some() {
@@ -690,21 +875,15 @@ impl DocsView {
         }
     }
 
-    fn listed_reply(&mut self, r: &Value) {
-        if r["op"] != "bot_docs" {
-            return;
-        }
+    fn listed_reply(&mut self, r: &BotDocsReply) {
         self.listed = true;
-        self.review_docs = r.get("changes").is_some();
-        let mut marks: BTreeMap<String, String> = r["changes"]
-            .as_object()
-            .into_iter()
+        self.review_docs = r.changes.is_some();
+        let mut marks: BTreeMap<String, String> = r
+            .changes
+            .iter()
             .flatten()
             .filter_map(|(path, kind)| {
-                Some((
-                    path.strip_suffix(".md")?.replace('/', ":"),
-                    kind.as_str()?.to_owned(),
-                ))
+                Some((path.strip_suffix(".md")?.replace('/', ":"), kind.clone()))
             })
             .collect();
         if (self.dirty || self.sending > 0 || !self.review_docs) && self.base.is_some() {
@@ -717,16 +896,11 @@ impl DocsView {
                 }
             }
         }
-        self.entries = r["entries"]
-            .as_array()
-            .into_iter()
+        self.entries = r
+            .entries
+            .iter()
             .flatten()
-            .filter_map(|e| {
-                Some((
-                    e["path"].as_str()?.to_owned(),
-                    e["directory"].as_bool().unwrap_or(false),
-                ))
-            })
+            .map(|e| (e.path.clone(), e.directory))
             .collect();
         let mut all = self.entries.clone();
         all.extend(
@@ -756,9 +930,15 @@ impl DocsView {
         if self.doc.is_none() {
             if let Some(base) = self.base.clone() {
                 self.reload = true;
-                self.take_memory(
-                    &json!({"text": base.text, "seen": base.seen, "mtime": base.mtime}),
-                );
+                self.take_memory(&MemoryReply {
+                    op: MemoryReplyOp::Value,
+                    req: None,
+                    session: self.target_session(),
+                    text: Some(base.text),
+                    seen: Some(Some(base.seen)),
+                    mtime: Some(base.mtime.and_then(json_number)),
+                    path: None,
+                });
             }
             asks.push(self.read_memory());
             return asks;
@@ -770,13 +950,20 @@ impl DocsView {
     fn load_doc(&mut self, page: &str) -> Ask {
         self.doc_round += 1;
         let review = self.review_docs || !self.listed;
-        let mut request =
-            json!({"op": "bot_docs", "action": "read", "path": page::page_path(page)});
-        if review {
-            request["review"] = json!(true);
-        }
         self.ask(
-            request,
+            DocsRequest::BotDocs(BotDocs {
+                op: BotDocsOp::Value,
+                req: None,
+                trace: None,
+                session: self.target_session(),
+                action: BotDocsAction::Read,
+                path: Some(page::page_path(page)),
+                text: None,
+                review: review.then_some(true),
+                seen: None,
+                revision: None,
+                decision: None,
+            }),
             Kind::ReadDoc {
                 page: page.to_owned(),
                 doc_round: self.doc_round,
@@ -785,15 +972,13 @@ impl DocsView {
         )
     }
 
-    fn doc_read(&mut self, page: &str, r: Value, _now: Instant) {
+    fn doc_read(&mut self, page: &str, r: BotDocsReply, _now: Instant) {
         if Some(page) != self.doc.as_deref() {
             return;
         }
-        let text = r["text"].as_str().unwrap_or("").to_owned();
-        let seen = r["seen"]
-            .as_str()
-            .map_or_else(|| text.clone(), str::to_owned);
-        let kind = r["change"].as_str().map(str::to_owned);
+        let text = r.text.clone().unwrap_or_default();
+        let seen = r.seen.clone().unwrap_or_else(|| text.clone());
+        let kind = change_str(r.change.flatten());
         let before = self.doc_base.is_none();
         if before || self.tracked.kept != seen || self.tracked.written() != text {
             self.tracked = Tracked::new(&seen, &text);
@@ -801,9 +986,9 @@ impl DocsView {
         }
         self.doc_base = Some(r);
         self.sensitive = true;
-        self.editable = Whole::of(kind.as_deref()).is_none();
+        self.editable = Whole::of(kind).is_none();
         self.status = None;
-        self.mark_page(page, kind.as_deref());
+        self.mark_page(page, kind);
     }
 
     /// What's written or decided on a doc page (not the memory) saved, against the revision it was read at.
@@ -816,23 +1001,42 @@ impl DocsView {
             return Vec::new();
         }
         let (text, seen) = (self.tracked.written(), self.tracked.kept.clone());
-        let base_text = base["text"].as_str().unwrap_or("");
+        let base_text = base.text.as_deref().unwrap_or("");
         if decision.is_none()
             && text == base_text
-            && seen == base["seen"].as_str().unwrap_or(base_text)
+            && seen == base.seen.as_deref().unwrap_or(base_text)
         {
             return Vec::new();
         }
-        let mut request = json!({"op": "bot_docs", "action": "write", "path": page::page_path(&page),
-                                 "text": text});
-        if let Some(revision) = base.get("revision") {
-            request["action"] = json!("review");
-            request["seen"] = json!(seen);
-            request["revision"] = revision.clone();
-            if let Some(decision) = decision {
-                request["decision"] = json!(decision);
-            }
-        }
+        let request = if let Some(revision) = base.revision {
+            DocsRequest::BotDocs(BotDocs {
+                op: BotDocsOp::Value,
+                req: None,
+                trace: None,
+                session: self.target_session(),
+                action: BotDocsAction::Review,
+                path: Some(page::page_path(&page)),
+                text: Some(text),
+                review: None,
+                seen: Some(seen),
+                revision: Some(revision),
+                decision,
+            })
+        } else {
+            DocsRequest::BotDocs(BotDocs {
+                op: BotDocsOp::Value,
+                req: None,
+                trace: None,
+                session: self.target_session(),
+                action: BotDocsAction::Write,
+                path: Some(page::page_path(&page)),
+                text: Some(text),
+                review: None,
+                seen: None,
+                revision: None,
+                decision: None,
+            })
+        };
         self.doc_sending = true;
         self.sensitive = false;
         vec![self.ask(
@@ -877,10 +1081,10 @@ impl DocsView {
             .doc_base
             .as_ref()
             .filter(|_| self.doc.is_some())
-            .and_then(|b| b["change"].as_str().map(str::to_owned));
+            .and_then(|b| change_str(b.change.flatten()));
         let shown = self.shown_page().to_owned();
         let left = !self.tracked.proposals.is_empty();
-        self.mark_page(&shown, left.then(|| kind.as_deref().unwrap_or("edited")));
+        self.mark_page(&shown, left.then(|| kind.unwrap_or("edited")));
         self.save_soon(now);
         Vec::new()
     }
@@ -894,16 +1098,9 @@ impl DocsView {
 }
 
 /// Whether an error reply to a plain bot_docs read says the file isn't there.
-fn missing(reply: &Value) -> bool {
-    if reply["op"] == "bot_docs" {
-        return reply["text"].as_str().unwrap_or("").is_empty()
-            && reply["seen"].as_str().unwrap_or("").is_empty()
-            && reply["change"].is_null();
-    }
-    said(reply).is_some_and(|s| {
-        let low = s.to_lowercase();
-        low.contains("no such file") || low.contains("not found")
-    })
+fn missing_error(err: &WireError) -> bool {
+    let low = err.error.to_lowercase();
+    low.contains("no such file") || low.contains("not found")
 }
 
 /// tracked's kept made new (what's written in the editor): one edit, from the first character that differs to the
@@ -939,6 +1136,7 @@ pub fn set_kept(tracked: &mut Tracked, new: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use baude_wire::types::ErrorOp;
 
     fn target() -> Option<DocsTarget> {
         Some(DocsTarget {
@@ -956,7 +1154,15 @@ mod tests {
         let read = asks[0].token.clone();
         view.took(
             read,
-            Ok(json!({"op": "memory", "text": "a\nb\nc\n", "seen": "a\nb\n"})),
+            Ok(DocsReply::Memory(MemoryReply {
+                op: MemoryReplyOp::Value,
+                req: None,
+                session: "s".into(),
+                text: Some("a\nb\nc\n".into()),
+                seen: Some(Some("a\nb\n".into())),
+                mtime: None,
+                path: None,
+            })),
             now,
         );
         assert!(view.take_reload());
@@ -966,15 +1172,38 @@ mod tests {
         let later = now + Duration::from_millis(SAVE_MS + 1);
         let save = view.tick(later);
         assert_eq!(save.len(), 1);
-        assert_eq!(save[0].request["text"], "A\nb\nc\n");
-        assert_eq!(save[0].request["seen"], "A\nb\n");
+        let DocsRequest::Memory(ref req) = save[0].request else {
+            panic!("expected Memory request");
+        };
+        assert_eq!(req.text.as_deref(), Some("A\nb\nc\n"));
+        assert_eq!(req.seen.as_deref(), Some("A\nb\n"));
         // (refused: the agent wrote since; merged and sent again)
         let again = view.took(
             save[0].token.clone(),
-            Ok(json!({"op": "error", "error": "changed", "text": "a\nb\nc\nd\n", "mtime": 2.0})),
+            Ok(DocsReply::Error(Box::new(WireError {
+                op: ErrorOp::Value,
+                req: None,
+                error: "changed".into(),
+                code: None,
+                detail: None,
+                denied: None,
+                plain: None,
+                gone: None,
+                missing: None,
+                draft: None,
+                session: None,
+                text: Some("a\nb\nc\nd\n".into()),
+                seen: None,
+                mtime: Some(json_number(2.0)),
+                path: None,
+                ask: None,
+            }))),
             later,
         );
-        assert_eq!(again[0].request["text"], "A\nb\nc\nd\n");
+        let DocsRequest::Memory(ref req) = again[0].request else {
+            panic!("expected Memory request");
+        };
+        assert_eq!(req.text.as_deref(), Some("A\nb\nc\nd\n"));
     }
 
     #[test]

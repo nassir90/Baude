@@ -451,7 +451,7 @@ impl Shell {
         let Some(key) = m.ask.clone() else { return };
         let name = m.name.clone();
         let k = key.clone();
-        self.ask_host(
+        self.call_host::<_, client_core::wire::types::Updating>(
             &key,
             mesh_versions::update_msg(),
             cx,
@@ -524,12 +524,10 @@ impl Shell {
                         .remotes
                         .get(h)
                         .and_then(|r| r.info.as_ref())
-                        .and_then(|i| serde_json::to_value(&i.restart).ok())
+                        .and_then(|i| i.restart.clone().flatten())
                 })
             })
-            .filter(|v| v.is_object())
-            .or(initial)
-            .unwrap_or(Value::Null);
+            .or(initial);
         let chat = |id: &str| {
             self.network.read(|app| {
                 let s = app
@@ -538,20 +536,22 @@ impl Shell {
                     .get(&hostkey)?
                     .chats
                     .iter()
-                    .find(|c| c.id == id)?
-                    .clone();
-                let v = serde_json::to_value(&s).ok()?;
-                let name = v["bot"]["name"]
-                    .as_str()
-                    .map(str::to_owned)
+                    .find(|c| c.id == id)?;
+                let name = s
+                    .bot
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map(|b| b.name.clone())
                     .unwrap_or_default();
-                let bot = v["bot"]
-                    .is_object()
-                    .then(|| (hostkey.clone(), id.to_owned(), name.clone()));
+                let bot = s
+                    .bot
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map(|_| (hostkey.clone(), id.to_owned(), name.clone()));
                 Some((name, bot))
             })
         };
-        let rows = restart::blockers(&state, &own, &hostkey, chat);
+        let rows = restart::blockers(state.as_ref(), &own, &hostkey, chat);
         let list: AnyElement = if rows.is_empty() {
             kit::boxed(
                 vec![
@@ -614,7 +614,10 @@ impl Shell {
                     None => h.as_ref().map(|_| restart::free_msg()),
                 };
                 if let (Some(msg), Some(h)) = (msg, h.clone()) {
-                    this.ask_host(&h, msg, cx, |_, _, _| {});
+                    let client = this.client_for(&h);
+                    let _ = this
+                        .runtime
+                        .spawn(async move { restart::send_restart(client, &msg).await });
                 }
             }
         };
@@ -712,36 +715,52 @@ impl Shell {
             return;
         };
         let k = key.clone();
-        self.ask_host(
-            &key,
-            restart::restart_msg(false),
-            cx,
-            move |this, reply, cx| {
-                if reply["code"] == restart::UNSUPPORTED {
-                    this.ask_host(&k, restart::older_msg(false), cx, |this, reply, cx| {
-                        if reply["op"] == "busy" {
-                            let n = reply["sessions"].as_array().map_or(1, |s| s.len().max(1));
-                            this.toast(say("hosts.restart_waiting", &[("n", n.into())]), cx);
-                        }
-                    });
-                    return;
-                }
-                if reply["op"] == "error" || reply.get("error").is_some() {
-                    this.toast(
-                        say(
-                            "hosts.restart_failed",
-                            &[("why", host_ask::said(&reply).into())],
-                        ),
-                        cx,
-                    );
-                    return;
+        let client = self.client_for(&key);
+        let task = self
+            .runtime
+            .spawn(async move { restart::send_restart(client, &restart::restart_msg(false)).await });
+        cx.spawn(async move |weak, cx| {
+            let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = weak.update(cx, |this, cx| {
+                match reply {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(err)) if err.code == Some(restart::UNSUPPORTED) => {
+                        let client = this.client_for(&k);
+                        let older = this.runtime.spawn(async move {
+                            restart::send_quit(client, &restart::older_msg(false)).await
+                        });
+                        cx.spawn(async move |weak, cx| {
+                            if let Ok(Ok(restart::QuitReply::Busy(busy))) = older.await {
+                                let n = busy.sessions.as_ref().map_or(1, |s| s.len().max(1));
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.toast(
+                                        say("hosts.restart_waiting", &[("n", n.into())]),
+                                        cx,
+                                    );
+                                });
+                            }
+                        })
+                        .detach();
+                        return;
+                    }
+                    Ok(Err(err)) => {
+                        this.toast(
+                            say("hosts.restart_failed", &[("why", err.error.into())]),
+                            cx,
+                        );
+                        return;
+                    }
+                    Err(why) => {
+                        this.toast(say("hosts.restart_failed", &[("why", why.into())]), cx);
+                        return;
+                    }
                 }
                 let state = this.network.read(|app| {
                     app.hosts
                         .remotes
                         .get(&k)
                         .and_then(|r| r.info.as_ref())
-                        .and_then(|i| serde_json::to_value(&i.restart).ok())
+                        .and_then(|i| i.restart.clone().flatten())
                 });
                 if let Some(said) = state.as_ref().and_then(|s| restart::said(s, None)) {
                     this.toast_with(
@@ -754,8 +773,10 @@ impl Shell {
                         cx,
                     );
                 }
-            },
-        );
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// ☰ → Quit Baude: the daemon (asked first when something runs), every Emission, then Baude.
@@ -771,54 +792,69 @@ impl Shell {
             cx.quit();
             return;
         };
-        self.ask_host(
-            &key,
-            restart::quit_msg(confirmed),
-            cx,
-            move |this, reply, cx| {
-                if reply["op"] == "busy" && !confirmed {
-                    let why = restart::quit_blockers(&reply, &host_filter::this_machine());
-                    this.area.overlays.push(Overlay::Alert {
-                        id: "quit",
-                        heading: say("code_apart.quit_heading", &[("app", "Baude".into())]),
-                        body: Some(format!(
-                            "{}\n{}",
-                            say("code_apart.quit_body", &[("app", "Baude".into())]),
-                            why.iter()
-                                .map(|w| format!("• {w}"))
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        )),
-                        choices: vec![
-                            Choice {
-                                id: "cancel",
-                                label: say("common.cancel", &[]),
-                                kind: Response::Plain,
-                            },
-                            Choice {
-                                id: "quit",
-                                label: say("code_apart.quit", &[]),
-                                kind: Response::Destructive,
-                            },
-                        ],
-                        data: Value::Null,
-                    });
-                    return;
+        let client = self.client_for(&key);
+        let task = self.runtime.spawn(async move {
+            restart::send_quit(client, &restart::quit_msg(confirmed)).await
+        });
+        cx.spawn(async move |weak, cx| {
+            let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = weak.update(cx, |this, cx| {
+                match reply {
+                    Ok(restart::QuitReply::Quitting(_)) => {
+                        restart::quit_emissions();
+                        cx.quit();
+                    }
+                    Ok(restart::QuitReply::Busy(busy)) if !confirmed => {
+                        let why = restart::quit_blockers(&busy, &host_filter::this_machine());
+                        this.area.overlays.push(Overlay::Alert {
+                            id: "quit",
+                            heading: say("code_apart.quit_heading", &[("app", "Baude".into())]),
+                            body: Some(format!(
+                                "{}\n{}",
+                                say("code_apart.quit_body", &[("app", "Baude".into())]),
+                                why.iter()
+                                    .map(|w| format!("• {w}"))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            )),
+                            choices: vec![
+                                Choice {
+                                    id: "cancel",
+                                    label: say("common.cancel", &[]),
+                                    kind: Response::Plain,
+                                },
+                                Choice {
+                                    id: "quit",
+                                    label: say("code_apart.quit", &[]),
+                                    kind: Response::Destructive,
+                                },
+                            ],
+                            data: Value::Null,
+                        });
+                    }
+                    Ok(restart::QuitReply::Busy(_)) => {
+                        this.toast(
+                            say("code_apart.quit_failed", &[("why", "busy".into())]),
+                            cx,
+                        );
+                    }
+                    Ok(restart::QuitReply::Error(err)) => {
+                        this.toast(
+                            say("code_apart.quit_failed", &[("why", err.error.into())]),
+                            cx,
+                        );
+                    }
+                    Err(why) => {
+                        this.toast(
+                            say("code_apart.quit_failed", &[("why", why.into())]),
+                            cx,
+                        );
+                    }
                 }
-                if reply["op"] == "error" || reply["op"] == "busy" || reply.get("error").is_some() {
-                    this.toast(
-                        say(
-                            "code_apart.quit_failed",
-                            &[("why", host_ask::said(&reply).into())],
-                        ),
-                        cx,
-                    );
-                    return;
-                }
-                restart::quit_emissions();
-                cx.quit();
-            },
-        );
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// ☰ → Copy Transcript for an Issue.
@@ -945,22 +981,25 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let listed = self
-            .network
-            .read(|app| {
-                app.hosts
-                    .remotes
-                    .get(host)
-                    .and_then(|r| r.chats.iter().find(|c| c.id == session))
-                    .and_then(|s| serde_json::to_value(s).ok())
-            })
-            .unwrap_or(Value::Null);
-        let bot = listed.get("bot").filter(|b| b.is_object()).cloned();
-        let name =
-            bot_settings::first_name(bot.as_ref(), listed["title"].as_str().unwrap_or_default());
+        let listed = self.network.read(|app| {
+            app.hosts
+                .remotes
+                .get(host)
+                .and_then(|r| r.chats.iter().find(|c| c.id == session))
+                .cloned()
+        });
+        let bot = listed.as_ref().and_then(|s| s.bot.clone().flatten());
+        let title = listed
+            .as_ref()
+            .and_then(|s| s.title.as_ref().and_then(Option::as_deref))
+            .unwrap_or_default();
+        let name = bot_settings::first_name(bot.as_ref(), title);
         let entry = self.input(&say("common.name", &[]), &name, window, cx);
         // (the name focused as it opens, as Python's entry.grab_focus())
         entry.update(cx, |s, cx| s.focus(window, cx));
+        let has_picture = bot
+            .as_ref()
+            .is_some_and(|b| b.picture.as_ref().and_then(Option::as_ref).is_some());
         self.area.overlays.push(Overlay::BotSettings {
             host: host.to_owned(),
             session: session.to_owned(),
@@ -969,17 +1008,14 @@ impl Shell {
             picked: None,
             is_bot: bot.is_some(),
         });
-        if bot
-            .as_ref()
-            .is_some_and(|b| b["picture"].as_str().is_some_and(|p| !p.is_empty()))
-        {
-            self.ask_host(
+        if has_picture {
+            self.call_host::<_, client_core::wire::types::BotPictureReply>(
                 host,
                 bot_settings::picture_msg(session),
                 cx,
                 |this, reply, _| {
-                    if let Some(Overlay::BotSettings { picture, .. }) =
-                        this.area.overlays.last_mut()
+                    if let (Ok(reply), Some(Overlay::BotSettings { picture, .. })) =
+                        (reply, this.area.overlays.last_mut())
                     {
                         *picture = bot_settings::picture_of(&reply);
                     }
@@ -1092,11 +1128,16 @@ impl Shell {
                     };
                     let msg = bot_settings::bot_msg(&session, &typed, picked.as_deref());
                     this.close_overlay(cx);
-                    this.ask_host(&host, msg, cx, |this, reply, cx| {
-                        if let Some(why) = bot_settings::failed(&reply) {
-                            this.toast(why, cx);
-                        }
-                    });
+                    this.call_host::<_, client_core::wire::types::BotSetReply>(
+                        &host,
+                        msg,
+                        cx,
+                        |this, reply, cx| {
+                            if let Err(why) = reply {
+                                this.toast(bot_settings::failed(&why), cx);
+                            }
+                        },
+                    );
                 }))
                 .into_any_element(),
         ];

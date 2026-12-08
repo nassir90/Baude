@@ -1,16 +1,19 @@
 //! What a window does with a chat on its host: start one, attach to it and read its transcript, send it what's
 //! typed, change its model, effort, mode or fast mode (and ask its agent what they are), as windowremote.py does.
 
+use std::collections::BTreeMap;
+
 use baude_wire::types::{
-    Accepted, Attach, Attached, Input, Session, Start, Started, Transcript as TranscriptRequest,
-    TranscriptReply,
+    Accepted, Attach, AttachOp, Attached, ContextUsage, Detach, DetachOp, Input, InputOp, Session,
+    Start, StartOp, Started, Transcript as TranscriptRequest, TranscriptOp, TranscriptReply,
 };
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
 use crate::{
     connection::{Client, Error},
     copy::say,
+    models::RawModel,
     state::{AppState, HostItem},
 };
 
@@ -67,21 +70,85 @@ pub enum ChatSetting {
     Interrupt,
 }
 
+/// Typed agent control request sent inside a stream-json `control_request` envelope.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "subtype", rename_all = "snake_case")]
+pub enum ControlRequest {
+    SetModel { model: String },
+    SetPermissionMode { mode: String },
+    ApplyFlagSettings { settings: FlagSettings },
+    Interrupt,
+    Initialize,
+    GetSettings,
+    GetContextUsage,
+    StopTask { task_id: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlagSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<bool>,
+}
+
 impl ChatSetting {
     /// The control request that asks for it.
-    pub fn request(&self) -> Value {
+    pub fn request(&self) -> ControlRequest {
         match self {
-            Self::Model(model) => json!({"subtype": "set_model", "model": model}),
-            Self::Mode(mode) => json!({"subtype": "set_permission_mode", "mode": mode}),
-            Self::Effort(level) => {
-                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": level}})
-            }
-            Self::Fast(fast) => {
-                json!({"subtype": "apply_flag_settings", "settings": {"fastMode": fast}})
-            }
-            Self::Interrupt => json!({"subtype": "interrupt"}),
+            Self::Model(model) => ControlRequest::SetModel {
+                model: model.clone(),
+            },
+            Self::Mode(mode) => ControlRequest::SetPermissionMode { mode: mode.clone() },
+            Self::Effort(level) => ControlRequest::ApplyFlagSettings {
+                settings: FlagSettings {
+                    effort_level: Some(level.clone()),
+                    fast_mode: None,
+                },
+            },
+            Self::Fast(fast) => ControlRequest::ApplyFlagSettings {
+                settings: FlagSettings {
+                    effort_level: None,
+                    fast_mode: Some(*fast),
+                },
+            },
+            Self::Interrupt => ControlRequest::Interrupt,
         }
     }
+}
+
+#[derive(Serialize)]
+struct UserEnvelope<C: Serialize> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    uuid: String,
+    message: UserMessage<C>,
+}
+
+#[derive(Serialize)]
+struct UserMessage<C: Serialize> {
+    role: &'static str,
+    content: C,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum OutgoingBlock {
+    Text {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        text: String,
+    },
+    Attachment(crate::inboxask::AttachmentBlock),
+}
+
+#[derive(Serialize)]
+struct ControlEnvelope<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    request_id: &'a str,
+    request: &'a ControlRequest,
 }
 
 impl Client {
@@ -96,39 +163,48 @@ impl Client {
         prompt: &str,
         attach: Option<bool>,
     ) -> Result<Session, Error> {
-        let mut request = json!({"op": "start", "prompt": prompt});
-        let fields = request.as_object_mut().unwrap();
-        if let Some(answers) = attach {
-            fields.insert("attach".into(), json!(true));
-            fields.insert("answers".into(), json!(answers));
-        }
-        if prompt.is_empty() {
-            fields.insert("draft".into(), json!(true));
-        }
-        for (key, value) in [
-            ("cwd", cwd),
-            ("model", options.model.as_deref()),
-            (
-                "mode",
-                Some(
-                    options
-                        .mode
-                        .as_deref()
-                        .unwrap_or(default_mode(options.model.as_deref())),
-                ),
-            ),
-            ("effort", options.effort.as_deref()),
-        ] {
-            if let Some(value) = value {
-                fields.insert(key.into(), json!(value));
-            }
-        }
-        if options.fast {
-            fields.insert("fast".into(), json!(true));
-        }
-        let reply: Started = self
-            .call(&serde_json::from_value::<Start>(request)?)
-            .await?;
+        let mode = options
+            .mode
+            .as_deref()
+            .unwrap_or(default_mode(options.model.as_deref()))
+            .to_owned();
+        let request = Start {
+            op: StartOp::Value,
+            req: None,
+            trace: None,
+            prompt: Some(prompt.to_owned()),
+            cwd: cwd.map(str::to_owned),
+            model: options.model.clone().map(Some),
+            fast: options.fast.then_some(true),
+            effort: options.effort.clone().map(Some),
+            account: None,
+            mode: Some(Some(mode)),
+            group: None,
+            title: None,
+            attach: attach.map(|_| true),
+            answers: attach,
+            spawned_by: None,
+            bot_of: None,
+            task_run: None,
+            system: None,
+            add_dirs: None,
+            allowed_tools: None,
+            disallowed_tools: None,
+            fork_from: None,
+            ask_timeout: None,
+            ask_default: None,
+            draft: prompt.is_empty().then_some(true),
+            ephemeral: None,
+            adopt: None,
+            env: None,
+            start_key: None,
+            app_tools: None,
+            grace: None,
+            as_meta: None,
+            r#as: None,
+            bot: None,
+        };
+        let reply: Started = self.call(&request).await?;
         reply
             .session
             .ok_or_else(|| Error::Protocol("host started no session".into()))
@@ -138,16 +214,29 @@ impl Client {
     /// chat asks (permissions, questions); false, the host leaves those to a window that does.
     pub async fn attach_chat(&self, session: &str, answers: bool) -> Result<(), Error> {
         let _: Attached = self
-            .call(&serde_json::from_value::<Attach>(
-                json!({"op": "attach", "session": session, "live": true, "answers": answers}),
-            )?)
+            .call(&Attach {
+                op: AttachOp::Value,
+                req: None,
+                trace: None,
+                session: session.to_owned(),
+                live: Some(true),
+                answers: Some(answers),
+                app_tools: None,
+                always_allow: None,
+                env: None,
+            })
             .await?;
         self.read_chat(session).await
     }
 
     pub async fn detach_chat(&self, session: &str) -> Result<(), Error> {
-        self.notify(json!({"op": "detach", "session": session}))
-            .await
+        self.send(&Detach {
+            op: DetachOp::Value,
+            req: None,
+            trace: None,
+            session: session.to_owned(),
+        })
+        .await
     }
 
     /// The chat's transcript read page by page into the host's state (Transcript.chunks).
@@ -155,9 +244,14 @@ impl Client {
         let mut offset = 0;
         loop {
             let frame: TranscriptReply = self
-                .call(&serde_json::from_value::<TranscriptRequest>(json!({
-                    "op": "transcript", "session": session, "offset": offset, "limit": 1024 * 1024
-                }))?)
+                .call(&TranscriptRequest {
+                    op: TranscriptOp::Value,
+                    req: None,
+                    trace: None,
+                    session: session.to_owned(),
+                    offset: Some(offset.into()),
+                    limit: Some((1024 * 1024).into()),
+                })
                 .await?;
             match (
                 frame.next.as_ref().and_then(baude_wire::Integer::as_i64),
@@ -169,11 +263,28 @@ impl Client {
         }
     }
 
-    pub(crate) async fn chat_input(&self, session: &str, message: Value) -> Result<(), Error> {
+    /// Send a typed agent stream-json message as an `Input` wire request.
+    pub(crate) async fn send_agent_msg<M: Serialize + Sync>(
+        &self,
+        session: &str,
+        message: &M,
+    ) -> Result<(), Error> {
+        // Schema Input.request.json `msg` is an open agent stream-json object (`BTreeMap<String, Value>`).
+        let msg: BTreeMap<String, serde_json::Value> = match serde_json::to_value(message)? {
+            serde_json::Value::Object(map) => map.into_iter().collect(),
+            _ => return Err(Error::Protocol("agent input must be an object".into())),
+        };
         let _: Accepted = self
-            .call(&serde_json::from_value::<Input>(
-                json!({"op": "input", "session": session, "msg": message}),
-            )?)
+            .call(&Input {
+                op: InputOp::Value,
+                req: None,
+                trace: None,
+                session: session.to_owned(),
+                msg: Some(msg),
+                as_agent: None,
+                as_meta: None,
+                r#as: None,
+            })
             .await?;
         Ok(())
     }
@@ -188,36 +299,59 @@ impl Client {
         if attachments.is_empty() {
             return self.send_chat(session, content).await;
         }
-        let mut blocks = vec![json!({"type": "text", "text": content})];
-        blocks.extend(attachments.iter().map(crate::inboxask::Attachment::block));
-        self.chat_input(
+        let mut blocks = vec![OutgoingBlock::Text {
+            kind: "text",
+            text: content.to_owned(),
+        }];
+        blocks.extend(
+            attachments
+                .iter()
+                .map(|a| OutgoingBlock::Attachment(a.typed_block())),
+        );
+        self.send_agent_msg(
             session,
-            json!({
-                "type": "user", "uuid": Uuid::new_v4().to_string(),
-                "message": {"role": "user", "content": blocks}
-            }),
+            &UserEnvelope {
+                kind: "user",
+                uuid: Uuid::new_v4().to_string(),
+                message: UserMessage {
+                    role: "user",
+                    content: blocks,
+                },
+            },
         )
         .await
     }
 
     /// What's typed, sent to the chat.
     pub async fn send_chat(&self, session: &str, content: &str) -> Result<(), Error> {
-        self.chat_input(
+        self.send_agent_msg(
             session,
-            json!({
-                "type": "user", "uuid": Uuid::new_v4().to_string(),
-                "message": {"role": "user", "content": content}
-            }),
+            &UserEnvelope {
+                kind: "user",
+                uuid: Uuid::new_v4().to_string(),
+                message: UserMessage {
+                    role: "user",
+                    content,
+                },
+            },
         )
         .await
     }
 
     /// A control request sent to a chat's agent; gives its request id, for control_reply to find its answer by.
-    pub async fn control(&self, session: &str, request: Value) -> Result<String, Error> {
+    pub async fn control(
+        &self,
+        session: &str,
+        request: &ControlRequest,
+    ) -> Result<String, Error> {
         let request_id = Uuid::new_v4().to_string();
-        self.chat_input(
+        self.send_agent_msg(
             session,
-            json!({"type": "control_request", "request_id": request_id, "request": request}),
+            &ControlEnvelope {
+                kind: "control_request",
+                request_id: &request_id,
+                request,
+            },
         )
         .await?;
         Ok(request_id)
@@ -228,17 +362,31 @@ impl Client {
         session: &str,
         setting: &ChatSetting,
     ) -> Result<String, Error> {
-        self.control(session, setting.request()).await
+        self.control(session, &setting.request()).await
     }
 }
 
-/// The answer to a control request (its response's response), once the agent's given it: read from what the chat's
-/// sent since it was attached. None: not yet, or refused.
-pub fn control_reply<'a>(
-    app: &'a AppState,
+#[derive(Deserialize)]
+struct ControlResponseEnvelope<T> {
+    #[serde(rename = "type")]
+    kind: String,
+    response: ControlResponseInner<T>,
+}
+
+#[derive(Deserialize)]
+struct ControlResponseInner<T> {
+    subtype: String,
+    request_id: String,
+    response: T,
+}
+
+/// The typed answer to a control request, once the agent's given it: decoded from what the chat's sent since it was
+/// attached. None: not yet, or refused.
+pub fn control_reply<T: DeserializeOwned>(
+    app: &AppState,
     chat: &HostItem,
     request_id: &str,
-) -> Option<&'a Value> {
+) -> Option<T> {
     app.hosts
         .remotes
         .get(&chat.host)?
@@ -248,11 +396,11 @@ pub fn control_reply<'a>(
         .iter()
         .rev()
         .find_map(|frame| {
-            let response = &frame["response"];
-            (frame["type"] == "control_response"
-                && response["request_id"] == request_id
-                && response["subtype"] == "success")
-                .then(|| &response["response"])
+            let env: ControlResponseEnvelope<T> = serde_json::from_value(frame.clone()).ok()?;
+            (env.kind == "control_response"
+                && env.response.subtype == "success"
+                && env.response.request_id == request_id)
+                .then_some(env.response.response)
         })
 }
 
@@ -268,43 +416,62 @@ pub struct ChatAsked {
 /// What the chat's agent said to ChatAsked's requests, so far.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatSettings {
-    pub models: Vec<Value>,
+    pub models: Vec<RawModel>,
     pub mode: Option<String>,
     pub effort: Option<String>,
     pub model: Option<String>,
-    pub usage: Option<Value>,
+    pub usage: Option<ContextUsage>,
+}
+
+#[derive(Default, Deserialize)]
+struct InitResponse {
+    #[serde(default)]
+    models: Vec<RawModel>,
+    #[serde(default)]
+    current_permission_mode: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct SettingsResponse {
+    #[serde(default)]
+    applied: AppliedSettings,
+}
+
+#[derive(Default, Deserialize)]
+struct AppliedSettings {
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
 }
 
 impl ChatAsked {
     pub async fn ask(client: &Client, id: &str) -> Result<Self, Error> {
         Ok(Self {
-            initialize: client.control(id, json!({"subtype": "initialize"})).await?,
-            settings: client
-                .control(id, json!({"subtype": "get_settings"}))
-                .await?,
-            usage: client
-                .control(id, json!({"subtype": "get_context_usage"}))
-                .await?,
+            initialize: client.control(id, &ControlRequest::Initialize).await?,
+            settings: client.control(id, &ControlRequest::GetSettings).await?,
+            usage: client.control(id, &ControlRequest::GetContextUsage).await?,
         })
     }
 
     pub fn read(&self, app: &AppState, chat: &HostItem) -> ChatSettings {
-        let init = control_reply(app, chat, &self.initialize);
-        let applied = control_reply(app, chat, &self.settings).map(|r| &r["applied"]);
-        let text = |v: Option<&Value>| {
-            v.and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
+        let init: Option<InitResponse> = control_reply(app, chat, &self.initialize);
+        let settings: Option<SettingsResponse> = control_reply(app, chat, &self.settings);
+        let non_empty = |s: Option<String>| s.filter(|s| !s.is_empty());
+        let (models, mode) = match init {
+            Some(init) => (init.models, non_empty(init.current_permission_mode)),
+            None => (Vec::new(), None),
+        };
+        let (effort, model) = match settings {
+            Some(s) => (non_empty(s.applied.effort), non_empty(s.applied.model)),
+            None => (None, None),
         };
         ChatSettings {
-            models: init
-                .and_then(|r| r["models"].as_array())
-                .cloned()
-                .unwrap_or_default(),
-            mode: text(init.map(|r| &r["current_permission_mode"])),
-            effort: text(applied.map(|a| &a["effort"])),
-            model: text(applied.map(|a| &a["model"])),
-            usage: control_reply(app, chat, &self.usage).cloned(),
+            models,
+            mode,
+            effort,
+            model,
+            usage: control_reply(app, chat, &self.usage),
         }
     }
 }
@@ -322,9 +489,21 @@ pub fn fmt_tokens(n: u64) -> String {
 }
 
 /// The context bar's count and fill from get_context_usage's answer ("24k / 200k", 0.12); None: no window known.
-pub fn context_count(usage: &Value) -> Option<(String, f64)> {
-    let used = usage["totalTokens"].as_u64().unwrap_or(0);
-    let total = usage["maxTokens"].as_u64().filter(|t| *t > 0)?;
+pub fn context_count(usage: &ContextUsage) -> Option<(String, f64)> {
+    let used = usage
+        .total_tokens
+        .as_ref()
+        .and_then(Option::as_ref)
+        .and_then(baude_wire::Integer::as_i64)
+        .and_then(|n| u64::try_from(n).ok())
+        .unwrap_or(0);
+    let total = usage
+        .max_tokens
+        .as_ref()
+        .and_then(Option::as_ref)
+        .and_then(baude_wire::Integer::as_i64)
+        .and_then(|n| u64::try_from(n).ok())
+        .filter(|t| *t > 0)?;
     let count = say(
         "context_usage.count",
         &[

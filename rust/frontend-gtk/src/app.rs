@@ -25,7 +25,6 @@ use client_core::{
 use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use libadwaita::{self as adw, prelude::*};
-use serde_json::{Value, json};
 
 use crate::{chat, side_panel::SidePanel, sidebar::Sidebar, style::Style, widgets::*};
 
@@ -796,7 +795,7 @@ impl Shell {
                 .map(|(asked, item)| asked.read(app, item))
                 .unwrap_or_default();
             // (no chat's agent asked yet: Claude's models as the host last heard them, its info's init)
-            let listed: Vec<Value> = host
+            let listed = host
                 .as_ref()
                 .and_then(|host| {
                     app.hosts
@@ -805,10 +804,10 @@ impl Shell {
                         .info
                         .as_ref()?
                         .init
-                        .clone()
-                        .flatten()
+                        .as_ref()
+                        .and_then(Option::as_ref)
+                        .map(client_core::models::models_from_init)
                 })
-                .and_then(|init| init.get("models")?.as_array().cloned())
                 .unwrap_or_default();
             (title, said, listed)
         });
@@ -1150,7 +1149,7 @@ impl Shell {
         let id = item.id.clone();
         let task = tokio::spawn(async move {
             client
-                .control(&id, json!({"subtype": "get_context_usage"}))
+                .control(&id, &client_core::chat::ControlRequest::GetContextUsage)
                 .await
         });
         self.finish(task, move |shell, request_id| {

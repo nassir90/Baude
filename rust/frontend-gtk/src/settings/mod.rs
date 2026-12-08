@@ -443,17 +443,21 @@ fn theme_row(shell: &Rc<Shell>) -> adw::ComboRow {
     let fill = Rc::new(fill);
     let picked = shell.settings.current().theme().map(str::to_owned);
     fill(
-        prefs::theme_names(&Value::Null, picked.as_deref()),
+        prefs::theme_names(None, picked.as_deref()),
         picked.as_deref(),
     );
     let client = shell.here().and_then(|key| shell.network.client(&key));
     let (weak, fill2) = (Rc::downgrade(shell), Rc::clone(&fill));
     glib::spawn_future_local(async move {
-        let reply = tokio_ask(client, client_core::host_ask::themes_msg()).await;
+        let reply = tokio_call::<_, client_core::wire::types::ThemesReply>(
+            client,
+            client_core::host_ask::themes_msg(),
+        )
+        .await;
         if let Some(shell) = weak.upgrade() {
             let settings = shell.settings.current();
             fill2(
-                prefs::theme_names(&reply, settings.theme()),
+                prefs::theme_names(reply.ok().as_ref(), settings.theme()),
                 settings.theme(),
             );
         }
@@ -557,10 +561,15 @@ fn auto_restart_row(shell: &Rc<Shell>) -> adw::SwitchRow {
 }
 
 /// The one-reply ask, on the runtime (the host's connection is there), awaited on the GTK thread.
-pub async fn tokio_ask(client: Option<client_core::connection::Client>, msg: Value) -> Value {
-    let task = tokio::spawn(host_ask::ask(client, msg));
-    task.await
-        .unwrap_or_else(|e| host_ask::error(e.to_string()))
+pub async fn tokio_call<
+    Q: client_core::wire::Message + Send + Sync + 'static,
+    R: client_core::wire::Message + Send + 'static,
+>(
+    client: Option<client_core::connection::Client>,
+    request: Q,
+) -> Result<R, String> {
+    let task = tokio::spawn(async move { host_ask::call::<Q, R>(client, &request).await });
+    task.await.unwrap_or_else(|e| Err(e.to_string()))
 }
 
 /// Meta's group: Model, Provider, Effort, Run commands, Code mode (meta.settings_group).

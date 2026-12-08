@@ -15,14 +15,13 @@ use std::{
 
 use client_core::{
     copy::say,
-    terminal::link::{self, Call, Op, Pending, Screen},
+    terminal::link::{self, Call, CloseReply, InfoReply, ListReply, Op, Pending, ReadReply, Screen},
 };
 use frontend_gtk::style::Style;
 use gtk::{gio, glib, prelude::*};
 use gtk4 as gtk;
 use libadwaita as adw;
 use adw::prelude::*;
-use serde_json::{Value, json};
 pub use term::Term;
 
 use crate::{APP_ID, Launch};
@@ -331,12 +330,18 @@ impl App {
         };
         let bot = request.bot.as_ref();
         match request.op {
-            Op::Info => call.answer(json!({"pid": std::process::id(), "app": "multiplex", "opens": true})),
+            Op::Info => call.answer(&InfoReply {
+                pid: std::process::id(),
+                app: "multiplex".into(),
+                opens: true,
+            }),
             Op::List { query } => {
                 let terms = self.terms.borrow();
-                let out: Vec<Value> =
-                    terms.iter().filter_map(|t| link::listed(t.as_ref(), "multiplex", &query)).map(Value::Object).collect();
-                call.answer(json!({"terminals": out}));
+                let out = terms
+                    .iter()
+                    .filter_map(|t| link::listed(t.as_ref(), "multiplex", &query))
+                    .collect();
+                call.answer(&ListReply { terminals: out });
             }
             Op::Open { argv, cwd, title, show } => {
                 let term = self.open(argv, cwd, title, show);
@@ -347,9 +352,10 @@ impl App {
             Op::Read { terminal, above } => match self.find(&terminal) {
                 Ok(term) => {
                     term.touched(bot);
-                    let mut out = link::info(term.as_ref(), "multiplex");
-                    out.extend(link::screen(term.as_ref(), above));
-                    call.answer(Value::Object(out));
+                    call.answer(&ReadReply {
+                        info: link::info(term.as_ref(), "multiplex"),
+                        screen: link::screen(term.as_ref(), above),
+                    });
                 }
                 Err(why) => call.fail(why),
             },
@@ -387,7 +393,9 @@ impl App {
             Op::Close { terminal } => match self.find(&terminal) {
                 Ok(term) => {
                     term.touched(bot);
-                    call.answer(json!({"closed": term.id}));
+                    call.answer(&CloseReply {
+                        closed: term.id.clone(),
+                    });
                     term.close();
                 }
                 Err(why) => call.fail(why),
@@ -408,7 +416,7 @@ impl App {
             let mut still = Vec::new();
             for (pending, term, call) in all {
                 match pending.check(term.as_ref() as &dyn Screen) {
-                    Some(reply) => call.answer(reply),
+                    Some(reply) => call.answer(&reply),
                     None => {
                         if term.bot.borrow().is_some() {
                             term.glow_on(None);

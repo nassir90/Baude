@@ -67,7 +67,7 @@ pub fn shown<'a>(state: &'a State, chat: &str, want: &str) -> Vec<&'a Ref> {
         .filter(|r| {
             !((matches!(r.status.as_str(), "not_found" | "pending")
                 && !state.strong.contains(&r.surface))
-                || r.flag("plain")
+                || r.data.plain.unwrap_or(false)
                 || names::cloud_provider(&r.surface))
         })
         .filter(|r| {
@@ -195,11 +195,14 @@ pub fn card(signal: &Signal, surface: &str) -> Option<Card> {
     let mut card = card_of(&r, &signal.root);
     card.known = signal.known_as(surface);
     if r.kind == "tool" && r.status == "resolved" {
-        let name = if r.str("tool").is_empty() {
-            r.canonical.clone()
-        } else {
-            r.str("tool").to_owned()
-        };
+        let name = r
+            .data
+            .tool
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&r.canonical)
+            .to_owned();
+        // Raw tool-call JSON inputs (arbitrary JSON per tool).
         let calls: Vec<&Value> = events
             .iter()
             .filter_map(|e| match e {
@@ -235,7 +238,7 @@ pub fn card(signal: &Signal, surface: &str) -> Option<Card> {
                 .map(|(n, d)| {
                     format!(
                         "{n} ({})",
-                        if d.get("built_in").and_then(Value::as_bool) == Some(true) {
+                        if d.built_in {
                             "built in"
                         } else {
                             "defined here"
@@ -279,14 +282,11 @@ pub fn db_target(
         }
     }
     let r = signal.with(|s| s.refs.get(surface).cloned())?;
-    if r.status == "pending" || r.flag("context") {
+    if r.status == "pending" || r.data.has_context() {
         return None;
     }
-    if let Some(live) = r.data.get("db").and_then(Value::as_object) {
-        return live
-            .get("table")
-            .and_then(Value::as_str)
-            .map(|t| (Some(t.to_owned()), None));
+    if let Some(live) = &r.data.db {
+        return live.table.clone().map(|t| (Some(t), None));
     }
     let defs: Vec<&refs::Loc> = r.locations.iter().filter(|l| l.role != "used").collect();
     if !(r.kind == "symbol"
@@ -314,7 +314,7 @@ pub fn card_of(r: &Ref, root: &str) -> Card {
         && (matches!(
             r.kind.as_str(),
             "commit" | "branch" | "pr" | "tool" | "subagent" | "skill"
-        ) || r.flag("context"));
+        ) || r.data.has_context());
     let kind_label = r.kind_label();
     let mut places = Vec::new();
     for (i, l) in r.locations.iter().enumerate() {
@@ -400,28 +400,17 @@ pub fn card_of(r: &Ref, root: &str) -> Card {
     });
     let inputs = (r.kind == "tool" && r.status == "resolved").then(|| {
         r.data
-            .get("input")
-            .and_then(Value::as_array)
+            .input
+            .as_deref()
             .map(|fields| {
                 fields
                     .iter()
                     .map(|f| {
                         (
-                            f.get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_owned(),
-                            f.get("type")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .chars()
-                                .take(200)
-                                .collect(),
-                            f.get("required").and_then(Value::as_bool).unwrap_or(false),
-                            f.get("doc")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_owned(),
+                            f.name.clone(),
+                            f.kind.chars().take(200).collect(),
+                            f.required,
+                            f.doc.clone(),
                         )
                     })
                     .collect()
@@ -451,8 +440,10 @@ pub fn card_of(r: &Ref, root: &str) -> Card {
         read_from,
         run_names: r.run_names(),
         git: matches!(r.kind.as_str(), "commit" | "branch") && r.status == "resolved",
-        kube_context: (r.kind == "k8s" && r.flag("context") && !r.flag("cluster_only"))
-            .then(|| r.str("context").to_owned()),
+        kube_context: (r.kind == "k8s"
+            && r.data.has_context()
+            && !r.data.cluster_only.unwrap_or(false))
+        .then(|| r.data.context.clone().unwrap_or_default()),
         schema: r
             .locations
             .iter()
@@ -462,11 +453,7 @@ pub fn card_of(r: &Ref, root: &str) -> Card {
         } else {
             say("signal.search_again_one", &[])
         },
-        output: r
-            .data
-            .get("output_text")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        output: r.data.output_text.clone(),
         inputs,
         called: None,
         kinds_line: None,
@@ -477,8 +464,9 @@ pub fn card_of(r: &Ref, root: &str) -> Card {
 /// Kubernetes object (SignalPage.facts).
 pub fn facts(r: &Ref) -> Vec<String> {
     let d = &r.data;
-    let s = |k: &str| d.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
-    let n = |k: &str| d.get(k).and_then(Value::as_i64).unwrap_or(0);
+    fn opt(v: &Option<String>) -> &str {
+        v.as_deref().unwrap_or("")
+    }
     let link = |url: &str, text: &str| format!("<a href=\"{}\">{}</a>", esc(url), esc(text));
     let dim = |text: &str| format!("<span alpha=\"70%\">{}</span>", esc(text));
     let mut out = Vec::new();
@@ -487,10 +475,10 @@ pub fn facts(r: &Ref) -> Vec<String> {
     }
     match r.kind.as_str() {
         "tool" => {
-            if !s("description").is_empty() {
-                out.push(esc(&s("description")));
+            if !opt(&d.description).is_empty() {
+                out.push(esc(opt(&d.description)));
             }
-            if let Some(asks) = d.get("permission").and_then(Value::as_bool) {
+            if let Some(asks) = d.permission {
                 out.push(say(
                     if asks {
                         "signal_card.asks_yes"
@@ -500,19 +488,22 @@ pub fn facts(r: &Ref) -> Vec<String> {
                     &[],
                 ));
             }
-            if s("source") == "anthropic" {
-                let mut where_ = say("signal_card.claude_code", &[("version", s("cli").into())])
-                    .trim()
-                    .to_owned();
-                if !s("sdk").is_empty() && d.contains_key("input") {
-                    where_ += &say("signal_card.sdk_types", &[("version", s("sdk").into())]);
+            if opt(&d.source) == "anthropic" {
+                let mut where_ = say(
+                    "signal_card.claude_code",
+                    &[("version", opt(&d.cli).into())],
+                )
+                .trim()
+                .to_owned();
+                if !opt(&d.sdk).is_empty() && d.input.is_some() {
+                    where_ += &say("signal_card.sdk_types", &[("version", opt(&d.sdk).into())]);
                 }
                 let docs = format!(
                     "https://code.claude.com/docs/en/tools-reference{}",
-                    if s("anchor").is_empty() {
+                    if opt(&d.anchor).is_empty() {
                         String::new()
                     } else {
-                        format!("#{}", s("anchor"))
+                        format!("#{}", opt(&d.anchor))
                     }
                 );
                 out.push(format!(
@@ -520,10 +511,10 @@ pub fn facts(r: &Ref) -> Vec<String> {
                     dim(&where_).trim_end_matches("</span>"),
                     link(&docs, &say("signal_card.docs", &[]))
                 ));
-            } else if s("source") == "mcp" {
+            } else if opt(&d.source) == "mcp" {
                 out.push(dim(&say(
                     "signal_card.from_mcp",
-                    &[("server", s("server").into())],
+                    &[("server", opt(&d.server).into())],
                 )));
             } else {
                 out.push(dim(&say("signal_card.no_schema", &[])));
@@ -531,107 +522,103 @@ pub fn facts(r: &Ref) -> Vec<String> {
             return out;
         }
         "subagent" | "skill" => {
-            if !s("description").is_empty() {
-                out.push(esc(&s("description")));
+            if !opt(&d.description).is_empty() {
+                out.push(esc(opt(&d.description)));
             }
-            for (key, label) in [
-                ("model", say("common.model", &[])),
-                ("tools", say("lookup.tools", &[])),
+            for (val, label) in [
+                (opt(&d.model), say("common.model", &[])),
+                (opt(&d.tools), say("lookup.tools", &[])),
             ] {
-                if !s(key).is_empty() {
-                    out.push(format!("{label}: {}", tt(&s(key))));
+                if !val.is_empty() {
+                    out.push(format!("{label}: {}", tt(val)));
                 }
             }
-            if r.flag("built_in") {
+            if d.built_in.unwrap_or(false) {
                 out.push(dim(&say("signal_card.built_in", &[])));
             }
             return out;
         }
         _ => {}
     }
-    if r.kind == "k8s" && !s("kind").is_empty() {
+    if r.kind == "k8s" && !opt(&d.kind).is_empty() {
         out.push(format!(
             "<b>{}</b> {}{}",
-            esc(&s("kind")),
-            tt(&s("name")),
-            if s("namespace").is_empty() {
+            esc(opt(&d.kind)),
+            tt(opt(&d.name)),
+            if opt(&d.namespace).is_empty() {
                 String::new()
             } else {
                 esc(&say(
                     "signal_card.in_namespace",
                     &[("namespace", "\0".into())],
                 ))
-                .replace('\0', &tt(&s("namespace")))
+                .replace('\0', &tt(opt(&d.namespace)))
             }
         ));
-        if !s("how").is_empty() {
-            out.push(dim(&s("how")));
+        if !opt(&d.how).is_empty() {
+            out.push(dim(opt(&d.how)));
         }
         return out;
     }
     match r.kind.as_str() {
         "commit" => {
-            out.push(format!("<b>{}</b>", esc(&s("subject"))));
-            if !s("range").is_empty() {
+            out.push(format!("<b>{}</b>", esc(opt(&d.subject))));
+            if !opt(&d.range).is_empty() {
                 out.push(esc(&say(
                     "signal_card.commits_range",
                     &[
-                        ("n", n("count").into()),
+                        ("n", d.count.unwrap_or(0).into()),
                         (
                             "from",
-                            s("range").chars().take(9).collect::<String>().into(),
+                            opt(&d.range).chars().take(9).collect::<String>().into(),
                         ),
-                        ("to", s("sha").chars().take(9).collect::<String>().into()),
+                        ("to", opt(&d.sha).chars().take(9).collect::<String>().into()),
                     ],
                 )));
             }
-            if !s("repo").is_empty() {
+            if !opt(&d.repo).is_empty() {
                 out.push(
                     esc(&say("signal_card.in_repo", &[("repo", "\0".into())]))
-                        .replace('\0', &tt(&s("repo"))),
+                        .replace('\0', &tt(opt(&d.repo))),
                 );
             }
             out.push(format!(
                 "{} · {}",
-                esc(&s("author")),
-                esc(&refs::date(d.get("date").and_then(Value::as_str)))
+                esc(opt(&d.author)),
+                esc(&refs::date(d.date.as_deref()))
             ));
             out.push(esc(&say(
                 "signal_card.changed",
                 &[
-                    ("added", n("added").into()),
-                    ("removed", n("removed").into()),
-                    ("n", n("files").into()),
+                    ("added", d.added.unwrap_or(0).into()),
+                    ("removed", d.removed.unwrap_or(0).into()),
+                    ("n", d.files.unwrap_or(0).into()),
                 ],
             )));
-            out.push(if s("url").is_empty() {
+            out.push(if opt(&d.url).is_empty() {
                 esc(&say("signal_card.local_only", &[]))
             } else {
-                link(&s("url"), &say("signal_card.open_github", &[]))
+                link(opt(&d.url), &say("signal_card.open_github", &[]))
             });
-            if r.flag("rewritten") {
-                let rep = if s("successor").is_empty() {
+            if d.rewritten.unwrap_or(false) {
+                let rep = if opt(&d.successor).is_empty() {
                     String::new()
                 } else {
                     esc(&say("signal_card.replaced_by", &[("sha", "\0".into())])).replace(
                         '\0',
-                        &tt(&s("successor").chars().take(9).collect::<String>()),
+                        &tt(&opt(&d.successor).chars().take(9).collect::<String>()),
                     )
                 };
                 out.push(esc(&say("signal_card.rewritten", &[])) + &rep);
             } else {
-                let on: Vec<String> = ["branches", "remotes"]
+                let on: Vec<&String> = d
+                    .branches
                     .iter()
-                    .flat_map(|k| {
-                        d.get(*k)
-                            .and_then(Value::as_array)
-                            .cloned()
-                            .unwrap_or_default()
-                    })
-                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .flatten()
+                    .chain(d.remotes.iter().flatten())
                     .collect();
                 if !on.is_empty() {
-                    let first: Vec<String> = on.iter().take(8).cloned().collect();
+                    let first: Vec<&str> = on.iter().take(8).map(|s| s.as_str()).collect();
                     out.push(esc(&if on.len() > 8 {
                         say(
                             "git.on_branches_more",
@@ -647,89 +634,83 @@ pub fn facts(r: &Ref) -> Vec<String> {
             }
         }
         "branch" => {
-            out.push(format!("<b>{}</b>", esc(&s("subject"))));
+            out.push(format!("<b>{}</b>", esc(opt(&d.subject))));
             out.push(
                 esc(&say(
                     "signal_card.last_commit",
                     &[
-                        (
-                            "date",
-                            refs::date(d.get("date").and_then(Value::as_str)).into(),
-                        ),
+                        ("date", refs::date(d.date.as_deref()).into()),
                         ("sha", "\0".into()),
                     ],
                 ))
-                .replace('\0', &tt(&s("sha").chars().take(9).collect::<String>())),
+                .replace('\0', &tt(&opt(&d.sha).chars().take(9).collect::<String>())),
             );
-            if d.contains_key("ahead") {
+            if let Some(ahead) = d.ahead {
                 out.push(esc(&say(
                     "signal_card.ahead_behind",
                     &[
-                        ("ahead", n("ahead").into()),
-                        ("behind", n("behind").into()),
-                        ("base", s("base").into()),
+                        ("ahead", ahead.into()),
+                        ("behind", d.behind.unwrap_or(0).into()),
+                        ("base", opt(&d.base).into()),
                     ],
                 )));
             }
-            if !s("upstream").is_empty() {
+            if !opt(&d.upstream).is_empty() {
                 out.push(esc(&say(
                     "signal_card.tracks",
-                    &[("upstream", s("upstream").into())],
+                    &[("upstream", opt(&d.upstream).into())],
                 )));
             }
-            out.push(if s("url").is_empty() {
+            out.push(if opt(&d.url).is_empty() {
                 esc(&say("signal_card.not_pushed", &[]))
             } else {
-                link(&s("url"), &say("signal_card.open_github", &[]))
+                link(opt(&d.url), &say("signal_card.open_github", &[]))
             });
         }
         "pr" => {
-            let title = if s("title").is_empty() {
-                format!("#{}", n("number"))
+            let title = if opt(&d.title).is_empty() {
+                format!("#{}", d.number.unwrap_or(0))
             } else {
-                s("title")
+                opt(&d.title).to_owned()
             };
             out.push(format!("<b>{}</b>", esc(&title)));
-            if !s("url").is_empty() {
-                out.push(link(&s("url"), &say("signal_card.open_github", &[])));
+            if !opt(&d.url).is_empty() {
+                out.push(link(opt(&d.url), &say("signal_card.open_github", &[])));
             }
         }
         _ => {}
     }
     if matches!(r.kind.as_str(), "commit" | "branch")
-        && let Some(prs) = d.get("prs").and_then(Value::as_array)
+        && let Some(prs) = &d.prs
     {
         if prs.is_empty() {
             out.push(say("signal_card.no_prs", &[]));
         } else {
             out.push(format!("<b>{}</b>", esc(&say("lookup.pull_requests", &[]))));
             for p in prs {
-                let ps = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
-                let when = if ps("merged").is_empty() {
+                let merged = p.merged.as_deref().unwrap_or("");
+                let when = if merged.is_empty() {
                     format!(
                         "{}, {}",
-                        ps("state"),
+                        p.state.as_deref().unwrap_or(""),
                         say(
                             "signal_card.opened",
-                            &[("date", refs::date(Some(&ps("created"))).into())]
+                            &[("date", refs::date(p.created.as_deref()).into())]
                         )
                     )
                 } else {
                     say(
                         "signal_card.merged",
-                        &[("date", refs::date(Some(&ps("merged"))).into())],
+                        &[("date", refs::date(Some(merged)).into())],
                     )
                 };
                 out.push(format!(
                     "{} {} ({})",
                     link(
-                        &ps("url"),
-                        &format!(
-                            "#{}",
-                            p.get("number").map(|v| v.to_string()).unwrap_or_default()
-                        )
+                        p.url.as_deref().unwrap_or(""),
+                        &format!("#{}", p.number.map(|v| v.to_string()).unwrap_or_default())
                     ),
-                    esc(&ps("title")),
+                    esc(p.title.as_deref().unwrap_or("")),
                     esc(&when)
                 ));
             }
@@ -787,9 +768,8 @@ pub fn click_in(signal: &Signal, surface: &str, message: Option<&str>) -> Click 
             }
             if matches!(d.kind.as_deref(), Some("service" | "k8s")) {
                 let mut r = Ref::new(surface, d.kind.as_deref().unwrap_or("service"), "resolved");
-                r.data.insert("name".into(), surface.into());
-                r.data
-                    .insert("note".into(), d.note.clone().unwrap_or_default().into());
+                r.data.name = Some(surface.to_owned());
+                r.data.note = Some(d.note.clone().unwrap_or_default());
                 r.locations.push(refs::Loc::new(
                     d.role.as_deref().unwrap_or("definition"),
                     path,
@@ -813,8 +793,7 @@ pub fn click_in(signal: &Signal, surface: &str, message: Option<&str>) -> Click 
             };
             let r = if d.why.as_deref() == Some("external") {
                 let mut r = Ref::new(surface, "external", "resolved");
-                r.data
-                    .insert("note".into(), d.note.clone().unwrap_or(why).into());
+                r.data.note = Some(d.note.clone().unwrap_or(why));
                 r
             } else {
                 let mut r = Ref::new(
@@ -848,24 +827,27 @@ pub fn click_in(signal: &Signal, surface: &str, message: Option<&str>) -> Click 
     if r.status == "pending" {
         return Click::Lookup;
     }
-    if r.flag("db") {
+    if r.data.db.is_some() {
         return Click::Schema;
     }
     if r.status == "resolved" && matches!(r.kind.as_str(), "commit" | "branch") {
         return git_of(&r);
     }
-    if r.status == "resolved" && r.kind == "pr" && !r.str("url").is_empty() {
-        return Click::Url(r.str("url").to_owned());
+    if r.status == "resolved"
+        && r.kind == "pr"
+        && let Some(url) = r.data.url.as_deref().filter(|u| !u.is_empty())
+    {
+        return Click::Url(url.to_owned());
     }
     if r.status == "resolved"
-        && (matches!(r.kind.as_str(), "tool" | "subagent" | "skill") || r.flag("context"))
+        && (matches!(r.kind.as_str(), "tool" | "subagent" | "skill") || r.data.has_context())
     {
         return Click::Card;
     }
     let defs: Vec<&refs::Loc> = r.locations.iter().filter(|l| l.role != "used").collect();
     let picked = r.status == "ambiguous"
-        && r.str("checked") == "haiku"
-        && r.flag("pick")
+        && r.data.checked.as_deref() == Some("haiku")
+        && r.data.has_pick()
         && !r.locations.is_empty();
     if r.kind == "symbol"
         && matches!(r.status.as_str(), "resolved" | "ambiguous")
@@ -893,10 +875,13 @@ pub fn click_in(signal: &Signal, surface: &str, message: Option<&str>) -> Click 
 
 /// A commit or branch on the Git page (show_git_ref): a branch's history, a commit highlighted; another repository's.
 pub fn git_of(r: &Ref) -> Click {
-    let folder = (!r.str("repo").is_empty()).then(|| r.str("repo").to_owned());
+    let folder = r.data.repo.clone().filter(|s| !s.is_empty());
     if r.kind == "branch" {
         let rev = r
-            .str("ref")
+            .data
+            .git_ref
+            .as_deref()
+            .unwrap_or("")
             .trim_start_matches("refs/heads/")
             .trim_start_matches("refs/remotes/")
             .to_owned();
@@ -908,7 +893,7 @@ pub fn git_of(r: &Ref) -> Click {
     } else {
         Click::Git {
             rev: None,
-            sha: (!r.str("sha").is_empty()).then(|| r.str("sha").to_owned()),
+            sha: r.data.sha.clone().filter(|s| !s.is_empty()),
             folder,
         }
     }
@@ -935,7 +920,7 @@ pub fn hover(signal: &Signal, surface: &str) -> Option<crate::side_panel::git::G
     if r.status != "resolved" || !matches!(r.kind.as_str(), "commit" | "branch") {
         return None;
     }
-    let repo = (!r.str("repo").is_empty()).then(|| r.str("repo").to_owned());
+    let repo = r.data.repo.clone().filter(|s| !s.is_empty());
     match git_of(&r) {
         Click::Git {
             rev: Some(name), ..
@@ -1093,8 +1078,8 @@ mod tests {
     #[test]
     fn a_card_says_what_its_icon_doesnt() {
         let mut r = Ref::new("a1b2c3d", "commit", "resolved");
-        r.data.insert("subject".into(), "Add notes".into());
-        r.data.insert("rewritten".into(), true.into());
+        r.data.subject = Some("Add notes".into());
+        r.data.rewritten = Some(true);
         let c = card_of(&r, "/r");
         assert!(c.status_line.is_none() && c.git);
         assert!(c.facts[0].contains("Add notes"));

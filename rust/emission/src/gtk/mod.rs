@@ -28,6 +28,10 @@ use client_core::{
             hand_over, keep_pages, lock_profile, note_leftover, open_pages, pending_note,
             profile_id, profile_socket, rename_profile, set_blocks_tracking, unlock_profile,
         },
+        protocol::{
+            ControlRequest, Cookie, DownloadInfo, ErrorReply, InfoReply, OkReply, OpenRequest,
+            PromptAnswer, PromptInfo, RequestHead,
+        },
     },
     lines::{self, Asked},
 };
@@ -35,7 +39,6 @@ use frontend_gtk::style::Style;
 use gtk::{gio, glib, prelude::*};
 use gtk4 as gtk;
 use libadwaita as adw;
-use serde_json::{Map, Value, json};
 use web::GtkWeb;
 use webkit6::prelude::*;
 
@@ -52,8 +55,8 @@ struct Tab {
 }
 
 struct Waiting {
-    about: Value,
-    answer: Box<dyn FnOnce(&Map<String, Value>)>,
+    about: PromptInfo,
+    answer: Box<dyn FnOnce(&PromptAnswer)>,
     web: std::rc::Weak<GtkWeb>,
     dialog: Option<adw::AlertDialog>,
 }
@@ -75,7 +78,7 @@ pub struct Window {
     history: RefCell<History>,
     control: RefCell<Option<Rc<Control<Window>>>>,
     waiting: RefCell<HashMap<String, Waiting>>,
-    downloads: RefCell<Vec<Value>>,
+    downloads: RefCell<Vec<DownloadInfo>>,
     sockets: RefCell<HashMap<String, lines::Server>>,
     kept: Cell<bool>,
     open_said: RefCell<Option<(Vec<String>, usize, Option<String>)>>,
@@ -401,35 +404,27 @@ impl Window {
 
     /// A request at pid's socket: pages handed over (open), what this is (info), go (quit), or a Bot's tools'.
     fn handle(self: &Rc<Self>, pid: &str, asked: Asked) {
-        let msg = asked.msg.clone();
-        let op = msg
-            .get("op")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let head: RequestHead = asked.parse().unwrap_or_default();
         let busy = !self.waiting.borrow().is_empty()
             || self.tabs.borrow().iter().any(|t| t.last.borrow().0.loading);
-        if op != "info" {
+        if head.op != "info" {
             self.used.set(Instant::now());
         }
-        match op.as_str() {
+        match head.op.as_str() {
             "open" => {
-                let urls: Vec<String> = msg
-                    .get("urls")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|u| u.as_str().map(String::from))
-                    .collect();
-                self.take(pid, &urls);
-                return asked.answer(json!({"ok": true}));
+                let req: OpenRequest = asked.parse().unwrap_or_default();
+                self.take(pid, &req.urls);
+                return asked.answer_typed(&OkReply { ok: true });
             }
             "show" => {
                 if !self.agent && *self.profile_id.borrow() == pid {
                     self.window.present();
-                    return asked.answer(json!({"ok": true}));
+                    return asked.answer_typed(&OkReply { ok: true });
                 }
-                return asked.answer(json!({"error": "not a window of that profile's"}));
+                return asked.answer_typed(&ErrorReply {
+                    error: "not a window of that profile's".into(),
+                    prompts: None,
+                });
             }
             "info" => {
                 let idle = if busy {
@@ -437,15 +432,19 @@ impl Window {
                 } else {
                     self.used.get().elapsed().as_secs_f64()
                 };
-                return asked.answer(
-                    json!({"agent": self.agent, "hosted": false, "profile": *self.profile.borrow(),
-                    "pid": std::process::id(), "tabs": self.tabs.borrow().len(), "idle_s": idle,
-                    "commit": option_env!("BAUDE_COMMIT")}),
-                );
+                return asked.answer_typed(&InfoReply {
+                    agent: self.agent,
+                    hosted: false,
+                    profile: self.profile.borrow().clone(),
+                    pid: std::process::id(),
+                    tabs: self.tabs.borrow().len(),
+                    idle_s: idle,
+                    commit: option_env!("BAUDE_COMMIT").map(str::to_owned),
+                });
             }
             "quit" => {
-                asked.answer(json!({"ok": true}));
-                if truthy(&msg, "from_pane") {
+                asked.answer_typed(&OkReply { ok: true });
+                if head.from_pane {
                     *self.leaving.borrow_mut() = Some("moved".into());
                 }
                 let weak = Rc::downgrade(self);
@@ -462,7 +461,7 @@ impl Window {
             _ => {}
         }
         let listed = profiles::profiles().into_iter().find(|p| p.id == pid);
-        let own = pid == *self.profile_id.borrow() && !self.agent && truthy(&msg, "from_pane");
+        let own = pid == *self.profile_id.borrow() && !self.agent && head.from_pane;
         if !own && !listed.as_ref().is_some_and(|p| p.bot.is_some()) {
             return asked.fail("Emission takes tools' requests for a Bot's own profile only");
         }
@@ -482,20 +481,24 @@ impl Window {
             .into_iter()
             .flatten()
             .collect();
-        let note = (!told.is_empty() && !truthy(&msg, "from_pane")).then(|| {
+        let note = (!told.is_empty() && !head.from_pane).then(|| {
             *self.note.borrow_mut() = None;
             *self.reopened.borrow_mut() = None;
             pending_note(pid, Some(""), "note");
             pending_note(pid, Some(""), "reopen");
             told.join(" ")
         });
-        let run = self.control().run(msg);
+        let req: ControlRequest = match asked.parse() {
+            Ok(r) => r,
+            Err(e) => return asked.fail(format!("bad request: {e}")),
+        };
+        let run = self.control().run(req);
         glib::MainContext::default().spawn_local(async move {
             let mut reply = run.await;
-            if let (Some(note), Value::Object(o)) = (note, &mut reply) {
-                o.insert("note".into(), json!(note));
+            if let Some(note) = note {
+                reply.set_note(note);
             }
-            asked.answer(reply);
+            asked.answer_typed(&reply);
         });
     }
 
@@ -948,8 +951,8 @@ impl Window {
         &self,
         web: &Rc<GtkWeb>,
         kind: &str,
-        about: Value,
-        answer: Box<dyn FnOnce(&Map<String, Value>)>,
+        mut about: PromptInfo,
+        answer: Box<dyn FnOnce(&PromptAnswer)>,
     ) -> String {
         let tab = self
             .tabs
@@ -959,17 +962,13 @@ impl Window {
             .map(|t| t.id.clone());
         let n = self.waiting.borrow().len() + 1;
         let id = format!("prompt{n}-{}", glib::monotonic_time() % 100_000);
-        let mut about = match about {
-            Value::Object(o) => o,
-            _ => Map::new(),
-        };
-        about.insert("id".into(), json!(id));
-        about.insert("tab".into(), json!(tab));
-        about.insert("kind".into(), json!(kind));
+        about.id = id.clone();
+        about.tab = tab;
+        about.kind = kind.to_owned();
         self.waiting.borrow_mut().insert(
             id.clone(),
             Waiting {
-                about: Value::Object(about),
+                about,
                 answer,
                 web: Rc::downgrade(web),
                 dialog: None,
@@ -981,6 +980,11 @@ impl Window {
     /// A page's alert, confirm or prompt (WebKit's script-dialog), Emission's own so the tools can answer it.
     fn page_dialog(self: &Rc<Self>, web: &Rc<GtkWeb>, dialog: &webkit6::ScriptDialog) -> bool {
         use webkit6::ScriptDialogType as T;
+        enum DialogAnswer {
+            Alert,
+            Confirm(bool),
+            Prompt(Option<String>),
+        }
         let kind = match dialog.dialog_type() {
             T::Confirm | T::BeforeUnloadConfirm => "confirm",
             T::Prompt => "prompt",
@@ -996,31 +1000,31 @@ impl Window {
             String::new()
         };
         let held = dialog.clone();
-        let finish = Rc::new(RefCell::new(Some(move |answer: Option<Value>| {
-            match (kind, answer) {
-                ("confirm", a) => {
-                    held.confirm_set_confirmed(a.and_then(|v| v.as_bool()).unwrap_or(false))
-                }
-                ("prompt", Some(Value::String(text))) => held.prompt_set_text(&text),
-                _ => {}
+        let finish = Rc::new(RefCell::new(Some(move |answer: DialogAnswer| {
+            match answer {
+                DialogAnswer::Confirm(ok) => held.confirm_set_confirmed(ok),
+                DialogAnswer::Prompt(Some(text)) => held.prompt_set_text(&text),
+                DialogAnswer::Alert | DialogAnswer::Prompt(None) => {}
             }
             held.close();
         })));
-        let mut about = json!({"message": message});
-        if kind == "prompt" {
-            about["default"] = json!(default);
-        }
+        let about = PromptInfo {
+            message: Some(message.clone()),
+            default: (kind == "prompt").then(|| default.clone()),
+            ..PromptInfo::default()
+        };
         let f = Rc::clone(&finish);
         let id = self.waits(
             web,
             kind,
             about,
             Box::new(move |m| {
-                let accept = m.get("accept").and_then(Value::as_bool).unwrap_or(true);
                 let answer = match kind {
-                    "alert" => None,
-                    "confirm" => Some(json!(accept)),
-                    _ => accept.then(|| json!(m.get("text").and_then(Value::as_str).unwrap_or(""))),
+                    "alert" => DialogAnswer::Alert,
+                    "confirm" => DialogAnswer::Confirm(m.accept),
+                    _ => DialogAnswer::Prompt(
+                        m.accept.then(|| m.text.clone().unwrap_or_default()),
+                    ),
                 };
                 if let Some(f) = f.borrow_mut().take() {
                     f(answer);
@@ -1058,16 +1062,14 @@ impl Window {
                 me.waiting.borrow_mut().remove(&id2);
             }
             let answer = match kind {
-                "alert" => None,
-                "confirm" => Some(json!(r == "ok")),
-                _ => (r == "ok").then(|| {
-                    json!(
-                        entry
-                            .as_ref()
-                            .map(|e| e.text().to_string())
-                            .unwrap_or_default()
-                    )
-                }),
+                "alert" => DialogAnswer::Alert,
+                "confirm" => DialogAnswer::Confirm(r == "ok"),
+                _ => DialogAnswer::Prompt((r == "ok").then(|| {
+                    entry
+                        .as_ref()
+                        .map(|e| e.text().to_string())
+                        .unwrap_or_default()
+                })),
             };
             if let Some(f) = finish.borrow_mut().take() {
                 f(answer);
@@ -1086,12 +1088,11 @@ impl Window {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let mut d =
-            json!({"name": name, "path": if why.is_some() { Value::Null } else { json!(path) }});
-        if let Some(why) = &why {
-            d["error"] = json!(why);
-        }
-        self.downloads.borrow_mut().push(d);
+        self.downloads.borrow_mut().push(DownloadInfo {
+            name: name.clone(),
+            path: why.is_none().then(|| path.to_string_lossy().into_owned()),
+            error: why.clone(),
+        });
         match why {
             Some(why) => self.tell(&format!("Couldn't download {name}: {why}"), None),
             None => self.tell(
@@ -1286,7 +1287,10 @@ impl Window {
                 if let Some(d) = &w.dialog {
                     d.force_close();
                 }
-                (w.answer)(&Map::from_iter([("accept".to_string(), json!(false))]));
+                (w.answer)(&PromptAnswer {
+                    accept: false,
+                    ..PromptAnswer::default()
+                });
             }
         }
         tab.web.close();
@@ -1398,11 +1402,6 @@ impl Window {
     }
 }
 
-fn truthy(msg: &Map<String, Value>, key: &str) -> bool {
-    msg.get(key)
-        .is_some_and(|v| !(v.is_null() || v == &json!(false) || v == &json!(0) || v == &json!("")))
-}
-
 impl Browser for Window {
     type Web = GtkWeb;
 
@@ -1446,39 +1445,35 @@ impl Browser for Window {
         self.profile.borrow().clone()
     }
 
-    fn downloads(&self) -> Vec<Value> {
+    fn downloads(&self) -> Vec<DownloadInfo> {
         self.downloads.borrow().clone()
     }
 
-    fn prompts(&self, tab: Option<&str>) -> Vec<Value> {
+    fn prompts(&self, tab: Option<&str>) -> Vec<PromptInfo> {
         self.waiting
             .borrow()
             .values()
-            .filter(|w| tab.is_none_or(|t| w.about.get("tab").and_then(Value::as_str) == Some(t)))
+            .filter(|w| tab.is_none_or(|t| w.about.tab.as_deref() == Some(t)))
             .map(|w| w.about.clone())
             .collect()
     }
 
-    fn answer_prompt(&self, msg: &Map<String, Value>) -> Result<(), String> {
-        let id = msg
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+    fn answer_prompt(&self, ans: &PromptAnswer) -> Result<(), String> {
+        let id = ans.id.as_deref().unwrap_or("");
         let w = {
             let mut waiting = self.waiting.borrow_mut();
             if id.is_empty() && waiting.len() == 1 {
                 let only = waiting.keys().next().cloned().expect("one");
                 waiting.remove(&only)
             } else {
-                waiting.remove(&id)
+                waiting.remove(id)
             }
         };
         let w = w.ok_or("no such prompt waiting: prompts lists them")?;
         if let Some(d) = &w.dialog {
             d.force_close();
         }
-        (w.answer)(msg);
+        (w.answer)(ans);
         Ok(())
     }
 
@@ -1488,7 +1483,7 @@ impl Browser for Window {
             .set_default_size((ww - inner.0 + w) as i32, (wh - inner.1 + h) as i32);
     }
 
-    fn cookies(&self) -> Fut<Result<Vec<Value>, String>> {
+    fn cookies(&self) -> Fut<Result<Vec<Cookie>, String>> {
         let pid = self.profile_id.borrow().clone();
         let Some(manager) = web::session(&pid, |_| {}).cookie_manager() else {
             return Box::pin(async { Err("no cookies here".to_string()) });
@@ -1500,9 +1495,19 @@ impl Browser for Window {
                     .iter()
                     .map(|c| {
                         let mut c = c.clone();
-                        let text = |s: Option<glib::GString>| s.map(|s| s.to_string());
-                        json!({"name": text(c.name()), "value": text(c.value()), "domain": text(c.domain()), "path": text(c.path()),
-                               "secure": c.is_secure(), "http_only": c.is_http_only()})
+                        let text = |s: Option<glib::GString>| {
+                            s.map(|s| s.to_string()).unwrap_or_default()
+                        };
+                        Cookie {
+                            name: text(c.name()),
+                            value: text(c.value()),
+                            domain: text(c.domain()),
+                            path: text(c.path()),
+                            expires: None,
+                            secure: c.is_secure(),
+                            http_only: c.is_http_only(),
+                            same_site: None,
+                        }
                     })
                     .collect()
             }));

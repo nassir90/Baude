@@ -11,15 +11,14 @@ use std::{
 
 use adw::prelude::*;
 use client_core::{
-    bot_settings, copy::say, feedback, host_ask, host_filter, mesh_versions, prefs, restart,
+    bot_settings, copy::say, feedback, host_filter, mesh_versions, prefs, restart,
     state::HostItem, transcript_report,
 };
 use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
-use serde_json::Value;
 
-use crate::{app::Shell, settings::tokio_ask};
+use crate::{app::Shell, settings::tokio_call};
 
 thread_local! {
     /// The window's toast overlay and top overlay (install): toasts, the capture bar, the accent's fade.
@@ -260,7 +259,7 @@ pub fn mesh(shell: &Rc<Shell>) {
     bar.pack_end(&update_all);
     let shown: Rc<RefCell<Option<String>>> = Rc::default();
     let open = Rc::new(Cell::new(true));
-    let pending: Rc<RefCell<Vec<(String, Value)>>> = Rc::default();
+    let pending: Rc<RefCell<Vec<(String, client_core::wire::types::RestartState)>>> = Rc::default();
     let showing = Rc::new(Cell::new(false));
     let fill: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
     let update: Rc<dyn Fn(&mesh_versions::Machine)> = {
@@ -283,7 +282,11 @@ pub fn mesh(shell: &Rc<Shell>) {
                 weak.clone(),
             );
             glib::spawn_future_local(async move {
-                let reply = tokio_ask(client, mesh_versions::update_msg()).await;
+                let reply = crate::settings::tokio_call::<
+                    _,
+                    client_core::wire::types::Updating,
+                >(client, mesh_versions::update_msg())
+                .await;
                 let (said, state) = mesh_versions::update_said(&reply, &name);
                 if let Some(t) = toasts.upgrade() {
                     t.add_toast(
@@ -589,7 +592,7 @@ fn version_row(
 
 fn show_update_blockers(
     shell: &Rc<Shell>,
-    pending: &Rc<RefCell<Vec<(String, Value)>>>,
+    pending: &Rc<RefCell<Vec<(String, client_core::wire::types::RestartState)>>>,
     showing: &Rc<Cell<bool>>,
 ) {
     if showing.get() || pending.borrow().is_empty() {
@@ -617,7 +620,7 @@ fn show_update_blockers(
 pub fn waiting_for(
     shell: &Rc<Shell>,
     host: Option<String>,
-    initial: Option<Value>,
+    initial: Option<client_core::wire::types::RestartState>,
     own: Vec<String>,
     finished: Box<dyn Fn()>,
 ) {
@@ -678,12 +681,10 @@ pub fn waiting_for(
                             .remotes
                             .get(h)
                             .and_then(|r| r.info.as_ref())
-                            .and_then(|i| serde_json::to_value(&i.restart).ok())
+                            .and_then(|i| i.restart.clone().flatten())
                     })
                 })
-                .filter(|v| v.is_object())
-                .or_else(|| initial.clone())
-                .unwrap_or(Value::Null);
+                .or_else(|| initial.clone());
             let hostkey = host.clone().unwrap_or_default();
             let chat = |id: &str| {
                 shell.network.read(|app| {
@@ -693,20 +694,22 @@ pub fn waiting_for(
                         .get(&hostkey)?
                         .chats
                         .iter()
-                        .find(|c| c.id == id)?
-                        .clone();
-                    let v = serde_json::to_value(&s).ok()?;
-                    let name = v["bot"]["name"]
-                        .as_str()
-                        .map(str::to_owned)
+                        .find(|c| c.id == id)?;
+                    let name = s
+                        .bot
+                        .as_ref()
+                        .and_then(Option::as_ref)
+                        .map(|b| b.name.clone())
                         .unwrap_or_default();
-                    let bot = v["bot"]
-                        .is_object()
-                        .then(|| (hostkey.clone(), id.to_owned(), name.clone()));
+                    let bot = s
+                        .bot
+                        .as_ref()
+                        .and_then(Option::as_ref)
+                        .map(|_| (hostkey.clone(), id.to_owned(), name.clone()));
                     Some((name, bot))
                 })
             };
-            let rows = restart::blockers(&state, &own, &hostkey, chat);
+            let rows = restart::blockers(state.as_ref(), &own, &hostkey, chat);
             let said = format!("{rows:?}");
             if shown.borrow().as_deref() == Some(said.as_str()) {
                 return true;
@@ -783,7 +786,10 @@ pub fn waiting_for(
     let client = host.as_ref().and_then(|h| shell.network.client(h));
     if let Some(client) = client.clone() {
         glib::spawn_future_local(async move {
-            let _ = tokio_ask(Some(client), restart::pause_msg()).await;
+            let _ = tokio::spawn(async move {
+                restart::send_restart(Some(client), &restart::pause_msg()).await
+            })
+            .await;
         });
     }
     let finished = Rc::new(finished);
@@ -801,7 +807,7 @@ pub fn waiting_for(
         };
         if let Some(msg) = msg {
             glib::spawn_future_local(async move {
-                let _ = tokio_ask(client, msg).await;
+                let _ = tokio::spawn(async move { restart::send_restart(client, &msg).await }).await;
             });
         }
         let _ = weak.upgrade();
@@ -820,26 +826,45 @@ pub fn restart_daemon(shell: &Rc<Shell>) {
     let client = shell.network.client(&key);
     let weak = Rc::downgrade(shell);
     glib::spawn_future_local(async move {
-        let reply = tokio_ask(client.clone(), restart::restart_msg(false)).await;
-        if reply["code"] == restart::UNSUPPORTED {
-            loop {
-                let reply = tokio_ask(client.clone(), restart::older_msg(false)).await;
-                if reply["op"] != "busy" {
+        let reply = tokio::spawn({
+            let client = client.clone();
+            async move { restart::send_restart(client, &restart::restart_msg(false)).await }
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        match reply {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) if err.code == Some(restart::UNSUPPORTED) => loop {
+                let client = client.clone();
+                let older = tokio::spawn(async move {
+                    restart::send_quit(client, &restart::older_msg(false)).await
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                let Ok(restart::QuitReply::Busy(busy)) = older else {
                     break;
-                }
-                let n = reply["sessions"].as_array().map_or(1, |s| s.len().max(1));
+                };
+                let n = busy.sessions.as_ref().map_or(1, |s| s.len().max(1));
                 window_toast(adw::Toast::new(&say(
                     "hosts.restart_waiting",
                     &[("n", n.into())],
                 )));
                 glib::timeout_future_seconds(5).await;
+            },
+            Ok(Err(err)) => {
+                window_toast(adw::Toast::new(&say(
+                    "hosts.restart_failed",
+                    &[("why", err.error.into())],
+                )));
+                return;
             }
-        } else if reply["op"] == "error" || reply.get("error").is_some() {
-            window_toast(adw::Toast::new(&say(
-                "hosts.restart_failed",
-                &[("why", host_ask::said(&reply).into())],
-            )));
-            return;
+            Err(why) => {
+                window_toast(adw::Toast::new(&say(
+                    "hosts.restart_failed",
+                    &[("why", why.into())],
+                )));
+                return;
+            }
         }
         // (its pending restart toasted with Details while it waits; once it's back, said)
         let Some(shell) = weak.upgrade() else { return };
@@ -848,7 +873,7 @@ pub fn restart_daemon(shell: &Rc<Shell>) {
                 .remotes
                 .get(&key)
                 .and_then(|r| r.info.as_ref())
-                .and_then(|i| serde_json::to_value(&i.restart).ok())
+                .and_then(|i| i.restart.clone().flatten())
         });
         if let Some(said) = state.as_ref().and_then(|s| restart::said(s, None)) {
             let t = adw::Toast::builder()
@@ -944,44 +969,62 @@ pub fn quit(shell: &Rc<Shell>, confirmed: bool) {
     };
     let client = shell.network.client(&key);
     glib::spawn_future_local(async move {
-        let reply = tokio_ask(client, restart::quit_msg(confirmed)).await;
+        let reply = tokio::spawn(async move {
+            restart::send_quit(client, &restart::quit_msg(confirmed)).await
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
         let Some(shell) = weak.upgrade() else { return };
-        if reply["op"] == "busy" && !confirmed {
-            let why = restart::quit_blockers(&reply, &host_filter::this_machine());
-            let dialog = adw::AlertDialog::builder()
-                .heading(say("code_apart.quit_heading", &[("app", "Baude".into())]))
-                .body(format!(
-                    "{}\n{}",
-                    say("code_apart.quit_body", &[("app", "Baude".into())]),
-                    why.iter()
-                        .map(|w| format!("• {w}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                ))
-                .default_response("cancel")
-                .close_response("cancel")
-                .build();
-            dialog.add_response("cancel", &say("common.cancel", &[]));
-            dialog.add_response("quit", &say("code_apart.quit", &[]));
-            dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
-            let weak = Rc::downgrade(&shell);
-            dialog.connect_response(Some("quit"), move |_, _| {
-                if let Some(shell) = weak.upgrade() {
-                    quit(&shell, true);
-                }
-            });
-            dialog.present(Some(&shell.window));
-            return;
-        }
-        if reply["op"] == "error" || reply["op"] == "busy" || reply.get("error").is_some() {
-            toast(
-                &shell.window,
-                &say(
-                    "code_apart.quit_failed",
-                    &[("why", host_ask::said(&reply).into())],
-                ),
-            );
-            return;
+        match reply {
+            Ok(restart::QuitReply::Quitting(_)) => {}
+            Ok(restart::QuitReply::Busy(busy)) if !confirmed => {
+                let why = restart::quit_blockers(&busy, &host_filter::this_machine());
+                let dialog = adw::AlertDialog::builder()
+                    .heading(say("code_apart.quit_heading", &[("app", "Baude".into())]))
+                    .body(format!(
+                        "{}\n{}",
+                        say("code_apart.quit_body", &[("app", "Baude".into())]),
+                        why.iter()
+                            .map(|w| format!("• {w}"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ))
+                    .default_response("cancel")
+                    .close_response("cancel")
+                    .build();
+                dialog.add_response("cancel", &say("common.cancel", &[]));
+                dialog.add_response("quit", &say("code_apart.quit", &[]));
+                dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+                let weak = Rc::downgrade(&shell);
+                dialog.connect_response(Some("quit"), move |_, _| {
+                    if let Some(shell) = weak.upgrade() {
+                        quit(&shell, true);
+                    }
+                });
+                dialog.present(Some(&shell.window));
+                return;
+            }
+            Ok(restart::QuitReply::Busy(_)) => {
+                toast(
+                    &shell.window,
+                    &say("code_apart.quit_failed", &[("why", "busy".into())]),
+                );
+                return;
+            }
+            Ok(restart::QuitReply::Error(err)) => {
+                toast(
+                    &shell.window,
+                    &say("code_apart.quit_failed", &[("why", err.error.into())]),
+                );
+                return;
+            }
+            Err(why) => {
+                toast(
+                    &shell.window,
+                    &say("code_apart.quit_failed", &[("why", why.into())]),
+                );
+                return;
+            }
         }
         std::thread::spawn(restart::quit_emissions).join().ok();
         if let Some(app) = shell.window.application() {
@@ -1007,33 +1050,48 @@ pub fn report(shell: &Rc<Shell>, most: usize) -> Option<String> {
             .transcripts
             .get(&item.id)
             .map(transcript_report::entries)?;
-        let session = remote
-            .chats
-            .iter()
-            .find(|c| c.id == item.id)
-            .and_then(|s| serde_json::to_value(s).ok());
+        let session = remote.chats.iter().find(|c| c.id == item.id).cloned();
         let host = if remote.mine() {
             host_filter::this_machine()
         } else {
             remote.label().unwrap_or(&remote.key).to_owned()
         };
-        Some((entries, session.unwrap_or(Value::Null), host))
+        Some((entries, session, host))
     })?;
     if entries.is_empty() {
         return None;
     }
-    let model = session["model"].as_str().unwrap_or("default").to_owned();
+    let model = session
+        .as_ref()
+        .and_then(|s| s.model.as_ref().and_then(Option::as_deref))
+        .unwrap_or("default")
+        .to_owned();
+    let effort = session
+        .as_ref()
+        .and_then(|s| s.effort.as_ref().and_then(Option::as_deref));
+    let mode = session
+        .as_ref()
+        .and_then(|s| s.mode.as_ref().and_then(Option::as_deref))
+        .unwrap_or_default();
+    let account = session
+        .as_ref()
+        .and_then(|s| s.account.as_ref().and_then(Option::as_ref))
+        .map(|a| a.name.as_str());
+    let cwd = session
+        .as_ref()
+        .and_then(|s| s.cwd.as_ref().and_then(Option::as_deref))
+        .unwrap_or_default();
     let head = transcript_report::head(
         Some(&item.id),
         &model,
         None,
-        session["effort"].as_str(),
-        session["mode"].as_str().unwrap_or_default(),
+        effort,
+        mode,
         &host,
-        session["account"].as_str(),
-        session["cwd"].as_str().unwrap_or_default(),
-        session["claude_code_version"].as_str().unwrap_or_default(),
-        session["context"]["label"].as_str(),
+        account,
+        cwd,
+        "",
+        None,
         &[],
     );
     Some(transcript_report::report(&head, entries, most))
@@ -1142,12 +1200,14 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
             .remotes
             .get(host)
             .and_then(|r| r.chats.iter().find(|c| c.id == session))
-            .and_then(|s| serde_json::to_value(s).ok())
+            .cloned()
     });
-    let listed = listed.unwrap_or(Value::Null);
-    let bot = listed.get("bot").filter(|b| b.is_object()).cloned();
-    let named =
-        bot_settings::first_name(bot.as_ref(), listed["title"].as_str().unwrap_or_default());
+    let bot = listed.as_ref().and_then(|s| s.bot.clone().flatten());
+    let title = listed
+        .as_ref()
+        .and_then(|s| s.title.as_ref().and_then(Option::as_deref))
+        .unwrap_or_default();
+    let named = bot_settings::first_name(bot.as_ref(), title);
     let entry = gtk::Entry::builder()
         .text(named.as_str())
         .placeholder_text(say("common.name", &[]))
@@ -1174,10 +1234,10 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
         .can_focus(false)
         .build();
     let pick: Rc<RefCell<Option<Vec<u8>>>> = Rc::default();
-    if bot
+    let has_picture = bot
         .as_ref()
-        .is_some_and(|b| b["picture"].as_str().is_some_and(|p| !p.is_empty()))
-    {
+        .is_some_and(|b| b.picture.as_ref().and_then(Option::as_ref).is_some());
+    if has_picture {
         let (client, avatar, remove, pick, session) = (
             shell.network.client(host),
             avatar.downgrade(),
@@ -1186,12 +1246,15 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
             session.to_owned(),
         );
         glib::spawn_future_local(async move {
-            let reply = tokio_ask(client, bot_settings::picture_msg(&session)).await;
-            if let (Some(png), Some(avatar), Some(remove)) = (
-                bot_settings::picture_of(&reply),
-                avatar.upgrade(),
-                remove.upgrade(),
-            ) && pick.borrow().is_none()
+            let reply = crate::settings::tokio_call::<
+                _,
+                client_core::wire::types::BotPictureReply,
+            >(client, bot_settings::picture_msg(&session))
+            .await;
+            if let (Ok(reply), Some(avatar), Some(remove)) =
+                (reply, avatar.upgrade(), remove.upgrade())
+                && let Some(png) = bot_settings::picture_of(&reply)
+                && pick.borrow().is_none()
                 && let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from(&png))
             {
                 avatar.set_custom_image(Some(&texture));
@@ -1236,12 +1299,7 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
         });
     }
     {
-        let (avatar, pick, had) = (
-            avatar.clone(),
-            Rc::clone(&pick),
-            bot.as_ref()
-                .is_some_and(|b| b["picture"].as_str().is_some_and(|p| !p.is_empty())),
-        );
+        let (avatar, pick, had) = (avatar.clone(), Rc::clone(&pick), has_picture);
         remove.connect_clicked(move |b| {
             *pick.borrow_mut() = had.then(Vec::new);
             avatar.set_custom_image(None::<&gdk::Paintable>);
@@ -1301,9 +1359,12 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
         let msg = bot_settings::bot_msg(&session, &name, pick.borrow().as_deref());
         let (client, weak) = (client.clone(), weak.clone());
         glib::spawn_future_local(async move {
-            let reply = tokio_ask(client, msg).await;
-            if let (Some(why), Some(shell)) = (bot_settings::failed(&reply), weak.upgrade()) {
-                toast(&shell.window, &why);
+            let reply = crate::settings::tokio_call::<_, client_core::wire::types::BotSetReply>(
+                client, msg,
+            )
+            .await;
+            if let (Err(why), Some(shell)) = (reply, weak.upgrade()) {
+                toast(&shell.window, &bot_settings::failed(&why));
             }
         });
     });
@@ -1905,17 +1966,19 @@ fn capture_window(shell: &Rc<Shell>) -> Option<feedback::Capture> {
                         let x1 = f64::from(bounds.x())
                             + f64::from(ox)
                             + f64::from(b.x()) / f64::from(gtk::pango::SCALE);
-                        words.push(serde_json::json!([
-                            word,
-                            x0.round(),
-                            x1.max(x0 + 1.0).round()
-                        ]));
+                        words.push((word.to_owned(), x0.round(), x1.max(x0 + 1.0).round()));
                         at += word.len();
                     }
-                    items.push(serde_json::json!({
-                        "x": lx.round(), "y": ly.round(), "w": lw.round(), "h": lh.round(),
-                        "text": piece, "area": area, "words": words
-                    }));
+                    items.push(feedback::Item {
+                        x: lx.round(),
+                        y: ly.round(),
+                        w: lw.round(),
+                        h: lh.round(),
+                        text: piece,
+                        area: area.to_owned(),
+                        top: None,
+                        words: Some(words),
+                    });
                 }
                 if !iter.next_line() {
                     break;
@@ -2230,16 +2293,10 @@ thread_local! {
 pub fn telemetry_look(shell: &Rc<Shell>) {
     let Some(here) = shell.here() else { return };
     let (on, pid) = shell.network.read(|app| {
-        let info = app
-            .hosts
-            .remotes
-            .get(&here)
-            .and_then(|r| r.info.as_ref())
-            .and_then(|i| serde_json::to_value(i).ok());
-        let info = info.unwrap_or(Value::Null);
+        let info = app.hosts.remotes.get(&here).and_then(|r| r.info.as_ref());
         (
-            info["telemetry"]["on"].as_bool() == Some(true),
-            info["pid"].as_i64(),
+            info.and_then(|i| i.telemetry.as_ref()).is_some_and(|t| t.on),
+            info.and_then(|i| i.pid.as_ref()).and_then(client_core::wire::Integer::as_i64),
         )
     });
     let chat = shell.view.borrow().selected_chat.clone().and_then(|item| {
@@ -2262,8 +2319,9 @@ pub fn telemetry_look(shell: &Rc<Shell>) {
     let Some(msg) = msg else { return };
     let client = shell.network.client(&here);
     glib::spawn_future_local(async move {
-        let reply = tokio_ask(client, msg.clone()).await;
-        if reply["op"] != "telemetry_kept" {
+        let reply =
+            tokio_call::<_, client_core::wire::types::TelemetryKept>(client, msg.clone()).await;
+        if reply.is_err() {
             RECORDER.with(|r| r.borrow_mut().give_back(&msg));
         }
     });

@@ -57,8 +57,12 @@ pub const SHARED: [&str; 12] = [
 
 /// An accent's colour (schema/tokens accent.<name>), as sRGB 0–1.
 pub fn accent_rgb(name: &str) -> Option<[f32; 3]> {
-    let hex = token(&format!("accent.{name}"))?;
-    let hex = hex["$value"]["hex"].as_str()?.trim_start_matches('#');
+    let tok = token(&format!("accent.{name}"))?;
+    let hex = tok
+        .get("$value")?
+        .get("hex")?
+        .as_str()?
+        .trim_start_matches('#');
     let channel = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
     Some([channel(0)?, channel(2)?, channel(4)?].map(|c| f32::from(c) / 255.0))
 }
@@ -90,10 +94,10 @@ pub fn token(path: &str) -> Option<Value> {
 /// A dimension token's pixels ("12px" → 12), 0 where there's none.
 pub fn token_px(path: &str) -> f64 {
     token(path)
-        .and_then(|t| match &t["$value"] {
-            Value::Object(v) => v.get("value").and_then(Value::as_f64),
-            Value::String(s) => s.trim_end_matches("px").parse().ok(),
-            Value::Number(n) => n.as_f64(),
+        .and_then(|t| match t.get("$value") {
+            Some(Value::Object(v)) => v.get("value").and_then(Value::as_f64),
+            Some(Value::String(s)) => s.trim_end_matches("px").parse().ok(),
+            Some(Value::Number(n)) => n.as_f64(),
             _ => None,
         })
         .unwrap_or(0.0)
@@ -102,7 +106,7 @@ pub fn token_px(path: &str) -> f64 {
 /// A number token, 0 where there's none.
 pub fn token_number(path: &str) -> f64 {
     token(path)
-        .and_then(|t| t["$value"].as_f64())
+        .and_then(|t| t.get("$value")?.as_f64())
         .unwrap_or(0.0)
 }
 
@@ -387,12 +391,13 @@ pub fn themes_folder() -> Option<PathBuf> {
 }
 
 /// Settings → Theme's entries: Default, the host's themes, then the one picked if the host lists it not.
-pub fn theme_names(host_themes: &Value, picked: Option<&str>) -> Vec<String> {
+pub fn theme_names(
+    host_themes: Option<&baude_wire::types::ThemesReply>,
+    picked: Option<&str>,
+) -> Vec<String> {
     let mut out = vec![String::new()];
-    for theme in host_themes["themes"].as_array().into_iter().flatten() {
-        if let Some(name) = theme["name"].as_str() {
-            out.push(name.to_owned());
-        }
+    for theme in host_themes.into_iter().flat_map(|r| r.themes.iter().flatten()) {
+        out.push(theme.name.clone());
     }
     if let Some(picked) = picked
         && !out.iter().any(|n| n == picked)

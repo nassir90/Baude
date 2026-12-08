@@ -86,14 +86,7 @@ impl Dot {
 }
 
 fn unseen(chat: &Session) -> bool {
-    let value = |field: &Option<Option<crate::wire::types::TurnEnd>>| {
-        field
-            .as_ref()
-            .and_then(Option::as_ref)
-            .and_then(|end| serde_json::to_value(end).ok())
-    };
-    let ended = value(&chat.ended);
-    ended.is_some() && ended != value(&chat.seen)
+    chat.ended.as_ref().and_then(Option::as_ref).is_some() && chat.ended != chat.seen
 }
 
 /// When a chat was last used: the last thing said in it, else its transcript's time.

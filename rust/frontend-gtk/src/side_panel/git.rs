@@ -1115,14 +1115,21 @@ impl Inner {
         for ask in asks {
             let weak = Rc::downgrade(self);
             let token = ask.token;
-            host_ask::ask(&shell.network, &ask.host, ask.request, move |reply| {
-                if let Some(inner) = weak.upgrade() {
-                    let asks = inner.view.borrow_mut().took(token, reply);
-                    inner.send(asks);
-                    inner.draw();
-                    inner.scene_step();
-                }
-            });
+            let request = ask.request;
+            host_ask::send(
+                &shell.network,
+                &ask.host,
+                move |client| async move { request.send(&client).await },
+                move |reply| {
+                    let reply = reply.unwrap_or_else(core::GitReply::Error);
+                    if let Some(inner) = weak.upgrade() {
+                        let asks = inner.view.borrow_mut().took(token, reply);
+                        inner.send(asks);
+                        inner.draw();
+                        inner.scene_step();
+                    }
+                },
+            );
         }
     }
 
@@ -1389,15 +1396,17 @@ impl Inner {
     }
 
     fn draw_missing(&self, view: &GitView) {
-        let dep = view
-            .page
-            .as_ref()
-            .and_then(|p| p.missing.clone())
-            .unwrap_or_default();
-        let name = dep["name"].as_str().unwrap_or("Git");
+        let dep = view.page.as_ref().and_then(|p| p.missing.as_ref());
+        let name = dep
+            .map(|d| d.name.as_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("Git");
         self.missing_title
             .set_label(&say("deps.not_installed", &[("dep", name.into())]));
-        let fix = dep["fix"].as_str().unwrap_or("");
+        let fix = dep
+            .and_then(|d| d.fix.as_ref())
+            .and_then(Option::as_deref)
+            .unwrap_or("");
         self.missing_fix.set_label(fix);
         self.missing_fix.set_visible(!fix.is_empty());
     }

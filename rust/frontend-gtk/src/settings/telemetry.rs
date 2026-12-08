@@ -9,14 +9,15 @@ use client_core::{
     copy::say,
     deps_page,
     host_filter::HostChoice,
-    telemetry_page::{self as tp, ProcTable, Row, Telemetry},
+    models,
+    telemetry_page::{self as tp, ProcTable, Row, Telemetry, TelemetryRequest},
+    wire::types::{Dep, DepsReply, TelemetryReadWhatItem},
 };
 use gtk::glib;
 use gtk4 as gtk;
 use libadwaita as adw;
-use serde_json::Value;
 
-use super::{tokio_ask, wide_page};
+use super::{tokio_call, wide_page};
 use crate::app::Shell;
 
 struct Slot {
@@ -130,28 +131,29 @@ impl Page {
                 .remotes
                 .get(&self.host.remote)
                 .and_then(|r| r.info.as_ref())
-                .and_then(|i| serde_json::to_value(&i.models).ok())
-                .and_then(|v| v.as_array().cloned())
+                .map(models::models_from_info)
                 .unwrap_or_default()
         });
         self.model.borrow_mut().host_models = models;
     }
 
-    fn read(self: &Rc<Self>, msg: Value) {
+    fn read(self: &Rc<Self>, msg: TelemetryRequest) {
         let Some(shell) = self.shell.upgrade() else {
             return;
         };
         let client = shell.network.client(&self.host.remote);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let reply = tokio_ask(client.clone(), msg.clone()).await;
+            let reply = msg.send(client.clone()).await;
             let Some(page) = weak.upgrade() else { return };
             let wants_deps = page.model.borrow_mut().took(&msg, &reply);
             page.draw();
             if wants_deps {
-                let reply = tokio_ask(client, deps_page::deps_msg()).await;
+                let reply = tokio_call::<_, DepsReply>(client, deps_page::deps_msg()).await;
                 if let Some(page) = weak.upgrade() {
-                    page.model.borrow_mut().took_deps(&reply);
+                    page.model
+                        .borrow_mut()
+                        .took_deps(reply.as_ref().map_err(String::as_str));
                     page.draw();
                 }
             }
@@ -166,7 +168,7 @@ impl Page {
                 if let Some(page) = weak.upgrade() {
                     page.read(tp::read_msg(
                         client_core::when::now() - 180.0,
-                        &["metrics"],
+                        &[TelemetryReadWhatItem::Metrics],
                         Some(5),
                     ));
                 }
@@ -622,7 +624,7 @@ fn spark(points: Vec<Option<(f64, f64)>>) -> gtk::DrawingArea {
 }
 
 /// A feature without what it needs (depsview.Missing): its icon, "<feature> needs <dep>", its command with Copy.
-pub fn missing(dep: &Value) -> gtk::Widget {
+pub fn missing(dep: &Dep) -> gtk::Widget {
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(10)
@@ -649,7 +651,7 @@ pub fn missing(dep: &Value) -> gtk::Widget {
             .css_classes(["title-3"])
             .build(),
     );
-    if let Some(fix) = dep["fix"].as_str() {
+    if let Some(fix) = dep.fix.as_ref().and_then(Option::as_deref) {
         let line = gtk::Box::builder()
             .spacing(4)
             .halign(gtk::Align::Center)

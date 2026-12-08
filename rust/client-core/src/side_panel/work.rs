@@ -8,12 +8,19 @@
 use std::collections::{BTreeMap, HashMap};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use baude_wire::types::{Session, SessionState, SubagentsReply};
+use baude_wire::{
+    Integer,
+    types::{
+        File, ReadFile, ReadFileOp, Session, SessionState, Subagents as SubagentsRequest,
+        SubagentsOp, SubagentsReply,
+    },
+};
 use regex::Regex;
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::Value;
 
 use super::{
-    artifacts::Artifacts,
+    artifacts::{Artifact, Artifacts},
     rows::{Mark, Row, tree_order},
 };
 use crate::{
@@ -55,43 +62,182 @@ pub struct Task {
     pub told_usage: bool,
 }
 
+fn deserialize_present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct RawUsage {
+    tool_uses: Option<u64>,
+    total_tokens: Option<u64>,
+    duration_ms: Option<u64>,
+}
+
+impl RawUsage {
+    fn is_some(&self) -> bool {
+        self.tool_uses.is_some() || self.total_tokens.is_some() || self.duration_ms.is_some()
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct TaskFields {
+    task_id: Option<String>,
+    task_type: Option<String>,
+    tool_use_id: Option<String>,
+    description: Option<String>,
+    subagent_type: Option<String>,
+    prompt: Option<String>,
+    output_file: Option<String>,
+    summary: Option<String>,
+    status: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    activity: Option<Option<String>>,
+    usage: Option<RawUsage>,
+}
+
+#[derive(Default, Deserialize)]
+struct CallFields {
+    description: Option<String>,
+    command: Option<String>,
+    subagent_type: Option<String>,
+    prompt: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct SubagentMeta {
+    #[serde(rename = "toolUseId")]
+    tool_use_id: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct TokenUsage {
+    input_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum MessageContent {
+    Text(String),
+    Blocks(Vec<ContentBlock>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ContentBlock {
+    Text(String),
+    Object(BlockFields),
+}
+
+#[derive(Default, Deserialize)]
+struct BlockFields {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    id: Option<String>,
+    name: Option<String>,
+    // Raw tool-call input JSON (schema-open per tool).
+    #[serde(default)]
+    input: Value,
+    text: Option<String>,
+    tool_use_id: Option<String>,
+    content: Option<Box<MessageContent>>,
+    is_error: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+struct FrameMessage {
+    content: Option<MessageContent>,
+    usage: Option<TokenUsage>,
+}
+
+#[derive(Default, Deserialize)]
+struct WorkFrame {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    subtype: Option<String>,
+    parent_tool_use_id: Option<String>,
+    timestamp: Option<String>,
+    message: Option<FrameMessage>,
+    tasks: Option<Vec<TaskFields>>,
+    patch: Option<TaskFields>,
+    #[serde(rename = "frameUrl")]
+    frame_url: Option<String>,
+    title: Option<String>,
+    path: Option<String>,
+    task_id: Option<String>,
+    task_type: Option<String>,
+    tool_use_id: Option<String>,
+    description: Option<String>,
+    subagent_type: Option<String>,
+    prompt: Option<String>,
+    output_file: Option<String>,
+    summary: Option<String>,
+    status: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    activity: Option<Option<String>>,
+    usage: Option<RawUsage>,
+}
+
+impl WorkFrame {
+    fn into_task_fields(self) -> TaskFields {
+        TaskFields {
+            task_id: self.task_id,
+            task_type: self.task_type,
+            tool_use_id: self.tool_use_id,
+            description: self.description,
+            subagent_type: self.subagent_type,
+            prompt: self.prompt,
+            output_file: self.output_file,
+            summary: self.summary,
+            status: self.status,
+            activity: self.activity,
+            usage: self.usage,
+        }
+    }
+}
+
 impl Task {
     pub fn is_agent(&self) -> bool {
         self.task_type == "local_agent"
     }
 
     /// Its fields as an event (task_started, task_updated's patch, task_notification…) gives them.
-    fn take(&mut self, fields: &Value) {
-        let text = |key: &str| fields[key].as_str().map(str::to_owned);
-        if let Some(kind) = text("task_type") {
+    fn take(&mut self, fields: TaskFields) {
+        if let Some(kind) = fields.task_type {
             self.task_type = kind;
         }
-        for (key, slot) in [
-            ("tool_use_id", &mut self.tool_use_id),
-            ("description", &mut self.description),
-            ("subagent_type", &mut self.subagent_type),
-            ("prompt", &mut self.prompt),
-            ("output_file", &mut self.output_file),
-            ("summary", &mut self.summary),
+        for (value, slot) in [
+            (fields.tool_use_id, &mut self.tool_use_id),
+            (fields.description, &mut self.description),
+            (fields.subagent_type, &mut self.subagent_type),
+            (fields.prompt, &mut self.prompt),
+            (fields.output_file, &mut self.output_file),
+            (fields.summary, &mut self.summary),
         ] {
-            if let Some(value) = text(key).filter(|v| !v.is_empty()) {
+            if let Some(value) = value.filter(|v| !v.is_empty()) {
                 *slot = Some(value);
             }
         }
-        if let Some(status) = text("status") {
+        if let Some(status) = fields.status {
             self.status = status;
         }
-        if fields.get("activity").is_some() {
-            self.activity = text("activity");
+        if let Some(activity) = fields.activity {
+            self.activity = activity;
         }
-        let usage = &fields["usage"];
-        if usage.as_object().is_some_and(|u| !u.is_empty()) {
+        if let Some(usage) = fields.usage
+            && usage.is_some()
+        {
             self.told_usage = true;
-            let n = |key: &str| usage[key].as_u64();
             self.usage = Usage {
-                tool_uses: n("tool_uses").unwrap_or(self.usage.tool_uses),
-                total_tokens: n("total_tokens").unwrap_or(self.usage.total_tokens),
-                duration_ms: n("duration_ms").unwrap_or(self.usage.duration_ms),
+                tool_uses: usage.tool_uses.unwrap_or(self.usage.tool_uses),
+                total_tokens: usage.total_tokens.unwrap_or(self.usage.total_tokens),
+                duration_ms: usage.duration_ms.unwrap_or(self.usage.duration_ms),
             };
         }
     }
@@ -101,6 +247,7 @@ impl Task {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Call {
     pub name: String,
+    /// Raw tool-call JSON input (arbitrary JSON per tool).
     pub input: Value,
 }
 
@@ -110,8 +257,8 @@ impl Call {
         self.name.rsplit("__").next().unwrap_or(&self.name)
     }
 
-    fn text(&self, key: &str) -> &str {
-        self.input[key].as_str().unwrap_or("")
+    fn fields(&self) -> CallFields {
+        serde_json::from_value(self.input.clone()).unwrap_or_default()
     }
 }
 
@@ -145,8 +292,20 @@ fn agent_id() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"agentId: (\w+)").unwrap())
 }
 
+/// Tags parsed from a `<task-notification>` block.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskNotification {
+    pub status: String,
+    pub summary: String,
+    pub task_id: String,
+    pub tool_use_id: String,
+    pub output_file: String,
+    pub result: String,
+    pub usage: String,
+}
+
 /// What a <task-notification> says (baudelib.transcripts.task_notification): its tags, or None for other text.
-pub fn task_notification(text: &str) -> Option<HashMap<&'static str, String>> {
+pub fn task_notification(text: &str) -> Option<TaskNotification> {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(r"(?s)^\s*<task-notification>(.*?)</task-notification>").unwrap()
@@ -159,32 +318,30 @@ pub fn task_notification(text: &str) -> Option<HashMap<&'static str, String>> {
             .map(|c| c[1].trim().to_owned())
             .unwrap_or_default()
     };
-    Some(HashMap::from([
-        ("status", tag("status")),
-        ("summary", tag("summary")),
-        ("task_id", tag("task-id")),
-        ("tool_use_id", tag("tool-use-id")),
-        ("output_file", tag("output-file")),
-        ("result", tag("result")),
-        ("usage", tag("usage")),
-    ]))
+    Some(TaskNotification {
+        status: tag("status"),
+        summary: tag("summary"),
+        task_id: tag("task-id"),
+        tool_use_id: tag("tool-use-id"),
+        output_file: tag("output-file"),
+        result: tag("result"),
+        usage: tag("usage"),
+    })
 }
 
 /// A tool result's text (its blocks' text joined).
-pub fn result_text(content: &Value) -> String {
+fn result_text(content: Option<&MessageContent>) -> String {
     match content {
-        Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks
+        Some(MessageContent::Text(text)) => text.clone(),
+        Some(MessageContent::Blocks(blocks)) => blocks
             .iter()
-            .map(|b| {
-                b["text"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| b.as_str().unwrap_or_default().to_owned())
+            .map(|b| match b {
+                ContentBlock::Text(text) => text.as_str(),
+                ContentBlock::Object(obj) => obj.text.as_deref().unwrap_or_default(),
             })
             .collect::<Vec<_>>()
             .join("\n"),
-        _ => String::new(),
+        None => String::new(),
     }
 }
 
@@ -226,8 +383,8 @@ impl Work {
         }
         for chunk in pages {
             for line in chunk.bytes.split(|byte| *byte == b'\n') {
-                if let Ok(frame) = serde_json::from_slice::<Value>(line) {
-                    self.take(&frame, true);
+                if let Ok(frame) = serde_json::from_slice::<WorkFrame>(line) {
+                    self.take_frame(frame, true);
                 }
             }
             self.pages.insert(chunk.offset, chunk.next);
@@ -239,68 +396,95 @@ impl Work {
         true
     }
 
-    /// One frame of the chat (a transcript line, or a live message): from_file for a transcript's.
+    /// One raw agent stream-json frame of the chat (a transcript line, or a live message): from_file for a transcript's.
     pub fn take(&mut self, frame: &Value, from_file: bool) {
-        match frame["type"].as_str() {
+        if let Ok(parsed) = serde_json::from_value::<WorkFrame>(frame.clone()) {
+            self.take_frame(parsed, from_file);
+        }
+    }
+
+    fn take_frame(&mut self, frame: WorkFrame, from_file: bool) {
+        match frame.kind.as_deref() {
             Some("assistant") => {
-                let parent = frame["parent_tool_use_id"].as_str();
-                for block in frame["message"]["content"].as_array().into_iter().flatten() {
-                    match block["type"].as_str() {
-                        Some("tool_use") => {
-                            let Some(id) = block["id"].as_str() else {
-                                continue;
-                            };
-                            self.calls.insert(
-                                id.to_owned(),
-                                Call {
-                                    name: block["name"].as_str().unwrap_or_default().to_owned(),
-                                    input: block["input"].clone(),
-                                },
-                            );
-                            if let Some(parent) = parent {
-                                self.parents.insert(id.to_owned(), parent.to_owned());
+                let parent = frame.parent_tool_use_id.as_deref();
+                if let Some(content) = frame.message.and_then(|m| m.content) {
+                    match content {
+                        MessageContent::Text(text) => self.artifacts.linked(&text),
+                        MessageContent::Blocks(blocks) => {
+                            for block in blocks {
+                                let ContentBlock::Object(block) = block else {
+                                    continue;
+                                };
+                                match block.kind.as_deref() {
+                                    Some("tool_use") => {
+                                        let Some(id) = block.id else {
+                                            continue;
+                                        };
+                                        self.calls.insert(
+                                            id.clone(),
+                                            Call {
+                                                name: block.name.unwrap_or_default(),
+                                                input: block.input,
+                                            },
+                                        );
+                                        if let Some(parent) = parent {
+                                            self.parents.insert(id, parent.to_owned());
+                                        }
+                                    }
+                                    Some("text") => {
+                                        self.artifacts.linked(block.text.as_deref().unwrap_or(""))
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
-                        Some("text") => self.artifacts.linked(block["text"].as_str().unwrap_or("")),
-                        _ => {}
                     }
-                }
-                if let Some(text) = frame["message"]["content"].as_str() {
-                    self.artifacts.linked(text);
                 }
             }
             Some("user") => {
-                let content = &frame["message"]["content"];
-                if let Some(text) = content.as_str() {
-                    self.note(text);
-                }
-                for block in content.as_array().into_iter().flatten() {
-                    match block["type"].as_str() {
-                        Some("tool_result") => {
-                            let id = block["tool_use_id"].as_str().unwrap_or_default();
-                            let Some(call) = self.calls.get(id).cloned() else {
-                                continue;
-                            };
-                            let text = result_text(&block["content"]);
-                            self.from_result(id, &call, &text, from_file);
-                            if call.base() == "Artifact" {
-                                self.artifacts.published(&call.input, &text);
+                if let Some(content) = frame.message.and_then(|m| m.content) {
+                    match content {
+                        MessageContent::Text(text) => self.note(&text),
+                        MessageContent::Blocks(blocks) => {
+                            for block in blocks {
+                                let ContentBlock::Object(block) = block else {
+                                    continue;
+                                };
+                                match block.kind.as_deref() {
+                                    Some("tool_result") => {
+                                        let id = block.tool_use_id.unwrap_or_default();
+                                        let Some(call) = self.calls.get(&id).cloned() else {
+                                            continue;
+                                        };
+                                        let text = result_text(block.content.as_deref());
+                                        self.from_result(&id, &call, &text, from_file);
+                                        if call.base() == "Artifact" {
+                                            self.artifacts.published(&call.input, &text);
+                                        }
+                                    }
+                                    Some("text") => {
+                                        self.note(block.text.as_deref().unwrap_or(""))
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
-                        Some("text") => self.note(block["text"].as_str().unwrap_or("")),
-                        _ => {}
                     }
                 }
             }
-            Some("system") => match frame["subtype"].as_str() {
+            Some("system") => match frame.subtype.as_deref() {
                 Some(
                     kind
                     @ ("task_started" | "task_progress" | "task_updated" | "task_notification"),
-                ) => self.event(kind, frame),
+                ) => {
+                    let kind = kind.to_owned();
+                    let patch = frame.patch.clone();
+                    self.event(&kind, frame.into_task_fields(), patch);
+                }
                 Some("background_tasks_changed") => {
-                    for task in frame["tasks"].as_array().into_iter().flatten() {
-                        if let Some(id) = task["task_id"].as_str() {
-                            let i = self.ensure(id);
+                    for task in frame.tasks.into_iter().flatten() {
+                        if let Some(id) = task.task_id.clone() {
+                            let i = self.ensure(&id);
                             self.tasks[i].take(task);
                         }
                     }
@@ -308,10 +492,13 @@ impl Work {
                 _ => {}
             },
             Some("frame-link") => {
-                if let Some(url) = frame["frameUrl"].as_str() {
-                    self.artifacts.add(json!({
-                        "url": url, "title": frame["title"], "path": frame["path"],
-                    }));
+                if let Some(url) = frame.frame_url {
+                    self.artifacts.add(Artifact {
+                        url,
+                        title: frame.title,
+                        path: frame.path,
+                        ..Artifact::default()
+                    });
                 }
             }
             _ => {}
@@ -332,71 +519,87 @@ impl Work {
     }
 
     /// A task event (windowdrafts.on_task_event).
-    fn event(&mut self, kind: &str, msg: &Value) {
-        let Some(tid) = msg["task_id"].as_str().filter(|t| !t.is_empty()) else {
+    fn event(&mut self, kind: &str, mut fields: TaskFields, patch: Option<TaskFields>) {
+        let Some(tid) = fields.task_id.clone().filter(|t| !t.is_empty()) else {
             return;
         };
         // (one told of by a subagent's file first, by its call's id: its own id from now on)
-        if !self.index.contains_key(tid)
-            && let Some(call) = msg["tool_use_id"].as_str()
+        if !self.index.contains_key(&tid)
+            && let Some(call) = fields.tool_use_id.as_deref()
             && let Some(i) = self.index.remove(call)
         {
-            self.tasks[i].task_id = tid.to_owned();
-            self.index.insert(tid.to_owned(), i);
+            self.tasks[i].task_id = tid.clone();
+            self.index.insert(tid.clone(), i);
         }
-        let i = self.ensure(tid);
+        let i = self.ensure(&tid);
         let task = &mut self.tasks[i];
+        let notification_status = fields.status.clone();
         match kind {
-            "task_updated" => task.take(&msg["patch"]),
+            "task_updated" => {
+                if let Some(patch) = patch {
+                    task.take(patch);
+                }
+            }
             "task_progress" => {
                 // (its description is what it's doing now, not its title)
-                let mut fields = msg.clone();
-                if let Some(map) = fields.as_object_mut() {
-                    let activity = map.remove("description").unwrap_or(Value::Null);
-                    map.insert("activity".into(), activity);
-                    map.remove("status");
-                }
-                task.take(&fields);
+                fields.activity = Some(fields.description.take());
+                fields.status = None;
+                task.take(fields);
             }
             _ => {
-                let mut fields = msg.clone();
-                if kind != "task_notification"
-                    && let Some(map) = fields.as_object_mut()
-                {
-                    map.remove("status");
+                if kind != "task_notification" {
+                    fields.status = None;
                 }
-                task.take(&fields);
+                task.take(fields);
             }
         }
         if kind == "task_notification" {
-            task.status = msg["status"]
-                .as_str()
+            task.status = notification_status
                 .filter(|s| !s.is_empty())
-                .unwrap_or("completed")
-                .to_owned();
+                .unwrap_or_else(|| "completed".into());
         }
     }
 
     /// A tool result that says its call went on in the background (task_from_result): a task of its own.
     fn from_result(&mut self, tool_use_id: &str, call: &Call, text: &str, from_file: bool) {
-        let info = if let Some(m) = backgrounded().captures(text) {
-            json!({"task_id": &m[1], "task_type": "local_bash",
-                   "output_file": m[2].trim_end_matches('.'),
-                   "description": if call.text("description").is_empty() { call.text("command") } else { call.text("description") }})
+        let cf = call.fields();
+        let (tid, info) = if let Some(m) = backgrounded().captures(text) {
+            let tid = m[1].to_owned();
+            let description = cf
+                .description
+                .filter(|d| !d.is_empty())
+                .or(cf.command);
+            (
+                tid,
+                TaskFields {
+                    task_type: Some("local_bash".into()),
+                    output_file: Some(m[2].trim_end_matches('.').to_owned()),
+                    description,
+                    ..TaskFields::default()
+                },
+            )
         } else if text.contains("Async agent launched")
             && let Some(m) = agent_id().captures(text)
         {
-            json!({"task_id": &m[1], "task_type": "local_agent", "description": call.input["description"],
-                   "subagent_type": call.input["subagent_type"], "prompt": call.input["prompt"]})
+            let tid = m[1].to_owned();
+            (
+                tid,
+                TaskFields {
+                    task_type: Some("local_agent".into()),
+                    description: cf.description,
+                    subagent_type: cf.subagent_type,
+                    prompt: cf.prompt,
+                    ..TaskFields::default()
+                },
+            )
         } else {
             return;
         };
-        let tid = info["task_id"].as_str().unwrap_or_default().to_owned();
         if self.index.contains_key(&tid) {
             return;
         }
         let i = self.ensure(&tid);
-        self.tasks[i].take(&info);
+        self.tasks[i].take(info);
         self.tasks[i].tool_use_id = Some(tool_use_id.to_owned());
         self.tasks[i].from_file = from_file;
     }
@@ -406,42 +609,60 @@ impl Work {
         let Some(note) = task_notification(text) else {
             return;
         };
-        let tid = note["task_id"].clone();
+        let tid = note.task_id;
         if tid.is_empty() {
             return;
         }
         if !self.index.contains_key(&tid) {
-            let call = self.calls.get(&note["tool_use_id"]);
+            let call = self.calls.get(&note.tool_use_id);
             let kind = if call.is_some_and(|c| matches!(c.base(), "Agent" | "Task")) {
                 "local_agent"
             } else {
                 "local_bash"
             };
             let i = self.ensure(&tid);
-            self.tasks[i].take(
-                &json!({"tool_use_id": note["tool_use_id"], "task_type": kind,
-                                       "description": note["summary"]}),
-            );
+            self.tasks[i].take(TaskFields {
+                tool_use_id: Some(note.tool_use_id.clone()),
+                task_type: Some(kind.into()),
+                description: Some(note.summary.clone()),
+                ..TaskFields::default()
+            });
             self.tasks[i].from_file = true;
         }
-        let summary = [&note["result"], &note["summary"]]
+        let summary = [&note.result, &note.summary]
             .into_iter()
             .find(|s| !s.is_empty())
             .cloned();
         // (its usage, as Claude Code writes it in the note: "total_tokens: 18000" a line)
-        let mut usage = serde_json::Map::new();
-        for line in note["usage"].lines() {
+        let mut usage = RawUsage::default();
+        for line in note.usage.lines() {
             if let Some((key, value)) = line.split_once(':')
                 && let Ok(n) = value.trim().parse::<u64>()
             {
-                usage.insert(key.trim().to_owned(), json!(n));
+                match key.trim() {
+                    "tool_uses" => usage.tool_uses = Some(n),
+                    "total_tokens" => usage.total_tokens = Some(n),
+                    "duration_ms" => usage.duration_ms = Some(n),
+                    _ => {}
+                }
             }
         }
         self.event(
             "task_notification",
-            &json!({"task_id": tid, "tool_use_id": note["tool_use_id"],
-                    "status": if note["status"].is_empty() { "completed" } else { &note["status"] },
-                    "summary": summary, "output_file": note["output_file"], "usage": usage}),
+            TaskFields {
+                task_id: Some(tid),
+                tool_use_id: Some(note.tool_use_id),
+                status: Some(if note.status.is_empty() {
+                    "completed".into()
+                } else {
+                    note.status
+                }),
+                summary,
+                output_file: Some(note.output_file),
+                usage: usage.is_some().then_some(usage),
+                ..TaskFields::default()
+            },
+            None,
         );
     }
 
@@ -538,7 +759,7 @@ impl Work {
         task.tool_use_id
             .as_ref()
             .and_then(|id| self.calls.get(id))
-            .map(|c| c.text("command").to_owned())
+            .and_then(|c| c.fields().command)
             .unwrap_or_default()
     }
 
@@ -547,12 +768,12 @@ impl Work {
     pub fn process_title(&self, task: &Task) -> (String, bool) {
         let call = task.tool_use_id.as_ref().and_then(|id| self.calls.get(id));
         let cmd = self.command(task);
-        let said = call.map(|c| c.text("description")).unwrap_or("");
+        let said = call.and_then(|c| c.fields().description).unwrap_or_default();
         let desc = task.description.as_deref().unwrap_or("");
         if !said.trim().is_empty()
             || (!desc.trim().is_empty() && desc.trim() != cmd.trim() && cmd.is_empty())
         {
-            let title = if said.is_empty() { desc } else { said };
+            let title = if said.is_empty() { desc } else { said.as_str() };
             return (title.to_owned(), false);
         }
         let whole = [cmd.as_str(), desc, task.task_id.as_str()]
@@ -663,17 +884,16 @@ pub struct Subagents {
     pub stamp: Option<String>,
 }
 
+/// Each subagent file the client already has: `name -> (size_bytes, mtime)`.
+pub type SubagentsHave = BTreeMap<String, (usize, i64)>;
+
 impl Subagents {
     /// What to send the host as have: where each file's copy is.
-    pub fn have(&self) -> Value {
-        Value::Object(
-            self.files
-                .iter()
-                .map(|(name, (_, mtime, bytes))| {
-                    (name.clone(), json!([bytes.len(), mtime.unwrap_or(0)]))
-                })
-                .collect(),
-        )
+    pub fn have(&self) -> SubagentsHave {
+        self.files
+            .iter()
+            .map(|(name, (_, mtime, bytes))| (name.clone(), (bytes.len(), mtime.unwrap_or(0))))
+            .collect()
     }
 
     /// The host's answer taken in.
@@ -722,8 +942,8 @@ impl Subagents {
     fn file_of(&self, tool_use_id: &str, task_id: Option<&str>) -> Option<&Vec<u8>> {
         let by_meta = self.files.iter().find_map(|(name, (_, _, bytes))| {
             let stem = name.strip_suffix(".meta.json")?;
-            let meta: Value = serde_json::from_slice(bytes).ok()?;
-            (meta["toolUseId"].as_str() == Some(tool_use_id)).then(|| format!("{stem}.jsonl"))
+            let meta: SubagentMeta = serde_json::from_slice(bytes).ok()?;
+            (meta.tool_use_id.as_deref() == Some(tool_use_id)).then(|| format!("{stem}.jsonl"))
         });
         let name = by_meta.or_else(|| task_id.map(|id| format!("agent-{id}.jsonl")))?;
         self.files.get(&name).map(|(_, _, bytes)| bytes)
@@ -738,11 +958,10 @@ impl Subagents {
         };
         let mut out = Vec::new();
         for line in bytes.split(|b| *b == b'\n') {
-            if let Ok(mut frame) = serde_json::from_slice::<Value>(line) {
-                if let Some(map) = frame.as_object_mut() {
-                    map.remove("isSidechain");
-                    map.remove("parent_tool_use_id");
-                }
+            // Raw agent transcript JSONL line: preserve arbitrary fields while stripping sidechain markers.
+            if let Ok(mut frame) = serde_json::from_slice::<BTreeMap<String, Value>>(line) {
+                frame.remove("isSidechain");
+                frame.remove("parent_tool_use_id");
                 out.extend(serde_json::to_vec(&frame).unwrap_or_default());
                 out.push(b'\n');
             }
@@ -762,7 +981,7 @@ impl Subagents {
     }
 
     /// Every line of each subagent's transcript, with the Agent call it's of (its meta.json's).
-    pub fn frames(&self) -> Vec<(String, Value)> {
+    fn frames(&self) -> Vec<(String, WorkFrame)> {
         let mut out = Vec::new();
         for (name, (_, _, bytes)) in &self.files {
             let Some(stem) = name.strip_suffix(".jsonl") else {
@@ -771,13 +990,13 @@ impl Subagents {
             let Some(owner) = self
                 .files
                 .get(&format!("{stem}.meta.json"))
-                .and_then(|m| serde_json::from_slice::<Value>(&m.2).ok())
-                .and_then(|m| m["toolUseId"].as_str().map(str::to_owned))
+                .and_then(|m| serde_json::from_slice::<SubagentMeta>(&m.2).ok())
+                .and_then(|m| m.tool_use_id)
             else {
                 continue;
             };
             for line in bytes.split(|b| *b == b'\n') {
-                if let Ok(frame) = serde_json::from_slice::<Value>(line) {
+                if let Ok(frame) = serde_json::from_slice::<WorkFrame>(line) {
                     out.push((owner.clone(), frame));
                 }
             }
@@ -795,33 +1014,38 @@ impl Subagents {
         };
         let (mut first, mut last) = (None::<i64>, None::<i64>);
         for line in bytes.split(|b| *b == b'\n') {
-            let Ok(frame) = serde_json::from_slice::<Value>(line) else {
+            let Ok(frame) = serde_json::from_slice::<WorkFrame>(line) else {
                 continue;
             };
-            if let Some(at) = frame["timestamp"]
-                .as_str()
+            if let Some(at) = frame
+                .timestamp
+                .as_deref()
                 .and_then(|t| t.parse::<jiff::Timestamp>().ok())
             {
                 let ms = at.as_millisecond();
                 first = Some(first.map_or(ms, |f| f.min(ms)));
                 last = Some(last.map_or(ms, |l| l.max(ms)));
             }
-            if frame["type"] != "assistant" {
+            if frame.kind.as_deref() != Some("assistant") {
                 continue;
             }
-            let message = &frame["message"];
-            usage.tool_uses += message["content"].as_array().map_or(0, |c| {
-                c.iter().filter(|b| b["type"] == "tool_use").count() as u64
-            });
-            let u = &message["usage"];
-            if u.is_object() {
-                let n = |k: &str| u[k].as_u64().unwrap_or(0);
-                let total = n("input_tokens")
-                    + n("cache_creation_input_tokens")
-                    + n("cache_read_input_tokens")
-                    + n("output_tokens");
-                if total > 0 {
-                    usage.total_tokens = total;
+            if let Some(message) = frame.message {
+                if let Some(MessageContent::Blocks(blocks)) = message.content {
+                    usage.tool_uses += blocks
+                        .iter()
+                        .filter(|b| {
+                            matches!(b, ContentBlock::Object(o) if o.kind.as_deref() == Some("tool_use"))
+                        })
+                        .count() as u64;
+                }
+                if let Some(u) = message.usage {
+                    let total = u.input_tokens.unwrap_or(0)
+                        + u.cache_creation_input_tokens.unwrap_or(0)
+                        + u.cache_read_input_tokens.unwrap_or(0)
+                        + u.output_tokens.unwrap_or(0);
+                    if total > 0 {
+                        usage.total_tokens = total;
+                    }
                 }
             }
         }
@@ -832,7 +1056,7 @@ impl Subagents {
     }
 
     /// The calls made in each subagent (the Agent call's id each file is of: its calls' parents), for nesting.
-    pub fn parents(&self) -> Vec<(String, String)> {
+    fn parents(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for (name, (_, _, bytes)) in &self.files {
             let Some(stem) = name.strip_suffix(".jsonl") else {
@@ -841,21 +1065,25 @@ impl Subagents {
             let Some(meta) = self.files.get(&format!("{stem}.meta.json")) else {
                 continue;
             };
-            let Some(owner) = serde_json::from_slice::<Value>(&meta.2)
+            let Some(owner) = serde_json::from_slice::<SubagentMeta>(&meta.2)
                 .ok()
-                .and_then(|m| m["toolUseId"].as_str().map(str::to_owned))
+                .and_then(|m| m.tool_use_id)
             else {
                 continue;
             };
             for line in bytes.split(|b| *b == b'\n') {
-                let Ok(frame) = serde_json::from_slice::<Value>(line) else {
+                let Ok(frame) = serde_json::from_slice::<WorkFrame>(line) else {
                     continue;
                 };
-                for block in frame["message"]["content"].as_array().into_iter().flatten() {
-                    if block["type"] == "tool_use"
-                        && let Some(id) = block["id"].as_str()
-                    {
-                        out.push((id.to_owned(), owner.clone()));
+                if let Some(MessageContent::Blocks(blocks)) = frame.message.and_then(|m| m.content)
+                {
+                    for block in blocks {
+                        if let ContentBlock::Object(b) = block
+                            && b.kind.as_deref() == Some("tool_use")
+                            && let Some(id) = b.id
+                        {
+                            out.push((id, owner.clone()));
+                        }
                     }
                 }
             }
@@ -883,39 +1111,46 @@ impl Work {
         // (a subagent's own subagents, whose starts were only in its agent's live stream: told of by its file, its
         // Agent call and that call's result, from_file)
         for (owner, frame) in files.frames() {
-            if frame["type"] == "assistant" {
-                for block in frame["message"]["content"].as_array().into_iter().flatten() {
-                    if block["type"] == "tool_use"
-                        && let Some(id) = block["id"].as_str()
-                    {
-                        let call = Call {
-                            name: block["name"].as_str().unwrap_or_default().to_owned(),
-                            input: block["input"].clone(),
-                        };
-                        if matches!(call.base(), "Agent" | "Task") && self.agent(id).is_none() {
-                            let i = self.ensure(id);
-                            self.tasks[i].take(&json!({
-                                "task_type": "local_agent", "tool_use_id": id,
-                                "description": call.input["description"],
-                                "subagent_type": call.input["subagent_type"], "prompt": call.input["prompt"],
-                            }));
-                            self.tasks[i].from_file = true;
-                        }
-                        self.calls.entry(id.to_owned()).or_insert(call);
-                        self.parents.entry(id.to_owned()).or_insert(owner.clone());
+            let is_assistant = frame.kind.as_deref() == Some("assistant");
+            let Some(MessageContent::Blocks(blocks)) = frame.message.and_then(|m| m.content) else {
+                continue;
+            };
+            for block in blocks {
+                let ContentBlock::Object(b) = block else {
+                    continue;
+                };
+                if is_assistant
+                    && b.kind.as_deref() == Some("tool_use")
+                    && let Some(id) = b.id
+                {
+                    let call = Call {
+                        name: b.name.unwrap_or_default(),
+                        input: b.input,
+                    };
+                    if matches!(call.base(), "Agent" | "Task") && self.agent(&id).is_none() {
+                        let cf = call.fields();
+                        let i = self.ensure(&id);
+                        self.tasks[i].take(TaskFields {
+                            task_type: Some("local_agent".into()),
+                            tool_use_id: Some(id.clone()),
+                            description: cf.description,
+                            subagent_type: cf.subagent_type,
+                            prompt: cf.prompt,
+                            ..TaskFields::default()
+                        });
+                        self.tasks[i].from_file = true;
                     }
-                }
-            }
-            for block in frame["message"]["content"].as_array().into_iter().flatten() {
-                if block["type"] == "tool_result"
-                    && let Some(id) = block["tool_use_id"].as_str()
-                    && let Some(&i) = self.index.get(id)
+                    self.calls.entry(id.clone()).or_insert(call);
+                    self.parents.entry(id).or_insert(owner.clone());
+                } else if b.kind.as_deref() == Some("tool_result")
+                    && let Some(id) = b.tool_use_id
+                    && let Some(&i) = self.index.get(&id)
                     && self.tasks[i].from_file
                     && self.tasks[i].status == "running"
                 {
-                    let text = result_text(&block["content"]);
+                    let text = result_text(b.content.as_deref());
                     if !text.contains("Async agent launched") {
-                        self.tasks[i].status = if block["is_error"] == true {
+                        self.tasks[i].status = if b.is_error == Some(true) {
                             "failed"
                         } else {
                             "completed"
@@ -932,30 +1167,42 @@ impl Work {
 pub async fn fetch_subagents(
     client: &Client,
     session: &str,
-    have: Value,
+    mut have: SubagentsHave,
 ) -> Result<Vec<SubagentsReply>, Error> {
     let mut replies = Vec::new();
-    let mut have = have;
     for _ in 0..32 {
-        let ask: baude_wire::types::Subagents =
-            serde_json::from_value(json!({"op": "subagents", "session": session, "have": have}))?;
+        let wire_have: BTreeMap<String, Vec<Value>> = have
+            .iter()
+            .map(|(name, (size, mtime))| {
+                // Wire schema `Subagents.have` maps each filename to a `[size, mtime]` JSON tuple.
+                (name.clone(), vec![Value::from(*size), Value::from(*mtime)])
+            })
+            .collect();
+        let ask = SubagentsRequest {
+            op: SubagentsOp::Value,
+            req: None,
+            trace: None,
+            session: session.to_owned(),
+            have: Some(wire_have),
+            limit: None,
+        };
         let reply: SubagentsReply = client.call(&ask).await?;
         let more = reply.more == Some(true);
-        if let Value::Object(map) = &mut have {
-            for file in reply.files.iter().flatten() {
-                if let Some(name) = &file.name {
-                    map.insert(
-                        name.clone(),
-                        json!([
-                            file.next.as_ref().and_then(|n| n.as_i64()).unwrap_or(0),
-                            file.mtime
-                                .clone()
-                                .flatten()
-                                .and_then(|n| n.as_i64())
-                                .unwrap_or(0)
-                        ]),
-                    );
-                }
+        for file in reply.files.iter().flatten() {
+            if let Some(name) = &file.name {
+                let next = file
+                    .next
+                    .as_ref()
+                    .and_then(|n| n.as_i64())
+                    .unwrap_or(0)
+                    .max(0) as usize;
+                let mtime = file
+                    .mtime
+                    .clone()
+                    .flatten()
+                    .and_then(|n| n.as_i64())
+                    .unwrap_or(0);
+                have.insert(name.clone(), (next, mtime));
             }
         }
         replies.push(reply);
@@ -970,21 +1217,31 @@ pub async fn fetch_subagents(
 pub async fn output_tail(client: Option<&Client>, session: &str, path: &str) -> String {
     const LIMIT: u64 = 4000;
     if let Some(client) = client {
-        let read = async |offset: u64, limit: u64| -> Result<Value, Error> {
-            let ask: baude_wire::types::ReadFile = serde_json::from_value(
-                json!({"op": "read_file", "path": path, "session": session, "offset": offset, "limit": limit}),
-            )?;
-            let reply: baude_wire::types::File = client.call(&ask).await?;
-            Ok(serde_json::to_value(reply)?)
+        let read = async |offset: u64, limit: u64| -> Result<File, Error> {
+            let ask = ReadFile {
+                op: ReadFileOp::Value,
+                req: None,
+                trace: None,
+                path: Some(path.to_owned()),
+                limit: Some(Integer::from(limit as i64)),
+                offset: Some(Integer::from(offset as i64)),
+                session: Some(session.to_owned()),
+            };
+            client.call(&ask).await
         };
         if let Ok(first) = read(0, 1).await
-            && first["error"].is_null()
+            && first.error.is_none()
         {
-            let size = first["size"].as_u64().unwrap_or(0);
+            let size = first
+                .size
+                .as_ref()
+                .and_then(|n| n.as_i64())
+                .unwrap_or(0)
+                .max(0) as u64;
             let from = size.saturating_sub(LIMIT);
             if let Ok(reply) = read(from, LIMIT).await {
                 let data = STANDARD
-                    .decode(reply["data"].as_str().unwrap_or(""))
+                    .decode(reply.data.as_deref().unwrap_or(""))
                     .unwrap_or_default();
                 let text = String::from_utf8_lossy(&data).into_owned();
                 return if from > 0 {
@@ -1019,7 +1276,12 @@ fn local_tail(path: &str, limit: u64) -> String {
 /// A task stopped (stop_task): its agent asked to, through the chat's input.
 pub async fn stop_task(client: &Client, session: &str, task_id: &str) -> Result<(), Error> {
     client
-        .control(session, json!({"subtype": "stop_task", "task_id": task_id}))
+        .control(
+            session,
+            &crate::chat::ControlRequest::StopTask {
+                task_id: task_id.to_owned(),
+            },
+        )
         .await
         .map(|_| ())
 }
@@ -1027,6 +1289,10 @@ pub async fn stop_task(client: &Client, session: &str, task_id: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn raw(s: &str) -> Value {
+        serde_json::from_str(s).unwrap()
+    }
 
     fn live(frames: Vec<Value>) -> Transcript {
         Transcript {
@@ -1039,21 +1305,14 @@ mod tests {
     fn events_make_tasks_and_rows() {
         let mut work = Work::default();
         let transcript = live(vec![
-            json!({"type": "assistant", "message": {"content": [
-                {"type": "tool_use", "id": "toolu_ag1", "name": "Agent", "input": {"description": "Audit"}}]}}),
-            json!({"type": "system", "subtype": "task_started", "task_id": "ag1", "tool_use_id": "toolu_ag1",
-                   "description": "Audit", "task_type": "local_agent", "subagent_type": "Explore"}),
-            json!({"type": "assistant", "parent_tool_use_id": "toolu_ag1", "message": {"content": [
-                {"type": "tool_use", "id": "toolu_in", "name": "Agent", "input": {"description": "Inner"}}]}}),
-            json!({"type": "system", "subtype": "task_started", "task_id": "in", "tool_use_id": "toolu_in",
-                   "description": "Inner", "task_type": "local_agent"}),
-            json!({"type": "system", "subtype": "task_progress", "task_id": "ag1", "description": "Running Grep",
-                   "usage": {"total_tokens": 9000, "tool_uses": 1}}),
-            json!({"type": "system", "subtype": "task_notification", "task_id": "in", "status": "completed"}),
-            json!({"type": "assistant", "message": {"content": [
-                {"type": "tool_use", "id": "toolu_bg", "name": "Bash", "input": {"command": "sleep 2; make"}}]}}),
-            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_bg",
-                   "content": "Command running in background with ID: bg1. Output is being written to: /tmp/x."}]}}),
+            raw(r#"{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_ag1", "name": "Agent", "input": {"description": "Audit"}}]}}"#),
+            raw(r#"{"type": "system", "subtype": "task_started", "task_id": "ag1", "tool_use_id": "toolu_ag1", "description": "Audit", "task_type": "local_agent", "subagent_type": "Explore"}"#),
+            raw(r#"{"type": "assistant", "parent_tool_use_id": "toolu_ag1", "message": {"content": [{"type": "tool_use", "id": "toolu_in", "name": "Agent", "input": {"description": "Inner"}}]}}"#),
+            raw(r#"{"type": "system", "subtype": "task_started", "task_id": "in", "tool_use_id": "toolu_in", "description": "Inner", "task_type": "local_agent"}"#),
+            raw(r#"{"type": "system", "subtype": "task_progress", "task_id": "ag1", "description": "Running Grep", "usage": {"total_tokens": 9000, "tool_uses": 1}}"#),
+            raw(r#"{"type": "system", "subtype": "task_notification", "task_id": "in", "status": "completed"}"#),
+            raw(r#"{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_bg", "name": "Bash", "input": {"command": "sleep 2; make"}}]}}"#),
+            raw(r#"{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_bg", "content": "Command running in background with ID: bg1. Output is being written to: /tmp/x."}]}}"#),
         ]);
         assert!(work.update(&transcript));
         assert!(!work.update(&transcript));
@@ -1083,32 +1342,44 @@ mod tests {
         use base64::Engine;
         let mut work = Work::default();
         work.take(
-            &json!({"type": "assistant", "message": {"content": [
-                {"type": "tool_use", "id": "toolu_out", "name": "Agent", "input": {"description": "Outer"}}]}}),
+            &raw(r#"{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_out", "name": "Agent", "input": {"description": "Outer"}}]}}"#),
             true,
         );
         work.take(
-            &json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_out",
-                    "content": "Async agent launched successfully.\nagentId: out1 (internal ID)"}]}}),
+            &raw(r#"{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_out", "content": "Async agent launched successfully.\nagentId: out1 (internal ID)"}]}}"#),
             true,
         );
         let lines = [
-            json!({"type": "user", "timestamp": "2026-12-07T10:00:00.000Z", "message": {"content": "go"}}),
-            json!({"type": "assistant", "timestamp": "2026-12-07T10:00:00.900Z", "message": {
-                "usage": {"input_tokens": 9000, "cache_read_input_tokens": 8000, "output_tokens": 1000},
-                "content": [
-                {"type": "tool_use", "id": "toolu_in", "name": "Agent", "input": {"description": "Inner"}}]}}),
-            json!({"type": "user", "message": {"content": [
-                {"type": "tool_result", "tool_use_id": "toolu_in", "content": "28"}]}}),
+            r#"{"type": "user", "timestamp": "2026-12-07T10:00:00.000Z", "message": {"content": "go"}}"#,
+            r#"{"type": "assistant", "timestamp": "2026-12-07T10:00:00.900Z", "message": {"usage": {"input_tokens": 9000, "cache_read_input_tokens": 8000, "output_tokens": 1000}, "content": [{"type": "tool_use", "id": "toolu_in", "name": "Agent", "input": {"description": "Inner"}}]}}"#,
+            r#"{"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_in", "content": "28"}]}}"#,
         ];
         let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
         let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
-        let reply: SubagentsReply = serde_json::from_value(json!({"op": "subagents", "session": "s", "files": [
-            {"name": "agent-out1.jsonl", "size": jsonl.len(), "mtime": 1, "offset": 0, "next": jsonl.len(), "data": b64(&jsonl)},
-            {"name": "agent-out1.meta.json", "size": 2, "mtime": 1, "offset": 0, "next": 2,
-             "data": b64(r#"{"toolUseId": "toolu_out"}"#)},
-        ]}))
-        .unwrap();
+        let reply = SubagentsReply {
+            op: baude_wire::types::SubagentsReplyOp::Value,
+            req: None,
+            session: "s".into(),
+            files: Some(vec![
+                baude_wire::types::SubagentFile {
+                    name: Some("agent-out1.jsonl".into()),
+                    size: Some(Integer::from(jsonl.len() as i64)),
+                    mtime: Some(Some(Integer::from(1))),
+                    offset: Some(Integer::from(0)),
+                    next: Some(Integer::from(jsonl.len() as i64)),
+                    data: Some(b64(&jsonl)),
+                },
+                baude_wire::types::SubagentFile {
+                    name: Some("agent-out1.meta.json".into()),
+                    size: Some(Integer::from(2)),
+                    mtime: Some(Some(Integer::from(1))),
+                    offset: Some(Integer::from(0)),
+                    next: Some(Integer::from(2)),
+                    data: Some(b64(r#"{"toolUseId": "toolu_out"}"#)),
+                },
+            ]),
+            more: None,
+        };
         let mut files = Subagents::default();
         files.take(&reply);
         work.take_subagents(&files);
@@ -1140,23 +1411,21 @@ mod tests {
     fn notes_end_tasks_and_listing_settles_the_rest() {
         let mut work = Work::default();
         work.take(
-            &json!({"type": "user", "message": {"content":
-                "<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>t</tool-use-id>\n<status>failed</status>\n<summary>x</summary>\n</task-notification>"}}),
+            &raw(r#"{"type": "user", "message": {"content": "<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>t</tool-use-id>\n<status>failed</status>\n<summary>x</summary>\n</task-notification>"}}"#),
             true,
         );
         let task = work.task("b1").unwrap().clone();
         assert_eq!(task.status, "failed");
         assert_eq!(row_line(&task, "failed"), "failed");
         work.take(
-            &json!({"type": "system", "subtype": "task_started", "task_id": "b2", "task_type": "local_bash"}),
+            &raw(r#"{"type": "system", "subtype": "task_started", "task_id": "b2", "task_type": "local_bash"}"#),
             false,
         );
         let b2 = work.task("b2").unwrap().clone();
-        let listing: Session =
-            serde_json::from_value(json!({"id": "s", "running_tasks": []})).unwrap();
+        let listing: Session = serde_json::from_str(r#"{"id": "s", "running_tasks": []}"#).unwrap();
         assert_eq!(work.status(&b2, Some(&listing)), "interrupted");
         let listing: Session =
-            serde_json::from_value(json!({"id": "s", "running_tasks": ["b2"]})).unwrap();
+            serde_json::from_str(r#"{"id": "s", "running_tasks": ["b2"]}"#).unwrap();
         assert_eq!(work.status(&b2, Some(&listing)), "running");
     }
 }

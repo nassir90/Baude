@@ -9,7 +9,10 @@ use client_core::{
     desktop::{Dot, chat_title},
     side_panel::{
         memory::working,
-        tasks::{self as core, Ask, FormValue, NewTrigger, Run, Shown, Task, TasksView},
+        tasks::{
+            self as core, Ask, Binding, FormValue, NewTrigger, Run, Shown, Task, TaskChange,
+            TasksView,
+        },
     },
     state::HostItem,
 };
@@ -72,7 +75,7 @@ struct BindForm {
     task: Task,
     var: core::Variable,
     entry: Entity<InputState>,
-    picked: Option<Value>,
+    picked: Option<Binding>,
     efforts: Vec<String>,
     effort: usize,
 }
@@ -97,17 +100,16 @@ fn send(shell: &mut Shell, asks: Vec<Ask>, cx: &mut Context<Shell>) {
         let token = ask.token;
         let task = shell.runtime.spawn(async move {
             let Some(client) = client else {
-                return Err::<Value, String>("the server isn't there".into());
+                return core::TaskReply::Error("the server isn't there".into());
             };
-            tokio::time::timeout(Duration::from_secs(60), async move {
-                let mut replies = client.request(request).await.map_err(|e| e.to_string())?;
-                replies.recv().await.map_err(|e| e.to_string())
-            })
-            .await
-            .map_err(|_| "the server didn't answer".to_owned())?
+            tokio::time::timeout(Duration::from_secs(60), request.send(&client))
+                .await
+                .unwrap_or_else(|_| core::TaskReply::Error("the server didn't answer".into()))
         });
         cx.spawn(async move |this, cx| {
-            let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let reply = task
+                .await
+                .unwrap_or_else(|e| core::TaskReply::Error(e.to_string()));
             let _ = this.update(cx, |shell, cx| {
                 let asks = shell.side.tasks.view.took(token, reply);
                 send(shell, asks, cx);
@@ -485,12 +487,8 @@ fn open_bind(
     window: &mut Window,
     cx: &mut Context<Shell>,
 ) {
-    let bound = task.raw["bindings"][&var.name].clone();
-    let shown = if bound.is_null() {
-        String::new()
-    } else {
-        core::bound_label(&bound)
-    };
+    let bound = task.binding(&var.name).cloned();
+    let shown = bound.as_ref().map(core::bound_label).unwrap_or_default();
     let entry = cx.new(|cx| {
         let mut s = InputState::new(window, cx).placeholder(core::variable_type(&var.kind));
         s.set_value(shown, window, cx);
@@ -518,13 +516,13 @@ fn open_bind(
         },
     )
     .detach();
-    let effort = bound["effort"].as_str().map(str::to_owned);
+    let effort = bound.as_ref().and_then(|b| b.effort.clone());
     let asks = shell.side.tasks.view.choices_for(&var.kind);
     shell.side.tasks.dialog = Some(Dialog::Bind(Box::new(BindForm {
         task,
         var,
         entry,
-        picked: (!bound.is_null()).then_some(bound),
+        picked: bound,
         efforts: effort.iter().cloned().collect(),
         effort: usize::from(effort.is_some()),
     })));
@@ -582,7 +580,7 @@ fn list(
                                     .side
                                     .tasks
                                     .view
-                                    .save(&task, &[("paused", json!(!*on))]);
+                                    .save(&task, TaskChange::Paused(!*on));
                                 send(shell, asks, cx);
                             });
                         }),
@@ -794,8 +792,12 @@ fn task_page(
                             .checked(active)
                             .on_click(move |on, _, cx| {
                                 let _ = w.update(cx, |shell, cx| {
-                                    let asks =
-                                        shell.side.tasks.view.save(&task, &[(key, json!(*on))]);
+                                    let change = if key == "notify_exit" {
+                                        TaskChange::NotifyExit(*on)
+                                    } else {
+                                        TaskChange::NotifyFailure(*on)
+                                    };
+                                    let asks = shell.side.tasks.view.save(&task, change);
                                     send(shell, asks, cx);
                                 });
                             }),
@@ -868,18 +870,17 @@ fn task_page(
                         )
                         .on_click(move |_, _, cx| {
                             let _ = w.update(cx, |shell, cx| {
-                                let left: Vec<Value> = task.raw["triggers"]
-                                    .as_array()
-                                    .into_iter()
-                                    .flatten()
-                                    .filter(|x| x["id"].as_str() != Some(id.as_str()))
+                                let left: Vec<core::Trigger> = task
+                                    .triggers()
+                                    .iter()
+                                    .filter(|x| x.id != id)
                                     .cloned()
                                     .collect();
                                 let asks = shell
                                     .side
                                     .tasks
                                     .view
-                                    .save(&task, &[("triggers", json!(left))]);
+                                    .save(&task, TaskChange::Triggers(left));
                                 send(shell, asks, cx);
                             });
                         }),
@@ -1794,7 +1795,7 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                     let on = form
                         .picked
                         .as_ref()
-                        .is_some_and(|p| p["value"] == h.binding["value"]);
+                        .is_some_and(|p| p.value == h.binding.value);
                     let h2 = h.clone();
                     card = card.child(
                         list_row(SharedString::from(format!("choice:{i}")), true)
@@ -1978,7 +1979,7 @@ fn respond(shell: &mut Shell, id: &str, _window: &mut Window, cx: &mut Context<S
     let asks = match d {
         Dialog::Change(t, name) => {
             let name = name.read(cx).value().to_string();
-            v.save(&t, &[("name", json!(name))])
+            v.save(&t, TaskChange::Name(name))
         }
         Dialog::Delete(t) => v.delete(&t),
         Dialog::Run(t, mut values, inputs) => {
@@ -2019,12 +2020,9 @@ fn respond(shell: &mut Shell, id: &str, _window: &mut Window, cx: &mut Context<S
                 .filter(|(_, k)| **k > 0)
                 .map(|(field, k)| (field.name.clone(), keys[*k - 1].to_owned()))
                 .collect();
-            let mut all: Vec<Value> = f.task.raw["triggers"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            all.push(core::trigger_value(&new, &fills));
-            v.save(&f.task, &[("triggers", json!(all))])
+            let mut all: Vec<core::Trigger> = f.task.triggers().to_vec();
+            all.push(core::Trigger::from_new(&new, &fills));
+            v.save(&f.task, TaskChange::Triggers(all))
         }
         Dialog::Inputs(t, rows) => {
             let types = core::field_types();
@@ -2039,11 +2037,11 @@ fn respond(shell: &mut Shell, id: &str, _window: &mut Window, cx: &mut Context<S
                     )
                 })
                 .collect();
-            v.save(&t, &[("form", core::form_value(&given))])
+            v.save(&t, TaskChange::Form(core::form_fields(&given)))
         }
         Dialog::Bind(f) => {
             let binding = if id == "clear" {
-                Value::Null
+                None
             } else {
                 let choices = v
                     .choices

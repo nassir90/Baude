@@ -49,11 +49,11 @@ impl Shell {
                 .find(|r| r.mine())
                 .map(|r| r.key.clone())
         }) {
-            self.ask_host(
+            self.call_host::<_, client_core::wire::types::ThemesReply>(
                 &here,
                 client_core::host_ask::themes_msg(),
                 cx,
-                |this, reply, _| this.area.themes = reply,
+                |this, reply, _| this.area.themes = reply.ok(),
             );
         }
         cx.notify();
@@ -441,7 +441,7 @@ impl Shell {
             cx,
         ));
         // Theme
-        let names = prefs::theme_names(&self.area.themes, s.theme());
+        let names = prefs::theme_names(self.area.themes.as_ref(), s.theme());
         let theme = s.theme().unwrap_or_default().to_owned();
         rows.push(
             self.drop_row(

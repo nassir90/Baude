@@ -213,13 +213,12 @@ impl Shell {
         if client_core::main_menu::browser_here(action, host.as_deref(), here.as_deref())
             && let Some(here) = here
         {
-            self.ask_host(
+            self.call_host::<_, client_core::wire::types::BrowserOpened>(
                 &here,
                 client_core::host_ask::browser_open_msg(),
                 cx,
                 |this, reply, cx| {
-                    if let Some(e) = client_core::host_ask::failed(&reply) {
-                        let e = e.to_owned();
+                    if let Err(e) = reply {
                         this.toast(e, cx);
                     }
                 },
@@ -310,17 +309,20 @@ impl Shell {
                     .chats
                     .iter()
                     .find(|c| c.id == item.id)?;
-                let v = serde_json::to_value(s).ok()?;
-                let model = v["model"].as_str().unwrap_or_default().to_owned();
+                let model = s.model.as_ref().and_then(Option::as_deref).unwrap_or_default();
                 Some(UsageTarget {
                     host: item.host.clone(),
-                    provider: match client_core::models::program(&model) {
+                    provider: match client_core::models::program(model) {
                         "codex" => "codex",
                         "antigravity" => "antigravity",
                         _ => "claude",
                     }
                     .into(),
-                    account: v["account"].as_str().map(str::to_owned),
+                    account: s
+                        .account
+                        .as_ref()
+                        .and_then(Option::as_ref)
+                        .map(|a| a.id.clone()),
                 })
             })
         {
@@ -360,12 +362,12 @@ impl Shell {
                 .unwrap_or(UsageRow::Placeholder);
             self.area.menu_usage = Some((target.clone(), keep, std::time::Instant::now()));
             let t = target.clone();
-            self.ask_host(
+            self.call_host::<_, client_core::wire::types::AccountsReply>(
                 &target.host,
                 client_core::subscriptions::list_msg(),
                 cx,
                 move |this, reply, cx| {
-                    let row = main_menu::listed(&t, &reply);
+                    let row = main_menu::listed(&t, reply.as_ref().map_err(String::as_str));
                     let read = if let UsageRow::Shown { read: Some(r), .. } = &row {
                         Some(r.clone())
                     } else {
@@ -374,15 +376,21 @@ impl Shell {
                     this.area.menu_usage = Some((t.clone(), row, std::time::Instant::now()));
                     if let Some(read) = read {
                         let t2 = t.clone();
-                        this.ask_host(&t.host, read, cx, move |this, reply, _| {
-                            if let Some((tt, UsageRow::Shown { lines, stale, .. }, _)) =
-                                this.area.menu_usage.as_mut()
-                                && *tt == t2
-                            {
-                                *lines = main_menu::read(&reply);
-                                *stale = false;
-                            }
-                        });
+                        this.call_host::<_, client_core::wire::types::AccountsReply>(
+                            &t.host,
+                            read,
+                            cx,
+                            move |this, reply, _| {
+                                if let Some((tt, UsageRow::Shown { lines, stale, .. }, _)) =
+                                    this.area.menu_usage.as_mut()
+                                    && *tt == t2
+                                {
+                                    *lines =
+                                        main_menu::read(reply.as_ref().map_err(String::as_str));
+                                    *stale = false;
+                                }
+                            },
+                        );
                     }
                 },
             );

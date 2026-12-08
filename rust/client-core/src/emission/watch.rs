@@ -377,8 +377,11 @@ mod tests {
             let mut lines = BufReader::new(read);
             let mut buf = String::new();
             lines.read_line(&mut buf).await.unwrap();
-            let v: serde_json::Value = serde_json::from_str(&buf).unwrap();
-            assert_eq!(v["state"]["profile"], "Default");
+            let v: WatchMessage = serde_json::from_str(&buf).unwrap();
+            match v {
+                WatchMessage::State { state } => assert_eq!(state.profile, "Default"),
+                other => panic!("expected state, got {other:?}"),
+            }
             buf.clear();
 
             assert_eq!(hub.want_capture(), Some((400, 300)));
@@ -392,11 +395,18 @@ mod tests {
                 Some([800, 600]),
             );
             lines.read_line(&mut buf).await.unwrap();
-            let f: serde_json::Value = serde_json::from_str(&buf).unwrap();
-            assert_eq!(f["frame"], 1);
-            assert_eq!(f["w"], 400);
-            assert_eq!(f["h"], 300);
-            assert!(f["jpeg"].as_str().is_some_and(|s| !s.is_empty()));
+            let f: WatchMessage = serde_json::from_str(&buf).unwrap();
+            match f {
+                WatchMessage::Frame {
+                    frame, w, h, jpeg, ..
+                } => {
+                    assert_eq!(frame, 1);
+                    assert_eq!(w, 400);
+                    assert_eq!(h, 300);
+                    assert!(!jpeg.is_empty());
+                }
+                other => panic!("expected frame, got {other:?}"),
+            }
             buf.clear();
 
             // Send ack + resize
@@ -416,10 +426,15 @@ mod tests {
                 Some([800, 600]),
             );
             lines.read_line(&mut buf).await.unwrap();
-            let f2: serde_json::Value = serde_json::from_str(&buf).unwrap();
-            assert_eq!(f2["frame"], 2);
-            assert_eq!(f2["w"], 200);
-            assert_eq!(f2["h"], 150);
+            let f2: WatchMessage = serde_json::from_str(&buf).unwrap();
+            match f2 {
+                WatchMessage::Frame { frame, w, h, .. } => {
+                    assert_eq!(frame, 2);
+                    assert_eq!(w, 200);
+                    assert_eq!(h, 150);
+                }
+                other => panic!("expected frame 2, got {other:?}"),
+            }
         });
     }
 }

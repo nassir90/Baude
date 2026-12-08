@@ -10,9 +10,15 @@ use std::{
     sync::Mutex,
 };
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha1::{Digest, Sha1};
 use uuid::Uuid;
+
+pub use super::protocol::Profile;
+use super::protocol::{
+    ErrorReply, OkReply, OpenPagesData, OpenPagesFile, OpenRequest, ProfileEntry, ProfilesFileRead,
+    ProfilesFileWrite, TrackingFile,
+};
 
 pub const DEFAULT: &str = "Default";
 const PROFILE_SPACE: Uuid = Uuid::from_u128(0x6b1f0d3e_3c4e_4f51_9b0e_7a1e5e6d2c11);
@@ -25,23 +31,15 @@ pub fn data_home() -> PathBuf {
     base.join("baude").join("emission")
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Profile {
-    pub name: String,
-    pub id: String,
-    /// The chat id of the Bot it's for.
-    pub bot: Option<String>,
-}
-
 fn named_id(name: &str) -> String {
     Uuid::new_v5(&PROFILE_SPACE, name.as_bytes()).to_string()
 }
 
-fn read_json(path: &Path) -> Option<Value> {
+fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-fn write_json(path: &Path, value: &Value) -> std::io::Result<()> {
+fn write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -51,32 +49,15 @@ fn write_json(path: &Path, value: &Value) -> std::io::Result<()> {
 }
 
 fn read_profiles() -> Vec<Profile> {
-    let kept = read_json(&data_home().join("profiles.json"));
-    let raw = kept
-        .as_ref()
-        .and_then(|k| k.get("profiles"))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let kept: ProfilesFileRead = read_json(&data_home().join("profiles.json")).unwrap_or_default();
     let mut out = Vec::new();
-    for p in raw {
-        let (name, id, bot) = match &p {
-            Value::String(name) => (name.clone(), named_id(name), None),
-            Value::Object(o) => (
-                o.get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                o.get("id")
-                    .map(|v| {
-                        v.as_str()
-                            .map(str::to_string)
-                            .unwrap_or_else(|| v.to_string())
-                    })
-                    .unwrap_or_default(),
-                o.get("bot").and_then(Value::as_str).map(str::to_string),
-            ),
-            _ => continue,
+    for entry in kept.profiles {
+        let (name, id, bot) = match entry {
+            ProfileEntry::Legacy(name) => {
+                let id = named_id(&name);
+                (name, id, None)
+            }
+            ProfileEntry::Object(raw) => (raw.name, raw.id.unwrap_or_default(), raw.bot),
         };
         if name.trim().is_empty() || name == DEFAULT {
             continue;
@@ -94,19 +75,9 @@ fn read_profiles() -> Vec<Profile> {
 }
 
 fn write_profiles(items: &[Profile]) -> std::io::Result<()> {
-    let list: Vec<Value> = items
-        .iter()
-        .map(|p| {
-            let mut o = json!({"name": p.name, "id": p.id});
-            if let Some(bot) = &p.bot {
-                o["bot"] = json!(bot);
-            }
-            o
-        })
-        .collect();
     write_json(
         &data_home().join("profiles.json"),
-        &json!({"profiles": list}),
+        &ProfilesFileWrite { profiles: items },
     )
 }
 
@@ -193,17 +164,8 @@ pub fn forget_profile(name: &str) {
 }
 
 fn tracking_blocked() -> Vec<String> {
-    read_json(&data_home().join("tracking.json"))
-        .and_then(|k| k.get("blocked").and_then(Value::as_array).cloned())
-        .map(|v| {
-            v.iter()
-                .map(|i| {
-                    i.as_str()
-                        .map(str::to_string)
-                        .unwrap_or_else(|| i.to_string())
-                })
-                .collect()
-        })
+    read_json::<TrackingFile>(&data_home().join("tracking.json"))
+        .map(|k| k.blocked)
         .unwrap_or_default()
 }
 
@@ -223,7 +185,7 @@ pub fn set_blocks_tracking(pid: &str, on: bool) {
         }
         let _ = write_json(
             &data_home().join("tracking.json"),
-            &json!({"blocked": blocked}),
+            &TrackingFile { blocked },
         );
     })
 }
@@ -266,33 +228,21 @@ pub fn unlock_profile(pid: &str) {
 /// change so the next browser on the profile opens them again.
 pub fn open_pages(pid: &str) -> (Vec<String>, usize, Option<String>) {
     let path = data_home().join("profiles").join(format!("{pid}.open"));
-    let had = read_json(&path).unwrap_or(Value::Null);
-    let had = if had.is_array() {
-        json!({"urls": had})
-    } else {
-        had
+    let data = match read_json::<OpenPagesFile>(&path) {
+        Some(OpenPagesFile::Legacy(urls)) => OpenPagesData {
+            urls,
+            selected: 0,
+            why: None,
+        },
+        Some(OpenPagesFile::Full(d)) => d,
+        None => OpenPagesData::default(),
     };
-    let urls: Vec<String> = had
-        .get("urls")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let at = had
-        .get("selected")
-        .and_then(Value::as_u64)
-        .map(|a| a as usize)
-        .filter(|a| *a < urls.len())
-        .unwrap_or(0);
-    (
-        urls,
-        at,
-        had.get("why").and_then(Value::as_str).map(str::to_string),
-    )
+    let at = if data.selected < data.urls.len() {
+        data.selected
+    } else {
+        0
+    };
+    (data.urls, at, data.why)
 }
 
 pub fn keep_pages(pid: &str, urls: &[String], selected: usize, why: Option<&str>) {
@@ -302,7 +252,11 @@ pub fn keep_pages(pid: &str, urls: &[String], selected: usize, why: Option<&str>
     } else {
         let _ = write_json(
             &path,
-            &json!({"urls": urls, "selected": selected, "why": why}),
+            &OpenPagesData {
+                urls: urls.to_vec(),
+                selected,
+                why: why.map(str::to_owned),
+            },
         );
     }
 }
@@ -436,15 +390,10 @@ pub fn bot_profile(bot_id: &str, name: Option<&str>) -> String {
 
 /// Removed profiles whose folders may still be written to by pages that were closing: deleted again later.
 pub fn leftovers() -> Vec<String> {
-    read_json(&data_home().join("removed.json"))
-        .and_then(|v| v.as_array().cloned())
+    read_json::<Vec<String>>(&data_home().join("removed.json"))
         .map(|a| {
             a.iter()
-                .filter_map(|i| {
-                    i.as_str()
-                        .and_then(|s| Uuid::parse_str(s).ok())
-                        .map(|u| u.to_string())
-                })
+                .filter_map(|s| Uuid::parse_str(s).ok().map(|u| u.to_string()))
                 .collect()
         })
         .unwrap_or_default()
@@ -455,7 +404,7 @@ pub fn note_leftover(pid: &str, add: bool) {
     if add {
         left.push(pid.into());
     }
-    let _ = write_json(&data_home().join("removed.json"), &json!(left));
+    let _ = write_json(&data_home().join("removed.json"), &left);
 }
 
 /// Removed profiles' folders deleted again (none of their pages open now: each one's lock had first).
@@ -479,11 +428,23 @@ pub fn clear_leftovers() {
     }
 }
 
+#[cfg(unix)]
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ProfileCallReply<Res> {
+    Error(ErrorReply),
+    Ok(Res),
+}
+
 /// msg to the Emission that has pid's profile: its answer, or why there's none (it said what went wrong, or none's
 /// there).
 #[cfg(unix)]
-pub fn call(pid: &str, msg: &Value, timeout: std::time::Duration) -> Result<Value, String> {
-    let got = crate::lines::ask(
+pub fn call<Req: Serialize, Res: DeserializeOwned>(
+    pid: &str,
+    msg: &Req,
+    timeout: std::time::Duration,
+) -> Result<Res, String> {
+    let got: ProfileCallReply<Res> = crate::lines::ask_typed(
         &profile_socket(pid).map_err(|e| e.to_string())?,
         msg,
         timeout,
@@ -494,23 +455,22 @@ pub fn call(pid: &str, msg: &Value, timeout: std::time::Duration) -> Result<Valu
         }
         _ => e.to_string(),
     })?;
-    if let Some(why) = got
-        .get("error")
-        .and_then(Value::as_str)
-        .filter(|w| !w.is_empty())
-    {
-        return Err(why.into());
+    match got {
+        ProfileCallReply::Error(e) => Err(e.error),
+        ProfileCallReply::Ok(v) => Ok(v),
     }
-    Ok(got)
 }
 
 /// urls opened in the Emission that has pid's profile: whether it took them.
 #[cfg(unix)]
 pub fn hand_over(pid: &str, urls: &[String]) -> bool {
-    call(
+    call::<_, OkReply>(
         pid,
-        &json!({"op": "open", "urls": urls}),
+        &OpenRequest {
+            op: "open".into(),
+            urls: urls.to_vec(),
+        },
         std::time::Duration::from_secs(10),
     )
-    .is_ok_and(|got| got.get("ok").and_then(Value::as_bool).unwrap_or(false))
+    .is_ok_and(|got| got.ok)
 }

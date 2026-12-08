@@ -6,11 +6,24 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Value, json};
+use baude_wire::{
+    Integer,
+    types::{
+        Dep, DepsReply, TelemetryCount, TelemetryCountApp, TelemetryCountKind,
+        TelemetryCrumbAction, TelemetryError, TelemetryErrorApp, TelemetryErrorCode, TelemetryLink,
+        TelemetryLinkApp, TelemetryLinkKind, TelemetryLocalModelProvider, TelemetryMemoryApp,
+        TelemetryProc, TelemetryProcApp, TelemetryProfile, TelemetryProfileApp,
+        TelemetryProfilingApp, TelemetryRead, TelemetryReadOp, TelemetryReadReply,
+        TelemetryReadWhatItem, TelemetrySet, TelemetrySetOp, TelemetrySetReply, TelemetryState,
+    },
+};
 
 use crate::{
     chat::fmt_tokens,
+    connection::Client,
     copy::{has, say},
+    host_ask,
+    models::RawModel,
     when,
 };
 
@@ -61,6 +74,145 @@ const KINDS: [(&str, &str); 5] = [
     ("output", "meta.output"),
     ("input_with_cache", "telemetry.input_with_cache"),
 ];
+
+fn proc_app_str(app: TelemetryProcApp) -> &'static str {
+    match app {
+        TelemetryProcApp::Host => "host",
+        TelemetryProcApp::Baude => "baude",
+        TelemetryProcApp::Record => "record",
+        TelemetryProcApp::Emission => "emission",
+        TelemetryProcApp::Multiplex => "multiplex",
+        TelemetryProcApp::Phone => "phone",
+    }
+}
+
+fn error_app_str(app: TelemetryErrorApp) -> &'static str {
+    match app {
+        TelemetryErrorApp::Host => "host",
+        TelemetryErrorApp::Baude => "baude",
+        TelemetryErrorApp::Record => "record",
+        TelemetryErrorApp::Phone => "phone",
+        TelemetryErrorApp::Emission => "emission",
+    }
+}
+
+fn count_app_str(app: Option<TelemetryCountApp>) -> &'static str {
+    match app {
+        Some(TelemetryCountApp::Host) => "host",
+        Some(TelemetryCountApp::Baude) => "baude",
+        Some(TelemetryCountApp::Record) => "record",
+        Some(TelemetryCountApp::Phone) => "phone",
+        Some(TelemetryCountApp::Emission) => "emission",
+        None => "",
+    }
+}
+
+fn count_kind_str(kind: TelemetryCountKind) -> &'static str {
+    match kind {
+        TelemetryCountKind::Part => "part",
+        TelemetryCountKind::Menu => "menu",
+        TelemetryCountKind::Screen => "screen",
+        TelemetryCountKind::Op => "op",
+        TelemetryCountKind::Callback => "callback",
+        TelemetryCountKind::Function => "function",
+        TelemetryCountKind::Subprocess => "subprocess",
+    }
+}
+
+fn link_app_str(app: Option<TelemetryLinkApp>) -> &'static str {
+    match app {
+        Some(TelemetryLinkApp::Phone) => "phone",
+        Some(TelemetryLinkApp::Baude) => "baude",
+        Some(TelemetryLinkApp::Record) => "record",
+        None => "",
+    }
+}
+
+fn memory_app_str(app: TelemetryMemoryApp) -> &'static str {
+    match app {
+        TelemetryMemoryApp::Host => "host",
+        TelemetryMemoryApp::Baude => "baude",
+        TelemetryMemoryApp::Record => "record",
+        TelemetryMemoryApp::Phone => "phone",
+    }
+}
+
+fn profile_app_str(app: TelemetryProfileApp) -> &'static str {
+    match app {
+        TelemetryProfileApp::Host => "host",
+        TelemetryProfileApp::Baude => "baude",
+        TelemetryProfileApp::Record => "record",
+    }
+}
+
+fn profiling_app_str(app: TelemetryProfilingApp) -> &'static str {
+    match app {
+        TelemetryProfilingApp::Host => "host",
+        TelemetryProfilingApp::Baude => "baude",
+        TelemetryProfilingApp::Record => "record",
+    }
+}
+
+fn crumb_action_str(action: TelemetryCrumbAction) -> &'static str {
+    match action {
+        TelemetryCrumbAction::Click => "click",
+        TelemetryCrumbAction::Menu => "menu",
+        TelemetryCrumbAction::Open => "open",
+    }
+}
+
+fn int_i64(n: &Integer) -> i64 {
+    n.as_i64().unwrap_or(0)
+}
+
+fn int_f64(n: &Integer) -> f64 {
+    n.as_number().as_f64().unwrap_or(0.0)
+}
+
+fn opt_int_i64(v: &Option<Option<Integer>>) -> Option<i64> {
+    v.as_ref().and_then(Option::as_ref).and_then(Integer::as_i64)
+}
+
+fn opt_int_f64(v: &Option<Option<Integer>>) -> Option<f64> {
+    v.as_ref()
+        .and_then(Option::as_ref)
+        .and_then(|n| n.as_number().as_f64())
+}
+
+fn json_number(n: f64) -> serde_json::Number {
+    serde_json::Number::from_f64(n).unwrap_or_else(|| serde_json::Number::from(0))
+}
+
+/// Typed wire request sent by Settings → Telemetry.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TelemetryRequest {
+    Read(TelemetryRead),
+    Set(TelemetrySet),
+}
+
+/// Typed wire reply accepted by [`Telemetry::took`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum TelemetryReply {
+    Read(Box<TelemetryReadReply>),
+    Set(TelemetrySetReply),
+    Error(String),
+}
+
+impl TelemetryRequest {
+    /// Send this request over a host client and decode its typed reply.
+    pub async fn send(&self, client: Option<Client>) -> TelemetryReply {
+        match self {
+            Self::Read(req) => match host_ask::call::<TelemetryRead, TelemetryReadReply>(client, req).await {
+                Ok(reply) => TelemetryReply::Read(Box::new(reply)),
+                Err(err) => TelemetryReply::Error(err),
+            },
+            Self::Set(req) => match host_ask::call::<TelemetrySet, TelemetrySetReply>(client, req).await {
+                Ok(reply) => TelemetryReply::Set(reply),
+                Err(err) => TelemetryReply::Error(err),
+            },
+        }
+    }
+}
 
 /// A process's app's logo's icon name.
 pub fn logo(app: &str) -> String {
@@ -184,7 +336,7 @@ pub enum Row {
     /// The processes' table.
     Procs(ProcTable),
     /// A feature without what it needs (Missing): its dep.
-    Missing(Value),
+    Missing(Dep),
     /// A boxed list of rows (Tokens by Day's: the grid, then rows).
     Boxed(Vec<Row>),
 }
@@ -290,8 +442,31 @@ pub fn grid_span() -> (jiff::civil::Date, jiff::civil::Date) {
     (first, today)
 }
 
+/// Token counts by kind, shared by day summaries, model summaries, and year totals.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TokenCounts {
+    pub input: f64,
+    pub cache_write: f64,
+    pub cache_read: f64,
+    pub output: f64,
+    pub input_with_cache: f64,
+}
+
+impl TokenCounts {
+    fn get(&self, kind: &str) -> f64 {
+        match kind {
+            "input" => self.input,
+            "cache_write" => self.cache_write,
+            "cache_read" => self.cache_read,
+            "output" => self.output,
+            "input_with_cache" => self.input_with_cache,
+            _ => 0.0,
+        }
+    }
+}
+
 /// A day's or model's tokens, each kind apart ("1.2M In · 30M Cache Reads · 50k Out").
-pub fn said_tokens(t: &Value) -> String {
+pub fn said_tokens(t: &TokenCounts) -> String {
     [
         "input_with_cache",
         "input",
@@ -300,11 +475,11 @@ pub fn said_tokens(t: &Value) -> String {
         "output",
     ]
     .iter()
-    .filter(|k| t[**k].as_f64().unwrap_or(0.0) > 0.0 || **k == "output")
+    .filter(|k| t.get(k) > 0.0 || **k == "output")
     .map(|k| {
         say(
             &format!("telemetry.day_{k}"),
-            &[("tokens", tokens(t[*k].as_f64().unwrap_or(0.0)).into())],
+            &[("tokens", tokens(t.get(k)).into())],
         )
     })
     .collect::<Vec<_>>()
@@ -312,7 +487,7 @@ pub fn said_tokens(t: &Value) -> String {
 }
 
 /// A day's tooltip.
-pub fn day_tip(day: jiff::civil::Date, t: &Value) -> String {
+pub fn day_tip(day: jiff::civil::Date, t: &TokenCounts) -> String {
     say(
         "telemetry.day_tokens",
         &[
@@ -322,11 +497,11 @@ pub fn day_tip(day: jiff::civil::Date, t: &Value) -> String {
     )
 }
 
-fn token_rows(t: &Value) -> Vec<Row> {
+fn token_rows(t: &TokenCounts) -> Vec<Row> {
     KINDS
         .iter()
-        .filter(|(k, _)| *k != "input_with_cache" || t[*k].as_f64().unwrap_or(0.0) > 0.0)
-        .map(|(k, name)| plain(say(name, &[]), vec![tokens(t[*k].as_f64().unwrap_or(0.0))]))
+        .filter(|(k, _)| *k != "input_with_cache" || t.get(k) > 0.0)
+        .map(|(k, name)| plain(say(name, &[]), vec![tokens(t.get(k))]))
         .collect()
 }
 
@@ -340,12 +515,12 @@ fn effort_said(effort: Option<&str>) -> String {
     }
 }
 
-/// A model's name as every app names it, from the host's models ({value, displayName}).
-fn model_name(value: &str, models: &[Value]) -> String {
+/// A model's name as every app names it, from the host's models.
+fn model_name(value: &str, models: &[RawModel]) -> String {
     models
         .iter()
-        .find(|m| m["value"] == value)
-        .and_then(|m| m["displayName"].as_str())
+        .find(|m| m.value == value)
+        .and_then(|m| m.display_name.as_deref())
         .map(str::to_owned)
         .unwrap_or_else(|| value.to_owned())
 }
@@ -381,27 +556,22 @@ fn said_cpu(cpu: Option<f64>) -> String {
 }
 
 /// (proc, name) in the apps' order, those of one app by pid and numbered where the app has several.
-fn proc_names(procs: &[Value]) -> Vec<(Value, String)> {
-    let order = |p: &Value| {
-        let app = p["app"].as_str().unwrap_or_default();
-        (
-            APPS.iter().position(|(a, ..)| *a == app).unwrap_or(99),
-            p["pid"].as_i64().unwrap_or(0),
-        )
-    };
-    let mut procs: Vec<Value> = procs.to_vec();
-    procs.sort_by_key(order);
+fn proc_names<T: Clone>(procs: &[T], app_pid: impl Fn(&T) -> (&str, i64)) -> Vec<(T, String)> {
+    let mut procs: Vec<T> = procs.to_vec();
+    procs.sort_by_key(|p| {
+        let (app, pid) = app_pid(p);
+        (APPS.iter().position(|(a, ..)| *a == app).unwrap_or(99), pid)
+    });
     let mut count: BTreeMap<String, usize> = BTreeMap::new();
     for p in &procs {
-        *count
-            .entry(p["app"].as_str().unwrap_or_default().to_owned())
-            .or_default() += 1;
+        let (app, _) = app_pid(p);
+        *count.entry(app.to_owned()).or_default() += 1;
     }
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     procs
         .into_iter()
         .map(|p| {
-            let app = p["app"].as_str().unwrap_or_default().to_owned();
+            let app = app_pid(&p).0.to_owned();
             let mut name = app_name(&app);
             if count[&app] > 1 {
                 let n = seen.entry(app.clone()).or_default();
@@ -419,29 +589,56 @@ fn proc_names(procs: &[Value]) -> Vec<(Value, String)> {
 /// The page's state, as the host's answers come.
 #[derive(Clone, Debug, Default)]
 pub struct Telemetry {
-    pub state: Option<Value>,
+    pub state: Option<TelemetryState>,
     pub groups: BTreeMap<&'static str, (Option<String>, Vec<Row>)>,
     pub sampled: Option<f64>,
     pub proc_history: BTreeMap<i64, Vec<(f64, Option<f64>, Option<f64>)>>,
-    pub procs: Vec<Value>,
+    pub procs: Vec<TelemetryProc>,
     pub procs_at: Option<f64>,
     pub proc_sort: String,
-    pub profiles: Vec<Value>,
-    pub line_profiler_dep: Option<Value>,
-    pub host_models: Vec<Value>,
+    pub profiles: Vec<TelemetryProfile>,
+    pub line_profiler_dep: Option<Dep>,
+    pub host_models: Vec<RawModel>,
     pub ticks: u64,
 }
 
-pub fn read_msg(from: f64, what: &[&str], limit: Option<u64>) -> Value {
-    let mut msg = json!({"op": "telemetry_read", "from": from, "what": what});
-    if let Some(limit) = limit {
-        msg["limit"] = json!(limit);
-    }
-    msg
+pub fn read_msg(
+    from: f64,
+    what: &[TelemetryReadWhatItem],
+    limit: Option<u64>,
+) -> TelemetryRequest {
+    TelemetryRequest::Read(TelemetryRead {
+        op: TelemetryReadOp::Value,
+        req: None,
+        trace: None,
+        from: json_number(from),
+        to: None,
+        what: Some(what.to_vec()),
+        limit: limit.map(|l| Some((l as i64).into())),
+    })
 }
 
-pub fn set_msg(key: &str, on: bool) -> Value {
-    json!({"op": "telemetry_set", key: on})
+pub fn set_msg(key: &str, on: bool) -> TelemetryRequest {
+    let mut req = TelemetrySet {
+        op: TelemetrySetOp::Value,
+        req: None,
+        trace: None,
+        on: None,
+        line_profiling: None,
+        trace_memory: None,
+        app: None,
+        functions: None,
+        default: None,
+        machine: None,
+    };
+    match key {
+        "on" => req.on = Some(Some(on)),
+        "line_profiling" => req.line_profiling = Some(Some(on)),
+        "trace_memory" => req.trace_memory = Some(Some(on)),
+        "machine" => req.machine = Some(on),
+        _ => {}
+    }
+    TelemetryRequest::Set(req)
 }
 
 impl Telemetry {
@@ -453,37 +650,35 @@ impl Telemetry {
     }
 
     /// The reads the page makes as it opens.
-    pub fn first_reads() -> Vec<Value> {
+    pub fn first_reads() -> Vec<TelemetryRequest> {
+        use TelemetryReadWhatItem::*;
         let now = when::now();
         vec![
-            read_msg(now - ((WEEKS * 7 + 7) * 86400) as f64, &["usage"], None),
-            read_msg(now - PROCS_HISTORY_S, &["metrics"], Some(300)),
-            read_msg(now, &["local_models"], None),
-            read_msg(now - 3600.0, &["profiles"], Some(500)),
-            read_msg(
-                now - ERRORS_DAYS * 86400.0,
-                &["errors"],
-                Some(ERRORS_SHOWN as u64),
-            ),
-            read_msg(now - COUNTS_DAYS * 86400.0, &["counted"], Some(2000)),
-            read_msg(now - LINKS_DAYS * 86400.0, &["links"], Some(2000)),
-            read_msg(now - PROCS_HISTORY_S, &["memory"], Some(400)),
+            read_msg(now - ((WEEKS * 7 + 7) * 86400) as f64, &[Usage], None),
+            read_msg(now - PROCS_HISTORY_S, &[Metrics], Some(300)),
+            read_msg(now, &[LocalModels], None),
+            read_msg(now - 3600.0, &[Profiles], Some(500)),
+            read_msg(now - ERRORS_DAYS * 86400.0, &[Errors], Some(ERRORS_SHOWN as u64)),
+            read_msg(now - COUNTS_DAYS * 86400.0, &[Counted], Some(2000)),
+            read_msg(now - LINKS_DAYS * 86400.0, &[Links], Some(2000)),
+            read_msg(now - PROCS_HISTORY_S, &[Memory], Some(400)),
         ]
     }
 
     /// The reads each REFRESH_S tick makes while the page is shown.
-    pub fn tick_reads(&mut self) -> Vec<Value> {
+    pub fn tick_reads(&mut self) -> Vec<TelemetryRequest> {
+        use TelemetryReadWhatItem::*;
         let Some(state) = self.state.clone() else {
             return vec![];
         };
         let now = when::now();
-        let on = state["on"].as_bool() == Some(true);
-        let machine = state["machine"].as_bool() == Some(true);
+        let on = state.on;
+        let machine = state.machine == Some(true);
         let mut out = vec![];
         if !on {
             if machine && self.ticks % (60 / REFRESH_S) == 0 {
-                out.push(read_msg(now - 180.0, &["metrics"], Some(5)));
-                out.push(read_msg(now, &["local_models"], None));
+                out.push(read_msg(now - 180.0, &[Metrics], Some(5)));
+                out.push(read_msg(now, &[LocalModels], None));
             }
             self.ticks += 1;
             return out;
@@ -492,26 +687,26 @@ impl Telemetry {
             self.sampled
                 .unwrap_or(0.0)
                 .max(now - 3.0 * REFRESH_S as f64),
-            &["metrics"],
+            &[Metrics],
             Some(20),
         ));
-        out.push(read_msg(now, &["local_models"], None));
+        out.push(read_msg(now, &[LocalModels], None));
         self.ticks += 1;
         if self.ticks % (PROFILE_S / REFRESH_S) == 0 {
             out.push(read_msg(
                 now - ERRORS_DAYS * 86400.0,
-                &["errors"],
+                &[Errors],
                 Some(ERRORS_SHOWN as u64),
             ));
             out.push(read_msg(
                 now - COUNTS_DAYS * 86400.0,
-                &["counted"],
+                &[Counted],
                 Some(2000),
             ));
-            out.push(read_msg(now - LINKS_DAYS * 86400.0, &["links"], Some(2000)));
-            out.push(read_msg(now - PROCS_HISTORY_S, &["memory"], Some(400)));
-            if state["line_profiling"].as_bool() == Some(true) {
-                out.push(read_msg(now - 3600.0, &["profiles"], Some(500)));
+            out.push(read_msg(now - LINKS_DAYS * 86400.0, &[Links], Some(2000)));
+            out.push(read_msg(now - PROCS_HISTORY_S, &[Memory], Some(400)));
+            if state.line_profiling {
+                out.push(read_msg(now - 3600.0, &[Profiles], Some(500)));
             }
         }
         out
@@ -527,57 +722,63 @@ impl Telemetry {
 
     /// An answer taken: what it read drawn into its group. Returns whether a deps answer is wanted (Line Profiling
     /// without line_profiler).
-    pub fn took(&mut self, msg: &Value, reply: &Value) -> bool {
-        let what = msg["what"][0].as_str().unwrap_or_default();
-        if msg["op"] == "telemetry_set" {
-            if reply.get("state").is_some() {
-                self.took_state(reply);
+    pub fn took(&mut self, req: &TelemetryRequest, reply: &TelemetryReply) -> bool {
+        match (req, reply) {
+            (TelemetryRequest::Set(_), TelemetryReply::Set(r)) => {
+                self.took_state(&r.state);
+                self.wants_deps()
             }
-            return self.wants_deps();
-        }
-        if let Some(error) = reply["error"].as_str() {
-            if matches!(
-                what,
-                "usage" | "metrics" | "errors" | "counted" | "profiles"
-            ) {
-                self.group("error", None, vec![dim(error)]);
+            (TelemetryRequest::Set(_), _) => self.wants_deps(),
+            (TelemetryRequest::Read(read_req), TelemetryReply::Error(error)) => {
+                let what = read_req.what.as_deref().and_then(|w| w.first().copied());
+                if matches!(
+                    what,
+                    Some(
+                        TelemetryReadWhatItem::Usage
+                            | TelemetryReadWhatItem::Metrics
+                            | TelemetryReadWhatItem::Errors
+                            | TelemetryReadWhatItem::Counted
+                            | TelemetryReadWhatItem::Profiles
+                    )
+                ) {
+                    self.group("error", None, vec![dim(error)]);
+                }
+                false
             }
-            return false;
-        }
-        self.took_state(reply);
-        match what {
-            "usage" => self.took_usage(reply),
-            "metrics" => self.took_metrics(reply),
-            "local_models" => self.took_local(reply),
-            "profiles" => {
-                self.profiles = reply["profiles"].as_array().cloned().unwrap_or_default();
-                self.show_profiling();
+            (TelemetryRequest::Read(read_req), TelemetryReply::Read(r)) => {
+                self.took_state(&r.state);
+                let what = read_req.what.as_deref().and_then(|w| w.first().copied());
+                match what {
+                    Some(TelemetryReadWhatItem::Usage) => self.took_usage(r),
+                    Some(TelemetryReadWhatItem::Metrics) => self.took_metrics(r),
+                    Some(TelemetryReadWhatItem::LocalModels) => self.took_local(r),
+                    Some(TelemetryReadWhatItem::Profiles) => {
+                        self.profiles = r.profiles.clone().unwrap_or_default();
+                        self.show_profiling();
+                    }
+                    Some(TelemetryReadWhatItem::Errors) => self.took_errors(r),
+                    Some(TelemetryReadWhatItem::Counted) => self.took_counts(r),
+                    Some(TelemetryReadWhatItem::Links) => self.took_links(r),
+                    Some(TelemetryReadWhatItem::Memory) => self.took_memory(r),
+                    _ => {}
+                }
+                self.wants_deps()
             }
-            "errors" => self.took_errors(reply),
-            "counted" => self.took_counts(reply),
-            "links" => self.took_links(reply),
-            "memory" => self.took_memory(reply),
-            _ => {}
+            (TelemetryRequest::Read(_), TelemetryReply::Set(r)) => {
+                self.took_state(&r.state);
+                self.wants_deps()
+            }
         }
-        self.wants_deps()
     }
 
     fn wants_deps(&self) -> bool {
-        self.state
-            .as_ref()
-            .is_some_and(|s| s["line_profiler"].as_bool() != Some(true))
-            && self.line_profiler_dep.is_none()
+        self.state.as_ref().is_some_and(|s| !s.line_profiler) && self.line_profiler_dep.is_none()
     }
 
-    pub fn took_state(&mut self, reply: &Value) {
-        if let Some(state) = reply.get("state").filter(|s| s.is_object()) {
-            self.state = Some(state.clone());
-        }
-        let Some(state) = self.state.clone() else {
-            return;
-        };
-        let on = state["on"].as_bool() == Some(true);
-        let machine = state["machine"].as_bool() == Some(true);
+    pub fn took_state(&mut self, state: &TelemetryState) {
+        self.state = Some(state.clone());
+        let on = state.on;
+        let machine = state.machine == Some(true);
         if !on {
             if !machine || !self.groups.contains_key("machine") {
                 self.group("machine", None, vec![dim(say("telemetry.off", &[]))]);
@@ -592,12 +793,13 @@ impl Telemetry {
 
     /// The top group's switches: Collect Telemetry, Sample the Machine.
     pub fn switches(&self) -> Vec<Row> {
-        let state = self.state.clone().unwrap_or(Value::Null);
+        let on = self.state.as_ref().is_some_and(|s| s.on);
+        let machine = self.state.as_ref().and_then(|s| s.machine);
         vec![
             Row::Switch {
                 title: say("telemetry.collect", &[]),
                 key: "on",
-                on: state["on"].as_bool() == Some(true),
+                on,
                 sensitive: self.state.is_some(),
                 visible: true,
                 tip: None,
@@ -605,38 +807,35 @@ impl Telemetry {
             Row::Switch {
                 title: say("telemetry.sample_machine", &[]),
                 key: "machine",
-                on: state["machine"].as_bool() != Some(false),
-                sensitive: state.get("machine").is_some(),
-                visible: state.get("machine").is_some(),
+                on: machine != Some(false),
+                sensitive: machine.is_some(),
+                visible: machine.is_some(),
                 tip: Some(say("telemetry.sample_machine_tip", &[])),
             },
         ]
     }
 
-    fn took_usage(&mut self, reply: &Value) {
-        let empty = json!({"days": [], "models": [], "combos": []});
-        let u = if reply["usage"].is_object() {
-            &reply["usage"]
-        } else {
-            &empty
-        };
-        let days_in: Vec<&Value> = u["days"]
-            .as_array()
-            .map(|d| d.iter().collect())
-            .unwrap_or_default();
+    fn took_usage(&mut self, reply: &TelemetryReadReply) {
+        let usage = reply.usage.as_ref().and_then(Option::as_ref);
+        let days_in = usage.map(|u| u.days.as_slice()).unwrap_or(&[]);
         let (first, today) = grid_span();
         let mut days = vec![];
         let mut d = first;
         while d <= today {
             let key = d.to_string();
-            let t = days_in
-                .iter()
-                .find(|x| x["day"] == key.as_str())
-                .map(|x| (*x).clone())
-                .unwrap_or(json!({}));
+            let found = days_in.iter().find(|x| x.day == key);
+            let counts = found
+                .map(|x| TokenCounts {
+                    input: int_f64(&x.input),
+                    cache_write: int_f64(&x.cache_write),
+                    cache_read: int_f64(&x.cache_read),
+                    output: int_f64(&x.output),
+                    input_with_cache: int_f64(&x.input_with_cache),
+                })
+                .unwrap_or_default();
             days.push(Day {
-                tip: day_tip(d, &t),
-                tokens: t["tokens"].as_f64().unwrap_or(0.0),
+                tip: day_tip(d, &counts),
+                tokens: found.map_or(0.0, |x| int_f64(&x.tokens)),
                 day: key,
             });
             d = d.tomorrow().unwrap_or(today);
@@ -645,8 +844,9 @@ impl Telemetry {
             }
         }
         let mut rows = vec![Row::Grid { days }];
-        if let Some(c) = u["combos"].as_array().and_then(|c| c.first()) {
-            let value = c["model"].as_str().unwrap_or("–");
+        if let Some(c) = usage.and_then(|u| u.combos.first()) {
+            let value = c.model.as_str();
+            let effort = c.effort.as_ref().and_then(Option::as_deref);
             rows.push(with(
                 plain(
                     say("telemetry.most_used", &[]),
@@ -654,21 +854,20 @@ impl Telemetry {
                         "telemetry.model_effort",
                         &[
                             ("model", model_name(value, &self.host_models).into()),
-                            ("effort", effort_said(c["effort"].as_str()).into()),
+                            ("effort", effort_said(effort).into()),
                         ],
                     )],
                 ),
                 |_, _, tip, _| *tip = Some(value.to_owned()),
             ));
         }
-        let mut totals = json!({});
-        for (k, _) in KINDS {
-            totals[k] = json!(
-                days_in
-                    .iter()
-                    .map(|d| d[k].as_f64().unwrap_or(0.0))
-                    .sum::<f64>()
-            );
+        let mut totals = TokenCounts::default();
+        for x in days_in {
+            totals.input += int_f64(&x.input);
+            totals.cache_write += int_f64(&x.cache_write);
+            totals.cache_read += int_f64(&x.cache_read);
+            totals.output += int_f64(&x.output);
+            totals.input_with_cache += int_f64(&x.input_with_cache);
         }
         rows.extend(token_rows(&totals));
         self.group(
@@ -676,12 +875,18 @@ impl Telemetry {
             Some(say("telemetry.tokens_by_day", &[])),
             vec![Row::Boxed(rows)],
         );
-        let models: Vec<Row> = u["models"]
-            .as_array()
+        let models: Vec<Row> = usage
             .into_iter()
-            .flatten()
+            .flat_map(|u| u.models.iter())
             .map(|m| {
-                let value = m["model"].as_str().unwrap_or("–");
+                let value = m.model.as_str();
+                let counts = TokenCounts {
+                    input: int_f64(&m.input),
+                    cache_write: int_f64(&m.cache_write),
+                    cache_read: int_f64(&m.cache_read),
+                    output: int_f64(&m.output),
+                    input_with_cache: int_f64(&m.input_with_cache),
+                };
                 Row::Expander {
                     key: value.to_owned(),
                     title: model_name(value, &self.host_models),
@@ -689,10 +894,10 @@ impl Telemetry {
                     logo: None,
                     suffix: vec![say(
                         "telemetry.turns",
-                        &[("turns", m["turns"].as_u64().unwrap_or(0).into())],
+                        &[("turns", (int_i64(&m.turns).max(0) as u64).into())],
                     )],
                     tip: Some(value.to_owned()),
-                    children: token_rows(m),
+                    children: token_rows(&counts),
                     expanded: false,
                 }
             })
@@ -701,19 +906,23 @@ impl Telemetry {
         self.group("models", title, models);
     }
 
-    fn took_metrics(&mut self, reply: &Value) {
+    fn took_metrics(&mut self, reply: &TelemetryReadReply) {
         let Some(state) = self.state.clone() else {
             return;
         };
-        if state["on"].as_bool() != Some(true) && state["machine"].as_bool() != Some(true) {
+        if !state.on && state.machine != Some(true) {
             return;
         }
-        let samples = reply["metrics"].as_array().cloned().unwrap_or_default();
+        let samples = reply.metrics.as_deref().unwrap_or(&[]);
         let Some(s) = samples.last() else { return };
-        self.sampled = s["at"].as_f64();
+        self.sampled = s.at.as_f64();
         let mut rows = vec![];
-        let size = |k: &str| said_size(s[k].as_f64(), false);
-        if let Some(load) = s["load"].as_array().filter(|l| !l.is_empty()) {
+        if let Some(load) = s
+            .load
+            .as_ref()
+            .and_then(Option::as_deref)
+            .filter(|l| !l.is_empty())
+        {
             rows.push(plain(
                 say("telemetry.load", &[]),
                 vec![
@@ -725,61 +934,77 @@ impl Telemetry {
             ));
         }
         for (key, used, total) in [
-            ("bot_memory.title", "memory_used", "memory_total"),
-            ("telemetry.swap", "swap_used", "swap_total"),
+            (
+                "bot_memory.title",
+                opt_int_f64(&s.memory_used),
+                opt_int_f64(&s.memory_total),
+            ),
+            (
+                "telemetry.swap",
+                opt_int_f64(&s.swap_used),
+                opt_int_f64(&s.swap_total),
+            ),
         ] {
-            if s[total].as_f64().unwrap_or(0.0) > 0.0 {
+            if total.unwrap_or(0.0) > 0.0 {
                 rows.push(plain(
                     say(key, &[]),
                     vec![say(
                         "telemetry.memory_of",
-                        &[("used", size(used).into()), ("total", size(total).into())],
+                        &[
+                            ("used", said_size(used, false).into()),
+                            ("total", said_size(total, false).into()),
+                        ],
                     )],
                 ));
             }
         }
-        if s["memory_pressure"].as_str().is_some() || s["memory_stall"].is_number() {
-            let said = match s["memory_pressure"].as_str() {
+        let pressure = s.memory_pressure.as_ref().and_then(Option::as_deref);
+        let stall = s
+            .memory_stall
+            .as_ref()
+            .and_then(Option::as_ref)
+            .and_then(serde_json::Number::as_f64);
+        if pressure.is_some() || stall.is_some() {
+            let said = match pressure {
                 Some(p) if has(&format!("telemetry.pressure_{p}")) => {
                     say(&format!("telemetry.pressure_{p}"), &[])
                 }
                 Some(p) => p.to_owned(),
                 None => say(
                     "telemetry.stalled",
-                    &[(
-                        "percent",
-                        format!("{:.1}", s["memory_stall"].as_f64().unwrap_or(0.0)).into(),
-                    )],
+                    &[("percent", format!("{:.1}", stall.unwrap_or(0.0)).into())],
                 ),
             };
             rows.push(plain(say("telemetry.memory_pressure", &[]), vec![said]));
         }
-        if s["disk_total"].as_f64().unwrap_or(0.0) > 0.0 {
+        if let Some(disk_total) = opt_int_f64(&s.disk_total).filter(|t| *t > 0.0) {
             rows.push(plain(
                 say("telemetry.disk", &[]),
                 vec![say(
                     "telemetry.memory_of",
                     &[
-                        ("used", size("disk_used").into()),
-                        ("total", size("disk_total").into()),
+                        ("used", said_size(opt_int_f64(&s.disk_used), false).into()),
+                        ("total", said_size(Some(disk_total), false).into()),
                     ],
                 )],
             ));
         }
-        if s["disk_read"].is_number() && s["disk_write"].is_number() {
+        if let (Some(disk_read), Some(disk_write)) =
+            (opt_int_f64(&s.disk_read), opt_int_f64(&s.disk_write))
+        {
             rows.push(plain(
                 say("telemetry.disk_activity", &[]),
                 vec![say(
                     "telemetry.disk_rates",
                     &[
-                        ("read", size("disk_read").into()),
-                        ("written", size("disk_write").into()),
+                        ("read", said_size(Some(disk_read), false).into()),
+                        ("written", said_size(Some(disk_write), false).into()),
                     ],
                 )],
             ));
         }
-        if let Some(battery) = s["battery"].as_f64() {
-            let key = if s["battery_charging"].as_bool() == Some(true) {
+        if let Some(battery) = opt_int_f64(&s.battery) {
+            let key = if s.battery_charging.flatten() == Some(true) {
                 "telemetry.battery_charging"
             } else {
                 "telemetry.battery_level"
@@ -790,26 +1015,26 @@ impl Telemetry {
             ));
         }
         self.group("machine", Some(say("telemetry.machine", &[])), rows);
-        let with_procs: Vec<&Value> = samples
-            .iter()
-            .filter(|x| x.get("procs").is_some())
-            .collect();
+        let with_procs: Vec<_> = samples.iter().filter(|x| x.procs.is_some()).collect();
         let Some(last) = with_procs.last() else {
             return;
         };
-        if last["at"].as_f64() == self.procs_at {
+        if last.at.as_f64() == self.procs_at {
             return;
         }
-        self.procs_at = last["at"].as_f64();
+        self.procs_at = last.at.as_f64();
         for x in &with_procs {
-            let at = x["at"].as_f64().unwrap_or(0.0);
-            for p in x["procs"].as_array().into_iter().flatten() {
-                let hist = self
-                    .proc_history
-                    .entry(p["pid"].as_i64().unwrap_or(0))
-                    .or_default();
+            let at = x.at.as_f64().unwrap_or(0.0);
+            for p in x.procs.iter().flatten() {
+                let hist = self.proc_history.entry(int_i64(&p.pid)).or_default();
                 if hist.last().is_none_or(|h| at > h.0) {
-                    hist.push((at, p["cpu"].as_f64(), p["rss"].as_f64()));
+                    let cpu = p
+                        .cpu
+                        .as_ref()
+                        .and_then(Option::as_ref)
+                        .and_then(serde_json::Number::as_f64);
+                    let rss = opt_int_f64(&p.rss);
+                    hist.push((at, cpu, rss));
                 }
             }
         }
@@ -818,11 +1043,14 @@ impl Telemetry {
             h.retain(|x| x.0 >= since);
         }
         self.proc_history.retain(|_, h| !h.is_empty());
-        self.procs = last["procs"]
-            .as_array()
-            .into_iter()
+        self.procs = last
+            .procs
+            .iter()
             .flatten()
-            .filter(|p| APPS.iter().any(|(a, ..)| p["app"] == *a))
+            .filter(|p| {
+                let app = proc_app_str(p.app);
+                APPS.iter().any(|(a, ..)| *a == app)
+            })
             .cloned()
             .collect();
         self.show_procs();
@@ -840,9 +1068,19 @@ impl Telemetry {
             return;
         }
         let key = self.proc_sort.clone();
-        let mut named = proc_names(&self.procs);
+        let mut named = proc_names(&self.procs, |p| (proc_app_str(p.app), int_i64(&p.pid)));
+        let metric = |p: &TelemetryProc, k: &str| -> Option<f64> {
+            if k == "rss" {
+                opt_int_f64(&p.rss)
+            } else {
+                p.cpu
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .and_then(serde_json::Number::as_f64)
+            }
+        };
         named.sort_by(|a, b| {
-            let (x, y) = (a.0[&key].as_f64(), b.0[&key].as_f64());
+            let (x, y) = (metric(&a.0, &key), metric(&b.0, &key));
             match (x, y) {
                 (Some(x), Some(y)) => y.partial_cmp(&x).unwrap_or(std::cmp::Ordering::Equal),
                 (Some(_), None) => std::cmp::Ordering::Less,
@@ -882,28 +1120,39 @@ impl Telemetry {
             .map(|(p, name)| {
                 let hist = self
                     .proc_history
-                    .get(&p["pid"].as_i64().unwrap_or(0))
+                    .get(&int_i64(&p.pid))
                     .cloned()
                     .unwrap_or_default();
+                let cpu = p
+                    .cpu
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .and_then(serde_json::Number::as_f64);
+                let rss = opt_int_f64(&p.rss);
                 ProcLine {
-                    logo: logo(p["app"].as_str().unwrap_or_default()),
+                    logo: logo(proc_app_str(p.app)),
                     name: name.clone(),
                     cpu_points: points(&hist, |x| x.1, top_cpu),
                     rss_points: points(&hist, |x| x.2, top_rss),
-                    cpu: said_cpu(p["cpu"].as_f64()),
-                    rss: said_size(p["rss"].as_f64(), false),
+                    cpu: said_cpu(cpu),
+                    rss: said_size(rss, false),
                 }
             })
             .collect();
         let cpus: Vec<f64> = self
             .procs
             .iter()
-            .filter_map(|p| p["cpu"].as_f64())
+            .filter_map(|p| {
+                p.cpu
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .and_then(serde_json::Number::as_f64)
+            })
             .collect();
         let rsses: Vec<f64> = self
             .procs
             .iter()
-            .filter_map(|p| p["rss"].as_f64())
+            .filter_map(|p| opt_int_f64(&p.rss))
             .collect();
         let table = ProcTable {
             sort: key,
@@ -918,20 +1167,17 @@ impl Telemetry {
         );
     }
 
-    fn took_local(&mut self, reply: &Value) {
+    fn took_local(&mut self, reply: &TelemetryReadReply) {
         let Some(state) = self.state.clone() else {
             return;
         };
-        if reply.get("local_models").is_none()
-            || (state["on"].as_bool() != Some(true) && state["machine"].as_bool() != Some(true))
-        {
+        let Some(loaded) = reply.local_models.as_deref() else {
+            return;
+        };
+        if !state.on && state.machine != Some(true) {
             return;
         }
         let title = Some(say("telemetry.local_models", &[]));
-        let loaded = reply["local_models"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
         if loaded.is_empty() {
             self.group(
                 "local",
@@ -943,9 +1189,10 @@ impl Telemetry {
         let rows = loaded
             .iter()
             .map(|m| {
-                let chats = m["chats"].as_array().cloned().unwrap_or_default();
-                let size = said_size(m["bytes"].as_f64(), false);
-                let size = match (m["vram"].as_f64(), m["bytes"].as_f64()) {
+                let bytes = opt_int_f64(&m.bytes);
+                let vram = opt_int_f64(&m.vram);
+                let size = said_size(bytes, false);
+                let size = match (vram, bytes) {
                     (Some(v), Some(b)) if v < b => say(
                         "telemetry.model_gpu",
                         &[
@@ -955,36 +1202,36 @@ impl Telemetry {
                     ),
                     _ => size,
                 };
-                let provider = m["provider"].as_str().unwrap_or_default();
-                let provider_name = match provider {
-                    "mlx" => "MLX".to_owned(),
-                    "ollama" => "Ollama".to_owned(),
-                    other => other.to_owned(),
+                let (provider, provider_name) = match m.provider {
+                    TelemetryLocalModelProvider::Mlx => ("mlx", "MLX"),
+                    TelemetryLocalModelProvider::Ollama => ("ollama", "Ollama"),
                 };
                 Row::Expander {
-                    key: format!("{provider}/{}", m["model"].as_str().unwrap_or_default()),
-                    title: m["name"]
-                        .as_str()
-                        .or(m["model"].as_str())
-                        .unwrap_or_default()
-                        .to_owned(),
+                    key: format!("{provider}/{}", m.model),
+                    title: if m.name.is_empty() {
+                        m.model.clone()
+                    } else {
+                        m.name.clone()
+                    },
                     subtitle: Some(say(
                         "telemetry.model_chats",
                         &[
-                            ("chats", chats.len().into()),
+                            ("chats", m.chats.len().into()),
                             ("provider", provider_name.into()),
                         ],
                     )),
                     logo: None,
                     suffix: vec![size],
                     tip: None,
-                    expanded: !chats.is_empty(),
-                    children: chats
+                    expanded: !m.chats.is_empty(),
+                    children: m
+                        .chats
                         .iter()
                         .map(|c| {
                             plain(
-                                c["title"]
-                                    .as_str()
+                                c.title
+                                    .as_ref()
+                                    .and_then(Option::as_deref)
                                     .map(str::to_owned)
                                     .unwrap_or_else(|| say("common.untitled", &[])),
                                 vec![say(
@@ -992,12 +1239,14 @@ impl Telemetry {
                                     &[
                                         (
                                             "tokens",
-                                            c["tokens"]
-                                                .as_f64()
+                                            opt_int_f64(&c.tokens)
                                                 .map_or_else(|| "–".into(), tokens)
                                                 .into(),
                                         ),
-                                        ("cache", said_size(c["cache"].as_f64(), false).into()),
+                                        (
+                                            "cache",
+                                            said_size(opt_int_f64(&c.cache), false).into(),
+                                        ),
                                     ],
                                 )],
                             )
@@ -1009,9 +1258,9 @@ impl Telemetry {
         self.group("local", title, rows);
     }
 
-    fn took_errors(&mut self, reply: &Value) {
+    fn took_errors(&mut self, reply: &TelemetryReadReply) {
         let title = Some(say("telemetry.errors", &[]));
-        let errors = reply["errors"].as_array().cloned().unwrap_or_default();
+        let errors = reply.errors.as_deref().unwrap_or(&[]);
         if errors.is_empty() {
             self.group("errors", title, vec![dim(say("telemetry.no_errors", &[]))]);
             return;
@@ -1019,27 +1268,24 @@ impl Telemetry {
         let rows = errors
             .iter()
             .map(|e| {
-                let kind = e["type"].as_str().unwrap_or_default();
-                let message = e["message"].as_str().unwrap_or_default();
+                let kind = e.r#type.as_str();
+                let message = e.message.as_str();
                 let title = if !message.is_empty() && message != kind {
                     format!("{kind}: {message}")
                 } else {
                     kind.to_owned()
                 };
+                let app = error_app_str(e.app);
                 Row::Expander {
-                    key: format!(
-                        "{}:{}",
-                        e["app"].as_str().unwrap_or_default(),
-                        e["fingerprint"].as_str().unwrap_or_default()
-                    ),
+                    key: format!("{app}:{}", e.fingerprint),
                     title,
                     subtitle: None,
-                    logo: Some(logo(e["app"].as_str().unwrap_or_default())),
+                    logo: Some(logo(app)),
                     suffix: vec![
-                        when::time_ago(e["last"].as_f64().unwrap_or(0.0)),
+                        when::time_ago(e.last.as_f64().unwrap_or(0.0)),
                         say(
                             "telemetry.error_times",
-                            &[("count", e["count"].as_u64().unwrap_or(1).into())],
+                            &[("count", (int_i64(&e.count).max(0) as u64).into())],
                         ),
                     ],
                     tip: (!message.is_empty()).then(|| message.to_owned()),
@@ -1051,32 +1297,40 @@ impl Telemetry {
         self.group("errors", title, rows);
     }
 
-    fn took_counts(&mut self, reply: &Value) {
-        let rows = reply["counted"].as_array().cloned().unwrap_or_default();
-        let count = |c: &Value| c["count"].as_f64().unwrap_or(0.0);
-        let mut used: Vec<&Value> = rows
+    fn took_counts(&mut self, reply: &TelemetryReadReply) {
+        let rows = reply.counted.as_deref().unwrap_or(&[]);
+        let count = |c: &TelemetryCount| int_f64(&c.count);
+        let secs = |c: &TelemetryCount| c.seconds.as_f64().unwrap_or(0.0);
+        let mut used: Vec<&TelemetryCount> = rows
             .iter()
             .filter(|c| {
-                matches!(c["kind"].as_str(), Some("part" | "menu" | "screen"))
-                    && c["app"] != "host"
+                matches!(
+                    c.kind,
+                    TelemetryCountKind::Part
+                        | TelemetryCountKind::Menu
+                        | TelemetryCountKind::Screen
+                ) && c.app != Some(TelemetryCountApp::Host)
                     && count(c) > 0.0
             })
             .collect();
         used.sort_by(|a, b| {
-            (count(b), b["seconds"].as_f64().unwrap_or(0.0))
-                .partial_cmp(&(count(a), a["seconds"].as_f64().unwrap_or(0.0)))
+            (count(b), secs(b))
+                .partial_cmp(&(count(a), secs(a)))
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        let mut slow: Vec<&Value> = rows
+        let mut slow: Vec<&TelemetryCount> = rows
             .iter()
             .filter(|c| {
                 matches!(
-                    c["kind"].as_str(),
-                    Some("part" | "menu" | "op" | "callback")
+                    c.kind,
+                    TelemetryCountKind::Part
+                        | TelemetryCountKind::Menu
+                        | TelemetryCountKind::Op
+                        | TelemetryCountKind::Callback
                 ) && count(c) > 0.0
             })
             .collect();
-        let each = |c: &Value| c["seconds"].as_f64().unwrap_or(0.0) / count(c);
+        let each = |c: &TelemetryCount| secs(c) / count(c);
         slow.sort_by(|a, b| {
             each(b)
                 .partial_cmp(&each(a))
@@ -1099,13 +1353,17 @@ impl Telemetry {
         }
     }
 
-    fn took_links(&mut self, reply: &Value) {
-        let mut rows: Vec<Value> = reply["links"]
-            .as_array()
-            .into_iter()
+    fn took_links(&mut self, reply: &TelemetryReadReply) {
+        let mut rows: Vec<&TelemetryLink> = reply
+            .links
+            .iter()
             .flatten()
-            .filter(|r| matches!(r["kind"].as_str(), Some("down" | "failed" | "up")))
-            .cloned()
+            .filter(|r| {
+                matches!(
+                    r.kind,
+                    TelemetryLinkKind::Down | TelemetryLinkKind::Failed | TelemetryLinkKind::Up
+                )
+            })
             .collect();
         rows.reverse();
         rows.truncate(LINKS_SHOWN);
@@ -1113,47 +1371,50 @@ impl Telemetry {
             self.drop("links");
             return;
         }
-        let shown = rows.iter().map(link_row).collect();
+        let shown = rows.into_iter().map(link_row).collect();
         self.group("links", Some(say("telemetry.links", &[])), shown);
     }
 
-    fn took_memory(&mut self, reply: &Value) {
-        let mut procs: BTreeMap<(usize, String, i64), Value> = BTreeMap::new();
-        for r in reply["memory"].as_array().into_iter().flatten() {
-            let app = r["app"].as_str().unwrap_or_default().to_owned();
+    fn took_memory(&mut self, reply: &TelemetryReadReply) {
+        let mut procs: BTreeMap<(usize, &'static str, i64), _> = BTreeMap::new();
+        for r in reply.memory.iter().flatten() {
+            let app = memory_app_str(r.app);
             let order = ["host", "baude", "record", "phone"]
                 .iter()
                 .position(|a| *a == app)
                 .unwrap_or(9);
-            procs.insert((order, app, r["pid"].as_i64().unwrap_or(0)), r.clone());
+            procs.insert((order, app, opt_int_i64(&r.pid).unwrap_or(0)), r.clone());
         }
         if procs.is_empty() {
             self.drop("memory");
             return;
         }
-        let state = self.state.clone().unwrap_or(Value::Null);
+        let trace_memory = self.state.as_ref().and_then(|s| s.trace_memory);
+        let on = self.state.as_ref().is_some_and(|s| s.on);
         let mut rows = vec![Row::Switch {
             title: say("telemetry.trace_memory", &[]),
             key: "trace_memory",
-            on: state["trace_memory"].as_bool() == Some(true),
-            sensitive: state["on"].as_bool() == Some(true),
-            visible: state.get("trace_memory").is_some(),
+            on: trace_memory == Some(true),
+            sensitive: on,
+            visible: trace_memory.is_some(),
             tip: None,
         }];
-        let as_procs: Vec<Value> = procs.values().cloned().collect();
-        for (p, name) in proc_names(&as_procs) {
-            let totals: Vec<(String, f64)> = p["totals"]
-                .as_array()
-                .into_iter()
+        let as_procs: Vec<_> = procs.into_values().collect();
+        for (p, name) in proc_names(&as_procs, |p| {
+            (memory_app_str(p.app), opt_int_i64(&p.pid).unwrap_or(0))
+        }) {
+            let totals: Vec<(String, f64)> = p
+                .totals
+                .iter()
                 .flatten()
-                .filter_map(|t| Some((t["name"].as_str()?.to_owned(), t["bytes"].as_f64()?)))
+                .map(|t| (t.name.clone(), int_f64(&t.bytes)))
                 .collect();
             let total = |k: &str| totals.iter().find(|(n, _)| n == k).map(|(_, b)| *b);
             let size = said_size(
                 total("pss_total").or(total("rss")).or(total("footprint")),
                 false,
             );
-            let subtitle = match (p["objects"].as_f64(), p["trim"].as_i64()) {
+            let subtitle = match (opt_int_f64(&p.objects), opt_int_i64(&p.trim)) {
                 (Some(objects), _) => say(
                     "telemetry.memory_objects",
                     &[
@@ -1170,25 +1431,28 @@ impl Telemetry {
                 ),
                 _ => size,
             };
-            let mut children: Vec<Row> = p["sites"]
-                .as_array()
-                .into_iter()
+            let mut children: Vec<Row> = p
+                .sites
+                .iter()
                 .flatten()
-                .filter(|s| s["bytes_change"].as_f64().unwrap_or(0.0) > 0.0)
+                .filter(|s| opt_int_i64(&s.bytes_change).unwrap_or(0) > 0)
                 .take(8)
                 .map(|s| {
                     with(
                         plain(
-                            s["where"].as_str().unwrap_or_default(),
+                            s.r#where.as_str(),
                             vec![say(
                                 "telemetry.memory_grew",
                                 &[
                                     (
                                         "count",
-                                        said_count(s["count_change"].as_f64().unwrap_or(0.0))
+                                        said_count(opt_int_f64(&s.count_change).unwrap_or(0.0))
                                             .into(),
                                     ),
-                                    ("size", said_size(s["bytes_change"].as_f64(), true).into()),
+                                    (
+                                        "size",
+                                        said_size(opt_int_f64(&s.bytes_change), true).into(),
+                                    ),
                                 ],
                             )],
                         ),
@@ -1211,11 +1475,14 @@ impl Telemetry {
                     |mono, _, _, _| *mono = true,
                 )
             }));
+            let app = memory_app_str(p.app);
+            let pid = opt_int_i64(&p.pid)
+                .map_or_else(|| "null".to_owned(), |n| n.to_string());
             rows.push(Row::Expander {
-                key: format!("{}:{}", p["app"].as_str().unwrap_or_default(), p["pid"]),
+                key: format!("{app}:{pid}"),
                 title: name,
                 subtitle: Some(subtitle),
-                logo: Some(logo(p["app"].as_str().unwrap_or_default())),
+                logo: Some(logo(app)),
                 suffix: vec![],
                 tip: None,
                 children,
@@ -1230,33 +1497,32 @@ impl Telemetry {
         let Some(state) = self.state.clone() else {
             return;
         };
-        if state["line_profiler"].as_bool() != Some(true) {
-            if let Some(dep) = self
-                .line_profiler_dep
-                .clone()
-                .filter(|d| d["present"].as_bool() != Some(true))
-            {
+        if !state.line_profiler {
+            if let Some(dep) = self.line_profiler_dep.clone().filter(|d| !d.present) {
                 self.group("profiling", None, vec![Row::Missing(dep)]);
                 self.drop("lines");
             }
             return;
         }
-        let on = state["on"].as_bool() == Some(true);
+        let on = state.on;
         let mut rows = vec![Row::Switch {
             title: say("telemetry.line_profiling", &[]),
             key: "line_profiling",
-            on: on && state["line_profiling"].as_bool() == Some(true),
+            on: on && state.line_profiling,
             sensitive: on,
             visible: true,
             tip: None,
         }];
-        for p in state["profiling"].as_array().into_iter().flatten() {
-            if let Some(error) = p["error"].as_str().filter(|e| !e.is_empty())
-                && PROFILED.contains(&p["app"].as_str().unwrap_or_default())
+        for p in &state.profiling {
+            let app = profiling_app_str(p.app);
+            if let Some(error) = p
+                .error
+                .as_ref()
+                .and_then(Option::as_deref)
+                .filter(|e| !e.is_empty())
+                && PROFILED.contains(&app)
             {
-                rows.push(with(dim(error), |_, logo_, _, _| {
-                    *logo_ = Some(logo(p["app"].as_str().unwrap_or_default()))
-                }));
+                rows.push(with(dim(error), |_, logo_, _, _| *logo_ = Some(logo(app))));
             }
         }
         self.group("profiling", None, rows);
@@ -1264,77 +1530,72 @@ impl Telemetry {
     }
 
     fn show_lines(&mut self) {
-        let mut lines: BTreeMap<(String, String, i64), Value> = BTreeMap::new();
+        struct AggLine {
+            app: &'static str,
+            file: String,
+            line: i64,
+            function: String,
+            code: Option<String>,
+            hits: u64,
+            seconds: f64,
+        }
+        let mut lines: BTreeMap<(&'static str, String, i64), AggLine> = BTreeMap::new();
         for p in &self.profiles {
-            let app = p["app"].as_str().unwrap_or_default();
+            let app = profile_app_str(p.app);
             if !PROFILED.contains(&app) {
                 continue;
             }
-            for x in p["lines"].as_array().into_iter().flatten() {
-                let k = (
-                    app.to_owned(),
-                    x["file"].as_str().unwrap_or_default().to_owned(),
-                    x["line"].as_i64().unwrap_or(0),
-                );
-                let got = lines.entry(k).or_insert_with(|| {
-                    let mut v = x.clone();
-                    v["app"] = json!(app);
-                    v["hits"] = json!(0.0);
-                    v["seconds"] = json!(0.0);
-                    v
+            for x in &p.lines {
+                let line = int_i64(&x.line);
+                let k = (app, x.file.clone(), line);
+                let got = lines.entry(k).or_insert_with(|| AggLine {
+                    app,
+                    file: x.file.clone(),
+                    line,
+                    function: x.function.clone(),
+                    code: x.code.as_ref().and_then(Option::as_deref).map(str::to_owned),
+                    hits: 0,
+                    seconds: 0.0,
                 });
-                got["hits"] =
-                    json!(got["hits"].as_f64().unwrap_or(0.0) + x["hits"].as_f64().unwrap_or(0.0));
-                got["seconds"] = json!(
-                    got["seconds"].as_f64().unwrap_or(0.0) + x["seconds"].as_f64().unwrap_or(0.0)
-                );
+                got.hits = got.hits.saturating_add(int_i64(&x.hits).max(0) as u64);
+                got.seconds += x.seconds.as_f64().unwrap_or(0.0);
             }
         }
-        let mut top: Vec<Value> = lines.into_values().collect();
+        let mut top: Vec<AggLine> = lines.into_values().collect();
         top.sort_by(|a, b| {
-            b["seconds"]
-                .as_f64()
-                .unwrap_or(0.0)
-                .partial_cmp(&a["seconds"].as_f64().unwrap_or(0.0))
+            b.seconds
+                .partial_cmp(&a.seconds)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         top.truncate(LINES_SHOWN);
         let rows: Vec<Row> = top
             .iter()
             .map(|x| {
-                let file = x["file"].as_str().unwrap_or_default();
-                let base = std::path::Path::new(file)
+                let base = std::path::Path::new(&x.file)
                     .file_name()
                     .map(|f| f.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let code = x["code"]
-                    .as_str()
-                    .or(x["function"].as_str())
-                    .unwrap_or_default();
-                let app = x["app"].as_str().unwrap_or_default();
-                let hits = x["hits"].as_f64().unwrap_or(0.0) as u64;
+                let code = x.code.as_deref().unwrap_or(&x.function);
                 with(
                     plain(
-                        format!("{base}:{}  {code}", x["line"]),
+                        format!("{base}:{}  {code}", x.line),
                         vec![say(
                             "telemetry.hits_seconds",
                             &[
-                                ("hits", thousands(hits).into()),
-                                (
-                                    "seconds",
-                                    format!("{:.3}", x["seconds"].as_f64().unwrap_or(0.0)).into(),
-                                ),
+                                ("hits", thousands(x.hits).into()),
+                                ("seconds", format!("{:.3}", x.seconds).into()),
                             ],
                         )],
                     ),
                     |mono, logo_, tip, _| {
                         *mono = true;
-                        *logo_ = Some(logo(app));
+                        *logo_ = Some(logo(x.app));
                         *tip = Some(format!(
-                            "{}: {file}:{} ({})",
-                            app_name(app),
-                            x["line"],
-                            x["function"].as_str().unwrap_or_default()
+                            "{}: {}:{} ({})",
+                            app_name(x.app),
+                            x.file,
+                            x.line,
+                            x.function
                         ));
                     },
                 )
@@ -1345,14 +1606,29 @@ impl Telemetry {
     }
 
     /// A deps answer: line_profiler's row, for Line Profiling's Missing.
-    pub fn took_deps(&mut self, reply: &Value) {
-        self.line_profiler_dep = reply["deps"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|d| d["dep"] == "line_profiler")
-            .cloned()
-            .or(Some(json!({"present": true})));
+    pub fn took_deps(&mut self, reply: Result<&DepsReply, &str>) {
+        self.line_profiler_dep = reply
+            .ok()
+            .and_then(|r| {
+                r.deps
+                    .iter()
+                    .flatten()
+                    .find(|d| d.dep == "line_profiler")
+                    .cloned()
+            })
+            .or_else(|| {
+                Some(Dep {
+                    dep: "line_profiler".into(),
+                    name: "line_profiler".into(),
+                    r#where: None,
+                    present: true,
+                    fix: None,
+                    link: None,
+                    group: None,
+                    check: None,
+                    ready: None,
+                })
+            });
         self.show_profiling();
     }
 
@@ -1401,9 +1677,9 @@ fn where_said(screen: Option<&str>, part: Option<&str>) -> String {
     }
 }
 
-fn count_title(c: &Value) -> String {
-    let name = c["name"].as_str().unwrap_or_default();
-    if matches!(c["kind"].as_str(), Some("part" | "menu")) {
+fn count_title(c: &TelemetryCount) -> String {
+    let name = c.name.as_str();
+    if matches!(c.kind, TelemetryCountKind::Part | TelemetryCountKind::Menu) {
         if let Some((entity, key)) = name.split_once("|copy:") {
             let part = if has(key) {
                 say(key, &[])
@@ -1419,40 +1695,40 @@ fn count_title(c: &Value) -> String {
     name.to_owned()
 }
 
-fn count_row(c: &Value, slow: bool) -> Row {
-    let count = c["count"].as_f64().unwrap_or(0.0);
+fn count_row(c: &TelemetryCount, slow: bool) -> Row {
+    let count = int_f64(&c.count);
+    let seconds = c.seconds.as_f64().unwrap_or(0.0);
     let mut values = vec![say(
         "telemetry.error_times",
-        &[("count", (count as u64).into())],
+        &[("count", (int_i64(&c.count).max(0) as u64).into())],
     )];
     if slow {
-        let ms = 1000.0 * c["seconds"].as_f64().unwrap_or(0.0) / count.max(1.0);
+        let ms = 1000.0 * seconds / count.max(1.0);
         values.insert(
             0,
             say("telemetry.average_ms", &[("ms", format!("{ms:.1}").into())]),
         );
-    } else if c["kind"] == "screen" && c["seconds"].as_f64().unwrap_or(0.0) > 0.0 {
-        values.insert(0, span(c["seconds"].as_f64().unwrap_or(0.0)));
+    } else if c.kind == TelemetryCountKind::Screen && seconds > 0.0 {
+        values.insert(0, span(seconds));
     }
     let mono = matches!(
-        c["kind"].as_str(),
-        Some("op" | "callback" | "function" | "subprocess")
+        c.kind,
+        TelemetryCountKind::Op
+            | TelemetryCountKind::Callback
+            | TelemetryCountKind::Function
+            | TelemetryCountKind::Subprocess
     );
-    let app = c["app"].as_str().unwrap_or_default().to_owned();
-    let tip = format!(
-        "{}: {}",
-        c["kind"].as_str().unwrap_or_default(),
-        c["name"].as_str().unwrap_or_default()
-    );
+    let app = count_app_str(c.app);
+    let tip = format!("{}: {}", count_kind_str(c.kind), c.name);
     with(plain(count_title(c), values), |m, l, t, fit| {
         *m = mono;
-        *l = Some(logo(&app));
+        *l = Some(logo(app));
         *t = Some(tip);
         *fit = true;
     })
 }
 
-fn error_lines(e: &Value) -> Vec<Row> {
+fn error_lines(e: &TelemetryError) -> Vec<Row> {
     let mut out = vec![];
     let mono_row = |title: String, value: String, mono: bool| {
         with(plain(title, vec![value]), |m, _, _, fit| {
@@ -1460,88 +1736,91 @@ fn error_lines(e: &Value) -> Vec<Row> {
             *fit = true;
         })
     };
-    if let Some(file) = e["file"].as_str() {
-        let mut at = format!("{file}:{}", e["line"]);
-        if let Some(f) = e["function"].as_str() {
+    if let Some(file) = e.file.as_ref().and_then(Option::as_deref) {
+        let line = opt_int_i64(&e.line)
+            .map_or_else(|| "null".to_owned(), |l| l.to_string());
+        let mut at = format!("{file}:{line}");
+        if let Some(f) = e.function.as_ref().and_then(Option::as_deref) {
             at.push(' ');
             at.push_str(f);
         }
         out.push(mono_row(say("telemetry.error_where", &[]), at, true));
     }
-    if let Some(op) = e["wire_op"].as_str() {
-        let code = e
-            .get("code")
-            .filter(|c| !c.is_null())
-            .map(|c| {
-                format!(
-                    " · {}",
-                    c.as_str().map_or_else(|| c.to_string(), str::to_owned)
-                )
-            })
+    let code_str = e
+        .code
+        .as_ref()
+        .and_then(Option::as_ref)
+        .map(|c| match c {
+            TelemetryErrorCode::String(s) => s.clone(),
+            TelemetryErrorCode::Integer(n) => n.as_number().to_string(),
+        });
+    if let Some(op) = e.wire_op.as_ref().and_then(Option::as_deref) {
+        let code = code_str
+            .as_deref()
+            .map(|c| format!(" · {c}"))
             .unwrap_or_default();
         out.push(mono_row(
             say("telemetry.error_op", &[]),
             format!("{op}{code}"),
             false,
         ));
-    } else if let Some(code) = e.get("code").filter(|c| !c.is_null()) {
-        out.push(mono_row(
-            say("telemetry.error_code", &[]),
-            code.as_str()
-                .map_or_else(|| code.to_string(), str::to_owned),
-            false,
-        ));
+    } else if let Some(code) = code_str {
+        out.push(mono_row(say("telemetry.error_code", &[]), code, false));
     }
-    if e["screen"].is_string() || e["part"].is_string() {
+    let screen = e.screen.as_ref().and_then(Option::as_deref);
+    let part = e.part.as_ref().and_then(Option::as_deref);
+    if screen.is_some() || part.is_some() {
         out.push(mono_row(
             say("telemetry.error_screen", &[]),
-            where_said(e["screen"].as_str(), e["part"].as_str()),
+            where_said(screen, part),
             false,
         ));
     }
-    for c in e["crumbs"].as_array().into_iter().flatten().rev() {
-        let action = c["action"].as_str().unwrap_or_default();
+    for c in e.crumbs.iter().flatten().rev() {
+        let action = crumb_action_str(c.action);
         let key = format!("telemetry.action_{action}");
         let title = if has(&key) {
             say(&key, &[])
         } else {
             action.to_owned()
         };
+        let screen = c.screen.as_ref().and_then(Option::as_deref);
+        let part = c
+            .part
+            .as_ref()
+            .and_then(Option::as_deref)
+            .or_else(|| c.widget.as_ref().and_then(Option::as_deref));
         out.push(with(
             plain(
                 title,
                 vec![
-                    where_said(
-                        c["screen"].as_str(),
-                        c["part"].as_str().or(c["widget"].as_str()),
-                    ),
-                    when::time_ago(c["at"].as_f64().unwrap_or(0.0)),
+                    where_said(screen, part),
+                    when::time_ago(c.at.as_f64().unwrap_or(0.0)),
                 ],
             ),
             |_, _, _, fit| *fit = true,
         ));
     }
-    if e["commit"].is_string() || !e["wire"].is_null() {
+    let commit = e.commit.as_ref().and_then(Option::as_deref);
+    let wire = opt_int_i64(&e.wire);
+    if commit.is_some() || wire.is_some() {
         out.push(mono_row(
             say("telemetry.error_version", &[]),
             say(
                 "telemetry.version_of",
                 &[
-                    ("commit", e["commit"].as_str().unwrap_or("–").into()),
+                    ("commit", commit.unwrap_or("–").into()),
                     (
                         "wire",
-                        e["wire"]
-                            .as_i64()
-                            .map_or_else(|| "–".into(), |w| w.to_string())
-                            .into(),
+                        wire.map_or_else(|| "–".into(), |w| w.to_string()).into(),
                     ),
                 ],
             ),
             true,
         ));
     }
-    if let Some(first) = e["first"].as_f64()
-        && e["count"].as_u64().unwrap_or(1) > 1
+    if let Some(first) = e.first.as_f64()
+        && int_i64(&e.count) > 1
     {
         out.push(mono_row(
             say("telemetry.error_first", &[]),
@@ -1552,60 +1831,75 @@ fn error_lines(e: &Value) -> Vec<Row> {
     out
 }
 
-fn link_row(r: &Value) -> Row {
-    let name = r["name"].as_str().or(r["host"].as_str()).unwrap_or("–");
-    let kind = r["kind"].as_str().unwrap_or_default();
-    let title = if kind == "up" {
+fn link_row(r: &TelemetryLink) -> Row {
+    let name = r
+        .name
+        .as_ref()
+        .and_then(Option::as_deref)
+        .or_else(|| r.host.as_ref().and_then(Option::as_deref))
+        .unwrap_or("–");
+    let title = if r.kind == TelemetryLinkKind::Up {
+        let down = r
+            .down_seconds
+            .as_ref()
+            .and_then(Option::as_ref)
+            .and_then(serde_json::Number::as_f64)
+            .unwrap_or(0.0);
         say(
             "telemetry.link_up",
-            &[
-                ("name", name.into()),
-                (
-                    "down",
-                    span(r["down_seconds"].as_f64().unwrap_or(0.0)).into(),
-                ),
-            ],
+            &[("name", name.into()), ("down", span(down).into())],
         )
     } else {
+        let reason = r
+            .reason
+            .as_ref()
+            .and_then(Option::as_deref)
+            .unwrap_or("–");
         say(
-            if kind == "down" {
+            if r.kind == TelemetryLinkKind::Down {
                 "telemetry.link_down"
             } else {
                 "telemetry.link_failed"
             },
-            &[
-                ("name", name.into()),
-                ("reason", r["reason"].as_str().unwrap_or("–").into()),
-            ],
+            &[("name", name.into()), ("reason", reason.into())],
         )
     };
     let mut bits: Vec<String> = vec![];
-    if let Some(place) = r["place"].as_str() {
+    if let Some(place) = r.place.as_ref().and_then(Option::as_deref) {
         bits.push(place.to_owned());
     }
-    if kind == "down"
-        && let Some(up) = r["up_seconds"].as_f64()
+    if r.kind == TelemetryLinkKind::Down
+        && let Some(up) = r
+            .up_seconds
+            .as_ref()
+            .and_then(Option::as_ref)
+            .and_then(serde_json::Number::as_f64)
     {
         bits.push(say("telemetry.link_was_up", &[("span", span(up).into())]));
     }
-    if kind != "down"
-        && let Some(n) = r["attempts"].as_u64().filter(|n| *n > 0)
+    if r.kind != TelemetryLinkKind::Down
+        && let Some(n) = opt_int_i64(&r.attempts).filter(|n| *n > 0)
     {
-        bits.push(say("telemetry.link_tries", &[("count", n.into())]));
+        bits.push(say("telemetry.link_tries", &[("count", (n as u64).into())]));
     }
-    if let Some(cause) = r["cause"].as_str() {
+    if let Some(cause) = r.cause.as_ref().and_then(Option::as_deref) {
         bits.push(cause.to_owned());
     }
-    if let Some(error) = r["error"].as_str().filter(|e| !e.is_empty()) {
+    let error = r
+        .error
+        .as_ref()
+        .and_then(Option::as_deref)
+        .filter(|e| !e.is_empty());
+    if let Some(error) = error {
         bits.push(error.chars().take(80).collect());
     }
     Row::Plain {
         title,
-        values: vec![when::time_ago(r["at"].as_f64().unwrap_or(0.0))],
+        values: vec![when::time_ago(r.at.as_f64().unwrap_or(0.0))],
         sensitive: true,
         mono: false,
-        logo: Some(logo(r["app"].as_str().unwrap_or_default())),
-        tip: r["error"].as_str().map(str::to_owned),
+        logo: Some(logo(link_app_str(r.app))),
+        tip: r.error.as_ref().and_then(Option::as_deref).map(str::to_owned),
         fit: false,
         subtitle: Some(bits.join(" · ")),
     }
@@ -1614,15 +1908,71 @@ fn link_row(r: &Value) -> Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use baude_wire::types::{TelemetryReadReplyOp, TelemetrySample};
 
     #[test]
     fn machine_rows_and_procs() {
         let mut t = Telemetry::new();
-        let state = json!({"on": true, "machine": true, "line_profiler": true});
+        let state = TelemetryState {
+            on: true,
+            line_profiler: true,
+            line_profiling: false,
+            trace_memory: None,
+            profiling: vec![],
+            machine: Some(true),
+        };
+        let reply = TelemetryReadReply {
+            op: TelemetryReadReplyOp::Value,
+            req: None,
+            host: "h".into(),
+            state,
+            events: None,
+            links: None,
+            metrics: Some(vec![TelemetrySample {
+                at: json_number(10.0),
+                load: None,
+                memory_total: Some(Some(16_000_000_000_i64.into())),
+                memory_used: Some(Some(11_000_000_000_i64.into())),
+                swap_total: None,
+                swap_used: None,
+                memory_pressure: None,
+                memory_stall: None,
+                disk_total: None,
+                disk_used: None,
+                disk_read: None,
+                disk_write: None,
+                battery: None,
+                battery_charging: None,
+                procs: Some(vec![
+                    TelemetryProc {
+                        app: TelemetryProcApp::Host,
+                        pid: 1_i64.into(),
+                        cpu: Some(Some(json_number(2.0))),
+                        rss: Some(Some(100_000_000_i64.into())),
+                    },
+                    TelemetryProc {
+                        app: TelemetryProcApp::Baude,
+                        pid: 2_i64.into(),
+                        cpu: Some(Some(json_number(5.0))),
+                        rss: Some(Some(200_000_000_i64.into())),
+                    },
+                ]),
+                commit: None,
+                wire: None,
+                span: None,
+            }]),
+            profiles: None,
+            memory: None,
+            local_models: None,
+            errors: None,
+            counters: None,
+            counted: None,
+            usage: None,
+            truncated: None,
+        };
         t.took(
-            &read_msg(0.0, &["metrics"], None),
-            &json!({"state": state, "metrics": [{"at": 10.0, "memory_total": 16e9, "memory_used": 11e9,
-                "procs": [{"app": "host", "pid": 1, "cpu": 2.0, "rss": 1e8}, {"app": "baude", "pid": 2, "cpu": 5.0, "rss": 2e8}]}]}),
+            &read_msg(0.0, &[TelemetryReadWhatItem::Metrics], None),
+            &TelemetryReply::Read(Box::new(reply)),
         );
         let groups = t.shown();
         assert!(groups.iter().any(|(k, ..)| *k == "machine"));

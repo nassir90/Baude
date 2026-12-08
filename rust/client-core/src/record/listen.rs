@@ -9,7 +9,6 @@
 use std::{io, path::PathBuf, time::Duration};
 
 use serde::Deserialize;
-use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     sync::{mpsc::UnboundedSender, oneshot},
@@ -34,7 +33,7 @@ pub enum Request {
     Open(Open),
     /// Changes to take in (baude_notesync's), and where to say whether they were.
     Notes {
-        changes: Value,
+        changes: Vec<baude_notesync::Change>,
         taken: oneshot::Sender<bool>,
     },
 }
@@ -42,7 +41,7 @@ pub enum Request {
 #[derive(Deserialize)]
 struct Line {
     #[serde(default)]
-    notes: Option<Value>,
+    notes: Option<Vec<baude_notesync::Change>>,
     #[serde(flatten)]
     open: Open,
 }
@@ -106,7 +105,7 @@ pub fn listen(asked: UnboundedSender<Request>) -> io::Result<Listener> {
                 };
                 if let Some(changes) = req.notes {
                     let (tx, rx) = oneshot::channel();
-                    let taken = baude_notesync::changes_ok(&changes)
+                    let taken = baude_notesync::ok(&changes)
                         && asked.send(Request::Notes { changes, taken: tx }).is_ok()
                         && tokio::time::timeout(TAKE_IN, rx)
                             .await

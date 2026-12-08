@@ -12,10 +12,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+use baude_wire::{
+    Integer,
+    types::{
+        Autofix, AutofixOp, AutofixReply, Branch as WireBranch, Commit as WireCommit, Dep,
+        Git as WireGit, GitFound, GitMade, GitOp, GitParent, GitReply as WireGitReply, GitWhat,
+        PullInfo, PullLink as WirePullLink,
+    },
+};
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::copy::say;
+use crate::{connection::Client, copy::say};
 use lanes::LaneRow;
 use text::{Line, Piece, plain, say_rich, styled};
 
@@ -156,7 +164,7 @@ pub struct PageRead {
     pub links: Vec<PullLink>,
     pub prs: Option<Vec<Pull>>,
     pub error: Option<String>,
-    pub missing: Option<Value>,
+    pub missing: Option<Dep>,
 }
 
 /// A commit's card (git card: git_commit_card, the branches that have it, its page on GitHub; GitHub's part after).
@@ -177,7 +185,6 @@ pub struct Card {
     #[serde(deserialize_with = "nullable")]
     pub message: String,
     /// [path, added, removed]: None for a binary file's.
-    #[serde(deserialize_with = "files")]
     pub files: Vec<(String, Option<u64>, Option<u64>)>,
     pub more_files: bool,
     pub on: Option<Vec<String>>,
@@ -189,26 +196,200 @@ pub struct Card {
     pub prs: Option<Vec<Pull>>,
 }
 
-fn files<'de, D: Deserializer<'de>>(
-    d: D,
-) -> Result<Vec<(String, Option<u64>, Option<u64>)>, D::Error> {
-    let raw: Option<Vec<Vec<Value>>> = Option::deserialize(d)?;
-    Ok(raw
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|f| {
-            Some((
-                f.first()?.as_str()?.to_owned(),
-                f.get(1).and_then(Value::as_u64),
-                f.get(2).and_then(Value::as_u64),
-            ))
-        })
-        .collect())
+fn int_i64(n: Option<&Integer>) -> i64 {
+    n.and_then(|v| v.as_i64()).unwrap_or(0)
 }
 
-/// A pull request's line under the branch (gh pr list --head: the pulls answer's pr).
-pub fn pull_of(v: &Value) -> Option<Pull> {
-    serde_json::from_value(v.clone()).ok()
+fn int_u64(n: Option<&Integer>) -> u64 {
+    int_i64(n).max(0) as u64
+}
+
+impl Commit {
+    fn from_wire(c: &WireCommit) -> Self {
+        Self {
+            sha: c.sha.clone().unwrap_or_default(),
+            parents: c.parents.clone().unwrap_or_default(),
+            author: c.author.clone().unwrap_or_default(),
+            email: c.email.clone().unwrap_or_default(),
+            at: int_i64(c.at.as_ref()),
+            ct: int_i64(c.ct.as_ref()),
+            refs: c.refs.clone().unwrap_or_default(),
+            subject: c.subject.clone().unwrap_or_default(),
+            title: c.title.clone().unwrap_or_default(),
+            files: int_u64(c.files.as_ref()),
+            added: int_u64(c.added.as_ref()),
+            removed: int_u64(c.removed.as_ref()),
+        }
+    }
+}
+
+impl Branch {
+    fn from_wire(b: &WireBranch) -> Self {
+        Self {
+            rev: b.rev.clone().unwrap_or_default(),
+            name: b.name.clone().flatten(),
+            label: b.label.clone().unwrap_or_default(),
+            sha: b.sha.clone().flatten(),
+            upstream: b.upstream.clone().flatten(),
+            ahead: int_u64(b.ahead.as_ref()),
+            behind: int_u64(b.behind.as_ref()),
+            gone: b.gone.unwrap_or(false),
+            worktree: b.worktree.clone().flatten(),
+            remote: b.remote.unwrap_or(false),
+            touched: b.touched.unwrap_or(false),
+        }
+    }
+}
+
+impl Parent {
+    fn from_wire(p: &GitParent) -> Self {
+        Self {
+            name: p.name.clone().unwrap_or_default(),
+            base: p.base.clone().unwrap_or_default(),
+            ahead: int_u64(p.ahead.as_ref()),
+            behind: int_u64(p.behind.as_ref()),
+        }
+    }
+}
+
+impl Pull {
+    fn from_wire(p: &PullInfo) -> Self {
+        Self {
+            number: int_u64(p.number.as_ref()),
+            title: p.title.clone().unwrap_or_default(),
+            state: p.state.clone(),
+            url: p.url.clone().unwrap_or_default(),
+            head: p.head.clone().flatten(),
+        }
+    }
+}
+
+impl Made {
+    fn from_wire(m: &GitMade) -> Self {
+        Self {
+            sha: m.sha.clone().unwrap_or_default(),
+            subject: m.subject.clone().unwrap_or_default(),
+            tool_use_id: m.tool_use_id.clone(),
+            branch: m.branch.clone().flatten(),
+        }
+    }
+}
+
+impl Found {
+    fn from_wire(f: &GitFound) -> Self {
+        Self {
+            sha: f.sha.clone().unwrap_or_default(),
+            merge: f.merge.clone().flatten(),
+        }
+    }
+}
+
+impl PullLink {
+    fn from_wire(l: &WirePullLink) -> Self {
+        Self {
+            repo: l.repo.clone().flatten(),
+            number: int_u64(l.number.as_ref()),
+        }
+    }
+}
+
+impl PageRead {
+    fn from_wire(r: WireGitReply) -> Self {
+        Self {
+            top: r.top,
+            folder: r.folder,
+            branches: r
+                .branches
+                .unwrap_or_default()
+                .iter()
+                .map(Branch::from_wire)
+                .collect(),
+            picked: r.picked.unwrap_or_default(),
+            rev: r.rev,
+            mine: r.mine.flatten(),
+            branch: r.branch.as_ref().map(Branch::from_wire),
+            parent: r.parent.flatten().as_ref().map(Parent::from_wire),
+            commits: r
+                .commits
+                .unwrap_or_default()
+                .iter()
+                .map(Commit::from_wire)
+                .collect(),
+            own: r.own.unwrap_or_default(),
+            theirs: r.theirs.unwrap_or_default(),
+            revs: r.revs.unwrap_or_default(),
+            repo: r.repo.flatten(),
+            every: r.every.unwrap_or(false),
+            fetched: r.fetched.flatten(),
+            found: r.found.flatten().as_ref().map(Found::from_wire),
+            more: r.more.unwrap_or(false),
+            made: r
+                .made
+                .unwrap_or_default()
+                .iter()
+                .map(Made::from_wire)
+                .collect(),
+            heads: r.heads.unwrap_or_default(),
+            opened: r
+                .opened
+                .unwrap_or_default()
+                .iter()
+                .map(|n| int_u64(Some(n)))
+                .collect(),
+            links: r
+                .links
+                .unwrap_or_default()
+                .iter()
+                .map(PullLink::from_wire)
+                .collect(),
+            prs: r
+                .prs
+                .flatten()
+                .map(|v| v.iter().map(Pull::from_wire).collect()),
+            error: r.error,
+            missing: r.missing,
+        }
+    }
+}
+
+impl Card {
+    fn from_wire(r: &WireGitReply) -> Self {
+        let files = r
+            .files
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|f| {
+                // Wire schema `GitReply.files` encodes `[path, added|null, removed|null]` as heterogeneous JSON arrays.
+                Some((
+                    f.first()?.as_str()?.to_owned(),
+                    f.get(1).and_then(Value::as_u64),
+                    f.get(2).and_then(Value::as_u64),
+                ))
+            })
+            .collect();
+        Self {
+            sha: r.sha.clone().unwrap_or_default(),
+            parents: r.parents.clone().unwrap_or_default(),
+            author: r.author.clone().unwrap_or_default(),
+            email: r.email.clone().unwrap_or_default(),
+            at: int_i64(r.at.as_ref()),
+            ct: int_i64(r.ct.as_ref()),
+            committer: r.committer.clone().unwrap_or_default(),
+            message: r.message.clone().unwrap_or_default(),
+            files,
+            more_files: r.more_files.unwrap_or(false),
+            on: r.on.clone(),
+            remotes: r.remotes.clone().unwrap_or_default(),
+            url: r.url.clone().flatten(),
+            login: r.login.clone().flatten(),
+            prs: r
+                .prs
+                .clone()
+                .flatten()
+                .map(|v| v.iter().map(Pull::from_wire).collect()),
+        }
+    }
 }
 
 // ----------------------------------------------------------------------------------------------- per chat --
@@ -257,11 +438,74 @@ pub struct Target {
     pub folder: Option<String>,
 }
 
+/// A typed wire request the Git page sends to a host.
+#[derive(Clone, Debug)]
+pub enum GitRequest {
+    Git(Box<WireGit>),
+    Autofix(Autofix),
+}
+
+/// A typed reply returned for a `GitRequest`.
+#[derive(Clone, Debug)]
+pub enum GitReply {
+    Git(Box<WireGitReply>),
+    Autofix(AutofixReply),
+    Error(String),
+}
+
+impl GitRequest {
+    /// Send the request over `client`, decoding the wire reply into `GitReply`.
+    pub async fn send(&self, client: &Client) -> GitReply {
+        match self {
+            GitRequest::Git(req) => match client
+                .call_or_error::<_, WireGitReply>(req.as_ref())
+                .await
+            {
+                Ok(Ok(reply)) => GitReply::Git(Box::new(reply)),
+                Ok(Err(err)) => GitReply::Error(err.error),
+                Err(e) => GitReply::Error(e.to_string()),
+            },
+            GitRequest::Autofix(req) => match client.call_or_error::<_, AutofixReply>(req).await {
+                Ok(Ok(reply)) => GitReply::Autofix(reply),
+                Ok(Err(err)) => GitReply::Error(err.error),
+                Err(e) => GitReply::Error(e.to_string()),
+            },
+        }
+    }
+}
+
+fn git_req(what: GitWhat) -> WireGit {
+    WireGit {
+        op: GitOp::Value,
+        req: None,
+        trace: None,
+        cwd: None,
+        what: Some(what),
+        rev: None,
+        limit: None,
+        skip: None,
+        sha: None,
+        path: None,
+        session: None,
+        revs: None,
+        follow: None,
+        every: None,
+        first_parent: None,
+        fetch: None,
+        then: None,
+        repo: None,
+        head: None,
+        people: None,
+        fresh: None,
+        github: None,
+    }
+}
+
 /// A request to the chat's host, and what it's for.
 #[derive(Clone, Debug)]
 pub struct Ask {
     pub host: String,
-    pub request: Value,
+    pub request: GitRequest,
     pub token: Token,
 }
 
@@ -402,16 +646,24 @@ pub struct GitView {
 }
 
 impl GitView {
-    fn ask(&self, request: Value, doing: Doing) -> Option<Ask> {
+    fn ask_git(&self, mut request: WireGit, doing: Doing) -> Option<Ask> {
         let target = self.target.as_ref()?;
-        let mut request = request;
-        request["op"] = request.get("op").cloned().unwrap_or(json!("git"));
-        if request["op"] == "git" {
-            request["cwd"] = json!(self.folder()?);
-        }
+        request.cwd = Some(self.folder()?);
         Some(Ask {
             host: target.host.clone(),
-            request,
+            request: GitRequest::Git(Box::new(request)),
+            token: Token {
+                round: self.round,
+                doing,
+            },
+        })
+    }
+
+    fn ask_autofix(&self, request: Autofix, doing: Doing) -> Option<Ask> {
+        let target = self.target.as_ref()?;
+        Some(Ask {
+            host: target.host.clone(),
+            request: GitRequest::Autofix(request),
             token: Token {
                 round: self.round,
                 doing,
@@ -550,22 +802,24 @@ impl GitView {
         self.round += 1;
         let count = self.view_wanted.as_ref().map_or(0, |v| v.1);
         let limit = count.div_ceil(LOG_STEP).max(1) * LOG_STEP;
-        let mut request = json!({
-            "what": "page", "follow": self.follow, "every": self.every, "fetch": fetch, "limit": limit,
-        });
+        let mut request = git_req(GitWhat::Page);
+        request.follow = Some(self.follow);
+        request.every = Some(self.every);
+        request.fetch = Some(fetch);
+        request.limit = Some(Integer::from(limit as i64));
         if let Some(session) = self.target.as_ref().and_then(|t| t.session.clone()) {
-            request["session"] = json!(session);
+            request.session = Some(session);
         }
         if !self.follow
             && let Some(revs) = &self.revs
         {
-            request["revs"] = json!(revs);
+            request.revs = Some(revs.clone());
         }
         if let Some(then) = &then {
-            request["then"] = json!(then);
+            request.then = Some(then.clone());
         }
         self.then = then;
-        let Some(ask) = self.ask(request, Doing::Page(fetch)) else {
+        let Some(ask) = self.ask_git(request, Doing::Page(fetch)) else {
             return Vec::new();
         };
         self.reading = true;
@@ -671,15 +925,16 @@ impl GitView {
         let Some(page) = &self.page else {
             return Vec::new();
         };
-        let mut request = json!({
-            "what": "log", "skip": self.commits.len(), "limit": LOG_STEP, "first_parent": !page.every,
-        });
+        let mut request = git_req(GitWhat::Log);
+        request.skip = Some(Integer::from(self.commits.len() as i64));
+        request.limit = Some(Integer::from(LOG_STEP as i64));
+        request.first_parent = Some(!page.every);
         if page.every {
-            request["every"] = json!(true);
+            request.every = Some(true);
         } else {
-            request["revs"] = json!(page.revs);
+            request.revs = Some(page.revs.clone());
         }
-        self.ask(request, Doing::More).into_iter().collect()
+        self.ask_git(request, Doing::More).into_iter().collect()
     }
 
     /// A merge's own commits shown under it (the branch it merged, from where it left), or hidden again.
@@ -694,12 +949,12 @@ impl GitView {
         if c.parents.len() < 2 {
             return Vec::new();
         }
-        let request = json!({
-            "what": "log", "revs": [c.parents[1], format!("^{}", c.parents[0])], "limit": MERGE_LIMIT,
-        });
+        let mut request = git_req(GitWhat::Log);
+        request.revs = Some(vec![c.parents[1].clone(), format!("^{}", c.parents[0])]);
+        request.limit = Some(Integer::from(MERGE_LIMIT as i64));
         self.opened.insert(sha.to_owned(), None);
         self.changed();
-        self.ask(request, Doing::Merge(sha.to_owned()))
+        self.ask_git(request, Doing::Merge(sha.to_owned()))
             .into_iter()
             .collect()
     }
@@ -718,13 +973,13 @@ impl GitView {
         self.changed();
         match kept {
             Some((_, at)) if at.elapsed() < CARD_FRESH => Vec::new(),
-            _ => self
-                .ask(
-                    json!({"what": "card", "sha": sha}),
-                    Doing::Card(sha.to_owned()),
-                )
-                .into_iter()
-                .collect(),
+            _ => {
+                let mut request = git_req(GitWhat::Card);
+                request.sha = Some(sha.to_owned());
+                self.ask_git(request, Doing::Card(sha.to_owned()))
+                    .into_iter()
+                    .collect()
+            }
         }
     }
 
@@ -760,11 +1015,12 @@ impl GitView {
         });
         self.shown = Shown::Diff;
         self.changed();
-        let mut request = json!({"what": "diff", "sha": sha});
+        let mut request = git_req(GitWhat::Diff);
+        request.sha = Some(sha.to_owned());
         if let Some(path) = path {
-            request["path"] = json!(path);
+            request.path = Some(path.to_owned());
         }
-        self.ask(request, Doing::Diff).into_iter().collect()
+        self.ask_git(request, Doing::Diff).into_iter().collect()
     }
 
     /// The Auto-fix switch turned (on or off) on the chat's host.
@@ -774,8 +1030,14 @@ impl GitView {
         };
         self.autofix_asking = true;
         self.changed();
-        self.ask(
-            json!({"op": "autofix", "session": session, "on": on}),
+        self.ask_autofix(
+            Autofix {
+                op: AutofixOp::Value,
+                req: None,
+                trace: None,
+                session,
+                on: Some(on),
+            },
             Doing::Autofix(on),
         )
         .into_iter()
@@ -783,50 +1045,39 @@ impl GitView {
     }
 
     /// A reply come back: what it says taken in, and what's to be read next.
-    pub fn took(&mut self, token: Token, reply: Result<Value, String>) -> Vec<Ask> {
+    pub fn took(&mut self, token: Token, reply: GitReply) -> Vec<Ask> {
         if token.round != self.round && !matches!(token.doing, Doing::Autofix(_)) {
             return Vec::new();
         }
         self.changed();
-        let said = |r: &Value| {
-            r["error"].as_str().map(str::to_owned).or_else(|| {
-                (r["op"] == "error").then(|| r["message"].as_str().unwrap_or("").to_owned())
-            })
-        };
         match token.doing {
             Doing::Page(fetch) => {
                 self.reading = false;
                 self.fetching = false;
                 let reply = match reply {
-                    Ok(r) if r["op"] == "git" => r,
-                    Ok(r) => {
-                        self.failed = Some(said(&r).unwrap_or_default());
-                        return Vec::new();
-                    }
-                    Err(e) => {
+                    GitReply::Git(r) => *r,
+                    GitReply::Error(e) => {
                         self.failed = Some(e);
                         return Vec::new();
                     }
+                    GitReply::Autofix(_) => {
+                        self.failed = Some(String::new());
+                        return Vec::new();
+                    }
                 };
-                let page: PageRead = serde_json::from_value(reply).unwrap_or_default();
-                self.page_read(page, fetch)
+                self.page_read(PageRead::from_wire(reply), fetch)
             }
             Doing::Pulls => {
-                if let Ok(r) = reply {
-                    if let Some(prs) = r.get("prs").filter(|p| p.is_array())
-                        && let Ok(prs) = serde_json::from_value::<Vec<Pull>>(prs.clone())
-                    {
-                        self.pulls = Some(prs);
+                if let GitReply::Git(r) = reply {
+                    if let Some(Some(prs)) = r.prs {
+                        self.pulls = Some(prs.iter().map(Pull::from_wire).collect());
                     }
-                    if let Some(pr) = r.get("pr").and_then(pull_of) {
-                        self.pr = Some(pr);
+                    if let Some(Some(pr)) = r.pr {
+                        self.pr = Some(Pull::from_wire(&pr));
                     }
-                    if let Some(people) = r.get("avatars").and_then(Value::as_object) {
-                        self.people.extend(
-                            people.iter().filter_map(|(k, v)| {
-                                Some((k.to_lowercase(), v.as_str()?.to_owned()))
-                            }),
-                        );
+                    if let Some(people) = r.avatars {
+                        self.people
+                            .extend(people.into_iter().map(|(k, v)| (k.to_lowercase(), v)));
                     }
                 }
                 Vec::new()
@@ -836,8 +1087,8 @@ impl GitView {
                     return Vec::new();
                 };
                 match reply {
-                    Ok(r) if r["op"] == "git" && r.get("error").is_none() => {
-                        let card: Card = serde_json::from_value(r).unwrap_or_default();
+                    GitReply::Git(r) if r.error.is_none() => {
+                        let card = Card::from_wire(&r);
                         let github = !card.remotes.is_empty() && card.url.is_some();
                         let full = card.sha.clone();
                         view.card = Some(card.clone());
@@ -845,31 +1096,35 @@ impl GitView {
                         self.cards
                             .insert((top, sha.clone()), (card, Instant::now()));
                         if github {
+                            let mut request = git_req(GitWhat::Card);
+                            request.sha = Some(full);
+                            request.github = Some(true);
                             return self
-                                .ask(
-                                    json!({"what": "card", "sha": full, "github": true}),
-                                    Doing::CardGithub(sha),
-                                )
+                                .ask_git(request, Doing::CardGithub(sha))
                                 .into_iter()
                                 .collect();
                         }
                     }
-                    Ok(r) => {
-                        view.error = Some(said(&r).unwrap_or_else(|| {
+                    GitReply::Git(r) => {
+                        view.error = Some(r.error.unwrap_or_else(|| {
                             say("git.no_commit", &[("sha", sha.as_str().into())])
                         }))
                     }
-                    Err(e) => view.error = Some(e),
+                    GitReply::Error(e) => view.error = Some(e),
+                    GitReply::Autofix(_) => {
+                        view.error = Some(say("git.no_commit", &[("sha", sha.as_str().into())]))
+                    }
                 }
                 Vec::new()
             }
             Doing::CardGithub(sha) => {
-                if let Ok(r) = reply {
+                if let GitReply::Git(r) = reply {
                     let top = self.top().unwrap_or_default().to_owned();
-                    let login = r["login"].as_str().map(str::to_owned);
+                    let login = r.login.flatten();
                     let prs = r
-                        .get("prs")
-                        .and_then(|p| serde_json::from_value::<Vec<Pull>>(p.clone()).ok());
+                        .prs
+                        .flatten()
+                        .map(|v| v.iter().map(Pull::from_wire).collect::<Vec<_>>());
                     let update = |card: &mut Card| {
                         if login.is_some() {
                             card.login = login.clone();
@@ -893,9 +1148,10 @@ impl GitView {
                 Vec::new()
             }
             Doing::More => {
-                if let Ok(r) = reply
-                    && let Ok(more) = serde_json::from_value::<Vec<Commit>>(r["commits"].clone())
+                if let GitReply::Git(r) = reply
+                    && let Some(commits) = r.commits
                 {
+                    let more: Vec<Commit> = commits.iter().map(Commit::from_wire).collect();
                     self.more = more.len() >= LOG_STEP;
                     self.commits.extend(more);
                 }
@@ -905,10 +1161,15 @@ impl GitView {
                 if !self.opened.contains_key(&sha) {
                     return Vec::new();
                 }
-                let merged = reply
-                    .ok()
-                    .and_then(|r| serde_json::from_value::<Vec<Commit>>(r["commits"].clone()).ok())
-                    .unwrap_or_default();
+                let merged = match reply {
+                    GitReply::Git(r) => r
+                        .commits
+                        .unwrap_or_default()
+                        .iter()
+                        .map(Commit::from_wire)
+                        .collect(),
+                    _ => Vec::new(),
+                };
                 self.opened.insert(sha, Some(merged));
                 if let Some(after) = self.highlight_after.take() {
                     self.highlight(after);
@@ -918,11 +1179,9 @@ impl GitView {
             Doing::Diff => {
                 if let Some(diff) = &mut self.diff {
                     diff.text = Some(match reply {
-                        Ok(r) => r["text"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| said(&r).unwrap_or_default()),
-                        Err(e) => e,
+                        GitReply::Git(r) => r.text.or(r.error).unwrap_or_default(),
+                        GitReply::Error(e) => e,
+                        GitReply::Autofix(_) => String::new(),
                     });
                 }
                 Vec::new()
@@ -930,9 +1189,9 @@ impl GitView {
             Doing::Autofix(want) => {
                 self.autofix_asking = false;
                 let why = match reply {
-                    Ok(r) if r["op"] == "autofix" => None,
-                    Ok(r) => Some(said(&r).unwrap_or_default()),
-                    Err(e) => Some(e),
+                    GitReply::Autofix(_) => None,
+                    GitReply::Git(r) => Some(r.error.unwrap_or_default()),
+                    GitReply::Error(e) => Some(e),
                 };
                 if let Some(why) = why {
                     let key = if want {
@@ -991,15 +1250,17 @@ impl GitView {
         }
         let mut asks = Vec::new();
         // GitHub's part: the pull requests as they stand now, and the branch's own (gh signed in)
-        let mut pulls = json!({"what": "pulls", "fresh": fresh, "people": avatars::enabled()});
+        let mut pulls = git_req(GitWhat::Pulls);
+        pulls.fresh = Some(fresh);
+        pulls.people = Some(avatars::enabled());
         if let Some(name) = page.branch.as_ref().and_then(|b| b.name.clone()) {
-            pulls["head"] = json!(name);
+            pulls.head = Some(name);
         }
         let has_repo = page.repo.is_some();
         self.pr = None;
         self.page = Some(page);
         if has_repo {
-            asks.extend(self.ask(pulls, Doing::Pulls));
+            asks.extend(self.ask_git(pulls, Doing::Pulls));
         }
         if let Some(found) = found {
             if let Some(merge) = found.merge {
@@ -1501,16 +1762,22 @@ mod tests {
         v
     }
 
+    fn wire_reply(s: &str) -> GitReply {
+        GitReply::Git(Box::new(serde_json::from_str::<WireGitReply>(s).unwrap()))
+    }
+
     #[test]
     fn page_then_merge_folding() {
         let mut v = view();
-        let page = json!({"op": "git", "top": "/r", "folder": "/r", "picked": ["main"], "commits": [
-            {"sha": "m", "parents": ["b", "s"]}, {"sha": "b", "parents": ["a"]}, {"sha": "a", "parents": []}],
-            "branches": [{"rev": "main", "name": "main", "label": "main", "touched": true},
-                         {"rev": "x", "name": "x", "label": "x"}]});
+        let page = wire_reply(
+            r#"{"op": "git", "top": "/r", "folder": "/r", "picked": ["main"], "commits": [
+                {"sha": "m", "parents": ["b", "s"]}, {"sha": "b", "parents": ["a"]}, {"sha": "a", "parents": []}],
+                "branches": [{"rev": "main", "name": "main", "label": "main", "touched": true},
+                             {"rev": "x", "name": "x", "label": "x"}]}"#,
+        );
         let asks = v.load(false, None);
         let token = asks[0].token.clone();
-        v.took(token, Ok(page));
+        v.took(token, page);
         let (rows, cols) = v.rows();
         assert_eq!(rows.len(), 3);
         assert!(rows[0].merge && !rows[0].opened);
@@ -1522,7 +1789,7 @@ mod tests {
         assert_eq!(asks.len(), 1);
         v.took(
             asks[0].token.clone(),
-            Ok(json!({"op": "git", "commits": [{"sha": "s", "parents": ["a"]}]})),
+            wire_reply(r#"{"op": "git", "commits": [{"sha": "s", "parents": ["a"]}]}"#),
         );
         let (rows, cols) = v.rows();
         assert_eq!(rows.len(), 4);
@@ -1560,7 +1827,7 @@ mod tests {
         v.load(false, None);
         v.took(
             old,
-            Ok(json!({"op": "git", "top": "/r", "commits": [{"sha": "a"}]})),
+            wire_reply(r#"{"op": "git", "top": "/r", "commits": [{"sha": "a"}]}"#),
         );
         assert!(v.commits.is_empty());
     }
@@ -1584,9 +1851,9 @@ mod tests {
         let t = v.load(false, None)[0].token.clone();
         v.took(
             t,
-            Ok(
-                json!({"op": "git", "top": "/r", "folder": "/r", "commits": [
-            {"sha": "abcdef", "refs": ["HEAD -> main", "origin/main"]}]}),
+            wire_reply(
+                r#"{"op": "git", "top": "/r", "folder": "/r", "commits": [
+                    {"sha": "abcdef", "refs": ["HEAD -> main", "origin/main"]}]}"#,
             ),
         );
         assert!(v.hover(Some(GitRef::Branch {

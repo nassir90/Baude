@@ -219,9 +219,8 @@ impl Record {
         });
         let open = me
             .store
-            .extra("open")
-            .and_then(|v| v.as_str())
-            .map(String::from)
+            .open
+            .clone()
             .filter(|id| me.store.find(id).is_some());
         let first = me.store.notebooks.first().map(|n| n.id.clone());
         if let Some(id) = wanted.or(open).or(first) {
@@ -355,10 +354,9 @@ impl Record {
                 let ok = self.store.take_changes(&changes);
                 let open = self
                     .store
-                    .extra("open")
-                    .and_then(|v| v.as_str())
-                    .map(String::from);
-                let open = open.filter(|id| self.store.find(id).is_some());
+                    .open
+                    .clone()
+                    .filter(|id| self.store.find(id).is_some());
                 self.show(open.as_deref(), window, cx);
                 cx.notify();
                 let _ = taken.send(ok);
@@ -415,30 +413,22 @@ impl Record {
             self.store.delete(was);
         }
         self.current = id.map(String::from);
-        self.store.set_extra(
-            "open",
-            id.map_or(serde_json::Value::Null, |i| serde_json::json!(i)),
-        );
+        self.store.open = id.map(String::from);
         if changed {
             self.tabs.retain(|t| matches!(t, Tab::Chat(_)));
             self.selected = 0;
             if let Some(n) = self.notebook() {
                 let shown = n
-                    .rest
-                    .get("page")
-                    .and_then(|v| v.as_str())
+                    .page
+                    .as_deref()
                     .filter(|p| n.pages.contains_key(*p))
                     .unwrap_or(HOME)
                     .to_string();
                 let open: Vec<String> = n
-                    .rest
-                    .get("open")
-                    .and_then(|v| v.as_array())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| v.as_str())
-                    .filter(|p| n.pages.contains_key(*p) && *p != shown)
-                    .map(String::from)
+                    .open
+                    .iter()
+                    .filter(|p| n.pages.contains_key(*p) && p.as_str() != shown)
+                    .cloned()
                     .collect();
                 for name in open {
                     self.open_note(&name, false, window, cx);
@@ -1132,9 +1122,9 @@ impl Record {
             })
             .collect();
         if let Some(n) = self.notebook_mut() {
-            n.rest.insert("open".into(), serde_json::json!(pages));
+            n.open = pages;
             if let Some(shown) = shown {
-                n.rest.insert("page".into(), serde_json::json!(shown));
+                n.page = Some(shown);
             }
         }
         self.store.chats = chats;

@@ -12,7 +12,7 @@ use std::{
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use regex::Regex;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
 
 use crate::copy::say;
 
@@ -75,14 +75,127 @@ fn strip_reminders(text: &str) -> &str {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum MessageContent {
+    Text(String),
+    Blocks(Vec<ContentBlock>),
+    Other(serde::de::IgnoredAny),
+}
+
+#[derive(Deserialize)]
+struct ContentBlock {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct TranscriptMessage {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    content: Option<MessageContent>,
+}
+
+/// Metadata attached to a Claude Code `compact_boundary` record.
+#[derive(Default, Deserialize)]
+pub struct CompactMeta {
+    #[serde(default, alias = "preTokens")]
+    pub pre_tokens: Option<u64>,
+    #[serde(default, alias = "postTokens")]
+    pub post_tokens: Option<u64>,
+    #[serde(default, alias = "durationMs")]
+    pub duration_ms: Option<f64>,
+    #[serde(default)]
+    pub trigger: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct AttachmentOrigin {
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct Attachment {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(rename = "commandMode", default)]
+    command_mode: Option<String>,
+    #[serde(default)]
+    origin: Option<AttachmentOrigin>,
+    #[serde(default)]
+    timestamp: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct TranscriptRecord {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    subtype: Option<String>,
+    #[serde(default)]
+    uuid: Option<String>,
+    #[serde(default)]
+    rewound: Option<bool>,
+    #[serde(rename = "leafUuid", default)]
+    leaf_uuid: Option<String>,
+    #[serde(rename = "isSidechain", default)]
+    is_sidechain: Option<bool>,
+    #[serde(rename = "isMeta", default)]
+    is_meta: Option<bool>,
+    #[serde(rename = "isCompactSummary", default)]
+    is_compact_summary: Option<bool>,
+    #[serde(rename = "turnOrigin", default)]
+    turn_origin: Option<String>,
+    #[serde(rename = "toolUseResult", default)]
+    tool_use_result: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "compactMetadata", default)]
+    compact_metadata: Option<CompactMeta>,
+    #[serde(default)]
+    message: Option<TranscriptMessage>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    timestamp: Option<String>,
+    #[serde(default)]
+    attachment: Option<Attachment>,
+    #[serde(rename = "customTitle", default)]
+    custom_title: Option<String>,
+    #[serde(rename = "aiTitle", default)]
+    ai_title: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct PriorSessionsFile {
+    #[serde(rename = "priorCliSessionIds", default)]
+    prior_cli_session_ids: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct CustomTitleLine<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(rename = "customTitle")]
+    custom_title: &'a str,
+    #[serde(rename = "sessionId")]
+    session_id: &'a str,
+}
+
 /// A message's text, without the reminders a client put before what was typed.
-fn text_of(content: &Value) -> String {
+fn text_of(content: Option<&MessageContent>) -> String {
     match content {
-        Value::String(s) => strip_reminders(s).to_string(),
-        Value::Array(blocks) => blocks
+        Some(MessageContent::Text(s)) => strip_reminders(s).to_string(),
+        Some(MessageContent::Blocks(blocks)) => blocks
             .iter()
-            .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
-            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .filter(|b| b.kind == "text")
+            .filter_map(|b| b.text.as_deref())
             .map(strip_reminders)
             .filter(|t| !t.trim().is_empty())
             .collect::<Vec<_>>()
@@ -186,24 +299,15 @@ pub fn task_note(text: &str) -> Option<(String, bool)> {
 }
 
 /// What a compaction did, as its marker says it: "Conversation compacted automatically · 167k tokens of context → 18k".
-pub fn compact_text(meta: &Value) -> String {
-    let get = |a: &str, b: &str| meta.get(a).or_else(|| meta.get(b)).and_then(Value::as_u64);
-    let (pre, post) = (
-        get("pre_tokens", "preTokens"),
-        get("post_tokens", "postTokens"),
-    );
-    let took = meta
-        .get("duration_ms")
-        .or_else(|| meta.get("durationMs"))
-        .and_then(Value::as_f64);
-    let mut parts = vec![match meta.get("trigger").and_then(Value::as_str) {
+pub fn compact_text(meta: &CompactMeta) -> String {
+    let mut parts = vec![match meta.trigger.as_deref() {
         Some("auto") => say("compaction.compacted_auto", &[]),
         Some("manual") => say("compaction.compacted_manual", &[]),
         _ => say("compaction.compacted", &[]),
     }];
-    if let Some(pre) = pre.filter(|p| *p > 0) {
+    if let Some(pre) = meta.pre_tokens.filter(|p| *p > 0) {
         let pre = crate::chat::fmt_tokens(pre);
-        parts.push(match post.filter(|p| *p > 0) {
+        parts.push(match meta.post_tokens.filter(|p| *p > 0) {
             Some(post) => say(
                 "compaction.tokens_before_after",
                 &[
@@ -214,7 +318,7 @@ pub fn compact_text(meta: &Value) -> String {
             None => say("compaction.tokens_before", &[("pre", pre.as_str().into())]),
         });
     }
-    if let Some(ms) = took.filter(|t| *t >= 1000.0) {
+    if let Some(ms) = meta.duration_ms.filter(|t| *t >= 1000.0) {
         let s = (ms / 1000.0).round() as u64;
         parts.push(if s < 60 {
             format!("{s}s")
@@ -280,17 +384,12 @@ impl Reader {
             if let Some(uuid) = last.take() {
                 self.seen.insert(uuid, self.items.len());
             }
-            let Ok(d) = serde_json::from_str::<Value>(line) else {
+            let Ok(d) = serde_json::from_str::<TranscriptRecord>(line) else {
                 continue;
             };
-            if !d.is_object() {
-                continue;
-            }
-            let s = |k: &str| d.get(k).and_then(Value::as_str);
-            let yes = |k: &str| d.get(k).and_then(Value::as_bool) == Some(true);
-            let uuid = s("uuid").map(String::from);
-            if s("type") == Some("last-prompt") && yes("rewound") {
-                let keep = match s("leafUuid") {
+            let uuid = d.uuid;
+            if d.kind.as_deref() == Some("last-prompt") && d.rewound == Some(true) {
+                let keep = match d.leaf_uuid.as_deref() {
                     None => Some(0),
                     Some(leaf) => self.seen.get(leaf).copied(),
                 };
@@ -300,9 +399,12 @@ impl Reader {
                 continue;
             }
             last = uuid.clone();
-            let kind = s("type").unwrap_or_default();
-            if kind == "system" && s("subtype") == Some("compact_boundary") && !yes("isSidechain") {
-                let meta = d.get("compactMetadata").cloned().unwrap_or(Value::Null);
+            let kind = d.kind.as_deref().unwrap_or_default();
+            if kind == "system"
+                && d.subtype.as_deref() == Some("compact_boundary")
+                && d.is_sidechain != Some(true)
+            {
+                let meta = d.compact_metadata.unwrap_or_default();
                 self.items.push(Said::Compact {
                     text: compact_text(&meta),
                     summary: None,
@@ -310,8 +412,8 @@ impl Reader {
                 });
                 continue;
             }
-            let msg = d.get("message").cloned().unwrap_or(Value::Null);
-            if yes("isCompactSummary") {
+            let msg = d.message;
+            if d.is_compact_summary == Some(true) {
                 if let Some(Said::Compact { summary, .. }) = self
                     .items
                     .iter_mut()
@@ -319,28 +421,28 @@ impl Reader {
                     .find(|i| matches!(i, Said::Compact { .. }))
                     && summary.is_none()
                 {
-                    *summary = Some(text_of(msg.get("content").unwrap_or(&Value::Null)));
+                    *summary = Some(text_of(msg.as_ref().and_then(|m| m.content.as_ref())));
                 }
                 continue;
             }
-            if !matches!(kind, "user" | "assistant") || yes("isSidechain") || yes("isMeta") {
+            if !matches!(kind, "user" | "assistant")
+                || d.is_sidechain == Some(true)
+                || d.is_meta == Some(true)
+            {
                 continue;
             }
-            let text = text_of(msg.get("content").unwrap_or(&Value::Null))
+            let text = text_of(msg.as_ref().and_then(|m| m.content.as_ref()))
                 .trim()
                 .to_string();
             if kind == "user" {
                 let first = !self.first_user;
                 self.first_user = true;
-                let outside = !matches!(
-                    d.get("turnOrigin").and_then(Value::as_str),
-                    None | Some("human")
-                );
+                let outside = !matches!(d.turn_origin.as_deref(), None | Some("human"));
                 if first && outside && !self.spawned && !is_noise(&text) {
                     self.items.push(Said::Start { text, id: uuid });
                     continue;
                 }
-                if is_noise(&text) || d.get("toolUseResult").is_some_and(|v| !v.is_null()) {
+                if is_noise(&text) || d.tool_use_result.is_some() {
                     continue;
                 }
                 if let Some((note, failed)) = task_note(&text) {
@@ -353,7 +455,7 @@ impl Reader {
                 }
                 self.items.push(Said::User { text, id: uuid });
             } else if !text.is_empty() {
-                let mid = msg.get("id").and_then(Value::as_str).map(String::from);
+                let mid = msg.and_then(|m| m.id);
                 if let Some(Said::Assistant { text: was, id }) = self.items.last_mut()
                     && mid.is_some()
                     && *id == mid
@@ -430,17 +532,12 @@ pub fn session_facts(path: &Path) -> (String, String, Option<f64>) {
             if !raw.starts_with(b"{") {
                 continue;
             }
-            let Ok(d) = serde_json::from_slice::<Value>(raw) else {
+            let Ok(d) = serde_json::from_slice::<TranscriptRecord>(raw) else {
                 continue;
             };
-            let s = |k: &str| {
-                d.get(k)
-                    .and_then(Value::as_str)
-                    .filter(|v| !v.is_empty())
-                    .map(String::from)
-            };
+            let nonempty = |o: Option<String>| o.filter(|v| !v.is_empty());
             if cwd.is_none() {
-                cwd = s("cwd");
+                cwd = nonempty(d.cwd.clone());
             }
             if is_last
                 && let Some(when) = typed_at(&d)
@@ -448,24 +545,19 @@ pub fn session_facts(path: &Path) -> (String, String, Option<f64>) {
             {
                 said = Some(when);
             }
-            match s("type").as_deref() {
-                Some("custom-title") => title = s("customTitle").or(title),
+            match d.kind.as_deref() {
+                Some("custom-title") => title = nonempty(d.custom_title).or(title),
                 Some("ai-title" | "summary") => {
                     if ai_title.is_none() {
-                        ai_title = s("aiTitle").or_else(|| s("title")).or_else(|| s("summary"));
+                        ai_title = nonempty(d.ai_title)
+                            .or_else(|| nonempty(d.title))
+                            .or_else(|| nonempty(d.summary));
                     }
                 }
-                Some("user")
-                    if first.is_none()
-                        && d.get("isMeta").and_then(Value::as_bool) != Some(true) =>
-                {
-                    let t = text_of(
-                        d.get("message")
-                            .and_then(|m| m.get("content"))
-                            .unwrap_or(&Value::Null),
-                    )
-                    .trim()
-                    .to_string();
+                Some("user") if first.is_none() && d.is_meta != Some(true) => {
+                    let t = text_of(d.message.as_ref().and_then(|m| m.content.as_ref()))
+                        .trim()
+                        .to_string();
                     if !is_noise(&t) {
                         first = Some(t);
                     }
@@ -493,65 +585,49 @@ pub fn session_facts(path: &Path) -> (String, String, Option<f64>) {
 }
 
 /// When a record is something the person typed, its ISO time (transcripts.typed_at).
-fn typed_at(rec: &Value) -> Option<String> {
-    let s = |k: &str| rec.get(k).and_then(Value::as_str);
-    let yes = |k: &str| rec.get(k).and_then(Value::as_bool) == Some(true);
-    if s("type") == Some("attachment") {
-        let a = rec.get("attachment")?;
-        let typed = a.get("type").and_then(Value::as_str) == Some("queued_command")
-            && a.get("commandMode")
-                .and_then(Value::as_str)
-                .unwrap_or("prompt")
-                == "prompt"
-            && a.get("origin")
-                .and_then(|o| o.get("kind"))
-                .and_then(Value::as_str)
+fn typed_at(rec: &TranscriptRecord) -> Option<String> {
+    if rec.kind.as_deref() == Some("attachment") {
+        let a = rec.attachment.as_ref()?;
+        let typed = a.kind.as_deref() == Some("queued_command")
+            && a.command_mode.as_deref().unwrap_or("prompt") == "prompt"
+            && a.origin
+                .as_ref()
+                .and_then(|o| o.kind.as_deref())
                 .unwrap_or("human")
                 == "human";
         return typed
-            .then(|| {
-                a.get("timestamp")
-                    .and_then(Value::as_str)
-                    .or(s("timestamp"))
-                    .map(String::from)
-            })
+            .then(|| a.timestamp.clone().or_else(|| rec.timestamp.clone()))
             .flatten();
     }
-    if s("type") != Some("user")
-        || yes("isMeta")
-        || yes("isSidechain")
-        || yes("isCompactSummary")
+    if rec.kind.as_deref() != Some("user")
+        || rec.is_meta == Some(true)
+        || rec.is_sidechain == Some(true)
+        || rec.is_compact_summary == Some(true)
         || matches!(
-            s("turnOrigin"),
+            rec.turn_origin.as_deref(),
             Some("task_notification" | "scheduled" | "peer")
         )
     {
         return None;
     }
-    let content = rec.get("message")?.get("content")?;
+    let content = rec.message.as_ref()?.content.as_ref()?;
     let text = match content {
-        Value::Array(blocks) => {
-            if blocks
-                .iter()
-                .any(|c| c.get("type").and_then(Value::as_str) == Some("tool_result"))
-            {
+        MessageContent::Blocks(blocks) => {
+            if blocks.iter().any(|c| c.kind == "tool_result") {
                 return None;
             }
-            if blocks
-                .iter()
-                .any(|c| c.get("type").and_then(Value::as_str) == Some("image"))
-            {
-                return s("timestamp").map(String::from);
+            if blocks.iter().any(|c| c.kind == "image") {
+                return rec.timestamp.clone();
             }
             blocks
                 .iter()
-                .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
-                .filter_map(|c| c.get("text").and_then(Value::as_str))
+                .filter(|c| c.kind == "text")
+                .filter_map(|c| c.text.as_deref())
                 .collect::<Vec<_>>()
                 .join(" ")
         }
-        Value::String(t) => t.clone(),
-        _ => return None,
+        MessageContent::Text(t) => t.clone(),
+        MessageContent::Other(_) => return None,
     };
     let untyped = [
         "<task-notification>",
@@ -563,7 +639,7 @@ fn typed_at(rec: &Value) -> Option<String> {
     ];
     let t = text.trim_start();
     (!t.is_empty() && !untyped.iter().any(|u| t.starts_with(u)))
-        .then(|| s("timestamp").map(String::from))
+        .then(|| rec.timestamp.clone())
         .flatten()
 }
 
@@ -624,15 +700,9 @@ fn replaced_transcripts() -> HashSet<String> {
                 .is_some_and(|n| n.starts_with("local_") && n.ends_with(".json"))
                 && let Some(v) = fs::read(&p)
                     .ok()
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                    .and_then(|b| serde_json::from_slice::<PriorSessionsFile>(&b).ok())
             {
-                out.extend(
-                    v.get("priorCliSessionIds")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|i| i.as_str().map(String::from)),
-                );
+                out.extend(v.prior_cli_session_ids);
             }
         }
     }
@@ -679,8 +749,12 @@ pub fn rename_chat(path: &Path, title: &str) -> std::io::Result<()> {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or_default();
-    let line =
-        serde_json::json!({"type": "custom-title", "customTitle": title, "sessionId": session});
+    let line = serde_json::to_string(&CustomTitleLine {
+        kind: "custom-title",
+        custom_title: title,
+        session_id: session,
+    })
+    .map_err(std::io::Error::other)?;
     let mut f = fs::OpenOptions::new().append(true).open(path)?;
     writeln!(f, "{line}")
 }

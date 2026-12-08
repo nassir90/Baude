@@ -38,7 +38,6 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
 };
-use serde_json::Value;
 
 use super::view::{column, flat, icon, row};
 
@@ -248,14 +247,9 @@ impl DocsPane {
             let token = ask.token;
             let task = self.runtime.spawn(async move {
                 let Some(client) = client else {
-                    return Err::<Value, String>("the server isn't there".into());
+                    return Err("the server isn't there".into());
                 };
-                tokio::time::timeout(Duration::from_secs(60), async move {
-                    let mut replies = client.request(request).await.map_err(|e| e.to_string())?;
-                    replies.recv().await.map_err(|e| e.to_string())
-                })
-                .await
-                .map_err(|_| "the server didn't answer".to_owned())?
+                request.send(&client).await
             });
             cx.spawn(async move |this, cx| {
                 let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));

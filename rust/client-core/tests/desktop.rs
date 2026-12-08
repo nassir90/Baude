@@ -1,11 +1,14 @@
 #![cfg(unix)]
 
+use baude_wire::types::{
+    Hello, Inbox, InboxReply, InboxReplyOp, Relay, Subscribe, Terminal, TerminalOp, TerminalOpened,
+    TerminalOpenedOp, TerminalOut, TerminalOutOp,
+};
 use client_core::{
     connection::{Connection, Endpoint, Error, Identity},
     state::HostState,
 };
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{Value, json};
 use tokio::net::UnixListener;
 use tokio_util::codec::{Framed, LinesCodec};
 
@@ -17,32 +20,56 @@ async fn relay_preserves_state_order_and_correlates_streamed_replies() {
     let host = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let mut channel = Framed::new(socket, LinesCodec::new());
-        let relay: Value = serde_json::from_str(&channel.next().await.unwrap().unwrap()).unwrap();
-        assert_eq!(relay, json!({"op":"relay","req":0,"to":"remote"}));
+        let relay: Relay =
+            baude_wire::decode_line(channel.next().await.unwrap().unwrap().as_bytes()).unwrap();
+        assert_eq!(relay.to.as_deref(), Some("remote"));
+        assert_eq!(
+            relay.req.as_ref().and_then(Option::as_ref).and_then(baude_wire::Integer::as_i64),
+            Some(0)
+        );
         channel.send(r#"{"op":"relayed","req":0}"#).await.unwrap();
-        let hello: Value = serde_json::from_str(&channel.next().await.unwrap().unwrap()).unwrap();
-        assert_eq!(hello["op"], "hello");
-        assert!(hello.get("here").is_none());
+        let hello: Hello =
+            baude_wire::decode_line(channel.next().await.unwrap().unwrap().as_bytes()).unwrap();
+        assert!(hello.here.is_none());
         channel.send("").await.unwrap();
         channel
             .send(r#"{"op":"hello","server":{"id":"remote"}}"#)
             .await
             .unwrap();
 
-        let subscribe: Value =
-            serde_json::from_str(&channel.next().await.unwrap().unwrap()).unwrap();
-        assert_eq!(subscribe, json!({"op":"subscribe","archived":true}));
-        let inbox: Value = serde_json::from_str(&channel.next().await.unwrap().unwrap()).unwrap();
-        assert_eq!(inbox["op"], "inbox");
-        let request: Value = serde_json::from_str(&channel.next().await.unwrap().unwrap()).unwrap();
+        let subscribe: Subscribe =
+            baude_wire::decode_line(channel.next().await.unwrap().unwrap().as_bytes()).unwrap();
+        assert_eq!(subscribe.archived, Some(true));
+        let inbox: Inbox =
+            baude_wire::decode_line(channel.next().await.unwrap().unwrap().as_bytes()).unwrap();
+        let request: Terminal =
+            baude_wire::decode_line(channel.next().await.unwrap().unwrap().as_bytes()).unwrap();
+        let inbox_reply = InboxReply {
+            op: InboxReplyOp::Value,
+            req: inbox.req,
+            asks: Vec::new(),
+        };
+        let opened = TerminalOpened {
+            op: TerminalOpenedOp::Value,
+            req: request.req.clone(),
+            id: None,
+            title: None,
+            argv: None,
+            cwd: None,
+        };
+        let out = TerminalOut {
+            op: TerminalOutOp::Value,
+            req: request.req,
+            data: None,
+        };
         for packet in [
-            json!({"op":"sessions","sessions":[{"id":"chat"}]}),
-            json!({"op":"inbox_reply","req":inbox["req"],"asks":[]}),
-            json!({"op":"sessions","server":{"id":"remote","name":"Renamed"}}),
-            json!({"op":"terminal_opened","req":request["req"]}),
-            json!({"op":"terminal_out","req":request["req"]}),
+            r#"{"op":"sessions","sessions":[{"id":"chat"}]}"#.to_owned(),
+            serde_json::to_string(&inbox_reply).unwrap(),
+            r#"{"op":"sessions","server":{"id":"remote","name":"Renamed"}}"#.to_owned(),
+            serde_json::to_string(&opened).unwrap(),
+            serde_json::to_string(&out).unwrap(),
         ] {
-            channel.send(packet.to_string()).await.unwrap();
+            channel.send(packet).await.unwrap();
         }
     });
     let mut connection = Connection::connect(
@@ -61,13 +88,24 @@ async fn relay_preserves_state_order_and_correlates_streamed_replies() {
     let mut inbox = connection.client.subscribe_desktop().await.unwrap();
     let mut stream = connection
         .client
-        .request(json!({"op":"terminal"}))
+        .stream(&Terminal {
+            op: TerminalOp::Value,
+            req: None,
+            trace: None,
+            argv: None,
+            cwd: None,
+            title: None,
+            columns: None,
+            rows: None,
+            attach: None,
+        })
         .await
         .unwrap();
-    assert_eq!(inbox.recv().await.unwrap()["op"], "inbox_reply");
+    let inbox_reply: InboxReply = inbox.recv().await.unwrap().decode().unwrap();
+    assert!(inbox_reply.asks.is_empty());
     for expected in ["sessions", "inbox_reply", "sessions"] {
         let update = connection.updates.recv().await.unwrap();
-        assert_eq!(update["op"], expected);
+        assert_eq!(update.op(), expected);
         state.apply(update, false).unwrap();
     }
     assert_eq!(state.chats[0].id, "chat");
@@ -75,8 +113,8 @@ async fn relay_preserves_state_order_and_correlates_streamed_replies() {
         state.info.as_ref().unwrap().name.as_deref(),
         Some("Renamed")
     );
-    assert_eq!(stream.recv().await.unwrap()["op"], "terminal_opened");
-    assert_eq!(stream.recv().await.unwrap()["op"], "terminal_out");
+    let _: TerminalOpened = stream.recv().await.unwrap().decode().unwrap();
+    let _: TerminalOut = stream.recv().await.unwrap().decode().unwrap();
     assert!(matches!(stream.recv().await, Err(Error::Closed)));
     host.await.unwrap();
 }

@@ -13,7 +13,7 @@ use std::{
 };
 
 use regex::Regex;
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::keys::key_bytes;
@@ -78,19 +78,55 @@ pub fn socket_path(pid: u32) -> std::io::Result<PathBuf> {
     Ok(folder()?.join(format!("{pid}.sock")))
 }
 
+#[cfg(unix)]
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AskReply<Res> {
+    Error { error: String },
+    Ok(Res),
+}
+
 /// msg to the process listening at path: its answer (Err with what went wrong, or what it said did).
 #[cfg(unix)]
-pub fn ask(path: &Path, msg: &Value, timeout: Duration) -> Result<Value, String> {
-    let got = crate::lines::ask(path, msg, timeout).map_err(|e| match e.kind() {
+pub fn ask<Req: Serialize, Res: DeserializeOwned>(
+    path: &Path,
+    msg: &Req,
+    timeout: Duration,
+) -> Result<Res, String> {
+    let got: AskReply<Res> = crate::lines::ask_typed(path, msg, timeout).map_err(|e| match e.kind() {
         std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof => {
             "lost the connection to the terminal before it answered".to_string()
         }
         _ => e.to_string(),
     })?;
-    if let Some(error) = got.get("error").and_then(Value::as_str) {
-        return Err(error.to_string());
+    match got {
+        AskReply::Error { error } => Err(error),
+        AskReply::Ok(v) => Ok(v),
     }
-    Ok(got)
+}
+
+#[cfg(unix)]
+#[derive(Serialize)]
+struct InfoReq {
+    op: &'static str,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InfoReply {
+    pub pid: u32,
+    pub app: String,
+    #[serde(default)]
+    pub opens: bool,
+}
+
+#[cfg(unix)]
+#[derive(Serialize)]
+struct OpenReq<'a> {
+    op: &'static str,
+    argv: Option<&'a [String]>,
+    cwd: &'a Path,
+    title: Option<&'a str>,
+    show: bool,
 }
 
 /// Each process listening here that opens terminals in a window (Multiplex's): its socket.
@@ -116,8 +152,8 @@ pub fn openers() -> Vec<PathBuf> {
             {
                 return false;
             }
-            match ask(path, &json!({"op": "info"}), Duration::from_secs(3)) {
-                Ok(info) => info.get("opens").and_then(Value::as_bool).unwrap_or(false),
+            match ask::<_, InfoReply>(path, &InfoReq { op: "info" }, Duration::from_secs(3)) {
+                Ok(info) => info.opens,
                 Err(_) => {
                     if std::os::unix::net::UnixStream::connect(path).is_err() {
                         let _ = std::fs::remove_file(path);
@@ -132,10 +168,16 @@ pub fn openers() -> Vec<PathBuf> {
 /// A new tab for argv in cwd in a Multiplex window already running here: true if one took it.
 #[cfg(unix)]
 pub fn hand_over(argv: Option<&[String]>, cwd: &Path, title: Option<&str>) -> bool {
-    let msg = json!({"op": "open", "argv": argv, "cwd": cwd, "title": title, "show": true});
+    let msg = OpenReq {
+        op: "open",
+        argv,
+        cwd,
+        title,
+        show: true,
+    };
     openers()
         .iter()
-        .any(|path| ask(path, &msg, Duration::from_secs(10)).is_ok())
+        .any(|path| ask::<_, serde::de::IgnoredAny>(path, &msg, Duration::from_secs(10)).is_ok())
 }
 
 /// One request from a Bot's tools, to answer once.
@@ -145,12 +187,12 @@ pub struct Call {
 }
 
 impl Call {
-    pub fn answer(self, reply: Value) {
-        self.asked.answer(reply);
+    pub fn answer<T: Serialize>(self, reply: &T) {
+        self.asked.answer_typed(reply);
     }
 
     pub fn fail(self, why: impl Into<String>) {
-        self.answer(json!({"error": why.into()}));
+        self.asked.fail(why);
     }
 }
 
@@ -171,7 +213,7 @@ impl Server {
             .name("multiplex-calls".into())
             .spawn(move || {
                 while let Some(asked) = asked.blocking_recv() {
-                    let request = Request::parse(&asked.msg);
+                    let request = Request::parse_str(&asked.raw);
                     if calls.send(Call { request, asked }).is_err() {
                         return;
                     }
@@ -179,6 +221,14 @@ impl Server {
             })?;
         Ok(Self { _lines: lines })
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotInfo {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -221,41 +271,91 @@ pub enum Op {
 pub struct Request {
     pub op: Op,
     /// The Bot at its tools ({id, name}): the terminal glows, and is kept to read when its program ends.
-    pub bot: Option<Value>,
+    pub bot: Option<BotInfo>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ArgvArg {
+    List(Vec<String>),
+    Invalid(serde::de::IgnoredAny),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum BotArg {
+    Info(BotInfo),
+    Other(serde::de::IgnoredAny),
+}
+
+#[derive(Default, Deserialize)]
+struct RawRequest {
+    #[serde(default)]
+    op: String,
+    #[serde(default)]
+    terminal: Option<String>,
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    argv: Option<ArgvArg>,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    show: Option<bool>,
+    #[serde(default)]
+    lines_above: Option<i64>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    enter: Option<bool>,
+    #[serde(default)]
+    keys: Option<String>,
+    #[serde(default)]
+    pattern: Option<String>,
+    #[serde(default)]
+    quiet: Option<f64>,
+    #[serde(default)]
+    timeout: Option<f64>,
+    #[serde(default)]
+    bot: Option<BotArg>,
 }
 
 impl Request {
-    pub fn parse(msg: &Map<String, Value>) -> Result<Self, String> {
-        let s = |k: &str| msg.get(k).and_then(Value::as_str).map(str::to_string);
+    pub fn parse_str(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        let msg: RawRequest = serde_json::from_str(if trimmed.is_empty() { "{}" } else { trimmed })
+            .map_err(|e| e.to_string())?;
         let terminal = || {
-            s("terminal")
+            msg.terminal
+                .clone()
                 .ok_or_else(|| "no terminal given (list_terminals: the ones there are)".to_string())
         };
-        let op = match msg.get("op").and_then(Value::as_str).unwrap_or("") {
+        let op = match msg.op.as_str() {
             "info" => Op::Info,
             "list" => Op::List {
-                query: s("query").unwrap_or_default().trim().to_string(),
+                query: msg.query.unwrap_or_default().trim().to_string(),
             },
             "open" => {
-                let argv = match msg.get("argv") {
-                    None | Some(Value::Null) => s("command").map(|c| {
+                let argv = match msg.argv {
+                    None => msg.command.map(|c| {
                         let shell = std::env::var("SHELL")
                             .ok()
                             .filter(|s| !s.is_empty())
                             .unwrap_or("/bin/sh".into());
                         vec![shell, "-lc".into(), c]
                     }),
-                    Some(Value::Array(items)) => Some(
-                        items
-                            .iter()
-                            .map(|a| a.as_str().map(str::to_string))
-                            .collect::<Option<Vec<_>>>()
-                            .ok_or("argv is a list of strings")?,
-                    ),
-                    Some(_) => return Err("argv is a list of strings".into()),
+                    Some(ArgvArg::List(items)) => Some(items),
+                    Some(ArgvArg::Invalid(_)) => return Err("argv is a list of strings".into()),
                 };
                 let argv = argv.filter(|a| !a.is_empty());
-                let cwd = s("cwd").filter(|c| !c.is_empty()).map(|c| expand_home(&c));
+                let cwd = msg
+                    .cwd
+                    .filter(|c| !c.is_empty())
+                    .map(|c| expand_home(&c));
                 if let Some(cwd) = &cwd
                     && !cwd.is_dir()
                 {
@@ -264,24 +364,25 @@ impl Request {
                 Op::Open {
                     argv,
                     cwd,
-                    title: s("title"),
-                    show: msg.get("show").and_then(Value::as_bool).unwrap_or(false),
+                    title: msg.title,
+                    show: msg.show.unwrap_or(false),
                 }
             }
             "read" => Op::Read {
                 terminal: terminal()?,
-                above: msg.get("lines_above").and_then(Value::as_i64).unwrap_or(0),
+                above: msg.lines_above.unwrap_or(0),
             },
             "type" => {
-                let text = s("text").ok_or("type needs text")?;
+                let text = msg.text.ok_or("type needs text")?;
                 Op::Type {
                     terminal: terminal()?,
                     text,
-                    enter: msg.get("enter").and_then(Value::as_bool).unwrap_or(false),
+                    enter: msg.enter.unwrap_or(false),
                 }
             }
             "key" => {
-                let keys = s("keys")
+                let keys = msg
+                    .keys
                     .filter(|k| !k.trim().is_empty())
                     .ok_or("key needs keys")?;
                 let mut bytes = String::new();
@@ -294,15 +395,23 @@ impl Request {
                 }
             }
             "wait" => {
-                let pattern = s("pattern").filter(|p| !p.is_empty());
+                let pattern = msg.pattern.filter(|p| !p.is_empty());
                 if let Some(p) = &pattern {
                     Regex::new(p).map_err(|e| format!("pattern: {e}"))?;
                 }
-                let number = |k: &str| msg.get(k).and_then(Value::as_f64).filter(|n| *n != 0.0);
+                let quiet = msg
+                    .quiet
+                    .filter(|n| *n != 0.0)
+                    .unwrap_or(if pattern.is_some() { 0.0 } else { 2.0 });
+                let timeout = msg
+                    .timeout
+                    .filter(|n| *n != 0.0)
+                    .unwrap_or(30.0)
+                    .min(WAIT_MOST_S);
                 Op::Wait {
                     terminal: terminal()?,
-                    quiet: number("quiet").unwrap_or(if pattern.is_some() { 0.0 } else { 2.0 }),
-                    timeout: number("timeout").unwrap_or(30.0).min(WAIT_MOST_S),
+                    quiet,
+                    timeout,
                     pattern,
                 }
             }
@@ -311,10 +420,11 @@ impl Request {
             },
             other => return Err(format!("no op {other:?}")),
         };
-        Ok(Self {
-            op,
-            bot: msg.get("bot").filter(|b| b.is_object()).cloned(),
-        })
+        let bot = match msg.bot {
+            Some(BotArg::Info(info)) => Some(info),
+            _ => None,
+        };
+        Ok(Self { op, bot })
     }
 }
 
@@ -353,28 +463,94 @@ pub trait Screen {
     fn ready(&self) -> Option<Instant>;
 }
 
-pub fn info(term: &dyn Screen, app: &str) -> Map<String, Value> {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalInfo {
+    pub id: String,
+    pub title: String,
+    pub cwd: String,
+    pub command: Vec<String>,
+    pub app: String,
+    pub columns: i64,
+    pub rows: i64,
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_status: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matching_lines: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CursorPos {
+    pub row: i64,
+    pub column: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenInfo {
+    pub screen: String,
+    pub cursor: CursorPos,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines_above_screen: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more_above: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListReply {
+    pub terminals: Vec<TerminalInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadReply {
+    #[serde(flatten)]
+    pub info: TerminalInfo,
+    #[serde(flatten)]
+    pub screen: ScreenInfo,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloseReply {
+    pub closed: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PendingReply {
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub info: Option<TerminalInfo>,
+    #[serde(flatten)]
+    pub screen: ScreenInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_for_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exited: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timed_out_after_s: Option<f64>,
+}
+
+pub fn info(term: &dyn Screen, app: &str) -> TerminalInfo {
     let (columns, rows) = term.size();
-    let mut out = Map::new();
-    out.insert("id".into(), json!(term.id()));
-    out.insert("title".into(), json!(term.title()));
-    out.insert("cwd".into(), json!(term.cwd()));
-    out.insert("command".into(), json!(term.command()));
-    out.insert("app".into(), json!(app));
-    out.insert("columns".into(), json!(columns));
-    out.insert("rows".into(), json!(rows));
-    out.insert("running".into(), json!(term.status().is_none()));
-    if let Some(status) = term.status() {
-        out.insert("exit_status".into(), json!(status));
+    let status = term.status();
+    TerminalInfo {
+        id: term.id().to_owned(),
+        title: term.title(),
+        cwd: term.cwd(),
+        command: term.command(),
+        app: app.to_owned(),
+        columns,
+        rows,
+        running: status.is_none(),
+        exit_status: status,
+        host: term.host(),
+        matching_lines: None,
     }
-    if let Some(host) = term.host() {
-        out.insert("host".into(), json!(host));
-    }
-    out
 }
 
 /// What's on its screen (above: that many lines before it too), and where the cursor is on it.
-pub fn screen(term: &dyn Screen, above: i64) -> Map<String, Value> {
+pub fn screen(term: &dyn Screen, above: i64) -> ScreenInfo {
     let (first, top, end) = term.rows();
     let above = above
         .max(0)
@@ -389,19 +565,15 @@ pub fn screen(term: &dyn Screen, above: i64) -> Map<String, Value> {
     {
         lines.pop();
     }
-    let mut out = Map::new();
-    out.insert("screen".into(), json!(lines.join("\n")));
-    out.insert(
-        "cursor".into(),
-        json!({"row": row - top + 1, "column": col + 1}),
-    );
-    if above > 0 {
-        out.insert("lines_above_screen".into(), json!(above));
+    ScreenInfo {
+        screen: lines.join("\n"),
+        cursor: CursorPos {
+            row: row - top + 1,
+            column: col + 1,
+        },
+        lines_above_screen: (above > 0).then_some(above),
+        more_above: (top > first + above).then_some(top - first - above),
     }
-    if top > first + above {
-        out.insert("more_above".into(), json!(top - first - above));
-    }
-    out
 }
 
 /// The lines kept that have every word of words in them (case aside), the last 20.
@@ -422,7 +594,7 @@ pub fn matching(term: &dyn Screen, words: &str) -> Vec<String> {
 }
 
 /// A list request's entry for term, or None if query leaves it out.
-pub fn listed(term: &dyn Screen, app: &str, query: &str) -> Option<Map<String, Value>> {
+pub fn listed(term: &dyn Screen, app: &str, query: &str) -> Option<TerminalInfo> {
     let mut out = info(term, app);
     if query.is_empty() {
         return Some(out);
@@ -444,7 +616,7 @@ pub fn listed(term: &dyn Screen, app: &str, query: &str) -> Option<Map<String, V
         return None;
     }
     if !lines.is_empty() {
-        out.insert("matching_lines".into(), json!(lines));
+        out.matching_lines = Some(lines);
     }
     Some(out)
 }
@@ -517,11 +689,7 @@ impl Pending {
         since: Option<i64>,
     ) -> Self {
         let pattern = pattern.and_then(|p| Regex::new(p).ok());
-        let seen = screen(term, 0)
-            .get("screen")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let seen = screen(term, 0).screen;
         let already = pattern.as_ref().is_some_and(|p| p.is_match(&seen));
         Self::Wait {
             began: Instant::now(),
@@ -535,7 +703,7 @@ impl Pending {
     }
 
     /// The answer, once there is one.
-    pub fn check(&self, term: &dyn Screen) -> Option<Value> {
+    pub fn check(&self, term: &dyn Screen) -> Option<PendingReply> {
         let now = Instant::now();
         match self {
             Self::Settle {
@@ -549,20 +717,17 @@ impl Pending {
                     && (!start
                         || term.ready().is_some_and(|ready| {
                             term.changed() > (*began).max(ready)
-                                || !screen(term, 0)["screen"]
-                                    .as_str()
-                                    .unwrap_or("")
-                                    .trim()
-                                    .is_empty()
+                                || !screen(term, 0).screen.trim().is_empty()
                         }));
                 if quiet || now.duration_since(*began) > SETTLE_MOST || term.status().is_some() {
-                    let mut out = if *with_info {
-                        info(term, app)
-                    } else {
-                        Map::new()
-                    };
-                    out.extend(screen(term, 0));
-                    return Some(Value::Object(out));
+                    return Some(PendingReply {
+                        info: with_info.then(|| info(term, app)),
+                        screen: screen(term, 0),
+                        matched: None,
+                        quiet_for_s: None,
+                        exited: None,
+                        timed_out_after_s: None,
+                    });
                 }
                 None
             }
@@ -576,38 +741,47 @@ impl Pending {
                 since,
             } => {
                 let got = screen(term, 0);
-                let shown = got["screen"].as_str().unwrap_or("");
-                let mut why = None;
+                let shown = got.screen.as_str();
+                let mut reply = PendingReply {
+                    info: None,
+                    screen: got.clone(),
+                    matched: None,
+                    quiet_for_s: None,
+                    exited: None,
+                    timed_out_after_s: None,
+                };
+                let mut done = false;
                 if let Some(p) = pattern {
                     if let Some(row) = since {
                         if let Some(m) = p.find(&written_since(term, *row)) {
-                            why = Some(json!({"matched": m.as_str()}));
+                            reply.matched = Some(m.as_str().to_owned());
+                            done = true;
                         }
                     } else if let Some(m) = p.find(shown)
                         && (!already || shown != seen)
                     {
-                        why = Some(json!({"matched": m.as_str()}));
+                        reply.matched = Some(m.as_str().to_owned());
+                        done = true;
                     }
                 }
-                if why.is_none()
+                if !done
                     && !quiet.is_zero()
                     && now.duration_since(term.changed().max(*began)) >= *quiet
                 {
-                    why = Some(json!({"quiet_for_s": quiet.as_secs_f64()}));
+                    reply.quiet_for_s = Some(quiet.as_secs_f64());
+                    done = true;
                 }
-                if why.is_none()
+                if !done
                     && let Some(status) = term.status()
                 {
-                    why = Some(json!({"exited": status}));
+                    reply.exited = Some(status);
+                    done = true;
                 }
-                if why.is_none() && now.duration_since(*began) >= *timeout {
-                    why = Some(json!({"timed_out_after_s": timeout.as_secs_f64()}));
+                if !done && now.duration_since(*began) >= *timeout {
+                    reply.timed_out_after_s = Some(timeout.as_secs_f64());
+                    done = true;
                 }
-                let Value::Object(mut out) = why? else {
-                    unreachable!()
-                };
-                out.extend(got);
-                Some(Value::Object(out))
+                done.then_some(reply)
             }
         }
     }
@@ -668,21 +842,21 @@ mod tests {
             cursor: (2, 3),
         };
         let got = screen(&fake, 0);
-        assert_eq!(got["screen"], "a b\n$");
-        assert_eq!(got["cursor"], json!({"row": 2, "column": 3}));
-        assert_eq!(got["more_above"], 2);
+        assert_eq!(got.screen, "a b\n$");
+        assert_eq!(got.cursor, CursorPos { row: 2, column: 3 });
+        assert_eq!(got.more_above, Some(2));
         let got = screen(&fake, 1);
-        assert_eq!(got["screen"], "$ ls\na b\n$");
+        assert_eq!(got.screen, "$ ls\na b\n$");
         assert_eq!(matching(&fake, "LS $"), vec!["$ ls".to_string()]);
     }
 
     #[test]
     fn requests_are_checked() {
-        let parse = |v: Value| Request::parse(v.as_object().unwrap());
-        assert!(parse(json!({"op": "type", "terminal": "1.1"})).is_err());
-        assert!(parse(json!({"op": "wait", "terminal": "1.1", "pattern": "("})).is_err());
-        assert!(parse(json!({"op": "nope"})).is_err());
-        let key = parse(json!({"op": "key", "terminal": "1.1", "keys": "ctrl+c Enter"})).unwrap();
+        assert!(Request::parse_str(r#"{"op": "type", "terminal": "1.1"}"#).is_err());
+        assert!(Request::parse_str(r#"{"op": "wait", "terminal": "1.1", "pattern": "("}"#).is_err());
+        assert!(Request::parse_str(r#"{"op": "nope"}"#).is_err());
+        let key = Request::parse_str(r#"{"op": "key", "terminal": "1.1", "keys": "ctrl+c Enter"}"#)
+            .unwrap();
         assert_eq!(
             key.op,
             Op::Key {
@@ -690,7 +864,8 @@ mod tests {
                 bytes: "\x03\r".into()
             }
         );
-        let wait = parse(json!({"op": "wait", "terminal": "1.1", "timeout": 999})).unwrap();
+        let wait =
+            Request::parse_str(r#"{"op": "wait", "terminal": "1.1", "timeout": 999}"#).unwrap();
         assert_eq!(
             wait.op,
             Op::Wait {
@@ -709,6 +884,6 @@ mod tests {
             cursor: (2, 2),
         };
         let pending = Pending::wait(&fake, Some("do.e"), 0.0, 30.0, Some(1));
-        assert_eq!(pending.check(&fake).unwrap()["matched"], "done");
+        assert_eq!(pending.check(&fake).unwrap().matched.as_deref(), Some("done"));
     }
 }

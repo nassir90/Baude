@@ -10,15 +10,20 @@ use std::{
     time::Duration,
 };
 
-use baude_wire::types::{Member, OutLink, ServerHost, Where, WhereVia};
-use serde_json::{Value, json};
+use baude_wire::{
+    Message,
+    types::{
+        Activate, ActivateOp, Deactivate, DeactivateOp, Link, LinkOp, Member, OutLink, ServerHost,
+        Unlink as UnlinkRequest, UnlinkOp, Where, WhereVia,
+    },
+};
 use tokio::sync::watch;
 
 use crate::{
     connection::{Client, DesktopEvent, DesktopSubscription, Endpoint, Identity},
     hosts::{File, FoundBy, HostBook, Unlink, valid_where},
     rt::{self, Instant, Interval, Task, now},
-    state::AppState,
+    state::{AppState, DesktopUpdate},
 };
 
 const TICK: Duration = Duration::from_secs(5);
@@ -304,11 +309,11 @@ impl Shared {
                 remote.state.link = crate::state::LinkState::Connected;
                 remote.client = Some(client);
             }
-            DesktopEvent::Update(packet) => {
+            DesktopEvent::Update(update) => {
                 remote.seen = now();
-                let sessions = packet["op"] == "sessions";
+                let sessions = matches!(update, DesktopUpdate::Sessions(_));
                 let mine = remote.mine();
-                let _ = remote.state.apply(packet, mine);
+                let _ = remote.state.apply(update, mine);
                 if sessions && mine {
                     let key = remote.key.clone();
                     self.meshed(&mut inner, &key);
@@ -353,20 +358,30 @@ impl Shared {
             && matches!(remote.address.via, WhereVia::Ssh | WhereVia::Unix)
             && let Some(here) = Self::here_client(inner)
         {
-            send(here, json!({"op": "link", "where": remote.address}));
+            send(
+                here,
+                Link {
+                    op: LinkOp::Value,
+                    req: None,
+                    trace: None,
+                    r#where: Some(remote.address.clone()),
+                },
+            );
         }
     }
 
     fn unlink(&self, inner: &Inner, unlink: Unlink) {
         if let Some(here) = Self::here_client(inner) {
-            let mut request = json!({"op": "unlink"});
-            if let Some(address) = unlink.address {
-                request["where"] = json!(address);
-            }
-            if let Some(id) = unlink.id {
-                request["id"] = json!(id);
-            }
-            send(here, request);
+            send(
+                here,
+                UnlinkRequest {
+                    op: UnlinkOp::Value,
+                    req: None,
+                    trace: None,
+                    r#where: unlink.address,
+                    id: unlink.id,
+                },
+            );
         }
     }
 
@@ -381,14 +396,35 @@ impl Shared {
         };
         remote.untold = false;
         remote.toggled = Some(Instant::now());
-        let mut request = json!({"op": if remote.deactivated { "deactivate" } else { "activate" }});
-        if let Some(id) = remote.id().filter(|id| crate::connection::valid_id(id)) {
-            request["id"] = json!(id);
+        let id = remote
+            .id()
+            .filter(|id| crate::connection::valid_id(id))
+            .map(str::to_owned);
+        let r#where = matches!(remote.address.via, WhereVia::Ssh | WhereVia::Unix)
+            .then(|| remote.address.clone());
+        if remote.deactivated {
+            send(
+                here,
+                Deactivate {
+                    op: DeactivateOp::Value,
+                    req: None,
+                    trace: None,
+                    id,
+                    r#where,
+                },
+            );
+        } else {
+            send(
+                here,
+                Activate {
+                    op: ActivateOp::Value,
+                    req: None,
+                    trace: None,
+                    id,
+                    r#where,
+                },
+            );
         }
-        if matches!(remote.address.via, WhereVia::Ssh | WhereVia::Unix) {
-            request["where"] = json!(remote.address);
-        }
-        send(here, request);
     }
 
     /// servers.json written. A save the user asked for (force) is written at once; the rest wait for the next
@@ -408,7 +444,7 @@ impl Shared {
             Some(inner.state.hosts.to_file(&on_disk))
         };
         if let Some(data) = data
-            && let Ok(mut bytes) = serde_json::to_vec_pretty(&data.to_value())
+            && let Ok(mut bytes) = serde_json::to_vec_pretty(&data)
         {
             bytes.push(b'\n');
             #[cfg(not(target_arch = "wasm32"))]
@@ -417,24 +453,23 @@ impl Shared {
     }
 }
 
-fn send(client: Client, message: Value) {
+fn send<Q: Message + Send + Sync + 'static>(client: Client, request: Q) {
     rt::detach(async move {
-        let _ = client.request(message).await;
+        let _ = client.stream(&request).await;
     });
 }
 
 fn read_file(path: Option<&PathBuf>) -> File {
     #[cfg(not(target_arch = "wasm32"))]
-    let value = path
+    return path
         .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or(Value::Null);
+        .map(|bytes| File::parse_bytes(&bytes))
+        .unwrap_or_default();
     #[cfg(target_arch = "wasm32")]
-    let value = {
+    {
         let _ = path;
-        Value::Null
-    };
-    File::parse(&value)
+        File::default()
+    }
 }
 
 /// One host's events into the state, until its subscription is let go of.

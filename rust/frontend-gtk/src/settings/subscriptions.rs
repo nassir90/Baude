@@ -11,19 +11,18 @@ use std::{
 use adw::prelude::*;
 use client_core::{
     copy::say,
-    host_ask,
     host_filter::HostChoice,
     subscriptions::{
         self as subs, AddWords, Card, CardAction, Group, Heading, HostSubs, Lines, SignIn,
         SignInCard, SignInEvent, Source, View,
     },
+    wire::types::{AccountKind, AccountProvider, Accounts, AccountsMethod, AccountsReply},
 };
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
-use serde_json::Value;
 
-use super::{HostsFilter, save, tokio_ask, wide_page};
+use super::{HostsFilter, save, tokio_call, wide_page};
 use crate::app::Shell;
 
 struct Page {
@@ -245,14 +244,14 @@ impl Page {
         let client = self.client(host);
         let (weak, host) = (Rc::downgrade(self), host.clone());
         glib::spawn_future_local(async move {
-            let reply = tokio_ask(client, subs::list_msg()).await;
+            let reply = tokio_call::<_, AccountsReply>(client, subs::list_msg()).await;
             if let Some(page) = weak.upgrade() {
-                page.took(&host, &reply);
+                page.took(&host, reply.as_ref().map_err(String::as_str));
             }
         });
     }
 
-    fn took(self: &Rc<Self>, host: &HostChoice, reply: &Value) {
+    fn took(self: &Rc<Self>, host: &HostChoice, reply: Result<&AccountsReply, &str>) {
         let unread = {
             let mut sections = self.sections.borrow_mut();
             let Some(section) = sections.iter_mut().find(|s| s.host.as_ref() == Some(host)) else {
@@ -289,7 +288,7 @@ impl Page {
             let client = self.client(host);
             let (weak, host) = (Rc::downgrade(self), host.clone());
             glib::spawn_future_local(async move {
-                let reply = tokio_ask(client, subs::usage_msg(&key)).await;
+                let reply = tokio_call::<_, AccountsReply>(client, subs::usage_msg(&key)).await;
                 let Some(page) = weak.upgrade() else { return };
                 if let Some(section) = page
                     .sections
@@ -297,7 +296,7 @@ impl Page {
                     .iter_mut()
                     .find(|s| s.host.as_ref() == Some(&host))
                 {
-                    section.read(&key, &reply);
+                    section.read(&key, reply.as_ref().map_err(String::as_str));
                 }
                 page.arrange();
             });
@@ -532,12 +531,17 @@ impl Page {
                 let client = self.client(&host);
                 let weak = Rc::downgrade(self);
                 glib::spawn_future_local(async move {
-                    let reply = tokio_ask(client, msg).await;
+                    let reply = tokio_call::<_, AccountsReply>(client, msg).await;
                     if let Some(page) = weak.upgrade() {
-                        if let Some(error) = host_ask::failed(&reply) {
+                        if let Some(error) = reply
+                            .as_ref()
+                            .err()
+                            .map(String::as_str)
+                            .or_else(|| reply.as_ref().ok().and_then(|r| r.error.as_deref()))
+                        {
                             crate::dialogs::toast(&page.page, error);
                         }
-                        page.took(&host, &reply);
+                        page.took(&host, reply.as_ref().map_err(String::as_str));
                     }
                 });
             }
@@ -645,9 +649,9 @@ impl Page {
                 let (grey, section_for, at) =
                     (Rc::clone(&grey), Rc::clone(&section_for), row.selected());
                 glib::spawn_future_local(async move {
-                    let reply = tokio_ask(client, subs::list_msg()).await;
+                    let reply = tokio_call::<_, AccountsReply>(client, subs::list_msg()).await;
                     if let Some(mut section) = section_for(at) {
-                        section.took(&reply);
+                        section.took(reply.as_ref().map_err(String::as_str));
                         grey(&section);
                     }
                 });
@@ -722,7 +726,7 @@ impl Page {
         dialog: &adw::AlertDialog,
         status: &gtk::Label,
         inputs: Vec<gtk::Widget>,
-        msg: Value,
+        msg: Accounts,
     ) {
         for w in &inputs {
             w.set_sensitive(false);
@@ -735,10 +739,15 @@ impl Page {
             status.downgrade(),
         );
         glib::spawn_future_local(async move {
-            let reply = tokio_ask(client, msg).await;
+            let reply = tokio_call::<_, AccountsReply>(client, msg).await;
             let Some(page) = weak.upgrade() else { return };
-            page.took(&host, &reply);
-            match host_ask::failed(&reply) {
+            page.took(&host, reply.as_ref().map_err(String::as_str));
+            let failed = reply
+                .as_ref()
+                .err()
+                .map(String::as_str)
+                .or_else(|| reply.as_ref().ok().and_then(|r| r.error.as_deref()));
+            match failed {
                 Some(error) => {
                     if let Some(status) = status.upgrade() {
                         status.set_text(error);
@@ -983,7 +992,7 @@ impl Page {
         let Some(account) = card.account.clone() else {
             return;
         };
-        if account["kind"] == "token" {
+        if account.kind == AccountKind::Token {
             let (dialog, form, status, submit) = self.form(
                 &say(
                     "subscriptions.replace_heading",
@@ -1042,7 +1051,7 @@ impl Page {
             .iter()
             .find(|s| s.host.as_ref() == Some(host))
             .and_then(|s| s.missing.get("codex").cloned());
-        if account["provider"] == "codex"
+        if account.provider == AccountProvider::Codex
             && let Some(dep) = missing
         {
             let rows = gtk::ListBox::builder()
@@ -1068,8 +1077,8 @@ impl Page {
         form.append(&view.root);
         form.append(&status);
         form.append(&submit);
-        let codex = account["provider"] == "codex";
-        let signing = if account["provider"] == "antigravity" {
+        let codex = account.provider == AccountProvider::Codex;
+        let signing = if account.provider == AccountProvider::Antigravity {
             "subscriptions.antigravity_signing_in"
         } else {
             "sign_in.signing_in"
@@ -1114,12 +1123,17 @@ impl Page {
             let client = page.client(&host);
             let (weak, host, id) = (Rc::downgrade(&page), host.clone(), id.clone());
             glib::spawn_future_local(async move {
-                let reply = tokio_ask(client, subs::remove_msg(&id)).await;
+                let reply = tokio_call::<_, AccountsReply>(client, subs::remove_msg(&id)).await;
                 if let Some(page) = weak.upgrade() {
-                    if let Some(error) = host_ask::failed(&reply) {
+                    if let Some(error) = reply
+                        .as_ref()
+                        .err()
+                        .map(String::as_str)
+                        .or_else(|| reply.as_ref().ok().and_then(|r| r.error.as_deref()))
+                    {
                         crate::dialogs::toast(&page.page, error);
                     }
-                    page.took(&host, &reply);
+                    page.took(&host, reply.as_ref().map_err(String::as_str));
                 }
             });
         });
@@ -1345,7 +1359,7 @@ pub struct SignInView {
     state: RefCell<SignInCard>,
     running: RefCell<Option<std::sync::Arc<tokio::sync::Mutex<SignIn>>>>,
     inputs: RefCell<Vec<gtk::Widget>>,
-    msg: RefCell<Option<(Value, bool, &'static str)>>,
+    msg: RefCell<Option<(Accounts, bool, &'static str)>>,
     pub again: RefCell<Option<Box<dyn Fn()>>>,
     relay: RefCell<Option<client_core::codex_relay::Relay>>,
 }
@@ -1516,9 +1530,9 @@ impl SignInView {
         let weak = Rc::downgrade(&view);
         view.device.connect_clicked(move |_| {
             if let Some(view) = weak.upgrade()
-                && let Some((mut msg, codex, signing)) = view.msg.borrow().clone()
+                && let Some((msg, codex, signing)) = view.msg.borrow().clone()
             {
-                msg["method"] = "device".into();
+                let msg = subs::as_device(msg);
                 let inputs = view.inputs.borrow().clone();
                 view.start(msg, codex, signing, inputs);
             }
@@ -1535,13 +1549,13 @@ impl SignInView {
 
     fn start(
         self: &Rc<Self>,
-        msg: Value,
+        msg: Accounts,
         codex: bool,
         signing: &'static str,
         inputs: Vec<gtk::Widget>,
     ) {
         self.stop();
-        let device = msg["method"] == "device";
+        let device = msg.method == Some(AccountsMethod::Device);
         *self.msg.borrow_mut() = Some((msg.clone(), codex, signing));
         self.submit.set_visible(false);
         for w in &inputs {
@@ -1580,11 +1594,12 @@ impl SignInView {
                         Some(std::sync::Arc::new(tokio::sync::Mutex::new(sign_in)))
                 }
                 Ok(Err(error)) => {
-                    view.ended(&host_ask::error(error));
+                    view.ended(Err(&error));
                     return;
                 }
                 Err(error) => {
-                    view.ended(&host_ask::error(error.to_string()));
+                    let msg = error.to_string();
+                    view.ended(Err(&msg));
                     return;
                 }
             }
@@ -1603,7 +1618,7 @@ impl SignInView {
                         }
                     }
                     SignInEvent::End(reply) => {
-                        view.ended(&reply);
+                        view.ended(reply.as_ref().map_err(String::as_str));
                         return;
                     }
                 }
@@ -1612,7 +1627,7 @@ impl SignInView {
         });
     }
 
-    fn ended(self: &Rc<Self>, reply: &Value) {
+    fn ended(self: &Rc<Self>, reply: Result<&AccountsReply, &str>) {
         *self.running.borrow_mut() = None;
         if let Some(page) = self.page.upgrade() {
             page.took(&self.host, reply);
@@ -1737,7 +1752,7 @@ impl SignInView {
                         match (cb, view.relay.borrow().as_ref()) {
                             (Some(cb), Some(relay)) => relay.wait(cb, waiter),
                             _ => {
-                                let _ = waiter.send(host_ask::error(say(
+                                let _ = waiter.send(Err(say(
                                     "host_status.connection_dropped",
                                     &[],
                                 )));

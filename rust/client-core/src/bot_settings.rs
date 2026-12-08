@@ -3,23 +3,23 @@
 //! Picture; the row's Access… (accessview.chat_dialog) is access_rules'.
 
 use base64::Engine;
-use serde_json::{Value, json};
+use baude_wire::types::{
+    Bot, BotFields, BotListing, BotOp, BotPicture, BotPictureOp, BotPictureReply,
+};
 
 use crate::copy::say;
 
 /// The name the dialog starts with: the Bot's, else (a new one) the chat's title, spaces folded, 80 at most.
-pub fn first_name(bot: Option<&Value>, title: &str) -> String {
-    bot.and_then(|b| b["name"].as_str())
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            title
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(80)
-                .collect()
-        })
+pub fn first_name(bot: Option<&BotListing>, title: &str) -> String {
+    bot.map(|b| b.name.clone()).unwrap_or_else(|| {
+        title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(80)
+            .collect()
+    })
 }
 
 /// The name as typed, spaces folded (Save is off while it's empty).
@@ -45,26 +45,44 @@ pub fn words(is_bot: bool) -> (String, Option<String>, String) {
 }
 
 /// The picture picked: None as it is, Some(empty) removed, Some(png) a new one.
-pub fn bot_msg(session: &str, name: &str, picture: Option<&[u8]>) -> Value {
-    let mut bot = json!({"name": name});
-    if let Some(png) = picture {
-        bot["picture"] = json!(if png.is_empty() {
+pub fn bot_msg(session: &str, name: &str, picture: Option<&[u8]>) -> Bot {
+    let encoded = picture.map(|png| {
+        Some(if png.is_empty() {
             String::new()
         } else {
             base64::engine::general_purpose::STANDARD.encode(png)
-        });
+        })
+    });
+    Bot {
+        op: BotOp::Value,
+        req: None,
+        trace: None,
+        session: session.to_owned(),
+        bot: Some(Some(BotFields {
+            name: name.to_owned(),
+            picture: encoded,
+        })),
     }
-    json!({"op": "bot", "session": session, "bot": bot})
 }
 
-pub fn picture_msg(session: &str) -> Value {
-    json!({"op": "bot_picture", "session": session})
+pub fn picture_msg(session: &str) -> BotPicture {
+    BotPicture {
+        op: BotPictureOp::Value,
+        req: None,
+        trace: None,
+        session: session.to_owned(),
+    }
 }
 
 /// A bot_picture answer's picture bytes.
-pub fn picture_of(reply: &Value) -> Option<Vec<u8>> {
+pub fn picture_of(reply: &BotPictureReply) -> Option<Vec<u8>> {
+    let encoded = reply
+        .picture
+        .as_ref()
+        .and_then(Option::as_deref)
+        .filter(|p| !p.is_empty())?;
     base64::engine::general_purpose::STANDARD
-        .decode(reply["picture"].as_str().filter(|p| !p.is_empty())?)
+        .decode(encoded)
         .ok()
 }
 
@@ -81,13 +99,8 @@ pub fn picture_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
 }
 
 /// What a refused bot request says.
-pub fn failed(reply: &Value) -> Option<String> {
-    (reply["op"] == "error").then(|| {
-        say(
-            "bot_settings.failed",
-            &[("why", crate::host_ask::said(reply).into())],
-        )
-    })
+pub fn failed(why: &str) -> String {
+    say("bot_settings.failed", &[("why", why.into())])
 }
 
 /// A name's initials, as an avatar draws them.

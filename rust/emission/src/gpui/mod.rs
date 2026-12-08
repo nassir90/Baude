@@ -28,6 +28,7 @@ use client_core::{
             self, add_profile, data_home, keep_pages, lock_profile, open_pages, profile_id,
             profile_socket,
         },
+        protocol::{ControlRequest, DownloadInfo, InfoReply, OkReply, OpenRequest, RequestHead},
     },
     lines::{self, Asked},
     wire::constants,
@@ -46,7 +47,6 @@ use gpui_component::{
     menu::{DropdownMenu, PopupMenuItem},
     wry,
 };
-use serde_json::{Value, json};
 use web::WryWeb;
 
 use crate::Launch;
@@ -68,7 +68,7 @@ pub struct Model {
     made: Cell<u32>,
     run: String,
     history: RefCell<History>,
-    downloads: RefCell<Vec<Value>>,
+    downloads: RefCell<Vec<DownloadInfo>>,
     handle: RefCell<Option<WindowHandle<Root>>>,
     cx: RefCell<Option<AsyncApp>>,
     /// Pages a page asked to open in a window of their own: opened in tabs here.
@@ -246,29 +246,43 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
     cx.spawn(async move |_cx| {
         let _server = server;
         while let Some(asked) = rx.recv().await {
-            let op = asked.msg.get("op").and_then(Value::as_str).unwrap_or("").to_string();
-            if op != "info" {
+            let head: RequestHead = asked.parse().unwrap_or_default();
+            if head.op != "info" {
                 model.used.set(Instant::now());
             }
-            match op.as_str() {
-                "info" => asked.answer(json!({"agent": model.agent, "hosted": false, "profile": *model.profile.borrow(),
-                    "pid": std::process::id(), "tabs": model.tabs.borrow().len(),
-                    "idle_s": model.used.get().elapsed().as_secs_f64()})),
+            match head.op.as_str() {
+                "info" => asked.answer_typed(&InfoReply {
+                    agent: model.agent,
+                    hosted: false,
+                    profile: model.profile.borrow().clone(),
+                    pid: std::process::id(),
+                    tabs: model.tabs.borrow().len(),
+                    idle_s: model.used.get().elapsed().as_secs_f64(),
+                    commit: None,
+                }),
                 "open" => {
-                    for u in asked.msg.get("urls").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                    let req: OpenRequest = asked.parse().unwrap_or_default();
+                    for u in &req.urls {
                         model.open_tab(Some(u));
                     }
-                    asked.answer(json!({"ok": true}));
+                    asked.answer_typed(&OkReply { ok: true });
                 }
                 _ => {
                     let pid = model.profile_id.borrow().clone();
                     let bots = profiles::profiles().into_iter().any(|p| p.id == pid && p.bot.is_some());
-                    if !bots && asked.msg.get("from_pane").and_then(Value::as_bool) != Some(true) {
+                    if !bots && !head.from_pane {
                         asked.fail("Emission takes tools' requests for a Bot's own profile only");
                         continue;
                     }
-                    let reply = control.run(asked.msg.clone()).await;
-                    asked.answer(reply);
+                    let req: ControlRequest = match asked.parse() {
+                        Ok(r) => r,
+                        Err(e) => {
+                            asked.fail(format!("bad request: {e}"));
+                            continue;
+                        }
+                    };
+                    let reply = control.run(req).await;
+                    asked.answer_typed(&reply);
                 }
             }
         }
@@ -340,7 +354,11 @@ impl Model {
                 .with_download_completed_handler(move |_url, path, ok| {
                     if let (Some(m), Some(path)) = (me2.upgrade(), path) {
                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        m.downloads.borrow_mut().push(json!({"name": name, "path": if ok { json!(path) } else { Value::Null }}));
+                        m.downloads.borrow_mut().push(DownloadInfo {
+                            name,
+                            path: ok.then(|| path.to_string_lossy().into_owned()),
+                            error: None,
+                        });
                     }
                 });
             // (on Linux into GPUI's X11 window as the X server has it: GPUI won't hand its handle over)
@@ -535,7 +553,7 @@ impl Browser for Model {
         self.profile.borrow().clone()
     }
 
-    fn downloads(&self) -> Vec<Value> {
+    fn downloads(&self) -> Vec<DownloadInfo> {
         self.downloads.borrow().clone()
     }
 

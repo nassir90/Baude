@@ -9,9 +9,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::{Map, Value, json};
+use baude_wire::types::{
+    Catalogue, CatalogueOp, CatalogueReply, Databases, DatabasesOp, DatabasesReply, DatabasesWhat,
+};
+use serde::Deserialize;
+use serde_json::Value;
 
-use super::{Signal, refs::Ref};
+use super::{
+    Signal,
+    refs::{Ref, RefDb, RefPr},
+};
 use crate::connection::Client;
 
 /// How long what's running is kept before it's asked again (lookup.CATALOGUE_TTL).
@@ -53,7 +60,23 @@ pub struct Entry {
     pub hint: Option<String>,
     pub sources: Vec<(String, String)>,
     pub path: Option<String>,
-    pub github: Option<Value>,
+    pub github: Option<RefPr>,
+}
+
+#[derive(Default, Deserialize)]
+struct RawCatalogueItem {
+    surface: Option<String>,
+    path: Option<String>,
+    entry: Option<RawCatalogueEntry>,
+}
+
+#[derive(Default, Deserialize)]
+struct RawCatalogueEntry {
+    kind: Option<String>,
+    hint: Option<String>,
+    #[serde(default)]
+    sources: Vec<Vec<String>>,
+    github: Option<RefPr>,
 }
 
 #[derive(Default)]
@@ -69,15 +92,17 @@ impl Signal {
         *self.host.lock().unwrap() = host;
     }
 
-    fn ask(&self, request: Value) -> Option<Value> {
+    fn ask_wire<Q: baude_wire::Message + Sync, R: baude_wire::Message + Send>(
+        &self,
+        request: &Q,
+    ) -> Option<R> {
         let host = self.host.lock().unwrap().clone()?;
         let client = host.client.clone();
         // (on Signal's worker, never the main loop: the reply waited for, a while at most)
-        let reply = std::thread::scope(|s| {
+        std::thread::scope(|s| {
             s.spawn(|| {
                 host.runtime.block_on(async move {
-                    let mut replies = client.request(request).await.ok()?;
-                    tokio::time::timeout(Duration::from_secs(30), replies.recv())
+                    tokio::time::timeout(Duration::from_secs(30), client.call::<Q, R>(request))
                         .await
                         .ok()?
                         .ok()
@@ -86,8 +111,7 @@ impl Signal {
             .join()
             .ok()
             .flatten()
-        })?;
-        (reply.get("error").is_none()).then_some(reply)
+        })
     }
 
     /// The running databases' tables and their columns, and the databases with no table asked of them: (container,
@@ -100,47 +124,63 @@ impl Signal {
         }
         let mut tables = Vec::new();
         let mut dbs = Vec::new();
-        if let Some(servers) = self.ask(json!({"op": "databases", "what": "servers"})) {
-            let engines: BTreeMap<String, String> = servers["servers"]
-                .as_array()
+        let servers_req = Databases {
+            op: DatabasesOp::Value,
+            req: None,
+            trace: None,
+            what: Some(DatabasesWhat::Servers),
+            container: None,
+            database: None,
+            schema: None,
+            table: None,
+            sql: None,
+        };
+        if let Some(servers) = self
+            .ask_wire::<Databases, DatabasesReply>(&servers_req)
+            .filter(|r| r.error.is_none())
+        {
+            let engines: BTreeMap<String, String> = servers
+                .servers
+                .unwrap_or_default()
                 .into_iter()
-                .flatten()
-                .filter_map(|s| {
-                    Some((
-                        s["container"].as_str()?.to_owned(),
-                        s["engine"].as_str().unwrap_or("postgres").to_owned(),
-                    ))
-                })
+                .map(|s| (s.container, s.engine.unwrap_or_else(|| "postgres".into())))
                 .collect();
-            for (container, names) in servers["databases"].as_object().into_iter().flatten() {
+            for (container, names) in servers.databases.unwrap_or_default() {
                 let engine = engines
-                    .get(container)
+                    .get(&container)
                     .cloned()
                     .unwrap_or_else(|| "postgres".into());
-                for database in names
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                {
-                    dbs.push((container.clone(), engine.clone(), database.to_owned()));
-                    let Some(schema) =
-                        self.ask(json!({"op": "databases", "what": "schema", "container": container, "database": database}))
+                for database in names {
+                    dbs.push((container.clone(), engine.clone(), database.clone()));
+                    let schema_req = Databases {
+                        op: DatabasesOp::Value,
+                        req: None,
+                        trace: None,
+                        what: Some(DatabasesWhat::Schema),
+                        container: Some(container.clone()),
+                        database: Some(database.clone()),
+                        schema: None,
+                        table: None,
+                        sql: None,
+                    };
+                    let Some(schema) = self
+                        .ask_wire::<Databases, DatabasesReply>(&schema_req)
+                        .filter(|r| r.error.is_none())
                     else {
                         continue;
                     };
-                    for t in schema["tables"].as_array().into_iter().flatten() {
+                    for t in schema.tables.unwrap_or_default() {
                         tables.push(Table {
                             container: container.clone(),
                             engine: engine.clone(),
-                            database: database.to_owned(),
-                            schema: t["schema"].as_str().unwrap_or("").to_owned(),
-                            name: t["name"].as_str().unwrap_or("").to_owned(),
-                            columns: t["columns"]
-                                .as_array()
+                            database: database.clone(),
+                            schema: t.schema,
+                            name: t.name,
+                            columns: t
+                                .columns
+                                .unwrap_or_default()
                                 .into_iter()
-                                .flatten()
-                                .filter_map(|c| c["name"].as_str().map(str::to_owned))
+                                .map(|c| c.name)
                                 .collect(),
                         });
                     }
@@ -255,16 +295,13 @@ impl Signal {
         } + &more;
         let mut r = Ref::new(surface, "symbol", "resolved");
         r.canonical = table.as_ref().map_or(database.clone(), |t| t.name.clone());
-        let mut db = Map::new();
-        db.insert(
-            "table".into(),
-            json!(table.as_ref().map(|t| t.name.clone())),
-        );
-        db.insert("database".into(), json!(database));
-        db.insert("container".into(), json!(container));
-        db.insert("engine".into(), json!(engine));
-        r.data.insert("db".into(), Value::Object(db));
-        r.data.insert("note".into(), json!(what));
+        r.data.db = Some(RefDb {
+            table: table.as_ref().map(|t| t.name.clone()),
+            database,
+            container,
+            engine: engine.into(),
+        });
+        r.data.note = Some(what);
         Some(r)
     }
 
@@ -277,34 +314,47 @@ impl Signal {
             return cat.clone();
         }
         let mut cat: BTreeMap<String, Entry> = BTreeMap::new();
-        if let Some(reply) = self.ask(json!({"op": "catalogue", "cwd": self.folder})) {
-            for it in reply["items"].as_array().into_iter().flatten() {
-                let Some(e) = it.get("entry").filter(|e| e.is_object()) else {
+        let req = Catalogue {
+            op: CatalogueOp::Value,
+            req: None,
+            trace: None,
+            cwd: Some(self.folder.clone()),
+            wait: None,
+        };
+        if let Some(reply) = self
+            .ask_wire::<Catalogue, CatalogueReply>(&req)
+            .filter(|r| r.error.is_none())
+        {
+            for raw in reply.items.unwrap_or_default() {
+                // Wire schema `CatalogueReply.items` holds open JSON objects (`BTreeMap<String, Value>`).
+                let Ok(it) = serde_json::from_value::<RawCatalogueItem>(Value::Object(
+                    raw.into_iter().collect(),
+                )) else {
                     continue;
                 };
-                let surface = it["surface"].as_str().unwrap_or("").to_owned();
+                let Some(e) = it.entry else { continue };
+                let surface = it.surface.unwrap_or_default();
                 if surface.is_empty() {
                     continue;
                 }
-                let sources: Vec<(String, String)> = e["sources"]
-                    .as_array()
+                let sources: Vec<(String, String)> = e
+                    .sources
                     .into_iter()
-                    .flatten()
-                    .filter_map(|s| {
-                        Some((
-                            s.get(0)?.as_str()?.to_owned(),
-                            s.get(1).and_then(Value::as_str).unwrap_or("").to_owned(),
-                        ))
+                    .filter_map(|mut s| {
+                        let first = s.first().cloned()?;
+                        let second = s.get(1).cloned().unwrap_or_default();
+                        s.clear();
+                        Some((first, second))
                     })
                     .collect();
                 cat.insert(
                     surface,
                     Entry {
-                        kind: e["kind"].as_str().unwrap_or("symbol").to_owned(),
-                        hint: e["hint"].as_str().map(str::to_owned),
+                        kind: e.kind.unwrap_or_else(|| "symbol".into()),
+                        hint: e.hint,
                         sources,
-                        path: it["path"].as_str().map(str::to_owned),
-                        github: e.get("github").filter(|g| !g.is_null()).cloned(),
+                        path: it.path,
+                        github: e.github,
                     },
                 );
             }
@@ -374,29 +424,34 @@ impl Signal {
 pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
     if let Some(gh) = &entry.github {
         let mut r = Ref::new(surface, "pr", "resolved");
-        r.data.insert("catalogue".into(), json!(true));
-        if let Some(o) = gh.as_object() {
-            r.data.extend(o.clone());
-        }
+        r.data.catalogue = Some(true);
+        r.data.number = gh.number;
+        r.data.title = gh.title.clone();
+        r.data.state = gh.state.clone();
+        r.data.url = gh.url.clone();
+        r.data.repo = gh.repo.clone();
+        r.data.issue = gh.issue;
         return r;
     }
     if let Some(t) = tables.iter().find(|t| t.name == surface) {
         let mut r = Ref::new(surface, "symbol", "resolved");
         r.canonical = t.name.clone();
-        r.data.insert("catalogue".into(), json!(true));
-        r.data.insert("db".into(), json!({"table": t.name, "database": t.database, "container": t.container, "engine": t.engine_name()}));
-        r.data.insert(
-            "note".into(),
-            json!(crate::copy::say(
-                "lookup.table_in",
-                &[
-                    ("table", t.name.clone().into()),
-                    ("database", t.database.clone().into()),
-                    ("engine", t.engine_name().into()),
-                    ("container", t.container.clone().into())
-                ],
-            )),
-        );
+        r.data.catalogue = Some(true);
+        r.data.db = Some(RefDb {
+            table: Some(t.name.clone()),
+            database: t.database.clone(),
+            container: t.container.clone(),
+            engine: t.engine_name().into(),
+        });
+        r.data.note = Some(crate::copy::say(
+            "lookup.table_in",
+            &[
+                ("table", t.name.clone().into()),
+                ("database", t.database.clone().into()),
+                ("engine", t.engine_name().into()),
+                ("container", t.container.clone().into()),
+            ],
+        ));
         return r;
     }
     let kind = match entry.kind.as_str() {
@@ -411,7 +466,7 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
         .cloned()
         .unwrap_or_else(|| (crate::copy::say("common.name", &[]), String::new()));
     let mut r = Ref::new(surface, kind, "resolved");
-    r.data.insert("catalogue".into(), json!(true));
+    r.data.catalogue = Some(true);
     let mut locs = Vec::new();
     for (w, at) in &entry.sources {
         if kind == "file" && !at.is_empty() && !at.ends_with(" files") {
@@ -430,12 +485,11 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
         .find(|(w, _)| w.ends_with(" running"))
         .filter(|_| kind == "k8s")
     {
-        r.data
-            .insert("kind".into(), json!(w.trim_end_matches(" running")));
-        r.data.insert("name".into(), json!(surface));
+        r.data.kind = Some(w.trim_end_matches(" running").to_owned());
+        r.data.name = Some(surface.to_owned());
     }
     if kind == "branch" {
-        r.data.insert("ref".into(), json!(surface));
+        r.data.git_ref = Some(surface.to_owned());
     }
     let note = format!(
         "{what}{}",
@@ -445,7 +499,7 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
             String::new()
         }
     );
-    r.data.insert("note".into(), json!(note));
+    r.data.note = Some(note);
     if locs.len() > 1 {
         r.status = "ambiguous".into();
         r.reason = crate::copy::say("lookup.catalogue_places", &[("n", locs.len().into())]);

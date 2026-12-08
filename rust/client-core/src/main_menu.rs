@@ -4,7 +4,8 @@
 //! name on the active host, a caret for another), the chat's subscription's usage, and the app's (Settings…,
 //! Changelog, Mesh, Send Feedback…, Ongoing Feedback, Restart Baude, Restart Daemon, Quit Baude).
 
-use serde_json::Value;
+use baude_wire::types::{Accounts, AccountsOp, AccountsReply, AccountsWhat};
+use serde_json::Value; // settings.json stores free-form user preferences (read_only_sessions).
 
 use crate::{
     copy::say,
@@ -123,13 +124,13 @@ pub enum Section {
     Usage,
 }
 
-/// ☰'s sections, in order.
 /// Whether ☰'s row asks this machine's host to bring Emission up (host_ask::browser_open_msg): Browser picked on
 /// this machine (host None: the row's name, the active host's) where no view's registered for it.
 pub fn browser_here(action: Action, host: Option<&str>, here: Option<&str>) -> bool {
     action == Action::Browser && here.is_some() && (host.is_none() || host == here)
 }
 
+/// ☰'s sections, in order.
 pub fn sections() -> Vec<Section> {
     use Action::*;
     vec![
@@ -171,7 +172,7 @@ pub enum UsageRow {
         lines: Lines,
         stale: bool,
         /// The usage read to send for it.
-        read: Option<serde_json::Value>,
+        read: Option<Accounts>,
         profile: String,
     },
 }
@@ -183,8 +184,20 @@ pub fn min_width() -> f64 {
 
 /// An accounts list answer for target: the subscription's name and the host's last reading (greyed), and the usage
 /// read to send; None where the host has no such subscription.
-pub fn listed(target: &UsageTarget, reply: &Value) -> UsageRow {
-    if let Some(error) = reply["error"].as_str() {
+pub fn listed(target: &UsageTarget, reply: Result<&AccountsReply, &str>) -> UsageRow {
+    let reply = match reply {
+        Ok(r) => r,
+        Err(error) => {
+            return UsageRow::Shown {
+                name: String::new(),
+                lines: Lines::Said(error.to_owned()),
+                stale: false,
+                read: None,
+                profile: String::new(),
+            };
+        }
+    };
+    if let Some(error) = reply.error.as_deref() {
         return UsageRow::Shown {
             name: String::new(),
             lines: Lines::Said(error.to_owned()),
@@ -193,7 +206,7 @@ pub fn listed(target: &UsageTarget, reply: &Value) -> UsageRow {
             profile: String::new(),
         };
     }
-    if reply.get("accounts").is_none() {
+    let Some(all_accounts) = reply.accounts.as_deref() else {
         return UsageRow::Shown {
             name: String::new(),
             lines: Lines::Said(say("host_status.no_answer", &[])),
@@ -201,50 +214,72 @@ pub fn listed(target: &UsageTarget, reply: &Value) -> UsageRow {
             read: None,
             profile: String::new(),
         };
-    }
+    };
     let provider = target.provider.as_str();
-    let accounts: Vec<&Value> = reply["accounts"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|a| a["provider"] == provider)
-        .collect();
-    let mut profile = target.account.clone().unwrap_or_else(|| {
-        reply["defaults"][provider]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned()
-    });
-    let account = accounts
+    let accounts: Vec<_> = all_accounts
         .iter()
-        .find(|a| a["id"] == profile.as_str())
-        .copied();
+        .filter(|a| subs::provider_str(a.provider) == provider)
+        .collect();
+    let default_profile = reply
+        .defaults
+        .as_ref()
+        .and_then(|d| match provider {
+            "claude" => d.claude.as_deref(),
+            "codex" => d.codex.as_deref(),
+            "antigravity" => d.antigravity.as_deref(),
+            _ => None,
+        })
+        .unwrap_or_default()
+        .to_owned();
+    let mut profile = target.account.clone().unwrap_or(default_profile);
+    let account = accounts.iter().find(|a| a.id == profile).copied();
     if account.is_none() {
         profile = String::new();
     }
-    let missing = reply["missing"].get(provider).is_some();
+    let missing = reply
+        .missing
+        .as_ref()
+        .is_some_and(|m| m.contains_key(provider));
     let cli = match provider {
-        "claude" => reply["claude_cli"].as_bool().unwrap_or(true),
-        "antigravity" => !missing && reply["antigravity_cli"].as_bool() == Some(true),
-        _ => !missing && reply["codex_usage"].as_bool() == Some(true),
+        "claude" => reply.claude_cli.unwrap_or(true),
+        "antigravity" => !missing && reply.antigravity_cli == Some(true),
+        _ => !missing && reply.codex_usage == Some(true),
     };
     if account.is_none() && !cli {
         return UsageRow::None;
     }
     let name = account
-        .and_then(|a| a["name"].as_str().map(str::to_owned))
+        .map(|a| a.name.clone())
         .unwrap_or_else(|| say("subscriptions.cli_default", &[]));
     let key = match (provider, profile.is_empty()) {
         ("codex", true) => subs::CODEX_CLI.to_owned(),
         ("antigravity", true) => subs::ANTIGRAVITY_CLI.to_owned(),
         _ => profile.clone(),
     };
-    let last = reply["last_usage"]
-        .get(&key)
-        .map(|r| subs::limits_of(&r["usage"]))
+    let last = reply
+        .last_usage
+        .as_ref()
+        .and_then(|u| u.get(&key))
+        .map(|r| subs::limits_of(&r.usage))
         .filter(|l| !l.is_empty());
-    let read =
-        serde_json::json!({"op": "accounts", "what": "usage", "provider": provider, "id": profile});
+    let read = Accounts {
+        op: AccountsOp::Value,
+        req: None,
+        trace: None,
+        what: AccountsWhat::Usage,
+        provider: Some(subs::accounts_provider(provider)),
+        id: Some(profile.clone()),
+        session: None,
+        name: None,
+        token: None,
+        home: None,
+        folder: None,
+        on: None,
+        code: None,
+        method: None,
+        url: None,
+        cb: None,
+    };
     UsageRow::Shown {
         name,
         lines: match last {
@@ -268,7 +303,7 @@ pub fn listed(target: &UsageTarget, reply: &Value) -> UsageRow {
 }
 
 /// A usage answer: the row's lines, one to a line.
-pub fn read(reply: &Value) -> Lines {
+pub fn read(reply: Result<&AccountsReply, &str>) -> Lines {
     let (read, as_of) = subs::read_of(reply);
     subs::limit_lines(Some(&read), as_of, 1)
 }
@@ -278,27 +313,26 @@ pub fn read_only(settings: &crate::state::Settings, id: &str) -> bool {
     settings
         .0
         .get("read_only_sessions")
-        .and_then(Value::as_array)
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
         .is_some_and(|ids| ids.iter().any(|i| i == id))
 }
 
 /// read_only_sessions with id on or off.
 pub fn read_only_kept(settings: &crate::state::Settings, id: &str, on: bool) -> Value {
-    let mut ids: Vec<Value> = settings
+    let mut ids: Vec<String> = settings
         .0
         .get("read_only_sessions")
-        .and_then(Value::as_array)
-        .cloned()
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
         .unwrap_or_default()
         .into_iter()
         .filter(|i| i != id)
         .collect();
     if on {
-        ids.push(Value::String(id.to_owned()));
+        ids.push(id.to_owned());
     }
     if ids.is_empty() {
         Value::Null
     } else {
-        Value::Array(ids)
+        serde_json::to_value(ids).unwrap_or(Value::Null)
     }
 }

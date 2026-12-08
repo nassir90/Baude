@@ -506,6 +506,7 @@ impl Copy {
 }
 
 /// A setting as settings.json has it now (what the Python app and this share).
+/// Returns free-form JSON because settings.json stores arbitrary user/extension keys.
 pub fn setting(key: &str) -> Option<serde_json::Value> {
     crate::state::Settings::load_default()
         .ok()?
@@ -515,6 +516,7 @@ pub fn setting(key: &str) -> Option<serde_json::Value> {
 }
 
 /// A setting kept in settings.json, over what's there now.
+/// Accepts free-form JSON because settings.json stores arbitrary user/extension keys.
 pub fn set_setting(key: &str, value: serde_json::Value) {
     if let Ok(path) = crate::state::Settings::default_path()
         && let Ok(mut settings) = crate::state::Settings::load(&path)

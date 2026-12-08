@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use serde_json::json;
+use serde::Serialize;
 
 use crate::{copy::say, prefs};
 
@@ -44,14 +44,38 @@ impl Open<'_> {
     }
 
     /// Its request to the Record running here (notes.hand_over's).
-    fn request(&self) -> serde_json::Value {
-        match *self {
-            Open::Nothing => json!({}),
-            Open::Chat(path) => json!({"chat": std::fs::canonicalize(path)
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| path.to_owned())}),
-            Open::Notebook { host, notebook } => json!({"host": host, "notebook": notebook}),
+    fn request_line(&self) -> String {
+        #[derive(Serialize)]
+        struct HandOver<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            chat: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            host: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            notebook: Option<&'a str>,
         }
+        let body = match *self {
+            Open::Nothing => HandOver {
+                chat: None,
+                host: None,
+                notebook: None,
+            },
+            Open::Chat(path) => HandOver {
+                chat: Some(
+                    std::fs::canonicalize(path)
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|_| path.to_owned()),
+                ),
+                host: None,
+                notebook: None,
+            },
+            Open::Notebook { host, notebook } => HandOver {
+                chat: None,
+                host: Some(host),
+                notebook: Some(notebook),
+            },
+        };
+        serde_json::to_string(&body).unwrap_or_else(|_| "{}".into())
     }
 
     /// Its arguments to a Record started on it.
@@ -70,7 +94,7 @@ pub fn hand_over(what: Open) -> Option<u32> {
     let mut stream =
         std::os::unix::net::UnixStream::connect(crate::record::listen::socket_path()).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let request = what.request();
+    let request = what.request_line();
     stream.write_all(format!("{request}\n").as_bytes()).ok()?;
     let mut buf = [0u8; 64];
     let n = stream.read(&mut buf).ok()?;

@@ -5,9 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::Value;
 
-use super::refs::{Loc, Ref};
+use super::refs::{Loc, Ref, RefData};
 use crate::side_panel::files::{git_out, repo_top};
 
 pub const SCHEMA: &str = "
@@ -223,8 +222,7 @@ impl Glossary {
             status: status.unwrap_or_else(|| "pending".into()),
             reason: reason.unwrap_or_default(),
             data: data
-                .and_then(|d| serde_json::from_str::<Value>(&d).ok())
-                .and_then(|v| v.as_object().cloned())
+                .and_then(|d| serde_json::from_str::<RefData>(&d).ok())
                 .unwrap_or_default(),
             locations,
             written_at,
@@ -303,10 +301,11 @@ mod tests {
         assert!(g.load_all().is_empty() && !g.exists());
         let mut r = Ref::new("STALE_AFTER", "constant", "resolved");
         r.locations.push(Loc::new("defined", "loop.py", Some(11)));
-        r.data.insert("x".into(), Value::from(1));
+        r.data.note = Some("x".into());
         g.save(&r, true, Some(("s1", "abc", Some(5.))));
         let back = g.load("STALE_AFTER").unwrap();
         assert_eq!(back.locations[0].line, Some(11));
+        assert_eq!(back.data.note.as_deref(), Some("x"));
         assert_eq!(back.written_at, Some(5.));
         assert_eq!(g.load_all().len(), 1);
     }

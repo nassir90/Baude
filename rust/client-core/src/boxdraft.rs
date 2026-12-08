@@ -15,13 +15,13 @@
 //! It does no input or output itself: the head gives it the box and its host as an `Io`, runs its timers, and
 //! hands each save's answer back to `done`.
 
-use serde_json::{Value, json};
+use baude_wire::types::{
+    ChatDraft, DraftSave, DraftSaveOp, DraftSaved, Error as WireError, ErrorCode,
+};
 
 pub const SAVE_MS: u32 = 400;
 pub const RETRY_MS: u32 = 1000;
 pub const RETRIES: u32 = 3;
-const STALE: &str = "stale_draft";
-const INVALID: &str = "invalid_data_type";
 
 /// A draft as its host keeps it (ChatDraft): only what this needs of it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -33,20 +33,29 @@ pub struct Draft {
 }
 
 impl Draft {
-    /// A ChatDraft (as the wire has it, or a draft_saved's draft), as JSON.
-    pub fn from_json(value: &Value) -> Option<Self> {
-        let object = value.as_object()?;
-        Some(Self {
-            text: object.get("text")?.as_str()?.to_owned(),
-            rev: object.get("rev").and_then(Value::as_i64).unwrap_or(0),
-            epoch: object.get("epoch").and_then(Value::as_i64).unwrap_or(0),
-            head: object
-                .get("head")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        })
+    /// Convert from the wire's `ChatDraft`.
+    pub fn from_wire(draft: &ChatDraft) -> Self {
+        Self {
+            text: draft.text.clone(),
+            rev: draft.rev.as_i64().unwrap_or(0),
+            epoch: draft
+                .epoch
+                .as_ref()
+                .and_then(baude_wire::Integer::as_i64)
+                .unwrap_or(0),
+            head: draft.head.clone().flatten(),
+        }
     }
 }
+
+impl From<&ChatDraft> for Draft {
+    fn from(draft: &ChatDraft) -> Self {
+        Self::from_wire(draft)
+    }
+}
+
+/// The host's typed answer to a `DraftSave` request: `Ok(DraftSaved)` or `Err(WireError)`.
+pub type SaveReply = Result<DraftSaved, Box<WireError>>;
 
 /// What the box and its host are to a BoxDraft.
 pub trait Io {
@@ -58,8 +67,8 @@ pub trait Io {
     fn put(&mut self, text: &str, caret: Option<[usize; 2]>);
     /// Can its host keep it now (there, and keeping this box's draft)?
     fn hosted(&self) -> bool;
-    /// A draft_save sent to its host; its answer handed to `BoxDraft::done` with the Flight.
-    fn save(&mut self, message: Value, flight: Flight);
+    /// A typed `DraftSave` sent to its host; its answer handed to `BoxDraft::done` with the Flight.
+    fn save(&mut self, message: DraftSave, flight: Flight);
     /// The save after typing stops: due in ms (then `BoxDraft::due`), or None, cancelled.
     fn timer(&mut self, ms: Option<u32>);
     /// A save to be made again: in ms (then `BoxDraft::retry_due`), or None, cancelled.
@@ -287,13 +296,22 @@ impl BoxDraft {
         } else {
             None
         };
-        let mut message = json!({
-            "op": "draft_save", self.field: self.key, "text": text, "head": self.head,
-            "epoch": sent.as_ref().map_or(hd.typed_in, |(_, epoch)| *epoch),
-        });
-        if let Some((id, _)) = &sent {
-            message["sent"] = id.clone().into();
-        }
+        let (session, ask) = if self.field == "ask" {
+            (None, Some(self.key.clone()))
+        } else {
+            (Some(self.key.clone()), None)
+        };
+        let message = DraftSave {
+            op: DraftSaveOp::Value,
+            req: None,
+            trace: None,
+            session,
+            ask,
+            text: text.clone(),
+            epoch: sent.as_ref().map_or(hd.typed_in, |(_, epoch)| *epoch).into(),
+            sent: sent.as_ref().map(|(id, _)| Some(id.clone())),
+            head: Some(Some(self.head.clone())),
+        };
         let flight = Flight {
             generation: self.generation,
             text,
@@ -302,16 +320,21 @@ impl BoxDraft {
         io.save(message, flight);
     }
 
-    /// A save's answer: draft_saved, or a refusal (an error, its code), or None, not given to its host.
-    pub fn done(&mut self, io: &mut impl Io, flight: Flight, reply: Option<&Value>) {
+    /// A save's answer: `Ok(DraftSaved)`, or `Err(WireError)` (a refusal), or `None` (not given to its host).
+    pub fn done(&mut self, io: &mut impl Io, flight: Flight, reply: Option<&SaveReply>) {
         if flight.generation != self.generation {
             return;
         }
         let hd = &mut self.hd;
         hd.flight = hd.flight.saturating_sub(1);
-        let took = reply.is_some_and(|r| r["op"] == "draft_saved");
-        let draft = reply.and_then(|r| Draft::from_json(&r["draft"]));
-        let stale = reply.is_some_and(|r| r["code"] == STALE) && draft.is_some();
+        let took = matches!(reply, Some(Ok(_)));
+        let draft = match reply {
+            Some(Ok(saved)) => Some(Draft::from_wire(&saved.draft)),
+            Some(Err(err)) => err.draft.as_ref().map(Draft::from_wire),
+            None => None,
+        };
+        let stale = matches!(reply, Some(Err(err)) if err.code == Some(ErrorCode::StaleDraft))
+            && draft.is_some();
         let again = took
             && flight.sent.is_some()
             && draft
@@ -347,7 +370,8 @@ impl BoxDraft {
         if !took {
             // (not kept there: still dirty, this box's, and held against others'; invalid (too long) stays so)
             hd.text = None;
-            let invalid = reply.is_some_and(|r| r["code"] == INVALID);
+            let invalid =
+                matches!(reply, Some(Err(err)) if err.code == Some(ErrorCode::InvalidDataType));
             if settled(hd, self.timer) && !invalid {
                 hd.failed = true;
                 self.retry_save(io, flight.text);

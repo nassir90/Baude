@@ -14,11 +14,12 @@ use std::{
 };
 
 use lsp_types::{
-    ClientCapabilities, DidOpenTextDocumentParams, GotoDefinitionParams, InitializeParams,
-    Position, TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Uri,
-    WorkspaceFolder,
+    ClientCapabilities, DidOpenTextDocumentParams, DocumentSymbolParams, GotoDefinitionParams,
+    InitializeParams, InitializedParams, Position, TextDocumentIdentifier, TextDocumentItem,
+    TextDocumentPositionParams, Uri, WorkspaceFolder, WorkspaceSymbolParams,
 };
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::{
     Signal,
@@ -86,6 +87,11 @@ fn on_path(exe: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+#[derive(Deserialize)]
+struct PackageJson {
+    version: Option<String>,
+}
+
 /// How to start each server that's there (lsp_commands): the variable's command, else Baude's own (at its pin), else
 /// one on PATH.
 pub fn commands() -> BTreeMap<&'static str, Vec<String>> {
@@ -95,8 +101,8 @@ pub fn commands() -> BTreeMap<&'static str, Vec<String>> {
         let mine = lsp_dir().join("node_modules").join(package);
         let version = std::fs::read_to_string(mine.join("package.json"))
             .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| v["version"].as_str().map(str::to_owned));
+            .and_then(|t| serde_json::from_str::<PackageJson>(&t).ok())
+            .and_then(|v| v.version);
         if let Ok(cmd) = std::env::var(var)
             && let Ok(words) = shell_words::split(&cmd)
             && !words.is_empty()
@@ -225,8 +231,156 @@ fn path_of(uri: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out).into_owned())
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum RpcId {
+    Int(i64),
+    Str(String),
+}
+
+#[derive(Deserialize)]
+struct RpcIncoming {
+    id: Option<RpcId>,
+    method: Option<String>,
+    /// JSON-RPC 2.0 arbitrary method params (typed per method below).
+    params: Option<Value>,
+    /// JSON-RPC 2.0 arbitrary reply payload (decoded by each caller into its typed response).
+    result: Option<Value>,
+}
+
+#[derive(Serialize)]
+struct RpcRequest<'a, P: Serialize> {
+    jsonrpc: &'static str,
+    id: i64,
+    method: &'a str,
+    params: P,
+}
+
+#[derive(Serialize)]
+struct RpcNotification<'a, P: Serialize> {
+    jsonrpc: &'static str,
+    method: &'a str,
+    params: P,
+}
+
+#[derive(Serialize)]
+struct RpcResponse<R: Serialize> {
+    jsonrpc: &'static str,
+    id: RpcId,
+    result: R,
+}
+
+#[derive(Default, Deserialize)]
+struct ConfigParams {
+    #[serde(default)]
+    items: Vec<ConfigItem>,
+}
+
+#[derive(Default, Deserialize)]
+struct ConfigItem {
+    section: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PyrightAnalysis {
+    type_checking_mode: &'static str,
+    diagnostic_mode: &'static str,
+    auto_search_paths: bool,
+    use_library_code_for_types: bool,
+}
+
+impl PyrightAnalysis {
+    fn defaults() -> Self {
+        Self {
+            type_checking_mode: "off",
+            diagnostic_mode: "openFilesOnly",
+            auto_search_paths: true,
+            use_library_code_for_types: true,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct PythonConfig {
+    analysis: PyrightAnalysis,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ConfigSectionReply {
+    Analysis(PyrightAnalysis),
+    Python(PythonConfig),
+}
+
+#[derive(Default, Deserialize)]
+struct ProgressParams {
+    token: Option<RpcId>,
+    #[serde(default)]
+    value: ProgressValue,
+}
+
+#[derive(Default, Deserialize)]
+struct ProgressValue {
+    kind: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct LspPos {
+    line: Option<i64>,
+    character: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+struct LspRange {
+    start: Option<LspPos>,
+}
+
+#[derive(Default, Deserialize)]
+struct LspLoc {
+    uri: Option<String>,
+    range: Option<LspRange>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocSymbol {
+    name: Option<String>,
+    kind: Option<i64>,
+    selection_range: Option<LspRange>,
+    range: Option<LspRange>,
+    location: Option<LspLoc>,
+    container_name: Option<String>,
+    #[serde(default)]
+    children: Vec<DocSymbol>,
+}
+
+#[derive(Default, Deserialize)]
+struct WorkspaceSymbolItem {
+    name: Option<String>,
+    location: Option<LspLoc>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DefItem {
+    target_selection_range: Option<LspRange>,
+    target_range: Option<LspRange>,
+    range: Option<LspRange>,
+    target_uri: Option<String>,
+    uri: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DefResponse {
+    Many(Vec<DefItem>),
+    One(DefItem),
+}
+
 #[derive(Default)]
 struct Inbox {
+    /// JSON-RPC 2.0 reply payloads buffered by request id until decoded by the caller.
     replies: HashMap<i64, Value>,
     progress: BTreeSet<String>,
     closed: bool,
@@ -247,8 +401,9 @@ impl Drop for Server {
     }
 }
 
-fn write_msg(w: &mut impl Write, msg: &Value) -> std::io::Result<()> {
-    let body = msg.to_string();
+fn write_msg<T: Serialize>(w: &mut impl Write, msg: &T) -> std::io::Result<()> {
+    let body = serde_json::to_string(msg)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     write!(w, "Content-Length: {}\r\n\r\n{body}", body.len())?;
     w.flush()
 }
@@ -306,54 +461,75 @@ impl Server {
                 if reader.read_exact(&mut body).is_err() {
                     return;
                 }
-                let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
+                let Ok(msg) = serde_json::from_slice::<RpcIncoming>(&body) else {
                     continue;
                 };
                 let (lock, ready) = &*inbox;
-                match (msg.get("id"), msg.get("method").and_then(Value::as_str)) {
+                match (msg.id, msg.method.as_deref()) {
                     (Some(id), Some(method)) => {
                         // (its requests: configuration as the Python's settings say nothing, progress tokens made)
                         // (pyright's analysis as Python's Signal set it: no type checking, open files only)
-                        let result = if method == "workspace/configuration" {
-                            json!(
-                                msg["params"]["items"]
-                                    .as_array()
-                                    .map(|items| items
-                                        .iter()
-                                        .map(|i| match i["section"].as_str() {
-                                            Some("python.analysis") => json!({"typeCheckingMode": "off",
-                                                "diagnosticMode": "openFilesOnly", "autoSearchPaths": true,
-                                                "useLibraryCodeForTypes": true}),
-                                            Some("python") => json!({"analysis": {"typeCheckingMode": "off",
-                                                "diagnosticMode": "openFilesOnly", "autoSearchPaths": true,
-                                                "useLibraryCodeForTypes": true}}),
-                                            _ => Value::Null,
-                                        })
-                                        .collect::<Vec<_>>())
-                                    .unwrap_or_default()
-                            )
-                        } else {
-                            Value::Null
-                        };
                         if let Some(w) = &answers {
-                            let _ = write_msg(
-                                &mut &*w,
-                                &json!({"jsonrpc": "2.0", "id": id, "result": result}),
-                            );
+                            if method == "workspace/configuration" {
+                                let cfg: ConfigParams = msg
+                                    .params
+                                    .and_then(|p| serde_json::from_value(p).ok())
+                                    .unwrap_or_default();
+                                let items: Vec<Option<ConfigSectionReply>> = cfg
+                                    .items
+                                    .iter()
+                                    .map(|i| match i.section.as_deref() {
+                                        Some("python.analysis") => {
+                                            Some(ConfigSectionReply::Analysis(
+                                                PyrightAnalysis::defaults(),
+                                            ))
+                                        }
+                                        Some("python") => Some(ConfigSectionReply::Python(
+                                            PythonConfig {
+                                                analysis: PyrightAnalysis::defaults(),
+                                            },
+                                        )),
+                                        _ => None,
+                                    })
+                                    .collect();
+                                let _ = write_msg(
+                                    &mut &*w,
+                                    &RpcResponse {
+                                        jsonrpc: "2.0",
+                                        id,
+                                        result: items,
+                                    },
+                                );
+                            } else {
+                                let _ = write_msg(
+                                    &mut &*w,
+                                    &RpcResponse {
+                                        jsonrpc: "2.0",
+                                        id,
+                                        result: Option::<()>::None,
+                                    },
+                                );
+                            }
                         }
                     }
-                    (Some(id), None) => {
-                        if let Some(n) = id.as_i64() {
-                            lock.lock()
-                                .unwrap()
-                                .replies
-                                .insert(n, msg.get("result").cloned().unwrap_or(Value::Null));
-                            ready.notify_all();
-                        }
+                    (Some(RpcId::Int(n)), None) => {
+                        lock.lock()
+                            .unwrap()
+                            .replies
+                            .insert(n, msg.result.unwrap_or(Value::Null));
+                        ready.notify_all();
                     }
                     (None, Some("$/progress")) => {
-                        let token = msg["params"]["token"].to_string();
-                        let kind = msg["params"]["value"]["kind"].as_str().unwrap_or("");
+                        let p: ProgressParams = msg
+                            .params
+                            .and_then(|v| serde_json::from_value(v).ok())
+                            .unwrap_or_default();
+                        let token = match p.token {
+                            Some(RpcId::Int(n)) => n.to_string(),
+                            Some(RpcId::Str(s)) => serde_json::to_string(&s).unwrap_or(s),
+                            None => "null".into(),
+                        };
+                        let kind = p.value.kind.as_deref().unwrap_or("");
                         let mut inbox = lock.lock().unwrap();
                         if kind == "begin" {
                             inbox.progress.insert(token);
@@ -384,23 +560,23 @@ impl Server {
             }]),
             ..Default::default()
         };
-        server.request(
-            "initialize",
-            serde_json::to_value(init).ok()?,
-            Duration::from_secs(30),
-        )?;
-        server.notify("initialized", json!({}));
+        server.request_raw("initialize", &init, Duration::from_secs(30))?;
+        server.notify_typed("initialized", &InitializedParams {});
         Some(server)
     }
 
-    pub fn notify(&self, method: &str, params: Value) {
+    pub fn notify_typed<P: Serialize>(&self, method: &str, params: &P) {
         let _ = write_msg(
             &mut *self.stdin.lock().unwrap(),
-            &json!({"jsonrpc": "2.0", "method": method, "params": params}),
+            &RpcNotification {
+                jsonrpc: "2.0",
+                method,
+                params,
+            },
         );
     }
 
-    pub fn request(&self, method: &str, params: Value, timeout: Duration) -> Option<Value> {
+    fn request_raw<P: Serialize>(&self, method: &str, params: &P, timeout: Duration) -> Option<Value> {
         let id = {
             let mut n = self.next.lock().unwrap();
             *n += 1;
@@ -408,7 +584,12 @@ impl Server {
         };
         write_msg(
             &mut *self.stdin.lock().unwrap(),
-            &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+            &RpcRequest {
+                jsonrpc: "2.0",
+                id,
+                method,
+                params,
+            },
         )
         .ok()?;
         let (lock, ready) = &*self.inbox;
@@ -441,9 +622,7 @@ impl Server {
                 text,
             },
         };
-        if let Ok(v) = serde_json::to_value(params) {
-            self.notify("textDocument/didOpen", v);
-        }
+        self.notify_typed("textDocument/didOpen", &params);
         self.settle();
     }
 
@@ -464,79 +643,77 @@ impl Server {
         let Some(uri) = uri(full) else {
             return Vec::new();
         };
-        let Some(result) = self.request(
-            "textDocument/documentSymbol",
-            json!({"textDocument": {"uri": uri.as_str()}}),
-            Duration::from_secs(20),
-        ) else {
+        let params = DocumentSymbolParams {
+            text_document: TextDocumentIdentifier { uri },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        let Some(result) =
+            self.request_raw("textDocument/documentSymbol", &params, Duration::from_secs(20))
+        else {
             return Vec::new();
         };
+        let items: Vec<DocSymbol> = serde_json::from_value(result).unwrap_or_default();
         let mut out = Vec::new();
         fn walk(
-            items: &Value,
+            items: &[DocSymbol],
             parents: &[String],
             out: &mut Vec<(String, i64, i64, u32, Vec<String>)>,
         ) {
-            for s in items.as_array().into_iter().flatten() {
-                let Some(name) = s["name"].as_str() else {
+            for s in items {
+                let Some(name) = s.name.as_deref() else {
                     continue;
                 };
                 let at = s
-                    .get("selectionRange")
-                    .or(s.get("range"))
-                    .or(s.get("location").and_then(|l| l.get("range")));
-                let start = at.map(|a| &a["start"]);
-                let around = match s["containerName"].as_str() {
-                    Some(c) if s.get("location").is_some() && !c.is_empty() => vec![c.to_owned()],
+                    .selection_range
+                    .as_ref()
+                    .or(s.range.as_ref())
+                    .or(s.location.as_ref().and_then(|l| l.range.as_ref()));
+                let start = at.and_then(|a| a.start.as_ref());
+                let around = match s.container_name.as_deref() {
+                    Some(c) if s.location.is_some() && !c.is_empty() => vec![c.to_owned()],
                     _ => parents.to_vec(),
                 };
                 out.push((
                     name.to_owned(),
-                    s["kind"].as_i64().unwrap_or(0),
-                    start.and_then(|x| x["line"].as_i64()).unwrap_or(0) + 1,
-                    start.and_then(|x| x["character"].as_u64()).unwrap_or(0) as u32,
+                    s.kind.unwrap_or(0),
+                    start.and_then(|x| x.line).unwrap_or(0) + 1,
+                    start.and_then(|x| x.character).unwrap_or(0) as u32,
                     around,
                 ));
                 let mut deeper = parents.to_vec();
                 deeper.push(name.to_owned());
-                walk(&s["children"], &deeper, out);
+                walk(&s.children, &deeper, out);
             }
         }
-        walk(&result, &[], &mut out);
+        walk(&items, &[], &mut out);
         out
     }
 
     /// The symbols named exactly name in the project (RefCode.workspace): (absolute path, 1-based line).
     pub fn workspace(&self, full: &Path, lang: &str, name: &str) -> Vec<(String, i64)> {
         self.open(full, lang);
-        let ask = || {
-            self.request(
-                "workspace/symbol",
-                json!({"query": name}),
-                Duration::from_secs(20),
-            )
+        let params = WorkspaceSymbolParams {
+            query: name.to_owned(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
         };
-        let mut result = ask();
-        if result
-            .as_ref()
-            .and_then(Value::as_array)
-            .is_none_or(Vec::is_empty)
-        {
+        let ask = || -> Vec<WorkspaceSymbolItem> {
+            self.request_raw("workspace/symbol", &params, Duration::from_secs(20))
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default()
+        };
+        let mut items = ask();
+        if items.is_empty() {
             self.settle();
-            result = ask();
+            items = ask();
         }
-        result
-            .as_ref()
-            .and_then(Value::as_array)
+        items
             .into_iter()
-            .flatten()
-            .filter(|s| s["name"].as_str() == Some(name))
+            .filter(|s| s.name.as_deref() == Some(name))
             .filter_map(|s| {
-                let loc = &s["location"];
-                Some((
-                    path_of(loc["uri"].as_str()?)?,
-                    loc["range"]["start"]["line"].as_i64()? + 1,
-                ))
+                let loc = s.location?;
+                Some((path_of(loc.uri.as_deref()?)?, loc.range?.start?.line? + 1))
             })
             .collect()
     }
@@ -562,26 +739,20 @@ impl Server {
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
         };
-        let Some(result) = serde_json::to_value(params)
-            .ok()
-            .and_then(|p| self.request(method, p, Duration::from_secs(20)))
-        else {
+        let Some(result) = self.request_raw(method, &params, Duration::from_secs(20)) else {
             return Vec::new();
         };
-        let items = match result {
-            Value::Array(a) => a,
-            Value::Object(_) => vec![result],
-            _ => Vec::new(),
+        let items = match serde_json::from_value::<DefResponse>(result) {
+            Ok(DefResponse::Many(a)) => a,
+            Ok(DefResponse::One(x)) => vec![x],
+            Err(_) => Vec::new(),
         };
         items
-            .iter()
+            .into_iter()
             .filter_map(|x| {
-                let range = x
-                    .get("targetSelectionRange")
-                    .or(x.get("targetRange"))
-                    .or(x.get("range"))?;
-                let path = path_of(x.get("targetUri").or(x.get("uri"))?.as_str()?)?;
-                Some((path, range["start"]["line"].as_i64()? + 1))
+                let range = x.target_selection_range.or(x.target_range).or(x.range)?;
+                let uri = x.target_uri.or(x.uri)?;
+                Some((path_of(&uri)?, range.start?.line? + 1))
             })
             .collect()
     }
@@ -821,16 +992,15 @@ impl Signal {
             if found.len() > 1 {
                 r.reason = format!("{} definitions, by a language server {how}", found.len());
             }
-            r.data.insert("lsp".into(), json!(how));
+            r.data.lsp = Some(how.into());
             r.locations = locs;
             return Some(r);
         }
         let (path, line, what) = outside.into_iter().next()?;
         let mut r = Ref::new(surface, "external", "resolved");
         r.canonical = name;
-        r.data
-            .insert("note".into(), json!(format!("Defined {what}")));
-        r.data.insert("lsp".into(), json!(how));
+        r.data.note = Some(format!("Defined {what}"));
+        r.data.lsp = Some(how.into());
         r.locations.push(Loc::new("definition", &path, Some(line)));
         Some(r)
     }

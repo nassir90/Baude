@@ -2,28 +2,48 @@
 //! (hello, so the host samples it), and each chat event as it happens, timestamped — a chat opened in a window, the
 //! chat in front (someone at the machine), left, a turn sent — queued while the host isn't there.
 
-use serde_json::{Value, json};
+use baude_wire::types::{
+    Telemetry, TelemetryApp, TelemetryEvent, TelemetryEventKind, TelemetryOp,
+};
 
 pub const QUEUE_MAX: usize = 1000;
 
 /// A chat as events name it: (its host's id, its id).
 pub type Chat = (String, String);
 
-#[derive(Default)]
 pub struct Recorder {
-    pub app: String,
+    pub app: TelemetryApp,
     pub on: bool,
     host_pid: Option<i64>,
     opened: Vec<Chat>,
     front: Option<Chat>,
-    queue: Vec<Value>,
+    queue: Vec<TelemetryEvent>,
+}
+
+impl Default for Recorder {
+    fn default() -> Self {
+        Self::new("baude")
+    }
+}
+
+fn app_from_str(app: &str) -> TelemetryApp {
+    match app {
+        "record" => TelemetryApp::Record,
+        "phone" => TelemetryApp::Phone,
+        "emission" => TelemetryApp::Emission,
+        _ => TelemetryApp::Baude,
+    }
 }
 
 impl Recorder {
     pub fn new(app: &str) -> Self {
         Self {
-            app: app.to_owned(),
-            ..Default::default()
+            app: app_from_str(app),
+            on: false,
+            host_pid: None,
+            opened: Vec::new(),
+            front: None,
+            queue: Vec::new(),
         }
     }
 
@@ -48,10 +68,27 @@ impl Recorder {
         hello
     }
 
-    fn event(&mut self, kind: &str, chat: &Chat) {
+    fn event(&mut self, kind: TelemetryEventKind, chat: &Chat) {
         let at = (crate::when::now() * 1000.0).round() / 1000.0;
-        self.queue
-            .push(json!({"at": at, "kind": kind, "host": chat.0, "session": chat.1}));
+        let at_num = serde_json::Number::from_f64(at).unwrap_or_else(|| serde_json::Number::from(0));
+        self.queue.push(TelemetryEvent {
+            at: at_num,
+            app: None,
+            kind,
+            host: chat.0.clone(),
+            session: chat.1.clone(),
+            seconds: None,
+            turn: None,
+            model: None,
+            effort: None,
+            tokens_input: None,
+            tokens_cache_write: None,
+            tokens_cache_read: None,
+            tokens_out: None,
+            tokens_in: None,
+            commit: None,
+            wire: None,
+        });
         let n = self.queue.len();
         if n > QUEUE_MAX {
             self.queue.drain(..n - QUEUE_MAX);
@@ -65,20 +102,20 @@ impl Recorder {
         }
         for chat in open {
             if !self.opened.contains(chat) {
-                self.event("chat_opened", chat);
+                self.event(TelemetryEventKind::ChatOpened, chat);
             }
         }
         self.opened = open.to_vec();
         match (front, self.front.clone()) {
             (Some(f), was) if was.as_ref() != Some(f) => {
                 if let Some(was) = was {
-                    self.event("chat_left", &was);
+                    self.event(TelemetryEventKind::ChatLeft, &was);
                 }
-                self.event("chat_front", f);
+                self.event(TelemetryEventKind::ChatFront, f);
                 self.front = Some(f.clone());
             }
             (None, Some(was)) => {
-                self.event("chat_left", &was);
+                self.event(TelemetryEventKind::ChatLeft, &was);
                 self.front = None;
             }
             _ => {}
@@ -87,30 +124,37 @@ impl Recorder {
 
     pub fn turn_sent(&mut self, chat: &Chat) {
         if self.on {
-            self.event("turn_sent", chat);
+            self.event(TelemetryEventKind::TurnSent, chat);
         }
     }
 
     /// The message to send now (hello carries none), taking the queue; None with nothing to tell.
-    pub fn message(&mut self, hello: bool) -> Option<Value> {
+    pub fn message(&mut self, hello: bool) -> Option<Telemetry> {
         if self.queue.is_empty() && !hello {
             return None;
         }
         let events = std::mem::take(&mut self.queue);
-        let mut msg = json!({
-            "op": "telemetry", "app": self.app, "pid": std::process::id(),
-            "commit": crate::prefs::started().map(|c| c.chars().take(12).collect::<String>()),
-            "wire": crate::wire::constants::VERSION,
-        });
-        if !events.is_empty() {
-            msg["events"] = Value::Array(events);
-        }
-        Some(msg)
+        Some(Telemetry {
+            op: TelemetryOp::Value,
+            req: None,
+            trace: None,
+            app: self.app,
+            pid: i64::from(std::process::id()).into(),
+            events: (!events.is_empty()).then_some(events),
+            links: None,
+            profile: None,
+            profile_error: None,
+            commit: Some(crate::prefs::started().map(|c| c.chars().take(12).collect())),
+            wire: Some(Some(i64::from(crate::wire::constants::VERSION).into())),
+            errors: None,
+            counters: None,
+            memory: None,
+        })
     }
 
     /// A message the host didn't keep: its events back in the queue, for when it's there.
-    pub fn give_back(&mut self, msg: &Value) {
-        if let Some(events) = msg["events"].as_array() {
+    pub fn give_back(&mut self, msg: &Telemetry) {
+        if let Some(events) = &msg.events {
             let mut back = events.clone();
             back.append(&mut self.queue);
             let n = back.len();
@@ -135,20 +179,20 @@ mod tests {
         r.look(&[a.clone()], Some(&a));
         r.look(&[a.clone(), b.clone()], Some(&b));
         let msg = r.message(false).unwrap();
-        let kinds: Vec<&str> = msg["events"]
-            .as_array()
+        let kinds: Vec<TelemetryEventKind> = msg
+            .events
             .unwrap()
-            .iter()
-            .map(|e| e["kind"].as_str().unwrap())
+            .into_iter()
+            .map(|e| e.kind)
             .collect();
         assert_eq!(
             kinds,
             [
-                "chat_opened",
-                "chat_front",
-                "chat_opened",
-                "chat_left",
-                "chat_front"
+                TelemetryEventKind::ChatOpened,
+                TelemetryEventKind::ChatFront,
+                TelemetryEventKind::ChatOpened,
+                TelemetryEventKind::ChatLeft,
+                TelemetryEventKind::ChatFront,
             ]
         );
     }

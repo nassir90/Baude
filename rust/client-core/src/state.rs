@@ -10,10 +10,13 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use baude_wire::types::{
-    AppsUpdate, Attached, ChatDraft, ChatQueue, Claude, DraftChanged, InboxAsk, InboxChanged,
-    InboxReply, Info, QueueChanged, Session, Sessions, Stopping, TaskRunReply, TasksReply,
-    TranscriptReply, TurnEnded,
+use baude_wire::{
+    Message,
+    types::{
+        AppsUpdate, Attached, ChatDraft, ChatQueue, Claude, DraftChanged, InboxAsk, InboxChanged,
+        InboxReply, Info, QueueChanged, Session, Sessions, Stopping, TaskRunReply, TasksReply,
+        TranscriptReply, TurnEnded,
+    },
 };
 #[cfg(not(target_arch = "wasm32"))]
 use notify::{RecommendedWatcher, RecursiveMode};
@@ -25,7 +28,7 @@ use serde_json::{Map, Value};
 use tokio::sync::watch;
 
 use crate::{
-    connection::{Error, valid_id},
+    connection::{Error, Frame, valid_id},
     hosts::HostBook,
 };
 
@@ -64,13 +67,150 @@ pub enum LinkState {
     Deactivated,
 }
 
+/// Typed desktop-state update decoded from a host wire frame.
+#[derive(Clone, Debug)]
+pub enum DesktopUpdate {
+    Sessions(Box<Sessions>),
+    InboxReply(Box<InboxReply>),
+    InboxChanged(Box<InboxChanged>),
+    /// An ask whose status is from a newer host: not listed, and any previously listed copy is dropped.
+    InboxDropped {
+        id: String,
+    },
+    DraftChanged(Box<DraftChanged>),
+    QueueChanged(Box<QueueChanged>),
+    Attached(Box<Attached>),
+    Transcript(Box<TranscriptReply>),
+    Claude(Box<Claude>),
+    Tasks(Box<TasksReply>),
+    TaskRun(Box<TaskRunReply>),
+    Stopping(Box<Stopping>),
+    AppsUpdate(Box<AppsUpdate>),
+    TurnEnded(Box<TurnEnded>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum MaybeInboxAsk {
+    Known(Box<InboxAsk>),
+    Unknown {
+        #[serde(default)]
+        id: Option<String>,
+    },
+}
+
+#[derive(Deserialize)]
+struct RawInboxReply {
+    op: baude_wire::types::InboxReplyOp,
+    #[serde(default)]
+    req: Option<Option<baude_wire::Integer>>,
+    asks: Vec<MaybeInboxAsk>,
+}
+
+#[derive(Deserialize)]
+struct RawInboxChanged {
+    op: baude_wire::types::InboxChangedOp,
+    #[serde(default)]
+    req: Option<Option<baude_wire::Integer>>,
+    ask: MaybeInboxAsk,
+    #[serde(default)]
+    removed: Option<Option<bool>>,
+}
+
+impl DesktopUpdate {
+    /// Whether this wire op updates desktop state and must be delivered in wire order.
+    pub fn handles(op: &str) -> bool {
+        matches!(
+            op,
+            Sessions::OP
+                | InboxReply::OP
+                | InboxChanged::OP
+                | DraftChanged::OP
+                | QueueChanged::OP
+                | Attached::OP
+                | TranscriptReply::OP
+                | Claude::OP
+                | TasksReply::OP
+                | TaskRunReply::OP
+                | Stopping::OP
+                | AppsUpdate::OP
+                | TurnEnded::OP
+        )
+    }
+
+    pub fn op(&self) -> &'static str {
+        match self {
+            Self::Sessions(_) => Sessions::OP,
+            Self::InboxReply(_) => InboxReply::OP,
+            Self::InboxChanged(_) | Self::InboxDropped { .. } => InboxChanged::OP,
+            Self::DraftChanged(_) => DraftChanged::OP,
+            Self::QueueChanged(_) => QueueChanged::OP,
+            Self::Attached(_) => Attached::OP,
+            Self::Transcript(_) => TranscriptReply::OP,
+            Self::Claude(_) => Claude::OP,
+            Self::Tasks(_) => TasksReply::OP,
+            Self::TaskRun(_) => TaskRunReply::OP,
+            Self::Stopping(_) => Stopping::OP,
+            Self::AppsUpdate(_) => AppsUpdate::OP,
+            Self::TurnEnded(_) => TurnEnded::OP,
+        }
+    }
+
+    /// Decode a received wire frame if it is one of the desktop-state ops.
+    pub fn from_frame(frame: &Frame) -> Result<Option<Self>, Error> {
+        Ok(match frame.op.as_str() {
+            Sessions::OP => Some(Self::Sessions(Box::new(frame.decode()?))),
+            InboxReply::OP => {
+                let raw: RawInboxReply = frame.decode_as()?;
+                let asks = raw
+                    .asks
+                    .into_iter()
+                    .filter_map(|ask| match ask {
+                        MaybeInboxAsk::Known(ask) => Some(*ask),
+                        MaybeInboxAsk::Unknown { .. } => None,
+                    })
+                    .collect();
+                Some(Self::InboxReply(Box::new(InboxReply {
+                    op: raw.op,
+                    req: raw.req,
+                    asks,
+                })))
+            }
+            InboxChanged::OP => {
+                let raw: RawInboxChanged = frame.decode_as()?;
+                match raw.ask {
+                    MaybeInboxAsk::Known(ask) => Some(Self::InboxChanged(Box::new(InboxChanged {
+                        op: raw.op,
+                        req: raw.req,
+                        ask: *ask,
+                        removed: raw.removed,
+                    }))),
+                    MaybeInboxAsk::Unknown { id } => {
+                        id.filter(|id| valid_id(id)).map(|id| Self::InboxDropped { id })
+                    }
+                }
+            }
+            DraftChanged::OP => Some(Self::DraftChanged(Box::new(frame.decode()?))),
+            QueueChanged::OP => Some(Self::QueueChanged(Box::new(frame.decode()?))),
+            Attached::OP => Some(Self::Attached(Box::new(frame.decode()?))),
+            TranscriptReply::OP => Some(Self::Transcript(Box::new(frame.decode()?))),
+            Claude::OP => Some(Self::Claude(Box::new(frame.decode()?))),
+            TasksReply::OP => Some(Self::Tasks(Box::new(frame.decode()?))),
+            TaskRunReply::OP => Some(Self::TaskRun(Box::new(frame.decode()?))),
+            Stopping::OP => Some(Self::Stopping(Box::new(frame.decode()?))),
+            AppsUpdate::OP => Some(Self::AppsUpdate(Box::new(frame.decode()?))),
+            TurnEnded::OP => Some(Self::TurnEnded(Box::new(frame.decode()?))),
+            _ => None,
+        })
+    }
+}
+
 impl HostState {
-    /// Apply a desktop update. Unknown operations remain available to callers on the stream.
+    /// Apply a typed desktop update in wire order.
     /// Use own_daemon for the main local host, whose taken_up=false chats the desktop lists itself.
-    pub fn apply(&mut self, packet: Value, own_daemon: bool) -> Result<(), Error> {
-        match packet["op"].as_str() {
-            Some("sessions") => {
-                let frame: Sessions = serde_json::from_value(packet)?;
+    pub fn apply(&mut self, update: DesktopUpdate, own_daemon: bool) -> Result<(), Error> {
+        match update {
+            DesktopUpdate::Sessions(frame) => {
                 if let Some(info) = frame.server {
                     self.info = Some(info);
                 }
@@ -107,12 +247,7 @@ impl HostState {
                     self.chats = chats;
                 }
             }
-            Some("inbox_reply") => {
-                let mut packet = packet;
-                if let Some(asks) = packet["asks"].as_array_mut() {
-                    asks.retain(|ask| known_status(&ask["status"]));
-                }
-                let mut frame: InboxReply = serde_json::from_value(packet)?;
+            DesktopUpdate::InboxReply(mut frame) => {
                 frame.asks.retain(|ask| valid_id(&ask.id));
                 self.ask_drafts.clear();
                 for ask in &mut frame.asks {
@@ -122,16 +257,11 @@ impl HostState {
                 }
                 self.inbox = frame.asks;
             }
-            Some("inbox_changed") => {
-                if !known_status(&packet["ask"]["status"]) {
-                    // A status from a newer host: not listed, and one listed before it changed is dropped.
-                    if let Some(id) = packet["ask"]["id"].as_str().filter(|id| valid_id(id)) {
-                        self.ask_drafts.remove(id);
-                        self.inbox.retain(|ask| ask.id != id);
-                    }
-                    return Ok(());
-                }
-                let frame: InboxChanged = serde_json::from_value(packet)?;
+            DesktopUpdate::InboxDropped { id } => {
+                self.ask_drafts.remove(&id);
+                self.inbox.retain(|ask| ask.id != id);
+            }
+            DesktopUpdate::InboxChanged(frame) => {
                 let mut ask = frame.ask;
                 if !valid_id(&ask.id) {
                     return Ok(());
@@ -156,70 +286,55 @@ impl HostState {
                     }
                 }
             }
-            Some("draft_changed") => {
-                let frame: DraftChanged = serde_json::from_value(packet)?;
+            DesktopUpdate::DraftChanged(frame) => {
                 if let Some(ask) = frame.ask.filter(|id| valid_id(id)) {
                     self.ask_drafts.insert(ask, Some(frame.draft));
                 } else if let Some(session) = frame.session.filter(|id| valid_id(id)) {
                     self.chat_drafts.insert(session, Some(frame.draft));
                 }
             }
-            Some("queue_changed") => {
-                let frame: QueueChanged = serde_json::from_value(packet)?;
+            DesktopUpdate::QueueChanged(frame) => {
                 self.queues.insert(frame.session, Some(frame.queue));
             }
-            Some("attached") => {
-                let mut frame: Attached = serde_json::from_value(packet)?;
+            DesktopUpdate::Attached(mut frame) => {
                 if let Some(chat) = &frame.session {
                     let id = chat.id.clone();
                     self.chat_drafts
                         .insert(id.clone(), frame.draft.take().flatten());
                     self.queues.insert(id.clone(), frame.queue.take().flatten());
                     self.transcripts.entry(id.clone()).or_default().live.clear();
-                    self.attached.insert(id, frame);
+                    self.attached.insert(id, *frame);
                 }
             }
-            Some("transcript") => {
-                let frame: TranscriptReply = serde_json::from_value(packet)?;
-                let chunk = TranscriptChunk::try_from(&frame)?;
+            DesktopUpdate::Transcript(frame) => {
+                let chunk = TranscriptChunk::try_from(&*frame)?;
                 self.transcripts
                     .entry(frame.session)
                     .or_default()
                     .insert(chunk);
             }
-            Some("claude") => {
-                let frame: Claude = serde_json::from_value(packet)?;
+            DesktopUpdate::Claude(frame) => {
                 if let Some(message) = frame.msg {
                     let log = &mut self.transcripts.entry(frame.session).or_default().live;
+                    // Schema Claude.event.json `msg` is an open agent stream-json object.
                     log.push(Value::Object(message.into_iter().collect()));
                 }
             }
-            Some("tasks") => {
-                let frame: TasksReply = serde_json::from_value(packet)?;
-                self.tasks.insert(frame.session.clone(), frame);
+            DesktopUpdate::Tasks(frame) => {
+                self.tasks.insert(frame.session.clone(), *frame);
             }
-            Some("task_run") => {
-                let frame: TaskRunReply = serde_json::from_value(packet)?;
+            DesktopUpdate::TaskRun(frame) => {
                 self.task_runs
-                    .insert((frame.session.clone(), frame.run.id.clone()), frame);
+                    .insert((frame.session.clone(), frame.run.id.clone()), *frame);
             }
-            Some("stopping") => self.stopping = Some(serde_json::from_value(packet)?),
-            Some("apps_update") => self.update = Some(serde_json::from_value(packet)?),
-            Some("turn_ended") => {
-                let frame: TurnEnded = serde_json::from_value(packet)?;
-                self.turn_ended.insert(frame.session.clone(), frame);
+            DesktopUpdate::Stopping(frame) => self.stopping = Some(*frame),
+            DesktopUpdate::AppsUpdate(frame) => self.update = Some(*frame),
+            DesktopUpdate::TurnEnded(frame) => {
+                self.turn_ended.insert(frame.session.clone(), *frame);
             }
-            _ => {}
         }
         Ok(())
     }
-}
-
-fn known_status(status: &Value) -> bool {
-    matches!(
-        status.as_str(),
-        Some("waiting" | "stopped" | "answered" | "withdrawn")
-    )
 }
 
 #[derive(Default)]
@@ -227,7 +342,8 @@ pub struct Transcript {
     /// Raw JSONL byte ranges, including earlier pages loaded out of order. Ranges never overlap.
     pub chunks: BTreeMap<u64, TranscriptChunk>,
     pub size: u64,
-    /// Live agent frames received since attaching. History offsets refer only to persisted bytes.
+    /// Live agent frames received since attaching (Claude.event.json `msg` is raw agent stream-json).
+    /// History offsets refer only to persisted bytes.
     pub live: Vec<Value>,
 }
 

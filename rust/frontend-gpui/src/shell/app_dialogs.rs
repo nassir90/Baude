@@ -8,7 +8,7 @@ use std::{sync::Arc, time::Duration};
 use client_core::{
     access_rules as ar, bot_settings,
     copy::say,
-    feedback, host_ask, host_filter, mesh_versions, prefs, restart,
+    feedback, host_filter, mesh_versions, prefs, restart,
     subscriptions::{self as subs, AddWords, SignIn, SignInCard, SignInEvent, Source},
     transcript_report,
 };
@@ -451,7 +451,7 @@ impl Shell {
         let Some(key) = m.ask.clone() else { return };
         let name = m.name.clone();
         let k = key.clone();
-        self.ask_host(
+        self.call_host::<_, client_core::wire::types::Updating>(
             &key,
             mesh_versions::update_msg(),
             cx,
@@ -524,12 +524,10 @@ impl Shell {
                         .remotes
                         .get(h)
                         .and_then(|r| r.info.as_ref())
-                        .and_then(|i| serde_json::to_value(&i.restart).ok())
+                        .and_then(|i| i.restart.clone().flatten())
                 })
             })
-            .filter(|v| v.is_object())
-            .or(initial)
-            .unwrap_or(Value::Null);
+            .or(initial);
         let chat = |id: &str| {
             self.network.read(|app| {
                 let s = app
@@ -538,20 +536,22 @@ impl Shell {
                     .get(&hostkey)?
                     .chats
                     .iter()
-                    .find(|c| c.id == id)?
-                    .clone();
-                let v = serde_json::to_value(&s).ok()?;
-                let name = v["bot"]["name"]
-                    .as_str()
-                    .map(str::to_owned)
+                    .find(|c| c.id == id)?;
+                let name = s
+                    .bot
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map(|b| b.name.clone())
                     .unwrap_or_default();
-                let bot = v["bot"]
-                    .is_object()
-                    .then(|| (hostkey.clone(), id.to_owned(), name.clone()));
+                let bot = s
+                    .bot
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .map(|_| (hostkey.clone(), id.to_owned(), name.clone()));
                 Some((name, bot))
             })
         };
-        let rows = restart::blockers(&state, &own, &hostkey, chat);
+        let rows = restart::blockers(state.as_ref(), &own, &hostkey, chat);
         let list: AnyElement = if rows.is_empty() {
             kit::boxed(
                 vec![
@@ -614,7 +614,10 @@ impl Shell {
                     None => h.as_ref().map(|_| restart::free_msg()),
                 };
                 if let (Some(msg), Some(h)) = (msg, h.clone()) {
-                    this.ask_host(&h, msg, cx, |_, _, _| {});
+                    let client = this.client_for(&h);
+                    let _ = this
+                        .runtime
+                        .spawn(async move { restart::send_restart(client, &msg).await });
                 }
             }
         };
@@ -712,36 +715,52 @@ impl Shell {
             return;
         };
         let k = key.clone();
-        self.ask_host(
-            &key,
-            restart::restart_msg(false),
-            cx,
-            move |this, reply, cx| {
-                if reply["code"] == restart::UNSUPPORTED {
-                    this.ask_host(&k, restart::older_msg(false), cx, |this, reply, cx| {
-                        if reply["op"] == "busy" {
-                            let n = reply["sessions"].as_array().map_or(1, |s| s.len().max(1));
-                            this.toast(say("hosts.restart_waiting", &[("n", n.into())]), cx);
-                        }
-                    });
-                    return;
-                }
-                if reply["op"] == "error" || reply.get("error").is_some() {
-                    this.toast(
-                        say(
-                            "hosts.restart_failed",
-                            &[("why", host_ask::said(&reply).into())],
-                        ),
-                        cx,
-                    );
-                    return;
+        let client = self.client_for(&key);
+        let task = self
+            .runtime
+            .spawn(async move { restart::send_restart(client, &restart::restart_msg(false)).await });
+        cx.spawn(async move |weak, cx| {
+            let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = weak.update(cx, |this, cx| {
+                match reply {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(err)) if err.code == Some(restart::UNSUPPORTED) => {
+                        let client = this.client_for(&k);
+                        let older = this.runtime.spawn(async move {
+                            restart::send_quit(client, &restart::older_msg(false)).await
+                        });
+                        cx.spawn(async move |weak, cx| {
+                            if let Ok(Ok(restart::QuitReply::Busy(busy))) = older.await {
+                                let n = busy.sessions.as_ref().map_or(1, |s| s.len().max(1));
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.toast(
+                                        say("hosts.restart_waiting", &[("n", n.into())]),
+                                        cx,
+                                    );
+                                });
+                            }
+                        })
+                        .detach();
+                        return;
+                    }
+                    Ok(Err(err)) => {
+                        this.toast(
+                            say("hosts.restart_failed", &[("why", err.error.into())]),
+                            cx,
+                        );
+                        return;
+                    }
+                    Err(why) => {
+                        this.toast(say("hosts.restart_failed", &[("why", why.into())]), cx);
+                        return;
+                    }
                 }
                 let state = this.network.read(|app| {
                     app.hosts
                         .remotes
                         .get(&k)
                         .and_then(|r| r.info.as_ref())
-                        .and_then(|i| serde_json::to_value(&i.restart).ok())
+                        .and_then(|i| i.restart.clone().flatten())
                 });
                 if let Some(said) = state.as_ref().and_then(|s| restart::said(s, None)) {
                     this.toast_with(
@@ -754,8 +773,10 @@ impl Shell {
                         cx,
                     );
                 }
-            },
-        );
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// ☰ → Quit Baude: the daemon (asked first when something runs), every Emission, then Baude.
@@ -771,54 +792,69 @@ impl Shell {
             cx.quit();
             return;
         };
-        self.ask_host(
-            &key,
-            restart::quit_msg(confirmed),
-            cx,
-            move |this, reply, cx| {
-                if reply["op"] == "busy" && !confirmed {
-                    let why = restart::quit_blockers(&reply, &host_filter::this_machine());
-                    this.area.overlays.push(Overlay::Alert {
-                        id: "quit",
-                        heading: say("code_apart.quit_heading", &[("app", "Baude".into())]),
-                        body: Some(format!(
-                            "{}\n{}",
-                            say("code_apart.quit_body", &[("app", "Baude".into())]),
-                            why.iter()
-                                .map(|w| format!("• {w}"))
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        )),
-                        choices: vec![
-                            Choice {
-                                id: "cancel",
-                                label: say("common.cancel", &[]),
-                                kind: Response::Plain,
-                            },
-                            Choice {
-                                id: "quit",
-                                label: say("code_apart.quit", &[]),
-                                kind: Response::Destructive,
-                            },
-                        ],
-                        data: Value::Null,
-                    });
-                    return;
+        let client = self.client_for(&key);
+        let task = self.runtime.spawn(async move {
+            restart::send_quit(client, &restart::quit_msg(confirmed)).await
+        });
+        cx.spawn(async move |weak, cx| {
+            let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = weak.update(cx, |this, cx| {
+                match reply {
+                    Ok(restart::QuitReply::Quitting(_)) => {
+                        restart::quit_emissions();
+                        cx.quit();
+                    }
+                    Ok(restart::QuitReply::Busy(busy)) if !confirmed => {
+                        let why = restart::quit_blockers(&busy, &host_filter::this_machine());
+                        this.area.overlays.push(Overlay::Alert {
+                            id: "quit",
+                            heading: say("code_apart.quit_heading", &[("app", "Baude".into())]),
+                            body: Some(format!(
+                                "{}\n{}",
+                                say("code_apart.quit_body", &[("app", "Baude".into())]),
+                                why.iter()
+                                    .map(|w| format!("• {w}"))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            )),
+                            choices: vec![
+                                Choice {
+                                    id: "cancel",
+                                    label: say("common.cancel", &[]),
+                                    kind: Response::Plain,
+                                },
+                                Choice {
+                                    id: "quit",
+                                    label: say("code_apart.quit", &[]),
+                                    kind: Response::Destructive,
+                                },
+                            ],
+                            data: Value::Null,
+                        });
+                    }
+                    Ok(restart::QuitReply::Busy(_)) => {
+                        this.toast(
+                            say("code_apart.quit_failed", &[("why", "busy".into())]),
+                            cx,
+                        );
+                    }
+                    Ok(restart::QuitReply::Error(err)) => {
+                        this.toast(
+                            say("code_apart.quit_failed", &[("why", err.error.into())]),
+                            cx,
+                        );
+                    }
+                    Err(why) => {
+                        this.toast(
+                            say("code_apart.quit_failed", &[("why", why.into())]),
+                            cx,
+                        );
+                    }
                 }
-                if reply["op"] == "error" || reply["op"] == "busy" || reply.get("error").is_some() {
-                    this.toast(
-                        say(
-                            "code_apart.quit_failed",
-                            &[("why", host_ask::said(&reply).into())],
-                        ),
-                        cx,
-                    );
-                    return;
-                }
-                restart::quit_emissions();
-                cx.quit();
-            },
-        );
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// ☰ → Copy Transcript for an Issue.
@@ -838,31 +874,46 @@ impl Shell {
                 .transcripts
                 .get(&item.id)
                 .map(transcript_report::entries)?;
-            let session = remote
-                .chats
-                .iter()
-                .find(|c| c.id == item.id)
-                .and_then(|s| serde_json::to_value(s).ok());
+            let session = remote.chats.iter().find(|c| c.id == item.id).cloned();
             let host = if remote.mine() {
                 host_filter::this_machine()
             } else {
                 remote.label().unwrap_or(&remote.key).to_owned()
             };
-            Some((entries, session.unwrap_or(Value::Null), host))
+            Some((entries, session, host))
         })?;
         if entries.is_empty() {
             return None;
         }
+        let model = session
+            .as_ref()
+            .and_then(|s| s.model.as_ref().and_then(Option::as_deref))
+            .unwrap_or("default");
+        let effort = session
+            .as_ref()
+            .and_then(|s| s.effort.as_ref().and_then(Option::as_deref));
+        let mode = session
+            .as_ref()
+            .and_then(|s| s.mode.as_ref().and_then(Option::as_deref))
+            .unwrap_or_default();
+        let account = session
+            .as_ref()
+            .and_then(|s| s.account.as_ref().and_then(Option::as_ref))
+            .map(|a| a.name.as_str());
+        let cwd = session
+            .as_ref()
+            .and_then(|s| s.cwd.as_ref().and_then(Option::as_deref))
+            .unwrap_or_default();
         let head = transcript_report::head(
             Some(&item.id),
-            session["model"].as_str().unwrap_or("default"),
+            model,
             None,
-            session["effort"].as_str(),
-            session["mode"].as_str().unwrap_or_default(),
+            effort,
+            mode,
             &host,
-            session["account"].as_str(),
-            session["cwd"].as_str().unwrap_or_default(),
-            session["claude_code_version"].as_str().unwrap_or_default(),
+            account,
+            cwd,
+            "",
             None,
             &[],
         );
@@ -930,22 +981,25 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let listed = self
-            .network
-            .read(|app| {
-                app.hosts
-                    .remotes
-                    .get(host)
-                    .and_then(|r| r.chats.iter().find(|c| c.id == session))
-                    .and_then(|s| serde_json::to_value(s).ok())
-            })
-            .unwrap_or(Value::Null);
-        let bot = listed.get("bot").filter(|b| b.is_object()).cloned();
-        let name =
-            bot_settings::first_name(bot.as_ref(), listed["title"].as_str().unwrap_or_default());
+        let listed = self.network.read(|app| {
+            app.hosts
+                .remotes
+                .get(host)
+                .and_then(|r| r.chats.iter().find(|c| c.id == session))
+                .cloned()
+        });
+        let bot = listed.as_ref().and_then(|s| s.bot.clone().flatten());
+        let title = listed
+            .as_ref()
+            .and_then(|s| s.title.as_ref().and_then(Option::as_deref))
+            .unwrap_or_default();
+        let name = bot_settings::first_name(bot.as_ref(), title);
         let entry = self.input(&say("common.name", &[]), &name, window, cx);
         // (the name focused as it opens, as Python's entry.grab_focus())
         entry.update(cx, |s, cx| s.focus(window, cx));
+        let has_picture = bot
+            .as_ref()
+            .is_some_and(|b| b.picture.as_ref().and_then(Option::as_ref).is_some());
         self.area.overlays.push(Overlay::BotSettings {
             host: host.to_owned(),
             session: session.to_owned(),
@@ -954,17 +1008,14 @@ impl Shell {
             picked: None,
             is_bot: bot.is_some(),
         });
-        if bot
-            .as_ref()
-            .is_some_and(|b| b["picture"].as_str().is_some_and(|p| !p.is_empty()))
-        {
-            self.ask_host(
+        if has_picture {
+            self.call_host::<_, client_core::wire::types::BotPictureReply>(
                 host,
                 bot_settings::picture_msg(session),
                 cx,
                 |this, reply, _| {
-                    if let Some(Overlay::BotSettings { picture, .. }) =
-                        this.area.overlays.last_mut()
+                    if let (Ok(reply), Some(Overlay::BotSettings { picture, .. })) =
+                        (reply, this.area.overlays.last_mut())
                     {
                         *picture = bot_settings::picture_of(&reply);
                     }
@@ -1077,11 +1128,16 @@ impl Shell {
                     };
                     let msg = bot_settings::bot_msg(&session, &typed, picked.as_deref());
                     this.close_overlay(cx);
-                    this.ask_host(&host, msg, cx, |this, reply, cx| {
-                        if let Some(why) = bot_settings::failed(&reply) {
-                            this.toast(why, cx);
-                        }
-                    });
+                    this.call_host::<_, client_core::wire::types::BotSetReply>(
+                        &host,
+                        msg,
+                        cx,
+                        |this, reply, cx| {
+                            if let Err(why) = reply {
+                                this.toast(bot_settings::failed(&why), cx);
+                            }
+                        },
+                    );
                 }))
                 .into_any_element(),
         ];
@@ -1114,9 +1170,14 @@ impl Shell {
             title: title.to_owned(),
             state: None,
         });
-        self.ask_host(host, ar::chat_msg(session), cx, |this, reply, cx| {
-            this.chat_access_took(reply, cx)
-        });
+        self.call_host::<_, client_core::wire::types::AccessReply>(
+            host,
+            ar::chat_msg(session),
+            cx,
+            |this, reply, cx| {
+                this.chat_access_took(reply.map(|r| ar::state_from_access(&r)), cx)
+            },
+        );
         cx.notify();
     }
 
@@ -1307,7 +1368,7 @@ impl Shell {
         host: &host_filter::HostChoice,
         kind: FormKind,
         provider: &str,
-        account: Option<Value>,
+        account: Option<client_core::wire::types::Account>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1320,9 +1381,8 @@ impl Shell {
         let words = subs::add_words(provider, claude_cli);
         let name_text = account
             .as_ref()
-            .and_then(|a| a["name"].as_str())
-            .unwrap_or_default()
-            .to_owned();
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
         let name = self.input(
             &say("subscriptions.name_hint", &[]),
             if kind == FormKind::Rename {
@@ -1385,9 +1445,8 @@ impl Shell {
         let account_name = form
             .account
             .as_ref()
-            .and_then(|a| a["name"].as_str())
-            .unwrap_or_default()
-            .to_owned();
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
         let (heading, button) = match form.kind {
             FormKind::Add => (words.heading.clone(), words.button(form.source).to_owned()),
             FormKind::Rename => (
@@ -1564,7 +1623,7 @@ impl Shell {
                             cx.listener(move |this, _, window, cx| {
                                 let text = c.read(cx).value().trim().to_owned();
                                 c.update(cx, |s, cx| s.set_value("", window, cx));
-                                this.sign_in_send(json!({"what": "code", "code": text}), cx);
+                                this.sign_in_code(text, cx);
                                 if let Some(Overlay::AccountForm(f)) = this.area.overlays.last_mut()
                                     && let Some(card) = f.card.as_mut()
                                 {
@@ -1620,8 +1679,7 @@ impl Shell {
                             if let Some(a) = &f.account {
                                 msg = subs::sign_in_again_msg(a);
                             }
-                            msg["method"] = "device".into();
-                            this.start_sign_in(msg, cx);
+                            this.start_sign_in(subs::as_device(msg), cx);
                         }
                     })),
             );
@@ -1657,9 +1715,8 @@ impl Shell {
         );
         let id = account
             .as_ref()
-            .and_then(|a| a["id"].as_str())
-            .unwrap_or_default()
-            .to_owned();
+            .map(|a| a.id.clone())
+            .unwrap_or_default();
         let msg = match kind {
             FormKind::Add if name.is_empty() => return,
             FormKind::Add if source == Source::Login => {
@@ -1683,24 +1740,34 @@ impl Shell {
             f.status = None;
         }
         let hk = host.key.clone();
-        self.ask_host(&host.remote, msg, cx, move |this, reply, _| {
-            this.subs_took(&hk, &reply);
-            match host_ask::failed(&reply) {
-                Some(e) => {
-                    if let Some(Overlay::AccountForm(f)) = this.area.overlays.last_mut() {
-                        f.busy = false;
-                        f.status = Some(e.to_owned());
+        self.call_host::<_, client_core::wire::types::AccountsReply>(
+            &host.remote,
+            msg,
+            cx,
+            move |this, reply, _| {
+                this.subs_took(&hk, reply.as_ref().map_err(String::as_str));
+                let failed = reply
+                    .as_ref()
+                    .err()
+                    .map(String::as_str)
+                    .or_else(|| reply.as_ref().ok().and_then(|r| r.error.as_deref()));
+                match failed {
+                    Some(e) => {
+                        if let Some(Overlay::AccountForm(f)) = this.area.overlays.last_mut() {
+                            f.busy = false;
+                            f.status = Some(e.to_owned());
+                        }
+                    }
+                    None => {
+                        this.area.overlays.pop();
                     }
                 }
-                None => {
-                    this.area.overlays.pop();
-                }
-            }
-        });
+            },
+        );
     }
 
     /// A sign-in started on its own connection to the form's host; its card drawn as the host says it goes.
-    fn start_sign_in(&mut self, msg: Value, cx: &mut Context<Self>) {
+    fn start_sign_in(&mut self, msg: client_core::wire::types::Accounts, cx: &mut Context<Self>) {
         let Some(Overlay::AccountForm(form)) = self.area.overlays.last_mut() else {
             return;
         };
@@ -1708,14 +1775,17 @@ impl Shell {
             || form
                 .account
                 .as_ref()
-                .is_some_and(|a| a["provider"] == "codex");
+                .is_some_and(|a| a.provider == client_core::wire::types::AccountProvider::Codex);
         let signing = if form.provider == "antigravity" {
             "subscriptions.antigravity_signing_in"
         } else {
             "sign_in.signing_in"
         };
         form.card = Some(if codex {
-            SignInCard::codex(form.host.local(), msg["method"] == "device")
+            SignInCard::codex(
+                form.host.local(),
+                msg.method == Some(client_core::wire::types::AccountsMethod::Device),
+            )
         } else {
             SignInCard::code(signing)
         });
@@ -1745,14 +1815,15 @@ impl Shell {
                         }
                         Ok(Err(e)) => {
                             if let Some(card) = f.card.as_mut() {
-                                card.ended(&host_ask::error(e));
+                                card.ended(Err(&e));
                             }
                             cx.notify();
                             false
                         }
                         Err(e) => {
+                            let e = e.to_string();
                             if let Some(card) = f.card.as_mut() {
-                                card.ended(&host_ask::error(e.to_string()));
+                                card.ended(Err(&e));
                             }
                             false
                         }
@@ -1782,7 +1853,7 @@ impl Shell {
                                 card.pasted(&m);
                             }
                             SignInEvent::End(reply) => {
-                                close = card.ended(&reply);
+                                close = card.ended(reply.as_ref().map_err(String::as_str));
                                 f.sign_in = None;
                                 end = true;
                                 reply_taken = Some(reply);
@@ -1792,7 +1863,7 @@ impl Shell {
                             cx.open_url(&url);
                         }
                         if let Some(reply) = reply_taken {
-                            this.subs_took(&hk, &reply);
+                            this.subs_took(&hk, reply.as_ref().map_err(String::as_str));
                         }
                         if close {
                             this.area.overlays.pop();
@@ -1810,14 +1881,14 @@ impl Shell {
         cx.notify();
     }
 
-    fn sign_in_send(&mut self, msg: Value, cx: &mut Context<Self>) {
+    fn sign_in_code(&mut self, code: String, cx: &mut Context<Self>) {
         let Some(Overlay::AccountForm(f)) = self.area.overlays.last() else {
             return;
         };
         let Some(s) = f.sign_in.clone() else { return };
         let _ = self
             .runtime
-            .spawn(async move { s.lock().await.send(msg).await });
+            .spawn(async move { s.lock().await.code(&code).await });
         cx.notify();
     }
 
@@ -1875,16 +1946,21 @@ impl Shell {
                     data["remote"].as_str().unwrap_or_default().to_owned(),
                     data["id"].as_str().unwrap_or_default().to_owned(),
                 );
-                self.ask_host(
+                self.call_host::<_, client_core::wire::types::AccountsReply>(
                     &remote,
                     subs::remove_msg(&aid),
                     cx,
                     move |this, reply, cx| {
-                        if let Some(e) = host_ask::failed(&reply) {
+                        if let Some(e) = reply
+                            .as_ref()
+                            .err()
+                            .map(String::as_str)
+                            .or_else(|| reply.as_ref().ok().and_then(|r| r.error.as_deref()))
+                        {
                             let e = e.to_owned();
                             this.toast(e, cx);
                         }
-                        this.subs_took(&hk, &reply);
+                        this.subs_took(&hk, reply.as_ref().map_err(String::as_str));
                     },
                 );
             }

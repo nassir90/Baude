@@ -7,13 +7,27 @@ pub mod keys;
 pub mod link;
 pub mod pty;
 
+#[derive(serde::Deserialize)]
+struct MeshEndpoints {
+    #[serde(default)]
+    pid: Option<i64>,
+    #[serde(default)]
+    me: Option<MeshMe>,
+}
+
+#[derive(serde::Deserialize)]
+struct MeshMe {
+    #[serde(default)]
+    name: Option<String>,
+}
+
 /// This machine's name as the mesh's members know it (its host process's, mesh-endpoints.json's), else its
 /// hostname's first part (mesh.this_name): what a terminal here says it runs on.
 pub fn this_name() -> String {
     let kept = crate::connection::runtime_dir()
         .ok()
         .and_then(|dir| std::fs::read(dir.join("mesh-endpoints.json")).ok())
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        .and_then(|bytes| serde_json::from_slice::<MeshEndpoints>(&bytes).ok());
     #[cfg(unix)]
     let alive = |pid: i64| {
         rustix::process::Pid::from_raw(pid as i32)
@@ -22,13 +36,10 @@ pub fn this_name() -> String {
     #[cfg(not(unix))]
     let alive = |_pid: i64| true;
     if let Some(kept) = kept
-        && kept
-            .get("pid")
-            .and_then(serde_json::Value::as_i64)
-            .is_some_and(alive)
-        && let Some(name) = kept.pointer("/me/name").and_then(serde_json::Value::as_str)
+        && kept.pid.is_some_and(alive)
+        && let Some(name) = kept.me.and_then(|me| me.name)
     {
-        return name.to_string();
+        return name;
     }
     hostname().split('.').next().unwrap_or("").to_string()
 }

@@ -7,9 +7,8 @@ use std::{
     time::Duration,
 };
 
-use baude_wire::types::{Member, OutLink, ServerHost, Session, Where, WhereVia};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use baude_wire::types::{Info, Member, OutLink, ServerHost, Session, Where, WhereVia};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::IgnoredAny, ser::SerializeMap};
 
 use crate::{
     connection::{Client, valid_destination, valid_id},
@@ -99,29 +98,24 @@ impl Remote {
     }
 
     /// Rebuild a host from what servers.json kept of it. Parts that no longer parse are left out.
-    fn from_cached(slot: u64, key: String, address: Where, cached: &Value) -> Self {
-        let mut remote = Self::new(
-            slot,
-            key,
-            address,
-            serde_json::from_value(cached["found_by"].clone()).unwrap_or_default(),
-        );
-        remote.state.info = serde_json::from_value(cached["info"].clone()).ok();
-        remote.state.chats = cached["sessions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|session| serde_json::from_value::<Session>(session.clone()).ok())
+    fn from_cached(slot: u64, key: String, cached: &CachedHost) -> Self {
+        let mut remote = Self::new(slot, key, cached.address.clone(), cached.found_by);
+        remote.state.info = cached.info.clone();
+        remote.state.chats = cached
+            .sessions
+            .iter()
             .filter(|session| valid_id(&session.id))
+            .cloned()
             .collect();
-        remote.seen = cached["seen"].as_f64().unwrap_or(0.0);
-        remote.by_hand = cached["by_hand"].as_bool().unwrap_or(false);
-        remote.alias = cached["alias"]
-            .as_str()
+        remote.seen = cached.seen;
+        remote.by_hand = cached.by_hand;
+        remote.alias = cached
+            .alias
+            .as_deref()
             .filter(|alias| !alias.trim().is_empty())
             .map(str::to_owned);
-        remote.deactivated = cached["deactivated"].as_bool().unwrap_or(false);
-        remote.untold = cached["untold"].as_bool().unwrap_or(false);
+        remote.deactivated = cached.deactivated;
+        remote.untold = cached.untold;
         if remote.deactivated {
             remote.state.link = LinkState::Deactivated;
         }
@@ -129,28 +123,18 @@ impl Remote {
     }
 
     /// What servers.json keeps of it.
-    pub fn cached(&self) -> Value {
-        let mut cached = json!({
-            "where": self.address,
-            "info": self.info,
-            "seen": self.seen,
-            "by_hand": self.by_hand,
-            "found_by": self.found_by,
-            "sessions": self.chats,
-        });
-        if cached["info"].is_null() {
-            cached["info"] = json!({});
+    pub fn cached(&self) -> CachedHost {
+        CachedHost {
+            address: self.address.clone(),
+            info: self.info.clone(),
+            seen: self.seen,
+            by_hand: self.by_hand,
+            found_by: self.found_by,
+            sessions: self.chats.clone(),
+            alias: self.alias.clone(),
+            deactivated: self.deactivated,
+            untold: self.untold,
         }
-        if let Some(alias) = &self.alias {
-            cached["alias"] = json!(alias);
-        }
-        if self.deactivated {
-            cached["deactivated"] = json!(true);
-        }
-        if self.untold {
-            cached["untold"] = json!(true);
-        }
-        cached
     }
 
     /// Its id, once it has said one.
@@ -220,17 +204,187 @@ pub fn valid_where(address: &Where) -> bool {
     }
 }
 
-fn parse_where(value: &Value) -> Option<Where> {
-    let known = ["via", "dest", "host", "path", "strict", "url"];
-    let place: Map<_, _> = value
-        .as_object()?
-        .iter()
-        .filter(|(key, _)| known.contains(&key.as_str()))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    serde_json::from_value(Value::Object(place))
-        .ok()
-        .filter(valid_where)
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn serialize_cached_info<S: Serializer>(
+    info: &Option<Info>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match info {
+        Some(info) => info.serialize(serializer),
+        None => serializer.serialize_map(Some(0))?.end(),
+    }
+}
+
+fn deserialize_cached_info<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Info>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum MaybeInfo {
+        Valid(Box<Info>),
+        Invalid(IgnoredAny),
+    }
+    Ok(match MaybeInfo::deserialize(deserializer)? {
+        MaybeInfo::Valid(info) => Some(*info),
+        MaybeInfo::Invalid(_) => None,
+    })
+}
+
+fn deserialize_cached_sessions<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Session>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum MaybeSession {
+        Valid(Box<Session>),
+        Invalid(IgnoredAny),
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum MaybeSessions {
+        List(Vec<MaybeSession>),
+        Invalid(IgnoredAny),
+    }
+    Ok(match MaybeSessions::deserialize(deserializer)? {
+        MaybeSessions::List(items) => items
+            .into_iter()
+            .filter_map(|item| match item {
+                MaybeSession::Valid(session) if valid_id(&session.id) => Some(*session),
+                _ => None,
+            })
+            .collect(),
+        MaybeSessions::Invalid(_) => Vec::new(),
+    })
+}
+
+fn deserialize_found_by<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FoundBy, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Maybe {
+        Valid(FoundBy),
+        Invalid(IgnoredAny),
+    }
+    Ok(match Maybe::deserialize(deserializer)? {
+        Maybe::Valid(v) => v,
+        Maybe::Invalid(_) => FoundBy::default(),
+    })
+}
+
+fn deserialize_or_default<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Maybe<T> {
+        Valid(T),
+        Invalid(IgnoredAny),
+    }
+    Ok(match Maybe::<T>::deserialize(deserializer)? {
+        Maybe::Valid(v) => v,
+        Maybe::Invalid(_) => T::default(),
+    })
+}
+
+/// One host's persisted entry in servers.json.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CachedHost {
+    #[serde(rename = "where")]
+    pub address: Where,
+    #[serde(
+        default,
+        serialize_with = "serialize_cached_info",
+        deserialize_with = "deserialize_cached_info"
+    )]
+    pub info: Option<Info>,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub seen: f64,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub by_hand: bool,
+    #[serde(default, deserialize_with = "deserialize_found_by")]
+    pub found_by: FoundBy,
+    #[serde(default, deserialize_with = "deserialize_cached_sessions")]
+    pub sessions: Vec<Session>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_or_default"
+    )]
+    pub alias: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "is_false",
+        deserialize_with = "deserialize_or_default"
+    )]
+    pub deactivated: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "is_false",
+        deserialize_with = "deserialize_or_default"
+    )]
+    pub untold: bool,
+}
+
+impl CachedHost {
+    pub fn id(&self) -> Option<&str> {
+        self.info.as_ref().map(|info| info.id.as_str())
+    }
+}
+
+fn deserialize_servers<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, CachedHost>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum MaybeHost {
+        Valid(Box<CachedHost>),
+        Invalid(IgnoredAny),
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum MaybeMap {
+        Map(BTreeMap<String, MaybeHost>),
+        Invalid(IgnoredAny),
+    }
+    Ok(match MaybeMap::deserialize(deserializer)? {
+        MaybeMap::Map(entries) => entries
+            .into_iter()
+            .filter_map(|(key, entry)| match entry {
+                MaybeHost::Valid(host) if valid_where(&host.address) => Some((key, *host)),
+                _ => None,
+            })
+            .collect(),
+        MaybeMap::Invalid(_) => BTreeMap::new(),
+    })
+}
+
+fn deserialize_removed<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeSet<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum MaybeStr {
+        Valid(String),
+        Invalid(IgnoredAny),
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum MaybeList {
+        List(Vec<MaybeStr>),
+        Invalid(IgnoredAny),
+    }
+    Ok(match MaybeList::deserialize(deserializer)? {
+        MaybeList::List(items) => items
+            .into_iter()
+            .filter_map(|item| match item {
+                MaybeStr::Valid(s) => Some(s),
+                MaybeStr::Invalid(_) => None,
+            })
+            .collect(),
+        MaybeList::Invalid(_) => BTreeSet::new(),
+    })
 }
 
 /// The hosts known, and the bookkeeping that servers.json is merged with.
@@ -268,35 +422,21 @@ pub struct Unlink {
     pub id: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct File {
-    pub servers: BTreeMap<String, Value>,
+    #[serde(default, deserialize_with = "deserialize_servers")]
+    pub servers: BTreeMap<String, CachedHost>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeSet::is_empty",
+        deserialize_with = "deserialize_removed"
+    )]
     pub removed: BTreeSet<String>,
 }
 
 impl File {
-    pub fn parse(value: &Value) -> Self {
-        let servers = value["servers"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(_, cached)| parse_where(&cached["where"]).is_some())
-            .map(|(key, cached)| (key.clone(), cached.clone()))
-            .collect();
-        let removed = value["removed"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|key| key.as_str().map(str::to_owned))
-            .collect();
-        Self { servers, removed }
-    }
-
-    pub fn to_value(&self) -> Value {
-        let mut file = json!({"servers": self.servers});
-        if !self.removed.is_empty() {
-            file["removed"] = json!(self.removed);
-        }
-        file
+    pub fn parse_bytes(bytes: &[u8]) -> Self {
+        serde_json::from_slice(bytes).unwrap_or_default()
     }
 }
 
@@ -309,17 +449,14 @@ impl HostBook {
             ..Self::default()
         };
         for (key, cached) in &file.servers {
-            if book.is_removed(key, cached["info"]["id"].as_str()) {
+            if book.is_removed(key, cached.id()) {
                 continue;
             }
-            let recent = now - cached["seen"].as_f64().unwrap_or(0.0) < FORGET.as_secs_f64();
-            if recent || cached["by_hand"] == true || cached["deactivated"] == true {
-                let address = parse_where(&cached["where"]).unwrap();
+            let recent = now - cached.seen < FORGET.as_secs_f64();
+            if recent || cached.by_hand || cached.deactivated {
                 let slot = book.slot();
-                book.remotes.insert(
-                    key.clone(),
-                    Remote::from_cached(slot, key.clone(), address, cached),
-                );
+                book.remotes
+                    .insert(key.clone(), Remote::from_cached(slot, key.clone(), cached));
             } else {
                 book.forgotten.insert(key.clone());
             }
@@ -680,13 +817,37 @@ impl HostBook {
                 };
                 let slot = self.slot();
                 let mut remote = Remote::new(slot, member.id.clone(), address, FoundBy::Mesh);
-                remote.state.info = serde_json::from_value(json!({
-                    "id": member.id,
-                    "name": member.name,
-                    "group": member.group,
-                    "host": member.host,
-                }))
-                .ok();
+                remote.state.info = Some(Info {
+                    id: member.id.clone(),
+                    name: member.name.clone(),
+                    group: member.group.clone(),
+                    version: None,
+                    traces: None,
+                    models: None,
+                    host: member.host.clone(),
+                    home: None,
+                    pid: None,
+                    checkout: None,
+                    groups: None,
+                    init: None,
+                    commit: None,
+                    made: None,
+                    behind: None,
+                    heads: None,
+                    update: None,
+                    restart: None,
+                    providers: None,
+                    mesh: None,
+                    notes: None,
+                    edits: None,
+                    phone: None,
+                    ops: None,
+                    telemetry: None,
+                    front: None,
+                    health: None,
+                    usage_alerts: None,
+                    tool_names: None,
+                });
                 self.remotes.insert(member.id.clone(), remote);
                 out.changed = true;
             }
@@ -743,22 +904,19 @@ impl HostBook {
     pub fn take_saved(&mut self, file: &File) -> bool {
         let mut changed = false;
         for (key, cached) in &file.servers {
-            let address = parse_where(&cached["where"]).unwrap();
             if self.remotes.contains_key(key)
                 || self.forgotten.contains(key)
-                || self.is_removed(key, cached["info"]["id"].as_str())
+                || self.is_removed(key, cached.id())
                 || self
                     .remotes
                     .values()
-                    .any(|remote| remote.address == address)
+                    .any(|remote| remote.address == cached.address)
             {
                 continue;
             }
             let slot = self.slot();
-            self.remotes.insert(
-                key.clone(),
-                Remote::from_cached(slot, key.clone(), address, cached),
-            );
+            self.remotes
+                .insert(key.clone(), Remote::from_cached(slot, key.clone(), cached));
             changed = true;
         }
         changed
@@ -783,14 +941,13 @@ impl HostBook {
             .map(|(key, remote)| (key.clone(), remote.cached()))
             .collect();
         for (key, cached) in &on_disk.servers {
-            let address = parse_where(&cached["where"]).unwrap();
             if !self.remotes.contains_key(key)
                 && !self.forgotten.contains(key)
-                && !self.is_removed(key, cached["info"]["id"].as_str())
+                && !self.is_removed(key, cached.id())
                 && !self
                     .remotes
                     .values()
-                    .any(|remote| remote.address == address)
+                    .any(|remote| remote.address == cached.address)
             {
                 servers.insert(key.clone(), cached.clone());
             }
@@ -824,10 +981,7 @@ impl HostBook {
             .servers
             .iter()
             .filter(|(key, cached)| {
-                !removed.contains(*key)
-                    && !cached["info"]["id"]
-                        .as_str()
-                        .is_some_and(|id| removed.contains(id))
+                !removed.contains(*key) && !cached.id().is_some_and(|id| removed.contains(id))
             })
             .map(|(key, cached)| (key.clone(), cached.clone()))
             .collect();

@@ -11,7 +11,12 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use serde_json::{Map, Value, json};
+use baude_wire::types::{
+    Account, AccountKind, AccountProvider, Accounts, AccountsMethod, AccountsOp, AccountsProvider,
+    AccountsReply, AccountsReplyAntigravityUsageAdditional, AccountsReplyTracked, AccountsWhat,
+    ChatLogin, ChatLoginMethod, ChatLoginState, Dep, Error as WireError, UsageLimit,
+};
+use serde_json::Value; // settings.json stores free-form user preferences (view/sort values).
 
 use crate::{copy::say, host_filter::HostChoice, prefs, state::Settings, when};
 
@@ -30,6 +35,43 @@ pub const CODEX_CLI: &str = "codex";
 pub const ANTIGRAVITY_CLI: &str = "antigravity";
 /// A row's limits, two to a line: their width.
 pub const LEDGER_W: f64 = 460.0;
+
+pub fn provider_str(provider: AccountProvider) -> &'static str {
+    match provider {
+        AccountProvider::Claude => "claude",
+        AccountProvider::Codex => "codex",
+        AccountProvider::Antigravity => "antigravity",
+    }
+}
+
+pub fn accounts_provider(provider: &str) -> AccountsProvider {
+    match provider {
+        "codex" => AccountsProvider::Codex,
+        "antigravity" => AccountsProvider::Antigravity,
+        _ => AccountsProvider::Claude,
+    }
+}
+
+fn accounts_req(what: AccountsWhat) -> Accounts {
+    Accounts {
+        op: AccountsOp::Value,
+        req: None,
+        trace: None,
+        what,
+        provider: None,
+        id: None,
+        session: None,
+        name: None,
+        token: None,
+        home: None,
+        folder: None,
+        on: None,
+        code: None,
+        method: None,
+        url: None,
+        cb: None,
+    }
+}
 
 /// A card's usage as the host last read it, till the page's own read answers.
 pub fn stale_opacity() -> f64 {
@@ -61,23 +103,48 @@ pub struct Limit {
 }
 
 /// The wire's UsageLimits as a card draws them.
-pub fn limits_of(usage: &Value) -> Vec<Limit> {
+pub fn limits_of(usage: &[UsageLimit]) -> Vec<Limit> {
     usage
-        .as_array()
-        .map(|limits| {
-            limits
-                .iter()
-                .filter_map(|u| {
-                    Some(Limit {
-                        key: u["key"].as_str().unwrap_or_default().to_owned(),
-                        name: u["name"].as_str()?.to_owned(),
-                        percent: u["percent"].as_f64()?,
-                        resets: u["resets"].as_f64(),
-                    })
-                })
-                .collect()
+        .iter()
+        .filter_map(|u| {
+            Some(Limit {
+                key: u.key.clone().unwrap_or_default(),
+                name: u.name.clone(),
+                percent: u.percent.as_f64()?,
+                resets: u.resets.as_ref().and_then(serde_json::Number::as_f64),
+            })
         })
-        .unwrap_or_default()
+        .collect()
+}
+
+/// Tracked Antigravity cost summary extracted from `AccountsReplyTracked` or `antigravity_usage`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackedCost {
+    pub cost_usd: Option<f64>,
+}
+
+impl From<&AccountsReplyTracked> for TrackedCost {
+    fn from(t: &AccountsReplyTracked) -> Self {
+        Self {
+            cost_usd: t
+                .cost_usd
+                .as_ref()
+                .and_then(Option::as_ref)
+                .and_then(serde_json::Number::as_f64),
+        }
+    }
+}
+
+impl From<&AccountsReplyAntigravityUsageAdditional> for TrackedCost {
+    fn from(t: &AccountsReplyAntigravityUsageAdditional) -> Self {
+        Self {
+            cost_usd: t
+                .cost_usd
+                .as_ref()
+                .and_then(Option::as_ref)
+                .and_then(serde_json::Number::as_f64),
+        }
+    }
 }
 
 /// A card's usage as read: its limits (and an Antigravity subscription's tracked cost), or what to say instead.
@@ -85,7 +152,7 @@ pub fn limits_of(usage: &Value) -> Vec<Limit> {
 pub enum Read {
     Limits {
         limits: Vec<Limit>,
-        tracked: Option<Value>,
+        tracked: Option<TrackedCost>,
     },
     Said(String),
 }
@@ -99,25 +166,30 @@ impl Read {
     }
 }
 
-fn has_cost(tracked: &Value) -> bool {
-    tracked["cost_usd"].is_number()
-}
-
 /// A usage answer as a card draws it: (its limits or what to say, when its chats' turns last said them).
-pub fn read_of(reply: &Value) -> (Read, Option<f64>) {
-    if let Some(error) = reply["error"].as_str() {
+pub fn read_of(reply: Result<&AccountsReply, &str>) -> (Read, Option<f64>) {
+    let reply = match reply {
+        Ok(r) => r,
+        Err(err) => return (Read::Said(err.to_owned()), None),
+    };
+    if let Some(error) = reply.error.as_deref() {
         return (Read::Said(error.to_owned()), None);
     }
-    if reply.get("tracked").is_some() {
-        let limits = limits_of(&reply["usage"]);
-        let tracked = reply["tracked"].clone();
-        if !limits.is_empty() || has_cost(&tracked) {
+    let as_of = reply.as_of.as_ref().and_then(serde_json::Number::as_f64);
+    let usage = reply.usage.as_ref().and_then(Option::as_deref).unwrap_or(&[]);
+    if let Some(tracked_opt) = &reply.tracked {
+        let limits = limits_of(usage);
+        let tracked = tracked_opt
+            .as_ref()
+            .map(TrackedCost::from)
+            .unwrap_or_default();
+        if !limits.is_empty() || tracked.cost_usd.is_some() {
             return (
                 Read::Limits {
                     limits,
                     tracked: Some(tracked),
                 },
-                reply["as_of"].as_f64(),
+                as_of,
             );
         }
         return (
@@ -125,18 +197,18 @@ pub fn read_of(reply: &Value) -> (Read, Option<f64>) {
             None,
         );
     }
-    if reply["usage"].as_array().is_some_and(|u| !u.is_empty()) {
+    if !usage.is_empty() {
         return (
             Read::Limits {
-                limits: limits_of(&reply["usage"]),
+                limits: limits_of(usage),
                 tracked: None,
             },
-            reply["as_of"].as_f64(),
+            as_of,
         );
     }
-    let key = if reply["api_key"].as_bool() == Some(true) {
+    let key = if reply.api_key == Some(true) {
         "subscriptions.no_limits"
-    } else if reply["after_turn"].as_bool() == Some(true) {
+    } else if reply.after_turn == Some(true) {
         "subscriptions.after_turn"
     } else {
         "subscriptions.usage_unavailable"
@@ -145,29 +217,41 @@ pub fn read_of(reply: &Value) -> (Read, Option<f64>) {
 }
 
 /// A subscription's usage read, as its host is asked it.
-pub fn usage_msg(key: &str) -> Value {
+pub fn usage_msg(key: &str) -> Accounts {
+    let mut req = accounts_req(AccountsWhat::Usage);
     match key {
         ANTIGRAVITY_CLI => {
-            json!({"op": "accounts", "what": "usage", "provider": "antigravity", "id": ""})
+            req.provider = Some(AccountsProvider::Antigravity);
+            req.id = Some(String::new());
         }
-        CODEX_CLI => json!({"op": "accounts", "what": "usage", "provider": "codex", "id": ""}),
-        _ => json!({"op": "accounts", "what": "usage", "id": key}),
+        CODEX_CLI => {
+            req.provider = Some(AccountsProvider::Codex);
+            req.id = Some(String::new());
+        }
+        _ => {
+            req.id = Some(key.to_owned());
+        }
     }
+    req
 }
 
 /// The page's list request.
-pub fn list_msg() -> Value {
-    json!({"op": "accounts", "what": "list"})
+pub fn list_msg() -> Accounts {
+    accounts_req(AccountsWhat::List)
 }
 
 /// A card's switch said to its host (what: disable, auto_disable, auto_resume).
-pub fn switch_msg(what: &str, provider: &str, key: &str, on: bool) -> Value {
+pub fn switch_msg(what: AccountsWhat, provider: &str, key: &str, on: bool) -> Accounts {
     let id = if key == CODEX_CLI || key == ANTIGRAVITY_CLI {
         ""
     } else {
         key
     };
-    json!({"op": "accounts", "what": what, "provider": provider, "id": id, "on": on})
+    let mut req = accounts_req(what);
+    req.provider = Some(accounts_provider(provider));
+    req.id = Some(id.to_owned());
+    req.on = Some(on);
+    req
 }
 
 /// The whole subscription's windows (accounts.WHOLE_WINDOWS) and Antigravity's model families.
@@ -357,7 +441,7 @@ pub fn limit_lines(read: Option<&Read>, as_of: Option<f64>, columns: usize) -> L
         })
         .collect();
     let mut notes = vec![];
-    if let Some(cost) = tracked.as_ref().and_then(|t| t["cost_usd"].as_f64()) {
+    if let Some(cost) = tracked.as_ref().and_then(|t| t.cost_usd) {
         notes.push(say(
             "subscriptions.antigravity_cost",
             &[("cost", format!("{cost:.4}").into())],
@@ -389,13 +473,13 @@ pub fn fmt_g(n: f64) -> String {
 #[derive(Clone, Debug, Default)]
 pub struct HostSubs {
     pub host: Option<HostChoice>,
-    pub accounts: Vec<Value>,
+    pub accounts: Vec<Account>,
     pub claude_cli: bool,
     pub antigravity_cli: bool,
     pub ag_pending: bool,
-    pub missing: Map<String, Value>,
+    pub missing: BTreeMap<String, Dep>,
     pub codex_usage: bool,
-    pub tracked: Map<String, Value>,
+    pub tracked: BTreeMap<String, TrackedCost>,
     pub disabled: BTreeSet<String>,
     pub auto: BTreeSet<String>,
     pub resumes: BTreeSet<String>,
@@ -452,47 +536,46 @@ impl HostSubs {
 
     /// An accounts answer taken: its accounts and what the host has (an error's: the error, unless it carries
     /// accounts). Returns the usage keys not read yet.
-    pub fn took(&mut self, reply: &Value) -> Vec<String> {
-        if reply.get("accounts").is_none() {
-            if reply["what"] == "list" || reply["op"] != "accounts" {
-                self.error = reply["error"].as_str().map(str::to_owned);
+    pub fn took(&mut self, reply: Result<&AccountsReply, &str>) -> Vec<String> {
+        let reply = match reply {
+            Ok(r) => r,
+            Err(err) => {
+                self.error = Some(err.to_owned());
+                return vec![];
+            }
+        };
+        let Some(accounts) = &reply.accounts else {
+            if reply.what.as_deref() == Some("list") {
+                self.error = reply.error.clone();
             }
             return vec![];
-        }
+        };
         self.error = None;
-        self.accounts = reply["accounts"].as_array().cloned().unwrap_or_default();
-        self.last = reply["last_usage"]
-            .as_object()
+        self.accounts = accounts.clone();
+        self.last = reply
+            .last_usage
+            .as_ref()
             .map(|last| {
                 last.iter()
-                    .map(|(k, r)| (k.clone(), limits_of(&r["usage"])))
+                    .map(|(k, r)| (k.clone(), limits_of(&r.usage)))
                     .collect()
             })
             .unwrap_or_default();
-        if let Some(cli) = reply["claude_cli"].as_bool() {
+        if let Some(cli) = reply.claude_cli {
             self.claude_cli = cli;
         }
-        self.antigravity_cli = reply["antigravity_cli"].as_bool() == Some(true);
-        self.ag_pending = reply["antigravity_cli_pending"].as_bool() == Some(true);
-        self.missing = reply["missing"].as_object().cloned().unwrap_or_default();
-        self.codex_usage = reply["codex_usage"].as_bool() == Some(true);
-        self.tracked = reply["antigravity_usage"]
-            .as_object()
-            .cloned()
+        self.antigravity_cli = reply.antigravity_cli == Some(true);
+        self.ag_pending = reply.antigravity_cli_pending == Some(true);
+        self.missing = reply.missing.clone().unwrap_or_default();
+        self.codex_usage = reply.codex_usage == Some(true);
+        self.tracked = reply
+            .antigravity_usage
+            .as_ref()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), TrackedCost::from(v))).collect())
             .unwrap_or_default();
-        let set = |key: &str| -> BTreeSet<String> {
-            reply[key]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        self.disabled = set("disabled");
-        self.auto = set("auto_disable");
-        self.resumes = set("auto_resume");
+        self.disabled = reply.disabled.iter().flatten().cloned().collect();
+        self.auto = reply.auto_disable.iter().flatten().cloned().collect();
+        self.resumes = reply.auto_resume.iter().flatten().cloned().collect();
         self.keep();
         self.usage_ids()
             .into_iter()
@@ -501,7 +584,7 @@ impl HostSubs {
     }
 
     /// A usage answer taken for key.
-    pub fn read(&mut self, key: &str, reply: &Value) {
+    pub fn read(&mut self, key: &str, reply: Result<&AccountsReply, &str>) {
         self.reading.remove(key);
         self.usage.insert(key.to_owned(), read_of(reply));
         self.keep();
@@ -516,10 +599,10 @@ impl HostSubs {
         }
     }
 
-    fn accounts_of<'a>(&'a self, provider: &'a str) -> impl Iterator<Item = &'a Value> + 'a {
+    fn accounts_of<'a>(&'a self, provider: &'a str) -> impl Iterator<Item = &'a Account> + 'a {
         self.accounts
             .iter()
-            .filter(move |a| a["provider"] == provider)
+            .filter(move |a| provider_str(a.provider) == provider)
     }
 
     /// The subscriptions whose usage is read, by usage key.
@@ -528,26 +611,17 @@ impl HostSubs {
         if self.claude_cli {
             out.push(String::new());
         }
-        out.extend(
-            self.accounts_of("claude")
-                .filter_map(|a| a["id"].as_str().map(str::to_owned)),
-        );
+        out.extend(self.accounts_of("claude").map(|a| a.id.clone()));
         if self.cli_card("codex") {
             out.push(CODEX_CLI.into());
         }
         if self.codex_usage {
-            out.extend(
-                self.accounts_of("codex")
-                    .filter_map(|a| a["id"].as_str().map(str::to_owned)),
-            );
+            out.extend(self.accounts_of("codex").map(|a| a.id.clone()));
         }
         if self.cli_card("antigravity") {
             out.push(ANTIGRAVITY_CLI.into());
         }
-        out.extend(
-            self.accounts_of("antigravity")
-                .filter_map(|a| a["id"].as_str().map(str::to_owned)),
-        );
+        out.extend(self.accounts_of("antigravity").map(|a| a.id.clone()));
         out
     }
 
@@ -572,15 +646,15 @@ impl HostSubs {
         out
     }
 
-    fn card(&self, provider: &str, account: Option<&Value>) -> Card {
+    fn card(&self, provider: &str, account: Option<&Account>) -> Card {
         let key = match (account, provider) {
-            (Some(a), _) => a["id"].as_str().unwrap_or_default().to_owned(),
+            (Some(a), _) => a.id.clone(),
             (None, "claude") => String::new(),
             (None, "antigravity") => ANTIGRAVITY_CLI.into(),
             (None, _) => CODEX_CLI.into(),
         };
         let name = account
-            .and_then(|a| a["name"].as_str().map(str::to_owned))
+            .map(|a| a.name.clone())
             .unwrap_or_else(|| say("subscriptions.cli_default", &[]));
         let has_bars = provider != "codex" || self.codex_usage;
         let (read, stale, as_of) = self.shown(provider, &key);
@@ -626,7 +700,7 @@ impl HostSubs {
         }
         if provider == "antigravity"
             && read.is_none()
-            && let Some(tracked) = self.tracked.get(key).filter(|t| has_cost(t))
+            && let Some(tracked) = self.tracked.get(key).filter(|t| t.cost_usd.is_some())
         {
             read = Some(Read::Limits {
                 limits: vec![],
@@ -644,7 +718,7 @@ pub struct Card {
     /// Its usage key: an account's id, "" for Claude's CLI default, CODEX_CLI, ANTIGRAVITY_CLI.
     pub key: String,
     pub name: String,
-    pub account: Option<Value>,
+    pub account: Option<Account>,
     pub disabled: bool,
     pub auto: bool,
     pub resume: bool,
@@ -691,7 +765,7 @@ impl Card {
     pub fn menu(&self) -> Vec<Vec<MenuItem>> {
         let mut out = vec![];
         if let Some(account) = &self.account {
-            let again = if account["kind"] == "token" {
+            let again = if account.kind == AccountKind::Token {
                 "subscriptions.replace_token"
             } else {
                 "subscriptions.sign_in_again"
@@ -744,11 +818,11 @@ impl Card {
     }
 
     /// A switch's request (Disable, Auto Disable, Auto Resume), flipping what the card shows.
-    pub fn switch(&self, action: CardAction) -> Option<Value> {
+    pub fn switch(&self, action: CardAction) -> Option<Accounts> {
         let (what, on) = match action {
-            CardAction::Disable => ("disable", !self.disabled),
-            CardAction::AutoDisable => ("auto_disable", !self.auto),
-            CardAction::AutoResume => ("auto_resume", !self.resume),
+            CardAction::Disable => (AccountsWhat::Disable, !self.disabled),
+            CardAction::AutoDisable => (AccountsWhat::AutoDisable, !self.auto),
+            CardAction::AutoResume => (AccountsWhat::AutoResume, !self.resume),
             _ => return None,
         };
         Some(switch_msg(what, &self.provider, &self.key, on))
@@ -757,7 +831,7 @@ impl Card {
     pub fn account_id(&self) -> &str {
         self.account
             .as_ref()
-            .and_then(|a| a["id"].as_str())
+            .map(|a| a.id.as_str())
             .unwrap_or_default()
     }
 }
@@ -1113,48 +1187,77 @@ impl AddWords {
 }
 
 /// What an Add account dialog sends: an add (Token, Folder) or a sign-in (Login).
-pub fn add_msg(provider: &str, source: Source, name: &str, text: &str) -> Value {
+pub fn add_msg(provider: &str, source: Source, name: &str, text: &str) -> Accounts {
     match (source, provider) {
         (Source::Login, "claude") => {
-            json!({"op": "accounts", "what": "sign_in", "provider": "claude", "name": name})
+            let mut req = accounts_req(AccountsWhat::SignIn);
+            req.provider = Some(AccountsProvider::Claude);
+            req.name = Some(name.to_owned());
+            req
         }
         (Source::Login, "antigravity") => {
-            json!({"op": "accounts", "what": "sign_in", "provider": "antigravity", "name": name})
+            let mut req = accounts_req(AccountsWhat::SignIn);
+            req.provider = Some(AccountsProvider::Antigravity);
+            req.name = Some(name.to_owned());
+            req
         }
-        (Source::Login, _) => json!({"op": "accounts", "what": "sign_in", "name": name}),
+        (Source::Login, _) => {
+            let mut req = accounts_req(AccountsWhat::SignIn);
+            req.name = Some(name.to_owned());
+            req
+        }
         (Source::Token, _) => {
-            json!({"op": "accounts", "what": "add", "provider": provider, "name": name, "token": text})
+            let mut req = accounts_req(AccountsWhat::Add);
+            req.provider = Some(accounts_provider(provider));
+            req.name = Some(name.to_owned());
+            req.token = Some(text.to_owned());
+            req
         }
         (Source::Folder, "claude") => {
-            json!({"op": "accounts", "what": "add", "provider": "claude", "name": name, "folder": text})
+            let mut req = accounts_req(AccountsWhat::Add);
+            req.provider = Some(AccountsProvider::Claude);
+            req.name = Some(name.to_owned());
+            req.folder = Some(text.to_owned());
+            req
         }
         (Source::Folder, _) => {
-            json!({"op": "accounts", "what": "add", "provider": provider, "name": name, "home": text})
+            let mut req = accounts_req(AccountsWhat::Add);
+            req.provider = Some(accounts_provider(provider));
+            req.name = Some(name.to_owned());
+            req.home = Some(text.to_owned());
+            req
         }
     }
 }
 
-pub fn rename_msg(id: &str, name: &str) -> Value {
-    json!({"op": "accounts", "what": "rename", "id": id, "name": name})
+pub fn rename_msg(id: &str, name: &str) -> Accounts {
+    let mut req = accounts_req(AccountsWhat::Rename);
+    req.id = Some(id.to_owned());
+    req.name = Some(name.to_owned());
+    req
 }
 
-pub fn token_msg(id: &str, token: &str) -> Value {
-    json!({"op": "accounts", "what": "token", "id": id, "token": token})
+pub fn token_msg(id: &str, token: &str) -> Accounts {
+    let mut req = accounts_req(AccountsWhat::Token);
+    req.id = Some(id.to_owned());
+    req.token = Some(token.to_owned());
+    req
 }
 
-pub fn remove_msg(id: &str) -> Value {
-    json!({"op": "accounts", "what": "remove", "id": id})
+pub fn remove_msg(id: &str) -> Accounts {
+    let mut req = accounts_req(AccountsWhat::Remove);
+    req.id = Some(id.to_owned());
+    req
 }
 
 /// Sign In Again's sign-in for an account (no fields: it starts at once, BaudeInternal#389).
-pub fn sign_in_again_msg(account: &Value) -> Value {
-    let id = account["id"].as_str().unwrap_or_default();
-    match account["provider"].as_str() {
-        Some("antigravity") => {
-            json!({"op": "accounts", "what": "sign_in", "provider": "antigravity", "id": id})
-        }
-        _ => json!({"op": "accounts", "what": "sign_in", "id": id}),
+pub fn sign_in_again_msg(account: &Account) -> Accounts {
+    let mut req = accounts_req(AccountsWhat::SignIn);
+    req.id = Some(account.id.clone());
+    if account.provider == AccountProvider::Antigravity {
+        req.provider = Some(AccountsProvider::Antigravity);
     }
+    req
 }
 
 /// A sign-in's card as both frontends draw it (subscriptionpage._ClaudeLogin, CodexLogin): a bold title, a line
@@ -1224,9 +1327,22 @@ impl SignInCard {
             signing_in_key: "subscriptions.codex_signing_in",
             ..Default::default()
         };
-        card.login(
-            &json!({"state": "signing_in", "method": if device {"device"} else {"browser"}}),
-        );
+        card.login(&ChatLogin {
+            state: ChatLoginState::SigningIn,
+            method: Some(if device {
+                ChatLoginMethod::Device
+            } else {
+                ChatLoginMethod::Browser
+            }),
+            url: None,
+            code: None,
+            port: None,
+            opened: None,
+            expired: None,
+            reason: None,
+            who: None,
+            turn: None,
+        });
         card
     }
 
@@ -1269,22 +1385,26 @@ impl SignInCard {
     }
 
     /// Codex's state as the host says it now (ChatLogin).
-    pub fn login(&mut self, login: &Value) {
-        let state = login["state"].as_str().unwrap_or_default();
-        let url = login["url"].as_str().filter(|u| !u.is_empty());
-        let browser = login["method"] != "device";
+    pub fn login(&mut self, login: &ChatLogin) {
+        let url = login.url.as_deref().filter(|u| !u.is_empty());
+        let browser = login.method != Some(ChatLoginMethod::Device);
         self.method_device = !browser;
         self.device_code = None;
-        self.address_box = state == "signing_in" && browser && url.is_some() && !self.here;
+        self.address_box =
+            login.state == ChatLoginState::SigningIn && browser && url.is_some() && !self.here;
         if !self.address_box {
             self.note = None;
         }
-        self.cancel = state == "signing_in";
-        self.again = state == "failed";
-        self.device = browser && (state == "signing_in" || state == "failed");
+        self.cancel = login.state == ChatLoginState::SigningIn;
+        self.again = login.state == ChatLoginState::Failed;
+        self.device = browser
+            && matches!(
+                login.state,
+                ChatLoginState::SigningIn | ChatLoginState::Failed
+            );
         self.relay_port = None;
-        match (state, url) {
-            ("signing_in", None) => {
+        match (login.state, url) {
+            (ChatLoginState::SigningIn, None) => {
                 self.title = say("subscriptions.codex_signing_in", &[]);
                 let key = if browser {
                     "sign_in.starting"
@@ -1294,10 +1414,10 @@ impl SignInCard {
                 self.body = Some((say(key, &[]), None, String::new()));
                 self.dim = true;
             }
-            ("signing_in", Some(url)) => {
+            (ChatLoginState::SigningIn, Some(url)) => {
                 if self.here && self.opened.as_deref() != Some(url) {
                     self.opened = Some(url.to_owned());
-                    if login["opened"].as_bool() != Some(true) {
+                    if login.opened != Some(true) {
                         self.open = Some(url.to_owned());
                     }
                 }
@@ -1315,19 +1435,25 @@ impl SignInCard {
                     )
                 });
                 if !self.here && browser {
-                    self.relay_port = login["port"].as_u64().and_then(|p| u16::try_from(p).ok());
+                    self.relay_port = login
+                        .port
+                        .as_ref()
+                        .and_then(baude_wire::Integer::as_i64)
+                        .and_then(|p| u16::try_from(p).ok());
                 }
                 self.title = say("subscriptions.codex_signing_in", &[]);
                 self.dim = false;
                 self.device_code = (!browser)
-                    .then(|| login["code"].as_str().map(str::to_owned))
+                    .then(|| login.code.clone())
                     .flatten()
                     .filter(|c| !c.is_empty());
             }
-            ("signed_in", _) => {
+            (ChatLoginState::SignedIn, _) => {
                 self.title = say("subscriptions.codex_signed_in", &[]);
-                let who = login["who"]
-                    .as_str()
+                let who = login
+                    .who
+                    .as_ref()
+                    .and_then(Option::as_deref)
                     .map(|who| say("sign_in.as_who", &[("who", who.into())]));
                 self.body = Some((who.unwrap_or_default(), None, String::new()));
                 self.dim = false;
@@ -1335,8 +1461,10 @@ impl SignInCard {
             }
             _ => {
                 self.title = say("sign_in.failed", &[]);
-                let why = login["reason"]
-                    .as_str()
+                let why = login
+                    .reason
+                    .as_ref()
+                    .and_then(Option::as_deref)
                     .map(str::to_owned)
                     .unwrap_or_else(|| say("subscriptions.codex_failed", &[]));
                 self.body = Some((why, None, String::new()));
@@ -1346,50 +1474,88 @@ impl SignInCard {
     }
 
     /// Its end: signed in (true: the dialog closes, for Claude's), or why not, with Try Again.
-    pub fn ended(&mut self, reply: &Value) -> bool {
+    pub fn ended(&mut self, reply: Result<&AccountsReply, &str>) -> bool {
         if self.codex {
-            let login = if reply.get("login").is_some() {
-                reply["login"].clone()
-            } else if reply["signed_in"].as_bool() == Some(true) {
-                json!({"state": "signed_in", "who": reply["who"]})
+            let method = Some(if self.method_device {
+                ChatLoginMethod::Device
             } else {
-                json!({"state": "failed", "reason": reply["error"], "method": if self.method_device {"device"} else {"browser"}})
+                ChatLoginMethod::Browser
+            });
+            let login = match reply {
+                Ok(r) if r.login.is_some() => r.login.clone().unwrap(),
+                Ok(r) if r.signed_in == Some(true) => ChatLogin {
+                    state: ChatLoginState::SignedIn,
+                    method,
+                    url: None,
+                    code: None,
+                    port: None,
+                    opened: None,
+                    expired: None,
+                    reason: None,
+                    who: r.who.clone(),
+                    turn: None,
+                },
+                Ok(r) => ChatLogin {
+                    state: ChatLoginState::Failed,
+                    method,
+                    url: None,
+                    code: None,
+                    port: None,
+                    opened: None,
+                    expired: None,
+                    reason: Some(r.error.clone()),
+                    who: None,
+                    turn: None,
+                },
+                Err(err) => ChatLogin {
+                    state: ChatLoginState::Failed,
+                    method,
+                    url: None,
+                    code: None,
+                    port: None,
+                    opened: None,
+                    expired: None,
+                    reason: Some(Some(err.to_owned())),
+                    who: None,
+                    turn: None,
+                },
             };
             self.login(&login);
             return false;
         }
-        if reply.get("error").is_none() {
+        let error = match reply {
+            Ok(r) => r.error.as_deref(),
+            Err(err) => Some(err),
+        };
+        let Some(error) = error else {
             self.done = true;
             return true;
-        }
+        };
         self.code_box = false;
         self.note = None;
         self.cancel = false;
         self.again = true;
         self.title = say("sign_in.failed", &[]);
-        self.body = Some((
-            reply["error"].as_str().unwrap_or_default().to_owned(),
-            None,
-            String::new(),
-        ));
+        self.body = Some((error.to_owned(), None, String::new()));
         self.dim = true;
         false
     }
 
     /// The answer to a pasted address: nothing where codex took it, else why not.
-    pub fn pasted(&mut self, m: &Value) -> bool {
+    pub fn pasted(&mut self, reply: &AccountsReply) -> bool {
         self.checking = false;
-        let page = &m["page"];
-        if let Some(error) = m["error"].as_str() {
-            self.note = Some(error.to_owned());
+        if let Some(error) = &reply.error {
+            self.note = Some(error.clone());
             false
-        } else if page["status"].as_u64().unwrap_or(200) >= 400
-            && page["type"]
-                .as_str()
+        } else if let Some(page) = &reply.page
+            && page.status.as_i64().unwrap_or(200) >= 400
+            && page
+                .r#type
+                .as_deref()
                 .unwrap_or_default()
                 .starts_with("text/plain")
         {
-            self.note = page["body"].as_str().map(str::to_owned);
+            self.note = Some(page.body.clone());
             false
         } else {
             self.note = None;
@@ -1409,11 +1575,11 @@ pub enum SignInEvent {
     /// A line Claude's (or Antigravity's) sign-in wrote.
     Line(String),
     /// Codex's state.
-    Login(Value),
+    Login(ChatLogin),
     /// A callback's page (Codex's browser sign-in passed back), by its cb.
-    Page(Value),
-    /// Its end (the accounts answer, an error's too).
-    End(Value),
+    Page(AccountsReply),
+    /// Its end (the accounts answer, or an error string).
+    End(Result<AccountsReply, String>),
 }
 
 /// A sign-in running on its own connection to the host: dropping it closes that connection, which stops the
@@ -1436,7 +1602,7 @@ impl SignIn {
     /// msg sent on a new connection to the host at address; what it hears given to events.
     pub async fn start(
         address: baude_wire::types::Where,
-        msg: Value,
+        msg: Accounts,
         events: tokio::sync::mpsc::UnboundedSender<SignInEvent>,
     ) -> Result<Self, String> {
         let endpoint = crate::connection::Endpoint::try_from(address).map_err(|e| e.to_string())?;
@@ -1447,36 +1613,47 @@ impl SignIn {
         .await
         .map_err(|e| e.to_string())?;
         let client = connection.client.clone();
-        let mut replies = client.request(msg).await.map_err(|e| e.to_string())?;
+        let mut replies = client.stream(&msg).await.map_err(|e| e.to_string())?;
         let req = replies.id();
         let task = tokio::spawn(async move {
             let mut ended = false;
             loop {
-                let Ok(m) = replies.recv().await else {
+                let Ok(frame) = replies.recv().await else {
                     if !ended {
-                        let _ = events.send(SignInEvent::End(json!({
-                            "error": say("host_status.connection_dropped", &[])
-                        })));
+                        let _ = events.send(SignInEvent::End(Err(say(
+                            "host_status.connection_dropped",
+                            &[],
+                        ))));
                     }
                     return;
                 };
-                if m["op"] != "accounts" {
-                    let _ = events.send(SignInEvent::End(
-                        json!({"error": crate::host_ask::said(&m)}),
-                    ));
+                if frame.op != "accounts" {
+                    let msg = if frame.op == "error" {
+                        frame
+                            .decode::<WireError>()
+                            .map(|e| e.error)
+                            .unwrap_or_else(|_| say("host_status.no_answer", &[]))
+                    } else {
+                        say("host_status.no_answer", &[])
+                    };
+                    let _ = events.send(SignInEvent::End(Err(msg)));
                     return;
                 }
-                if m["what"] == "callback" {
-                    let _ = events.send(SignInEvent::Page(m));
-                } else if m.get("line").is_some() && m.get("accounts").is_none() {
-                    let _ = events.send(SignInEvent::Line(
-                        m["line"].as_str().unwrap_or_default().to_owned(),
-                    ));
-                } else if m.get("login").is_some() && m.get("accounts").is_none() {
-                    let _ = events.send(SignInEvent::Login(m["login"].clone()));
+                let Ok(reply) = frame.decode::<AccountsReply>() else {
+                    let _ = events.send(SignInEvent::End(Err(say("host_status.no_answer", &[]))));
+                    return;
+                };
+                if reply.what.as_deref() == Some("callback") {
+                    let _ = events.send(SignInEvent::Page(reply));
+                } else if reply.line.is_some() && reply.accounts.is_none() {
+                    let _ = events.send(SignInEvent::Line(reply.line.unwrap_or_default()));
+                } else if let Some(login) = reply.login.as_ref()
+                    && reply.accounts.is_none()
+                {
+                    let _ = events.send(SignInEvent::Login(login.clone()));
                 } else {
                     ended = true;
-                    let _ = events.send(SignInEvent::End(m));
+                    let _ = events.send(SignInEvent::End(Ok(reply)));
                 }
             }
         });
@@ -1490,30 +1667,71 @@ impl SignIn {
     }
 
     /// Another accounts message on the sign-in's request (a code, a callback).
-    pub async fn send(&self, mut msg: Value) -> bool {
-        msg["op"] = json!("accounts");
-        msg["req"] = json!(self.req);
-        self.client.notify(msg).await.is_ok()
+    pub async fn send(&self, mut msg: Accounts) -> bool {
+        msg.req = Some(Some(self.req.into()));
+        self.client.send(&msg).await.is_ok()
     }
 
     /// The code the page showed, sent to Claude's sign-in.
     pub async fn code(&self, code: &str) -> bool {
-        self.send(json!({"what": "code", "code": code})).await
+        let mut msg = accounts_req(AccountsWhat::Code);
+        msg.code = Some(code.to_owned());
+        self.send(msg).await
     }
 
     /// An address the browser ended on, passed to Codex's sign-in: its cb, to match the page that comes back.
     pub async fn callback(&mut self, url: &str) -> Option<i64> {
         self.seq += 1;
         let cb = self.seq;
-        self.send(json!({"what": "callback", "url": url, "cb": cb}))
-            .await
-            .then_some(cb)
+        let mut msg = accounts_req(AccountsWhat::Callback);
+        msg.url = Some(url.to_owned());
+        msg.cb = Some(cb.into());
+        self.send(msg).await.then_some(cb)
     }
+}
+
+/// Set Codex sign-in method to device code on an existing sign-in request.
+pub fn as_device(mut msg: Accounts) -> Accounts {
+    msg.method = Some(AccountsMethod::Device);
+    msg
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use baude_wire::types::{AccountsReplyOp, UsageReading};
+
+    fn empty_reply() -> AccountsReply {
+        AccountsReply {
+            op: AccountsReplyOp::Value,
+            req: None,
+            what: None,
+            error: None,
+            accounts: None,
+            defaults: None,
+            usage: None,
+            as_of: None,
+            after_turn: None,
+            api_key: None,
+            line: None,
+            login: None,
+            page: None,
+            cb: None,
+            signed_in: None,
+            claude_cli: None,
+            antigravity_cli: None,
+            antigravity_cli_pending: None,
+            codex_usage: None,
+            tracked: None,
+            antigravity_usage: None,
+            missing: None,
+            disabled: None,
+            auto_disable: None,
+            auto_resume: None,
+            last_usage: None,
+            who: None,
+        }
+    }
 
     fn section() -> HostSubs {
         let mut s = HostSubs::new(HostChoice {
@@ -1521,14 +1739,58 @@ mod tests {
             remote: "here".into(),
             name: "local".into(),
         });
-        s.took(&json!({
-            "op": "accounts", "what": "list",
-            "accounts": [{"id": "w", "provider": "claude", "name": "Work", "kind": "folder"},
-                         {"id": "t", "provider": "claude", "name": "Token", "kind": "token"}],
-            "claude_cli": true, "codex_usage": true, "missing": {"codex": {}},
-            "disabled": ["t"], "auto_disable": [], "auto_resume": ["w"],
-            "last_usage": {"w": {"read": 1, "usage": [{"key": "five_hour", "name": "5h", "percent": 40}]}}
-        }));
+        let mut missing = BTreeMap::new();
+        missing.insert(
+            "codex".into(),
+            Dep {
+                dep: "codex".into(),
+                name: "Codex".into(),
+                r#where: None,
+                present: false,
+                fix: None,
+                link: None,
+                group: None,
+                check: None,
+                ready: None,
+            },
+        );
+        let mut last_usage = BTreeMap::new();
+        last_usage.insert(
+            "w".into(),
+            UsageReading {
+                read: serde_json::Number::from(1),
+                usage: vec![UsageLimit {
+                    key: Some("five_hour".into()),
+                    name: "5h".into(),
+                    percent: serde_json::Number::from(40),
+                    resets: None,
+                }],
+            },
+        );
+        let mut reply = empty_reply();
+        reply.what = Some("list".into());
+        reply.accounts = Some(vec![
+            Account {
+                id: "w".into(),
+                provider: AccountProvider::Claude,
+                name: "Work".into(),
+                kind: AccountKind::Folder,
+            },
+            Account {
+                id: "t".into(),
+                provider: AccountProvider::Claude,
+                name: "Token".into(),
+                kind: AccountKind::Token,
+            },
+        ]);
+        reply.claude_cli = Some(true);
+        reply.codex_usage = Some(true);
+        reply.missing = Some(missing);
+        reply.disabled = Some(vec!["t".into()]);
+        reply.auto_disable = Some(vec![]);
+        reply.auto_resume = Some(vec!["w".into()]);
+        reply.last_usage = Some(last_usage);
+        s.took(Ok(&reply));
         s
     }
 
@@ -1550,18 +1812,25 @@ mod tests {
     #[test]
     fn spent_cards_go_last() {
         let mut s = section();
-        s.read(
-            "w",
-            &json!({"usage": [{"key": "seven_day", "name": "Week", "percent": 100}]}),
-        );
+        let mut reply = empty_reply();
+        reply.usage = Some(Some(vec![UsageLimit {
+            key: Some("seven_day".into()),
+            name: "Week".into(),
+            percent: serde_json::Number::from(100),
+            resets: None,
+        }]));
+        s.read("w", Ok(&reply));
         let groups = arrange(&[s], View::Host, None);
         assert_eq!(groups.last().unwrap().heading, Heading::Exhausted);
     }
 
     #[test]
     fn reads_say_why_not() {
+        let mut reply = empty_reply();
+        reply.usage = Some(None);
+        reply.after_turn = Some(true);
         assert_eq!(
-            read_of(&json!({"usage": null, "after_turn": true})).0,
+            read_of(Ok(&reply)).0,
             Read::Said(say("subscriptions.after_turn", &[]))
         );
         assert_eq!(fmt_g(25.0), "25");

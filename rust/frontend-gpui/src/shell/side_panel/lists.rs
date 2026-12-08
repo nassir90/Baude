@@ -152,7 +152,7 @@ pub fn with<R>(
 fn fetch_subagents(
     shell: &Shell,
     item: HostItem,
-    have: serde_json::Value,
+    have: work::SubagentsHave,
     cx: &mut Context<Shell>,
 ) {
     let Some(client) = shell.network.client(&item.host) else {

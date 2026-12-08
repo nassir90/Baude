@@ -7,8 +7,13 @@ use client_core::{
     copy::say,
     deps_page::{self, DepEnd},
     host_filter::{self, HostChoice, Picked},
+    models,
     subscriptions::{self as subs, Card, CardAction, Heading, HostSubs, Lines, View},
-    telemetry_page::{self as tp, Row},
+    telemetry_page::{self as tp, Row, TelemetryRequest},
+    wire::types::{
+        AccessReply, AccessSet, AccessSetReply, AccountKind, AccountsReply, Deciders,
+        DecidersReply, Dep, DepsReply,
+    },
 };
 use gpui::{
     AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -16,7 +21,7 @@ use gpui::{
     px,
 };
 use gpui_component::input::Input;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{
     Shell,
@@ -145,7 +150,7 @@ impl Shell {
 
     fn subs_list(&mut self, host: &HostChoice, cx: &mut Context<Self>) {
         let h = host.clone();
-        self.ask_host(
+        self.call_host::<_, AccountsReply>(
             &host.remote,
             subs::list_msg(),
             cx,
@@ -156,7 +161,7 @@ impl Shell {
                     .iter_mut()
                     .find(|s| s.host.as_ref() == Some(&h))
                 {
-                    Some(section) => section.took(&reply),
+                    Some(section) => section.took(reply.as_ref().map_err(String::as_str)),
                     None => return,
                 };
                 this.read_usage(&h, unread, cx);
@@ -196,7 +201,7 @@ impl Shell {
         for key in keys {
             let h = host.clone();
             let k = key.clone();
-            self.ask_host(
+            self.call_host::<_, AccountsReply>(
                 &host.remote,
                 subs::usage_msg(&key),
                 cx,
@@ -207,7 +212,7 @@ impl Shell {
                         .iter_mut()
                         .find(|s| s.host.as_ref() == Some(&h))
                     {
-                        section.read(&k, &reply);
+                        section.read(&k, reply.as_ref().map_err(String::as_str));
                     }
                 },
             );
@@ -471,8 +476,13 @@ impl Shell {
                     return;
                 };
                 let h = host.clone();
-                self.ask_host(&host.remote, msg, cx, move |this, reply, cx| {
-                    if let Some(e) = client_core::host_ask::failed(&reply) {
+                self.call_host::<_, AccountsReply>(&host.remote, msg, cx, move |this, reply, cx| {
+                    if let Some(e) = reply
+                        .as_ref()
+                        .err()
+                        .map(String::as_str)
+                        .or_else(|| reply.as_ref().ok().and_then(|r| r.error.as_deref()))
+                    {
                         let e = e.to_owned();
                         this.toast(e, cx);
                     }
@@ -482,7 +492,7 @@ impl Shell {
                         .iter_mut()
                         .find(|s| s.host.as_ref() == Some(&h))
                     {
-                        section.took(&reply);
+                        section.took(reply.as_ref().map_err(String::as_str));
                     }
                 });
             }
@@ -495,7 +505,11 @@ impl Shell {
                 cx,
             ),
             CardAction::SignInAgain => {
-                let kind = if card.account.as_ref().is_some_and(|a| a["kind"] == "token") {
+                let kind = if card
+                    .account
+                    .as_ref()
+                    .is_some_and(|a| a.kind == AccountKind::Token)
+                {
                     super::area::FormKind::Token
                 } else {
                     super::area::FormKind::SignInAgain
@@ -537,7 +551,7 @@ impl Shell {
     }
 
     /// A subscriptions section's answer taken (from a dialog's request).
-    pub(super) fn subs_took(&mut self, host_key: &str, reply: &Value) {
+    pub(super) fn subs_took(&mut self, host_key: &str, reply: Result<&AccountsReply, &str>) {
         if let Some(section) = self
             .area
             .subs
@@ -581,7 +595,7 @@ impl Shell {
         self.area.deps_asked = Some(std::time::Instant::now());
         for host in shown.iter() {
             let key = host.key.clone();
-            self.ask_host(
+            self.call_host::<_, DepsReply>(
                 &host.remote,
                 deps_page::deps_msg(),
                 cx,
@@ -593,7 +607,7 @@ impl Shell {
             );
         }
         if let Some(first) = shown.first() {
-            self.ask_host(
+            self.call_host::<_, DecidersReply>(
                 &first.remote,
                 deps_page::deciders_msg(),
                 cx,
@@ -602,27 +616,22 @@ impl Shell {
         }
     }
 
-    fn decider_ask(&mut self, msg: Value, cx: &mut Context<Self>) {
+    fn decider_ask(&mut self, msg: Deciders, cx: &mut Context<Self>) {
         let Some(first) = self.area.deps.first().map(|d| d.host.clone()) else {
             return;
         };
-        self.ask_host(&first.remote, msg, cx, |this, reply, cx| {
-            let loaded = this
-                .area
-                .deciders
-                .as_ref()
-                .is_some_and(|d| d["op"] == "deciders");
-            if reply["op"] != "deciders" && loaded {
-                let e = reply["error"].as_str().unwrap_or_default().to_owned();
-                this.toast(e, cx);
+        self.call_host::<_, DecidersReply>(&first.remote, msg, cx, |this, reply, cx| {
+            let loaded = this.area.deciders.as_ref().is_some_and(Result::is_ok);
+            if let Err(e) = &reply
+                && loaded
+            {
+                this.toast(e.clone(), cx);
                 return;
             }
-            if let Some(e) = reply["error"]
-                .as_str()
-                .filter(|_| reply["op"] == "deciders")
+            if let Ok(r) = &reply
+                && let Some(e) = &r.error
             {
-                let e = e.to_owned();
-                this.toast(e, cx);
+                this.toast(e.clone(), cx);
             }
             this.area.deciders = Some(reply);
         });
@@ -648,74 +657,77 @@ impl Shell {
                 out.push(kit::heading(d.host.name.clone()).into_any_element());
             }
             let Some(reply) = &d.reply else { continue };
-            if let Some(e) = client_core::host_ask::failed(reply) {
-                out.push(
-                    kit::group(
-                        None,
-                        None,
-                        vec![
-                            kit::greyed(
-                                kit::action_row(e.to_owned(), None, vec![], vec![], look),
-                                true,
-                            )
-                            .into_any_element(),
-                        ],
-                        look,
-                    )
-                    .into_any_element(),
-                );
-            }
-            for (title, deps) in deps_page::grouped(reply, d.host.local()) {
-                let rows = deps
-                    .iter()
-                    .map(|dep| dep_row(dep, None, look, cx))
-                    .collect();
-                out.push(kit::group(Some(title.into()), None, rows, look).into_any_element());
+            match reply {
+                Err(e) => {
+                    out.push(
+                        kit::group(
+                            None,
+                            None,
+                            vec![
+                                kit::greyed(
+                                    kit::action_row(e.clone(), None, vec![], vec![], look),
+                                    true,
+                                )
+                                .into_any_element(),
+                            ],
+                            look,
+                        )
+                        .into_any_element(),
+                    );
+                }
+                Ok(reply) => {
+                    for (title, deps) in deps_page::grouped(reply, d.host.local()) {
+                        let rows = deps
+                            .iter()
+                            .map(|dep| dep_row(dep, None, look, cx))
+                            .collect();
+                        out.push(kit::group(Some(title.into()), None, rows, look).into_any_element());
+                    }
+                }
             }
         }
         // Deciders
         let mut rows: Vec<AnyElement> = vec![];
         if let Some(reply) = self.area.deciders.clone() {
-            if reply["op"] != "deciders" {
-                rows.push(
-                    kit::greyed(
-                        kit::action_row(
-                            reply["error"].as_str().unwrap_or_default().to_owned(),
-                            None,
-                            vec![],
-                            vec![],
-                            look,
-                        ),
-                        true,
-                    )
-                    .into_any_element(),
-                );
-            }
-            for dec in deps_page::deciders(&reply) {
-                let id = dec["id"].as_str().unwrap_or_default().to_owned();
-                let (t, r) = (id.clone(), id.clone());
-                let test = kit::round_button(SharedString::from(format!("test-{id}")), "⟳")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.decider_ask(deps_page::decider_test(&t), cx)
-                    }));
-                let remove = kit::round_button(SharedString::from(format!("rm-{id}")), "🗑")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.decider_ask(deps_page::decider_remove(&r), cx)
-                    }));
-                rows.push(
-                    kit::action_row(
-                        dec["name"].as_str().unwrap_or(&id).to_owned(),
-                        None,
-                        vec![],
-                        vec![
-                            kit::dim(deps_page::decider_status(&dec), look).into_any_element(),
-                            test.into_any_element(),
-                            remove.into_any_element(),
-                        ],
-                        look,
-                    )
-                    .into_any_element(),
-                );
+            match &reply {
+                Err(err) => {
+                    rows.push(
+                        kit::greyed(
+                            kit::action_row(err.clone(), None, vec![], vec![], look),
+                            true,
+                        )
+                        .into_any_element(),
+                    );
+                }
+                Ok(reply) => {
+                    for dec in deps_page::deciders(reply) {
+                        let id = dec.id.clone();
+                        let (t, r) = (id.clone(), id.clone());
+                        let test = kit::round_button(SharedString::from(format!("test-{id}")), "⟳")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.decider_ask(deps_page::decider_test(&t), cx)
+                            }));
+                        let remove = kit::round_button(SharedString::from(format!("rm-{id}")), "🗑")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.decider_ask(deps_page::decider_remove(&r), cx)
+                            }));
+                        rows.push(
+                            kit::action_row(
+                                dec.name.clone().unwrap_or_else(|| id.clone()),
+                                None,
+                                vec![],
+                                vec![
+                                    kit::dim(deps_page::decider_status(&dec), look)
+                                        .into_any_element(),
+                                    test.into_any_element(),
+                                    remove.into_any_element(),
+                                ],
+                                look,
+                            )
+                            .into_any_element(),
+                        );
+                    }
+                }
             }
         }
         if let (Some(name), Some(url)) = (
@@ -777,8 +789,7 @@ impl Shell {
                     .remotes
                     .get(&host.remote)
                     .and_then(|r| r.info.as_ref())
-                    .and_then(|i| serde_json::to_value(&i.models).ok())
-                    .and_then(|v| v.as_array().cloned())
+                    .map(models::models_from_info)
                     .unwrap_or_default()
             });
             self.area.telemetry_host = Some(host);
@@ -795,19 +806,33 @@ impl Shell {
         }
     }
 
-    fn telemetry_read(&mut self, msg: Value, cx: &mut Context<Self>) {
+    fn telemetry_read(&mut self, msg: TelemetryRequest, cx: &mut Context<Self>) {
         let Some(host) = self.area.telemetry_host.clone() else {
             return;
         };
-        let m = msg.clone();
+        let client = self.client_for(&host.remote);
         let remote = host.remote.clone();
-        self.ask_host(&host.remote, msg, cx, move |this, reply, cx| {
-            if this.area.telemetry.took(&m, &reply) {
-                this.ask_host(&remote, deps_page::deps_msg(), cx, |this, reply, _| {
-                    this.area.telemetry.took_deps(&reply)
-                });
-            }
-        });
+        let m = msg.clone();
+        let task = self.runtime.spawn(async move { msg.send(client).await });
+        cx.spawn(async move |weak, cx| {
+            let Ok(reply) = task.await else { return };
+            let _ = weak.update(cx, |this, cx| {
+                if this.area.telemetry.took(&m, &reply) {
+                    this.call_host::<_, DepsReply>(
+                        &remote,
+                        deps_page::deps_msg(),
+                        cx,
+                        |this, reply, _| {
+                            this.area
+                                .telemetry
+                                .took_deps(reply.as_ref().map_err(String::as_str))
+                        },
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn telemetry_page(&mut self, look: Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1000,8 +1025,9 @@ impl Shell {
                         .child(deps_page::title(dep, "telemetry.line_profiling")),
                 )
                 .children(
-                    dep["fix"]
-                        .as_str()
+                    dep.fix
+                        .as_ref()
+                        .and_then(Option::as_deref)
                         .map(|f| div().font_family("monospace").child(f.to_owned())),
                 )
                 .into_any_element(),
@@ -1121,29 +1147,40 @@ impl Shell {
             self.area.access_text = Some(self.input("", "", window, cx));
         }
         for host in shown {
-            self.access_ask(&host, ar::access_msg(), cx);
+            self.access_load(&host, cx);
         }
     }
 
-    fn access_ask(&mut self, host: &HostChoice, msg: Value, cx: &mut Context<Self>) {
+    fn access_load(&mut self, host: &HostChoice, cx: &mut Context<Self>) {
         let key = host.key.clone();
-        self.ask_host(&host.remote, msg, cx, move |this, reply, cx| {
-            let Some(a) = this.area.access.iter_mut().find(|a| a.host.key == key) else {
-                return;
-            };
-            match ar::state_of(&reply) {
-                Ok(state) => {
-                    a.keys = ar::RULES
-                        .iter()
-                        .map(|r| (r.to_string(), state.keys(r, false)))
-                        .collect();
-                    a.state = Some(state);
-                    a.error = None;
-                }
-                Err(why) if a.state.is_some() => this.toast(ar::failed(&why), cx),
-                Err(why) => a.error = Some(why),
-            }
+        self.call_host::<_, AccessReply>(&host.remote, ar::access_msg(), cx, move |this, reply, cx| {
+            this.access_took(&key, reply.map(|r| ar::state_from_access(&r)), cx);
         });
+    }
+
+    fn access_set(&mut self, host: &HostChoice, msg: AccessSet, cx: &mut Context<Self>) {
+        let key = host.key.clone();
+        self.call_host::<_, AccessSetReply>(&host.remote, msg, cx, move |this, reply, cx| {
+            this.access_took(&key, reply.map(|r| ar::state_from_set(&r)), cx);
+        });
+    }
+
+    fn access_took(&mut self, key: &str, reply: Result<ar::State, String>, cx: &mut Context<Self>) {
+        let Some(a) = self.area.access.iter_mut().find(|a| a.host.key == key) else {
+            return;
+        };
+        match reply {
+            Ok(state) => {
+                a.keys = ar::RULES
+                    .iter()
+                    .map(|r| (r.to_string(), state.keys(r, false)))
+                    .collect();
+                a.state = Some(state);
+                a.error = None;
+            }
+            Err(why) if a.state.is_some() => self.toast(ar::failed(&why), cx),
+            Err(why) => a.error = Some(why),
+        }
     }
 
     pub(super) fn access_page(
@@ -1477,8 +1514,8 @@ impl Shell {
             {
                 let (h, session) = (h.clone(), session.clone());
                 let msg = ar::chat_set_msg(&session, rule, value);
-                self.ask_host(&h, msg, cx, |this, reply, cx| {
-                    this.chat_access_took(reply, cx)
+                self.call_host::<_, AccessSetReply>(&h, msg, cx, |this, reply, cx| {
+                    this.chat_access_took(reply.map(|r| ar::state_from_set(&r)), cx)
                 });
             }
             return;
@@ -1486,12 +1523,16 @@ impl Shell {
         if let Some(a) = self.area.access.iter_mut().find(|a| a.host.key == host.key) {
             a.keys.insert(rule.to_owned(), keys);
         }
-        self.access_ask(host, ar::set_msg(rule, value), cx);
+        self.access_set(host, ar::set_msg(rule, value), cx);
         cx.notify();
     }
 
-    pub(super) fn chat_access_took(&mut self, reply: Value, cx: &mut Context<Self>) {
-        match ar::state_of(&reply) {
+    pub(super) fn chat_access_took(
+        &mut self,
+        reply: Result<ar::State, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match reply {
             Ok(state) => {
                 if let Some(Overlay::ChatAccess { state: s, .. }) = self.area.overlays.last_mut() {
                     *s = Some(state);
@@ -1519,12 +1560,7 @@ impl Shell {
         };
         let picked = name
             .and_then(|n| state.groups.get(n))
-            .and_then(Value::as_array)
-            .map(|m| {
-                m.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
+            .cloned()
             .unwrap_or_default();
         let entry = self.input(
             &say("access.group_name", &[]),
@@ -1564,19 +1600,19 @@ impl Shell {
         let text = name.read(cx).value().trim().to_owned();
         let save = (!remove).then(|| (text.as_str(), picked.clone()));
         let groups = ar::edited_groups(&state.groups, old.as_deref(), save);
-        self.access_ask(&host, ar::groups_msg(&groups), cx);
+        self.access_set(&host, ar::groups_msg(groups), cx);
         cx.notify();
     }
 }
 
 /// A dependency's row: its name, then Installed / what's said, or its fix (Copy), or its install page.
 pub(super) fn dep_row(
-    dep: &Value,
+    dep: &Dep,
     title: Option<String>,
     look: Look,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let name = title.unwrap_or_else(|| dep["name"].as_str().unwrap_or_default().to_owned());
+    let name = title.unwrap_or_else(|| dep.name.clone());
     let suffix: Vec<AnyElement> = match deps_page::dep_end(dep) {
         DepEnd::Said(t) => vec![kit::dim(t, look).into_any_element()],
         DepEnd::Fix(fix) => {
@@ -1589,10 +1625,7 @@ pub(super) fn dep_row(
                     .font_family("monospace")
                     .child(fix)
                     .into_any_element(),
-                kit::round_button(
-                    SharedString::from(format!("copy-{}", dep["dep"].as_str().unwrap_or(&name))),
-                    "⧉",
-                )
+                kit::round_button(SharedString::from(format!("copy-{}", dep.dep)), "⧉")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(f2.clone()));
                     this.toast(copied.clone(), cx);

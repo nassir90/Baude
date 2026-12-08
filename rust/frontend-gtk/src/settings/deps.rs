@@ -8,15 +8,14 @@ use adw::prelude::*;
 use client_core::{
     copy::say,
     deps_page::{self, DepEnd},
-    host_ask,
     host_filter::HostChoice,
+    wire::types::{Decider, Deciders as DecidersReq, DecidersReply, DecidersReplyWhat, Dep, DepsReply},
 };
 use gtk::glib;
 use gtk4 as gtk;
 use libadwaita as adw;
-use serde_json::Value;
 
-use super::{HostsFilter, tokio_ask, wide_page};
+use super::{HostsFilter, tokio_call, wide_page};
 use crate::app::Shell;
 
 struct Page {
@@ -127,39 +126,43 @@ impl Page {
             let client = shell.network.client(&host.remote);
             let weak = Rc::downgrade(self);
             glib::spawn_future_local(async move {
-                let reply = tokio_ask(client, deps_page::deps_msg()).await;
+                let reply = tokio_call::<_, DepsReply>(client, deps_page::deps_msg()).await;
                 if let Some(page) = weak.upgrade() {
-                    page.took(&host, &reply);
+                    page.took(&host, reply.as_ref().map_err(String::as_str));
                 }
             });
         }
     }
 
-    fn took(&self, host: &HostChoice, reply: &Value) {
+    fn took(&self, host: &HostChoice, reply: Result<&DepsReply, &str>) {
         // (the groups go in order: everything after this host's taken out and put back after its new ones)
         let mut all = self.groups.borrow_mut();
         let Some(at) = all.iter().position(|(h, _)| h == host) else {
             return;
         };
         let mut made = vec![];
-        if let Some(error) = host_ask::failed(reply) {
-            let group = adw::PreferencesGroup::new();
-            group.add(
-                &adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(error).as_str())
-                    .sensitive(false)
-                    .build(),
-            );
-            made.push(group);
-        }
-        for (title, deps) in deps_page::grouped(reply, host.local()) {
-            let group = adw::PreferencesGroup::builder()
-                .title(glib::markup_escape_text(&title).as_str())
-                .build();
-            for dep in &deps {
-                group.add(&dep_row(dep, None, &self.page));
+        match reply {
+            Err(error) => {
+                let group = adw::PreferencesGroup::new();
+                group.add(
+                    &adw::ActionRow::builder()
+                        .title(glib::markup_escape_text(error).as_str())
+                        .sensitive(false)
+                        .build(),
+                );
+                made.push(group);
             }
-            made.push(group);
+            Ok(reply) => {
+                for (title, deps) in deps_page::grouped(reply, host.local()) {
+                    let group = adw::PreferencesGroup::builder()
+                        .title(glib::markup_escape_text(&title).as_str())
+                        .build();
+                    for dep in &deps {
+                        group.add(&dep_row(dep, None, &self.page));
+                    }
+                    made.push(group);
+                }
+            }
         }
         for group in all[at].1.drain(..) {
             self.page.remove(&group);
@@ -190,11 +193,11 @@ impl Page {
 /// A dependency's row (depsview.row): its name (or title), then Installed / what's said, or its fix with Copy, or
 /// its install page.
 pub fn dep_row(
-    dep: &Value,
+    dep: &Dep,
     title: Option<&str>,
     toaster: &impl IsA<gtk::Widget>,
 ) -> adw::ActionRow {
-    let name = title.unwrap_or_else(|| dep["name"].as_str().unwrap_or_default());
+    let name = title.unwrap_or(dep.name.as_str());
     let row = adw::ActionRow::builder()
         .title(glib::markup_escape_text(name).as_str())
         .build();
@@ -269,7 +272,7 @@ impl Deciders {
         let rows: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::default();
         let client = shell.network.client(&host.remote);
         let loaded = Rc::new(std::cell::Cell::new(false));
-        let ask: Rc<dyn Fn(Value)> = {
+        let ask: Rc<dyn Fn(DecidersReq)> = {
             let (group, name, rows, page, loaded) = (
                 group.downgrade(),
                 name.downgrade(),
@@ -277,9 +280,9 @@ impl Deciders {
                 page.downgrade(),
                 Rc::clone(&loaded),
             );
-            let ask_ref: Rc<RefCell<Option<Rc<dyn Fn(Value)>>>> = Rc::default();
+            let ask_ref: Rc<RefCell<Option<Rc<dyn Fn(DecidersReq)>>>> = Rc::default();
             let me = Rc::clone(&ask_ref);
-            let f: Rc<dyn Fn(Value)> = Rc::new(move |msg: Value| {
+            let f: Rc<dyn Fn(DecidersReq)> = Rc::new(move |msg: DecidersReq| {
                 let (client, group, name, rows, page, loaded, me) = (
                     client.clone(),
                     group.clone(),
@@ -290,47 +293,45 @@ impl Deciders {
                     Rc::clone(&me),
                 );
                 glib::spawn_future_local(async move {
-                    let reply = tokio_ask(client, msg).await;
+                    let reply = tokio_call::<_, DecidersReply>(client, msg).await;
                     let (Some(group), Some(name)) = (group.upgrade(), name.upgrade()) else {
                         return;
                     };
-                    let refused = reply["op"] != "deciders";
-                    if refused && loaded.get() {
+                    if let Err(err) = &reply
+                        && loaded.get()
+                    {
                         if let Some(page) = page.upgrade() {
-                            crate::dialogs::toast(
-                                &page,
-                                reply["error"].as_str().unwrap_or_default(),
-                            );
+                            crate::dialogs::toast(&page, err);
                         }
                         return;
                     }
-                    loaded.set(!refused);
+                    loaded.set(reply.is_ok());
                     for row in rows.borrow_mut().drain(..) {
                         group.remove(&row);
                     }
                     let mut made = vec![];
-                    if refused {
-                        made.push(
-                            adw::ActionRow::builder()
-                                .title(
-                                    glib::markup_escape_text(
-                                        reply["error"].as_str().unwrap_or_default(),
-                                    )
-                                    .as_str(),
-                                )
-                                .sensitive(false)
-                                .build(),
-                        );
-                    } else if let Some(error) = reply["error"].as_str() {
-                        if let Some(page) = page.upgrade() {
-                            crate::dialogs::toast(&page, error);
+                    match &reply {
+                        Err(err) => {
+                            made.push(
+                                adw::ActionRow::builder()
+                                    .title(glib::markup_escape_text(err).as_str())
+                                    .sensitive(false)
+                                    .build(),
+                            );
                         }
-                    } else if reply["what"] == "add" {
-                        name.set_text("");
-                    }
-                    let ask = me.borrow().clone();
-                    for d in deps_page::deciders(&reply) {
-                        made.push(decider_row(&d, ask.clone()));
+                        Ok(reply) => {
+                            if let Some(error) = reply.error.as_deref() {
+                                if let Some(page) = page.upgrade() {
+                                    crate::dialogs::toast(&page, error);
+                                }
+                            } else if reply.what == Some(DecidersReplyWhat::Add) {
+                                name.set_text("");
+                            }
+                            let ask = me.borrow().clone();
+                            for d in deps_page::deciders(reply) {
+                                made.push(decider_row(&d, ask.clone()));
+                            }
+                        }
                     }
                     // (put in over Name, which with URL stays where it is)
                     let parent = name.parent().and_downcast::<gtk::ListBox>();
@@ -364,10 +365,12 @@ impl Deciders {
     }
 }
 
-fn decider_row(d: &Value, ask: Option<Rc<dyn Fn(Value)>>) -> adw::ActionRow {
-    let id = d["id"].as_str().unwrap_or_default().to_owned();
+fn decider_row(d: &Decider, ask: Option<Rc<dyn Fn(DecidersReq)>>) -> adw::ActionRow {
+    let id = d.id.clone();
     let row = adw::ActionRow::builder()
-        .title(glib::markup_escape_text(d["name"].as_str().unwrap_or(&id)).as_str())
+        .title(
+            glib::markup_escape_text(d.name.as_deref().unwrap_or(&id)).as_str(),
+        )
         .build();
     let status = gtk::Label::builder()
         .label(deps_page::decider_status(d))
@@ -375,7 +378,7 @@ fn decider_row(d: &Value, ask: Option<Rc<dyn Fn(Value)>>) -> adw::ActionRow {
         .ellipsize(gtk::pango::EllipsizeMode::Middle)
         .max_width_chars(48)
         .build();
-    if let Some(model) = d["model"].as_str() {
+    if let Some(model) = d.model.as_ref().and_then(Option::as_deref) {
         status.set_tooltip_text(Some(model));
     }
     row.add_suffix(&status);

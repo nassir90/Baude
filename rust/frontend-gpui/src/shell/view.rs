@@ -1356,14 +1356,17 @@ impl Shell {
         let cost = self.history.cost.unwrap_or(0.);
         let context = self
             .current()
-            .and_then(|chat| chat.context.clone().flatten())
-            .and_then(|context| serde_json::to_value(context).ok());
+            .and_then(|chat| chat.context.clone().flatten());
         let used = context
             .as_ref()
-            .and_then(|c| c["totalTokens"].as_f64().or(c["tokens"].as_f64()));
+            .and_then(|c| c.total_tokens.as_ref().and_then(Option::as_ref))
+            .and_then(client_core::wire::Integer::as_i64)
+            .map(|n| n as f64);
         let max = context
             .as_ref()
-            .and_then(|c| c["maxTokens"].as_f64().or(c["max"].as_f64()))
+            .and_then(|c| c.max_tokens.as_ref().and_then(Option::as_ref))
+            .and_then(client_core::wire::Integer::as_i64)
+            .map(|n| n as f64)
             .unwrap_or(200_000.);
         // (as the Python meter: a dash until the chat has said how much of its context it's used)
         let meter_text = match used {

@@ -294,8 +294,10 @@ impl Generator {
             quote!(#doc #[serde(rename = #key)] #attrs pub #ident: #ty)
         }).collect();
 
+        // (a closed object's unknown fields ignored, not refused: a host or app a version ahead adds fields, and the
+        // wire takes them as the schema's own say nothing of them)
         let (attrs, extra) = if closed {
-            (quote!(#[serde(deny_unknown_fields)]), quote!())
+            (quote!(), quote!())
         } else {
             (quote!(), quote!(#[serde(flatten)] pub additional: #extra,))
         };

@@ -27,7 +27,8 @@ fn same_operation_in_different_directions() {
     assert_eq!(reply.req, None);
     assert!(decode_line::<Hello>(br#"{"op":"ping"}"#).is_err());
     assert!(decode_line::<Hello>(br#"{"op":"hello","here":null}"#).is_err());
-    assert!(decode_line::<Hello>(br#"{"op":"hello","unknown":1}"#).is_err());
+    // (a field this version doesn't know is ignored: a host or app a version ahead adds fields)
+    assert!(decode_line::<Hello>(br#"{"op":"hello","unknown":1}"#).is_ok());
     roundtrip::<PeekReply>(&json!({"op":"peek","session":"s","browser":null,"terminal":null}));
     assert!(decode_line::<PeekReply>(br#"{"op":"peek","session":"s","browser":null}"#).is_err());
 }

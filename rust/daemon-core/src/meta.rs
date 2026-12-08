@@ -167,7 +167,7 @@ pub(crate) struct SessionMeta {
     pub autofix_note: Option<String>,
     /// Who may see and use it, past the host's own rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub access: Option<Value>, // (typed as access.rs moves onto the wire's AccessRule: BaudeInternal#618)
+    pub access: Option<crate::access::KeptChatRules>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_profile: Option<String>,
     /// Claude Desktop's.

@@ -886,7 +886,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 json!({"sessions":server.listing_for(conn, &listing),"server":server.info()}),
             ))
         }
-        Request::Access(_) | Request::AccessSet(_) => Some(access::handle(&mut server, conn, &msg)),
+        Request::Access(_) | Request::AccessSet(_) => Some(access::handle(&mut server, conn, &request, &msg)),
         Request::HealthSeen(seen) => {
             // A head's shown an OOM kill's report: it goes, and every head's light with it.
             if server.health.seen(seen.kind) {

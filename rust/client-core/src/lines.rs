@@ -9,8 +9,7 @@ use std::{
     time::Duration,
 };
 
-use serde::{Serialize, de::DeserializeOwned};
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// Shared multi-threaded Tokio runtime for companion apps' local sockets and background tasks (one concurrency model:
@@ -28,10 +27,18 @@ pub fn runtime() -> &'static tokio::runtime::Handle {
     .handle()
 }
 
-/// A request: its raw JSON line and parsed object, answered once (dropped unanswered: the asker sees the socket close).
+#[derive(Serialize)]
+struct ErrorLine {
+    error: String,
+}
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+struct JsonObject(#[allow(dead_code)] std::collections::HashMap<String, serde::de::IgnoredAny>);
+
+/// A request: its raw JSON line, answered once (dropped unanswered: the asker sees the socket close).
 pub struct Asked {
     pub raw: String,
-    pub msg: Map<String, Value>,
     #[cfg(unix)]
     stream: Option<tokio::net::UnixStream>,
 }
@@ -64,12 +71,8 @@ impl Asked {
         let _ = reply;
     }
 
-    pub fn answer(self, reply: Value) {
-        self.answer_typed(&reply);
-    }
-
     pub fn fail(self, why: impl Into<String>) {
-        self.answer(json!({"error": why.into()}));
+        self.answer_typed(&ErrorLine { error: why.into() });
     }
 
     /// The connection kept as a Tokio UnixStream (a watch: frames go on it, acks come back), not answered.
@@ -138,18 +141,13 @@ impl Server {
                     if !matches!(read, Ok(Ok(n)) if n > 0) {
                         return;
                     }
-                    let msg = match serde_json::from_str::<Value>(if line.trim().is_empty() {
-                        "{}"
-                    } else {
-                        &line
-                    }) {
-                        Ok(Value::Object(msg)) => msg,
-                        _ => return,
-                    };
+                    let check = if line.trim().is_empty() { "{}" } else { &line };
+                    if serde_json::from_str::<JsonObject>(check).is_err() {
+                        return;
+                    }
                     let stream = reader.into_inner();
                     let _ = asked.send(Asked {
                         raw: line,
-                        msg,
                         stream: Some(stream),
                     });
                 });
@@ -201,15 +199,19 @@ pub fn ask_typed<Req: Serialize, Res: DeserializeOwned>(
     serde_json::from_str(&line).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
-/// msg asked of the socket at path: its answer (timeout: for the whole of it).
-#[cfg(unix)]
-pub fn ask(path: &Path, msg: &Value, timeout: Duration) -> std::io::Result<Value> {
-    ask_typed(path, msg, timeout)
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[derive(Serialize, Deserialize, Debug, PartialEq)]
+    struct Ping {
+        op: String,
+    }
+
+    #[derive(Serialize, Deserialize, Debug, PartialEq)]
+    struct Pong {
+        ok: bool,
+    }
 
     #[test]
     fn a_request_and_its_answer() {
@@ -219,11 +221,19 @@ mod tests {
         let _server = Server::listen(path.clone(), "test", tx).unwrap();
         let asker = std::thread::spawn({
             let path = path.clone();
-            move || ask(&path, &json!({"op": "info"}), Duration::from_secs(5)).unwrap()
+            move || {
+                ask_typed::<_, Pong>(
+                    &path,
+                    &Ping { op: "info".into() },
+                    Duration::from_secs(5),
+                )
+                .unwrap()
+            }
         });
         let asked = rx.blocking_recv().unwrap();
-        assert_eq!(asked.msg["op"], "info");
-        asked.answer(json!({"ok": true}));
-        assert_eq!(asker.join().unwrap(), json!({"ok": true}));
+        let got: Ping = asked.parse().unwrap();
+        assert_eq!(got.op, "info");
+        asked.answer_typed(&Pong { ok: true });
+        assert_eq!(asker.join().unwrap(), Pong { ok: true });
     }
 }

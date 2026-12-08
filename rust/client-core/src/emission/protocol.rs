@@ -1,35 +1,58 @@
 //! Typed wire and disk structs for Emission: every profile/state file, profile-socket request, tool reply, prompt,
 //! download, cookie, pointer event and watch frame (serde derive, no hand-built JSON).
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
 
 // ----------------------------------------------------------------------------------------------- serde helpers
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StringOrNum {
+    Str(String),
+    Int(i64),
+    Uint(u64),
+    Float(f64),
+    Other(de::IgnoredAny),
+}
+
 fn de_opt_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let v = Option::<Value>::deserialize(d)?;
+    let v = Option::<StringOrNum>::deserialize(d)?;
     Ok(match v {
-        Some(Value::String(s)) if !s.is_empty() => Some(s),
-        Some(Value::Number(n)) => Some(n.to_string()),
+        Some(StringOrNum::Str(s)) if !s.is_empty() => Some(s),
+        Some(StringOrNum::Int(n)) => Some(n.to_string()),
+        Some(StringOrNum::Uint(n)) => Some(n.to_string()),
+        Some(StringOrNum::Float(n)) => Some(n.to_string()),
         _ => None,
     })
 }
 
 fn de_opt_string_allow_empty<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    let v = Option::<Value>::deserialize(d)?;
+    let v = Option::<StringOrNum>::deserialize(d)?;
     Ok(match v {
-        Some(Value::String(s)) => Some(s),
-        Some(Value::Number(n)) => Some(n.to_string()),
+        Some(StringOrNum::Str(s)) => Some(s),
+        Some(StringOrNum::Int(n)) => Some(n.to_string()),
+        Some(StringOrNum::Uint(n)) => Some(n.to_string()),
+        Some(StringOrNum::Float(n)) => Some(n.to_string()),
         _ => None,
     })
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum NumOrStr {
+    Float(f64),
+    Str(String),
+    Other(de::IgnoredAny),
+}
+
 fn de_opt_f64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
-    let v = Option::<Value>::deserialize(d)?;
-    Ok(v.and_then(|v| {
-        v.as_f64()
-            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-    }))
+    let v = Option::<NumOrStr>::deserialize(d)?;
+    Ok(match v {
+        Some(NumOrStr::Float(n)) => Some(n),
+        Some(NumOrStr::Str(s)) => s.parse().ok(),
+        _ => None,
+    })
 }
 
 fn de_opt_u32<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
@@ -40,26 +63,30 @@ fn de_opt_i64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> 
     de_opt_f64(d).map(|v| v.map(|n| n as i64))
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Truthy {
+    Bool(bool),
+    Float(f64),
+    Str(String),
+    Other(de::IgnoredAny),
+}
+
+fn truthy_value(v: Truthy) -> bool {
+    match v {
+        Truthy::Bool(b) => b,
+        Truthy::Float(n) => n != 0.0,
+        Truthy::Str(s) => !s.is_empty(),
+        Truthy::Other(_) => true,
+    }
+}
+
 fn de_truthy<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    let v = Option::<Value>::deserialize(d)?;
-    Ok(match v {
-        Some(Value::Bool(b)) => b,
-        Some(Value::Null) | None => false,
-        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    })
+    Ok(Option::<Truthy>::deserialize(d)?.is_some_and(truthy_value))
 }
 
 fn de_opt_bool_default_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    let v = Option::<Value>::deserialize(d)?;
-    Ok(match v {
-        None | Some(Value::Null) => true,
-        Some(Value::Bool(b)) => b,
-        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    })
+    Ok(Option::<Truthy>::deserialize(d)?.map_or(true, truthy_value))
 }
 
 fn default_true() -> bool {
@@ -427,6 +454,7 @@ pub struct ControlRequest {
     pub url_pattern: Option<String>,
     #[serde(default, deserialize_with = "de_truthy")]
     pub fit: bool,
+    /// Arbitrary JSON value for a `form_input` control request (string, bool, or number).
     #[serde(default)]
     pub value: Option<Value>,
     #[serde(default)]
@@ -609,18 +637,22 @@ pub struct TabReply {
     pub data: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+    /// Raw JS result list returned by `em.find` in the page script.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub found: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<Value>,
+    pub text: Option<String>,
+    /// Arbitrary JS value returned by `javascript_tool` evaluation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clicked: Option<[f64; 2]>,
+    /// Raw JS descriptor of an element covering the click target (`em.centre`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covered_by: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dragged: Option<usize>,
+    /// Arbitrary JSON field value returned by `form_input` / `type` (string or bool).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -628,19 +660,23 @@ pub struct TabReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pasted: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scrolled: Option<Value>,
+    pub scrolled: Option<ScrollWhere>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// Raw JS diff payload returned by `em.changes` after scrolling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_view: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waited: Option<f64>,
+    /// Raw JS console log entries read from `emission.console`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console: Option<Value>,
+    /// Raw JS performance entries read from `performance.getEntriesByType`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requests: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<SizeReply>,
+    /// Raw JS diff payload returned by `em.changes` after an action.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -754,10 +790,15 @@ mod tests {
                 prompts: None,
             })
         }));
-        let v = serde_json::to_value(&reply).unwrap();
-        assert_eq!(v["tab"], "tab1");
-        assert_eq!(v["page"], "hello");
-        assert_eq!(v["acted"], true);
-        assert!(v.get("prompts").is_none());
+        let raw = serde_json::to_string(&reply).unwrap();
+        assert!(raw.contains("\"tab\":\"tab1\""));
+        assert!(raw.contains("\"page\":\"hello\""));
+        assert!(raw.contains("\"acted\":true"));
+        assert!(!raw.contains("\"prompts\""));
+        let back: TabReply = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back.info.tab, "tab1");
+        assert_eq!(back.page.as_deref(), Some("hello"));
+        assert_eq!(back.info.acted, Some(true));
+        assert!(back.info.prompts.is_none());
     }
 }

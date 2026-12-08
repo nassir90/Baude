@@ -15,7 +15,7 @@ use std::{
 use baude_theme::Theme;
 use client_core::{
     copy::say,
-    terminal::link::{self, Call, Op, Pending, Screen},
+    terminal::link::{self, Call, CloseReply, InfoReply, ListReply, Op, Pending, ReadReply, Screen},
     wire::constants,
 };
 use frontend_gpui::{assets::Assets, theme as gpui_theme};
@@ -24,7 +24,6 @@ use gpui::{
     WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::*, px, size,
 };
 use gpui_component::{ActiveTheme, IconName, Root, ThemeMode, TitleBar, button::{Button, ButtonVariants}};
-use serde_json::{Value, json};
 use term::{Emitted, Terminal};
 
 use crate::Launch;
@@ -357,15 +356,18 @@ impl Multiplex {
             Ok::<_, String>(term)
         };
         match request.op {
-            Op::Info => call.answer(json!({"pid": std::process::id(), "app": "multiplex", "opens": true})),
+            Op::Info => call.answer(&InfoReply {
+                pid: std::process::id(),
+                app: "multiplex".into(),
+                opens: true,
+            }),
             Op::List { query } => {
-                let out: Vec<Value> = self
+                let out = self
                     .terms
                     .iter()
                     .filter_map(|t| link::listed(t.read(cx) as &dyn Screen, "multiplex", &query))
-                    .map(Value::Object)
                     .collect();
-                call.answer(json!({"terminals": out}));
+                call.answer(&ListReply { terminals: out });
             }
             Op::Open { argv, cwd, title, show } => {
                 let term = self.open(argv, cwd, title, show, cx);
@@ -378,9 +380,10 @@ impl Multiplex {
             Op::Read { terminal, above } => match found(self, &terminal, cx) {
                 Ok(term) => {
                     let t = term.read(cx);
-                    let mut out = link::info(t, "multiplex");
-                    out.extend(link::screen(t, above));
-                    call.answer(Value::Object(out));
+                    call.answer(&ReadReply {
+                        info: link::info(t, "multiplex"),
+                        screen: link::screen(t, above),
+                    });
                 }
                 Err(why) => call.fail(why),
             },
@@ -422,7 +425,7 @@ impl Multiplex {
             Op::Close { terminal } => match found(self, &terminal, cx) {
                 Ok(term) => {
                     let id = term.read(cx).id.clone();
-                    call.answer(json!({"closed": id}));
+                    call.answer(&CloseReply { closed: id });
                     term.update(cx, |t, cx| t.close(cx));
                 }
                 Err(why) => call.fail(why),
@@ -444,7 +447,7 @@ impl Multiplex {
                         let all = std::mem::take(&mut this.pending);
                         for (pending, term, call) in all {
                             match pending.check(term.read(cx) as &dyn Screen) {
-                                Some(reply) => call.answer(reply),
+                                Some(reply) => call.answer(&reply),
                                 None => {
                                     term.update(cx, |t, cx| {
                                         if t.bot.is_some() {

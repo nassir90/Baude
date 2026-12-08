@@ -21,7 +21,7 @@ use client_core::{
     copy::{Arg, say},
     glow::{Glow, GlowTokens, glow_frame},
     terminal::{
-        link::{SCROLLBACK, Screen},
+        link::{BotInfo, SCROLLBACK, Screen},
         pty::{LocalPty, Pty, PtyEvent},
     },
 };
@@ -32,7 +32,6 @@ use gpui::{
     size,
 };
 use gpui_component::ActiveTheme;
-use serde_json::Value;
 
 #[derive(Clone)]
 struct Listener(Arc<Mutex<Vec<TermEvent>>>);
@@ -83,7 +82,7 @@ pub struct Terminal {
     changed: Instant,
     held: Vec<u8>,
     spawned: bool,
-    pub bot: Option<Value>,
+    pub bot: Option<BotInfo>,
     bot_at: Option<Instant>,
     typed_at: Option<Instant>,
     pub closing: bool,
@@ -320,7 +319,7 @@ impl Terminal {
             }
     }
 
-    pub fn touched(&mut self, bot: Option<&Value>, cx: &mut Context<Self>) {
+    pub fn touched(&mut self, bot: Option<&BotInfo>, cx: &mut Context<Self>) {
         if let Some(bot) = bot {
             self.bot = Some(bot.clone());
             self.bot_at = Some(Instant::now());

@@ -12,14 +12,13 @@ use client_core::{
     copy::{Arg, say},
     glow::{Glow, GlowTokens, glow_frame},
     terminal::{
-        link::{SCROLLBACK, Screen},
+        link::{BotInfo, SCROLLBACK, Screen},
         pty::{LocalPty, Pty, PtyEvent},
     },
 };
 use gtk::{gdk, glib, pango, prelude::*};
 use gtk4 as gtk;
 use libadwaita as adw;
-use serde_json::Value;
 use vte4::{Format, TerminalExt, TerminalExtManual};
 
 type Hook = Box<dyn Fn(&Rc<Term>)>;
@@ -47,7 +46,7 @@ pub struct Term {
     changed: Cell<Instant>,
     held: RefCell<Vec<u8>>,
     spawned: Cell<bool>,
-    pub bot: RefCell<Option<Value>>,
+    pub bot: RefCell<Option<BotInfo>>,
     bot_at: Cell<Option<Instant>>,
     typed_at: Cell<Option<Instant>>,
     pub closing: Cell<bool>,
@@ -386,7 +385,7 @@ impl Term {
     }
 
     /// A Bot's at its tools here: it glows (held on while it waits).
-    pub fn touched(self: &Rc<Self>, bot: Option<&Value>) {
+    pub fn touched(self: &Rc<Self>, bot: Option<&BotInfo>) {
         if let Some(bot) = bot {
             *self.bot.borrow_mut() = Some(bot.clone());
             self.bot_at.set(Some(Instant::now()));

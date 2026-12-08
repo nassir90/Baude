@@ -14,11 +14,6 @@
     "couldnt_update": "Couldn't update: {$why}",
     "cant_read": "Can't update: the new version can't be read",
     "not_this_app": "Can't update: the new version isn't a build of this app",
-    "other_key": "Can't update: the new version is signed with another key",
-    "rust_daemon": "Rust daemon",
-    "rust_daemon_on": "This machine's host process is the Rust daemon",
-    "rust_daemon_off": "This machine's host process is Python's",
-    "rust_daemon_switching": "Switching this machine's host process…",
-    "rust_daemon_failed": "Couldn't switch: {$why}"
+    "other_key": "Can't update: the new version is signed with another key"
   }
 }

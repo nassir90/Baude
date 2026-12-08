@@ -46,7 +46,7 @@ portable-pty = "0.9"
 rmcp = { version = "3.12", features = ["client", "transport-io"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["arbitrary_precision"] }
-tokio = { version = "1", features = ["io-util", "net", "rt"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+tokio = { version = "1", features = ["io-util", "io-std", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-opentelemetry = "0.34"

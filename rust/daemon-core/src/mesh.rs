@@ -1,0 +1,1762 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    env, fs, io,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use backon::{BackoffBuilder, ExponentialBuilder};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use baude_wire::{LineReader, constants, request, write_line};
+use ring::{
+    rand::{SecureRandom, SystemRandom},
+    signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey},
+};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader},
+    net::UnixStream,
+    process::{Child, Command},
+    sync::{Notify, mpsc, watch},
+    time::{interval, timeout},
+};
+
+use crate::{
+    server::{
+        Host, Origin, PING, Sender, Server, behind, error, mesh_commit, reply, send, serve_channel,
+    },
+    state::{
+        id, new_id, now, output, own_dir, own_socket, read_json, runtime_dir, shorten, text,
+        timestamp, uid, write_json, write_strict,
+    },
+};
+
+const OPEN: Duration = Duration::from_secs(constants::OPEN_S as u64);
+const SILENT: Duration = Duration::from_secs(constants::SILENT_S as u64);
+
+pub(crate) struct Mesh {
+    key: Ed25519KeyPair,
+    pub bonjour: Option<String>,
+    pins: BTreeMap<String, String>,
+    inactive: BTreeSet<String>,
+    unlinked: BTreeSet<String>,
+    nonces: BTreeMap<String, f64>,
+    records: BTreeMap<String, Value>,
+    lost: BTreeMap<String, Instant>,
+    seq: u128,
+    links: BTreeMap<u64, Link>,
+    configured: BTreeMap<u64, Outgoing>,
+    found: Vec<Value>,
+}
+
+struct Link {
+    peer: Value,
+    send: Sender,
+    close: watch::Sender<bool>,
+    seq: u64,
+    tunnels: BTreeMap<Tunnel, End>,
+    straight: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Tunnel {
+    outgoing: bool,
+    serial: u64,
+}
+
+impl Tunnel {
+    fn frame(self, mut frame: Value) -> Value {
+        frame[if self.outgoing { "t" } else { "r" }] = json!(self.serial);
+        frame
+    }
+
+    fn from_frame(frame: &Value) -> Option<Self> {
+        if let Some(serial) = frame["t"].as_u64() {
+            Some(Self {
+                outgoing: false,
+                serial,
+            })
+        } else {
+            frame["r"].as_u64().map(|serial| Self {
+                outgoing: true,
+                serial,
+            })
+        }
+    }
+}
+
+enum End {
+    Here(Sender, String),
+    Passed(u64, Tunnel),
+}
+
+struct Outgoing {
+    where_: Value,
+    id: Value,
+    name: Value,
+    active: bool,
+    state: &'static str,
+    error: Option<String>,
+    link: Option<u64>,
+    wake: Arc<Notify>,
+    direct: bool,
+}
+
+impl Outgoing {
+    fn new(where_: Value, saved: &Value) -> Self {
+        let active = saved["active"] != false;
+        Self {
+            where_,
+            id: saved["id"].clone(),
+            name: saved["name"].clone(),
+            active,
+            state: if active { "connecting" } else { "inactive" },
+            error: None,
+            link: None,
+            wake: Arc::default(),
+            direct: false,
+        }
+    }
+
+    fn keep(&self) -> Value {
+        let mut keep = json!({"where":self.where_,"id":self.id,"name":self.name});
+        if !self.active {
+            keep["active"] = json!(false);
+        }
+        keep
+    }
+
+    fn view(&self) -> Value {
+        json!({"where":self.where_,"id":self.id,"name":self.name,"state":self.state,"error":self.error,"active":self.active})
+    }
+}
+
+impl Mesh {
+    pub fn load(dir: &Path) -> io::Result<Self> {
+        let path = dir.join("mesh-key");
+        let saved = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| hex::decode(text.trim()).ok())
+            .filter(|seed| seed.len() == 32);
+        let seed = if let Some(saved) = saved {
+            saved
+        } else {
+            let mut secret = vec![0; 32];
+            SystemRandom::new()
+                .fill(&mut secret)
+                .map_err(|_| io::Error::other("could not generate mesh key"))?;
+            write_strict(&path, hex::encode(&secret).as_bytes(), Some(0o600))?;
+            secret
+        };
+        let key = Ed25519KeyPair::from_seed_unchecked(&seed)
+            .map_err(|_| io::Error::other("invalid mesh key"))?;
+        let pins = read_json(&dir.join("mesh-pins.json")).unwrap_or(Value::Null);
+        let pins = pins
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(member, key)| {
+                id(&json!(member))?;
+                Some((member.clone(), valid_key(key)?.to_owned()))
+            })
+            .collect();
+        let saved = read_json(&dir.join("links.json")).unwrap_or(Value::Null);
+        let set = |name| {
+            saved[name]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(id)
+                .map(str::to_owned)
+                .collect()
+        };
+        let configured = saved["links"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|link| {
+                let place = place(&link["where"])?;
+                Some(Outgoing::new(place, link))
+            })
+            .enumerate()
+            .map(|(index, out)| (index as u64, out))
+            .collect();
+        Ok(Self {
+            key,
+            bonjour: cfg!(target_os = "macos")
+                .then(|| output("scutil", &["--get", "LocalHostName"]))
+                .flatten()
+                .filter(|name| valid_dest(name) && !name.contains(['.', '@']))
+                .map(|name| format!("{name}.local")),
+            pins,
+            configured,
+            inactive: set("inactive"),
+            unlinked: set("unlinked"),
+            nonces: BTreeMap::new(),
+            records: BTreeMap::new(),
+            lost: BTreeMap::new(),
+            seq: timestamp(),
+            links: BTreeMap::new(),
+            found: saved["found"].as_array().cloned().unwrap_or_default(),
+        })
+    }
+
+    pub fn start(host: &Host) {
+        let tokens = {
+            let mut server = host.lock().unwrap();
+            server.next = server
+                .mesh
+                .configured
+                .keys()
+                .next_back()
+                .copied()
+                .unwrap_or(0);
+            Self::publish(&mut server);
+            server.mesh.configured.keys().copied().collect::<Vec<_>>()
+        };
+        for token in tokens {
+            tokio::spawn(Self::dial(host.clone(), token));
+        }
+    }
+
+    pub fn discover(host: &Host) {
+        let mut server = host.lock().unwrap();
+        if server.stopped {
+            return;
+        }
+        let local = server.id().to_owned();
+        let routes = server.mesh.routes(&local);
+        let mesh = &server.mesh;
+        let mut candidates: BTreeSet<_> = routes
+            .iter()
+            .filter(|(_, (hops, _))| *hops > 1)
+            .map(|(id, _)| id.clone())
+            .collect();
+        candidates.extend(
+            mesh.found
+                .iter()
+                .filter(|r| now() - r["seen"].as_f64().unwrap_or_default() <= 7.0 * 86_400.0)
+                .filter_map(|r| id(&r["id"]))
+                .map(str::to_owned),
+        );
+        let starts: Vec<_> = candidates
+            .into_iter()
+            .filter(|id| {
+                id != &local
+                    && !mesh.inactive.contains(id)
+                    && !mesh.unlinked.contains(id)
+                    && !mesh.peers().contains_key(id.as_str())
+                    && !mesh.configured.values().any(|out| out.id == *id)
+            })
+            .filter_map(|member| {
+                let places = mesh.places(&member);
+                let name = mesh.name(&local, server.name(), &member);
+                places
+                    .into_iter()
+                    .next()
+                    .map(|where_| (member, name, where_))
+            })
+            .collect();
+        for (member, name, where_) in starts {
+            let token = server.token();
+            let mut out = Outgoing::new(where_, &json!({"id":member,"name":name}));
+            out.direct = true;
+            out.state = "waiting";
+            server.mesh.configured.insert(token, out);
+            server.info_dirty = true;
+            Self::changed(&mut server);
+            let host = host.clone();
+            let delay = if member > local { 5 } else { 0 };
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+                Self::dial(host, token).await;
+            });
+        }
+    }
+
+    fn places(&self, member: &str) -> Vec<Value> {
+        let info = self
+            .records
+            .get(member)
+            .map(|record| &record["info"])
+            .unwrap_or(&Value::Null);
+        if info["dial"] == false {
+            return Vec::new();
+        }
+        let remembered = self.found.iter().find(|r| r["id"] == member);
+        let name = text(&info["name"]);
+        let local = name
+            .filter(|name| !name.contains('.'))
+            .map(|name| format!("{name}.local"));
+        let names = remembered
+            .and_then(|r| r["names"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .chain(
+                [
+                    text(&info["bonjour"]),
+                    text(&info["host"]),
+                    name,
+                    local.as_deref(),
+                ]
+                .into_iter()
+                .flatten(),
+            );
+        let mut seen = BTreeSet::new();
+        names
+            .filter(|name| valid_dest(name) && !name.contains('@') && seen.insert(*name))
+            .map(|name| json!({"via":"ssh","dest":name,"strict":true}))
+            .collect()
+    }
+
+    /// The members reached now, nearest first (by hops, then id), as Python's Shared.find walks them.
+    #[allow(dead_code)] // (the ports' that ask members: shared docs, deciders)
+    pub(crate) fn nearest(&self, local: &str) -> Vec<String> {
+        let mut members: Vec<(usize, String)> =
+            self.routes(local).into_iter().map(|(id, (hops, _))| (hops, id)).collect();
+        members.sort();
+        members.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// Are there links made from here (Python's mesh.outs)?
+    #[allow(dead_code)] // (the ports' that ask members: shared docs, deciders)
+    pub(crate) fn has_outs(&self) -> bool {
+        !self.configured.is_empty()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.links.is_empty() && self.configured.is_empty()
+    }
+
+    pub fn public_key(&self) -> String {
+        STANDARD.encode(self.key.public_key().as_ref())
+    }
+
+    fn save(&self, dir: &Path) -> io::Result<()> {
+        let links: Vec<_> = self
+            .configured
+            .values()
+            .filter(|out| !out.direct)
+            .map(Outgoing::keep)
+            .collect();
+        write_json(
+            &dir.join("links.json"),
+            &json!({
+                "links":links,"inactive":self.inactive,"found":self.found,"unlinked":self.unlinked
+            }),
+        )
+    }
+
+    fn pin(&mut self, dir: &Path, peer: &Value) -> io::Result<bool> {
+        let Some(key) = valid_key(&peer["key"]) else {
+            return Ok(true);
+        };
+        let Some(member) = id(&peer["id"]) else {
+            return Ok(false);
+        };
+        if let Some(had) = self.pins.get(member) {
+            return Ok(had == key);
+        }
+        self.pins.insert(member.to_owned(), key.to_owned());
+        if let Err(issue) = write_json(&dir.join("mesh-pins.json"), &json!(self.pins)) {
+            self.pins.remove(member);
+            return Err(issue);
+        }
+        Ok(true)
+    }
+
+    fn peers(&self) -> BTreeMap<&str, u64> {
+        let mut peers = BTreeMap::new();
+        for (&token, link) in &self.links {
+            if let Some(peer) = id(&link.peer["id"]).filter(|id| !self.inactive.contains(*id)) {
+                peers.entry(peer).or_insert(token);
+            }
+        }
+        peers
+    }
+
+    fn routes(&self, this: &str) -> BTreeMap<String, (usize, u64)> {
+        let mut routes = BTreeMap::new();
+        let mut queue = VecDeque::new();
+        for (peer, token) in self.peers() {
+            routes.insert(peer.to_owned(), (1, token));
+            queue.push_back((peer, 1, token));
+        }
+        while let Some((at, hops, link)) = queue.pop_front() {
+            let Some(record) = self.records.get(at) else {
+                continue;
+            };
+            for next in record["links"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(id)
+            {
+                if next == this || routes.contains_key(next) || self.inactive.contains(next) {
+                    continue;
+                }
+                if self
+                    .records
+                    .get(next)
+                    .and_then(|record| record["links"].as_array())
+                    .is_some_and(|links| links.iter().any(|id| id == at))
+                {
+                    routes.insert(next.to_owned(), (hops + 1, link));
+                    queue.push_back((next, hops + 1, link));
+                }
+            }
+        }
+        routes
+    }
+
+    fn expire(&mut self, this: &str) {
+        let reachable = self.routes(this);
+        self.records.retain(|member, _| {
+            if member == this || reachable.contains_key(member) || self.inactive.contains(member) {
+                self.lost.remove(member);
+                true
+            } else {
+                self.lost
+                    .entry(member.clone())
+                    .or_insert_with(Instant::now)
+                    .elapsed()
+                    < Duration::from_secs(3600)
+            }
+        });
+        self.lost
+            .retain(|member, _| self.records.contains_key(member));
+    }
+
+    pub(crate) fn name(&self, own: &str, name: &str, member: &str) -> String {
+        if member == own {
+            return name.to_owned();
+        }
+        self.records
+            .get(member)
+            .and_then(|record| text(&record["info"]["name"]))
+            .or_else(|| {
+                self.found
+                    .iter()
+                    .find(|r| r["id"] == member)
+                    .and_then(|r| text(&r["name"]))
+            })
+            .or_else(|| {
+                self.links
+                    .values()
+                    .find(|link| link.peer["id"] == member)
+                    .and_then(|link| text(&link.peer["name"]))
+            })
+            .map(str::to_owned)
+            .unwrap_or_else(|| shorten(member, 8))
+    }
+
+    pub fn view(&self, server: &Server) -> Value {
+        let routes = self.routes(server.id());
+        let mut members = Vec::new();
+        let mut newest = server.made.zip(server.commit.clone());
+        let mut older = |info: &Value| {
+            if let (Some(made), Some(commit)) =
+                (info["made"].as_i64(), mesh_commit(&info["commit"]))
+                && newest.as_ref().is_none_or(|(t, _)| made > *t)
+            {
+                newest = Some((made, commit.to_owned()));
+            }
+        };
+        // Include app commits published as part of each reachable host record.
+        for member in std::iter::once(server.id()).chain(routes.keys().map(String::as_str)) {
+            if let Some(record) = self.records.get(member) {
+                older(&record["info"]);
+                for head in record["info"]["heads"].as_array().into_iter().flatten() {
+                    older(head);
+                }
+            }
+        }
+        let newest = newest.map(|(_, commit)| commit);
+        for (id, (hops, token)) in &routes {
+            let link = &self.links[token];
+            let mut info = self
+                .records
+                .get(id)
+                .map(|record| record["info"].clone())
+                .unwrap_or_else(|| {
+                    let mut peer = link.peer.clone();
+                    peer["providers"] = json!([]);
+                    peer
+                });
+            info["hops"] = json!(hops);
+            info["through"] = if *hops > 1 {
+                link.peer["name"].clone()
+            } else {
+                Value::Null
+            };
+            info["behind"] = json!(behind(
+                &server.checkout,
+                info["commit"].as_str(),
+                newest.as_deref()
+            ));
+            if let Some(heads) = info["heads"].as_array_mut() {
+                for head in heads.iter_mut().filter(|head| head.is_object()) {
+                    head["behind"] = json!(behind(
+                        &server.checkout,
+                        mesh_commit(&head["commit"]),
+                        newest.as_deref()
+                    ));
+                }
+            } else {
+                info["heads"] = json!([]);
+            }
+            members.push(info);
+        }
+        members.sort_by_key(|member| {
+            (
+                member["hops"].as_u64(),
+                member["name"].as_str().unwrap_or_default().to_lowercase(),
+            )
+        });
+        let gone: Vec<_> = self
+            .records
+            .iter()
+            .filter(|(id, _)| {
+                *id != server.id() && !routes.contains_key(*id) && !self.inactive.contains(*id)
+            })
+            .map(|(id, rec)| json!({"id":id,"name":rec["info"]["name"]}))
+            .collect();
+        let links = self
+            .configured
+            .values()
+            .filter(|out| !out.direct)
+            .map(Outgoing::view)
+            .collect::<Vec<_>>();
+        let found = self
+            .configured
+            .values()
+            .filter(|out| out.direct)
+            .map(|out| json!({"id":out.id,"name":out.name,"state":out.state,"error":out.error}))
+            .collect::<Vec<_>>();
+        json!({"members":members,"links":links,
+            "found":found,"proxy":null,"inactive":self.inactive,"gone":gone,"newest":newest})
+    }
+
+    /// The mesh has changed (Python's Mesh.changed): what runs here told of its endpoints, if that's news. Providers
+    /// aren't ported here, so it tells of none and no proxy; written the first time and kept till the host stops.
+    pub fn changed(server: &mut Server) {
+        let told = json!({"endpoints": [], "agents": [], "proxy": null});
+        if server.endpoints_told.as_ref() == Some(&told) {
+            return;
+        }
+        server.endpoints_told = Some(told);
+        let body = json!({"pid": std::process::id(), "endpoints": [], "agents": [], "proxy": null,
+                          "me": {"id": server.id(), "name": server.name()}});
+        let options = crate::atomic::Options { mode: Some(0o600), strict: false };
+        if let Err(issue) = crate::atomic::write_json(&server.endpoints, &body, None, options) {
+            eprintln!("mesh: {}: {issue}", server.endpoints.display());
+        }
+    }
+
+    pub fn publish(server: &mut Server) {
+        let local = server.id().to_owned();
+        let mut info = server.hello();
+        info["providers"] = json!([]);
+        info["deciders"] = json!([]);
+        info["commit"] = json!(server.commit);
+        info["made"] = json!(server.made);
+        info["heads"] = json!(server.heads());
+        let mesh = &mut server.mesh;
+        mesh.seq = mesh.seq.saturating_add(1).max(timestamp());
+        let neighbors: Vec<_> = mesh.peers().keys().copied().collect();
+        let record = json!({"id":local,"seq":mesh.seq,"info":info,"links":neighbors});
+        mesh.records.insert(local.clone(), record.clone());
+        for link in mesh.links.values() {
+            let _ = link.send.send(json!({"op":"mesh","records":[record]}));
+        }
+        mesh.expire(&local);
+        server.info_dirty = true;
+    }
+
+    pub fn change(host: &Host, msg: &Value) -> Value {
+        let mut server = host.lock().unwrap();
+        let dir = server.dir.clone();
+        let op = msg["op"].as_str().unwrap_or_default();
+        let where_ = place(&msg["where"]);
+        if op == "link" {
+            let Some(where_) = where_ else {
+                return error(
+                    msg,
+                    format!(
+                        "ValueError: nowhere to link to: {}",
+                        request::repr(&msg["where"])
+                    ),
+                );
+            };
+            if let Some(out) = server
+                .mesh
+                .configured
+                .values()
+                .find(|out| !out.direct && out.where_ == where_)
+            {
+                if out.link.is_none() {
+                    out.wake.notify_one();
+                }
+            } else {
+                let token = server.token();
+                server
+                    .mesh
+                    .configured
+                    .insert(token, Outgoing::new(where_, &Value::Null));
+                if let Err(issue) = server.mesh.save(&dir) {
+                    server.mesh.configured.remove(&token);
+                    return error(msg, issue.to_string());
+                }
+                tokio::spawn(Self::dial(host.clone(), token));
+                server.info_dirty = true;
+                Self::changed(&mut server);
+            }
+            return reply(msg, "linking", json!({"where":msg["where"]}));
+        }
+
+        let member = id(&msg["id"]);
+        let mesh = &mut server.mesh;
+        let matched: Vec<_> = mesh
+            .configured
+            .iter()
+            .filter(|(_, out)| {
+                where_.as_ref().is_some_and(|where_| *where_ == out.where_)
+                    || member.is_some() && out.id.as_str() == member
+            })
+            .map(|(&token, _)| token)
+            .collect();
+        let mut members: BTreeSet<_> = matched
+            .iter()
+            .filter_map(|token| id(&mesh.configured[token].id))
+            .map(str::to_owned)
+            .collect();
+        members.extend(member.map(str::to_owned));
+        let changed = !matched.is_empty()
+            || match op {
+                "activate" => members.iter().any(|m| mesh.inactive.contains(m)),
+                _ => !members.is_empty(),
+            };
+        if changed {
+            match op {
+                "unlink" => {
+                    mesh.unlinked.extend(members.iter().cloned());
+                    for token in matched {
+                        if let Some(out) = mesh.configured.remove(&token) {
+                            if let Some(link) = out.link.and_then(|id| mesh.links.get(&id)) {
+                                let _ = link.close.send(true);
+                            }
+                            out.wake.notify_one();
+                        }
+                    }
+                    mesh.found
+                        .retain(|r| !id(&r["id"]).is_some_and(|id| members.contains(id)));
+                    mesh.pins.retain(|id, _| !members.contains(id));
+                    let _ = write_json(&dir.join("mesh-pins.json"), &json!(mesh.pins));
+                }
+                "activate" | "deactivate" => {
+                    let active = op == "activate";
+                    if active {
+                        mesh.inactive.retain(|id| !members.contains(id));
+                    } else {
+                        mesh.inactive.extend(members.iter().cloned());
+                    }
+                    for token in matched {
+                        let out = mesh.configured.get_mut(&token).unwrap();
+                        out.active = active;
+                        out.state = if active { "connecting" } else { "inactive" };
+                        out.error = None;
+                        if !active && let Some(link) = out.link.and_then(|id| mesh.links.get(&id)) {
+                            let _ = link.close.send(true);
+                        }
+                        out.wake.notify_one();
+                    }
+                }
+                _ => {}
+            }
+            for link in mesh.links.values() {
+                if id(&link.peer["id"]).is_some_and(|id| members.contains(id))
+                    && (op == "deactivate" || op == "unlink" && link.straight)
+                {
+                    let _ = link.close.send(true);
+                }
+            }
+            if op == "deactivate" {
+                let detail = format!("deactivated on {}", server.name());
+                let mesh = &mut server.mesh;
+                let members = &members;
+                let dead: Vec<_> = mesh
+                    .links
+                    .iter()
+                    .flat_map(|(&link, state)| {
+                        state
+                            .tunnels
+                            .iter()
+                            .filter_map(move |(&tunnel, end)| match end {
+                                End::Here(_, host) if members.contains(host) => {
+                                    Some((link, tunnel))
+                                }
+                                _ => None,
+                            })
+                    })
+                    .collect();
+                for (link, tunnel) in dead {
+                    mesh.frame_to(link, tunnel, json!({"op":"close","error":detail}));
+                    mesh.close_tunnel(link, tunnel, Some(&detail));
+                }
+            }
+            let _ = server.mesh.save(&dir);
+            Self::publish(&mut server);
+            Self::changed(&mut server);
+        }
+        let result = match op {
+            "activate" => "activated",
+            "deactivate" => "deactivated",
+            _ => "unlinked",
+        };
+        reply(msg, result, json!({"any":changed}))
+    }
+
+    pub async fn join<R, W>(host: Host, input: LineReader<BufReader<R>>, mut writer: W, msg: Value)
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let peer = peer_hello(&msg["host"]);
+        let straight = msg["straight"] == true;
+        let result = {
+            let mut server = host.lock().unwrap();
+            let dir = server.dir.clone();
+            match peer.as_ref() {
+                None => Err("no host given".to_owned()),
+                Some(peer) => {
+                    let member = peer["id"].as_str().unwrap();
+                    if member == server.id() {
+                        Err("that's this host".into())
+                    } else if server.mesh.inactive.contains(member) {
+                        Err(format!("deactivated on {}", server.name()))
+                    } else if straight && server.mesh.unlinked.contains(member) {
+                        Err(format!("unlinked on {}", server.name()))
+                    } else {
+                        match server.mesh.pin(&dir, peer) {
+                            Ok(true) => Ok(server.hello()),
+                            Ok(false) => Err(wrong_key(peer)),
+                            Err(issue) => Err(issue.to_string()),
+                        }
+                    }
+                }
+            }
+        };
+        match result {
+            Ok(hello) => {
+                if send(&mut writer, &reply(&msg, "joined", json!({"host":hello}))).await {
+                    Self::run_link(host, input, writer, peer.unwrap(), None, straight).await;
+                }
+            }
+            Err(detail) => {
+                send(&mut writer, &error(&msg, detail)).await;
+            }
+        }
+    }
+
+    async fn dial(host: Host, token: u64) {
+        let mut backoff = ExponentialBuilder::default()
+            .with_min_delay(Duration::from_secs(3))
+            .with_max_delay(Duration::from_secs(120))
+            .without_max_times()
+            .build();
+        loop {
+            let (places, direct, active, wake) = {
+                let mut server = host.lock().unwrap();
+                if server.stopped {
+                    return;
+                }
+                let mesh = &mut server.mesh;
+                let Some(out) = mesh.configured.get(&token) else {
+                    return;
+                };
+                let direct = out.direct;
+                if direct && id(&out.id).is_some_and(|id| mesh.peers().contains_key(id)) {
+                    mesh.configured.remove(&token);
+                    server.info_dirty = true;
+                    Self::changed(&mut server);
+                    return;
+                }
+                let places = if direct {
+                    id(&out.id).map(|id| mesh.places(id)).unwrap_or_default()
+                } else {
+                    vec![out.where_.clone()]
+                };
+                (places, direct, out.active, out.wake.clone())
+            };
+            if !active {
+                wake.notified().await;
+                continue;
+            }
+            let started = Instant::now();
+            let mut detail = None;
+            for place in &places {
+                let made = Instant::now();
+                match Self::dial_once(&host, token, place, direct).await {
+                    Ok(()) => break,
+                    Err(error) => {
+                        let linked = error.starts_with("the link to ");
+                        detail = Some(error);
+                        if linked || made.elapsed() > Duration::from_secs(60) {
+                            break;
+                        }
+                    }
+                }
+            }
+            {
+                let mut server = host.lock().unwrap();
+                let Some(out) = server.mesh.configured.get_mut(&token) else {
+                    return;
+                };
+                if !out.active {
+                    continue;
+                }
+                out.state = "dropped";
+                out.error = detail;
+                server.info_dirty = true;
+                Self::changed(&mut server);
+            }
+            if started.elapsed() > Duration::from_secs(60) {
+                backoff = ExponentialBuilder::default()
+                    .with_min_delay(Duration::from_secs(3))
+                    .with_max_delay(Duration::from_secs(120))
+                    .without_max_times()
+                    .build();
+            }
+            let delay = backoff.next().unwrap_or(Duration::from_secs(120));
+            let _ = timeout(delay, wake.notified()).await;
+        }
+    }
+
+    async fn dial_once(host: &Host, token: u64, place: &Value, direct: bool) -> Result<(), String> {
+        let mut transport = Transport::open(place).await?;
+        let mut input = LineReader::new(BufReader::new(transport.read));
+        let remote = if place["via"] == "unix" {
+            place["path"].as_str().unwrap()
+        } else {
+            place["dest"].as_str().unwrap()
+        };
+        let hello = json!({"op":"hello","version":constants::VERSION,"client":"host"});
+        let hello = async {
+            write_line(&mut transport.write, &hello).await.ok()?;
+            answer(&mut input, Duration::from_secs(10)).await
+        }
+        .await;
+        let Some(info) = hello.filter(|reply| reply["op"] == "hello") else {
+            let detail = format!("{remote} isn't a Baude host");
+            return Err(transport
+                .ssh
+                .as_mut()
+                .map_or_else(|| detail.clone(), |ssh| ssh.message(remote, &detail)));
+        };
+        let Some(peer) = peer_hello(&info["server"]) else {
+            return Err("it gave no id Baude can use".into());
+        };
+        let hello = {
+            let mut server = host.lock().unwrap();
+            let member = peer["id"].as_str().unwrap();
+            if member == server.id() {
+                return Err("that's this host".into());
+            }
+            let dir = server.dir.clone();
+            if direct
+                && !server
+                    .mesh
+                    .configured
+                    .get(&token)
+                    .is_some_and(|out| out.id == member)
+            {
+                return Err(format!(
+                    "another host, {}, is there",
+                    peer["name"].as_str().unwrap_or_default()
+                ));
+            }
+            if server.mesh.inactive.contains(member) {
+                if let Some(out) = server.mesh.configured.get_mut(&token) {
+                    out.id = peer["id"].clone();
+                    out.name = peer["name"].clone();
+                    out.active = false;
+                    out.state = "inactive";
+                    let _ = server.mesh.save(&dir);
+                }
+                return Ok(());
+            }
+            server.hello()
+        };
+        let mut join = json!({"op":"join","req":0,"host":hello});
+        if direct {
+            join["straight"] = json!(true);
+        }
+        write_line(&mut transport.write, &join)
+            .await
+            .map_err(|e| e.to_string())?;
+        let joined = answer(&mut input, OPEN).await.unwrap_or(Value::Null);
+        let Some(theirs) = peer_hello(&joined["host"])
+            .filter(|theirs| joined["op"] == "joined" && theirs["id"] == peer["id"])
+        else {
+            return Err(text(&joined["error"])
+                .unwrap_or("it didn't answer")
+                .to_owned());
+        };
+        {
+            let mut server = host.lock().unwrap();
+            let dir = server.dir.clone();
+            if !server
+                .mesh
+                .configured
+                .get(&token)
+                .is_some_and(|out| out.active)
+            {
+                return Ok(());
+            }
+            if !server.mesh.pin(&dir, &theirs).map_err(|e| e.to_string())? {
+                return Err(wrong_key(&theirs));
+            }
+            let out = server.mesh.configured.get_mut(&token).unwrap();
+            out.where_ = place.clone();
+            out.id = peer["id"].clone();
+            out.name = peer["name"].clone();
+            out.error = None;
+            out.state = "linked";
+            server.mesh.unlinked.remove(peer["id"].as_str().unwrap());
+            let _ = server.mesh.save(&dir);
+        }
+        Self::run_link(
+            host.clone(),
+            input,
+            transport.write,
+            theirs,
+            Some(token),
+            direct,
+        )
+        .await;
+        Err(format!(
+            "the link to {} dropped",
+            peer["name"].as_str().unwrap_or_default()
+        ))
+    }
+
+    async fn run_link<R, W>(
+        host: Host,
+        mut input: LineReader<BufReader<R>>,
+        mut writer: W,
+        peer: Value,
+        configured: Option<u64>,
+        straight: bool,
+    ) where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        let (send_frames, mut frames) = mpsc::unbounded_channel();
+        let (close, mut closed) = watch::channel(false);
+        let token = {
+            let mut server = host.lock().unwrap();
+            let id = peer["id"].as_str().unwrap();
+            if server.stopped || server.mesh.inactive.contains(id) {
+                return;
+            }
+            let token = server.token();
+            if let Some(out) = configured {
+                let Some(out) = server
+                    .mesh
+                    .configured
+                    .get_mut(&out)
+                    .filter(|out| out.active)
+                else {
+                    return;
+                };
+                out.link = Some(token);
+            }
+            let others: Vec<_> = server
+                .mesh
+                .records
+                .values()
+                .filter(|record| record["id"] != server.id())
+                .cloned()
+                .collect();
+            let _ = send_frames.send(json!({"op":"mesh","records":others}));
+            if straight {
+                let names = configured
+                    .and_then(|key| server.mesh.configured.get(&key))
+                    .and_then(|out| text(&out.where_["dest"]))
+                    .into_iter()
+                    .chain(
+                        [text(&peer["bonjour"]), text(&peer["host"])]
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .filter(|name| valid_dest(name) && !name.contains('@'))
+                    .take(4)
+                    .collect::<Vec<_>>();
+                let saved = json!({"id":id,"name":peer["name"],"seen":now(),"names":names});
+                server.mesh.found.retain(|r| r["id"] != id);
+                server.mesh.found.push(saved);
+                let _ = server.mesh.save(&server.dir);
+            }
+            server.mesh.links.insert(
+                token,
+                Link {
+                    peer: peer.clone(),
+                    send: send_frames,
+                    close,
+                    seq: 0,
+                    tunnels: BTreeMap::new(),
+                    straight,
+                },
+            );
+            Self::publish(&mut server);
+            Self::changed(&mut server);
+            token
+        };
+        let mut ping = interval(PING);
+        let silent = tokio::time::sleep(SILENT);
+        tokio::pin!(silent);
+        loop {
+            tokio::select! {
+                _ = closed.changed() => break,
+                _ = &mut silent => break,
+                _ = ping.tick() => if !send(&mut writer,&json!({"op":"ping"})).await { break; },
+                Some(frame) = frames.recv() => if !send(&mut writer, &frame).await { break; },
+                frame = input.read() => {
+                    let Ok(Some(frame)) = frame else { break };
+                    silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
+                    Self::frame(&host, token, frame);
+                }
+            }
+        }
+        let mut server = host.lock().unwrap();
+        if let Some(link) = server.mesh.links.remove(&token) {
+            let detail = format!(
+                "the link to {} dropped",
+                peer["name"].as_str().unwrap_or_default()
+            );
+            for end in link.tunnels.into_values() {
+                server.mesh.end(end, Some(&detail));
+            }
+            if let Some(out) = configured.and_then(|id| server.mesh.configured.get_mut(&id)) {
+                out.link = None;
+            }
+            Self::publish(&mut server);
+            Self::changed(&mut server);
+        }
+    }
+
+    fn frame(host: &Host, link: u64, frame: Value) {
+        let mut server = host.lock().unwrap();
+        match frame["op"].as_str() {
+            Some("mesh") => {
+                Self::learn(&mut server, link, &frame["records"]);
+                return;
+            }
+            Some("open") => {
+                Self::open(host, &mut server, link, frame);
+                return;
+            }
+            Some("opened" | "data" | "close") => {}
+            _ => return,
+        }
+        let Some(tunnel) = Tunnel::from_frame(&frame) else {
+            return;
+        };
+        let mesh = &mut server.mesh;
+        if frame["op"] == "close" {
+            mesh.close_tunnel(link, tunnel, frame["error"].as_str());
+        } else if let Some(end) = mesh
+            .links
+            .get(&link)
+            .and_then(|link| link.tunnels.get(&tunnel))
+        {
+            match end {
+                End::Here(tx, _) => {
+                    let _ = tx.send(frame);
+                }
+                End::Passed(other, id) => {
+                    let msg = if frame["op"] == "data" {
+                        json!({"op":"data","msg":frame["msg"]})
+                    } else {
+                        json!({"op":"opened"})
+                    };
+                    mesh.frame_to(*other, *id, msg);
+                }
+            }
+        }
+    }
+
+    fn learn(server: &mut Server, link: u64, records: &Value) {
+        let local = server.id().to_owned();
+        let mut fresh = Vec::new();
+        let mut republish = false;
+        for raw in records.as_array().into_iter().flatten() {
+            let Some(member) = id(&raw["id"]) else {
+                continue;
+            };
+            let Some(seq) = raw["seq"]
+                .as_number()
+                .and_then(|seq| seq.as_str().parse::<u128>().ok())
+            else {
+                continue;
+            };
+            let Some(mut info) = peer_hello(&raw["info"]).filter(|info| info["id"] == member)
+            else {
+                continue;
+            };
+            if member == local {
+                if seq > server.mesh.seq {
+                    server.mesh.seq = seq;
+                    republish = true;
+                }
+                continue;
+            }
+            if server
+                .mesh
+                .records
+                .get(member)
+                .and_then(|r| r["seq"].as_number())
+                .and_then(|n| n.as_str().parse::<u128>().ok())
+                .is_some_and(|previous| previous >= seq)
+            {
+                continue;
+            }
+            for field in ["providers", "deciders", "heads"] {
+                info[field] = json!(
+                    raw["info"][field]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .take(32)
+                        .collect::<Vec<_>>()
+                );
+            }
+            info["commit"] = json!(mesh_commit(&raw["info"]["commit"]));
+            info["made"] = json!(raw["info"]["made"].as_u64().filter(|n| *n > 0));
+            let peers: BTreeSet<_> = raw["links"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(256)
+                .filter_map(id)
+                .collect();
+            let _ = server.mesh.pin(&server.dir, &info);
+            let record = json!({"id":member,"seq":seq,"info":info,"links":peers});
+            server
+                .mesh
+                .records
+                .insert(member.to_owned(), record.clone());
+            fresh.push(record);
+        }
+        if republish {
+            Self::publish(server);
+        }
+        if !fresh.is_empty() {
+            for (&token, out) in &server.mesh.links {
+                if token != link && server.mesh.links[&link].peer["id"] != out.peer["id"] {
+                    let _ = out.send.send(json!({"op":"mesh","records":fresh}));
+                }
+            }
+            server.mesh.expire(&local);
+            server.info_dirty = true;
+            Self::changed(server);
+        }
+    }
+
+    fn frame_to(&self, link: u64, tunnel: Tunnel, frame: Value) {
+        if let Some(link) = self.links.get(&link) {
+            let _ = link.send.send(tunnel.frame(frame));
+        }
+    }
+
+    fn tunnel(&mut self, link: u64, end: End) -> Option<Tunnel> {
+        let link = self.links.get_mut(&link)?;
+        link.seq += 1;
+        let tunnel = Tunnel {
+            outgoing: true,
+            serial: link.seq,
+        };
+        link.tunnels.insert(tunnel, end);
+        Some(tunnel)
+    }
+
+    fn close_tunnel(&mut self, link: u64, tunnel: Tunnel, error: Option<&str>) {
+        if let Some(end) = self
+            .links
+            .get_mut(&link)
+            .and_then(|link| link.tunnels.remove(&tunnel))
+        {
+            self.end(end, error);
+        }
+    }
+
+    fn end(&mut self, end: End, error: Option<&str>) {
+        let mut close = json!({"op":"close"});
+        if let Some(error) = error {
+            close["error"] = json!(error);
+        }
+        match end {
+            End::Here(tx, _) => {
+                let _ = tx.send(close);
+            }
+            End::Passed(link, tunnel) => {
+                self.frame_to(link, tunnel, close);
+                if let Some(link) = self.links.get_mut(&link) {
+                    link.tunnels.remove(&tunnel);
+                }
+            }
+        }
+    }
+
+    fn forget_local(&mut self, link: u64, tunnel: Tunnel) {
+        if self
+            .links
+            .get_mut(&link)
+            .and_then(|link| link.tunnels.remove(&tunnel))
+            .is_some()
+        {
+            self.frame_to(link, tunnel, json!({"op":"close"}));
+        }
+    }
+
+    fn open(host: &Host, server: &mut Server, link: u64, mut frame: Value) {
+        let Some(tunnel) = Tunnel::from_frame(&frame).filter(|t| !t.outgoing) else {
+            return;
+        };
+        let local = server.id().to_owned();
+        let name = server.name().to_owned();
+        let mesh = &mut server.mesh;
+        let member_name = |member| mesh.name(&local, &name, member);
+        let Some(to) = id(&frame["to"]) else {
+            mesh.frame_to(
+                link,
+                tunnel,
+                json!({"op":"close","error":format!("{name} has no way to None")}),
+            );
+            return;
+        };
+        if to == local {
+            let origin = if id(&frame["from"]).is_some_and(|from| mesh.inactive.contains(from)) {
+                Err(format!("deactivated on {name}"))
+            } else {
+                mesh.opener(&local, &frame)
+                    .ok_or_else(|| "not signed by the member it says it's from".into())
+            };
+            let origin = match origin {
+                Ok(origin) => origin,
+                Err(detail) => {
+                    mesh.frame_to(link, tunnel, json!({"op":"close","error":detail}));
+                    return;
+                }
+            };
+            let (mine, theirs) = tokio::io::duplex(64 * 1024);
+            let (input, output) = tokio::io::split(theirs);
+            let (tx, rx) = mpsc::unbounded_channel();
+            mesh.links
+                .get_mut(&link)
+                .unwrap()
+                .tunnels
+                .insert(tunnel, End::Here(tx, origin.member.clone()));
+            mesh.frame_to(link, tunnel, json!({"op":"opened"}));
+            tokio::spawn(serve_channel(host.clone(), input, output, Some(origin)));
+            let (input, output) = tokio::io::split(mine);
+            let host = host.clone();
+            tokio::spawn(async move {
+                pump(
+                    &host,
+                    link,
+                    tunnel,
+                    LineReader::new(BufReader::new(input)),
+                    output,
+                    rx,
+                )
+                .await;
+            });
+            return;
+        }
+        let ttl = frame["ttl"].as_u64().unwrap_or(0);
+        let next = mesh
+            .routes(&local)
+            .get(to)
+            .map(|(_, token)| *token)
+            .filter(|next| *next != link && ttl > 1);
+        let Some(next) = next else {
+            mesh.frame_to(
+                link,
+                tunnel,
+                json!({"op":"close","error":format!("{name} has no way to {}",member_name(to))}),
+            );
+            return;
+        };
+        let Some(remote) = mesh.tunnel(next, End::Passed(link, tunnel)) else {
+            return;
+        };
+        mesh.links
+            .get_mut(&link)
+            .unwrap()
+            .tunnels
+            .insert(tunnel, End::Passed(next, remote));
+        frame.as_object_mut().unwrap().shift_remove("r");
+        frame["ttl"] = json!(ttl - 1);
+        mesh.frame_to(next, remote, frame);
+    }
+
+    fn opener(&mut self, local: &str, frame: &Value) -> Option<Origin> {
+        let member = id(&frame["from"])?;
+        let key = self.pins.get(member);
+        let unverified = || Origin {
+            member: member.to_owned(),
+            verified: false,
+            sender: clean_sender(&frame["sender"]),
+        };
+        if frame["signed"].is_null() && frame["sig"].is_null() {
+            return key.is_none().then(unverified);
+        }
+        let signed = frame["signed"].as_str()?;
+        let sig = STANDARD.decode(frame["sig"].as_str()?).ok()?;
+        let body: Value = serde_json::from_str(signed).ok()?;
+        if body["from"] != member || body["to"] != local {
+            return None;
+        }
+        let Some(key) = key else {
+            return Some(unverified());
+        };
+        let at = body["time"].as_i64()?;
+        let nonce = body["nonce"]
+            .as_str()
+            .filter(|n| (16..=64).contains(&n.chars().count()))?;
+        let now = now();
+        if (now - at as f64).abs() > constants::SIGNED_S as f64 || self.nonces.contains_key(nonce) {
+            return None;
+        }
+        UnparsedPublicKey::new(&ED25519, STANDARD.decode(key).ok()?)
+            .verify(signed.as_bytes(), &sig)
+            .ok()?;
+        self.nonces
+            .retain(|_, when| now - *when <= constants::SIGNED_S as f64);
+        self.nonces.insert(nonce.to_owned(), now);
+        Some(Origin {
+            member: member.to_owned(),
+            verified: true,
+            sender: clean_sender(&body["sender"]),
+        })
+    }
+
+    /// A tunnel opened from here to member to (its open frame sent, signed): (link, tunnel, its frames, to's name), or
+    /// why there's none.
+    fn open_tunnel(
+        server: &mut Server,
+        to: Option<&str>,
+        sender: Value,
+    ) -> Result<(u64, Tunnel, mpsc::UnboundedReceiver<Value>, String), String> {
+        let local = server.id().to_owned();
+        let name = server.name().to_owned();
+        let mesh = &mut server.mesh;
+        match to {
+            None => Err("no such host".to_owned()),
+            Some(to) if to == local => Err("that's this host".to_owned()),
+            Some(to) if mesh.inactive.contains(to) => Err(format!(
+                "{} is deactivated here",
+                mesh.name(&local, &name, to)
+            )),
+            Some(to) => {
+                let label = mesh.name(&local, &name, to);
+                let Some(&(_, link)) = mesh.routes(&local).get(to) else {
+                    return Err(format!("{label} isn't in the mesh now"));
+                };
+                let (tx, rx) = mpsc::unbounded_channel();
+                let tunnel = mesh
+                    .tunnel(link, End::Here(tx, to.to_owned()))
+                    .expect("live link");
+                let mut body = json!({"to":to,"from":local,"time":now() as i64,"nonce":new_id().replace('-', "")});
+                let mut frame = json!({"op":"open","to":to,"from":local,"ttl":constants::TTL});
+                if sender.is_object() {
+                    body["sender"] = sender.clone();
+                    frame["sender"] = sender;
+                }
+                let signed = body.to_string();
+                frame["sig"] = json!(STANDARD.encode(mesh.key.sign(signed.as_bytes()).as_ref()));
+                frame["signed"] = json!(signed);
+                mesh.frame_to(link, tunnel, frame);
+                Ok((link, tunnel, rx, label))
+            }
+        }
+    }
+
+    /// Requests to member to's host, sent in turn on one tunnel past hello, as Python's mesh.channel and
+    /// Shared._ask_all have it: their answers in order (an error answer's text as Err in its place); Err if it can't
+    /// be reached, or the tunnel's lost before they're answered.
+    #[allow(dead_code)] // (the ports' that ask members: shared docs, deciders)
+    pub(crate) async fn ask_all(
+        host: &Host,
+        to: &str,
+        msgs: &[Value],
+        wait: Duration,
+    ) -> Result<Vec<Result<Value, String>>, String> {
+        let (link, tunnel, mut rx, label) = {
+            let mut server = host.lock().unwrap();
+            Self::open_tunnel(&mut server, Some(to), Value::Null)?
+        };
+        let result = async {
+            match timeout(OPEN, rx.recv()).await {
+                Ok(Some(frame)) if frame["op"] == "opened" => {}
+                answer => {
+                    let frame = answer.ok().flatten().unwrap_or(Value::Null);
+                    return Err(text(&frame["error"])
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("{label} didn't answer")));
+                }
+            }
+            let hello = json!({"op":"hello","client":"tool","version":constants::VERSION});
+            let asked: Vec<Value> = std::iter::once(hello)
+                .chain(msgs.iter().enumerate().map(|(n, msg)| {
+                    let mut msg = msg.clone();
+                    msg["req"] = json!(n + 1);
+                    msg
+                }))
+                .collect();
+            let mut out = Vec::new();
+            for (n, msg) in asked.into_iter().enumerate() {
+                host.lock().unwrap().mesh.frame_to(link, tunnel, json!({"op":"data","msg":msg}));
+                let got = loop {
+                    let frame = match timeout(wait.max(Duration::from_secs(10)), rx.recv()).await {
+                        Ok(Some(frame)) => frame,
+                        _ => return Err("lost the connection to its host before it answered".to_owned()),
+                    };
+                    if frame["op"] == "close" {
+                        return Err("lost the connection to its host before it answered".to_owned());
+                    }
+                    let got = &frame["msg"];
+                    if frame["op"] == "data" && (n == 0 && got["op"] == "hello" || n > 0 && got["req"] == json!(n)) {
+                        break got.clone();
+                    }
+                };
+                if n > 0 {
+                    out.push(if got["op"] == "error" {
+                        Err(text(&got["error"]).unwrap_or("refused").to_owned())
+                    } else {
+                        Ok(got)
+                    });
+                }
+            }
+            Ok(out)
+        }
+        .await;
+        host.lock().unwrap().mesh.forget_local(link, tunnel);
+        result
+    }
+
+    pub async fn relay<R, W>(host: Host, input: LineReader<BufReader<R>>, mut writer: W, msg: Value)
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        let destination = {
+            let mut server = host.lock().unwrap();
+            let sender = relay_sender(&server, &msg);
+            Self::open_tunnel(&mut server, id(&msg["to"]), sender)
+        };
+        let (link, tunnel, mut rx, label) = match destination {
+            Ok(dest) => dest,
+            Err(detail) => {
+                send(&mut writer, &error(&msg, detail)).await;
+                return;
+            }
+        };
+        match timeout(OPEN, rx.recv()).await {
+            Ok(Some(frame)) if frame["op"] == "opened" => {
+                if send(
+                    &mut writer,
+                    &reply(&msg, "relayed", json!({"to":msg["to"]})),
+                )
+                .await
+                {
+                    pump(&host, link, tunnel, input, writer, rx).await;
+                    return;
+                }
+            }
+            answer => {
+                let frame = answer.ok().flatten().unwrap_or(Value::Null);
+                let detail = text(&frame["error"])
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{label} didn't answer"));
+                send(&mut writer, &error(&msg, detail)).await;
+            }
+        }
+        host.lock().unwrap().mesh.forget_local(link, tunnel);
+    }
+}
+
+async fn pump<R, W>(
+    host: &Host,
+    link: u64,
+    tunnel: Tunnel,
+    mut input: LineReader<BufReader<R>>,
+    mut writer: W,
+    mut rx: mpsc::UnboundedReceiver<Value>,
+) where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    loop {
+        tokio::select! {
+            frame = rx.recv() => {
+                match frame {
+                    Some(frame) if frame["op"] == "data" && frame["msg"].is_object() => {
+                        if !send(&mut writer, &frame["msg"]).await { break; }
+                    }
+                    Some(frame) if frame["op"] == "close" => break,
+                    Some(_) => {},
+                    None => break,
+                }
+            }
+            msg = input.read() => {
+                let Ok(Some(msg)) = msg else { break };
+                host.lock().unwrap().mesh.frame_to(link, tunnel, json!({"op":"data","msg":msg}));
+            }
+        }
+    }
+    host.lock().unwrap().mesh.forget_local(link, tunnel);
+}
+
+pub(crate) fn relay_sender(server: &Server, msg: &Value) -> Value {
+    let source = id(&msg["as"]).and_then(|id| server.sessions.get(id));
+    if msg["as_meta"] == true || (text(&msg["as"]).is_none() && text(&msg["as_agent"]).is_some()) {
+        return clean_sender(
+            &json!({"kind":"chat","name":if msg["as_meta"] == true { "Meta" } else { msg["as_agent"].as_str().unwrap() },
+            "host":server.id(),"host_name":server.name()}),
+        );
+    }
+    if let Some(source) = source {
+        let listing = source.listing(&server.dir);
+        let bot = &listing["bot"]["name"];
+        return clean_sender(&json!({"kind":if bot.is_string() {"bot"} else {"chat"},
+            "name":text(bot).or_else(||text(&listing["title"])),
+            "host":server.id(),"host_name":server.name(),"session":source.session_id()}));
+    }
+    Value::Null
+}
+
+pub(crate) fn clean_sender(value: &Value) -> Value {
+    if !value.is_object() {
+        return Value::Null;
+    }
+    let mut clean = json!({});
+    for field in [
+        "name",
+        "host",
+        "host_name",
+        "session",
+        "bot",
+        "task",
+        "task_name",
+        "run",
+    ] {
+        if let Some(value) = text(&value[field]).filter(|v| !v.trim().is_empty()) {
+            clean[field] = json!(crate::state::tidy(value, 120));
+        }
+    }
+    if matches!(
+        value["over"].as_str(),
+        Some("finished" | "stopped" | "failed")
+    ) {
+        clean["over"] = value["over"].clone();
+    }
+    clean["kind"] = if matches!(
+        value["kind"].as_str(),
+        Some("bot" | "chat" | "subagent" | "host")
+    ) {
+        value["kind"].clone()
+    } else {
+        json!("host")
+    };
+    clean
+}
+
+fn peer_hello(value: &Value) -> Option<Value> {
+    let member = id(&value["id"])?;
+    let mut hello = json!({
+        "id":member,"name":text(&value["name"]).map(|name|shorten(name,64)).unwrap_or_else(||shorten(member,8)),
+        "group":shorten(value["group"].as_str().unwrap_or_default(),64),
+        "host":shorten(value["host"].as_str().unwrap_or_default(),255),
+        "version":if request::is_integer(&value["version"]) {value["version"].clone()} else {json!(0)}
+    });
+    if let Some(name) = value["bonjour"].as_str() {
+        hello["bonjour"] = json!(shorten(name, 255));
+    }
+    if value["dial"] == false {
+        hello["dial"] = json!(false);
+    }
+    if let Some(key) = valid_key(&value["key"]) {
+        hello["key"] = json!(key);
+    }
+    Some(hello)
+}
+
+fn valid_key(value: &Value) -> Option<&str> {
+    let key = value.as_str()?;
+    (key.len() == 44 && STANDARD.decode(key).ok()?.len() == 32).then_some(key)
+}
+
+fn wrong_key(peer: &Value) -> String {
+    format!(
+        "{} has another key than the one it was first linked with: unlink it to link it again",
+        peer["name"].as_str().unwrap_or_default()
+    )
+}
+
+fn valid_dest(dest: &str) -> bool {
+    !dest.is_empty()
+        && !dest.starts_with('-')
+        && dest
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.@%:[]+-".contains(&c))
+}
+
+fn place(where_: &Value) -> Option<Value> {
+    match where_["via"].as_str()? {
+        "unix" if where_["path"].is_string() => Some(where_.clone()),
+        "ssh" if where_["dest"].as_str().is_some_and(valid_dest) => Some(where_.clone()),
+        _ => None,
+    }
+}
+
+async fn answer<R: AsyncRead + Unpin>(
+    input: &mut LineReader<BufReader<R>>,
+    wait: Duration,
+) -> Option<Value> {
+    timeout(wait, async {
+        while let Ok(Some(frame)) = input.read().await {
+            if frame["op"] != "ping" {
+                return Some(frame);
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+struct Ssh {
+    _child: Child,
+    messages: Arc<std::sync::Mutex<VecDeque<String>>>,
+}
+
+impl Ssh {
+    fn message(&self, dest: &str, fallback: &str) -> String {
+        let messages = self.messages.lock().unwrap();
+        if messages
+            .iter()
+            .any(|s| s.contains("No such file or directory") || s.contains("not found"))
+        {
+            return format!("Baude's commands aren't installed on {dest}");
+        }
+        if messages.is_empty() {
+            fallback.to_owned()
+        } else {
+            messages.iter().cloned().collect::<Vec<_>>().join("; ")
+        }
+    }
+}
+
+struct Transport {
+    read: Box<dyn AsyncRead + Unpin + Send>,
+    write: Box<dyn AsyncWrite + Unpin + Send>,
+    ssh: Option<Ssh>,
+}
+
+impl Transport {
+    async fn open(place: &Value) -> Result<Self, String> {
+        if let Some(path) = place["path"].as_str().filter(|_| place["via"] == "unix") {
+            own_socket(Path::new(path)).map_err(|e| e.to_string())?;
+            let stream = UnixStream::connect(path)
+                .await
+                .map_err(|e| crate::state::os_text(&e, None))?;
+            let (r, w) = stream.into_split();
+            return Ok(Self {
+                read: Box::new(r),
+                write: Box::new(w),
+                ssh: None,
+            });
+        }
+        let dest = place["dest"]
+            .as_str()
+            .filter(|dest| valid_dest(dest))
+            .ok_or_else(|| "nowhere ssh can go".to_owned())?;
+        let exe = env::var_os("BAUDE_SSH")
+            .filter(|exe| !exe.is_empty())
+            .unwrap_or_else(|| "ssh".into());
+        let mut ssh = Command::new(exe);
+        ssh.args([
+            "-T",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
+        ]);
+        if let Some(control) = control_path(dest) {
+            ssh.args(["-o", "ControlMaster=auto", "-o"])
+                .arg(format!("ControlPath={}", control.display()))
+                .args(["-o", "ControlPersist=60"]);
+        } else {
+            ssh.args(["-o", "ControlMaster=no", "-o", "ControlPath=none"]);
+        }
+        if place["strict"] == true {
+            ssh.args(["-o", "StrictHostKeyChecking=yes"]);
+        }
+        ssh.args(["--", dest, &format!("{} connect", constants::HOST_COMMAND)])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = ssh.spawn().map_err(|e| e.to_string())?;
+        let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
+        let messages = Arc::new(std::sync::Mutex::new(VecDeque::<String>::new()));
+        let said = messages.clone();
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = stderr.next_line().await {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let mut said = said.lock().unwrap();
+                if said.len() >= 3 {
+                    said.pop_front();
+                }
+                said.push_back(line.to_owned());
+            }
+        });
+        Ok(Self {
+            read: Box::new(child.stdout.take().unwrap()),
+            write: Box::new(child.stdin.take().unwrap()),
+            ssh: Some(Ssh {
+                _child: child,
+                messages,
+            }),
+        })
+    }
+}
+
+fn control_path(dest: &str) -> Option<PathBuf> {
+    let name = format!(
+        "c-{}",
+        &sha1_smol::Sha1::from(dest).digest().to_string()[..12]
+    );
+    [
+        runtime_dir(),
+        PathBuf::from(format!("/tmp/baude-{}", uid())),
+    ]
+    .into_iter()
+    .find_map(|dir| {
+        let path = dir.join(&name);
+        (path.as_os_str().len() + 17 < 104 && own_dir(&dir).is_ok()).then_some(path)
+    })
+}

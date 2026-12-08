@@ -1,0 +1,1040 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    io::{self, Write},
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use baude_wire::{LineReader, constants, request, write_line};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, BufReader},
+    net::{UnixListener, UnixStream},
+    signal::unix::{SignalKind, signal},
+    sync::{mpsc, oneshot},
+    time::{interval, timeout},
+};
+
+use crate::{
+    access::{self, Access},
+    agent,
+    mesh::Mesh,
+    sessions,
+    state::*,
+};
+
+pub(crate) type Sender = mpsc::UnboundedSender<Value>;
+pub(crate) type Host = Arc<Mutex<Server>>;
+
+const SILENT: Duration = Duration::from_secs(constants::SILENT_S as u64);
+pub(crate) const PING: Duration = Duration::from_secs(constants::PING_S as u64);
+
+pub struct Options {
+    pub state: PathBuf,
+    pub socket: PathBuf,
+    pub name: Option<String>,
+    pub group: Option<String>,
+    pub idle: Duration,
+    pub exit: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            state: state_home(),
+            socket: runtime_dir().join("host.sock"),
+            name: None,
+            group: None,
+            idle: Duration::from_secs(30 * 60),
+            exit: Duration::from_secs(4 * 3600),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Origin {
+    pub member: String,
+    pub verified: bool,
+    pub sender: Value,
+}
+
+pub(crate) struct Connection {
+    pub tx: Sender,
+    pub subscribed: bool,
+    pub archived: bool,
+    pub origin: Option<Origin>,
+    pub head: Option<Value>,
+    /// The chat (or a task's Bot) this connection's tools act for: its hello's `as` (Python's conn.acting).
+    pub acting: Option<String>,
+    /// A task's script's connection: {run, bot} (Python's conn.task), set by the tasks port.
+    pub task: Option<Value>,
+}
+
+pub(crate) struct Server {
+    pub dir: PathBuf,
+    pub identity: Value,
+    pub host: String,
+    pub commit: Option<String>,
+    pub made: Option<i64>,
+    pub sessions: BTreeMap<String, Session>,
+    pub connections: BTreeMap<u64, Connection>,
+    pub mesh: Mesh,
+    pub access: Access,
+    pub health: crate::health::Health,
+    pub agents: mpsc::UnboundedSender<agent::Event>,
+    pub dirty: bool,
+    pub info_dirty: bool,
+    /// mesh-endpoints.json, beside the socket: what runs here is told of the mesh's endpoints (Python's
+    /// Mesh.changed), written the first time the mesh changes and again only if what it says does.
+    pub endpoints: PathBuf,
+    pub endpoints_told: Option<Value>,
+    pub stopped: bool,
+    pub restart: bool,
+    restart_requested: bool,
+    restart_holds: BTreeSet<u64>,
+    pub next: u64,
+    pub checkout: PathBuf,
+    pub models: Value,
+    pub updated: BTreeMap<String, Instant>,
+    shutdown: Option<oneshot::Sender<()>>,
+    idle: Duration,
+    exit: Duration,
+    last_connection: Instant,
+    last_ping: Instant,
+    last_sessions: Value,
+    last_info: Value,
+}
+
+impl Server {
+    pub fn id(&self) -> &str {
+        self.identity["id"].as_str().expect("host ID")
+    }
+
+    pub fn name(&self) -> &str {
+        self.identity["name"].as_str().expect("host name")
+    }
+
+    pub fn send(&self, conn: u64, message: Value) {
+        if let Some(conn) = self.connections.get(&conn) {
+            let _ = conn.tx.send(message);
+        }
+    }
+
+    pub fn session_event(
+        &self,
+        session: &Session,
+        message: Value,
+        live: bool,
+        except: Option<u64>,
+    ) {
+        for (&viewer, &is_live) in &session.viewers {
+            if Some(viewer) != except && (!live || is_live) {
+                self.send(viewer, message.clone());
+            }
+        }
+    }
+
+    pub fn token(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    pub fn listing(&self, archived: bool) -> Vec<Value> {
+        let mut listing: Vec<_> = self
+            .sessions
+            .values()
+            .filter(|s| s.meta["ephemeral"] != true && (archived || s.meta["archived"] != true))
+            .map(|s| s.listing(&self.dir))
+            .collect();
+        listing.sort_by(|a, b| {
+            b["said"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .total_cmp(&a["said"].as_f64().unwrap_or(0.0))
+        });
+        listing
+    }
+
+    pub fn listing_for(&self, conn: u64, listing: &[Value]) -> Vec<Value> {
+        listing
+            .iter()
+            .filter(|v| {
+                let session = id(&v["id"]).and_then(|id| self.sessions.get(id));
+                self.allowed(conn, "manage_read", session)
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn hello(&self) -> Value {
+        let mut info = json!({
+            "id": self.id(), "name": self.name(), "group": self.identity["group"],
+            "host": self.host, "version": constants::VERSION, "key": self.mesh.public_key(),
+        });
+        if let Some(name) = self.mesh.bonjour.as_ref() {
+            info["bonjour"] = json!(name);
+        }
+        info
+    }
+
+    pub fn heads(&self) -> Vec<Value> {
+        let seen: BTreeSet<_> = self
+            .connections
+            .values()
+            .filter(|conn| conn.subscribed && conn.origin.is_none())
+            .filter_map(|conn| conn.head.as_ref())
+            .map(|head| {
+                (
+                    head["client"].as_str().unwrap_or_default(),
+                    head["commit"].as_str(),
+                )
+            })
+            .collect();
+        seen.into_iter()
+            .map(|(client, commit)| {
+                let made = commit.and_then(|commit| {
+                    output(
+                        "git",
+                        &[
+                            "-C",
+                            self.checkout.to_str()?,
+                            "show",
+                            "-s",
+                            "--format=%ct",
+                            commit,
+                        ],
+                    )?
+                    .parse::<i64>()
+                    .ok()
+                });
+                json!({"client": client, "commit": commit, "made": made})
+            })
+            .collect()
+    }
+
+    pub fn info(&self) -> Value {
+        let groups: BTreeSet<_> = std::iter::once(&self.identity["group"])
+            .chain(self.sessions.values().map(|s| &s.meta["group"]))
+            .filter_map(text)
+            .collect();
+        let mesh = self.mesh.view(self);
+        let mut info = json!({
+            "id": self.id(), "name": self.name(), "group": self.identity["group"], "groups": groups,
+            "version": constants::VERSION, "traces": true, "models": self.listed_models(), "host": self.host,
+            "home": home(), "pid": std::process::id(), "checkout": self.checkout, "init": self.identity["init"],
+            "commit": self.commit, "made": self.made, "heads": self.heads(),
+            "update": null, "restart": self.restart_state(), "providers": [], "mesh": mesh,
+            "notes": format!(":{}", crate::bot::docs_key(&self.dir, &self.sessions)), "edits": "", "front": [], "health": self.health.state(),
+            "usage_alerts": [],
+            "telemetry": {
+                "on": true, "line_profiler": false, "line_profiling": false, "trace_memory": false, "machine": true,
+                "profiling": [
+                    {"app":"host","functions":["baudelib.serverrun.ServerRunning.handle"],"default":true,"picked":[],"error":null},
+                    {"app":"baude","functions":["windowview.WindowView.load_history","markdownview.markdown_parse"],"default":true,"picked":[],"error":null},
+                    {"app":"record","functions":["recordstore.Store.take","markdownview.markdown_parse"],"default":true,"picked":[],"error":null},
+                ]
+            },
+            "tool_names": crate::toolnames::table(&self.identity["mcp_servers"]),
+        });
+        info["behind"] = json!(behind(
+            &self.checkout,
+            self.commit.as_deref(),
+            mesh["newest"].as_str()
+        ));
+        for head in info["heads"].as_array_mut().into_iter().flatten() {
+            head["behind"] = json!(behind(
+                &self.checkout,
+                head["commit"].as_str(),
+                mesh["newest"].as_str()
+            ));
+        }
+        info
+    }
+
+    /// Models as hello lists them: Codex's and Antigravity's whole, the rest by value and name.
+    fn listed_models(&self) -> Vec<Value> {
+        self.models
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| match sessions::program(&m["value"]) {
+                "codex" | "antigravity" => m.clone(),
+                _ => json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])}),
+            })
+            .collect()
+    }
+
+    pub fn allowed(&self, conn: u64, name: &str, session: Option<&Session>) -> bool {
+        let origin = self.connections.get(&conn).and_then(|c| c.origin.as_ref());
+        self.access.allows(origin, name, session)
+    }
+
+    fn remove_connection(&mut self, conn: u64, detach: bool) {
+        if self
+            .connections
+            .remove(&conn)
+            .is_some_and(|c| c.head.is_some() && c.subscribed)
+        {
+            self.info_dirty = true;
+            Mesh::publish(self);
+            Mesh::changed(self);
+        }
+        if self.restart_holds.remove(&conn) {
+            self.info_dirty = true;
+        }
+        for (sid, session) in &mut self.sessions {
+            if session.answerers.remove(&conn) {
+                session.answerer_left = Some(Instant::now());
+            }
+            if session.viewers.remove(&conn).is_some() && session.viewers.is_empty() {
+                self.updated.insert(sid.clone(), Instant::now());
+            }
+            session.routes.retain(|_, (c, _)| *c != conn);
+            session.init.retain(|(c, _)| *c != conn);
+        }
+        if detach {
+            self.expire_drafts();
+        }
+    }
+
+    fn expire_drafts(&mut self) {
+        let count = self.sessions.len();
+        self.sessions.retain(|sid, s| {
+            let temporary =
+                s.meta["draft"] == true && s.meta["bot"].is_null() || s.meta["ephemeral"] == true;
+            let wait = if s.attached && s.meta["ephemeral"] == true {
+                s.meta["grace"]
+                    .as_f64()
+                    .unwrap_or(constants::EPHEMERAL_S as f64)
+            } else {
+                30.0
+            };
+            let expired = self
+                .updated
+                .get(sid)
+                .is_some_and(|at| at.elapsed().as_secs_f64() >= wait);
+            let keep = !temporary || !s.viewers.is_empty() || !expired;
+            if !keep && let Some(proc) = &mut s.process {
+                proc.stop(false, false);
+            }
+            keep
+        });
+        self.updated
+            .retain(|sid, _| self.sessions.contains_key(sid));
+        self.dirty |= count != self.sessions.len();
+    }
+
+    fn tick(&mut self) {
+        if self.stopped {
+            return;
+        }
+        self.expire_drafts();
+        self.dirty |= sessions::resolve_asks(&mut self.sessions);
+        sessions::rename_overdue(self);
+        if self.restart_requested && self.restart_holds.is_empty() && self.blockers().is_empty() {
+            self.halt(true);
+            return;
+        }
+        if !self.connections.is_empty() {
+            self.last_connection = Instant::now();
+            for session in self.sessions.values_mut() {
+                let _ = session.rescan(&self.dir);
+            }
+            let listing = self.listing(true);
+            let listing_value = json!(listing);
+            self.dirty |= listing_value != self.last_sessions;
+            self.last_sessions = listing_value;
+            if self.dirty || self.info_dirty {
+                let info = self.info();
+                for (&id, conn) in &self.connections {
+                    if !conn.subscribed {
+                        continue;
+                    }
+                    if self.dirty {
+                        let visible = self.listing_for(id, &listing);
+                        let visible: Vec<_> = visible
+                            .into_iter()
+                            .filter(|s| conn.archived || s["archived"] != true)
+                            .collect();
+                        self.send(
+                            id,
+                            json!({"op":"sessions","server":info,"sessions":visible}),
+                        );
+                    } else if info != self.last_info {
+                        self.send(id, json!({"op":"sessions","server":info}));
+                    }
+                }
+                self.last_info = info;
+            }
+        }
+        for (sid, session) in &mut self.sessions {
+            if !session.busy
+                && session.asks.is_empty()
+                && session.viewers.is_empty()
+                && self
+                    .updated
+                    .get(sid)
+                    .is_some_and(|t| t.elapsed() >= self.idle)
+                && let Some(proc) = session.process.as_mut().filter(|p| !p.stopping)
+            {
+                proc.stop(true, true);
+            }
+        }
+        if self.last_ping.elapsed() >= PING {
+            self.last_ping = Instant::now();
+            for conn in self.connections.values() {
+                let _ = conn.tx.send(json!({"op":"ping"}));
+            }
+        }
+        let running = self.sessions.values().any(|s| s.process.is_some());
+        if running {
+            self.last_connection = Instant::now();
+        }
+        if !self.exit.is_zero()
+            && self.last_connection.elapsed() >= self.exit
+            && self.connections.is_empty()
+            && !running
+            && self.mesh.is_empty()
+        {
+            self.halt(false);
+        }
+        self.dirty = false;
+        self.info_dirty = false;
+    }
+
+    fn restart_state(&self) -> Value {
+        if self.restart_requested {
+            json!({"by":"head","paused":!self.restart_holds.is_empty(),"blockers":self.blockers()})
+        } else {
+            Value::Null
+        }
+    }
+
+    fn blockers(&self) -> Vec<Value> {
+        self.sessions.values().filter_map(|session| {
+            let command = session.running_commands().into_iter().next()?;
+            Some(json!({"kind":"chat","session":session.session_id(),
+                "name":text(&session.meta["bot"]["name"]).or_else(||text(&session.meta["title"])).unwrap_or_default(),
+                "what":command["what"]}))
+        }).collect()
+    }
+
+    pub fn halt(&mut self, restart: bool) {
+        self.stopped = true;
+        self.restart = restart;
+        let _ = write_atomic(&self.dir.join(".stopping"), b"");
+        let dir = self.dir.clone();
+        let mut total = 0;
+        for session in self.sessions.values_mut() {
+            if let Some(proc) = session.process.as_mut() {
+                if session.busy || !session.asks.is_empty() {
+                    session.meta["cut"] = json!(now());
+                }
+                proc.stop(true, false);
+                total += 1;
+                let _ = session.save(&dir);
+            }
+        }
+        self.quitting(total, total);
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+    }
+
+    pub fn quitting(&self, left: usize, total: usize) {
+        for conn in self.connections.values() {
+            let _ = conn
+                .tx
+                .send(json!({"op":"stopping","left":left,"procs":total,"restart":self.restart}));
+        }
+    }
+}
+
+pub(crate) fn reply(message: &Value, op: &str, mut fields: Value) -> Value {
+    fields["op"] = json!(op);
+    fields["req"] = message["req"].clone();
+    fields
+}
+
+pub(crate) fn error(message: &Value, detail: impl Into<String>) -> Value {
+    reply(message, "error", json!({"error": detail.into()}))
+}
+
+pub(crate) fn refused(
+    message: &Value,
+    code: &str,
+    description: &str,
+    detail: impl Into<String>,
+) -> Value {
+    reply(
+        message,
+        "error",
+        json!({"error":description,"code":code,"detail":detail.into()}),
+    )
+}
+
+pub(crate) fn deny(message: &Value, capability: &str) -> Value {
+    let title = access::label(capability);
+    let mut reply = refused(message, "access_denied", "access denied", title);
+    reply["denied"] = json!(capability);
+    reply
+}
+
+enum Dispatch {
+    Continue,
+    Join(Value),
+    Relay(Value),
+    Stop,
+}
+
+fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
+    if msg["op"] == "ping" {
+        return Dispatch::Continue;
+    }
+    let mut server = host.lock().unwrap();
+    if let Some(refusal) = request::refusal(&msg) {
+        server.send(conn, refusal);
+        return Dispatch::Continue;
+    }
+    if server.stopped {
+        return Dispatch::Continue;
+    }
+    let op = msg["op"].as_str().unwrap();
+    if op == "hello" && server.connections[&conn].origin.is_none() {
+        if msg["task"].is_object() {
+            server.send(
+                conn,
+                refused(
+                    &msg,
+                    "access_denied",
+                    "access denied",
+                    "no task's run going here has that token: its calls aren't taken",
+                ),
+            );
+            return Dispatch::Continue;
+        }
+        if server.connections[&conn].task.is_none()
+            && let Some(sid) = id(&msg["as"])
+        {
+            server.connections.get_mut(&conn).unwrap().acting = Some(sid.to_owned());
+        }
+        if let Some(started) = id(&msg["as"])
+            .and_then(|sid| server.sessions.get(sid))
+            .map(|s| &s.meta["started_by"])
+            && let Some(member) = id(&started["id"])
+        {
+            let origin = Origin {
+                member: member.to_owned(),
+                verified: started["verified"] == true,
+                sender: Value::Null,
+            };
+            server.connections.get_mut(&conn).unwrap().origin = Some(origin);
+        }
+    }
+    let cap = match op {
+        "quit" | "restart" | "link" | "unlink" | "activate" | "deactivate" | "update"
+        | "access_set" => Some("access_write"),
+        "start" => Some("spawn"),
+        "read_file" => Some("manage_read"),
+        "access" => Some("access_read"),
+        _ => None,
+    };
+    if let Some(cap) = cap.filter(|cap| !server.allowed(conn, cap, None)) {
+        server.send(conn, deny(&msg, cap));
+        return Dispatch::Continue;
+    }
+    let result = match op {
+        "join" | "relay" => {
+            let tunneled = server.connections[&conn].origin.is_some();
+            if tunneled && op == "join" {
+                Some(error(&msg, "no host given"))
+            } else {
+                server.remove_connection(conn, false);
+                return if op == "join" {
+                    Dispatch::Join(msg)
+                } else {
+                    Dispatch::Relay(msg)
+                };
+            }
+        }
+        "hello" => {
+            if matches!(
+                msg["client"].as_str(),
+                Some("baude" | "record" | "baude-android")
+            ) && msg["here"] == true
+            {
+                let commit = mesh_commit(&msg["commit"]);
+                server.connections.get_mut(&conn).unwrap().head =
+                    Some(json!({"client":msg["client"],"commit":commit}));
+            }
+            Some(reply(&msg, "hello", json!({"server":server.info()})))
+        }
+        "subscribe" => {
+            let archived = msg["archived"] == true;
+            let connection = server.connections.get_mut(&conn).unwrap();
+            let first = !connection.subscribed;
+            let head_changed = first && connection.head.is_some();
+            connection.subscribed = true;
+            connection.archived = archived;
+            if head_changed {
+                Mesh::publish(&mut server);
+            }
+            if first {
+                // (Python looks at this machine's providers again for a head that's come, and tells the mesh)
+                Mesh::changed(&mut server);
+            }
+            let dir = server.dir.clone();
+            for session in server.sessions.values_mut() {
+                let _ = session.rescan(&dir);
+            }
+            let listing = server.listing(archived);
+            server.last_sessions = json!(server.listing(true));
+            Some(reply(
+                &msg,
+                "sessions",
+                json!({"sessions":server.listing_for(conn, &listing),"server":server.info()}),
+            ))
+        }
+        "access" | "access_set" => Some(access::handle(&mut server, conn, &msg)),
+        "health_seen" => {
+            // A head's shown an OOM kill's report: it goes, and every head's light with it.
+            if server.health.seen(msg["kind"].as_str().unwrap_or_default()) {
+                server.info_dirty = true;
+            }
+            Some(reply(&msg, "accepted", json!({})))
+        }
+        "restart" if msg["do"] != "now" => {
+            if msg["do"] == "free" {
+                server.restart_holds.remove(&conn);
+                server.restart_requested = true;
+            } else if server.restart_requested {
+                server.restart_holds.insert(conn);
+            }
+            server.info_dirty = true;
+            Some(reply(
+                &msg,
+                "restart_pending",
+                json!({"restart":server.restart_state()}),
+            ))
+        }
+        "quit" | "restart" => {
+            let commands = server.blockers();
+            if msg["if_idle"] == true && !commands.is_empty() {
+                let sessions: BTreeSet<_> = commands
+                    .iter()
+                    .filter_map(|cmd| id(&cmd["session"]))
+                    .collect();
+                server.send(
+                    conn,
+                    reply(
+                        &msg,
+                        "busy",
+                        json!({"sessions":sessions,"commands":commands}),
+                    ),
+                );
+                return Dispatch::Continue;
+            }
+            server.send(conn, reply(&msg, "quitting", json!({})));
+            server.halt(op == "restart" || msg["restart"] == true);
+            return Dispatch::Stop;
+        }
+        "link" | "unlink" | "activate" | "deactivate" => {
+            drop(server);
+            return {
+                let result = Mesh::change(host, &msg);
+                host.lock().unwrap().send(conn, result);
+                Dispatch::Continue
+            };
+        }
+        _ => sessions::handle(&mut server, conn, &msg),
+    };
+    if let Some(result) = result {
+        server.send(conn, result);
+    }
+    Dispatch::Continue
+}
+
+pub(crate) fn behind(checkout: &Path, commit: Option<&str>, newest: Option<&str>) -> Option<u64> {
+    let (commit, newest) = commit.zip(newest)?;
+    if commit == newest {
+        return Some(0);
+    }
+    let range = format!("{commit}..{newest}");
+    output(
+        "git",
+        &["-C", checkout.to_str()?, "rev-list", "--count", &range],
+    )?
+    .parse()
+    .ok()
+}
+
+pub(crate) fn mesh_commit(value: &Value) -> Option<&str> {
+    text(value).filter(|s| {
+        (7..=64).contains(&s.len())
+            && s.bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+pub(crate) async fn serve_channel<R, W>(host: Host, input: R, mut output: W, origin: Option<Origin>)
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let mut input = LineReader::new(BufReader::new(input));
+    let (tx, mut outgoing) = mpsc::unbounded_channel();
+    let conn = {
+        let mut server = host.lock().unwrap();
+        let id = server.token();
+        server.last_connection = Instant::now();
+        server.connections.insert(
+            id,
+            Connection {
+                tx,
+                subscribed: false,
+                archived: false,
+                origin,
+                head: None,
+                acting: None,
+                task: None,
+            },
+        );
+        id
+    };
+    let silent = tokio::time::sleep(SILENT);
+    tokio::pin!(silent);
+    let mut handoff = None;
+    loop {
+        tokio::select! {
+            biased;
+            message = outgoing.recv() => {
+                let Some(message) = message else { break };
+                if !send(&mut output, &message).await { break; }
+            }
+            _ = &mut silent => break,
+            message = input.read(), if handoff.is_none() => {
+                let Ok(Some(message)) = message else { break };
+                silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
+                match dispatch(&host, conn, message) {
+                    Dispatch::Continue => {}
+                    // Kept open as the host stops, so it hears each agent go; let go of once the last has.
+                    Dispatch::Stop => {}
+                    mode => {
+                        handoff = Some(mode);
+                        while let Ok(message) = outgoing.try_recv() {
+                            if !send(&mut output, &message).await { break; }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    host.lock().unwrap().remove_connection(conn, true);
+    match handoff {
+        Some(Dispatch::Join(msg)) => Mesh::join(host, input, output, msg).await,
+        Some(Dispatch::Relay(msg)) => Mesh::relay(host, input, output, msg).await,
+        _ => {}
+    }
+}
+
+pub(crate) async fn send(output: &mut (impl AsyncWrite + Unpin), message: &Value) -> bool {
+    matches!(
+        timeout(SILENT, write_line(output, message)).await,
+        Ok(Ok(()))
+    )
+}
+
+fn bind(path: &Path) -> io::Result<(UnixListener, u64)> {
+    if path.as_os_str().len() > 100 {
+        return Err(io::Error::other(format!(
+            "{}: too long a path for a socket",
+            path.display()
+        )));
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    own_dir(parent)?;
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok((listener, fs::metadata(path)?.ino()))
+}
+
+pub async fn serve(options: Options) -> io::Result<bool> {
+    let mut sig_term = signal(SignalKind::terminate())?;
+    let mut sig_int = signal(SignalKind::interrupt())?;
+    let mut sig_bind = signal(SignalKind::user_defined1())?;
+    let host = output("hostname", &[]).unwrap_or_else(|| "localhost".to_owned());
+    let _lock = lock(&options.state, &host)?;
+    let me = options.state.join("server.json");
+    let mut identity = read_json(&me)
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if id(&identity["id"]).is_none() {
+        identity["id"] = json!(new_id());
+    }
+    identity["name"] = json!(
+        options
+            .name
+            .as_deref()
+            .filter(|x| !x.is_empty())
+            .or_else(|| text(&identity["name"]))
+            .unwrap_or_else(|| host.split('.').next().unwrap_or(&host))
+    );
+    identity["group"] = json!(
+        options
+            .group
+            .as_deref()
+            .filter(|x| !x.is_empty())
+            .or_else(|| text(&identity["group"]))
+            .unwrap_or_else(|| identity["name"].as_str().unwrap())
+    );
+    identity.as_object_mut().unwrap().shift_remove("advertise");
+    write_json_indented(&me, &identity)?;
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = checkout.canonicalize().unwrap_or(checkout);
+    let git = |args: &[&str]| {
+        let mut full = vec!["-C", checkout.to_str()?];
+        full.extend_from_slice(args);
+        output("git", &full)
+    };
+    let commit = git(&["rev-parse", "HEAD"]);
+    let made = git(&["show", "-s", "--format=%ct", "HEAD"]).and_then(|s| s.parse().ok());
+    let mut models = identity["claude_models"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if agent::executable(Path::new("codex")).is_some() {
+        models.push(json!({"value":"codex/default","displayName":"Codex (default model)"}));
+    }
+    let (agents, mut agent_events) = mpsc::unbounded_channel();
+    let (shutdown, mut stopped) = oneshot::channel();
+    let endpoints = options
+        .socket
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .join("mesh-endpoints.json");
+    let local = Arc::new(Mutex::new(Server {
+        health: crate::health::Health::start(&options.state, &[]),
+        mesh: Mesh::load(&options.state)?,
+        access: Access::load(&options.state),
+        sessions: load_sessions(&options.state),
+        checkout,
+        dir: options.state.clone(),
+        identity,
+        host,
+        commit,
+        made,
+        connections: BTreeMap::new(),
+        models: json!(models),
+        agents,
+        next: 0,
+        dirty: false,
+        info_dirty: false,
+        endpoints: endpoints.clone(),
+        endpoints_told: None,
+        stopped: false,
+        restart: false,
+        restart_requested: false,
+        restart_holds: BTreeSet::new(),
+        updated: BTreeMap::new(),
+        shutdown: Some(shutdown),
+        idle: options.idle,
+        exit: options.exit,
+        last_connection: Instant::now(),
+        last_ping: Instant::now(),
+        last_sessions: Value::Null,
+        last_info: Value::Null,
+    }));
+    let (mut listener, mut inode) = bind(&options.socket)?;
+    {
+        let server = local.lock().unwrap();
+        println!(
+            "{}",
+            json!({"socket":options.socket,"id":server.id(),"group":server.identity["group"]})
+        );
+        io::stdout().flush()?;
+    }
+    {
+        let mut server = local.lock().unwrap();
+        let dir = server.dir.clone();
+        for session in server.sessions.values_mut() {
+            if let Err(issue) = crate::bot::recover(&dir, session) {
+                eprintln!("baude-server: {issue}");
+            }
+        }
+    }
+    Mesh::start(&local);
+    tokio::spawn(watch_health(local.clone()));
+    let mut connections = tokio::task::JoinSet::new();
+    let mut watch = interval(Duration::from_millis(500));
+    loop {
+        tokio::select! {
+            result = listener.accept() => match result {
+                Ok((stream, _)) => {
+                    let (input, output) = stream.into_split();
+                    while connections.try_join_next().is_some() {}
+                    connections.spawn(serve_channel(local.clone(), input, output, None));
+                }
+                Err(error) => {
+                    eprintln!("baude-server: {error}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            },
+            Some(event) = agent_events.recv() => sessions::agent_event(&mut local.lock().unwrap(), event),
+            _ = &mut stopped => break,
+            _ = sig_term.recv() => local.lock().unwrap().halt(false),
+            _ = sig_int.recv() => local.lock().unwrap().halt(false),
+            _ = sig_bind.recv() => rebind(&options.socket, &mut listener, &mut inode),
+            _ = watch.tick() => {
+                rebind(&options.socket, &mut listener, &mut inode);
+                local.lock().unwrap().tick();
+                Mesh::discover(&local);
+            }
+        }
+    }
+    let count = || {
+        local
+            .lock()
+            .unwrap()
+            .sessions
+            .values()
+            .filter(|s| s.process.is_some())
+            .count()
+    };
+    let total = count();
+    let _ = timeout(Duration::from_secs(GRACE_S + 2), async {
+        let mut left = total;
+        while left > 0 {
+            let Some(event) = agent_events.recv().await else {
+                break;
+            };
+            sessions::agent_event(&mut local.lock().unwrap(), event);
+            let now = count();
+            if now != left {
+                left = now;
+                local.lock().unwrap().quitting(left, total);
+            }
+        }
+    })
+    .await;
+    // Its connections let go of, what each was told written first.
+    local.lock().unwrap().connections.clear();
+    let _ = timeout(Duration::from_secs(1), async {
+        while connections.join_next().await.is_some() {}
+    })
+    .await;
+    if fs::metadata(&options.socket).is_ok_and(|st| st.ino() == inode) {
+        let _ = fs::remove_file(&options.socket);
+    }
+    crate::health::stop(&options.state);
+    // .stopping stays: the next host to start takes it away as it takes the lock, as Python's does.
+    if read_json(&endpoints).is_some_and(|info| info["pid"] == std::process::id()) {
+        let _ = fs::remove_file(endpoints);
+    }
+    Ok(local.lock().unwrap().restart)
+}
+
+/// The machine looked at every LOOK, the work off the runtime's threads; heads told when what's wrong changes.
+async fn watch_health(host: Host) {
+    let mut every = interval(crate::health::LOOK);
+    every.tick().await;
+    loop {
+        every.tick().await;
+        let (dir, agents, oom) = {
+            let server = host.lock().unwrap();
+            if server.stopped {
+                return;
+            }
+            let agents: Vec<u32> = server
+                .sessions
+                .values()
+                .filter_map(|s| s.process.as_ref())
+                .map(|p| p.pid())
+                .collect();
+            (server.dir.clone(), agents, server.health.oom().cloned())
+        };
+        let Ok(look) = tokio::task::spawn_blocking(move || {
+            crate::health::beat(&dir);
+            crate::health::look(&dir, &agents, oom.as_ref())
+        })
+        .await
+        else {
+            continue;
+        };
+        let mut server = host.lock().unwrap();
+        if server.health.apply(look) {
+            server.info_dirty = true;
+        }
+    }
+}
+
+fn rebind(path: &Path, listener: &mut UnixListener, inode: &mut u64) {
+    if fs::metadata(path).is_ok_and(|st| st.ino() == *inode) {
+        return;
+    }
+    match bind(path) {
+        Ok((bound, number)) => {
+            *listener = bound;
+            *inode = number;
+        }
+        Err(error) => eprintln!("baude-server: couldn't listen there again: {error}"),
+    }
+}
+
+pub async fn connect(path: &Path) -> io::Result<()> {
+    let stream = match UnixStream::connect(path).await {
+        Ok(stream) => stream,
+        Err(_) => {
+            let dir = state_home();
+            mkdir(&dir)?;
+            let log = fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(dir.join("host.log"))?;
+            let mut command = std::process::Command::new(env::current_exe()?);
+            use std::os::unix::process::CommandExt;
+            command
+                .arg("serve")
+                .arg("--no-menu-bar")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(log)
+                .process_group(0)
+                .spawn()?;
+            timeout(Duration::from_secs(20), async {
+                loop {
+                    if let Ok(stream) = UnixStream::connect(path).await {
+                        break stream;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await?
+        }
+    };
+    own_socket(path)?;
+    let mut stream = stream.into_std()?;
+    stream.set_nonblocking(false)?;
+    let mut writer = stream.try_clone()?;
+    // The stdin copy can be blocked if SSH still has its sending end open.
+    // The process may exit as soon as the host's reading end closes.
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut writer);
+        let _ = writer.shutdown(std::net::Shutdown::Write);
+    });
+    let mut stdout = io::stdout().lock();
+    io::copy(&mut stream, &mut stdout)?;
+    stdout.flush()
+}

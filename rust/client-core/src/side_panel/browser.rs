@@ -23,6 +23,7 @@ use baude_wire::{
     types::{PointerEvent, PointerEventKind, Session, SessionState, WatchState},
 };
 use serde::Deserialize;
+// Free-form settings.json preferences and schema-open BrowserPromptsReply entries.
 use serde_json::Value;
 use tokio::{runtime::Handle, sync::mpsc};
 
@@ -168,18 +169,16 @@ pub struct Card {
 #[serde(untagged)]
 enum PromptId {
     Str(String),
-    Int(i64),
-    // Fallback if a prompt id is another JSON scalar.
-    Other(Value),
+    Num(serde_json::Number),
+    Other(serde::de::IgnoredAny),
 }
 
 impl PromptId {
     fn into_string(self) -> String {
         match self {
             PromptId::Str(s) => s,
-            PromptId::Int(n) => n.to_string(),
-            PromptId::Other(Value::Null) => String::new(),
-            PromptId::Other(v) => v.to_string(),
+            PromptId::Num(n) => n.to_string(),
+            PromptId::Other(_) => String::new(),
         }
     }
 }

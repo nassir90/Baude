@@ -9,6 +9,7 @@ use std::{
     sync::OnceLock,
 };
 
+// settings.json holds free-form user/theme preference entries.
 use serde_json::{Map, Value};
 
 use crate::{copy::say, state::Settings};
@@ -55,14 +56,50 @@ pub const SHARED: [&str; 12] = [
     "notify",
 ];
 
-/// An accent's colour (schema/tokens accent.<name>), as sRGB 0–1.
-pub fn accent_rgb(name: &str) -> Option<[f32; 3]> {
-    let tok = token(&format!("accent.{name}"))?;
-    let hex = tok
+/// One node in `schema/tokens/base.tokens.json`.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(untagged)]
+pub enum TokenNode {
+    Number(serde_json::Number),
+    Map(std::collections::BTreeMap<String, TokenNode>),
+    String(String),
+    Other(#[allow(dead_code)] serde::de::IgnoredAny),
+}
+
+impl TokenNode {
+    pub fn get(&self, key: &str) -> Option<&TokenNode> {
+        match self {
+            TokenNode::Map(map) => map.get(key),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            TokenNode::String(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            TokenNode::Number(n) => n.as_f64(),
+            _ => None,
+        }
+    }
+}
+
+/// An accent's hex colour string (schema/tokens `accent.<name>.$value.hex`).
+pub fn accent_hex(name: &str) -> Option<&'static str> {
+    token(&format!("accent.{name}"))?
         .get("$value")?
         .get("hex")?
-        .as_str()?
-        .trim_start_matches('#');
+        .as_str()
+}
+
+/// An accent's colour (schema/tokens accent.<name>), as sRGB 0–1.
+pub fn accent_rgb(name: &str) -> Option<[f32; 3]> {
+    let hex = accent_hex(name)?.trim_start_matches('#');
     let channel = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
     Some([channel(0)?, channel(2)?, channel(4)?].map(|c| f32::from(c) / 255.0))
 }
@@ -77,27 +114,25 @@ pub fn accent_label(name: &str) -> String {
 }
 
 /// A schema/tokens entry by its dotted path, from the base document.
-pub fn token(path: &str) -> Option<Value> {
-    static BASE: OnceLock<Value> = OnceLock::new();
+pub fn token(path: &str) -> Option<&'static TokenNode> {
+    static BASE: OnceLock<TokenNode> = OnceLock::new();
     let base = BASE.get_or_init(|| {
         baude_tokens::DOCUMENTS
             .iter()
             .find(|(name, _)| name.starts_with("base"))
             .and_then(|(_, text)| serde_json::from_str(text).ok())
-            .unwrap_or(Value::Null)
+            .unwrap_or(TokenNode::Map(std::collections::BTreeMap::new()))
     });
-    path.split('.')
-        .try_fold(base, |node, key| node.get(key))
-        .cloned()
+    path.split('.').try_fold(base, |node, key| node.get(key))
 }
 
 /// A dimension token's pixels ("12px" → 12), 0 where there's none.
 pub fn token_px(path: &str) -> f64 {
     token(path)
         .and_then(|t| match t.get("$value") {
-            Some(Value::Object(v)) => v.get("value").and_then(Value::as_f64),
-            Some(Value::String(s)) => s.trim_end_matches("px").parse().ok(),
-            Some(Value::Number(n)) => n.as_f64(),
+            Some(TokenNode::Map(v)) => v.get("value").and_then(TokenNode::as_f64),
+            Some(TokenNode::String(s)) => s.trim_end_matches("px").parse().ok(),
+            Some(TokenNode::Number(n)) => n.as_f64(),
             _ => None,
         })
         .unwrap_or(0.0)

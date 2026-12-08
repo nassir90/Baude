@@ -30,6 +30,7 @@ use adw::prelude::*;
 use client_core::side_panel::{self as core, Page, RunningTask, width};
 use gtk::{gdk, glib};
 use libadwaita as adw;
+// Free-form user preferences stored in settings.json (`side_panel_width`).
 use serde_json::{Map, Value};
 
 use crate::app::Shell;

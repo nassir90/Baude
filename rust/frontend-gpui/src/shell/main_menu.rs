@@ -11,7 +11,8 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, KeyBinding, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px,
 };
-use serde_json::json;
+// Free-form user preferences stored in settings.json.
+use serde_json::Value;
 
 use super::{
     Shell,
@@ -178,7 +179,7 @@ impl Shell {
                     "code_wrap"
                 };
                 let on = self.area.settings.flag(key);
-                self.save_setting(key, json!(!on));
+                self.save_setting(key, Value::Bool(!on));
             }
             Action::Settings => self.open_settings(None, window, cx),
             Action::Changelog => self.open_changelog(None, cx),

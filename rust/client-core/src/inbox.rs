@@ -298,6 +298,7 @@ fn permission_title(ask: &baude_wire::types::Ask) -> String {
         .as_ref()
         .and_then(Option::as_deref)
         .unwrap_or_default();
+    // Schema Ask.input is an open tool-call JSON input object (`BTreeMap<String, Value>`).
     let input = ask.input.as_ref().and_then(Option::as_ref);
     input
         .and_then(|input| input.get("description").or_else(|| input.get("title")))

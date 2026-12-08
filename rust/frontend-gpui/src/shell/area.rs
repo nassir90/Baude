@@ -19,6 +19,7 @@ use client_core::{
 };
 use gpui::{AppContext, Context, Entity, Window};
 use gpui_component::input::InputState;
+// Free-form user/theme entries stored in settings.json.
 use serde_json::Value;
 
 use super::Shell;
@@ -124,13 +125,13 @@ pub enum Overlay {
     },
     /// An Add account, Rename, Replace Token or Sign In Again form.
     AccountForm(AccountForm),
-    /// A plain alert: heading, body, responses; what each does is its id's (alert_answered).
+    /// A plain alert: heading, body, responses; what each does is its action's (alert_answered).
     Alert {
         id: &'static str,
         heading: String,
         body: Option<String>,
         choices: Vec<Choice>,
-        data: Value,
+        action: AlertAction,
     },
     /// A host group's editor (Access).
     GroupEditor {
@@ -159,6 +160,19 @@ pub struct AccountForm {
     pub sign_in: Option<Arc<tokio::sync::Mutex<client_core::subscriptions::SignIn>>>,
     pub code: Entity<InputState>,
     pub account: Option<client_core::wire::types::Account>,
+}
+
+#[derive(Clone, Debug)]
+pub enum AlertAction {
+    RemoveAccount {
+        host: String,
+        remote: String,
+        id: String,
+    },
+    RemoveHost {
+        key: String,
+    },
+    Quit,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

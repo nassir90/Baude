@@ -20,7 +20,8 @@ use client_core::{
 use gtk::{glib, pango};
 use gtk4 as gtk;
 use libadwaita as adw;
-use serde_json::{Value, json};
+// Free-form user preferences stored in settings.json (`task_log_wrap`).
+use serde_json::Value;
 
 use super::{PanelPage, widgets};
 use crate::{app::Shell, host_ask, widgets::px};
@@ -291,12 +292,7 @@ impl PanelPage for View {
         let bot = chat
             .as_ref()
             .and_then(|c| c.bot.clone().flatten())
-            .map(|b| {
-                serde_json::to_value(b).unwrap_or_default()["name"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_owned()
-            });
+            .map(|b| b.name);
         let target = match (&item, bot.is_some()) {
             (Some(item), true) => Some((item.host.clone(), item.id.clone())),
             _ => None,
@@ -854,7 +850,7 @@ impl Inner {
                 inner.wrap.set(b.is_active());
                 if let Some(shell) = inner.shell() {
                     let mut m = serde_json::Map::new();
-                    m.insert("task_log_wrap".into(), json!(b.is_active()));
+                    m.insert("task_log_wrap".into(), Value::Bool(b.is_active()));
                     let _ = shell.settings.update(m);
                 }
                 let inner2 = inner.clone();

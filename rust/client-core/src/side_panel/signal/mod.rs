@@ -21,6 +21,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+// Free-form settings.json user preferences (signal_chats and toggles).
 use serde_json::Value;
 use tokio::sync::watch;
 

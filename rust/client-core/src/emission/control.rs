@@ -15,6 +15,7 @@ use std::{
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+// Arbitrary JS REPL results, iframe path arrays, and PAGE_JS payloads.
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 

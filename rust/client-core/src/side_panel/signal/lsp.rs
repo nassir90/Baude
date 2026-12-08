@@ -19,6 +19,7 @@ use lsp_types::{
     TextDocumentPositionParams, Uri, WorkspaceFolder, WorkspaceSymbolParams,
 };
 use serde::{Deserialize, Serialize};
+// JSON-RPC 2.0 params and result payloads are arbitrary JSON per LSP spec.
 use serde_json::Value;
 
 use super::{

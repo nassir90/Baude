@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 use serde::Deserialize;
+// Raw Claude `tool_use.input` object passed from Transcript.live.
 use serde_json::Value;
 
 use crate::copy::say;

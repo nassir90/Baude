@@ -13,6 +13,7 @@ use std::{
 
 use baude_notesync::{Book, Change};
 use serde::{Deserialize, Serialize};
+// Extra unknown fields on records.json / baude_notesync::Book preserved verbatim.
 use serde_json::{Map, Value};
 
 use super::{BACKUP_EVERY_S, BACKUPS, HOME, base_name, data_dir, pages};

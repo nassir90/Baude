@@ -508,12 +508,10 @@ impl Shell {
                         }
                     };
                     if let Some(health) = remote.info.as_ref().and_then(|info| info.health.as_ref())
-                        && let Ok(health) = serde_json::to_value(health)
                     {
-                        for item in health["items"].as_array().into_iter().flatten() {
-                            if let Some(text) = item["text"].as_str().or(item["title"].as_str()) {
-                                problems.push(format!("{label}: {text}"));
-                            }
+                        for item in &health.items {
+                            let text = desktop::health_item_label(item);
+                            problems.push(format!("{label}: {text}"));
                         }
                     }
                     HostRow {
@@ -652,28 +650,46 @@ impl Shell {
             .and_then(|c| c.cwd.clone().flatten());
         // (as windowproc.take_up sends it: the chat's own model, effort and mode as its header shows them, this
         // process's environment without the session it may run inside, and in no group, as Baude's own chats are)
-        let mut request = serde_json::json!({
-            "op": "start",
-            "adopt": chat.id,
-            "mode": self.chat_mode(),
-            "env": claude_env(),
-            "group": "",
-        });
-        for (key, value) in [
-            ("cwd", cwd),
-            ("model", self.model_value()),
-            ("effort", self.chat_effort()),
-        ] {
-            if let Some(value) = value {
-                request[key] = serde_json::json!(value);
-            }
-        }
+        let start = client_core::wire::types::Start {
+            op: client_core::wire::types::StartOp::Value,
+            req: None,
+            trace: None,
+            prompt: None,
+            cwd,
+            model: self.model_value().map(Some),
+            fast: None,
+            effort: self.chat_effort().map(Some),
+            account: None,
+            mode: Some(Some(self.chat_mode().to_owned())),
+            group: Some(Some(String::new())),
+            title: None,
+            attach: None,
+            answers: None,
+            spawned_by: None,
+            bot_of: None,
+            task_run: None,
+            system: None,
+            add_dirs: None,
+            allowed_tools: None,
+            disallowed_tools: None,
+            fork_from: None,
+            ask_timeout: None,
+            ask_default: None,
+            draft: None,
+            ephemeral: None,
+            adopt: Some(chat.id.clone()),
+            env: Some(claude_env()),
+            start_key: None,
+            app_tools: None,
+            grace: None,
+            as_meta: None,
+            r#as: None,
+            bot: None,
+        };
         self.pending = true;
         self.failure = None;
         let task = self.runtime.spawn(async move {
             use client_core::wire::types::{Start, Started};
-            let start: Start = serde_json::from_value(request)
-                .map_err(|error| client_core::connection::Error::Protocol(error.to_string()))?;
             client.call::<Start, Started>(&start).await
         });
         cx.spawn(async move |weak, cx| {

@@ -33,7 +33,6 @@ use gtk4 as gtk;
 use libadwaita as adw;
 use notes::{Editor, Pages};
 use reader::Reader;
-use serde_json::json;
 
 use crate::{APP_ID, Launch};
 

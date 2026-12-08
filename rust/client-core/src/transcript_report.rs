@@ -4,6 +4,7 @@
 //! as their own headings; as many of the last as fit. Send Feedback attaches the same when asked.
 
 use serde::Deserialize;
+// Raw Claude stream-json `tool_use.input` objects have per-tool schemas.
 use serde_json::Value;
 
 use crate::{copy::say, state::Transcript};

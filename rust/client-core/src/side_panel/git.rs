@@ -21,6 +21,7 @@ use baude_wire::{
     },
 };
 use serde::{Deserialize, Deserializer, Serialize};
+// GitReply.files encodes heterogeneous [path, added|null, removed|null] arrays.
 use serde_json::Value;
 
 use crate::{connection::Client, copy::say};

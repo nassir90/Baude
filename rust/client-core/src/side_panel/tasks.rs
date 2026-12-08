@@ -18,6 +18,7 @@ use baude_wire::types::{
     TaskVariable, TaskVariableType, Tasks as WireTasks, TasksOp, TasksReply,
 };
 use serde::{Deserialize, Serialize};
+// Schema-open TaskField.default, TaskRun.inputs, and TaskTrigger payload values.
 use serde_json::Value;
 
 use crate::{connection::Client, copy::say};

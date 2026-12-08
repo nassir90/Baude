@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+// settings.json holds free-form user preferences (`meta_*` keys).
 use serde_json::Value;
 
 use crate::{

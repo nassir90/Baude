@@ -16,6 +16,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+// Arbitrary JSON tool inputs, MCP arguments, and JSON-RPC request ids.
 use serde_json::Value;
 
 use super::{Signal, names, now};

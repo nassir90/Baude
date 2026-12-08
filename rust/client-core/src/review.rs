@@ -165,6 +165,31 @@ mod tests {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct DiffTokensDoc {
+    #[serde(default)]
+    diff: std::collections::BTreeMap<String, DiffEntry>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum DiffEntry {
+    Number {
+        #[serde(rename = "$value")]
+        value: serde_json::Number,
+    },
+    Color {
+        #[serde(rename = "$value")]
+        value: DiffColor,
+    },
+    Other(serde::de::IgnoredAny),
+}
+
+#[derive(serde::Deserialize)]
+struct DiffColor {
+    hex: String,
+}
+
 /// One diff palette for every page an agent changes (Memory, Record, Meta: P729): a diff colour's RGB from
 /// schema/tokens (diff.added, diff.removed, diff.moved, diff.edited; the light set's, as Record draws a change on its
 /// page in light and dark alike), and a number token (diff.added-text-alpha, diff.mark-alpha, diff.hold-ms).
@@ -172,10 +197,9 @@ pub fn diff_color(kind: &str) -> [u8; 3] {
     let docs = tokens();
     let hex = ["light.tokens.json", "base.tokens.json"]
         .iter()
-        .find_map(|doc| {
-            docs.get(*doc)?["diff"][kind]["$value"]["hex"]
-                .as_str()
-                .map(str::to_owned)
+        .find_map(|doc| match docs.get(*doc)?.diff.get(kind)? {
+            DiffEntry::Color { value } => Some(value.hex.as_str()),
+            _ => None,
         });
     hex.and_then(|h| {
         let h = h.trim_start_matches('#');
@@ -189,11 +213,14 @@ pub fn diff_number(name: &str) -> Option<f64> {
     let docs = tokens();
     ["light.tokens.json", "base.tokens.json"]
         .iter()
-        .find_map(|doc| docs.get(*doc)?["diff"][name]["$value"].as_f64())
+        .find_map(|doc| match docs.get(*doc)?.diff.get(name)? {
+            DiffEntry::Number { value } => value.as_f64(),
+            _ => None,
+        })
 }
 
-fn tokens() -> &'static std::collections::BTreeMap<&'static str, serde_json::Value> {
-    static DOCS: std::sync::OnceLock<std::collections::BTreeMap<&'static str, serde_json::Value>> =
+fn tokens() -> &'static std::collections::BTreeMap<&'static str, DiffTokensDoc> {
+    static DOCS: std::sync::OnceLock<std::collections::BTreeMap<&'static str, DiffTokensDoc>> =
         std::sync::OnceLock::new();
     DOCS.get_or_init(|| {
         baude_tokens::DOCUMENTS

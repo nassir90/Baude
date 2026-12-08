@@ -52,14 +52,20 @@ struct Message {
     variants: Vec<(Vec<String>, Vec<Part>)>,
 }
 
+#[derive(serde::Deserialize)]
+struct CopyDoc {
+    #[serde(default)]
+    messages: HashMap<String, String>,
+}
+
 fn messages() -> &'static HashMap<String, Message> {
     static MESSAGES: OnceLock<HashMap<String, Message>> = OnceLock::new();
     MESSAGES.get_or_init(|| {
         let mut all = HashMap::new();
         for (group, text) in GROUPS {
-            let doc: serde_json::Value = serde_json::from_str(text).expect("schema/copy is JSON");
-            for (key, message) in doc["messages"].as_object().into_iter().flatten() {
-                if let Some(message) = message.as_str().and_then(|m| parse(m).ok()) {
+            let doc: CopyDoc = serde_json::from_str(text).expect("schema/copy is JSON");
+            for (key, message) in doc.messages {
+                if let Ok(message) = parse(&message) {
                     all.insert(format!("{group}.{key}"), message);
                 }
             }
@@ -329,9 +335,9 @@ mod tests {
     fn every_message_parses() {
         let mut count = 0;
         for (group, text) in GROUPS {
-            let doc: serde_json::Value = serde_json::from_str(text).unwrap();
-            for (key, message) in doc["messages"].as_object().unwrap() {
-                parse(message.as_str().unwrap()).unwrap_or_else(|e| panic!("{group}.{key}: {e}"));
+            let doc: CopyDoc = serde_json::from_str(text).unwrap();
+            for (key, message) in doc.messages {
+                parse(&message).unwrap_or_else(|e| panic!("{group}.{key}: {e}"));
                 count += 1;
             }
         }

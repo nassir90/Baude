@@ -566,7 +566,7 @@ fn is_busy(shell: &Rc<Shell>, item: &HostItem, key: u64) -> bool {
     q.said(&live).busy
 }
 
-/// What a side question's session has sent this connection so far.
+/// What a side question's session has sent this connection so far (raw agent stream-json frames from `Transcript.live`).
 fn live_of(shell: &Shell, q: &SideQuestion) -> Vec<serde_json::Value> {
     let Some(session) = &q.session else {
         return Vec::new();

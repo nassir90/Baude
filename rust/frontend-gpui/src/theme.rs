@@ -11,19 +11,21 @@ pub fn apply(
     window: Option<&mut Window>,
     cx: &mut App,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut set = package.gpui_theme_set();
+    let mut themes: ThemeSet = serde_json::from_value(package.gpui_theme_set())?;
     // (text in the desktop's fonts where the package names none, as the Python app's is in GTK's)
     let (ui, mono) = desktop_fonts(cx);
-    for theme in set["themes"].as_array_mut().into_iter().flatten() {
-        for (key, family) in [("font.family", ui), ("mono_font.family", mono)] {
-            if let Some(family) = family
-                && theme.get(key).is_none()
-            {
-                theme[key] = serde_json::json!(family);
-            }
+    for config in &mut themes.themes {
+        if config.font_family.is_none()
+            && let Some(family) = ui
+        {
+            config.font_family = Some(family.into());
+        }
+        if config.mono_font_family.is_none()
+            && let Some(family) = mono
+        {
+            config.mono_font_family = Some(family.into());
         }
     }
-    let themes: ThemeSet = serde_json::from_value(set)?;
     if let Some(artwork) = package.artwork() {
         let mut fonts: Vec<_> = artwork
             .fonts

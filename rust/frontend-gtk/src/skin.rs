@@ -11,6 +11,7 @@ use std::{
 
 use baude_theme::{Artwork, Theme, ThreeSlice};
 use pango::prelude::FontMapExt;
+// Theme skin.json holds free-form extension properties (`baude_theme::Skin.properties`).
 use serde_json::Value;
 
 /// A skin's colour (#rrggbb, or #aarrggbb as the phone's are) as CSS's rgb()/rgba(), else fallback (themeskin.rgba).

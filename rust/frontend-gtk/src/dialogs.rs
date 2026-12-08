@@ -1121,8 +1121,7 @@ pub fn apply_read_only(shell: &Rc<Shell>) {
                 .remotes
                 .get(&item.host)
                 .and_then(|r| r.chats.iter().find(|c| c.id == item.id))
-                .and_then(|s| serde_json::to_value(s).ok())
-                .is_some_and(|v| v["archived"].as_bool() == Some(true))
+                .is_some_and(|s| s.archived == Some(true))
         })
     });
     let chosen = item
@@ -1150,9 +1149,7 @@ pub fn open_record(shell: &Rc<Shell>) {
             let r = app.hosts.remotes.get(&item.host)?;
             r.mine().then_some(())?;
             let s = r.chats.iter().find(|c| c.id == item.id)?;
-            serde_json::to_value(s).ok()?["path"]
-                .as_str()
-                .map(str::to_owned)
+            s.transcript.clone().flatten()
         })
     });
     let chat = chat.filter(|p| std::path::Path::new(p).exists());
@@ -2447,10 +2444,11 @@ pub fn chat_name(shell: &Rc<Shell>, host: &str, id: &str) -> String {
                 .chats
                 .iter()
                 .find(|c| c.id == id)?;
-            let v = serde_json::to_value(s).ok()?;
-            v["bot"]["name"]
-                .as_str()
-                .or(v["title"].as_str())
+            s.bot
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map(|b| b.name.as_str())
+                .or(s.title.as_ref().and_then(Option::as_deref))
                 .map(str::to_owned)
         })
         .unwrap_or_default()

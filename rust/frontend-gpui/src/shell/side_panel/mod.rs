@@ -133,6 +133,7 @@ impl Frame {
                 .current()
                 .0
                 .get(width::KEY)
+                // Free-form user preferences stored in settings.json.
                 .and_then(serde_json::Value::as_f64)
                 .map(|w| w as f32);
             self.settings = Some(Rc::new(file));
@@ -362,6 +363,7 @@ impl Shell {
     fn save_width(&self, w: f32) {
         if let Some(settings) = &self.side.frame.settings {
             let mut changes = serde_json::Map::new();
+            // Free-form user preferences stored in settings.json.
             changes.insert(width::KEY.into(), serde_json::Value::from(w.round() as i64));
             if let Err(error) = settings.update(changes) {
                 eprintln!("baude: the panel's width not saved: {error}");

@@ -772,10 +772,8 @@ impl Shell {
                 }
                 if let Some(health) = remote.info.as_ref().and_then(|info| info.health.as_ref()) {
                     for item in &health.items {
-                        let item = serde_json::to_value(item).unwrap_or_default();
-                        if let Some(text) = item["detail"].as_str().or(item["kind"].as_str()) {
-                            notes.push(format!("{name}: {text}"));
-                        }
+                        let text = desktop::health_item_label(item);
+                        notes.push(format!("{name}: {text}"));
                     }
                 }
             }

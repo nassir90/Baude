@@ -185,9 +185,7 @@ pub fn logo(icon: &str, accent: Option<&str>) -> String {
 }
 
 fn accent_hex(name: &str) -> Option<String> {
-    prefs::token(&format!("accent.{name}"))?["$value"]["hex"]
-        .as_str()
-        .map(str::to_owned)
+    prefs::accent_hex(name).map(str::to_owned)
 }
 
 /// Baude's logo in the accent (its window icon and Dock tile follow it).

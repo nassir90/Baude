@@ -560,14 +560,14 @@ impl Mesh {
         &self,
         local: &str,
         own: &str,
-    ) -> Vec<(String, String, Vec<Value>)> {
+    ) -> Vec<(String, String, Vec<baude_wire::types::Decider>)> {
         let mut members: Vec<String> = self.routes(local).into_keys().collect();
         members.sort_by_key(|m| self.name(local, own, m).to_lowercase());
         members
             .into_iter()
             .filter_map(|m| {
                 let info = &self.records.get(&m)?.info;
-                let decs = crate::deciders::from_record(&json!(info.deciders));
+                let decs = crate::deciders::from_record(info.deciders.as_deref().unwrap_or_default());
                 (!decs.is_empty()).then(|| (m, info.name.clone().unwrap_or_default(), decs))
             })
             .collect()
@@ -942,7 +942,7 @@ impl Mesh {
         // (what this host says of itself: its hello, its providers, deciders and heads as the mesh passes them on)
         let mut info = server.hello();
         info["providers"] = crate::hostsetup::providers_published(server);
-        info["deciders"] = crate::deciders::published(server);
+        info["deciders"] = json!(crate::deciders::published(server));
         info["commit"] = json!(server.commit);
         info["made"] = json!(server.made);
         info["heads"] = json!(server.heads());

@@ -965,12 +965,12 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 crate::autofix::op(host, &server, conn, autofix)
             }
         }
-        Request::Deciders(_) => {
-            crate::deciders::op(host, &server, conn, &msg);
+        Request::Deciders(asked) => {
+            crate::deciders::op(host, &server, conn, asked);
             None
         }
-        Request::Decide(_) => {
-            crate::deciders::decide(host, conn, &msg);
+        Request::Decide(asked) => {
+            crate::deciders::decide(host, conn, asked, &msg);
             None
         }
         Request::Fixes(_) => {

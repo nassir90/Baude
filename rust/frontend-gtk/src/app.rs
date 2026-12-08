@@ -204,8 +204,9 @@ pub struct Shell {
     pub drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
     /// The open chat's transcript as it's been taken in (ChatHistory::update), and the chat it's of.
     history: RefCell<(Option<HostItem>, ChatHistory)>,
-    /// The blocks drawn.
+    /// The blocks drawn, and the linked text each reply was drawn from (chat::linked).
     parts: RefCell<Vec<ChatBlock>>,
+    linked: RefCell<Vec<Option<String>>>,
     /// What each part of the window was last drawn from, so a change elsewhere doesn't redraw it.
     drawn: RefCell<BTreeMap<&'static str, u64>>,
     note: RefCell<String>,
@@ -412,6 +413,7 @@ impl Shell {
             drafts: RefCell::default(),
             history: RefCell::default(),
             parts: RefCell::default(),
+            linked: RefCell::default(),
             drawn: RefCell::default(),
             note: RefCell::default(),
             title,
@@ -616,9 +618,29 @@ impl Shell {
             .unwrap_or(0)
     }
 
-    /// The replies drawn again (Signal's links changed: WindowSignal's relink).
+    /// The replies whose links changed drawn again, where they are (Signal's links changed: WindowSignal's relink).
+    /// Not the whole chat drawn again: Signal says its links changed every few lookups, and a long chat took most of
+    /// a second to draw from scratch, and was scrolled to its end each time.
     pub fn relink(&self) {
-        self.refresh_transcript(true);
+        let shown = self.parts.borrow();
+        let mut linked = self.linked.borrow_mut();
+        let mut child = self.chat.transcript.first_child();
+        for (part, was) in shown.iter().zip(linked.iter_mut()) {
+            let Some(widget) = child else { break };
+            child = widget.next_sibling();
+            let Some(now) = chat::linked(part) else {
+                continue;
+            };
+            if was.as_deref() == Some(now.as_str()) {
+                continue;
+            }
+            let drawn = chat::render_linked(part, Some(&now));
+            self.chat
+                .transcript
+                .insert_child_after(&drawn, widget.prev_sibling().as_ref());
+            self.chat.transcript.remove(&widget);
+            *was = Some(now);
+        }
     }
 
     /// The chat asked for at launch, opened once its host lists it.
@@ -1060,8 +1082,14 @@ impl Shell {
                 self.chat.transcript.remove(&last);
             }
         }
+        let mut linked = self.linked.borrow_mut();
+        linked.truncate(keep);
         for part in &transcript.blocks[keep..] {
-            self.chat.transcript.append(&chat::render(part));
+            let text = chat::linked(part);
+            self.chat
+                .transcript
+                .append(&chat::render_linked(part, text.as_deref()));
+            linked.push(text);
         }
         *shown = transcript.blocks;
         if follow {

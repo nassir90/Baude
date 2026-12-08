@@ -13,7 +13,7 @@ use client_core::{
     desktop::{self, Dot, pick_filter},
     state::HostItem,
 };
-use gtk::{gdk, glib};
+use gtk::gdk;
 use gtk4 as gtk;
 use libadwaita::{self as adw, prelude::*};
 
@@ -37,10 +37,11 @@ pub struct Sidebar {
     hosts_menu: gtk::MenuButton,
     groups_menu: gtk::MenuButton,
     list: gtk::ListBox,
-    scroller: gtk::ScrolledWindow,
     /// Folded groups' keys (settings' collapsed_folders: Archived folded at first).
     folded: RefCell<BTreeSet<String>>,
     syncing: std::cell::Cell<bool>,
+    /// The rows listed, each with what it was drawn from: a change redraws only the rows that changed.
+    shown: RefCell<Vec<(Built, gtk::ListBoxRow)>>,
 }
 
 /// A list's New … button: an icon and a word, flat (pickers.sidebar_action).
@@ -175,9 +176,9 @@ impl Sidebar {
             hosts_menu,
             groups_menu,
             list,
-            scroller,
             folded: RefCell::new(BTreeSet::from(["archived".to_owned()])),
             syncing: std::cell::Cell::new(false),
+            shown: RefCell::default(),
         }
     }
 
@@ -429,104 +430,41 @@ impl Sidebar {
         if !shell_changed(shell, "sidebar", (&rows, &selected)) {
             return;
         }
-        let adjustment = self.scroller.vadjustment();
-        let keep = adjustment.value();
-        self.list.remove_all();
-        let mut current = None;
-        for built in rows {
-            match built {
-                Built::Header {
-                    key,
-                    title,
-                    tooltip,
-                    current: here,
-                    folded,
-                    start_in,
-                } => {
-                    let header = group_header(&title, &tooltip, here, folded);
-                    // (its +: a new chat in the folder, on its host: sessionsidebar.header_row)
-                    let mine = start_in
-                        .as_ref()
-                        .is_some_and(|(host, _)| shell.is_here(host));
-                    if let Some((host, folder)) =
-                        start_in.filter(|(_, folder)| !mine || Path::new(folder).is_dir())
-                    {
-                        let tip = if mine {
-                            say(
-                                "sidebar.new_session_in",
-                                &[("folder", tooltip.as_str().into())],
-                            )
-                        } else {
-                            say(
-                                "sidebar.new_session_in_on",
-                                &[
-                                    ("folder", tooltip.as_str().into()),
-                                    ("host", shell.host_name(&host).into()),
-                                ],
-                            )
-                        };
-                        let plus = gtk::Button::builder()
-                            .icon_name("list-add-symbolic")
-                            .tooltip_text(tip)
-                            .css_classes(["flat", "sidebar-plus"])
-                            .build();
-                        let weak = Rc::downgrade(shell);
-                        plus.connect_clicked(move |_| {
-                            if let Some(shell) = weak.upgrade() {
-                                shell.new_chat_on(&host, PathBuf::from(&folder));
-                            }
-                        });
-                        header.0.append(&plus);
-                    }
-                    let row = gtk::ListBoxRow::builder()
-                        .child(&header.0)
-                        .activatable(false)
-                        .selectable(false)
-                        .build();
-                    let weak = Rc::downgrade(shell);
-                    header.1.connect_clicked(move |_| {
-                        if let Some(shell) = weak.upgrade() {
-                            {
-                                let mut folded = shell.sidebar.folded.borrow_mut();
-                                if !folded.remove(&key) {
-                                    folded.insert(key.clone());
-                                }
-                            }
-                            shell.sidebar.fill(&shell);
-                        }
-                    });
-                    self.list.append(&row);
-                }
-                Built::Chat {
-                    item,
-                    title,
-                    bot,
-                    depth,
-                    dot,
-                    dead,
-                    tooltip,
-                } => {
-                    let row = if bot {
-                        bot_row(&title, dot)
-                    } else {
-                        chat_row(&title, depth, dot, dead)
-                    };
-                    if !tooltip.is_empty() {
-                        row.set_tooltip_text(Some(&format!("{title}\n{tooltip}")));
-                    }
-                    if selected.as_ref() == Some(&item) {
-                        current = Some(row.clone());
-                    }
-                    unsafe { row.set_data("item", item) };
-                    self.list.append(&row);
-                }
-            }
+        // (only the rows that changed drawn again, where they are: the list drawn from scratch took a third of a
+        // second with a few hundred chats, on every dot that changed, and put the scroll back where it was before)
+        let mut shown = self.shown.borrow_mut();
+        let same = |(was, now): (&(Built, gtk::ListBoxRow), &Built)| was.0 == *now;
+        let head = shown
+            .iter()
+            .zip(&rows)
+            .take_while(|pair| same(*pair))
+            .count();
+        let tail = shown[head..]
+            .iter()
+            .rev()
+            .zip(rows[head..].iter().rev())
+            .take_while(|pair| same(*pair))
+            .count();
+        let gone = head..shown.len() - tail;
+        for (_, row) in shown.drain(gone) {
+            self.list.remove(&row);
         }
-        if let Some(row) = current {
-            self.list.select_row(Some(&row));
+        let new: Vec<(Built, gtk::ListBoxRow)> = rows[head..rows.len() - tail]
+            .iter()
+            .map(|built| (built.clone(), self.row(shell, built.clone())))
+            .collect();
+        for (at, (_, row)) in new.iter().enumerate() {
+            self.list.insert(row, (head + at) as i32);
         }
-        adjustment.set_value(keep);
-        glib::idle_add_local_once(move || adjustment.set_value(keep));
+        shown.splice(head..head, new);
+        let current = shown.iter().find_map(|(built, row)| {
+            matches!(built, Built::Chat { item, .. } if selected.as_ref() == Some(item))
+                .then(|| row.clone())
+        });
+        drop(shown);
+        if self.list.selected_row() != current {
+            self.list.select_row(current.as_ref());
+        }
         let asks = shell.network.read(|app| {
             app.hosts
                 .remotes
@@ -544,9 +482,97 @@ impl Sidebar {
         self.inbox_count.set_visible(asks > 0);
         self.inbox_count.set_text(&asks.to_string());
     }
+
+    /// A row of the list: a folder's heading or a chat.
+    fn row(&self, shell: &Rc<Shell>, built: Built) -> gtk::ListBoxRow {
+        match built {
+            Built::Header {
+                key,
+                title,
+                tooltip,
+                current: here,
+                folded,
+                start_in,
+            } => {
+                let header = group_header(&title, &tooltip, here, folded);
+                // (its +: a new chat in the folder, on its host: sessionsidebar.header_row)
+                let mine = start_in
+                    .as_ref()
+                    .is_some_and(|(host, _)| shell.is_here(host));
+                if let Some((host, folder)) =
+                    start_in.filter(|(_, folder)| !mine || Path::new(folder).is_dir())
+                {
+                    let tip = if mine {
+                        say(
+                            "sidebar.new_session_in",
+                            &[("folder", tooltip.as_str().into())],
+                        )
+                    } else {
+                        say(
+                            "sidebar.new_session_in_on",
+                            &[
+                                ("folder", tooltip.as_str().into()),
+                                ("host", shell.host_name(&host).into()),
+                            ],
+                        )
+                    };
+                    let plus = gtk::Button::builder()
+                        .icon_name("list-add-symbolic")
+                        .tooltip_text(tip)
+                        .css_classes(["flat", "sidebar-plus"])
+                        .build();
+                    let weak = Rc::downgrade(shell);
+                    plus.connect_clicked(move |_| {
+                        if let Some(shell) = weak.upgrade() {
+                            shell.new_chat_on(&host, PathBuf::from(&folder));
+                        }
+                    });
+                    header.0.append(&plus);
+                }
+                let row = gtk::ListBoxRow::builder()
+                    .child(&header.0)
+                    .activatable(false)
+                    .selectable(false)
+                    .build();
+                let weak = Rc::downgrade(shell);
+                header.1.connect_clicked(move |_| {
+                    if let Some(shell) = weak.upgrade() {
+                        {
+                            let mut folded = shell.sidebar.folded.borrow_mut();
+                            if !folded.remove(&key) {
+                                folded.insert(key.clone());
+                            }
+                        }
+                        shell.sidebar.fill(&shell);
+                    }
+                });
+                row
+            }
+            Built::Chat {
+                item,
+                title,
+                bot,
+                depth,
+                dot,
+                dead,
+                tooltip,
+            } => {
+                let row = if bot {
+                    bot_row(&title, dot)
+                } else {
+                    chat_row(&title, depth, dot, dead)
+                };
+                if !tooltip.is_empty() {
+                    row.set_tooltip_text(Some(&format!("{title}\n{tooltip}")));
+                }
+                unsafe { row.set_data("item", item) };
+                row
+            }
+        }
+    }
 }
 
-#[derive(Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum Built {
     Header {
         key: String,

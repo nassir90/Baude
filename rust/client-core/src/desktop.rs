@@ -219,6 +219,14 @@ pub fn sidebar_groups(
                 .filter(|id| chat.archived != Some(true) || archived_ids.contains(id))
                 .map(str::to_owned)
         };
+        // (each chat's children, in the chats' order, found once: looked for among all the chats under each chat, it was
+        // the square of the chats on every change heard, with the hosts' state locked)
+        let mut children: BTreeMap<String, Vec<&Session>> = BTreeMap::new();
+        for chat in chats.iter().copied() {
+            if let Some(id) = parent(chat) {
+                children.entry(id).or_default().push(chat);
+            }
+        }
         let row = |chat: &Session, depth| SidebarRow {
             host: key.clone(),
             chat: chat.clone(),
@@ -257,12 +265,7 @@ pub fn sidebar_groups(
             let mut tree = vec![row(chat, 0)];
             let mut stack = vec![(chat.id.clone(), 1)];
             while let Some((id, depth)) = stack.pop() {
-                for child in chats
-                    .iter()
-                    .copied()
-                    .filter(|child| parent(child).as_deref() == Some(id.as_str()))
-                    .rev()
-                {
+                for child in children.get(&id).into_iter().flatten().copied().rev() {
                     let at = tree
                         .iter()
                         .position(|row| row.chat.id == id)

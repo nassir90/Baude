@@ -35,7 +35,7 @@ use crate::forms::{answered, clean_field, coerce, field_said};
 use crate::imagehead;
 
 use crate::{
-    server::{Host, Server, error, refused, reply},
+    server::{Host, Server, error, refused, req_of},
     sessions,
     state::{
         Session, bot_dir, encode, expand, from_json, id, new_id, now, number, os_text, text, truthy,
@@ -493,7 +493,7 @@ fn clean_given(task: &Value, old: Option<&Value>) -> Result<(Value, Option<Strin
         .take(FIELDS_MAX)
         .map(clean_field)
         .collect::<Result<Vec<_>, _>>()?;
-    let names: BTreeSet<&str> = form.iter().filter_map(|f| f["name"].as_str()).collect();
+    let names: BTreeSet<&str> = form.iter().map(|f| f.name.as_str()).collect();
     if names.len() != form.len() {
         return Err("two form fields have one name".to_owned());
     }
@@ -654,21 +654,27 @@ fn fill(
     let mut out = Map::new();
     let mut missing = Vec::new();
     for f in &task.form {
-        let name = f["name"].as_str().unwrap_or_default();
+        let name = f.name.as_str();
         if let Some(v) = given.get(name) {
             out.insert(name.to_owned(), coerce(f, v)?);
         } else if let Some(v) = fills.and_then(|f| f.get(name)).and_then(|k| payload.get(k)) {
             out.insert(name.to_owned(), coerce(f, v)?);
         } else if let Some(v) = payload.get(name) {
             out.insert(name.to_owned(), coerce(f, v)?);
-        } else if let Some(d) = f.get("default") {
+        } else if let Some(d) = &f.default {
             out.insert(name.to_owned(), d.clone());
-        } else if truthy(&f["required"]) {
-            missing.push(text(&f["label"]).unwrap_or(name).to_owned());
+        } else if f.required == Some(Some(true)) {
+            let label = f
+                .label
+                .as_ref()
+                .and_then(|o| o.as_deref())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(name);
+            missing.push(label.to_owned());
         } else {
             out.insert(
                 name.to_owned(),
-                if f["type"] == "bool" {
+                if f.r#type == wire::TaskFieldType::Bool {
                     json!(false)
                 } else {
                     json!("")
@@ -680,7 +686,7 @@ fn fill(
 }
 
 /// answered for a Bot with no answer_task tool: the JSON object in what it said.
-fn in_reply(text: &str, form: &[Value]) -> (Option<Value>, Option<String>) {
+fn in_reply(text: &str, form: &[wire::TaskField]) -> (Option<Value>, Option<String>) {
     let (start, end) = (text.find('{'), text.rfind('}'));
     let got = match (start, end) {
         (Some(s), Some(e)) if s < e => serde_json::from_str::<Value>(&text[s..=e]).ok(),
@@ -688,7 +694,7 @@ fn in_reply(text: &str, form: &[Value]) -> (Option<Value>, Option<String>) {
     };
     match got {
         Some(got) if got.is_object() => match answered(&got, form) {
-            Ok(values) => (Some(Value::Object(values)), None),
+            Ok(values) => (Some(Value::Object(values.into_iter().collect())), None),
             Err(wrong) => (None, Some(wrong)),
         },
         _ => (None, Some("the answer has no JSON object".to_owned())),
@@ -696,7 +702,7 @@ fn in_reply(text: &str, form: &[Value]) -> (Option<Value>, Option<String>) {
 }
 
 /// How an ask's to be answered, said to its Bot.
-fn form_said(form: &[Value], tool: bool) -> String {
+fn form_said(form: &[wire::TaskField], tool: bool) -> String {
     let fields = form.iter().map(field_said).collect::<Vec<_>>().join("\n");
     if !tool {
         return format!("{}\n{fields}", copy("tasks.answer_json"));
@@ -980,9 +986,8 @@ pub(crate) struct KeptTask {
     pub runtime: wire::TaskRuntime,
     #[serde(default)]
     pub version: String,
-    /// Its form's fields (forms.rs's, as JSON till forms.rs is on the wire's TaskField: BaudeInternal#618).
     #[serde(default)]
-    pub form: Vec<Value>,
+    pub form: Vec<wire::TaskField>,
     #[serde(default)]
     pub triggers: Vec<KeptTrigger>,
     #[serde(default)]
@@ -1369,25 +1374,23 @@ impl Store {
         Ok(true)
     }
 
-    fn mask_form(&self, rid: &str, form: &[Value]) -> Vec<Value> {
+    fn mask_form(&self, rid: &str, form: &[wire::TaskField]) -> Vec<wire::TaskField> {
         if self.secrets.get(rid).is_none_or(Vec::is_empty) {
             return form.to_vec();
         }
         form.iter()
-            .map(|f| match f.as_object() {
-                Some(map) => Value::Object(
-                    map.iter()
-                        .map(|(k, v)| {
-                            let v = if matches!(k.as_str(), "label" | "default" | "choices") {
-                                self.mask(rid, v)
-                            } else {
-                                v.clone()
-                            };
-                            (k.clone(), v)
-                        })
-                        .collect(),
-                ),
-                None => f.clone(),
+            .map(|f| {
+                let mut f = f.clone();
+                if let Some(Some(l)) = &f.label {
+                    f.label = Some(Some(self.mask_str(rid, l)));
+                }
+                if let Some(d) = &f.default {
+                    f.default = Some(self.mask(rid, d));
+                }
+                if let Some(Some(cs)) = &f.choices {
+                    f.choices = Some(Some(cs.iter().map(|c| self.mask_str(rid, c)).collect()));
+                }
+                f
             })
             .collect()
     }
@@ -1475,7 +1478,7 @@ struct Wait {
     said: String,
     live: bool,
     tool: bool,
-    form: Vec<Value>,
+    form: Vec<wire::TaskField>,
     answered: bool,
     values: Value,
     refused: Option<String>,
@@ -1717,7 +1720,7 @@ pub(crate) fn session_op(server: &mut Server, conn: u64, request: &Request, msg:
             if s.meta.bot.is_none() {
                 Err(copy("host_errors.tasks_bot_only"))
             } else {
-                answer(server, s, msg).map(|(kind, fields)| reply(msg, kind, fields))
+                answer(server, s, msg, req)
             }
         }
         _ => {
@@ -2615,7 +2618,31 @@ pub(crate) fn mask_ask(server: &Server, sid: &str, rid: &str, msg: &Value) -> Va
         );
     }
     if let Some(form) = msg["form"].as_array() {
-        out["form"] = json!(st.mask_form(rid, form));
+        let masked: Vec<Value> = form
+            .iter()
+            .map(|f| {
+                if let Ok(typed) = serde_json::from_value::<wire::TaskField>(f.clone()) {
+                    json!(st.mask_form(rid, &[typed])[0])
+                } else {
+                    match f.as_object() {
+                        Some(map) => Value::Object(
+                            map.iter()
+                                .map(|(k, v)| {
+                                    let v = if matches!(k.as_str(), "label" | "default" | "choices") {
+                                        st.mask(rid, v)
+                                    } else {
+                                        v.clone()
+                                    };
+                                    (k.clone(), v)
+                                })
+                                .collect(),
+                        ),
+                        None => f.clone(),
+                    }
+                }
+            })
+            .collect();
+        out["form"] = json!(masked);
     }
     if let Some(pictures) = msg["pictures"].as_array() {
         out["pictures"] = json!(
@@ -2726,7 +2753,10 @@ pub(crate) fn script_op(server: &mut Server, conn: u64, msg: &Value) -> Option<V
     }
     if msg["op"] == "task_report" {
         return Some(match report(server, msg) {
-            Ok(()) => reply(msg, "task_reported", json!({})),
+            Ok(()) => encode(wire::TaskReported {
+                req: req_of(msg),
+                ..Default::default()
+            }),
             Err(e) => error(msg, e),
         });
     }
@@ -2734,9 +2764,16 @@ pub(crate) fn script_op(server: &mut Server, conn: u64, msg: &Value) -> Option<V
     let msg = msg.clone();
     tokio::spawn(async move {
         let answer = match script_ask(&host, &msg).await {
-            Ok((said, values)) => {
-                reply(&msg, "task_answer", json!({"text": said, "values": values}))
-            }
+            Ok((said, values)) => encode(wire::TaskAnswer {
+                req: req_of(&msg),
+                text: said,
+                values: Some(
+                    values
+                        .as_object()
+                        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+                ),
+                ..Default::default()
+            }),
             Err(e) => error(&msg, e),
         };
         host.lock().unwrap().send(conn, answer);
@@ -2902,7 +2939,7 @@ async fn ask(
     rid: &str,
     text: String,
     name: &str,
-    form: Vec<Value>,
+    form: Vec<wire::TaskField>,
     error: bool,
     handed: Option<(String, String)>,
     tool: bool,
@@ -2997,7 +3034,7 @@ async fn ask_turn(
     tid: &str,
     text: String,
     name: &str,
-    form: Vec<Value>,
+    form: Vec<wire::TaskField>,
     error: bool,
     live: bool,
     end: Instant,
@@ -3218,7 +3255,7 @@ async fn send(
 }
 
 /// answer_task: the ask of the run msg names that's waiting on the Bot s, answered, its run going on at once.
-fn answer(server: &mut Server, s: &Session, msg: &Value) -> Result<(&'static str, Value), String> {
+fn answer(server: &mut Server, s: &Session, msg: &Value, req: Req) -> Result<Value, String> {
     let sid = s.session_id();
     let rid = &msg["run"];
     let key = server.tasks.waiting.get(sid).and_then(|keys| {
@@ -3237,7 +3274,7 @@ fn answer(server: &mut Server, s: &Session, msg: &Value) -> Result<(&'static str
         ));
     };
     let w = server.tasks.waits.get_mut(&key).unwrap();
-    let (mut values, mut said) = (Value::Null, String::new());
+    let (mut values_map, mut said) = (None, String::new());
     if !w.form.is_empty() {
         let got = answered(&msg["answer"], &w.form);
         if let Err(wrong) = &got {
@@ -3249,7 +3286,7 @@ fn answer(server: &mut Server, s: &Session, msg: &Value) -> Result<(&'static str
                 form_said(&w.form, true)
             ));
         }
-        values = got.map(Value::Object).unwrap_or(Value::Null);
+        values_map = got.ok();
     } else {
         said = msg["text"].as_str().unwrap_or_default().to_owned();
         if said.trim().is_empty() {
@@ -3258,7 +3295,11 @@ fn answer(server: &mut Server, s: &Session, msg: &Value) -> Result<(&'static str
         }
     }
     w.answered = true;
-    w.values = values.clone();
+    w.values = values_map
+        .as_ref()
+        .map_or(Value::Null, |m| {
+            Value::Object(m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        });
     w.text = Some(said.clone());
     w.done = true;
     let name = w.name.clone();
@@ -3266,13 +3307,15 @@ fn answer(server: &mut Server, s: &Session, msg: &Value) -> Result<(&'static str
         list.retain(|k| *k != key);
     }
     publish(&server.tasks);
-    let mut out = json!({"session": sid, "run": rid, "task": name});
-    if values.is_null() {
-        out["text"] = json!(said);
-    } else {
-        out["values"] = values;
-    }
-    Ok(("task_answered", out))
+    Ok(encode(wire::TaskAnswered {
+        req,
+        session: sid.to_owned(),
+        run: rid.as_str().unwrap_or_default().to_owned(),
+        task: name,
+        text: values_map.is_none().then_some(said),
+        values: values_map,
+        ..Default::default()
+    }))
 }
 
 /// Is a run of a task going for the chat sid (its Bot's, or one it ran)?
@@ -3835,12 +3878,15 @@ pub(crate) fn task_output(server: &Server, conn: u64, msg: &Value) -> Value {
         path.as_str()
             .is_some_and(|p| output_files(s.transcript(&server.dir).as_deref()).contains(p))
     });
+    let req = req_of(msg);
+    let path_str = path.as_str().map(str::to_owned);
     if !named {
-        return reply(
-            msg,
-            "file",
-            json!({"path": path, "error": "not a background task's output in that session"}),
-        );
+        return encode(wire::File {
+            req,
+            path: path_str,
+            error: Some("not a background task's output in that session".into()),
+            ..Default::default()
+        });
     }
     let p = PathBuf::from(path.as_str().unwrap());
     let limit = if truthy(&msg["limit"]) {
@@ -3859,19 +3905,26 @@ pub(crate) fn task_output(server: &Server, conn: u64, msg: &Value) -> Value {
         Ok((size, data))
     })();
     match got {
-        Ok((size, data)) => reply(
-            msg,
-            "file",
-            json!({"path": path, "size": size, "truncated": size > n,
-            "data": STANDARD.encode(&data)}),
-        ),
+        Ok((size, data)) => encode(wire::File {
+            req,
+            path: path_str,
+            size: Some((size as i64).into()),
+            truncated: Some(size > n),
+            data: Some(STANDARD.encode(&data)),
+            ..Default::default()
+        }),
         Err(e) => {
             let text = os_text(&e, None);
             let strerror = text
                 .split_once("] ")
                 .map_or(text.as_str(), |(_, s)| s)
                 .to_owned();
-            reply(msg, "file", json!({"path": path, "error": strerror}))
+            encode(wire::File {
+                req,
+                path: path_str,
+                error: Some(strerror),
+                ..Default::default()
+            })
         }
     }
 }

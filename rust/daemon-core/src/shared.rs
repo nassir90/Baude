@@ -20,7 +20,7 @@ use tokio::sync::Notify;
 use crate::{
     docs,
     mesh::Mesh,
-    server::{Host, Server, deny, error, reply},
+    server::{Host, Server, deny, error},
     state::{bot_dir, read_json},
 };
 
@@ -596,11 +596,11 @@ pub(crate) fn op(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
             server,
             conn,
             move || match docs::bot_docs(&dir, &meta, &request) {
-                Ok(fields) => reply(
-                    &request,
-                    "bot_docs",
-                    crate::sessions::keyed_session(SESSION, fields),
-                ),
+                Ok(mut out) => {
+                    out.req = crate::server::req_of(&request);
+                    out.session = SESSION.to_owned();
+                    crate::state::encode(out)
+                }
                 Err(issue) => error(&request, issue),
             },
             move |server, answer| {

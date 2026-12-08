@@ -18,7 +18,7 @@ use crate::{
     agent::{self, Agent, Event},
     bot,
     mesh::{clean_sender, relay_sender},
-    server::{Server, deny, error, refused, reply},
+    server::{Server, deny, error, refused},
     state::*,
 };
 
@@ -513,28 +513,30 @@ fn folder(path: &str) -> Result<PathBuf, Failure> {
     Ok(dir)
 }
 
-/// fields with session first (Python's reply(kind, session=…, **fields)).
-pub(crate) fn keyed_session(sid: &str, fields: Value) -> Value {
-    let mut out = serde_json::Map::new();
-    out.insert("session".into(), json!(sid));
-    if let Value::Object(fields) = fields {
-        out.extend(fields);
-    }
-    Value::Object(out)
-}
-
 /// memory's answer for a Bot (or the Shared notebook: meta its owner's): its memory, or why it was refused.
 pub(crate) fn memory_reply(dir: &Path, msg: &Value, meta: &crate::meta::SessionMeta) -> Value {
-    let sid = meta.id.as_str();
+    let sid = meta.id.clone();
+    let req = crate::server::req_of(msg);
     match crate::docs::memory(dir, meta, msg) {
-        Ok((fields, None)) => reply(msg, "memory", keyed_session(sid, fields)),
-        Ok((fields, Some(refused))) => {
-            let mut out = serde_json::Map::new();
-            out.insert("error".into(), json!(refused));
-            out.insert("session".into(), json!(sid));
-            out.extend(fields.as_object().cloned().unwrap_or_default());
-            reply(msg, "error", Value::Object(out))
-        }
+        Ok((mem, None)) => encode(wire::MemoryReply {
+            req,
+            session: sid,
+            text: Some(mem.text),
+            seen: Some(Some(mem.seen)),
+            mtime: Some(mem.mtime),
+            path: Some(mem.path),
+            ..Default::default()
+        }),
+        Ok((mem, Some(refused))) => encode(wire::Error {
+            req,
+            error: refused,
+            session: Some(sid),
+            text: Some(mem.text),
+            seen: Some(Some(mem.seen)),
+            mtime: Some(mem.mtime),
+            path: Some(mem.path),
+            ..Default::default()
+        }),
         Err(issue) => error(msg, issue),
     }
 }
@@ -792,11 +794,11 @@ fn session_request(
             }
             write_title(server, session, &title, false)?;
             changed = true;
-            reply(
-                msg,
-                "renamed",
-                json!({"session": crate::bot::listing(server, &session)}),
-            )
+            encode(wire::Renamed {
+                req,
+                session: Some(crate::bot::listing(server, session)),
+                ..Default::default()
+            })
         }
         Request::SendersOp(_) => {
             let path = senders_path(&server.dir, &sid);
@@ -833,29 +835,37 @@ fn session_request(
             let request = msg.clone();
             tokio::task::spawn_blocking(move || {
                 let answer = match chat_size(path.as_deref()) {
-                    Ok(mut size) => {
-                        size["session"] = json!(sid);
-                        reply(&request, "chat_size", size)
-                    }
+                    Ok((bytes, messages, images)) => encode(wire::ChatSizeReply {
+                        req: crate::server::req_of(&request),
+                        session: sid,
+                        bytes: (bytes as i64).into(),
+                        messages: (messages as i64).into(),
+                        images: (images as i64).into(),
+                        ..Default::default()
+                    }),
                     Err(issue) => error(&request, os_text(&issue, None)),
                 };
                 let _ = tx.send(answer);
             });
             return Ok(None);
         }
-        Request::Transcript(_) | Request::Subagents(_) => {
+        Request::Transcript(_) => {
             let path = session.transcript(&server.dir);
-            let mut fields = if op == "transcript" {
-                read_lines(path.as_deref(), &msg["offset"], &msg["limit"])
-            } else {
-                read_subagents(
-                    path.as_deref().filter(|_| !session.keeps_transcript()),
-                    &msg["have"],
-                    &msg["limit"],
-                )
-            };
-            fields["session"] = json!(sid);
-            reply(msg, op, fields)
+            let mut out = read_lines(path.as_deref(), &msg["offset"], &msg["limit"]);
+            out.req = req;
+            out.session = sid;
+            encode(out)
+        }
+        Request::Subagents(_) => {
+            let path = session.transcript(&server.dir);
+            let mut out = read_subagents(
+                path.as_deref().filter(|_| !session.keeps_transcript()),
+                &msg["have"],
+                &msg["limit"],
+            );
+            out.req = req;
+            out.session = sid;
+            encode(out)
         }
         Request::Seen(seen) => {
             if let Some(ended) = &session.meta.ended
@@ -891,15 +901,13 @@ fn session_request(
             let request = msg.clone();
             tokio::task::spawn_blocking(move || {
                 let got = peek_cached(&host, &sid, &shown, &browser, &checkout, &python);
-                let mut out = json!({"session": sid});
-                for k in ["browser", "terminal"] {
-                    out[k] = if shown.contains_key(k) {
-                        got[k].clone()
-                    } else {
-                        Value::Null
-                    };
-                }
-                let _ = tx.send(reply(&request, "peek", out));
+                let _ = tx.send(encode(wire::PeekReply {
+                    req: crate::server::req_of(&request),
+                    session: sid,
+                    browser: shown.contains_key("browser").then_some(got.browser).flatten(),
+                    terminal: shown.contains_key("terminal").then_some(got.terminal).flatten(),
+                    ..Default::default()
+                }));
             });
             return Ok(None);
         }
@@ -1001,13 +1009,17 @@ fn session_request(
                 server,
                 conn,
                 move || match crate::docs::bot_docs(&dir, &meta, &request) {
-                    Ok(fields) => reply(&request, "bot_docs", keyed_session(&sid, fields)),
+                    Ok(mut out) => {
+                        out.req = crate::server::req_of(&request);
+                        out.session = sid;
+                        encode(out)
+                    }
                     Err(issue) => error(&request, issue),
                 },
                 move |server, answer| server.info_dirty |= changed && answer["op"] == "bot_docs",
             ));
         }
-        Request::DraftSave(_) => return save_draft(server, conn, msg, session).map(Some),
+        Request::DraftSave(d) => return save_draft(server, conn, d, session).map(Some),
         Request::QueueOp(_) => {
             let sending =
                 msg["add"].as_array().is_some_and(|q| !q.is_empty()) || msg["upto"].is_string();
@@ -1097,28 +1109,49 @@ fn reuse(session: &mut Session) {
 fn save_draft(
     server: &Server,
     conn: u64,
-    msg: &Value,
+    d: &wire::DraftSave,
     session: &mut Session,
 ) -> Result<Value, Failure> {
     let sid = session.session_id().to_owned();
-    let (kind, fields, draft) = crate::drafts::save(&json!(session.meta.composer), msg);
-    if let Some(draft) = draft {
-        session.meta.composer = serde_json::from_value(draft.clone()).ok();
-        session.save(&server.dir)?;
-        for &viewer in session.viewers.keys() {
-            if viewer != conn && server.allowed(viewer, "manage_write", Some(session)) {
-                server.send(
-                    viewer,
-                    json!({"op":"draft_changed","session":sid,"draft":draft}),
-                );
+    let req = Some(d.req.clone().flatten());
+    match crate::drafts::save(session.meta.composer.as_ref(), d) {
+        crate::drafts::SaveOutcome::Invalid => Ok(encode(wire::Error {
+            req,
+            error: "invalid data type".into(),
+            code: Some(wire::ErrorCode::InvalidDataType),
+            ..Default::default()
+        })),
+        crate::drafts::SaveOutcome::Stale { draft } => Ok(encode(wire::Error {
+            req,
+            session: Some(sid),
+            error: "written before the last send".into(),
+            code: Some(wire::ErrorCode::StaleDraft),
+            draft: Some(draft),
+            ..Default::default()
+        })),
+        crate::drafts::SaveOutcome::Saved { draft, keep } => {
+            if let Some(kept) = keep {
+                session.meta.composer = Some(kept.clone());
+                session.save(&server.dir)?;
+                let changed = encode(wire::DraftChanged {
+                    session: Some(sid.clone()),
+                    draft: kept,
+                    ..Default::default()
+                });
+                for &viewer in session.viewers.keys() {
+                    if viewer != conn && server.allowed(viewer, "manage_write", Some(session)) {
+                        server.send(viewer, changed.clone());
+                    }
+                }
             }
+            Ok(encode(wire::DraftSaved {
+                req,
+                session: Some(sid),
+                draft,
+                ..Default::default()
+            }))
         }
     }
-    Ok(reply(
-        msg,
-        kind,
-        crate::drafts::keyed("session", &sid, fields),
-    ))
 }
 
 /// What a transcript links or names, read as far as its last whole line (Python's Session.linked_files), kept per chat
@@ -1176,12 +1209,15 @@ fn has_linked_file(linked: &BTreeSet<PathBuf>, path: &Path) -> bool {
 /// offset), read off the lock; a member's only in a folder or chat it may read.
 fn read_file(server: &Server, conn: u64, msg: &Value) -> Option<Value> {
     let path = expand(msg["path"].as_str().unwrap_or_default());
+    let path_str = path.to_string_lossy().into_owned();
+    let req = crate::server::req_of(msg);
     if !path.is_absolute() {
-        return Some(reply(
-            msg,
-            "file",
-            json!({"path":path,"error":crate::wording::say("host_errors.not_absolute", &[])}),
-        ));
+        return Some(encode(wire::File {
+            req,
+            path: Some(path_str),
+            error: Some(crate::wording::say("host_errors.not_absolute", &[])),
+            ..Default::default()
+        }));
     }
     let resolved = real(&path);
     let managed = server.sessions.values().any(|s| {
@@ -1214,6 +1250,7 @@ fn read_file(server: &Server, conn: u64, msg: &Value) -> Option<Value> {
     let msg_ = msg.clone();
     let work = move || -> Value {
         let msg = msg_;
+        let req = crate::server::req_of(&msg);
         if let Some((sid, finder, cwd)) = linkable {
             let linked = finder
                 .find()
@@ -1223,15 +1260,16 @@ fn read_file(server: &Server, conn: u64, msg: &Value) -> Option<Value> {
                 return if member {
                     deny(&msg, "manage_read")
                 } else {
-                    reply(
-                        &msg,
-                        "file",
-                        json!({"path":path,"error":crate::wording::say("host_errors.not_in_session_folder", &[])}),
-                    )
+                    encode(wire::File {
+                        req,
+                        path: Some(path_str.clone()),
+                        error: Some(crate::wording::say("host_errors.not_in_session_folder", &[])),
+                        ..Default::default()
+                    })
                 };
             }
         }
-        let read = || -> io::Result<Value> {
+        let read = || -> io::Result<wire::File> {
             if resolved.is_dir() {
                 #[cfg(unix)]
                 return Err(io::Error::from_raw_os_error(libc::EISDIR));
@@ -1246,14 +1284,22 @@ fn read_file(server: &Server, conn: u64, msg: &Value) -> Option<Value> {
             file.seek(SeekFrom::Start(offset.min(size)))?;
             let mut bytes = Vec::new();
             file.take(limit).read_to_end(&mut bytes)?;
-            Ok(
-                json!({"path":path,"size":size,"offset":offset,"truncated":offset.saturating_add(bytes.len() as u64)<size,"data":STANDARD.encode(bytes)}),
-            )
+            Ok(wire::File {
+                req: req.clone(),
+                path: Some(path_str.clone()),
+                size: Some((size as i64).into()),
+                offset: Some((offset as i64).into()),
+                truncated: Some(offset.saturating_add(bytes.len() as u64) < size),
+                data: Some(STANDARD.encode(bytes)),
+                ..Default::default()
+            })
         };
-        let fields = read().unwrap_or_else(
-            |e| json!({"path":path,"error":e.to_string().split(" (os error ").next()}),
-        );
-        reply(&msg, "file", fields)
+        encode(read().unwrap_or_else(|e| wire::File {
+            req,
+            path: Some(path_str.clone()),
+            error: e.to_string().split(" (os error ").next().map(str::to_owned),
+            ..Default::default()
+        }))
     };
     let (Some(tx), Some(_)) = (
         server.connections.get(&conn).map(|c| c.tx.clone()),
@@ -1272,11 +1318,12 @@ fn refused_read(server: &Server, conn: u64, msg: &Value, path: &Path) -> Value {
     if server.connections[&conn].origin.is_some() {
         return deny(msg, "manage_read");
     }
-    reply(
-        msg,
-        "file",
-        json!({"path":path,"error":crate::wording::say("host_errors.not_in_session_folder", &[])}),
-    )
+    encode(wire::File {
+        req: crate::server::req_of(msg),
+        path: Some(path.to_string_lossy().into_owned()),
+        error: Some(crate::wording::say("host_errors.not_in_session_folder", &[])),
+        ..Default::default()
+    })
 }
 
 fn trash(path: &Path) -> io::Result<PathBuf> {
@@ -2037,9 +2084,8 @@ fn note_written(dir: &Path, session: &mut Session) {
         .map(|stat| stat.len());
 }
 
-/// A chat's size from its transcript as it is now: its bytes, its messages (a prompt, or a reply once however many
-/// lines it's written in; tools' results not counted) and every image in it.
-fn chat_size(path: Option<&Path>) -> io::Result<Value> {
+/// A chat's size from its transcript as it is now: (bytes, messages, images).
+fn chat_size(path: Option<&Path>) -> io::Result<(u64, u64, u64)> {
     fn images(content: &Value) -> u64 {
         content
             .as_array()
@@ -2050,7 +2096,7 @@ fn chat_size(path: Option<&Path>) -> io::Result<Value> {
             .sum()
     }
     let Some(path) = path.filter(|p| p.exists()) else {
-        return Ok(json!({"bytes":0,"messages":0,"images":0}));
+        return Ok((0, 0, 0));
     };
     let bytes = fs::metadata(path)?.len();
     let (mut messages, mut pictures) = (0u64, 0u64);
@@ -2084,7 +2130,7 @@ fn chat_size(path: Option<&Path>) -> io::Result<Value> {
             messages += 1;
         }
     }
-    Ok(json!({"bytes":bytes,"messages":messages,"images":pictures}))
+    Ok((bytes, messages, pictures))
 }
 
 /// What a claude asked to rename its session is given to answer: then it's done without it.
@@ -2134,11 +2180,11 @@ fn finish_rename(server: &mut Server, session: &mut Session, key: &str, by_claud
         return;
     };
     let answer = match write_title(server, session, &title, by_claude) {
-        Ok(()) => reply(
-            &request,
-            "renamed",
-            json!({"session": crate::bot::listing(server, &session)}),
-        ),
+        Ok(()) => encode(wire::Renamed {
+            req: crate::server::req_of(&request),
+            session: Some(crate::bot::listing(server, session)),
+            ..Default::default()
+        }),
         Err(issue) => failure(&request, issue.into()),
     };
     server.send(conn, answer);
@@ -2312,11 +2358,12 @@ fn queue_change(
         && serde_json::to_string(&turns)
             .map_or(true, |s| s.len() > constants::QUEUE_CHARS_MAX as usize)
     {
-        return Ok(reply(
-            msg,
-            "error",
-            json!({"error":"invalid data type","code":"invalid_data_type"}),
-        ));
+        return Ok(encode(wire::Error {
+            req: crate::server::req_of(msg),
+            error: "invalid data type".into(),
+            code: Some(wire::ErrorCode::InvalidDataType),
+            ..Default::default()
+        }));
     }
     let upto = msg["upto"].as_str().or_else(|| was["upto"].as_str());
     if was["turns"] != json!(turns) || was["upto"] != json!(upto) {
@@ -2335,11 +2382,12 @@ fn queue_change(
         // exhausted, its limit's reset maybe not known yet)
         send_queue(server, session)?;
     }
-    Ok(reply(
-        msg,
-        "queue",
-        json!({"session":session.session_id(),"queue":queue(session)}),
-    ))
+    Ok(encode(wire::QueueReply {
+        req: crate::server::req_of(msg),
+        session: session.session_id().to_owned(),
+        queue: session.meta.queue.clone().unwrap_or_default(),
+        ..Default::default()
+    }))
 }
 
 pub(crate) fn put_queue(
@@ -2353,17 +2401,20 @@ pub(crate) fn put_queue(
     let upto = upto.filter(|upto| turns.iter().any(|turn| turn["id"] == *upto));
     let rev = before.as_ref().and_then(|q| q.rev.as_i64()).unwrap_or(0).saturating_add(1);
     let value = json!({"turns":turns,"upto":upto,"rev":rev});
-    session.meta.queue = serde_json::from_value(value.clone()).ok();
+    let parsed: wire::ChatQueue = serde_json::from_value(value).unwrap_or_default();
+    session.meta.queue = Some(parsed.clone());
     if let Err(issue) = session.save(&server.dir) {
         session.meta.queue = before;
         return Err(issue);
     }
+    let changed = encode(wire::QueueChanged {
+        session: session.session_id().to_owned(),
+        queue: parsed,
+        ..Default::default()
+    });
     for &viewer in session.viewers.keys() {
         if Some(viewer) != except && server.allowed(viewer, "manage_write", Some(session)) {
-            server.send(
-                viewer,
-                json!({"op":"queue_changed","session":session.session_id(),"queue":value}),
-            );
+            server.send(viewer, changed.clone());
         }
     }
     Ok(())
@@ -2378,12 +2429,18 @@ const PEEK_FRESH: Duration = Duration::from_millis(2500);
 const PEEK_LINES: usize = 5;
 const PEEK_COLS: usize = 60;
 
+#[derive(Clone, Default)]
+struct PeekData {
+    browser: Option<wire::PeekReplyBrowser>,
+    terminal: Option<Vec<String>>,
+}
+
 /// A chat's last peek: being fetched, when, of what, and what it was.
 pub(crate) struct Peeked {
     busy: bool,
     at: Instant,
     kinds: BTreeSet<String>,
-    out: Value,
+    out: PeekData,
 }
 
 /// peek's, for a chat, shared by every head that asks within PEEK_FRESH, and one at a time: one asked while another's
@@ -2395,7 +2452,7 @@ fn peek_cached(
     browser: &baude_wire::types::BotRef,
     checkout: &Path,
     python: &str,
-) -> Value {
+) -> PeekData {
     let kinds: BTreeSet<String> = peeks.keys().cloned().collect();
     {
         let mut server = host.lock().unwrap();
@@ -2407,7 +2464,7 @@ fn peek_cached(
         let out = server
             .peeked
             .get(sid)
-            .map_or_else(|| json!({}), |had| had.out.clone());
+            .map_or_else(PeekData::default, |had| had.out.clone());
         server.peeked.insert(
             sid.to_owned(),
             Peeked {
@@ -2422,7 +2479,7 @@ fn peek_cached(
     let peeked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         peek(peeks, browser, checkout, python)
     }));
-    let out = peeked.as_ref().map_or_else(|_| json!({}), Clone::clone);
+    let out = peeked.as_ref().map_or_else(|_| PeekData::default(), Clone::clone);
     let mut server = host.lock().unwrap();
     server.peeked.insert(
         sid.to_owned(),
@@ -2444,14 +2501,13 @@ fn peek_cached(
 }
 
 /// What a chat's turn's tools look at now, small: its browser's page (a frame of its Emission's, if that's running:
-/// never started for this) and the last lines of the terminal it's at. {browser: {jpeg, w, h} or None, terminal:
-/// [lines] or None} (serverrun.peek).
-fn peek(peeks: &BTreeMap<String, Value>, browser: &baude_wire::types::BotRef, checkout: &Path, python: &str) -> Value {
-    let mut out = json!({"browser": null, "terminal": null});
+/// never started for this) and the last lines of the terminal it's at.
+fn peek(peeks: &BTreeMap<String, Value>, browser: &baude_wire::types::BotRef, checkout: &Path, python: &str) -> PeekData {
+    let mut out = PeekData::default();
     if peeks.contains_key("browser")
         && let Ok(path) = crate::emission::profile_socket(&crate::emission::bot_profile_id(&browser.id))
     {
-        out["browser"] = watch_frame(&path).unwrap_or(Value::Null);
+        out.browser = watch_frame(&path);
     }
     if let Some(terminal) = peeks.get("terminal").and_then(|t| t["id"].as_str())
         && let Ok(screen) = crate::multiplex::call(
@@ -2472,14 +2528,14 @@ fn peek(peeks: &BTreeMap<String, Value>, browser: &baude_wire::types::BotRef, ch
                     .collect()
             })
             .collect();
-        out["terminal"] = json!(lines[lines.len().saturating_sub(PEEK_LINES)..]);
+        out.terminal = Some(lines[lines.len().saturating_sub(PEEK_LINES)..].to_vec());
     }
     out
 }
 
 /// The first frame an Emission sends a watcher ({jpeg, w, h}), waited for PEEK_WAIT at most.
 #[cfg(unix)]
-fn watch_frame(path: &Path) -> Option<Value> {
+fn watch_frame(path: &Path) -> Option<wire::PeekReplyBrowser> {
     use std::io::{BufRead, BufReader, Write};
     let end = Instant::now() + PEEK_WAIT;
     let mut sock = std::os::unix::net::UnixStream::connect(path).ok()?;
@@ -2501,22 +2557,20 @@ fn watch_frame(path: &Path) -> Option<Value> {
         }
         read += n;
         if let Ok(said) = serde_json::from_slice::<Value>(&line)
-            && said["jpeg"].is_string()
+            && let Some(jpeg) = said["jpeg"].as_str()
         {
-            let mut frame = json!({});
-            for k in ["jpeg", "w", "h"] {
-                if let Some(v) = said.get(k) {
-                    frame[k] = v.clone();
-                }
-            }
-            return Some(frame);
+            return Some(wire::PeekReplyBrowser {
+                jpeg: jpeg.to_owned(),
+                w: said["w"].as_i64().map(Into::into),
+                h: said["h"].as_i64().map(Into::into),
+            });
         }
     }
     None
 }
 
 #[cfg(not(unix))]
-fn watch_frame(_path: &Path) -> Option<Value> {
+fn watch_frame(_path: &Path) -> Option<wire::PeekReplyBrowser> {
     None
 }
 

@@ -14,6 +14,20 @@ use crate::widgets::*;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 pub fn render(block: &ChatBlock) -> gtk::Widget {
+    render_linked(block, linked(block).as_deref())
+}
+
+/// What a reply's drawn from: its text with Signal's links in it (signal::linked). None for any other block, which
+/// Signal's links don't change.
+pub fn linked(block: &ChatBlock) -> Option<String> {
+    match block {
+        ChatBlock::Reply(text) => Some(crate::side_panel::signal::linked(text)),
+        _ => None,
+    }
+}
+
+/// A block drawn, a reply from its linked text (linked).
+pub fn render_linked(block: &ChatBlock, linked: Option<&str>) -> gtk::Widget {
     match block {
         ChatBlock::User(text) => {
             let bubble = markdown(text);
@@ -21,7 +35,7 @@ pub fn render(block: &ChatBlock) -> gtk::Widget {
             bubble.add_css_class("user-bubble");
             bubble.upcast()
         }
-        ChatBlock::Reply(text) => markdown(&crate::side_panel::signal::linked(text)).upcast(),
+        ChatBlock::Reply(text) => markdown(linked.unwrap_or(text)).upcast(),
         // (Claude's summarized narration between steps, in the conversation, dimmed: toolcards.ThinkingView)
         ChatBlock::Thinking(text) => {
             let view = markdown(text);
@@ -404,16 +418,15 @@ fn tool_card(tool: &ToolCall) -> gtk::Box {
     grid.attach(&line, 0, 0, 1, 1);
     card.append(&grid);
     let lang = if tool.is_shell() { "bash" } else { "json" };
-    disclosure(
-        &toggles,
-        &grid,
-        1,
-        &input_word(name),
-        code_block(lang, &tool.body).upcast(),
-    );
-    if let Some(text) = tool.output.as_deref() {
+    let body = tool.body.clone();
+    disclosure(&toggles, &grid, 1, &input_word(name), move || {
+        code_block(lang, &body).upcast()
+    });
+    if let Some(text) = tool.output.clone() {
         let word = say(if failed { "meta.error" } else { "meta.output" }, &[]);
-        disclosure(&toggles, &grid, 2, &word, code_block("", text).upcast());
+        disclosure(&toggles, &grid, 2, &word, move || {
+            code_block("", &text).upcast()
+        });
     } else {
         let spinner = gtk::Spinner::builder()
             .spinning(true)
@@ -426,8 +439,16 @@ fn tool_card(tool: &ToolCall) -> gtk::Box {
     card
 }
 
-/// A toggle button in a card's line (widgets.Disclosure, button=True) opening child in the grid's row under it.
-fn disclosure(toggles: &gtk::Box, grid: &gtk::Grid, row: i32, word: &str, child: gtk::Widget) {
+/// A toggle button in a card's line (widgets.Disclosure, button=True) opening child in the grid's row under it. The
+/// child's built the first time it's opened: most cards are never opened, and a long chat's closed inputs and outputs
+/// were most of its widgets (every one restyled as the pointer moved over the chat while it scrolled).
+fn disclosure(
+    toggles: &gtk::Box,
+    grid: &gtk::Grid,
+    row: i32,
+    word: &str,
+    child: impl FnOnce() -> gtk::Widget + 'static,
+) {
     let text = gtk::Label::builder().label(word).xalign(0.5).build();
     let button = gtk::ToggleButton::builder()
         .child(&text)
@@ -436,10 +457,13 @@ fn disclosure(toggles: &gtk::Box, grid: &gtk::Grid, row: i32, word: &str, child:
         .build();
     button.add_css_class("tool-toggle");
     toggles.append(&button);
-    let reveal = gtk::Revealer::builder()
-        .child(&child)
-        .reveal_child(false)
-        .build();
+    let reveal = gtk::Revealer::builder().reveal_child(false).build();
     grid.attach(&reveal, 0, row, 1, 1);
-    button.connect_toggled(move |button| reveal.set_reveal_child(button.is_active()));
+    let child = std::cell::Cell::new(Some(child));
+    button.connect_toggled(move |button| {
+        if let Some(build) = child.take() {
+            reveal.set_child(Some(&build()));
+        }
+        reveal.set_reveal_child(button.is_active());
+    });
 }

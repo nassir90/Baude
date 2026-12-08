@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
+};
 
 use serde_json::{Map, Value};
 
@@ -337,17 +340,34 @@ fn resolve_alias<'a>(
 /// libadwaita's colours by name (`@view_bg_color`), other colours as their GTK extension writes them, dimensions and
 /// durations with their unit, numbers and weights as they are. Read from the resolver's default context.
 pub fn css_template(template: &str) -> Result<String, Error> {
-    let builtin = document("baude.resolver.json")?;
-    let mut tree = Value::Object(Map::new());
-    for source in sources(&builtin, Mode::Light)? {
-        if let Some(path) = source.get("$ref").and_then(Value::as_str) {
-            merge(&mut tree, &document(path)?);
-        } else {
-            merge(&mut tree, source);
-        }
+    let flat = default_tokens()?;
+    substitute(template, &|path| css_value(flat, path, 0))
+}
+
+/// The builtin tokens in the resolver's default context, merged and flattened once: they're compiled in, and read
+/// for each dimension a widget's drawn with (widgets' px), they were parsed again from their JSON each time.
+fn default_tokens() -> Result<&'static BTreeMap<String, Token<'static>>, Error> {
+    static TREE: OnceLock<Value> = OnceLock::new();
+    static FLAT: OnceLock<BTreeMap<String, Token<'static>>> = OnceLock::new();
+    if let Some(flat) = FLAT.get() {
+        return Ok(flat);
     }
-    let flat = flatten(&tree);
-    substitute(template, &|path| css_value(&flat, path, 0))
+    let tree = match TREE.get() {
+        Some(tree) => tree,
+        None => {
+            let builtin = document("baude.resolver.json")?;
+            let mut tree = Value::Object(Map::new());
+            for source in sources(&builtin, Mode::Light)? {
+                if let Some(path) = source.get("$ref").and_then(Value::as_str) {
+                    merge(&mut tree, &document(path)?);
+                } else {
+                    merge(&mut tree, source);
+                }
+            }
+            TREE.get_or_init(|| tree)
+        }
+    };
+    Ok(FLAT.get_or_init(|| flatten(tree)))
 }
 
 /// `{a.b}` references in text replaced by what value gives for each path. A brace that isn't a dotted path is left.

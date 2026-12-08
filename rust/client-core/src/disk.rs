@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-use serde_json::{Value, json};
+use baude_wire::types::Session;
+use serde::Deserialize;
 
 use crate::state::{Transcript, TranscriptChunk};
-use baude_wire::types::Session;
 
 /// $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects: one folder per project, one JSONL per chat.
 pub fn projects_dir() -> Option<PathBuf> {
@@ -37,33 +37,82 @@ const UNTYPED: [&str; 6] = [
     "[Request interrupted",
 ];
 
+#[derive(Default, Deserialize)]
+struct DiskRecord {
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    timestamp: Option<String>,
+    #[serde(default, rename = "customTitle")]
+    custom_title: Option<String>,
+    #[serde(default, rename = "agentName")]
+    agent_name: Option<String>,
+    #[serde(default, rename = "relocatedCwd")]
+    relocated_cwd: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default, rename = "isMeta")]
+    is_meta: Option<bool>,
+    #[serde(default, rename = "isSidechain")]
+    is_sidechain: Option<bool>,
+    #[serde(default, rename = "isCompactSummary")]
+    is_compact_summary: Option<bool>,
+    #[serde(default)]
+    message: Option<DiskMessage>,
+}
+
+#[derive(Default, Deserialize)]
+struct DiskMessage {
+    #[serde(default)]
+    content: Option<DiskContent>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DiskContent {
+    Text(String),
+    Parts(Vec<DiskPart>),
+}
+
+#[derive(Default, Deserialize)]
+struct DiskPart {
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    text: Option<String>,
+}
+
 /// What was typed in a user record (none for tool results, meta records and injected text).
-fn typed(record: &Value) -> Option<String> {
-    if record["isMeta"] == true
-        || record["isSidechain"] == true
-        || record["isCompactSummary"] == true
+fn typed(record: &DiskRecord) -> Option<String> {
+    if record.is_meta == Some(true)
+        || record.is_sidechain == Some(true)
+        || record.is_compact_summary == Some(true)
     {
         return None;
     }
-    let content = &record["message"]["content"];
-    let text = match content {
-        Value::String(text) => text.clone(),
-        Value::Array(parts) => {
-            if parts.iter().any(|part| part["type"] == "tool_result") {
+    let text = match record.message.as_ref()?.content.as_ref()? {
+        DiskContent::Text(text) => text.clone(),
+        DiskContent::Parts(parts) => {
+            if parts.iter().any(|part| part.kind == "tool_result") {
                 return None;
             }
             parts
                 .iter()
-                .filter(|part| part["type"] == "text")
-                .filter_map(|part| part["text"].as_str())
+                .filter(|part| part.kind == "text")
+                .filter_map(|part| part.text.as_deref())
                 .collect::<Vec<_>>()
                 .join(" ")
         }
-        _ => return None,
     };
     let text = text.trim();
     (!text.is_empty() && !UNTYPED.iter().any(|start| text.starts_with(start)))
         .then(|| text.to_owned())
+}
+
+fn json_number(value: f64) -> Option<serde_json::Number> {
+    serde_json::Number::from_f64(value)
 }
 
 /// A chat's listing from its transcript: None if it isn't worth listing (no prompts and no title).
@@ -77,39 +126,31 @@ pub fn scan(path: &Path) -> Option<Session> {
     let file = BufReader::new(fs::File::open(path).ok()?);
     let (mut title, mut summary, mut agent, mut cwd, mut relocated) =
         (None, None, None, None, None);
-    let (mut born, mut said, mut first, mut prompts) = (None::<String>, None::<String>, None, 0);
+    let (mut born, mut said, mut first, mut prompts) = (None::<String>, None::<String>, None, 0i64);
     for line in file.split(b'\n') {
         let Ok(line) = line else { break };
-        let Ok(record) = serde_json::from_slice::<Value>(&line) else {
+        let Ok(record) = serde_json::from_slice::<DiskRecord>(&line) else {
             continue;
         };
-        let stamp = record["timestamp"].as_str();
         if born.is_none() {
-            born = stamp.map(str::to_owned);
+            born = record.timestamp.clone();
         }
-        match record["type"].as_str() {
-            Some("custom-title") => {
-                title = record["customTitle"].as_str().map(str::to_owned).or(title)
-            }
-            Some("agent-name") => agent = record["agentName"].as_str().map(str::to_owned).or(agent),
-            Some("relocated") => {
-                relocated = record["relocatedCwd"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or(relocated)
-            }
-            Some("summary") => summary = record["summary"].as_str().map(str::to_owned).or(summary),
-            Some("user") => {
+        match record.kind.as_str() {
+            "custom-title" => title = record.custom_title.or(title),
+            "agent-name" => agent = record.agent_name.or(agent),
+            "relocated" => relocated = record.relocated_cwd.or(relocated),
+            "summary" => summary = record.summary.or(summary),
+            "user" => {
                 if cwd.is_none() {
-                    cwd = record["cwd"].as_str().map(str::to_owned);
+                    cwd = record.cwd.clone();
                 }
                 if let Some(text) = typed(&record) {
                     prompts += 1;
                     first.get_or_insert(text);
-                    if let Some(stamp) = stamp
-                        && said.as_deref().is_none_or(|said| stamp > said)
+                    if let Some(stamp) = record.timestamp
+                        && said.as_deref().is_none_or(|said| stamp.as_str() > said)
                     {
-                        said = Some(stamp.to_owned());
+                        said = Some(stamp);
                     }
                 }
             }
@@ -134,17 +175,68 @@ pub fn scan(path: &Path) -> Option<Session> {
         return None;
     }
     let created = born.as_deref().and_then(epoch);
-    serde_json::from_value(json!({
-        "id": id,
-        "title": title,
-        "cwd": relocated.or(cwd),
-        "created": created,
-        "said": said.as_deref().and_then(epoch).or(created).unwrap_or(mtime),
-        "updated": mtime,
-        "prompts": prompts,
-        "transcript": path.to_string_lossy(),
-    }))
-    .ok()
+    let said_ts = said
+        .as_deref()
+        .and_then(epoch)
+        .or(created)
+        .unwrap_or(mtime);
+    Some(Session {
+        id,
+        title: Some(title),
+        cwd: Some(relocated.or(cwd)),
+        model: None,
+        fast: None,
+        effort: None,
+        mode: None,
+        group: None,
+        created: Some(created.and_then(json_number)),
+        said: Some(json_number(said_ts)),
+        updated: Some(json_number(mtime)),
+        size: None,
+        state: None,
+        prompts: Some(prompts.into()),
+        cli_id: None,
+        transcript: Some(Some(path.to_string_lossy().into_owned())),
+        archived: None,
+        draft: None,
+        written: None,
+        subagents: None,
+        commands: None,
+        running_tasks: None,
+        cut: None,
+        bot: None,
+        rotated: None,
+        autofix: None,
+        peeks: None,
+        doing: None,
+        acting: None,
+        context: None,
+        on_phone: None,
+        fork_from: None,
+        browser: None,
+        bot_of: None,
+        spawned_by: None,
+        bot_child_archive_at: None,
+        task_runs: None,
+        task_asks: None,
+        task_run: None,
+        desktop: None,
+        taken_up: None,
+        elsewhere: None,
+        start_key: None,
+        account: None,
+        account_gone: None,
+        account_disabled: None,
+        account_exhausted: None,
+        account_resets: None,
+        resume_at: None,
+        held: None,
+        senders: None,
+        always_allow: None,
+        asks: None,
+        ended: None,
+        seen: None,
+    })
 }
 
 /// Every chat in projects_dir, newest first. Unchanged files aren't read again.

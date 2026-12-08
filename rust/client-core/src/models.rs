@@ -4,10 +4,50 @@
 
 use std::{collections::BTreeSet, sync::OnceLock};
 
+use baude_wire::types::ProviderModel;
 use regex_lite::Regex;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 
 use crate::state::AppState;
+
+/// A model descriptor as an agent's `initialize` response or a host's `Info.models` reports it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawModel {
+    #[serde(default)]
+    pub value: String,
+    #[serde(default, rename = "resolvedModel")]
+    pub resolved_model: Option<String>,
+    #[serde(default, rename = "displayName")]
+    pub display_name: Option<String>,
+    #[serde(default, rename = "supportsEffort")]
+    pub supports_effort: Option<bool>,
+    #[serde(default, rename = "supportedEffortLevels")]
+    pub supported_effort_levels: Option<Vec<String>>,
+    #[serde(default, rename = "defaultEffort")]
+    pub default_effort: Option<String>,
+    #[serde(default, rename = "supportsFastMode")]
+    pub supports_fast_mode: Option<bool>,
+}
+
+impl From<&ProviderModel> for RawModel {
+    fn from(model: &ProviderModel) -> Self {
+        Self {
+            value: model.value.clone(),
+            display_name: model.display_name.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Extract the `models` array from a host's `Info.init` (open JSON object from the agent's initialize reply).
+pub fn models_from_init(
+    // Schema Info.json `init` is an open agent initialize object (`type: ["object", "null"]`).
+    init: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> Vec<RawModel> {
+    init.get("models")
+        .and_then(|models| serde_json::from_value::<Vec<RawModel>>(models.clone()).ok())
+        .unwrap_or_default()
+}
 
 /// A model a chat can run on, as claude's initialize lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -24,22 +64,21 @@ pub struct ModelChoice {
 }
 
 impl ModelChoice {
-    fn new(model: &Value) -> Option<Self> {
-        let value = model["value"].as_str().filter(|v| !v.is_empty())?;
+    fn from_raw(model: &RawModel) -> Option<Self> {
+        let value = (!model.value.is_empty()).then_some(model.value.as_str())?;
         Some(Self {
             value: value.to_owned(),
-            resolved: model["resolvedModel"].as_str().map(str::to_owned),
-            label: model["displayName"].as_str().unwrap_or(value).to_owned(),
-            efforts: (model["supportsEffort"] != false)
-                .then(|| model["supportedEffortLevels"].as_array())
+            resolved: model.resolved_model.clone(),
+            label: model
+                .display_name
+                .clone()
+                .unwrap_or_else(|| value.to_owned()),
+            efforts: (model.supports_effort != Some(false))
+                .then(|| model.supported_effort_levels.clone())
                 .flatten()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect(),
-            default_effort: model["defaultEffort"].as_str().map(str::to_owned),
-            fast: model["supportsFastMode"] == true,
+                .unwrap_or_default(),
+            default_effort: model.default_effort.clone(),
+            fast: model.supports_fast_mode == Some(true),
         })
     }
 
@@ -81,11 +120,11 @@ pub struct ModelChoices {
 
 impl ModelChoices {
     /// listed: initialize's models ({value, displayName, resolvedModel, supportedEffortLevels, ...}).
-    pub fn new(listed: &[Value]) -> Self {
+    pub fn new(listed: &[RawModel]) -> Self {
         let mut choices = Self::default();
         let mut seen = BTreeSet::new();
         for model in listed {
-            let Some(choice) = ModelChoice::new(model) else {
+            let Some(choice) = ModelChoice::from_raw(model) else {
                 continue;
             };
             if choice.value == "default" {
@@ -109,23 +148,22 @@ impl ModelChoices {
         );
         let mut listed = Vec::new();
         for info in hosts.filter_map(|host| host.info.as_ref()) {
-            listed.extend(
-                info.init
-                    .as_ref()
-                    .and_then(Option::as_ref)
-                    .and_then(|init| init.get("models"))
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .cloned(),
-            );
-            listed.extend(info.models.iter().flatten().map(|model| json!(model)));
+            if let Some(init) = info.init.as_ref().and_then(Option::as_ref) {
+                listed.extend(models_from_init(init));
+            }
+            // Schema Info.json `models` items are open `{value, displayName, ...}` objects.
+            listed.extend(info.models.iter().flatten().filter_map(|model| {
+                serde_json::from_value::<RawModel>(serde_json::Value::Object(
+                    model.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                ))
+                .ok()
+            }));
             listed.extend(
                 info.providers
                     .iter()
                     .flatten()
                     .flat_map(|p| p.models.iter().flatten())
-                    .map(|model| json!(model)),
+                    .map(RawModel::from),
             );
         }
         Self::new(&listed)
@@ -154,6 +192,27 @@ impl ModelChoices {
     }
 }
 
+#[derive(Deserialize)]
+struct FamiliesDoc {
+    #[serde(default)]
+    families: Vec<FamilySpec>,
+    #[serde(default)]
+    programs: Vec<ProgramSpec>,
+}
+
+#[derive(Deserialize)]
+struct FamilySpec {
+    #[serde(rename = "match")]
+    pattern: String,
+    icon: String,
+}
+
+#[derive(Deserialize)]
+struct ProgramSpec {
+    program: String,
+    icon: String,
+}
+
 struct Families {
     families: Vec<(String, Regex)>,
     programs: Vec<(String, String)>,
@@ -162,28 +221,21 @@ struct Families {
 fn families() -> &'static Families {
     static FAMILIES: OnceLock<Families> = OnceLock::new();
     FAMILIES.get_or_init(|| {
-        let doc: Value =
+        let doc: FamiliesDoc =
             serde_json::from_str(include_str!("../../../schema/icons/models/families.json"))
-                .expect("families.json is JSON");
-        let families = doc["families"]
-            .as_array()
+                .expect("families.json is valid");
+        let families = doc
+            .families
             .into_iter()
-            .flatten()
             .filter_map(|f| {
-                let pattern = Regex::new(&format!("(?i){}", f["match"].as_str()?)).ok()?;
-                Some((f["icon"].as_str()?.to_owned(), pattern))
+                let pattern = Regex::new(&format!("(?i){}", f.pattern)).ok()?;
+                Some((f.icon, pattern))
             })
             .collect();
-        let programs = doc["programs"]
-            .as_array()
+        let programs = doc
+            .programs
             .into_iter()
-            .flatten()
-            .filter_map(|p| {
-                Some((
-                    p["program"].as_str()?.to_owned(),
-                    p["icon"].as_str()?.to_owned(),
-                ))
-            })
+            .map(|p| (p.program, p.icon))
             .collect();
         Families { families, programs }
     })
@@ -235,15 +287,30 @@ pub fn icon(value: &str, label: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
-    fn listed() -> Vec<Value> {
-        let levels = json!(["low", "medium", "high"]);
+    fn listed() -> Vec<RawModel> {
         vec![
-            json!({"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)"}),
-            json!({"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5",
-                   "supportsEffort": true, "supportedEffortLevels": levels, "supportsFastMode": true}),
-            json!({"value": "claude-haiku-4-5", "resolvedModel": "claude-haiku-4-5", "displayName": "Haiku 4.5"}),
+            RawModel {
+                value: "default".into(),
+                resolved_model: Some("claude-opus-5-5".into()),
+                display_name: Some("Default (recommended)".into()),
+                ..RawModel::default()
+            },
+            RawModel {
+                value: "opus".into(),
+                resolved_model: Some("claude-opus-5-5".into()),
+                display_name: Some("Opus 5.5".into()),
+                supports_effort: Some(true),
+                supported_effort_levels: Some(vec!["low".into(), "medium".into(), "high".into()]),
+                supports_fast_mode: Some(true),
+                ..RawModel::default()
+            },
+            RawModel {
+                value: "claude-haiku-4-5".into(),
+                resolved_model: Some("claude-haiku-4-5".into()),
+                display_name: Some("Haiku 4.5".into()),
+                ..RawModel::default()
+            },
         ]
     }
 

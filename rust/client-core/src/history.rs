@@ -3,7 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::Value;
 
 use crate::{copy::say, state::Transcript};
 
@@ -19,7 +20,7 @@ pub enum ChatBlock {
 pub struct ToolCall {
     pub id: String,
     pub name: String,
-    /// What it was called with, as Claude sent it.
+    /// What it was called with, as Claude sent it (arbitrary JSON per tool schema).
     pub input: Value,
     /// One line on what it's for (summarize_tool).
     pub description: String,
@@ -31,12 +32,15 @@ pub struct ToolCall {
 
 impl ToolCall {
     fn new(id: &str, name: &str, input: &Value) -> Self {
+        let command = input
+            .as_object()
+            .and_then(|o| o.get("command"))
+            .and_then(Value::as_str);
         Self {
             id: id.into(),
             name: name.into(),
             description: summarize_tool(input),
-            body: input["command"]
-                .as_str()
+            body: command
                 .map(str::to_owned)
                 .unwrap_or_else(|| serde_json::to_string_pretty(input).unwrap_or_default()),
             input: input.clone(),
@@ -50,6 +54,95 @@ impl ToolCall {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+struct TranscriptRow {
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    uuid: Option<String>,
+    #[serde(default, rename = "isSidechain")]
+    is_sidechain: Option<bool>,
+    #[serde(default)]
+    parent_tool_use_id: Option<String>,
+    #[serde(default)]
+    total_cost_usd: Option<f64>,
+    #[serde(default)]
+    message: Option<RowMessage>,
+    #[serde(default)]
+    event: Option<StreamEvent>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct RowMessage {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    content: Option<RowContent>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum RowContent {
+    Text(String),
+    Blocks(Vec<ContentBlock>),
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct ContentBlock {
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    thinking: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    /// Arbitrary JSON tool input per tool schema.
+    #[serde(default)]
+    input: Value,
+    #[serde(default)]
+    tool_use_id: Option<String>,
+    #[serde(default)]
+    content: Option<ToolResultContent>,
+    #[serde(default)]
+    is_error: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum ToolResultContent {
+    Text(String),
+    Parts(Vec<TextPart>),
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct TextPart {
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct StreamEvent {
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    index: Option<usize>,
+    #[serde(default)]
+    content_block: Option<ContentBlock>,
+    #[serde(default)]
+    delta: Option<StreamDelta>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct StreamDelta {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    thinking: Option<String>,
+}
+
 /// A chat's transcript as blocks to show. Taken in as more of it comes (update): only what came since is read, so a
 /// long chat streaming in isn't read again whole on every frame.
 #[derive(Default, Clone, Debug)]
@@ -59,7 +152,7 @@ pub struct ChatHistory {
     seen: BTreeSet<String>,
     tools: BTreeMap<String, usize>,
     /// The message streaming in (its content blocks as they come), shown as the last blocks until it's whole.
-    stream: Vec<Value>,
+    stream: Vec<ContentBlock>,
     /// How many of the last blocks are the stream's.
     streamed: usize,
     /// The persisted pages read (by offset, with where each ended), and how many live frames.
@@ -125,20 +218,22 @@ impl ChatHistory {
             let mut lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
             let mut rest = lines.pop().filter(|line| !line.is_empty());
             if chunk.next >= transcript.size
-                && rest.is_some_and(|line| serde_json::from_slice::<Value>(line).is_ok())
+                && rest.is_some_and(|line| serde_json::from_slice::<TranscriptRow>(line).is_ok())
             {
                 lines.extend(rest.take());
             }
             for line in lines {
-                if let Ok(row) = serde_json::from_slice::<Value>(line) {
-                    self.take(&row, false);
+                if let Ok(row) = serde_json::from_slice::<TranscriptRow>(line) {
+                    self.take(row, false);
                 }
             }
             self.partial = rest.map(<[u8]>::to_vec).unwrap_or_default();
             self.pages.insert(chunk.offset, chunk.next);
         }
-        for row in &transcript.live[self.live..] {
-            self.take(row, true);
+        for raw in &transcript.live[self.live..] {
+            if let Ok(row) = serde_json::from_value::<TranscriptRow>(raw.clone()) {
+                self.take(row, true);
+            }
         }
         self.live = transcript.live.len();
         let before = self.blocks.len();
@@ -151,45 +246,57 @@ impl ChatHistory {
 
     /// One transcript row taken in; live: one the chat sent since it was attached (a persisted page's rows are
     /// older than what's streaming in, so they don't end it).
-    fn take(&mut self, row: &Value, live: bool) {
-        if row["type"] == "stream_event" {
-            stream(&mut self.stream, &row["event"]);
+    fn take(&mut self, row: TranscriptRow, live: bool) {
+        if row.kind == "stream_event" {
+            if let Some(event) = row.event {
+                stream(&mut self.stream, event);
+            }
             return;
         }
-        if row["isSidechain"] == true || row["parent_tool_use_id"].is_string() {
+        if row.is_sidechain == Some(true) || row.parent_tool_use_id.is_some() {
             return;
         }
-        if frame_id(row).is_some_and(|id| !self.seen.insert(id.to_owned())) {
+        let id = row
+            .uuid
+            .as_deref()
+            .or_else(|| row.message.as_ref().and_then(|m| m.id.as_deref()));
+        if id.is_some_and(|id| !self.seen.insert(id.to_owned())) {
             return;
         }
-        let role = row["type"].as_str().unwrap_or_default();
-        if let Some(cost) = row["total_cost_usd"].as_f64() {
+        if let Some(cost) = row.total_cost_usd {
             self.cost = Some(cost);
         }
+        let role = row.kind.as_str();
         if !matches!(role, "assistant" | "user") {
             return;
         }
         if role == "assistant" && live {
             self.stream.clear();
         }
-        let content = &row["message"]["content"];
-        if let Some(text) = content.as_str().filter(|text| !text.is_empty()) {
-            self.blocks.push(if role == "user" {
-                ChatBlock::User(text.into())
-            } else {
-                ChatBlock::Reply(text.into())
-            });
-        }
-        for block in content.as_array().into_iter().flatten() {
-            self.block(block, role == "user");
+        let user = role == "user";
+        if let Some(content) = row.message.and_then(|m| m.content) {
+            match content {
+                RowContent::Text(text) if !text.is_empty() => {
+                    self.blocks.push(if user {
+                        ChatBlock::User(text)
+                    } else {
+                        ChatBlock::Reply(text)
+                    });
+                }
+                RowContent::Blocks(blocks) => {
+                    for block in &blocks {
+                        self.block(block, user);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
-    fn block(&mut self, block: &Value, user: bool) {
-        let text = |key: &str| block[key].as_str().filter(|text| !text.is_empty());
-        match block["type"].as_str() {
-            Some("text") => {
-                if let Some(text) = text("text") {
+    fn block(&mut self, block: &ContentBlock, user: bool) {
+        match block.kind.as_str() {
+            "text" => {
+                if let Some(text) = block.text.as_deref().filter(|t| !t.is_empty()) {
                     self.blocks.push(if user {
                         ChatBlock::User(text.into())
                     } else {
@@ -197,28 +304,31 @@ impl ChatHistory {
                     });
                 }
             }
-            Some("thinking") if !user => {
-                if let Some(text) = text("thinking") {
+            "thinking" if !user => {
+                if let Some(text) = block.thinking.as_deref().filter(|t| !t.is_empty()) {
                     self.blocks.push(ChatBlock::Thinking(text.into()));
                 }
             }
-            Some("tool_use") if !user => {
-                let id = text("id").unwrap_or_default();
+            "tool_use" if !user => {
+                let id = block.id.as_deref().unwrap_or_default();
+                let name = block
+                    .name
+                    .as_deref()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("Tool");
                 self.tools.insert(id.to_owned(), self.blocks.len());
-                self.blocks.push(ChatBlock::Tool(ToolCall::new(
-                    id,
-                    text("name").unwrap_or("Tool"),
-                    &block["input"],
-                )));
+                self.blocks
+                    .push(ChatBlock::Tool(ToolCall::new(id, name, &block.input)));
             }
-            Some("tool_result") if user => {
-                if let Some(index) = block["tool_use_id"]
-                    .as_str()
+            "tool_result" if user => {
+                if let Some(index) = block
+                    .tool_use_id
+                    .as_deref()
                     .and_then(|id| self.tools.get(id))
                     && let Some(ChatBlock::Tool(tool)) = self.blocks.get_mut(*index)
                 {
-                    tool.output = Some(content_text(&block["content"]));
-                    tool.failed = block["is_error"] == true;
+                    tool.output = Some(content_text(block.content.as_ref()));
+                    tool.failed = block.is_error == Some(true);
                 }
             }
             _ => {}
@@ -226,51 +336,47 @@ impl ChatHistory {
     }
 }
 
-fn frame_id(frame: &Value) -> Option<&str> {
-    frame["uuid"]
-        .as_str()
-        .or_else(|| frame["message"]["id"].as_str())
-}
-
-fn content_text(content: &Value) -> String {
-    if let Some(text) = content.as_str() {
-        text.into()
-    } else {
-        content
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|block| block["text"].as_str())
+fn content_text(content: Option<&ToolResultContent>) -> String {
+    match content {
+        Some(ToolResultContent::Text(text)) => text.clone(),
+        Some(ToolResultContent::Parts(parts)) => parts
+            .iter()
+            .filter_map(|p| p.text.as_deref())
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n"),
+        None => String::new(),
     }
 }
 
 /// A stream event taken into the message streaming in: its text and thinking as they come.
-fn stream(blocks: &mut Vec<Value>, event: &Value) {
-    let index = || {
-        event["index"]
-            .as_u64()
-            .and_then(|index| usize::try_from(index).ok())
-    };
-    match event["type"].as_str() {
-        Some("message_start") => blocks.clear(),
-        Some("content_block_start") if index() == Some(blocks.len()) => {
-            blocks.push(event["content_block"].clone());
-        }
-        Some("content_block_delta") => {
-            let delta = &event["delta"];
-            // (a delta with no block started: the text block it'd be)
-            if blocks.is_empty() && index().unwrap_or(0) == 0 && delta["text"].is_string() {
-                blocks.push(json!({"type": "text", "text": ""}));
+fn stream(blocks: &mut Vec<ContentBlock>, event: StreamEvent) {
+    match event.kind.as_str() {
+        "message_start" => blocks.clear(),
+        "content_block_start" if event.index == Some(blocks.len()) => {
+            if let Some(block) = event.content_block {
+                blocks.push(block);
             }
-            if let Some(block) = blocks.get_mut(index().unwrap_or(0)) {
-                for field in ["text", "thinking"] {
-                    if let Some(text) = delta[field].as_str() {
-                        let mut combined = block[field].as_str().unwrap_or("").to_owned();
-                        combined.push_str(text);
-                        block[field] = json!(combined);
-                    }
+        }
+        "content_block_delta" => {
+            let Some(delta) = event.delta else { return };
+            let index = event.index.unwrap_or(0);
+            // (a delta with no block started: the text block it'd be)
+            if blocks.is_empty() && index == 0 && delta.text.is_some() {
+                blocks.push(ContentBlock {
+                    kind: "text".into(),
+                    text: Some(String::new()),
+                    ..ContentBlock::default()
+                });
+            }
+            if let Some(block) = blocks.get_mut(index) {
+                if let Some(text) = delta.text {
+                    block.text.get_or_insert_with(String::new).push_str(&text);
+                }
+                if let Some(thinking) = delta.thinking {
+                    block
+                        .thinking
+                        .get_or_insert_with(String::new)
+                        .push_str(&thinking);
                 }
             }
         }
@@ -331,10 +437,12 @@ pub fn tool_label(name: &str) -> String {
 /// One line on what a call is for (toolcards.summarize_tool): Claude's description, or what it touches; a command
 /// without a description gets nothing.
 pub fn summarize_tool(input: &Value) -> String {
-    let described = input["description"]
-        .as_str()
-        .is_some_and(|text| !text.trim().is_empty());
-    if input["command"].is_string() && !described {
+    let Some(obj) = input.as_object() else {
+        return String::new();
+    };
+    let str_field = |key: &str| obj.get(key).and_then(Value::as_str);
+    let described = str_field("description").is_some_and(|text| !text.trim().is_empty());
+    if str_field("command").is_some() && !described {
         return String::new();
     }
     [
@@ -350,7 +458,7 @@ pub fn summarize_tool(input: &Value) -> String {
         "skill",
     ]
     .into_iter()
-    .filter_map(|key| input[key].as_str())
+    .filter_map(str_field)
     .find(|text| !text.trim().is_empty())
     .map(|text| {
         text.trim()
@@ -368,10 +476,10 @@ pub fn summarize_tool(input: &Value) -> String {
 mod tests {
     use super::*;
 
-    fn page(offset: u64, rows: &[Value]) -> crate::state::TranscriptChunk {
+    fn page(offset: u64, rows: &[&str]) -> crate::state::TranscriptChunk {
         let mut bytes = Vec::new();
         for row in rows {
-            bytes.extend(serde_json::to_vec(row).unwrap());
+            bytes.extend_from_slice(row.as_bytes());
             bytes.push(b'\n');
         }
         let next = offset + bytes.len() as u64;
@@ -383,15 +491,17 @@ mod tests {
         }
     }
 
+    fn val(raw: &str) -> Value {
+        serde_json::from_str(raw).unwrap()
+    }
+
     #[test]
     fn history_takes_in_only_what_came_and_matches_reading_it_whole() {
-        let user = |id: &str, text: &str| json!({"type": "user", "uuid": id, "message": {"content": text}});
-        let tool = json!({"type": "assistant", "uuid": "t", "message": {"content": [
-            {"type": "tool_use", "id": "x", "name": "Bash", "input": {"command": "ls"}}]}});
-        let result = json!({"type": "user", "uuid": "r", "message": {"content": [
-            {"type": "tool_result", "tool_use_id": "x", "content": "a.txt"}]}});
+        let user = r#"{"type":"user","uuid":"1","message":{"content":"hi"}}"#;
+        let tool = r#"{"type":"assistant","uuid":"t","message":{"content":[{"type":"tool_use","id":"x","name":"Bash","input":{"command":"ls"}}]}}"#;
+        let result = r#"{"type":"user","uuid":"r","message":{"content":[{"type":"tool_result","tool_use_id":"x","content":"a.txt"}]}}"#;
         let mut transcript = Transcript::default();
-        let first = page(0, &[user("1", "hi"), tool]);
+        let first = page(0, &[user, tool]);
         let next = first.next;
         transcript.size = next;
         transcript.chunks.insert(0, first);
@@ -402,11 +512,19 @@ mod tests {
         transcript.chunks.insert(next, second);
         transcript
             .live
-            .push(json!({"type": "stream_event", "event": {"type": "message_start"}}));
-        transcript.live.push(json!({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}}));
-        transcript.live.push(json!({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"thinking": "hm"}}}));
-        transcript.live.push(json!({"type": "stream_event", "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}}));
-        transcript.live.push(json!({"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"text": "so"}}}));
+            .push(val(r#"{"type":"stream_event","event":{"type":"message_start"}}"#));
+        transcript.live.push(val(
+            r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}}"#,
+        ));
+        transcript.live.push(val(
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"thinking":"hm"}}}"#,
+        ));
+        transcript.live.push(val(
+            r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}}"#,
+        ));
+        transcript.live.push(val(
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"text":"so"}}}"#,
+        ));
         assert!(history.update(&transcript));
         assert!(!history.update(&transcript));
         let whole = ChatHistory::read(&transcript);
@@ -416,9 +534,9 @@ mod tests {
         );
         assert!(matches!(&history.blocks[2], ChatBlock::Thinking(text) if text == "hm"));
         assert!(matches!(history.blocks.last(), Some(ChatBlock::Reply(text)) if text == "so"));
-        transcript
-            .live
-            .push(json!({"type": "assistant", "uuid": "a", "message": {"content": "so done"}}));
+        transcript.live.push(val(
+            r#"{"type":"assistant","uuid":"a","message":{"content":"so done"}}"#,
+        ));
         history.update(&transcript);
         assert!(matches!(history.blocks.last(), Some(ChatBlock::Reply(text)) if text == "so done"));
         assert_eq!(history.blocks.len(), 3);
@@ -426,11 +544,8 @@ mod tests {
 
     #[test]
     fn a_line_cut_between_pages_is_read_whole() {
-        let row =
-            serde_json::to_vec(&json!({"type": "user", "uuid": "1", "message": {"content": "hi"}}))
-                .unwrap();
-        let mut bytes = row.clone();
-        bytes.push(b'\n');
+        let bytes = br#"{"type":"user","uuid":"1","message":{"content":"hi"}}
+"#;
         let mut transcript = Transcript {
             size: bytes.len() as u64,
             ..Transcript::default()
@@ -458,12 +573,14 @@ mod tests {
         let mut transcript = Transcript::default();
         transcript
             .live
-            .push(json!({"type": "stream_event", "event": {"type": "message_start"}}));
-        transcript.live.push(json!({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "hm"}}}));
+            .push(val(r#"{"type":"stream_event","event":{"type":"message_start"}}"#));
+        transcript.live.push(val(
+            r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"hm"}}}"#,
+        ));
         let mut history = ChatHistory::read(&transcript);
         let old = page(
             0,
-            &[json!({"type": "assistant", "uuid": "o", "message": {"content": "before"}})],
+            &[r#"{"type":"assistant","uuid":"o","message":{"content":"before"}}"#],
         );
         transcript.size = old.next;
         transcript.chunks.insert(0, old);
@@ -474,9 +591,7 @@ mod tests {
 
     #[test]
     fn the_last_line_is_kept_till_its_whole() {
-        let row =
-            serde_json::to_vec(&json!({"type": "user", "uuid": "1", "message": {"content": "hi"}}))
-                .unwrap();
+        let row = br#"{"type":"user","uuid":"1","message":{"content":"hi"}}"#;
         let cut = 10;
         let mut transcript = Transcript {
             size: cut as u64,
@@ -509,12 +624,15 @@ mod tests {
 
     #[test]
     fn tools_are_described_as_toolcards_describes_them() {
-        assert_eq!(summarize_tool(&json!({"command": "ls"})), "");
+        assert_eq!(summarize_tool(&val(r#"{"command":"ls"}"#)), "");
         assert_eq!(
-            summarize_tool(&json!({"command": "ls", "description": "List"})),
+            summarize_tool(&val(r#"{"command":"ls","description":"List"}"#)),
             "List"
         );
-        assert_eq!(summarize_tool(&json!({"file_path": "/a/b"})), "/a/b");
+        assert_eq!(
+            summarize_tool(&val(r#"{"file_path":"/a/b"}"#)),
+            "/a/b"
+        );
         assert_eq!(
             tool_label("mcp__chat_tools__ask_user"),
             "Chat Tools / Ask user"

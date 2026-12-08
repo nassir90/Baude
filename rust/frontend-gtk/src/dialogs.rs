@@ -1007,33 +1007,48 @@ pub fn report(shell: &Rc<Shell>, most: usize) -> Option<String> {
             .transcripts
             .get(&item.id)
             .map(transcript_report::entries)?;
-        let session = remote
-            .chats
-            .iter()
-            .find(|c| c.id == item.id)
-            .and_then(|s| serde_json::to_value(s).ok());
+        let session = remote.chats.iter().find(|c| c.id == item.id).cloned();
         let host = if remote.mine() {
             host_filter::this_machine()
         } else {
             remote.label().unwrap_or(&remote.key).to_owned()
         };
-        Some((entries, session.unwrap_or(Value::Null), host))
+        Some((entries, session, host))
     })?;
     if entries.is_empty() {
         return None;
     }
-    let model = session["model"].as_str().unwrap_or("default").to_owned();
+    let model = session
+        .as_ref()
+        .and_then(|s| s.model.as_ref().and_then(Option::as_deref))
+        .unwrap_or("default")
+        .to_owned();
+    let effort = session
+        .as_ref()
+        .and_then(|s| s.effort.as_ref().and_then(Option::as_deref));
+    let mode = session
+        .as_ref()
+        .and_then(|s| s.mode.as_ref().and_then(Option::as_deref))
+        .unwrap_or_default();
+    let account = session
+        .as_ref()
+        .and_then(|s| s.account.as_ref().and_then(Option::as_ref))
+        .map(|a| a.name.as_str());
+    let cwd = session
+        .as_ref()
+        .and_then(|s| s.cwd.as_ref().and_then(Option::as_deref))
+        .unwrap_or_default();
     let head = transcript_report::head(
         Some(&item.id),
         &model,
         None,
-        session["effort"].as_str(),
-        session["mode"].as_str().unwrap_or_default(),
+        effort,
+        mode,
         &host,
-        session["account"].as_str(),
-        session["cwd"].as_str().unwrap_or_default(),
-        session["claude_code_version"].as_str().unwrap_or_default(),
-        session["context"]["label"].as_str(),
+        account,
+        cwd,
+        "",
+        None,
         &[],
     );
     Some(transcript_report::report(&head, entries, most))

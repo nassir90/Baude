@@ -3,6 +3,7 @@
 //! copied), then each message and tool call with its input and result (each cut at 4000 characters), compactions
 //! as their own headings; as many of the last as fit. Send Feedback attaches the same when asked.
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{copy::say, state::Transcript};
@@ -11,6 +12,94 @@ use crate::{copy::say, state::Transcript};
 pub const REPORT_ITEM: usize = 4000;
 /// How long a copied conversation is at most: what an issue's body holds, with room for the note.
 pub const REPORT_MOST: usize = crate::feedback::ISSUE_BODY_MOST - 5000;
+
+/// One decoded Claude Code transcript JSONL entry for issue reports.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ReportEntry {
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub subtype: Option<String>,
+    #[serde(default)]
+    pub timestamp: Option<String>,
+    #[serde(default, rename = "isSidechain")]
+    pub is_sidechain: Option<bool>,
+    #[serde(default, rename = "isMeta")]
+    pub is_meta: Option<bool>,
+    #[serde(default, rename = "isCompactSummary")]
+    pub is_compact_summary: Option<bool>,
+    #[serde(default, rename = "isApiErrorMessage")]
+    pub is_api_error_message: Option<bool>,
+    #[serde(default, rename = "compactMetadata")]
+    pub compact_metadata: Option<CompactMetadata>,
+    #[serde(default)]
+    pub message: Option<ReportMessage>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct CompactMetadata {
+    #[serde(default)]
+    pub trigger: Option<String>,
+    #[serde(default)]
+    pub pre_tokens: Option<u64>,
+    #[serde(default, rename = "preTokens")]
+    pub pre_tokens_camel: Option<u64>,
+    #[serde(default)]
+    pub post_tokens: Option<u64>,
+    #[serde(default, rename = "postTokens")]
+    pub post_tokens_camel: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ReportMessage {
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub content: Option<ReportContent>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum ReportContent {
+    Text(String),
+    Blocks(Vec<ReportBlock>),
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ReportBlock {
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Arbitrary JSON tool input per tool schema.
+    #[serde(default)]
+    pub input: Value,
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
+    #[serde(default)]
+    pub content: Option<ToolOutput>,
+    #[serde(default)]
+    pub is_error: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum ToolOutput {
+    Text(String),
+    Parts(Vec<ToolOutputPart>),
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ToolOutputPart {
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub text: Option<String>,
+}
 
 /// text, or its start as far as limit and what's left said.
 pub fn trimmed(text: &str, limit: usize) -> String {
@@ -72,19 +161,17 @@ pub fn capped(head: &[(String, String)], parts: &[String], most: usize) -> Strin
 }
 
 /// A compaction as its marker says it.
-fn compact_text(meta: &Value) -> String {
-    let first = match meta["trigger"].as_str() {
+fn compact_text(meta: Option<&CompactMetadata>) -> String {
+    let first = match meta.and_then(|m| m.trigger.as_deref()) {
         Some("auto") => say("compaction.compacted_auto", &[]),
         Some("manual") => say("compaction.compacted_manual", &[]),
         _ => say("compaction.compacted", &[]),
     };
-    let pre = meta["pre_tokens"]
-        .as_u64()
-        .or(meta["preTokens"].as_u64())
+    let pre = meta
+        .and_then(|m| m.pre_tokens.or(m.pre_tokens_camel))
         .unwrap_or(0);
-    let post = meta["post_tokens"]
-        .as_u64()
-        .or(meta["postTokens"].as_u64())
+    let post = meta
+        .and_then(|m| m.post_tokens.or(m.post_tokens_camel))
         .unwrap_or(0);
     let mut parts = vec![first];
     if pre > 0 {
@@ -103,9 +190,9 @@ fn compact_text(meta: &Value) -> String {
     parts.join(" · ")
 }
 
-fn when(e: &Value) -> String {
-    e["timestamp"]
-        .as_str()
+fn when(e: &ReportEntry) -> String {
+    e.timestamp
+        .as_deref()
         .unwrap_or_default()
         .replace('T', " ")
         .chars()
@@ -114,16 +201,16 @@ fn when(e: &Value) -> String {
 }
 
 /// A Claude Code transcript's entries (its JSONL lines) as report parts.
-pub fn parts(entries: impl IntoIterator<Item = Value>, limit: usize) -> Vec<String> {
+pub fn parts(entries: impl IntoIterator<Item = ReportEntry>, limit: usize) -> Vec<String> {
     let mut parts: Vec<String> = vec![];
     let mut calls: std::collections::HashMap<String, String> = Default::default();
     for e in entries {
-        let sidechain = e["isSidechain"].as_bool() == Some(true);
-        if e["type"] == "system" && e["subtype"] == "compact_boundary" && !sidechain {
+        let sidechain = e.is_sidechain == Some(true);
+        if e.kind == "system" && e.subtype.as_deref() == Some("compact_boundary") && !sidechain {
             let at = when(&e);
             parts.push(format!(
                 "## {}{}",
-                compact_text(&e["compactMetadata"]),
+                compact_text(e.compact_metadata.as_ref()),
                 if at.is_empty() {
                     String::new()
                 } else {
@@ -132,22 +219,21 @@ pub fn parts(entries: impl IntoIterator<Item = Value>, limit: usize) -> Vec<Stri
             ));
             continue;
         }
-        let kind = e["type"].as_str().unwrap_or_default();
-        if !matches!(kind, "user" | "assistant") || sidechain || e["isMeta"].as_bool() == Some(true)
-        {
+        let kind = e.kind.as_str();
+        if !matches!(kind, "user" | "assistant") || sidechain || e.is_meta == Some(true) {
             continue;
         }
-        let msg = &e["message"];
-        if e["isCompactSummary"].as_bool() == Some(true) {
-            let text = match &msg["content"] {
-                Value::String(s) => s.clone(),
-                Value::Array(blocks) => blocks
+        let msg = e.message.as_ref();
+        if e.is_compact_summary == Some(true) {
+            let text = match msg.and_then(|m| m.content.as_ref()) {
+                Some(ReportContent::Text(s)) => s.clone(),
+                Some(ReportContent::Blocks(blocks)) => blocks
                     .iter()
-                    .filter(|b| b["type"] == "text")
-                    .filter_map(|b| b["text"].as_str())
+                    .filter(|b| b.kind == "text")
+                    .filter_map(|b| b.text.as_deref())
                     .collect::<Vec<_>>()
                     .join("\n"),
-                _ => String::new(),
+                None => String::new(),
             };
             let said = format!(
                 "{}\n{}",
@@ -165,50 +251,52 @@ pub fn parts(entries: impl IntoIterator<Item = Value>, limit: usize) -> Vec<Stri
             }
             continue;
         }
-        let content = &msg["content"];
-        let blocks: Vec<Value> = match content {
-            Value::String(s) => vec![serde_json::json!({"type": "text", "text": s})],
-            Value::Array(a) => a.clone(),
-            _ => vec![],
+        let content = msg.and_then(|m| m.content.as_ref());
+        let is_string_content = matches!(content, Some(ReportContent::Text(_)));
+        let blocks: Vec<ReportBlock> = match content {
+            Some(ReportContent::Text(s)) => vec![ReportBlock {
+                kind: "text".into(),
+                text: Some(s.clone()),
+                ..ReportBlock::default()
+            }],
+            Some(ReportContent::Blocks(a)) => a.clone(),
+            None => vec![],
         };
         let mut out = vec![];
         for c in &blocks {
-            match c["type"].as_str() {
-                Some("text") if c["text"].as_str().is_some_and(|t| !t.trim().is_empty()) => {
-                    out.push(c["text"].as_str().unwrap_or_default().trim().to_owned());
+            match c.kind.as_str() {
+                "text" if c.text.as_deref().is_some_and(|t| !t.trim().is_empty()) => {
+                    out.push(c.text.as_deref().unwrap_or_default().trim().to_owned());
                 }
-                Some("tool_use") => {
-                    let name = c["name"].as_str().unwrap_or_default().to_owned();
-                    calls.insert(
-                        c["id"].as_str().unwrap_or_default().to_owned(),
-                        name.clone(),
-                    );
-                    let input = serde_json::to_string_pretty(&c["input"]).unwrap_or_default();
+                "tool_use" => {
+                    let name = c.name.clone().unwrap_or_default();
+                    calls.insert(c.id.clone().unwrap_or_default(), name.clone());
+                    let input = serde_json::to_string_pretty(&c.input).unwrap_or_default();
                     out.push(format!(
                         "{}\n{}",
                         say("report.tool_call", &[("name", name.into())]),
                         trimmed(&input, limit)
                     ));
                 }
-                Some("tool_result") => {
-                    let res = match &c["content"] {
-                        Value::String(s) => s.clone(),
-                        Value::Array(a) => a
+                "tool_result" => {
+                    let res = match c.content.as_ref() {
+                        Some(ToolOutput::Text(s)) => s.clone(),
+                        Some(ToolOutput::Parts(a)) => a
                             .iter()
                             .map(|b| {
-                                b["text"].as_str().map(str::to_owned).unwrap_or_else(|| {
-                                    format!("[{}]", b["type"].as_str().unwrap_or_default())
-                                })
+                                b.text
+                                    .clone()
+                                    .unwrap_or_else(|| format!("[{}]", b.kind))
                             })
                             .collect::<Vec<_>>()
                             .join("\n"),
-                        _ => String::new(),
+                        None => String::new(),
                     };
                     let name = calls
-                        .get(c["tool_use_id"].as_str().unwrap_or_default())
+                        .get(c.tool_use_id.as_deref().unwrap_or_default())
                         .cloned()
                         .unwrap_or_else(|| say("report.unknown_tool", &[]));
-                    let key = if c["is_error"].as_bool() == Some(true) {
+                    let key = if c.is_error == Some(true) {
                         "report.tool_error"
                     } else {
                         "report.tool_result"
@@ -225,20 +313,21 @@ pub fn parts(entries: impl IntoIterator<Item = Value>, limit: usize) -> Vec<Stri
         if out.is_empty() {
             continue;
         }
-        let results = kind == "user"
-            && !content.is_string()
-            && blocks.iter().all(|c| c["type"] == "tool_result");
+        let results =
+            kind == "user" && !is_string_content && blocks.iter().all(|c| c.kind == "tool_result");
         let who = if results {
             say("report.tool_results", &[])
         } else if kind == "user" {
             say("report.user", &[])
         } else {
-            let model = msg["model"].as_str().filter(|m| *m != "<synthetic>");
+            let model = msg
+                .and_then(|m| m.model.as_deref())
+                .filter(|m| *m != "<synthetic>");
             let mut who = match model {
                 Some(m) => say("report.claude_model", &[("model", m.into())]),
                 None => say("report.claude", &[]),
             };
-            if e["isApiErrorMessage"].as_bool() == Some(true) {
+            if e.is_api_error_message == Some(true) {
                 who.push(' ');
                 who.push_str(&say("report.api_error", &[]));
             }
@@ -259,11 +348,11 @@ pub fn parts(entries: impl IntoIterator<Item = Value>, limit: usize) -> Vec<Stri
 }
 
 /// The entries a mirrored transcript holds (its JSONL lines, in order).
-pub fn entries(transcript: &Transcript) -> Vec<Value> {
+pub fn entries(transcript: &Transcript) -> Vec<ReportEntry> {
     let mut out = vec![];
     for chunk in transcript.chunks.values() {
         for line in chunk.bytes.split(|b| *b == b'\n') {
-            if let Ok(v) = serde_json::from_slice::<Value>(line) {
+            if let Ok(v) = serde_json::from_slice::<ReportEntry>(line) {
                 out.push(v);
             }
         }
@@ -272,7 +361,7 @@ pub fn entries(transcript: &Transcript) -> Vec<Value> {
 }
 
 /// The report: head, then the transcript's parts; "(nothing said yet)" where it has none.
-pub fn report(head: &[(String, String)], entries: Vec<Value>, most: usize) -> String {
+pub fn report(head: &[(String, String)], entries: Vec<ReportEntry>, most: usize) -> String {
     let mut p = parts(entries, REPORT_ITEM);
     if p.is_empty() {
         p.push(say("report.nothing_said", &[]));
@@ -332,17 +421,17 @@ pub fn head(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn reports_say_who_said_what() {
-        let entries = vec![
-            json!({"type": "user", "message": {"content": "hi"}, "timestamp": "2026-12-06T10:00:00Z"}),
-            json!({"type": "assistant", "message": {"model": "opus", "content": [
-                {"type": "text", "text": "hello"},
-                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}}),
-            json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "a"}]}}),
-        ];
+        let entries: Vec<ReportEntry> = [
+            r#"{"type":"user","message":{"content":"hi"},"timestamp":"2026-12-06T10:00:00Z"}"#,
+            r#"{"type":"assistant","message":{"model":"opus","content":[{"type":"text","text":"hello"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"a"}]}}"#,
+        ]
+        .into_iter()
+        .map(|raw| serde_json::from_str(raw).unwrap())
+        .collect();
         let text = report(&[("App".into(), "Baude".into())], entries, 60000);
         assert!(text.contains("## User · 2026-12-06 10:00:00\nhi"), "{text}");
         assert!(text.contains("[tool Bash]"));

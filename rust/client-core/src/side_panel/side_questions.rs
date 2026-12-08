@@ -119,7 +119,13 @@ impl SideQuestion {
                     .usage_asks
                     .iter()
                     .any(|id| response["request_id"].as_str() == Some(id)))
-            .then(|| crate::chat::context_count(&response["response"]))
+            .then(|| {
+                serde_json::from_value::<baude_wire::types::ContextUsage>(
+                    response["response"].clone(),
+                )
+                .ok()
+                .and_then(|u| crate::chat::context_count(&u))
+            })
             .flatten()
         });
         Said {
@@ -217,7 +223,7 @@ pub async fn ask(client: &Client, session: &str, text: &str, first: bool) -> Res
 /// Its answer stopped.
 pub async fn stop(client: &Client, session: &str) -> Result<(), Error> {
     client
-        .control(session, json!({"subtype": "interrupt"}))
+        .control(session, &crate::chat::ControlRequest::Interrupt)
         .await
         .map(|_| ())
 }
@@ -225,15 +231,13 @@ pub async fn stop(client: &Client, session: &str) -> Result<(), Error> {
 /// Its meter asked again (get_context_usage): the request's id.
 pub async fn ask_usage(client: &Client, session: &str) -> Result<String, Error> {
     client
-        .control(session, json!({"subtype": "get_context_usage"}))
+        .control(session, &crate::chat::ControlRequest::GetContextUsage)
         .await
 }
 
 /// Let go of: its session goes once nobody's attached.
 pub async fn close(client: &Client, session: &str) -> Result<(), Error> {
-    client
-        .notify(json!({"op": "detach", "session": session}))
-        .await
+    client.detach_chat(session).await
 }
 
 /// What a message typed in the chat's own box asks on the side: "/btw <question>" (windowproc's send: even mid-turn,

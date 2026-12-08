@@ -1019,7 +1019,12 @@ fn local_tail(path: &str, limit: u64) -> String {
 /// A task stopped (stop_task): its agent asked to, through the chat's input.
 pub async fn stop_task(client: &Client, session: &str, task_id: &str) -> Result<(), Error> {
     client
-        .control(session, json!({"subtype": "stop_task", "task_id": task_id}))
+        .control(
+            session,
+            &crate::chat::ControlRequest::StopTask {
+                task_id: task_id.to_owned(),
+            },
+        )
         .await
         .map(|_| ())
 }

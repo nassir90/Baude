@@ -219,27 +219,49 @@ pub struct Attachment {
     pub data: Vec<u8>,
 }
 
+/// A typed attachment content block (`image` or `document`) for Claude stream-json and `inbox_say`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct AttachmentBlock {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub source: AttachmentSource,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct AttachmentSource {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub media_type: String,
+    pub data: String,
+}
+
 impl Attachment {
     /// At most this many go with one message, each at most ATTACHMENT_BYTES (InboxSay's).
     pub const MOST: usize = 10;
     pub const BYTES: usize = 10 * 1024 * 1024;
 
-    /// Its content block: {type: image|document, source: {type: base64, media_type, data}, title}.
-    pub fn block(&self) -> Value {
+    /// Its typed content block: `{type: image|document, source: {type: base64, media_type, data}, title}`.
+    pub fn typed_block(&self) -> AttachmentBlock {
         let kind = if self.media_type == "application/pdf" {
             "document"
         } else {
             "image"
         };
-        json!({
-            "type": kind,
-            "source": {
-                "type": "base64",
-                "media_type": self.media_type,
-                "data": base64::engine::general_purpose::STANDARD.encode(&self.data),
+        AttachmentBlock {
+            kind,
+            source: AttachmentSource {
+                kind: "base64",
+                media_type: self.media_type.clone(),
+                data: base64::engine::general_purpose::STANDARD.encode(&self.data),
             },
-            "title": self.name,
-        })
+            title: self.name.clone(),
+        }
+    }
+
+    /// Its content block: {type: image|document, source: {type: base64, media_type, data}, title}.
+    pub fn block(&self) -> Value {
+        serde_json::to_value(self.typed_block()).expect("attachment block serializes")
     }
 
     /// Is it a kind an ask's box takes: an image, or a PDF?
@@ -289,12 +311,29 @@ impl Client {
         let reply = self.ask_host(message).await?;
         match (reply.get("deliver").filter(|d| !d.is_null()), to) {
             (Some(deliver), Some(to)) => {
-                to.chat_input(
+                #[derive(serde::Serialize)]
+                struct DeliverMsg<'a> {
+                    #[serde(rename = "type")]
+                    kind: &'static str,
+                    uuid: String,
+                    message: DeliverBody<'a>,
+                }
+                #[derive(serde::Serialize)]
+                struct DeliverBody<'a> {
+                    role: &'static str,
+                    // `inbox_route` reply `deliver` is an open agent message content payload (string or blocks).
+                    content: &'a Value,
+                }
+                to.send_agent_msg(
                     &bot.session,
-                    json!({
-                        "type": "user", "uuid": uuid::Uuid::new_v4().to_string(),
-                        "message": {"role": "user", "content": deliver},
-                    }),
+                    &DeliverMsg {
+                        kind: "user",
+                        uuid: uuid::Uuid::new_v4().to_string(),
+                        message: DeliverBody {
+                            role: "user",
+                            content: deliver,
+                        },
+                    },
                 )
                 .await
             }

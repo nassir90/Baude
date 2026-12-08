@@ -943,9 +943,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         "bot_docs" | "memory" if msg["session"] == crate::shared::SESSION => {
             crate::shared::op(&mut server, conn, &msg)
         }
-        _ if crate::inbox::OPS.contains(&op) || op == "draft_save" && !msg["ask"].is_null() => {
-            crate::inbox::op(host, &mut server, conn, &msg)
-        }
+        _ if crate::inbox::takes(&request) => crate::inbox::op(host, &mut server, conn, &request, &msg),
         "terminal" | "terminal_in" | "terminal_resize" | "terminal_close" | "terminals" => {
             crate::terminal::take(&mut server, conn, &msg).map(|bad| error(&msg, bad))
         }

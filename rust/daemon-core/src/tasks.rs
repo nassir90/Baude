@@ -2578,9 +2578,17 @@ pub(crate) fn keeps_host(server: &Server) -> bool {
 
 /// The run a script's Inbox request names, if it's going here with that token: (its Bot's id, task id, task name).
 pub(crate) fn run_of(server: &Server, msg: &Value) -> Option<(String, String, String)> {
-    let sid = held_sid(server, msg)?;
-    let h = &server.tasks.running[msg["run"].as_str()?];
-    Some((sid, h.task.clone(), h.name.clone()))
+    run_held(server, msg["run"].as_str()?, msg["token"].as_str())
+}
+
+/// The run rid, going here with token: its Bot's chat, its task and its name.
+pub(crate) fn run_held(server: &Server, rid: &str, token: Option<&str>) -> Option<(String, String, String)> {
+    let h = server.tasks.running.get(rid)?;
+    let given = token.unwrap_or_default();
+    // (compared in constant time)
+    let (a, b) = (given.as_bytes(), h.token.as_bytes());
+    let differ = a.len() != b.len() || a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) != 0;
+    (!differ).then(|| (h.sid.clone(), h.task.clone(), h.name.clone()))
 }
 
 /// Is the run being stopped (its Inbox waits end)?

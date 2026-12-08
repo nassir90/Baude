@@ -1124,8 +1124,8 @@ fn chunk_limit(limit: &Value) -> u64 {
         .clamp(4096, 16 << 20) as u64
 }
 
-pub(crate) fn read_lines(path: Option<&Path>, offset: &Value, limit: &Value) -> Value {
-    let read = || -> io::Result<Value> {
+pub(crate) fn read_lines(path: Option<&Path>, offset: &Value, limit: &Value) -> wire::TranscriptReply {
+    let read = || -> io::Result<wire::TranscriptReply> {
         let mut file = File::open(path.ok_or_else(|| io::Error::other("no transcript"))?)?;
         let size = file.metadata()?.len();
         let offset = if offset.as_i64().is_some_and(|n| n < 0) {
@@ -1144,16 +1144,30 @@ pub(crate) fn read_lines(path: Option<&Path>, offset: &Value, limit: &Value) -> 
             }
         }
         data.truncate(data.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1));
-        Ok(
-            json!({"offset": offset, "next": offset + data.len() as u64, "size": size, "data": STANDARD.encode(data)}),
-        )
+        Ok(wire::TranscriptReply {
+            offset: Some((offset as i64).into()),
+            next: Some(((offset + data.len() as u64) as i64).into()),
+            size: Some((size as i64).into()),
+            data: Some(STANDARD.encode(data)),
+            ..Default::default()
+        })
     };
-    read().unwrap_or_else(|_| json!({"offset": 0, "next": 0, "size": 0, "data": ""}))
+    read().unwrap_or_else(|_| wire::TranscriptReply {
+        offset: Some(0.into()),
+        next: Some(0.into()),
+        size: Some(0.into()),
+        data: Some(String::new()),
+        ..Default::default()
+    })
 }
 
-pub(crate) fn read_subagents(path: Option<&Path>, have: &Value, limit: &Value) -> Value {
+pub(crate) fn read_subagents(path: Option<&Path>, have: &Value, limit: &Value) -> wire::SubagentsReply {
     let Some(path) = path else {
-        return json!({"files": [], "more": false});
+        return wire::SubagentsReply {
+            files: Some(Vec::new()),
+            more: Some(false),
+            ..Default::default()
+        };
     };
     let mut room = chunk_limit(limit) as i64;
     let mut files = Vec::new();
@@ -1162,26 +1176,38 @@ pub(crate) fn read_subagents(path: Option<&Path>, have: &Value, limit: &Value) -
         let file = subagent_dir(path).join(&name);
         let offset = have[&name][0].as_u64().unwrap_or_default();
         let size = stat.len();
-        let mtime = json!(mtime_ns(&stat));
+        let mtime_val = mtime_ns(&stat);
+        let mtime_json = json!(mtime_val);
         let lines = name.ends_with(".jsonl");
-        let changed = offset != size || (!lines && have[&name][1] != mtime);
+        let changed = offset != size || (!lines && have[&name][1] != mtime_json);
         if changed && room <= 0 {
             more = true;
             break;
         }
-        let mut part = json!({"name": name, "size": size, "mtime": mtime, "offset": offset, "next": offset, "data": ""});
+        let mut part = wire::SubagentFile {
+            name: Some(name.clone()),
+            size: Some((size as i64).into()),
+            mtime: Some(i64::try_from(mtime_val).ok().map(Into::into)),
+            offset: Some((offset as i64).into()),
+            next: Some((offset as i64).into()),
+            data: Some(String::new()),
+        };
         if changed && lines {
             let got = read_lines(
                 Some(&file),
                 &json!(if offset < size { offset } else { 0 }),
                 &json!(room),
             );
-            for field in ["offset", "next", "data"] {
-                part[field] = got[field].clone();
-            }
-            part["size"] = json!(size.max(got["size"].as_u64().unwrap_or(0)));
-            room -= got["next"].as_i64().unwrap_or(0) - got["offset"].as_i64().unwrap_or(0);
-            more |= got["data"] != "" && got["next"].as_u64() < got["size"].as_u64();
+            let got_offset = got.offset.as_ref().and_then(|v| v.as_i64()).unwrap_or(0);
+            let got_next = got.next.as_ref().and_then(|v| v.as_i64()).unwrap_or(0);
+            let got_size = got.size.as_ref().and_then(|v| v.as_i64()).unwrap_or(0) as u64;
+            let got_data = got.data.unwrap_or_default();
+            part.offset = Some(got_offset.into());
+            part.next = Some(got_next.into());
+            part.size = Some((size.max(got_size) as i64).into());
+            room -= got_next - got_offset;
+            more |= !got_data.is_empty() && (got_next as u64) < got_size;
+            part.data = Some(got_data);
         } else if changed {
             let mut data = Vec::new();
             if File::open(file)
@@ -1190,14 +1216,18 @@ pub(crate) fn read_subagents(path: Option<&Path>, have: &Value, limit: &Value) -
             {
                 continue;
             }
-            part["offset"] = json!(0);
-            part["next"] = json!(data.len());
+            part.offset = Some(0.into());
+            part.next = Some((data.len() as i64).into());
             room -= data.len() as i64;
-            part["data"] = json!(STANDARD.encode(data));
+            part.data = Some(STANDARD.encode(data));
         }
         files.push(part);
     }
-    json!({"files": files, "more": more})
+    wire::SubagentsReply {
+        files: Some(files),
+        more: Some(more),
+        ..Default::default()
+    }
 }
 
 /// This program's binary to start again (an MCP relay, pi-claude): the one an update put in place, else this

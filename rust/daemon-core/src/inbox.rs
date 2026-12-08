@@ -24,8 +24,8 @@ use tokio::sync::Notify;
 
 use crate::{
     forms,
-    server::{Host, Server, deny, reply},
-    state::{encode, from_json, now, number, truthy},
+    server::{Host, Server, deny},
+    state::{encode, now, number, truthy},
     wording::say,
 };
 
@@ -129,9 +129,8 @@ pub(crate) struct KeptVersion {
     pub pictures: Vec<KeptPicture>,
     #[serde(default)]
     pub buttons: Vec<wire::InboxButton>,
-    /// Its form's fields (forms.rs's, as JSON till forms.rs is on the wire's TaskField: BaudeInternal#618).
     #[serde(default)]
-    pub form: Vec<Value>,
+    pub form: Vec<wire::TaskField>,
 }
 
 /// A picture of an ask's, and where it's kept (pictures/<sha>).
@@ -202,7 +201,7 @@ impl KeptVersion {
                 })
                 .collect(),
             buttons: self.buttons.clone(),
-            form: self.form.iter().map(|f| from_json(f)).collect(),
+            form: self.form.clone(),
         }
     }
 }
@@ -342,7 +341,7 @@ fn answer_said(ask: &KeptAsk, whole: bool) -> String {
         .last()
         .into_iter()
         .flat_map(|v| &v.form)
-        .filter_map(|f| Some((f["name"].as_str()?, f["label"].as_str()?)))
+        .filter_map(|f| Some((f.name.as_str(), f.label.as_ref()?.as_deref()?)))
         .collect();
     for (k, val) in &a.values {
         let label = labels
@@ -476,8 +475,12 @@ fn question_version(inp: &Value) -> Option<Given> {
         };
         if truthy(&q["multiSelect"]) {
             for (j, o) in opts.iter().enumerate() {
-                form.push(json!({"name": format!("q{i}_{j}"), "type": "bool",
-                                 "label": format!("{label}: {}", label_of(o))}));
+                form.push(wire::TaskField {
+                    name: format!("q{i}_{j}"),
+                    r#type: wire::TaskFieldType::Bool,
+                    label: Some(Some(format!("{label}: {}", label_of(o)))),
+                    ..Default::default()
+                });
             }
         } else if !opts.is_empty() {
             let choices: Vec<String> = opts
@@ -487,9 +490,20 @@ fn question_version(inp: &Value) -> Option<Given> {
                     if l.is_empty() { "?".to_owned() } else { l }
                 })
                 .collect();
-            form.push(json!({"name": format!("q{i}"), "type": "choice", "label": label, "choices": choices}));
+            form.push(wire::TaskField {
+                name: format!("q{i}"),
+                r#type: wire::TaskFieldType::Choice,
+                label: Some(Some(label.clone())),
+                choices: Some(Some(choices)),
+                ..Default::default()
+            });
         }
-        form.push(json!({"name": format!("q{i}_other"), "type": "text", "label": format!("{label}: {other}")}));
+        form.push(wire::TaskField {
+            name: format!("q{i}_other"),
+            r#type: wire::TaskFieldType::Text,
+            label: Some(Some(format!("{label}: {other}"))),
+            ..Default::default()
+        });
     }
     let title = if qs.len() > 1 {
         Some(say("asks.has_question", &[("name", json!("Claude"))]))
@@ -756,7 +770,7 @@ impl Inbox {
         if form.len() > forms::FIELDS_MAX {
             return Err(format!("a form has {} fields at most", forms::FIELDS_MAX));
         }
-        let form: Vec<Value> = form.iter().map(forms::clean_field).collect::<Result<_>>()?;
+        let form: Vec<wire::TaskField> = form.iter().map(forms::clean_typed_field).collect::<Result<_>>()?;
         let title = title
             .filter(|t| !str::trim(t).is_empty())
             .map(|t| crate::text::words(&t).join(" ").chars().take(TITLE_MAX).collect());
@@ -785,7 +799,7 @@ struct Given {
     body: Option<String>,
     pictures: Option<Vec<wire::InboxPictureData>>,
     buttons: Option<Vec<wire::InboxButton>>,
-    form: Option<Vec<Value>>,
+    form: Option<Vec<wire::TaskField>>,
 }
 
 impl Given {
@@ -795,7 +809,7 @@ impl Given {
             body: Some(r.body.clone()),
             pictures: r.pictures.clone().flatten(),
             buttons: Some(r.buttons.clone()),
-            form: r.form.clone().flatten().map(|f| f.iter().map(|f| json!(f)).collect()),
+            form: r.form.clone().flatten(),
         }
     }
 
@@ -805,7 +819,7 @@ impl Given {
             body: r.body.clone().flatten(),
             pictures: r.pictures.clone().flatten(),
             buttons: r.buttons.clone().flatten(),
-            form: r.form.clone().flatten().map(|f| f.iter().map(|f| json!(f)).collect()),
+            form: r.form.clone().flatten(),
         }
     }
 }
@@ -1218,14 +1232,16 @@ fn picked(
     if !v.form.is_empty() {
         let mut given = Map::new();
         for f in &v.form {
-            if let (Some(name), Some(d)) = (f["name"].as_str(), f.get("default")) {
-                given.insert(name.to_owned(), d.clone());
+            if let Some(d) = &f.default {
+                given.insert(f.name.clone(), d.clone());
             }
         }
         for (k, val) in values.into_iter().flatten() {
             given.insert(k.clone(), val.clone());
         }
-        picked_values = forms::answered(&Value::Object(given), &v.form)?;
+        picked_values = forms::answered(&Value::Object(given), &v.form)?
+            .into_iter()
+            .collect();
     }
     Ok((v, button as usize, picked_values))
 }
@@ -1789,13 +1805,13 @@ fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Opt
         }
         Some(b) => {
             let got = got.unwrap_or(Value::Null);
-            let values = if v.form.is_empty() {
-                Map::new()
+            let values: BTreeMap<String, Value> = if v.form.is_empty() {
+                BTreeMap::new()
             } else {
                 forms::answered(&got["values"], &v.form).unwrap_or_else(|_| {
-                    let mut fit = Map::new();
+                    let mut fit = BTreeMap::new();
                     for f in &v.form {
-                        let name = f["name"].as_str().unwrap_or_default();
+                        let name = f.name.as_str();
                         if let Some(given) = got["values"].get(name)
                             && let Ok(mut one) = forms::answered(&json!({name: given}), std::slice::from_ref(f))
                             && let Some(val) = one.remove(name)
@@ -1809,7 +1825,7 @@ fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Opt
             let why: String = got["why"].as_str().map(str::trim).unwrap_or_default().chars().take(1000).collect();
             p.status = wire::InboxProposalStatus::Ready;
             p.button = Some(Some(b.into()));
-            p.values = Some(Some(values.into_iter().collect()));
+            p.values = Some(Some(values));
             p.text = Some((!why.is_empty()).then_some(why));
         }
     }
@@ -2089,21 +2105,48 @@ pub(crate) fn agent_gone(server: &mut Server, session: &crate::state::Session) {
     }
 }
 
-fn save_draft(server: &mut Server, conn: u64, d: &wire::DraftSave, msg: &Value) -> Result<(&'static str, Value)> {
+fn save_draft(server: &mut Server, conn: u64, d: &wire::DraftSave, req: Req) -> Result<Value> {
     let aid = find(server, conn, d.ask.as_deref().unwrap_or_default(), None, true)?;
-    let was = json!(server.inbox.get(&aid).unwrap().draft);
-    let (kind, fields, draft) = crate::drafts::save(&was, msg);
-    if let Some(draft) = draft {
-        mut_ask(server, &aid).draft = serde_json::from_value(draft.clone()).ok();
-        server.inbox.save();
-        let session = server.sessions.get(&server.inbox.get(&aid).unwrap().session);
-        for (&other, c) in &server.connections {
-            if other != conn && c.subscribed && server.allowed(other, "manage_write", session) {
-                server.send(other, json!({"op": "draft_changed", "ask": aid, "draft": draft}));
+    let was = server.inbox.get(&aid).unwrap().draft.clone();
+    match crate::drafts::save(was.as_ref(), d) {
+        crate::drafts::SaveOutcome::Invalid => Ok(encode(wire::Error {
+            req,
+            error: "invalid data type".into(),
+            code: Some(wire::ErrorCode::InvalidDataType),
+            ..Default::default()
+        })),
+        crate::drafts::SaveOutcome::Stale { draft } => Ok(encode(wire::Error {
+            req,
+            ask: Some(aid),
+            error: "written before the last send".into(),
+            code: Some(wire::ErrorCode::StaleDraft),
+            draft: Some(draft),
+            ..Default::default()
+        })),
+        crate::drafts::SaveOutcome::Saved { draft, keep } => {
+            if let Some(kept) = keep {
+                mut_ask(server, &aid).draft = Some(kept.clone());
+                server.inbox.save();
+                let session = server.sessions.get(&server.inbox.get(&aid).unwrap().session);
+                let changed = encode(wire::DraftChanged {
+                    ask: Some(aid.clone()),
+                    draft: kept,
+                    ..Default::default()
+                });
+                for (&other, c) in &server.connections {
+                    if other != conn && c.subscribed && server.allowed(other, "manage_write", session) {
+                        server.send(other, changed.clone());
+                    }
+                }
             }
+            Ok(encode(wire::DraftSaved {
+                req,
+                ask: Some(aid),
+                draft,
+                ..Default::default()
+            }))
         }
     }
-    Ok((kind, crate::drafts::keyed("ask", &aid, fields)))
 }
 
 fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -> Result<Value> {
@@ -2242,8 +2285,8 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request,
     };
     Some(match request {
         Request::Inbox(_) => encode(wire::InboxReply { req, asks: listing(server, conn), ..Default::default() }),
-        Request::DraftSave(d) => match save_draft(server, conn, d, msg) {
-            Ok((kind, fields)) => reply(msg, kind, fields),
+        Request::DraftSave(d) => match save_draft(server, conn, d, req.clone()) {
+            Ok(out) => out,
             Err(issue) => error_req(req, issue),
         },
         Request::InboxWait(w) => {

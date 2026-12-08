@@ -2,12 +2,13 @@
 //! takes them, the values given for them coerced to their types, and how they're said to a model. The Inbox's asks
 //! and a task's asks share these.
 
-use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+use baude_wire::types as wire;
+use serde_json::{Value, json};
 
 /// The fields a form has, at most.
 pub(crate) const FIELDS_MAX: usize = 30;
-/// TaskField's types.
-const TYPES: &[&str] = &["text", "number", "bool", "choice"];
 
 fn field_name(name: &str) -> bool {
     let mut chars = name.chars();
@@ -24,19 +25,21 @@ fn tidy(text: &str, n: usize) -> String {
 }
 
 /// A form field as an ask takes it, or what's wrong.
-pub(crate) fn clean_field(f: &Value) -> Result<Value, String> {
+pub(crate) fn clean_field(f: &Value) -> Result<wire::TaskField, String> {
     let Some(name) = f["name"].as_str().filter(|n| field_name(n)) else {
         return Err("a form field needs a name (letters, digits, _)".into());
     };
-    let kind = f["type"]
+    let kind = match f["type"].as_str() {
+        Some("number") => wire::TaskFieldType::Number,
+        Some("bool") => wire::TaskFieldType::Bool,
+        Some("choice") => wire::TaskFieldType::Choice,
+        _ => wire::TaskFieldType::Text,
+    };
+    let label = f["label"]
         .as_str()
-        .filter(|t| TYPES.contains(t))
-        .unwrap_or("text");
-    let mut out = json!({"name": name, "type": kind});
-    if let Some(label) = f["label"].as_str().filter(|l| !str::trim(l).is_empty()) {
-        out["label"] = json!(tidy(label, 80));
-    }
-    if kind == "choice" {
+        .filter(|l| !str::trim(l).is_empty())
+        .map(|l| Some(tidy(l, 80)));
+    let choices = if kind == wire::TaskFieldType::Choice {
         let choices: Vec<String> = f["choices"]
             .as_array()
             .into_iter()
@@ -52,13 +55,62 @@ pub(crate) fn clean_field(f: &Value) -> Result<Value, String> {
         if choices.is_empty() {
             return Err(format!("{name}: a choice needs its choices"));
         }
-        out["choices"] = json!(choices);
-    }
+        Some(Some(choices))
+    } else {
+        None
+    };
+    let mut out = wire::TaskField {
+        name: name.to_owned(),
+        label,
+        r#type: kind,
+        choices,
+        default: None,
+        required: crate::state::truthy(&f["required"]).then_some(Some(true)),
+    };
     if !f["default"].is_null() {
-        out["default"] = coerce(&out, &f["default"])?;
+        out.default = Some(coerce(&out, &f["default"])?);
     }
-    if crate::state::truthy(&f["required"]) {
-        out["required"] = json!(true);
+    Ok(out)
+}
+
+/// A typed TaskField cleaned as an ask takes it, or what's wrong.
+pub(crate) fn clean_typed_field(f: &wire::TaskField) -> Result<wire::TaskField, String> {
+    if !field_name(&f.name) {
+        return Err("a form field needs a name (letters, digits, _)".into());
+    }
+    let label = f
+        .label
+        .as_ref()
+        .and_then(|o| o.as_deref())
+        .filter(|l| !str::trim(l).is_empty())
+        .map(|l| Some(tidy(l, 80)));
+    let choices = if f.r#type == wire::TaskFieldType::Choice {
+        let choices: Vec<String> = f
+            .choices
+            .as_ref()
+            .and_then(|o| o.as_ref())
+            .into_iter()
+            .flatten()
+            .map(|c| c.chars().take(80).collect())
+            .take(50)
+            .collect();
+        if choices.is_empty() {
+            return Err(format!("{}: a choice needs its choices", f.name));
+        }
+        Some(Some(choices))
+    } else {
+        None
+    };
+    let mut out = wire::TaskField {
+        name: f.name.clone(),
+        label,
+        r#type: f.r#type,
+        choices,
+        default: None,
+        required: (f.required == Some(Some(true))).then_some(Some(true)),
+    };
+    if let Some(def) = f.default.as_ref().filter(|v| !v.is_null()) {
+        out.default = Some(coerce(&out, def)?);
     }
     Ok(out)
 }
@@ -116,10 +168,10 @@ fn number_of(text: &str) -> Result<Option<Value>, ()> {
 }
 
 /// value as field takes it, or what's wrong.
-pub(crate) fn coerce(field: &Value, value: &Value) -> Result<Value, String> {
-    let name = field["name"].as_str().unwrap_or_default();
-    match field["type"].as_str().unwrap_or_default() {
-        "number" => {
+pub(crate) fn coerce(field: &wire::TaskField, value: &Value) -> Result<Value, String> {
+    let name = field.name.as_str();
+    match field.r#type {
+        wire::TaskFieldType::Number => {
             if value.is_boolean() {
                 return Err(format!("{name} is a number"));
             }
@@ -132,7 +184,7 @@ pub(crate) fn coerce(field: &Value, value: &Value) -> Result<Value, String> {
                 _ => Err(format!("{name} is a number")),
             }
         }
-        "bool" => {
+        wire::TaskFieldType::Bool => {
             if let Value::Bool(b) = value {
                 return Ok(json!(b));
             }
@@ -150,18 +202,15 @@ pub(crate) fn coerce(field: &Value, value: &Value) -> Result<Value, String> {
                 Value::Object(_) | Value::Array(_) => crate::text::json_str(value),
                 other => crate::text::str_of(other),
             };
-            if kind == "choice"
-                && !field["choices"]
-                    .as_array()
-                    .is_some_and(|c| c.iter().any(|c| c.as_str() == Some(&text)))
-            {
-                let choices: Vec<&str> = field["choices"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect();
-                return Err(format!("{name} is one of {}", choices.join(", ")));
+            if kind == wire::TaskFieldType::Choice {
+                let choices = field
+                    .choices
+                    .as_ref()
+                    .and_then(|o| o.as_deref())
+                    .unwrap_or(&[]);
+                if !choices.iter().any(|c| c == &text) {
+                    return Err(format!("{name} is one of {}", choices.join(", ")));
+                }
             }
             Ok(json!(text.chars().take(20000).collect::<String>()))
         }
@@ -169,7 +218,7 @@ pub(crate) fn coerce(field: &Value, value: &Value) -> Result<Value, String> {
 }
 
 /// The values of an answer to an ask with a form (an object of its fields, or that as JSON), or what's wrong.
-pub(crate) fn answered(got: &Value, form: &[Value]) -> Result<Map<String, Value>, String> {
+pub(crate) fn answered(got: &Value, form: &[wire::TaskField]) -> Result<BTreeMap<String, Value>, String> {
     let parsed;
     let got = match got {
         Value::String(s) => match serde_json::from_str::<Value>(s) {
@@ -184,19 +233,20 @@ pub(crate) fn answered(got: &Value, form: &[Value]) -> Result<Map<String, Value>
     let Some(given) = got.as_object() else {
         return Err("the answer isn't an object of the form's fields".into());
     };
-    let mut values = Map::new();
+    let mut values = BTreeMap::new();
     let mut wrong = Vec::new();
     for f in form {
-        let name = f["name"].as_str().unwrap_or_default();
+        let name = f.name.as_str();
+        let req = f.required == Some(Some(true));
         let Some(value) = given.get(name) else {
-            if f["required"] == true {
+            if req {
                 wrong.push(format!("{name} is missing"));
             }
             continue;
         };
         match coerce(f, value) {
             Ok(v) => {
-                if f["required"] == true && v == json!("") {
+                if req && v == json!("") {
                     wrong.push(format!("{name} is required: it can't be empty"));
                 }
                 values.insert(name.to_owned(), v);
@@ -205,7 +255,7 @@ pub(crate) fn answered(got: &Value, form: &[Value]) -> Result<Map<String, Value>
         }
     }
     for k in given.keys() {
-        if !form.iter().any(|f| f["name"].as_str() == Some(k)) {
+        if !form.iter().any(|f| f.name == *k) {
             wrong.push(format!("{k} isn't one of the form's fields"));
         }
     }
@@ -217,26 +267,33 @@ pub(crate) fn answered(got: &Value, form: &[Value]) -> Result<Map<String, Value>
 }
 
 /// A field as a model's told it.
-pub(crate) fn field_said(f: &Value) -> String {
-    let kind = match f["type"].as_str().unwrap_or_default() {
-        "choice" => {
-            let choices: Vec<String> = f["choices"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(crate::text::json_str)
+pub(crate) fn field_said(f: &wire::TaskField) -> String {
+    let kind = match f.r#type {
+        wire::TaskFieldType::Choice => {
+            let choices: Vec<String> = f
+                .choices
+                .as_ref()
+                .and_then(|o| o.as_deref())
+                .unwrap_or(&[])
+                .iter()
+                .map(|c| crate::text::json_str(&json!(c)))
                 .collect();
             format!("one of {}", choices.join(", "))
         }
-        "number" => "a number".into(),
-        "bool" => "true or false".into(),
-        _ => "text".into(),
+        wire::TaskFieldType::Number => "a number".into(),
+        wire::TaskFieldType::Bool => "true or false".into(),
+        wire::TaskFieldType::Text => "text".into(),
     };
-    let mut out = format!("- {}: {kind}", f["name"].as_str().unwrap_or_default());
-    if let Some(label) = f["label"].as_str().filter(|l| !l.is_empty()) {
+    let mut out = format!("- {}: {kind}", f.name);
+    if let Some(label) = f
+        .label
+        .as_ref()
+        .and_then(|o| o.as_deref())
+        .filter(|l| !l.is_empty())
+    {
         out += &format!(" ({label})");
     }
-    if f["required"] == true {
+    if f.required == Some(Some(true)) {
         out += " (required)";
     }
     out

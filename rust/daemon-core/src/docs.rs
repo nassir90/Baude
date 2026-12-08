@@ -11,9 +11,10 @@ use std::{
     sync::Mutex,
 };
 
+use baude_wire::types as wire;
 use serde_json::{Map, Value, json};
 
-use crate::{atomic, state::bot_dir, wording::say};
+use crate::{atomic, state::{bot_dir, number}, wording::say};
 
 /// A Bot's memory: its docs' Home.
 pub(crate) const MEMORY: &str = "Home.md";
@@ -446,8 +447,8 @@ impl Review {
         self.seen.get(name).map(crate::text::str_of)
     }
 
-    fn changes(&self) -> Result<Value, Said> {
-        let mut out = Map::new();
+    fn changes(&self) -> Result<BTreeMap<String, String>, Said> {
+        let mut out = BTreeMap::new();
         let names: BTreeSet<&String> = self.current.keys().chain(self.seen.keys()).collect();
         for name in names {
             if self.moved_from.contains(name) || self.skipped.contains(name) {
@@ -464,7 +465,7 @@ impl Review {
             } else {
                 continue;
             };
-            out.insert(name.clone(), json!(kind));
+            out.insert(name.clone(), kind.to_owned());
         }
         let memory = text_at(&self.docs.join(MEMORY))?;
         let seen = text_at(
@@ -475,28 +476,32 @@ impl Review {
                 .join("memory.seen.md"),
         )?;
         if seen.is_some() && memory != seen {
-            out.insert(MEMORY.into(), json!("edited"));
+            out.insert(MEMORY.into(), "edited".to_owned());
         }
-        Ok(Value::Object(out))
+        Ok(out)
     }
 
-    fn read(&self, name: &str, path: &Path) -> Result<Value, Said> {
+    fn read(&self, name: &str, path: &Path) -> Result<wire::BotDocsReply, Said> {
         let source = self.moves.get(name).cloned();
         let text = text_at(path)?;
         let seen = self.seen_of(source.as_deref().unwrap_or(name));
         if self.skipped.contains(name) {
-            return Ok(json!({"path": name, "text": text.unwrap_or_default()}));
+            return Ok(wire::BotDocsReply {
+                path: Some(name.to_owned()),
+                text: Some(text.unwrap_or_default()),
+                ..Default::default()
+            });
         }
         let kind = if source.is_some() {
-            json!("moved")
+            Some(wire::BotDocsReplyChange::Moved)
         } else if text.is_none() && seen.is_some() {
-            json!("removed")
+            Some(wire::BotDocsReplyChange::Removed)
         } else if text.is_some() && seen.is_none() {
-            json!("added")
+            Some(wire::BotDocsReplyChange::Added)
         } else if text != seen {
-            json!("edited")
+            Some(wire::BotDocsReplyChange::Edited)
         } else {
-            Value::Null
+            None
         };
         let encoded = crate::text::json_str(&json!([
             name,
@@ -507,40 +512,46 @@ impl Review {
         ]));
         let revision =
             hex::encode(ring::digest::digest(&ring::digest::SHA256, encoded.as_bytes()).as_ref());
-        Ok(
-            json!({"path": name, "text": text.unwrap_or_default(), "seen": seen.unwrap_or_default(),
-                  "change": kind, "from": source, "revision": revision}),
-        )
+        Ok(wire::BotDocsReply {
+            path: Some(name.to_owned()),
+            text: Some(text.unwrap_or_default()),
+            seen: Some(seen.unwrap_or_default()),
+            change: Some(kind),
+            from: Some(source),
+            revision: Some(revision),
+            ..Default::default()
+        })
     }
 
-    fn decide(mut self, msg: &Value, name: &str, path: &Path) -> Result<Value, Said> {
+    fn decide(mut self, msg: &Value, name: &str, path: &Path) -> Result<wire::BotDocsReply, Said> {
         let before = self.read(name, path)?;
         let changed = || say("host_errors.doc_changed", &[]);
         if !crate::state::truthy(&msg["revision"])
-            || msg["revision"] != before["revision"]
+            || msg["revision"].as_str() != before.revision.as_deref()
             || self.moved_from.contains(name)
         {
             return Err(changed());
         }
-        let kind = before["change"].as_str().map(str::to_owned);
+        let kind = before.change.flatten();
         let decision = &msg["decision"];
-        let source = before["from"].as_str().map(str::to_owned);
-        match (decision.as_bool(), kind.as_deref()) {
-            (Some(yes), Some("added")) => {
+        let source = before.from.flatten();
+        match (decision.as_bool(), kind) {
+            (Some(yes), Some(wire::BotDocsReplyChange::Added)) => {
                 if yes {
-                    self.seen.insert(name.into(), before["text"].clone());
+                    self.seen
+                        .insert(name.into(), json!(before.text.unwrap_or_default()));
                 } else {
                     fs::remove_file(path).map_err(|e| os(&e, path))?;
                 }
             }
-            (Some(yes), Some("removed")) => {
+            (Some(yes), Some(wire::BotDocsReplyChange::Removed)) => {
                 if yes {
                     self.seen.shift_remove(name);
                 } else {
-                    write_doc(path, &before["seen"])?;
+                    write_doc(path, &json!(before.seen.unwrap_or_default()))?;
                 }
             }
-            (Some(yes), Some("moved")) => {
+            (Some(yes), Some(wire::BotDocsReplyChange::Moved)) => {
                 let source = source.unwrap_or_default();
                 if yes {
                     let was = self.seen.shift_remove(&source).unwrap_or(Value::Null);
@@ -556,11 +567,11 @@ impl Review {
                     fs::rename(path, &old_path).map_err(|e| os(&e, path))?;
                 }
             }
-            (_, None | Some("edited")) => {
+            (_, None | Some(wire::BotDocsReplyChange::Edited)) => {
                 let Some(seen) = msg["seen"].as_str().filter(|s| s.len() <= MAX_BYTES) else {
                     return Err("Bot doc text must be at most 1 MiB".into());
                 };
-                if msg["text"] != before["text"] || !path.is_file() {
+                if msg["text"].as_str() != before.text.as_deref() || !path.is_file() {
                     write_doc(path, &msg["text"])?;
                 }
                 self.seen.insert(name.into(), json!(seen));
@@ -573,7 +584,11 @@ impl Review {
 }
 
 /// bot_docs on a Bot's (or the Shared notebook's) docs: its tree listed, or a page read, written or reviewed.
-pub(crate) fn bot_docs(dir: &Path, meta: &crate::meta::SessionMeta, msg: &Value) -> Result<Value, Said> {
+pub(crate) fn bot_docs(
+    dir: &Path,
+    meta: &crate::meta::SessionMeta,
+    msg: &Value,
+) -> Result<wire::BotDocsReply, Said> {
     if meta.bot.is_none() {
         return Err(say("host_errors.not_a_bot", &[]));
     }
@@ -582,15 +597,20 @@ pub(crate) fn bot_docs(dir: &Path, meta: &crate::meta::SessionMeta, msg: &Value)
     let action = msg["action"].as_str().unwrap_or_default();
     if action == "list" {
         version(&folder)?;
-        let entries: Vec<Value> = walk(&docs, false)
+        let entries: Vec<wire::BotDocsReplyEntriesItem> = walk(&docs, false)
             .into_iter()
-            .map(|(path, directory)| json!({"path": path, "directory": directory}))
+            .map(|(path, directory)| wire::BotDocsReplyEntriesItem { path, directory })
             .collect();
-        let mut out = json!({"entries": entries});
-        if crate::state::truthy(&msg["review"]) {
-            out["changes"] = Review::new(&docs)?.changes()?;
-        }
-        return Ok(out);
+        let changes = if crate::state::truthy(&msg["review"]) {
+            Some(Review::new(&docs)?.changes()?)
+        } else {
+            None
+        };
+        return Ok(wire::BotDocsReply {
+            entries: Some(entries),
+            changes,
+            ..Default::default()
+        });
     }
     if !matches!(action, "read" | "write" | "review") {
         return Err("unknown Bot docs action".into());
@@ -619,17 +639,33 @@ pub(crate) fn bot_docs(dir: &Path, meta: &crate::meta::SessionMeta, msg: &Value)
         Ok(bytes) => String::from_utf8(bytes).map_err(|e| e.to_string())?,
         Err(e) => return Err(os(&e, &path)),
     };
-    Ok(json!({"path": name, "text": text}))
+    Ok(wire::BotDocsReply {
+        path: Some(name.to_owned()),
+        text: Some(text),
+        ..Default::default()
+    })
+}
+
+pub(crate) struct MemoryNow {
+    pub text: String,
+    pub seen: String,
+    pub mtime: Option<serde_json::Number>,
+    pub path: String,
+}
+
+fn mtime_num(path: &Path) -> Option<serde_json::Number> {
+    fs::metadata(path).ok().map(|st| {
+        let ns = crate::platform::mtime_ns(&st);
+        i64::try_from(ns).map_or_else(|_| number(ns as f64), serde_json::Number::from)
+    })
 }
 
 fn mtime(path: &Path) -> Value {
-    fs::metadata(path)
-        .ok()
-        .map_or(Value::Null, |st| json!(crate::platform::mtime_ns(&st)))
+    mtime_num(path).map_or(Value::Null, Value::Number)
 }
 
 /// A Bot's memory as it is: {text, seen, mtime, path}; seen made as the memory is if there's none.
-fn memory_now(path: &Path, seen_path: &Path) -> Result<Value, Said> {
+fn memory_now(path: &Path, seen_path: &Path) -> Result<MemoryNow, Said> {
     let text = text_at(path)?.unwrap_or_default();
     let seen = match text_at(seen_path)? {
         Some(seen) => seen,
@@ -640,12 +676,21 @@ fn memory_now(path: &Path, seen_path: &Path) -> Result<Value, Said> {
             text.clone()
         }
     };
-    Ok(json!({"text": text, "seen": seen, "mtime": mtime(path), "path": path}))
+    Ok(MemoryNow {
+        text,
+        seen,
+        mtime: mtime_num(path),
+        path: path.to_string_lossy().into_owned(),
+    })
 }
 
 /// A Bot's memory (bot_memory): read, or text written (and seen with it); with base_mtime, only if Home's still that.
 /// (its fields, and why it was refused, if it was: the memory as the Bot left it).
-pub(crate) fn memory(dir: &Path, meta: &crate::meta::SessionMeta, msg: &Value) -> Result<(Value, Option<Said>), Said> {
+pub(crate) fn memory(
+    dir: &Path,
+    meta: &crate::meta::SessionMeta,
+    msg: &Value,
+) -> Result<(MemoryNow, Option<Said>), Said> {
     if meta.bot.is_none() {
         return Err(say("host_errors.not_a_bot", &[]));
     }

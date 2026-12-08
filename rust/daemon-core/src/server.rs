@@ -453,10 +453,16 @@ impl Server {
     }
 }
 
-pub(crate) fn reply(message: &Value, op: &str, mut fields: Value) -> Value {
-    fields["op"] = json!(op);
-    fields["req"] = message["req"].clone();
-    fields
+/// A reply as Python's `{"op": op, "req": req, **fields}` orders it.
+pub(crate) fn reply(message: &Value, op: &str, fields: Value) -> Value {
+    let mut out = serde_json::Map::new();
+    out.insert("op".into(), json!(op));
+    out.insert("req".into(), message["req"].clone());
+    if let Value::Object(fields) = fields {
+        // (a field named op or req overwrites it where it is, as **fields does)
+        out.extend(fields);
+    }
+    Value::Object(out)
 }
 
 pub(crate) fn error(message: &Value, detail: impl Into<String>) -> Value {
@@ -488,9 +494,57 @@ enum Dispatch {
     Join(Value),
     Relay(Value),
     Stop,
+    /// A chat's removed worktree to make again (cwd, its transcript) before msg is taken: git runs off the lock.
+    Restore(Value, String, Option<PathBuf>),
+}
+
+/// The removed worktree a message to a chat makes again first (serverrun's restore_folder): one that runs its
+/// claude (a message, a revert, a held message sent), to a chat conn may write to, whose folder isn't there.
+fn restore_wanted(server: &Server, conn: u64, msg: &Value) -> Option<(String, Option<PathBuf>)> {
+    let sent = &msg["msg"];
+    let runs = match msg["op"].as_str()? {
+        "input" => sent["type"] == "user" || sent["type"] == "control_request" && sent["request"]["subtype"] == "rewind_conversation",
+        "held" => truthy(&msg["send"]),
+        _ => false,
+    };
+    let session = server.sessions.get(id(&msg["session"])?).filter(|s| runs && s.deleting.is_none())?;
+    let cwd = text(&session.meta["cwd"]).filter(|c| !Path::new(c).is_dir())?;
+    server.allowed(conn, "manage_write", Some(session)).then(|| (cwd.to_owned(), session.transcript(&server.dir)))
+}
+
+/// What a restore made of a chat's folder, said: its watchers told it's back, or msg's error if it can't be.
+/// False if msg's not to be taken now.
+fn restored(host: &Host, conn: u64, msg: &Value, cwd: &str, got: Result<Option<String>, crate::worktree::Gone>) -> bool {
+    let server = host.lock().unwrap();
+    match got {
+        Ok(None) => true,
+        Ok(Some(branch)) => {
+            let sid = msg["session"].as_str().unwrap_or_default();
+            eprintln!("baude-server: made {cwd} again, on {branch}, for {sid}");
+            let note = json!({"op": "claude", "session": sid, "msg": crate::worktree::note(cwd, &branch)});
+            let mut told: Vec<u64> = server.sessions.get(sid).map_or_else(Vec::new, |s| {
+                s.viewers.iter().filter(|(_, live)| **live).map(|(c, _)| *c).collect()
+            });
+            if !told.contains(&conn) {
+                told.push(conn);
+            }
+            for c in told {
+                server.send(c, note.clone());
+            }
+            true
+        }
+        Err(gone) => {
+            server.send(conn, crate::worktree::refused(msg, &gone));
+            false
+        }
+    }
 }
 
 fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
+    dispatch_as(host, conn, msg, false)
+}
+
+fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
     if msg["op"] == "ping" {
         return Dispatch::Continue;
     }
@@ -501,6 +555,11 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
     }
     if server.stopped {
         return Dispatch::Continue;
+    }
+    if !restored
+        && let Some((cwd, transcript)) = restore_wanted(&server, conn, &msg)
+    {
+        return Dispatch::Restore(msg, cwd, transcript);
     }
     let op = msg["op"].as_str().unwrap();
     if op == "hello" && server.connections[&conn].origin.is_none() {
@@ -649,6 +708,7 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
                 Dispatch::Continue
             };
         }
+        op if crate::hostops::handles(op) => crate::hostops::handle(host, &mut server, conn, &msg),
         _ => sessions::handle(&mut server, conn, &msg),
     };
     if let Some(result) = result {
@@ -718,7 +778,16 @@ where
             message = input.read(), if handoff.is_none() => {
                 let Ok(Some(message)) = message else { break };
                 silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
-                match dispatch(&host, conn, message) {
+                let mut next = dispatch(&host, conn, message);
+                while let Dispatch::Restore(msg, cwd, transcript) = next {
+                    // (this connection waits, as Python's thread for it did; the others and the lock don't)
+                    let at = cwd.clone();
+                    let got = tokio::task::spawn_blocking(move || crate::worktree::restore(&at, transcript.as_deref()))
+                        .await
+                        .unwrap_or(Ok(None));
+                    next = if restored(&host, conn, &msg, &cwd, got) { dispatch_as(&host, conn, msg, true) } else { Dispatch::Continue };
+                }
+                match next {
                     Dispatch::Continue => {}
                     // Kept open as the host stops, so it hears each agent go; let go of once the last has.
                     Dispatch::Stop => {}
@@ -742,6 +811,8 @@ where
 }
 
 pub(crate) async fn send(output: &mut (impl AsyncWrite + Unpin), message: &Value) -> bool {
+    // (fields given as null that the schema doesn't let be null left out, as Python's Channel.send does)
+    let message = &baude_wire::unnull::unnulled(message.clone());
     matches!(
         timeout(SILENT, write_line(output, message)).await,
         Ok(Ok(()))
@@ -858,6 +929,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         last_info: Value::Null,
     }));
     let (mut listener, mut inode) = bind(&options.socket)?;
+    crate::agenttools::set_socket(&options.socket);
     {
         let server = local.lock().unwrap();
         println!(

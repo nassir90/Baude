@@ -23,6 +23,8 @@ enum Failure {
     Value(String),
     Io(io::Error),
     Reply(Value),
+    /// A chat's folder that's gone and couldn't be made again (worktree.rs).
+    Gone(crate::worktree::Gone),
 }
 
 impl From<io::Error> for Failure {
@@ -43,8 +45,10 @@ fn failure(msg: &Value, issue: Failure) -> Value {
             format!("{}: {}", os_error_name(&issue), os_text(&issue, None)),
         ),
         Failure::Reply(value) => value,
+        Failure::Gone(gone) => crate::worktree::refused(msg, &gone),
     }
 }
+
 
 /// The ops Python's serverrun.handle takes to its chats' path (after manage_refused), so one with no session is
 /// answered "no session None" there. in/close/kill/mcp/mcp_close/mcp_line are an agent run's or a relay's only on
@@ -157,6 +161,7 @@ fn failure_said(issue: Failure) -> String {
         Failure::Value(detail) => detail,
         Failure::Io(issue) => os_text(&issue, None),
         Failure::Reply(value) => value["error"].as_str().unwrap_or_default().to_owned(),
+        Failure::Gone(gone) => gone.said,
     }
 }
 
@@ -1111,6 +1116,10 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
     if program(&session.meta["model"]) != "claude" {
         return Err(invalid("this model's provider adapter is unavailable"));
     }
+    if let Some(cwd) = text(&session.meta["cwd"]).filter(|c| !Path::new(c).is_dir()) {
+        // (gone, and not made again before this: restore_folder's)
+        return Err(Failure::Gone(crate::worktree::missing(cwd)));
+    }
     // What the claude before ran is gone with it; heads attached told of its background tasks.
     if session.track.is_tracking() {
         let ended = session.track.forget();
@@ -1126,7 +1135,8 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
         server.dirty = true;
     }
     let resumed = session.transcript(&server.dir).is_some();
-    session.process = Some(Agent::spawn(session, resumed, None, server.agents.clone())?);
+    let tools = crate::agenttools::agent_tools(server, session);
+    session.process = Some(Agent::spawn(session, resumed, None, server.agents.clone(), tools)?);
     server
         .updated
         .insert(session.session_id().to_owned(), Instant::now());
@@ -1305,7 +1315,7 @@ fn input(
             session.save(&server.dir)?;
             if kind == "rewind_conversation" {
                 session.queue_held = session.busy;
-                ensure(server, session)?;
+                    ensure(server, session)?;
             }
             if kind == "get_context_usage" && session.meta["context_usage"].is_object() {
                 // What it last said, categories too: the listing has its count only.

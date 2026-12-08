@@ -1,0 +1,289 @@
+//! A chat's folder that's gone (baudelib/worktree.py): a .claude/worktrees/<name> worktree (Claude Code's and Claude
+//! Desktop's) made again from its branch, as Claude Desktop does when it resumes a session whose worktree it removed
+//! as it archived it; else what to do instead, said in a line (Gone).
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Mutex,
+    time::Duration,
+};
+
+use baude_wire::py;
+use serde_json::{Value, json};
+
+use crate::{
+    lookup::tilde,
+    procs,
+    state::{expand, real},
+    wording,
+};
+
+const MARK: &str = "/.claude/worktrees/";
+const TAIL: u64 = 4 << 20;
+static LOCK: Mutex<()> = Mutex::new(());
+
+/// A chat's folder that isn't there and couldn't be made again: what to tell the user (said), why, and where to
+/// carry on (folder, None if there's nowhere to say).
+#[derive(Debug)]
+pub(crate) struct Gone {
+    pub said: String,
+    pub why: String,
+    pub folder: Option<String>,
+}
+
+impl Gone {
+    fn new(why: String, folder: Option<&str>, in_project: bool) -> Self {
+        let said = match folder {
+            Some(f) if in_project => wording::say(
+                "worktree.carry_on_in_project",
+                &[("why", json!(why)), ("folder", json!(tilde(f)))],
+            ),
+            Some(f) => wording::say(
+                "worktree.carry_on",
+                &[("why", json!(why)), ("folder", json!(tilde(f)))],
+            ),
+            None => wording::say("worktree.carry_on_elsewhere", &[("why", json!(why))]),
+        };
+        Gone {
+            said,
+            why,
+            folder: folder.map(str::to_owned),
+        }
+    }
+}
+
+fn say(key: &str, args: &[(&str, &str)]) -> String {
+    let args: Vec<(&str, Value)> = args.iter().map(|(k, v)| (*k, json!(v))).collect();
+    wording::say(key, &args)
+}
+
+/// (its repository's folder, its name) for a path in a .claude/worktrees/<name> worktree.
+pub(crate) fn split(path: &str) -> Option<(String, String)> {
+    let (repo, rest) = path.split_once(MARK)?;
+    let name = rest.split('/').next().unwrap_or_default();
+    (!repo.is_empty() && !name.is_empty()).then(|| (repo.to_owned(), name.to_owned()))
+}
+
+fn realpath(path: &str) -> String {
+    real(&expand(path)).to_string_lossy().into_owned()
+}
+
+/// The Gone for a folder that's not there (nothing tried).
+pub(crate) fn missing(path: &str) -> Gone {
+    let path = realpath(path);
+    match split(&path) {
+        None => Gone::new(
+            say("worktree.no_longer_exists", &[("path", &tilde(&path))]),
+            None,
+            false,
+        ),
+        Some((repo, name)) => {
+            Gone::new(say("worktree.gone", &[("name", &name)]), Some(&repo), true)
+        }
+    }
+}
+
+/// git in root, as selfupdate.git runs it: what it printed, stripped, or None if it failed.
+fn git(root: &str, args: &[&str], timeout: u64) -> Option<String> {
+    let out = procs::run(
+        Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("SSH_ASKPASS_REQUIRE", "never")
+            .env("GCM_INTERACTIVE", "never")
+            .process_group(0),
+        None,
+        Some(Duration::from_secs(timeout)),
+    )
+    .ok()?;
+    (out.returncode() == 0).then(|| py::strip(&String::from_utf8_lossy(&out.stdout)).to_owned())
+}
+
+use std::os::unix::process::CommandExt;
+
+/// The branch the chat was on in the worktree at top, as its transcript last says (Claude Code's gitBranch).
+fn transcript_branch(transcript: Option<&Path>, top: &str) -> Option<String> {
+    let mut f = fs::File::open(transcript?).ok()?;
+    let size = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(size.saturating_sub(TAIL))).ok()?;
+    let mut data = Vec::new();
+    f.read_to_end(&mut data).ok()?;
+    for line in data.split(|b| *b == b'\n').rev() {
+        let Ok(rec) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let (cwd, branch) = (rec["cwd"].as_str(), rec["gitBranch"].as_str());
+        if let (Some(cwd), Some(branch)) = (cwd, branch)
+            && (cwd == top || cwd.starts_with(&format!("{top}/")))
+            && !branch.is_empty()
+            && branch != "HEAD"
+        {
+            return Some(branch.to_owned());
+        }
+    }
+    None
+}
+
+/// {checkout's folder: its branch (None if detached)}, as git lists them.
+fn checkouts(repo: &str) -> BTreeMap<String, Option<String>> {
+    let mut out = BTreeMap::new();
+    for block in git(repo, &["worktree", "list", "--porcelain"], 30)
+        .unwrap_or_default()
+        .split("\n\n")
+    {
+        let lines = py::splitlines(block);
+        if let Some(first) = lines.first().and_then(|l| l.strip_prefix("worktree ")) {
+            let branch = lines
+                .iter()
+                .find_map(|l| l.strip_prefix("branch refs/heads/"))
+                .map(str::to_owned);
+            out.insert(realpath(first), branch);
+        }
+    }
+    out
+}
+
+/// Makes the folder path is in again if it's a worktree that's gone: its branch checked out there again. The branch
+/// it checked out, or None if path is there already; Gone if it can't be.
+pub(crate) fn restore(path: &str, transcript: Option<&Path>) -> Result<Option<String>, Gone> {
+    let path = realpath(path);
+    if Path::new(&path).is_dir() {
+        return Ok(None);
+    }
+    let Some((repo, name)) = split(&path) else {
+        return Err(missing(&path));
+    };
+    let top = format!("{repo}{MARK}{name}");
+    if !Path::new(&repo).is_dir() {
+        return Err(Gone::new(
+            say(
+                "worktree.repo_gone",
+                &[("repo", &tilde(&repo)), ("name", &name)],
+            ),
+            None,
+            false,
+        ));
+    }
+    let _held = LOCK.lock().unwrap();
+    if Path::new(&path).is_dir() {
+        return Ok(None);
+    }
+    if git(&repo, &["rev-parse", "--git-dir"], 30).is_none() {
+        return Err(Gone::new(
+            say(
+                "worktree.not_a_repo",
+                &[("name", &name), ("repo", &tilde(&repo))],
+            ),
+            Some(&repo),
+            false,
+        ));
+    }
+    let trees = checkouts(&repo);
+    let stale = trees.contains_key(&top);
+    let mut tried: Vec<String> = Vec::new();
+    let candidates = [
+        transcript_branch(transcript, &top),
+        trees.get(&top).cloned().flatten(),
+        Some(format!("claude/{name}")),
+        Some(format!("worktree-{name}")),
+        Some(name.clone()),
+    ];
+    for branch in candidates.into_iter().flatten().filter(|b| !b.is_empty()) {
+        if tried.contains(&branch) {
+            continue;
+        }
+        tried.push(branch.clone());
+        if git(
+            &repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ],
+            30,
+        )
+        .is_none()
+        {
+            continue;
+        }
+        if let Some(there) = trees
+            .iter()
+            .find(|(t, b)| b.as_deref() == Some(branch.as_str()) && **t != top)
+            .map(|(t, _)| t)
+        {
+            let said = say(
+                "worktree.branch_elsewhere",
+                &[
+                    ("name", &name),
+                    ("branch", &branch),
+                    ("path", &tilde(there)),
+                ],
+            );
+            return Err(Gone::new(said, Some(there), false));
+        }
+        let mut args = vec!["worktree", "add"];
+        if stale {
+            args.push("-f");
+        }
+        args.extend([top.as_str(), branch.as_str()]);
+        let made = git(&repo, &args, 120).is_some();
+        if made || Path::new(&top).is_dir() {
+            if !Path::new(&path).is_dir() {
+                let said = say(
+                    "worktree.back_without",
+                    &[
+                        ("name", &name),
+                        ("branch", &branch),
+                        ("path", &tilde(&path)),
+                    ],
+                );
+                return Err(Gone::new(said, Some(&top), false));
+            }
+            return Ok(Some(branch));
+        }
+        return Err(Gone::new(
+            say(
+                "worktree.checkout_failed",
+                &[("name", &name), ("branch", &branch)],
+            ),
+            Some(&repo),
+            true,
+        ));
+    }
+    Err(Gone::new(
+        say("worktree.branch_gone", &[("name", &name)]),
+        Some(&repo),
+        true,
+    ))
+}
+
+/// The note a session's watchers get when its worktree was made again.
+pub(crate) fn note(path: &str, branch: &str) -> Value {
+    let name = split(&realpath(path)).map_or_else(
+        || {
+            PathBuf::from(path)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        },
+        |(_, n)| n,
+    );
+    json!({"type": "_note", "text": format!("worktree {name} was removed: made again from its branch {branch}")})
+}
+
+/// The error a request whose chat's folder is gone is answered with: what to do, said as it is, and why and where.
+pub(crate) fn refused(msg: &Value, gone: &Gone) -> Value {
+    crate::server::reply(
+        msg,
+        "error",
+        json!({"error": gone.said, "plain": true, "gone": {"why": gone.why, "folder": gone.folder}}),
+    )
+}

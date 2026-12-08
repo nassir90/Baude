@@ -7,6 +7,11 @@ use std::{
 use daemon_core::{Options, connect, runtime_dir, serve};
 
 fn main() -> ExitCode {
+    // (a chat's tool servers: chat-tools, mesh-tools, emission-tools, multiplex-tools; no runtime, no daemon)
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(code) = daemon_core::tools::run(&args) {
+        return ExitCode::from(code as u8);
+    }
     if let Some(path) = daemon_core::widened_path() {
         // SAFETY: no other thread is running yet; the runtime starts below.
         unsafe { env::set_var("PATH", path) };

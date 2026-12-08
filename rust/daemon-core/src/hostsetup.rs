@@ -88,7 +88,10 @@ pub(crate) fn handle(
             None
         }
         "trust_folder" => Some(crate::claudetrust::handle(server, msg)),
-        "accounts" => crate::accounts::accounts(host, server, conn, msg),
+        "accounts" => match request {
+            baude_wire::Request::Accounts(a) => crate::accounts::accounts(host, server, conn, a, msg),
+            _ => None,
+        },
         "login" => crate::accounts::login(host, server, conn, msg),
         "login_code" => crate::accounts::login_code(server, conn, msg),
         "themes" | "theme_file" | "theme_save" | "theme_remove" => Some(crate::themes::handle(msg)),

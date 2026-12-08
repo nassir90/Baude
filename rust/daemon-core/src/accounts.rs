@@ -18,6 +18,7 @@ use std::{
 
 use baude_accounts::{self as store, Error as StoreError, Limit};
 use regex::Regex;
+use baude_wire::types::{self as wire, AccountsProvider, AccountsWhat};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -982,11 +983,10 @@ fn state(host: &Host) -> Value {
 type Done = Box<dyn FnOnce(Value) + Send>;
 
 /// An accounts request, answered on a blocking task of its own (Python answers it on its connection's thread).
-pub(crate) fn accounts(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
-    let what = msg["what"].as_str().unwrap_or_default().to_owned();
+pub(crate) fn accounts(host: &Host, server: &mut Server, conn: u64, a: &wire::Accounts, msg: &Value) -> Option<Value> {
     let tx: Sender = server.connections[&conn].tx.clone();
-    match what.as_str() {
-        "code" => {
+    match a.what {
+        AccountsWhat::Code => {
             if let Some(r) = server
                 .setup
                 .running
@@ -994,23 +994,20 @@ pub(crate) fn accounts(host: &Host, server: &mut Server, conn: u64, msg: &Value)
                 .filter(|r| r.live())
                 && let (Some(stdin), Some(code)) = (
                     &r.stdin,
-                    msg["code"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|c| !c.is_empty()),
+                    a.code.as_deref().map(str::trim).filter(|c| !c.is_empty()),
                 )
             {
                 let _ = stdin.send(format!("{code}\n"));
             }
             return None;
         }
-        "callback" => {
+        AccountsWhat::Callback => {
             callback(server, conn, msg, tx);
             return None;
         }
         _ => {}
     }
-    let (host, msg) = (host.clone(), msg.clone());
+    let (host, a, msg) = (host.clone(), a.clone(), msg.clone());
     tokio::task::spawn_blocking(move || {
         let done_host = host.clone();
         let done_msg = msg.clone();
@@ -1027,15 +1024,23 @@ pub(crate) fn accounts(host: &Host, server: &mut Server, conn: u64, msg: &Value)
             }
             let _ = done_tx.send(crate::server::reply(&done_msg, "accounts", fields));
         });
-        answer(&host, conn, &msg, &tx, done);
+        answer(&host, conn, &a, &msg, &tx, done);
     });
     None
 }
 
-fn answer(host: &Host, conn: u64, msg: &Value, tx: &Sender, done: Done) {
-    let what = msg["what"].as_str().unwrap_or_default();
-    let provider = msg["provider"].as_str();
-    let profile = msg["id"].as_str().unwrap_or_default().to_owned();
+fn answer(host: &Host, conn: u64, a: &wire::Accounts, msg: &Value, tx: &Sender, done: Done) {
+    let what = a.what;
+    let provider = a.provider.map(|p| match p {
+        AccountsProvider::Claude => "claude",
+        AccountsProvider::Codex => "codex",
+        AccountsProvider::Antigravity => "antigravity",
+    });
+    let profile = a.id.clone().unwrap_or_default();
+    let name = a.name.as_deref();
+    fn given(v: &Option<String>) -> Option<&str> {
+        v.as_deref().filter(|v| !v.is_empty())
+    }
     let dir = host.lock().unwrap().dir.clone();
     let key_of = |profile: &str| {
         let p = store::account(profile)
@@ -1046,37 +1051,30 @@ fn answer(host: &Host, conn: u64, msg: &Value, tx: &Sender, done: Done) {
     // (Ok(true): answered already, by a task of its own or a sign-in's end)
     let result: Result<bool, StoreError> = (|| {
         match what {
-            "list" => {}
-            "add" => {
-                if provider == Some("claude") && crate::state::truthy(&msg["folder"]) {
-                    let folder = signed_in_folder(msg["folder"].as_str().unwrap_or_default())?;
-                    store::add(
-                        "claude",
-                        msg["name"].as_str(),
-                        &folder,
-                        Some("folder"),
-                        None,
-                    )?;
+            AccountsWhat::List => {}
+            AccountsWhat::Add => {
+                if provider == Some("claude") && let Some(folder) = given(&a.folder) {
+                    let folder = signed_in_folder(folder)?;
+                    store::add("claude", name, &folder, Some("folder"), None)?;
                 } else if provider == Some("claude") {
-                    let token = store::check_token(msg["token"].as_str())?;
-                    store::add("claude", msg["name"].as_str(), &token, None, None)?;
-                } else if provider == Some("antigravity") && crate::state::truthy(&msg["home"]) {
-                    let home =
-                        signed_in_antigravity_home(msg["home"].as_str().unwrap_or_default())?;
-                    let id = store::add("antigravity", msg["name"].as_str(), &home, None, None)?;
+                    let token = store::check_token(a.token.as_deref())?;
+                    store::add("claude", name, &token, None, None)?;
+                } else if provider == Some("antigravity") && let Some(home) = given(&a.home) {
+                    let home = signed_in_antigravity_home(home)?;
+                    let id = store::add("antigravity", name, &home, None, None)?;
                     crate::providers::antigravity_signed_in(host, &id);
-                } else if crate::state::truthy(&msg["home"]) {
-                    let home = signed_in_home(msg["home"].as_str().unwrap_or_default())?;
-                    store::add("codex", msg["name"].as_str(), &home, None, None)?;
-                } else if msg.get("token").is_some() {
-                    store::add_codex_key(msg["name"].as_str(), msg["token"].as_str())?;
+                } else if let Some(home) = given(&a.home) {
+                    let home = signed_in_home(home)?;
+                    store::add("codex", name, &home, None, None)?;
+                } else if a.token.is_some() {
+                    store::add_codex_key(name, a.token.as_deref())?;
                 } else {
                     return Err(StoreError::Say("subscriptions.not_chatgpt"));
                 }
             }
-            "rename" => store::rename(&profile, msg["name"].as_str())?,
-            "token" => {
-                store::replace_token(&profile, msg["token"].as_str())?;
+            AccountsWhat::Rename => store::rename(&profile, name)?,
+            AccountsWhat::Token => {
+                store::replace_token(&profile, a.token.as_deref())?;
                 let mut server = host.lock().unwrap();
                 let sid = chat_of(&server, conn, msg);
                 ended(
@@ -1088,7 +1086,7 @@ fn answer(host: &Host, conn: u64, msg: &Value, tx: &Sender, done: Done) {
                     true,
                 );
             }
-            "remove" => {
+            AccountsWhat::Remove => {
                 let removed = store::account(&profile);
                 let (provider, folder, kind) = store::remove(&profile)?;
                 forget_usage(&profile);
@@ -1113,15 +1111,15 @@ fn answer(host: &Host, conn: u64, msg: &Value, tx: &Sender, done: Done) {
                     );
                 }
             }
-            "disable" | "auto_disable" => {
+            AccountsWhat::Disable | AccountsWhat::AutoDisable => {
                 let key = key_of(&profile);
-                let on = crate::state::truthy(&msg["on"]);
-                if what == "disable" {
+                let on = a.on == Some(true);
+                if what == AccountsWhat::Disable {
                     store::set_switch(&key, Some(on), None)?;
                 } else {
                     store::set_switch(&key, None, Some(on))?;
                 }
-                let off = what == "disable" && on;
+                let off = what == AccountsWhat::Disable && on;
                 let mut server = host.lock().unwrap();
                 if off {
                     subscription_disabled(&mut server, &key);
@@ -1129,16 +1127,16 @@ fn answer(host: &Host, conn: u64, msg: &Value, tx: &Sender, done: Done) {
                     crate::hostresume::switched(&mut server);
                 }
             }
-            "auto_resume" => {
-                store::set_auto_resume(&key_of(&profile), crate::state::truthy(&msg["on"]))?;
+            AccountsWhat::AutoResume => {
+                store::set_auto_resume(&key_of(&profile), a.on == Some(true))?;
                 crate::hostresume::switched(&mut host.lock().unwrap());
             }
-            "use" => use_account(host, &msg["session"], &profile)?,
-            "usage" => {
+            AccountsWhat::Use => use_account(host, a.session.as_deref().unwrap_or_default(), &profile)?,
+            AccountsWhat::Usage => {
                 usage_answer(host, msg, tx);
                 return Ok(true);
             }
-            "sign_in" => {
+            AccountsWhat::SignIn => {
                 let of = store::account(&profile)
                     .and_then(|a| a["provider"].as_str().map(str::to_owned));
                 if provider == Some("claude") || of.as_deref() == Some("claude") {
@@ -1158,11 +1156,7 @@ fn answer(host: &Host, conn: u64, msg: &Value, tx: &Sender, done: Done) {
                 }
                 return codex_sign_in(host, conn, msg, tx).map(|_| true);
             }
-            _ => {
-                return Err(StoreError::Os(std::io::Error::other(
-                    "accounts takes list, add, rename, token, remove, disable, auto_disable, auto_resume, use, usage, sign_in, code or callback",
-                )));
-            }
+            AccountsWhat::Code | AccountsWhat::Callback => {}
         }
         Ok(false)
     })();
@@ -1921,11 +1915,11 @@ pub(crate) fn subscription_disabled(server: &mut Server, key: &str) {
 }
 
 /// A chat moved onto another of its host's accounts for its model's provider (serversessions.use_account).
-fn use_account(host: &Host, sid: &Value, profile: &str) -> Result<(), StoreError> {
+fn use_account(host: &Host, sid: &str, profile: &str) -> Result<(), StoreError> {
     let (program, was, transcript, thread) = {
         let mut server = host.lock().unwrap();
         let dir = server.dir.clone();
-        let s = sid.as_str().and_then(|sid| server.sessions.get(sid));
+        let s = server.sessions.get(sid);
         let program = s.map(|s| crate::sessions::program(s.meta.model.as_deref()));
         let Some(program) = program.filter(|p| store::PROVIDERS.contains(p)) else {
             return Err(StoreError::Say("subscriptions.no_account_here"));
@@ -1962,7 +1956,7 @@ fn use_account(host: &Host, sid: &Value, profile: &str) -> Result<(), StoreError
             s.meta.cli_id.as_deref().map(str::to_owned),
         )
     };
-    let sid = sid.as_str().unwrap_or_default().to_owned();
+    let sid = sid.to_owned();
     let path = carry_chat(
         program,
         thread.as_deref(),

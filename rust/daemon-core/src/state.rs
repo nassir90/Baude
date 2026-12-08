@@ -634,6 +634,11 @@ impl Session {
     }
 }
 
+/// A wire message as it's sent.
+pub(crate) fn encode(message: impl baude_wire::Message) -> Value {
+    serde_json::to_value(message).expect("a wire type encodes")
+}
+
 /// A number as the wire has it (a NaN or infinity, which JSON hasn't, as 0).
 pub(crate) fn number(x: f64) -> serde_json::Number {
     serde_json::Number::from_f64(x).unwrap_or_else(|| 0.into())

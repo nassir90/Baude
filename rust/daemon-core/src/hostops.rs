@@ -117,7 +117,10 @@ pub(crate) fn handle(
         "mcp" | "mcp_close" | "mcp_line" => {
             // (a connection relaying nothing: on to the chats' path, which says "no session None")
             return crate::mcprelay::line(server, conn, msg)
-                .or_else(|| crate::sessions::handle(server, conn, msg));
+                .or_else(|| {
+                    let request = baude_wire::Request::decode(msg).ok()?;
+                    crate::sessions::handle(server, conn, &request, msg)
+                });
         }
         "kube_follow" | "docker_follow" => {
             let (host, msg, kube) = (host.clone(), msg.clone(), op == "kube_follow");

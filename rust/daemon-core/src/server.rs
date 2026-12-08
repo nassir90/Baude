@@ -699,7 +699,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         return Dispatch::Continue;
     }
     let mut server = host.lock().unwrap();
-    let _request = match Request::decode(&msg) {
+    let request = match Request::decode(&msg) {
         Ok(request) => request,
         Err(not) => {
             server.send(conn, not_a_request(&msg, &not));
@@ -964,7 +964,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         "task_report" | "task_ask" => crate::tasks::script_op(&mut server, conn, &msg),
         "task_output" => Some(crate::tasks::task_output(&server, conn, &msg)),
         op if crate::hostops::handles(op) => crate::hostops::handle(host, &mut server, conn, &msg),
-        _ => sessions::handle(&mut server, conn, &msg),
+        _ => sessions::handle(&mut server, conn, &request, &msg),
     };
     if let Some(result) = result {
         server.send(conn, result);

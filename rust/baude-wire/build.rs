@@ -14,6 +14,9 @@ fn main() {
     let mut generated = String::new();
     // (every request's op and type, for the one Request enum a host decodes what it's sent into)
     let mut requests: Vec<(String, proc_macro2::Ident)> = Vec::new();
+    // (each request's req and session fields, as Request's accessors read them)
+    let mut req_reads = Vec::new();
+    let mut session_reads = Vec::new();
     // (every type's Default, if all it holds has one: a reply is built with ..Default::default())
     let mut defaults: Vec<Defaultable> = Vec::new();
     let type_documents: Vec<_> = types
@@ -38,6 +41,19 @@ fn main() {
             ([_, kind], Some(op)) => {
                 if *kind == "request" {
                     requests.push((op.to_owned(), name.clone()));
+                    let props = &schema["properties"];
+                    let required = |f: &str| schema["required"].as_array().is_some_and(|r| r.iter().any(|x| x == f));
+                    req_reads.push(if props.get("req").is_some() {
+                        quote!(Request::#name(r) => r.req.as_ref().and_then(Option::as_ref))
+                    } else {
+                        quote!(Request::#name(_) => None)
+                    });
+                    session_reads.push(match (&props["session"]["type"], required("session")) {
+                        (Value::String(t), true) if t == "string" => quote!(Request::#name(r) => Some(r.session.as_str())),
+                        (Value::String(t), false) if t == "string" => quote!(Request::#name(r) => r.session.as_deref()),
+                        (Value::Array(_), _) => quote!(Request::#name(r) => r.session.as_ref().and_then(|s| s.as_deref())),
+                        _ => quote!(Request::#name(_) => None),
+                    });
                 }
                 let kind = match *kind {
                     "request" => quote!(Request),
@@ -127,6 +143,20 @@ fn main() {
                     _ => return Err(NotARequest::UnknownOp(op)),
                 };
                 decoded.map_err(|error| NotARequest::Invalid { op, error })
+            }
+
+            /// Its request number, if it has one: its answers carry it back.
+            pub fn req(&self) -> Option<&crate::Integer> {
+                match self {
+                    #(#req_reads,)*
+                }
+            }
+
+            /// The chat it's for, if it's a chat's.
+            pub fn session(&self) -> Option<&str> {
+                match self {
+                    #(#session_reads,)*
+                }
             }
 
             /// Its op.

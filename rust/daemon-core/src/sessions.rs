@@ -10,8 +10,11 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use baude_wire::constants;
 use serde_json::{Value, json};
 
+use baude_wire::{Request, types as wire};
+
 use crate::{
     meta::SessionMeta,
+    state::{encode, from_json},
     agent::{self, Agent, Event},
     bot,
     mesh::{clean_sender, relay_sender},
@@ -56,77 +59,25 @@ fn failure(msg: &Value, issue: Failure) -> Value {
     }
 }
 
-/// The ops Python's serverrun.handle takes to its chats' path (after manage_refused), so one with no session is
-/// answered "no session None" there. in/close/kill/mcp/mcp_close/mcp_line are an agent run's or a relay's only on
-/// their connections; on any other they come here too.
-const SESSION_PATH: &[&str] = &[
-    "always_allow",
-    "answer_task",
-    "archive",
-    "attach",
-    "bot",
-    "bot_docs",
-    "bot_picture",
-    "chat_size",
-    "close",
-    "delete",
-    "detach",
-    "held",
-    "in",
-    "input",
-    "kill",
-    "mcp",
-    "mcp_close",
-    "mcp_line",
-    "memory",
-    "nest",
-    "peek",
-    "persist",
-    "queue",
-    "rename",
-    "resume_cancel",
-    "rotate",
-    "run_task",
-    "seen",
-    "senders",
-    "set_cwd",
-    "stop",
-    "subagents",
-    "task",
-    "task_bind",
-    "task_choices",
-    "task_run",
-    "task_stop",
-    "tasks",
-    "transcript",
-    "trust_folder",
-    "unarchive",
-    "waits_on",
-];
 
-pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
-    let op = msg["op"].as_str().unwrap_or_default();
-    match op {
-        "start" => return Some(start(server, conn, msg).unwrap_or_else(|e| failure(msg, e))),
-        "read_file" => return read_file(server, conn, msg),
+pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Value) -> Option<Value> {
+    match request {
+        Request::Start(_) => return Some(start(server, conn, msg).unwrap_or_else(|e| failure(msg, e))),
+        Request::ReadFile(_) => return read_file(server, conn, msg),
         _ => {}
     }
-    if msg.get("session").is_none() && !SESSION_PATH.contains(&op) {
-        // Past the schema's checks with no session, and one Python answers before its chats' ops: a request whose
-        // module isn't ported to this daemon yet.
+    let Some(sid) = request.session() else {
+        // (a request no module here takes, past the dispatch's: one this host doesn't do)
         return Some(refused(
             msg,
             "unsupported_operation",
             "unsupported operation",
-            format!("no op {} here", crate::text::json_str(&msg["op"])),
-        ));
-    }
-    let Some(sid) = id(&msg["session"]) else {
-        return Some(error(
-            msg,
-            format!("no session {}", display(&msg["session"])),
+            format!("no op {} here", request.op()),
         ));
     };
+    if !crate::state::is_id(sid) {
+        return Some(error(msg, format!("no session {sid}")));
+    }
     let Some(mut session) = server.sessions.remove(sid) else {
         return Some(error(msg, format!("no session {sid}")));
     };
@@ -135,16 +86,19 @@ pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Valu
         return Some(error(msg, format!("session {sid} is being deleted")));
     }
     let mut deleted = false;
-    let result = session_request(server, conn, msg, &mut session, &mut deleted)
+    let result = session_request(server, conn, request, msg, &mut session, &mut deleted)
         .unwrap_or_else(|e| Some(failure(msg, e)));
     if !deleted {
         server.sessions.insert(sid.to_owned(), session);
     }
-    let op_done = result.as_ref().map(|r| r["op"].clone());
-    if op_done == Some(json!("archived")) {
-        crate::inbox::chat_gone(server, sid, false);
-    } else if op_done == Some(json!("deleted")) {
-        crate::inbox::chat_gone(server, sid, true);
+    match request {
+        Request::Archive(_) if result.as_ref().is_some_and(|r| r["op"] == "archived") => {
+            crate::inbox::chat_gone(server, sid, false)
+        }
+        Request::Delete(_) if result.as_ref().is_some_and(|r| r["op"] == "deleted") => {
+            crate::inbox::chat_gone(server, sid, true)
+        }
+        _ => {}
     }
     result
 }
@@ -278,16 +232,10 @@ fn mode(program: &str, requested: &str) -> String {
     }
 }
 
-fn environment(value: &Value) -> std::collections::BTreeMap<String, String> {
-    value
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(name, val)| {
-            let val = val.as_str()?;
-            (!name.is_empty() && !name.contains(['\0', '=']) && !val.contains('\0'))
-                .then(|| (name.clone(), val.to_owned()))
-        })
+fn environment(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    env.iter()
+        .filter(|(name, val)| !name.is_empty() && !name.contains(['\0', '=']) && !val.contains('\0'))
+        .map(|(name, val)| (name.clone(), val.clone()))
         .collect()
 }
 
@@ -345,7 +293,7 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
         }
         let session = server.sessions.get_mut(sid).unwrap();
         if msg["env"].is_object() {
-            session.environment = environment(&msg["env"]);
+            session.environment = environment(&serde_json::from_value(msg["env"].clone()).unwrap_or_default());
         }
         server.dirty = true;
         return Ok(reply(
@@ -562,7 +510,7 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
     let source_id = source.map(|s| s.session_id().to_owned());
     let mut session = Session {
         meta,
-        environment: environment(&msg["env"]),
+        environment: environment(&serde_json::from_value(msg["env"].clone()).unwrap_or_default()),
         ..Session::default()
     };
     if let Some((_, text)) = server.prefetched.take_if(|(c, _)| *c == conn) {
@@ -677,26 +625,27 @@ pub(crate) fn senders_path(dir: &Path, sid: &str) -> PathBuf {
 fn session_request(
     server: &mut Server,
     conn: u64,
+    request: &Request,
     msg: &Value,
     session: &mut Session,
     deleted: &mut bool,
 ) -> Result<Option<Value>, Failure> {
+    let req = Some(request.req().cloned());
     let sid = session.session_id().to_owned();
-    let op = msg["op"].as_str().unwrap_or_default();
-    let read = op == "memory" && msg["text"].is_null() && msg["seen"].is_null()
-        || op == "bot_docs" && msg["action"] != "write"
-        || matches!(
-            op,
-            "attach"
-                | "detach"
-                | "transcript"
-                | "subagents"
-                | "senders"
-                | "peek"
-                | "chat_size"
-                | "bot_picture"
-        );
-    let read = read || crate::tasks::takes(op) && crate::tasks::reads(msg);
+    let op = request.op();
+    let read = match request {
+        Request::Memory(m) => m.text.is_none() && m.seen.is_none(),
+        Request::BotDocs(d) => d.action != wire::BotDocsAction::Write,
+        Request::Attach(_)
+        | Request::Detach(_)
+        | Request::Transcript(_)
+        | Request::Subagents(_)
+        | Request::SendersOp(_)
+        | Request::Peek(_)
+        | Request::ChatSize(_)
+        | Request::BotPicture(_) => true,
+        _ => crate::tasks::takes(op) && crate::tasks::reads(msg),
+    };
     let capability = if read { "manage_read" } else { "manage_write" };
     if !server.allowed(conn, capability, Some(session)) {
         return Ok(Some(deny(msg, capability)));
@@ -704,16 +653,13 @@ fn session_request(
     if crate::tasks::takes(op) {
         return Ok(Some(crate::tasks::session_op(server, conn, msg, session)));
     }
-    let simple = |op| reply(msg, op, json!({"session": sid}));
     let bad = |detail: &str| Ok(Some(error(msg, detail)));
     let mut changed = false;
-    let result = match op {
-        "attach" => {
+    let result = match request {
+        Request::Attach(attach) => {
             let writes = server.allowed(conn, "manage_write", Some(session));
-            if (msg["env"].is_object()
-                || msg["always_allow"]
-                    .as_array()
-                    .is_some_and(|v| !v.is_empty()))
+            let tools = attach.always_allow.as_deref().unwrap_or_default();
+            if (attach.env.is_some() || !tools.is_empty())
                 && (!writes || !server.allowed(conn, "shell", Some(session)))
             {
                 return Ok(Some(deny(
@@ -722,34 +668,33 @@ fn session_request(
                 )));
             }
             if writes {
-                if msg["env"].is_object() {
-                    session.environment = environment(&msg["env"]);
+                if let Some(env) = &attach.env {
+                    session.environment = environment(env);
                 }
-                add_tools(&mut session.allowed, &msg["always_allow"]);
+                session.allowed.extend(tools.iter().cloned());
             }
-            if writes && msg["answers"] != false {
+            if writes && attach.answers != Some(false) {
                 session.answerers.insert(conn);
             } else {
                 session.answerers.remove(&conn);
             }
             session.attached = true;
-            session
-                .viewers
-                .entry(conn)
-                .and_modify(|live| *live |= msg["live"] == true)
-                .or_insert(msg["live"] == true);
+            let live = attach.live == Some(true);
+            session.viewers.entry(conn).and_modify(|l| *l |= live).or_insert(live);
             crate::autofix::held(server, session, conn);
-            reply(
-                msg,
-                "attached",
-                json!({
-                    "session":crate::bot::listing(server, &session),"asks":session.asks.values().collect::<Vec<_>>(),
-                    "writes":writes,"login":crate::accounts::attached(server, conn, session.session_id()),"draft":writes.then(||&session.meta.composer),
-                    "queue":writes.then(||&session.meta.queue),
-                }),
-            )
+            encode(wire::Attached {
+                req,
+                session: Some(crate::bot::listing(server, session)),
+                // (each its agent's own permission request: any JSON its agent sends)
+                asks: Some(session.asks.values().map(from_json).collect()),
+                writes: Some(writes),
+                login: Some(from_json(crate::accounts::attached(server, conn, session.session_id()))),
+                draft: Some(session.meta.composer.clone().filter(|_| writes)),
+                queue: Some(session.meta.queue.clone().filter(|_| writes)),
+                ..Default::default()
+            })
         }
-        "detach" => {
+        Request::Detach(_) => {
             session.viewers.remove(&conn);
             session.answerers.remove(&conn);
             server.updated.insert(sid.clone(), Instant::now());
@@ -761,15 +706,15 @@ fn session_request(
             }
             return Ok(None);
         }
-        "stop" => {
+        Request::Stop(stop) => {
             if let Some(proc) = &mut session.process {
-                proc.stop(false, msg["restart"] == true);
+                proc.stop(false, stop.restart == Some(true));
             }
-            simple("stopped")
+            encode(wire::Stopped { req, session: sid, ..Default::default() })
         }
-        "input" => {
+        Request::Input(_) => {
             let inner = &msg["msg"];
-            let request = &inner["request"];
+            let asked = &inner["request"];
             let response = &inner["response"];
             let going = inner["type"] == "user";
             let command_perm = inner["type"] == "control_response"
@@ -778,8 +723,8 @@ fn session_request(
                     .and_then(|id| session.asks.get(&id))
                     .is_none_or(|ask| shell_tool(&ask["request"]["tool_name"]));
             let command_mode = inner["type"] == "control_request"
-                && request["subtype"] == "set_permission_mode"
-                && !safe_mode(request["mode"].as_str());
+                && asked["subtype"] == "set_permission_mode"
+                && !safe_mode(asked["mode"].as_str());
             if (command_perm || command_mode || going && unsafe_session(session))
                 && !server.allowed(conn, "shell", Some(session))
             {
@@ -792,28 +737,29 @@ fn session_request(
                 return Ok(Some(deny(msg, "browser_write")));
             }
             input(server, conn, msg, session, msg["msg"].clone(), false)?;
-            return Ok((!msg["req"].is_null()).then(|| simple("accepted")));
+            return Ok(request
+                .req()
+                .map(|_| encode(wire::Accepted { req, session: sid, ..Default::default() })));
         }
-        "archive" | "unarchive" => {
-            if op == "archive"
-                && let Some(proc) = &mut session.process
-            {
+        Request::Archive(_) | Request::Unarchive(_) => {
+            let archive = matches!(request, Request::Archive(_));
+            if archive && let Some(proc) = &mut session.process {
                 proc.stop(false, false);
             }
             let meta = &mut session.meta;
-            meta.archived = op == "archive";
+            meta.archived = archive;
             meta.bot_child_archive_at = None;
-            if op == "unarchive" && std::mem::take(&mut meta.bot_child_done) {
+            if !archive && std::mem::take(&mut meta.bot_child_done) {
                 meta.bot_child_reused = true;
             }
             changed = true;
-            simple(if op == "archive" {
-                "archived"
+            if archive {
+                encode(wire::Archived { req, session: sid, ..Default::default() })
             } else {
-                "unarchived"
-            })
+                encode(wire::Unarchived { req, session: sid, ..Default::default() })
+            }
         }
-        "delete" => {
+        Request::Delete(_) => {
             if let Some(proc) = &mut session.process {
                 proc.stop(true, false);
                 session.deleting = Some((conn, msg.clone()));
@@ -847,27 +793,29 @@ fn session_request(
             server.session_event(session, json!({"op":"deleted","session":sid}), false, None);
             *deleted = true;
             server.dirty = true;
-            reply(msg, "deleted", json!({"session":sid,"trashed":trashed}))
+            let trashed = trashed.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            encode(wire::Deleted { req, session: sid, trashed: Some(trashed), ..Default::default() })
         }
-        "always_allow" => {
+        Request::AlwaysAllow(allow) => {
             if !server.allowed(conn, "shell", Some(session)) {
                 return Ok(Some(deny(msg, "shell")));
             }
-            if msg["add"].is_array() {
-                add_tools(&mut session.allowed, &msg["add"]);
+            if let Some(add) = &allow.add {
+                session.allowed.extend(add.iter().cloned());
             } else {
                 session.allowed.clear();
-                add_tools(&mut session.allowed, &msg["tools"]);
+                session.allowed.extend(allow.tools.iter().flatten().cloned());
             }
             server.dirty = true;
-            reply(
-                msg,
-                "allowed",
-                json!({"session":sid,"tools":session.allowed}),
-            )
+            encode(wire::Allowed {
+                req,
+                session: sid,
+                tools: Some(session.allowed.iter().cloned().collect()),
+                ..Default::default()
+            })
         }
-        "set_cwd" => {
-            let cwd = match folder(msg["cwd"].as_str().unwrap_or_default()) {
+        Request::SetCwd(set) => {
+            let cwd = match folder(set.cwd.as_deref().unwrap_or_default()) {
                 Ok(cwd) => cwd,
                 Err(Failure::Value(detail)) => return Ok(Some(error(msg, detail))),
                 Err(other) => return Err(other),
@@ -880,9 +828,9 @@ fn session_request(
                 proc.stop(true, true);
             }
             changed = true;
-            reply(msg, "cwd_set", json!({"session":sid,"cwd":cwd}))
+            encode(wire::CwdSet { req, session: sid, cwd: Some(cwd.to_string_lossy().into_owned()), ..Default::default() })
         }
-        "rename" => {
+        Request::Rename(_) => {
             let title = tidy(&display(&msg["title"]), 200);
             if title.is_empty() || msg["title"].is_null() {
                 return Err(invalid("a title can't be empty"));
@@ -906,27 +854,33 @@ fn session_request(
                 json!({"session": crate::bot::listing(server, &session)}),
             )
         }
-        "senders" => {
+        Request::SendersOp(_) => {
             let path = senders_path(&server.dir, &sid);
-            let senders = if path.exists() {
-                let Some(mut senders) = read_json(&path).filter(Value::is_object) else {
+            let senders: BTreeMap<String, wire::StoredSender> = if path.exists() {
+                let Some(senders) = fs::read(&path)
+                    .ok()
+                    .and_then(|text| serde_json::from_slice::<BTreeMap<String, Value>>(&text).ok())
+                else {
                     return bad("its sender store couldn't be read: see the host's log");
                 };
+                // (one a host wrote that isn't a sender, or under no message's id, left out)
                 senders
-                    .as_object_mut()
-                    .unwrap()
-                    .retain(|id_, v| id(&json!(id_)).is_some() && v.is_object());
-                senders
+                    .into_iter()
+                    .filter(|(uuid, _)| crate::state::is_id(uuid))
+                    .filter_map(|(uuid, s)| Some((uuid, serde_json::from_value(s).ok()?)))
+                    .collect()
             } else {
-                json!({})
+                BTreeMap::new()
             };
-            reply(
-                msg,
-                "senders",
-                json!({"session":sid,"senders":senders,"rev":session.meta.senders}),
-            )
+            encode(wire::SendersReply {
+                req,
+                session: sid,
+                senders: Some(senders),
+                rev: Some((session.meta.senders as i64).into()),
+                ..Default::default()
+            })
         }
-        "chat_size" => {
+        Request::ChatSize(_) => {
             // Worked out from its transcript as it is, off the host's lock: never kept.
             let path = session.transcript(&server.dir);
             let Some(tx) = server.connections.get(&conn).map(|c| c.tx.clone()) else {
@@ -945,7 +899,7 @@ fn session_request(
             });
             return Ok(None);
         }
-        "transcript" | "subagents" => {
+        Request::Transcript(_) | Request::Subagents(_) => {
             let path = session.transcript(&server.dir);
             let mut fields = if op == "transcript" {
                 read_lines(path.as_deref(), &msg["offset"], &msg["limit"])
@@ -959,21 +913,17 @@ fn session_request(
             fields["session"] = json!(sid);
             reply(msg, op, fields)
         }
-        "seen" => {
+        Request::Seen(seen) => {
             if let Some(ended) = &session.meta.ended
                 && session.meta.seen.as_ref() != Some(ended)
-                && msg["upto"].as_i64().unwrap_or(0) >= ended.size.as_i64().unwrap_or(i64::MAX)
+                && seen.upto.as_i64().unwrap_or(0) >= ended.size.as_i64().unwrap_or(i64::MAX)
             {
                 session.meta.seen = Some(ended.clone());
                 changed = true;
             }
-            reply(
-                msg,
-                "seen_set",
-                json!({"session":sid,"seen":session.meta.seen}),
-            )
+            encode(wire::SeenSet { req, session: sid, seen: Some(session.meta.seen.clone()), ..Default::default() })
         }
-        "peek" => {
+        Request::Peek(_) => {
             // (what its turn's tools look at, small, for Running's pictures, #492: on a thread of its own)
             let peeks = if session.busy && session.asks.is_empty() {
                 session.this_turns_peeks()
@@ -1009,14 +959,15 @@ fn session_request(
             });
             return Ok(None);
         }
-        "persist" => {
+        Request::Persist(_) => {
             reuse(session);
             changed = true;
-            simple("persisted")
+            encode(wire::Persisted { req, session: sid, ..Default::default() })
         }
-        "nest" => {
-            let Some(bot) = id(&msg["under"])
-                .and_then(|id| server.sessions.get(id))
+        Request::Nest(nest) => {
+            let Some(bot) = server
+                .sessions
+                .get(&nest.under)
                 .filter(|s| s.meta.bot.is_some())
             else {
                 return bad("there's no Bot here to put it under (one of its own chats can't be)");
@@ -1059,14 +1010,14 @@ fn session_request(
             reuse(session);
             session.meta.bot_child_reused = true;
             changed = true;
-            reply(msg, "nested", json!({"session":sid,"under":under}))
+            encode(wire::Nested { req, session: sid, under: Some(under), ..Default::default() })
         }
-        "resume_cancel" => {
-            session.meta.resume_at = Default::default();
+        Request::ResumeCancel(_) => {
+            session.meta.resume_at = None;
             changed = true;
-            simple("resume_cancelled")
+            encode(wire::ResumeCancelled { req, session: sid, ..Default::default() })
         }
-        "bot" => {
+        Request::Bot(_) => {
             if msg["bot"].is_object() {
                 for capability in ["shell", "browser_write"] {
                     if !server.allowed(conn, capability, Some(session)) {
@@ -1082,9 +1033,9 @@ fn session_request(
                 Err(detail) => return Err(invalid(detail)),
             }
         }
-        "bot_picture" => bot::picture(server, session, msg)?,
-        "rotate" => crate::rotate::op(server, session, msg),
-        "memory" => {
+        Request::BotPicture(_) => bot::picture(server, session, msg)?,
+        Request::Rotate(_) => crate::rotate::op(server, session, msg),
+        Request::Memory(_) => {
             if session.meta.bot.is_none() {
                 bot::not_a_bot(msg)
             } else {
@@ -1099,7 +1050,7 @@ fn session_request(
                 ));
             }
         }
-        "bot_docs" => {
+        Request::BotDocs(_) => {
             let (dir, meta, request) = (server.dir.clone(), session.meta.clone(), msg.clone());
             let changed = msg["action"] == "write" || msg["action"] == "review";
             return Ok(docs_off_lock(
@@ -1112,8 +1063,8 @@ fn session_request(
                 move |server, answer| server.info_dirty |= changed && answer["op"] == "bot_docs",
             ));
         }
-        "draft_save" => return save_draft(server, conn, msg, session).map(Some),
-        "queue" => {
+        Request::DraftSave(_) => return save_draft(server, conn, msg, session).map(Some),
+        Request::QueueOp(_) => {
             let sending =
                 msg["add"].as_array().is_some_and(|q| !q.is_empty()) || msg["upto"].is_string();
             if sending && unsafe_session(session) && !server.allowed(conn, "shell", Some(session)) {
@@ -1127,12 +1078,11 @@ fn session_request(
             }
             return queue_change(server, conn, msg, session).map(Some);
         }
-        "held" => {
-            let Some(index) = session.meta.held.iter().position(|item| msg["id"] == item.id.as_str()) else {
+        Request::HeldOp(held) => {
+            let Some(removed) = session.meta.held.iter().find(|h| h.id == held.id).cloned() else {
                 return bad("no such message held for it");
             };
-            let removed = session.meta.held[index].clone();
-            if msg["send"] == true {
+            if held.send == Some(true) {
                 input(
                     server,
                     conn,
@@ -1144,9 +1094,9 @@ fn session_request(
             }
             session.meta.held.retain(|h| h.id != removed.id);
             changed = true;
-            simple("held")
+            encode(wire::HeldReply { req, session: sid, ..Default::default() })
         }
-        "waits_on" => {
+        Request::WaitsOnOp(_) => {
             let on = &msg["on"];
             if id(&on["session"]).is_none() || !on["host"].is_null() && id(&on["host"]).is_none() {
                 return bad("waits_on needs on: {session, host (None: this one)}");
@@ -1176,14 +1126,9 @@ fn session_request(
                 });
             }
             session.save(&server.dir)?;
-            simple("waits_on")
+            encode(wire::WaitsOnReply { req, session: sid, ..Default::default() })
         }
-        _ => refused(
-            msg,
-            "unsupported_operation",
-            "unsupported operation",
-            format!("no op {} here", crate::text::json_str(&msg["op"])),
-        ),
+        _ => refused(msg, "unsupported_operation", "unsupported operation", format!("no op {op} here")),
     };
     if changed {
         session.save(&server.dir)?;
@@ -2138,7 +2083,9 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
     }
     if let Some((conn, request)) = pending {
         // A delete accepted earlier remains authorized when the requesting head disconnects.
-        if let Some(answer) = handle(server, conn, &request) {
+        if let Ok(decoded) = Request::decode(&request)
+            && let Some(answer) = handle(server, conn, &decoded, &request)
+        {
             server.send(conn, answer);
         }
     }

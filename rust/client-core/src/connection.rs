@@ -14,9 +14,13 @@ use std::{
 use backon::{BackoffBuilder, ExponentialBuilder};
 use baude_wire::{
     Kind, Message, constants,
-    types::{Info, Where},
+    types::{
+        Error as WireError, Hello, HelloOp, HelloReply, Inbox, InboxOp, Info, Ping, PingOp, Relay,
+        RelayOp, Relayed, Subscribe, SubscribeOp, Where,
+    },
 };
 use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
@@ -25,6 +29,7 @@ pub use crate::reach::{runtime_dir, socket_path};
 use crate::{
     reach::{self, Channel, Diagnostics},
     rt::{self, Instant, Interval, Task},
+    state::DesktopUpdate,
 };
 
 pub(crate) const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -142,14 +147,70 @@ pub enum Error {
     Protocol(String),
 }
 
-type Pending = Arc<Mutex<HashMap<i64, mpsc::Sender<Value>>>>;
+/// One wire frame received from a host, with its header (`op`, `req`) already validated.
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub op: String,
+    pub req: Option<i64>,
+    raw: Arc<str>,
+}
+
+impl Frame {
+    /// Decode this frame into a generated wire message type, checking that its `op` matches.
+    pub fn decode<T: Message>(&self) -> Result<T, Error> {
+        if self.op != T::OP {
+            return Err(self.into_error());
+        }
+        baude_wire::decode_line(self.raw.as_bytes()).map_err(Error::Json)
+    }
+
+    /// Decode this frame into a caller-defined tagged enum (e.g. `#[serde(tag = "op")]`) or struct.
+    pub fn decode_as<T: DeserializeOwned>(&self) -> Result<T, Error> {
+        serde_json::from_str(&self.raw).map_err(Error::Json)
+    }
+
+    /// If this frame is a wire `error` reply, decode it as `baude_wire::types::Error`.
+    pub fn decode_error(&self) -> Option<WireError> {
+        (self.op == WireError::OP)
+            .then(|| baude_wire::decode_line(self.raw.as_bytes()).ok())
+            .flatten()
+    }
+
+    /// Turn an unexpected or error frame into a protocol `Error`.
+    pub fn into_error(&self) -> Error {
+        if let Some(err) = self.decode_error() {
+            return Error::Protocol(err.error);
+        }
+        #[derive(Deserialize)]
+        struct Fallback {
+            error: Option<String>,
+        }
+        let text = serde_json::from_str::<Fallback>(&self.raw)
+            .ok()
+            .and_then(|f| f.error)
+            .unwrap_or_else(|| "unexpected host reply".into());
+        Error::Protocol(text)
+    }
+
+    /// Raw JSON line text as received on the wire.
+    pub fn raw(&self) -> &str {
+        &self.raw
+    }
+
+    // Transitional bridge for callers still migrating from untyped Replies; deleted once none remain.
+    pub(crate) fn into_value(self) -> Result<Value, Error> {
+        serde_json::from_str(&self.raw).map_err(Error::Json)
+    }
+}
+
+type Pending = Arc<Mutex<HashMap<i64, mpsc::Sender<Frame>>>>;
 
 /// Maintains the connection until dropped. Dropping it closes only this connection.
 pub struct Connection {
     pub server: Info,
     pub client: Client,
-    /// An ordered copy of unsolicited frames and replies that update desktop state.
-    pub updates: mpsc::Receiver<Value>,
+    /// An ordered stream of typed unsolicited events and state-updating replies.
+    pub updates: mpsc::Receiver<DesktopUpdate>,
     /// Becomes Some when the connection ends. Cached state can remain visible.
     pub disconnected: watch::Receiver<Option<String>>,
     _worker: Task,
@@ -166,45 +227,41 @@ impl Connection {
             if !valid_id(member) {
                 return Err(Error::Protocol("invalid mesh member id".into()));
             }
-            let mut relay = json!({"op": "relay", "to": member, "req": 0});
-            if let Some(chat) = &identity.as_chat {
-                relay["as"] = json!(chat);
-            }
-            if identity.as_meta {
-                relay["as_meta"] = json!(true);
-            }
-            if let Some(agent) = identity
-                .as_agent
-                .as_ref()
-                .filter(|_| identity.as_chat.is_none() && !identity.as_meta)
-            {
-                relay["as_agent"] = json!(agent);
-            }
-            exchange(
+            let relay = Relay {
+                op: RelayOp::Value,
+                req: Some(Some(0.into())),
+                trace: None,
+                to: Some(member.clone()),
+                as_agent: identity
+                    .as_agent
+                    .as_ref()
+                    .filter(|_| identity.as_chat.is_none() && !identity.as_meta)
+                    .cloned(),
+                as_meta: identity.as_meta.then_some(true),
+                r#as: identity.as_chat.clone(),
+            };
+            let _: Relayed = exchange(
                 &mut channel,
-                relay,
-                "relayed",
+                &relay,
                 Duration::from_secs(constants::OPEN_S as u64 + 5),
             )
             .await?;
         }
-        let mut hello =
-            json!({"op": "hello", "client": identity.client, "version": constants::VERSION});
-        if let Some(commit) = &identity.commit {
-            hello["commit"] = json!(commit);
-        }
-        if matches!(endpoint, Endpoint::Local | Endpoint::Unix(_)) {
-            hello["here"] = json!(true);
-            if let Some(chat) = &identity.as_chat {
-                hello["as"] = json!(chat);
-            }
-        }
-        let handshake = exchange(&mut channel, hello, "hello", HELLO_TIMEOUT).await;
-        let reply = match handshake {
+        let local = matches!(endpoint, Endpoint::Local | Endpoint::Unix(_));
+        let hello = Hello {
+            op: HelloOp::Value,
+            req: None,
+            client: Some(identity.client.clone()),
+            version: Some(constants::VERSION.into()),
+            commit: identity.commit.clone(),
+            here: local.then_some(true),
+            r#as: local.then(|| identity.as_chat.clone()).flatten(),
+            task: None,
+        };
+        let reply: HelloReply = match exchange(&mut channel, &hello, HELLO_TIMEOUT).await {
             Ok(reply) => reply,
             Err(error) => return Err(with_diagnostics(error, &diagnostics)),
         };
-        let reply: baude_wire::types::HelloReply = serde_json::from_value(reply)?;
         let server = reply
             .server
             .ok_or_else(|| Error::Protocol("host hello has no server info".into()))?;
@@ -250,7 +307,7 @@ pub enum DesktopEvent {
         server: Box<Info>,
         client: Client,
     },
-    Update(Value),
+    Update(DesktopUpdate),
     Disconnected {
         host: Option<String>,
         reason: String,
@@ -280,8 +337,8 @@ impl DesktopSubscription {
                         match connection.client.subscribe_desktop().await {
                             Ok(_inbox) => {
                                 // The ordered update queue includes the Inbox snapshot.
-                                while let Some(packet) = connection.updates.recv().await {
-                                    if events_tx.send(DesktopEvent::Update(packet)).await.is_err() {
+                                while let Some(update) = connection.updates.recv().await {
+                                    if events_tx.send(DesktopEvent::Update(update)).await.is_err() {
                                         return;
                                     }
                                 }
@@ -355,41 +412,66 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
-async fn exchange(
+fn encode_message<Q: Message>(message: &Q) -> Result<String, Error> {
+    let mut bytes = baude_wire::encode_line(message)?;
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+    String::from_utf8(bytes).map_err(|error| Error::Frame(error.to_string()))
+}
+
+#[derive(Serialize)]
+struct WithReq<'a, Q: Serialize> {
+    req: i64,
+    #[serde(flatten)]
+    body: &'a Q,
+}
+
+fn encode_with_req<Q: Message>(id: i64, message: &Q) -> Result<String, Error> {
+    serde_json::to_string(&WithReq {
+        req: id,
+        body: message,
+    })
+    .map_err(Error::Json)
+}
+
+async fn exchange<Q: Message, R: Message>(
     channel: &mut Channel,
-    message: Value,
-    expected: &str,
+    message: &Q,
     wait: Duration,
-) -> Result<Value, Error> {
+) -> Result<R, Error> {
+    let line = encode_message(message)?;
     rt::timeout(wait, async {
-        channel.send(message.to_string()).await?;
+        channel.send(line).await?;
         loop {
             let reply = read(channel).await?;
-            match reply["op"].as_str() {
-                Some("ping") => continue,
-                Some(op) if op == expected => return Ok(reply),
-                _ => return Err(refusal(&reply)),
+            if reply.op == Ping::OP {
+                continue;
             }
+            if reply.op == R::OP {
+                return reply.decode::<R>();
+            }
+            return Err(reply.into_error());
         }
     })
     .await
     .map_err(|_| Error::Timeout)?
 }
 
-async fn read(channel: &mut Channel) -> Result<Value, Error> {
+async fn read(channel: &mut Channel) -> Result<Frame, Error> {
     loop {
         let line = channel.next().await.ok_or(Error::Closed)??;
         if line.trim().is_empty() {
             continue;
         }
-        return parse(&line);
+        return parse(line);
     }
 }
 
 async fn run(
     channel: Channel,
     mut writes: mpsc::Receiver<String>,
-    updates: &mpsc::Sender<Value>,
+    updates: &mpsc::Sender<DesktopUpdate>,
     pending: &Pending,
 ) -> Error {
     let (writer, reader) = channel.split();
@@ -397,52 +479,38 @@ async fn run(
     // Keep write and read futures separate so a blocked socket write cannot stall reads.
     let read_frames = async {
         loop {
-            let packet = rt::timeout(Duration::from_secs(constants::SILENT_S as u64), async {
+            let frame = rt::timeout(Duration::from_secs(constants::SILENT_S as u64), async {
                 loop {
                     let line = reader.next().await.ok_or(Error::Closed)??;
                     if !line.trim().is_empty() {
-                        return parse(&line);
+                        return parse(line);
                     }
                 }
             })
             .await
             .unwrap_or(Err(Error::Timeout));
-            let packet = match packet {
-                Ok(packet) => packet,
+            let frame = match frame {
+                Ok(frame) => frame,
                 Err(error) => return error,
             };
-            let op = packet["op"].as_str().unwrap();
-            if op == "ping" {
+            if frame.op == Ping::OP {
                 continue;
             }
-            let request = packet["req"].as_i64();
-            let reply = request.and_then(|id| pending.lock().unwrap().get(&id).cloned());
+            let reply = frame
+                .req
+                .and_then(|id| pending.lock().unwrap().get(&id).cloned());
             // These replies and the events surrounding them must reach the reducer in wire order.
-            if request.is_none()
-                || matches!(
-                    op,
-                    "sessions"
-                        | "inbox_reply"
-                        | "tasks"
-                        | "transcript"
-                        | "attached"
-                        | "task_run"
-                        | "draft_changed"
-                        | "inbox_changed"
-                        | "queue_changed"
-                        | "turn_ended"
-                        | "stopping"
-                        | "apps_update"
-                )
-            {
-                if updates.try_send(packet.clone()).is_err() {
-                    return Error::Protocol(
-                        "desktop updates could not keep up with the host".into(),
-                    );
+            if frame.req.is_none() || DesktopUpdate::handles(&frame.op) {
+                if let Ok(Some(update)) = DesktopUpdate::from_frame(&frame) {
+                    if updates.try_send(update).is_err() {
+                        return Error::Protocol(
+                            "desktop updates could not keep up with the host".into(),
+                        );
+                    }
                 }
             }
             if let Some(reply) = reply {
-                if let Err(mpsc::error::TrySendError::Full(_)) = reply.try_send(packet) {
+                if let Err(mpsc::error::TrySendError::Full(_)) = reply.try_send(frame) {
                     return Error::Protocol(
                         "request replies could not keep up with the host".into(),
                     );
@@ -453,9 +521,10 @@ async fn run(
     let write_frames = async {
         let mut writer = writer;
         let mut ping = Interval::new(Duration::from_secs(constants::PING_S as u64));
+        let ping_line = encode_message(&Ping { op: PingOp::Value }).expect("ping encodes");
         loop {
             let line = tokio::select! {
-                _ = ping.tick() => r#"{"op":"ping"}"#.into(),
+                _ = ping.tick() => ping_line.clone(),
                 next = writes.recv() => match next { Some(line) => line, None => return Error::Closed },
             };
             if let Err(error) = writer.send(line).await {
@@ -466,21 +535,22 @@ async fn run(
     tokio::select! { error = read_frames => error, error = write_frames => error }
 }
 
-fn parse(line: &str) -> Result<Value, Error> {
-    let value: Value = serde_json::from_str(line)?;
-    if value["op"].as_str().is_none() {
-        return Err(Error::Protocol("wire frame needs an operation".into()));
+fn parse(line: String) -> Result<Frame, Error> {
+    #[derive(Deserialize)]
+    struct Header {
+        op: Option<String>,
+        #[serde(default)]
+        req: Option<i64>,
     }
-    Ok(value)
-}
-
-fn refusal(reply: &Value) -> Error {
-    Error::Protocol(
-        reply["error"]
-            .as_str()
-            .unwrap_or("unexpected host reply")
-            .into(),
-    )
+    let header: Header = serde_json::from_str(&line)?;
+    let Some(op) = header.op else {
+        return Err(Error::Protocol("wire frame needs an operation".into()));
+    };
+    Ok(Frame {
+        op,
+        req: header.req,
+        raw: Arc::from(line),
+    })
 }
 
 #[derive(Clone)]
@@ -491,26 +561,25 @@ pub struct Client {
 }
 
 impl Client {
-    /// Send an operation that needs no correlated response, such as subscribe.
-    pub async fn notify(&self, message: Value) -> Result<(), Error> {
-        self.send(message).await
+    /// Send a typed protocol message that needs no correlated reply (e.g. subscribe, detach).
+    pub async fn send<Q: Message>(&self, message: &Q) -> Result<(), Error> {
+        self.send_line(encode_message(message)?).await
     }
 
-    /// Register for every reply carrying this request's id, including streamed replies.
-    pub async fn request(&self, mut message: Value) -> Result<Replies, Error> {
-        if !message.is_object() {
-            return Err(Error::Protocol("a request must be a JSON object".into()));
+    /// Send a typed request with a correlated `req` id and receive its stream of reply frames.
+    pub async fn stream<Q: Message>(&self, request: &Q) -> Result<FrameReplies, Error> {
+        if Q::KIND != Kind::Request {
+            return Err(Error::Protocol("stream expects a request type".into()));
         }
         let id = self.sequence.fetch_add(1, Ordering::Relaxed);
-        message["req"] = json!(id);
         let (tx, rx) = mpsc::channel(QUEUE_SIZE);
         self.pending.lock().unwrap().insert(id, tx);
-        let replies = Replies {
+        let replies = FrameReplies {
             id,
             pending: Arc::clone(&self.pending),
             rx,
         };
-        self.send(message).await?;
+        self.send_line(encode_with_req(id, request)?).await?;
         Ok(replies)
     }
 
@@ -522,55 +591,131 @@ impl Client {
             ));
         }
         rt::timeout(REQUEST_TIMEOUT, async {
-            let mut replies = self.request(serde_json::to_value(request)?).await?;
+            let mut replies = self.stream(request).await?;
             let reply = replies.recv().await?;
-            if reply["op"] != R::OP {
-                return Err(refusal(&reply));
+            reply.decode::<R>()
+        })
+        .await
+        .map_err(|_| Error::Timeout)?
+    }
+
+    /// A single request/reply pair returning either the expected reply or the host's typed `Error` reply.
+    pub async fn call_or_error<Q: Message, R: Message>(
+        &self,
+        request: &Q,
+    ) -> Result<Result<R, Box<WireError>>, Error> {
+        if Q::KIND != Kind::Request || R::KIND != Kind::Reply {
+            return Err(Error::Protocol(
+                "call_or_error expects a request type and a reply type".into(),
+            ));
+        }
+        rt::timeout(REQUEST_TIMEOUT, async {
+            let mut replies = self.stream(request).await?;
+            let reply = replies.recv().await?;
+            if reply.op == R::OP {
+                Ok(Ok(reply.decode::<R>()?))
+            } else if let Some(err) = reply.decode_error() {
+                Ok(Err(Box::new(err)))
+            } else {
+                Err(reply.into_error())
             }
-            Ok(serde_json::from_value(reply)?)
         })
         .await
         .map_err(|_| Error::Timeout)?
     }
 
     /// Begin the desktop listing and request its Inbox snapshot on the same connection.
-    pub async fn subscribe_desktop(&self) -> Result<Replies, Error> {
-        self.notify(json!({"op": "subscribe", "archived": true}))
-            .await?;
-        self.request(json!({"op": "inbox"})).await
+    pub async fn subscribe_desktop(&self) -> Result<FrameReplies, Error> {
+        self.send(&Subscribe {
+            op: SubscribeOp::Value,
+            req: None,
+            trace: None,
+            archived: Some(true),
+        })
+        .await?;
+        self.stream(&Inbox {
+            op: InboxOp::Value,
+            req: None,
+            trace: None,
+        })
+        .await
     }
 
-    async fn send(&self, message: Value) -> Result<(), Error> {
-        if message["op"].as_str().is_none() {
+    async fn send_line(&self, line: String) -> Result<(), Error> {
+        self.outgoing.send(line).await.map_err(|_| Error::Closed)
+    }
+
+    // Transitional untyped helpers kept only while remaining callers migrate; deleted once unused.
+    pub async fn notify(&self, message: Value) -> Result<(), Error> {
+        if message.get("op").and_then(Value::as_str).is_none() {
             return Err(Error::Protocol("a request needs an operation".into()));
         }
-        self.outgoing
-            .send(message.to_string())
-            .await
-            .map_err(|_| Error::Closed)
+        self.send_line(message.to_string()).await
+    }
+
+    pub async fn request(&self, mut message: Value) -> Result<Replies, Error> {
+        let Some(obj) = message.as_object_mut() else {
+            return Err(Error::Protocol("a request must be a JSON object".into()));
+        };
+        if obj.get("op").and_then(Value::as_str).is_none() {
+            return Err(Error::Protocol("a request needs an operation".into()));
+        }
+        let id = self.sequence.fetch_add(1, Ordering::Relaxed);
+        obj.insert("req".into(), json!(id));
+        let (tx, rx) = mpsc::channel(QUEUE_SIZE);
+        self.pending.lock().unwrap().insert(id, tx);
+        let replies = Replies {
+            inner: FrameReplies {
+                id,
+                pending: Arc::clone(&self.pending),
+                rx,
+            },
+        };
+        self.send_line(message.to_string()).await?;
+        Ok(replies)
     }
 }
 
 /// Drop this when the last expected reply arrives or the caller cancels.
-pub struct Replies {
+pub struct FrameReplies {
     id: i64,
     pending: Pending,
-    rx: mpsc::Receiver<Value>,
+    rx: mpsc::Receiver<Frame>,
 }
 
-impl Replies {
+impl FrameReplies {
     /// The request's number, which its answers carry back (another message on the same request sends it too).
     pub fn id(&self) -> i64 {
         self.id
     }
 
-    pub async fn recv(&mut self) -> Result<Value, Error> {
+    pub async fn recv(&mut self) -> Result<Frame, Error> {
         self.rx.recv().await.ok_or(Error::Closed)
+    }
+
+    /// Receive the next frame and decode it into a typed `#[serde(tag = "op")]` enum or struct.
+    pub async fn recv_as<T: DeserializeOwned>(&mut self) -> Result<T, Error> {
+        self.recv().await?.decode_as()
     }
 }
 
-impl Drop for Replies {
+impl Drop for FrameReplies {
     fn drop(&mut self) {
         self.pending.lock().unwrap().remove(&self.id);
+    }
+}
+
+/// Transitional untyped reply stream; deleted once every caller uses `FrameReplies` / `call`.
+pub struct Replies {
+    inner: FrameReplies,
+}
+
+impl Replies {
+    pub fn id(&self) -> i64 {
+        self.inner.id()
+    }
+
+    pub async fn recv(&mut self) -> Result<Value, Error> {
+        self.inner.recv().await?.into_value()
     }
 }
